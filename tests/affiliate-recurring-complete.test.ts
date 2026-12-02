@@ -26,7 +26,7 @@
  * added with the fix's shape. Synthetic data, Stripe, PayPal and Resend stand-ins.
  */
 import { NextRequest } from "next/server";
-import { NO_AFFILIATES, RECURRING_ALWAYS } from "@/lib/affiliate-setting";
+import { MAX_PAYDAY, NO_AFFILIATES, RECURRING_ALWAYS } from "@/lib/affiliate-setting";
 import { INVOICE_PAGES, INVOICES_KEPT_MAX_LINES, readBook } from "@/lib/affiliates";
 import { autoPayEmail, paydayEmail, sendPaydayEmails } from "@/lib/affiliate-payday";
 import { connectPayPal, payWithPayPal, setAutoPay } from "@/lib/paypal-payouts";
@@ -106,6 +106,16 @@ const inv = (id: string, at: number, meta: Record<string, string>, status = "pai
   payments: { object: "list", has_more: false, data: status === "paid" ? [{ object: "invoice_payment", status: "paid", payment: { type: "payment_intent", payment_intent: `pi_${id}` } }] : [] },
 });
 
+/**
+ * A payday that is due today. A saved payday is at most MAX_PAYDAY (28, the last day every month has): on the 29th to
+ * the 31st, today's date is refused and the program is saved with no payday (NO_PAYDAY), so nothing is ever due. 28 is
+ * still due on those days, inside PAYDAY_CATCH_UP_DAYS. Writing today's date itself made the payday part fail on those
+ * days only (the main's daily run, 29 November 2026).
+ */
+function todaysPayday(): number {
+  return Math.min(new Date().getUTCDate(), MAX_PAYDAY);
+}
+
 async function setUp(plan = true): Promise<{ product: string }> {
   redis.clear();
   shift = 0;
@@ -116,7 +126,7 @@ async function setUp(plan = true): Promise<{ product: string }> {
   if (plan) await setSubscription(OWNER, { customerId: "cus_Owner00001", subscriptionId: "sub_Owner00001", active: true, tier: "creator", period: paidPeriod() });
   const club = await addProduct(OWNER, "Supper Club", "", "20", { interval: "month", trialDays: 0, payments: 0 });
   if (!club.ok) throw new Error("no product");
-  await setAffiliateSetting(OWNER, { ...NO_AFFILIATES, enabled: true, percent: 30, recurring: RECURRING_ALWAYS, hold: 0, payday: new Date().getUTCDate() });
+  await setAffiliateSetting(OWNER, { ...NO_AFFILIATES, enabled: true, percent: 30, recurring: RECURRING_ALWAYS, hold: 0, payday: todaysPayday() });
   const store = (await storeForEmail(OWNER))!;
   await redis.pipeline([["HSET", `nl:aff:${store.statsId}:people`, SARA, JSON.stringify({ id: SARA, email: "sara@example.com", paypal: "sara.pay@example.com", code: "sara", status: "approved", appliedAt: (NOW - 400 * DAY) * 1000, decidedAt: 1, note: "" })]]);
   return { product: club.product.id };

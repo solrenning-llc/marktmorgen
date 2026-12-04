@@ -11,19 +11,19 @@ Este é o texto que se envia ao revisor na conferência da regra DC de [AGENTS.m
 4. a pasta é o head atual, já publicado, e o pedido nomeia os dois heads. No piloto, a pasta era o head revisado com a correção aplicada, sem commit;
 5. o revisor recebe só as revisões e as conferências dele mesmo, num bloco só. No piloto, recebia duas revisões completas, as duas do mesmo modelo;
 6. os achados de outros revisores que aparecem na resposta do autor ficam fora da conferência;
-7. o que o revisor acrescenta recebe um número novo (N1, N2, ...), para não repetir os números do autor;
+7. o que o revisor acrescenta recebe um número novo (N1, N2, ...), numa sequência que continua de uma conferência para a outra, para não repetir os números do autor;
 8. a observação que não é defeito recebe a marca "não é defeito" (ZA (c));
 9. CORRIGIDO vale para o head em que o achado foi apontado; e, quando o autor não mudou nenhum arquivo, nenhum achado passa a CORRIGIDO, mas o que já estava CORRIGIDO continua;
 10. ABERTO conta também o caminho novo do PR que repete um erro que já existia em outro caminho;
 11. a prova do ANTERIOR diz o arquivo e a linha da base;
 12. entre ABERTO e ANTERIOR, há a regra para a base que já dava um resultado errado, mas diferente;
-13. há a regra para o head que juntou o main: o que veio do main não foi criado pelo PR.
+13. há a regra para o head que juntou o main: o que veio do main não foi criado pelo PR, e, na dúvida, a mudança é do autor.
 
 Fora essas mudanças, as definições das situações, as duas partes e as regras são as do piloto, palavra por palavra.
 
 **Testes.** O pedido manda o revisor não rodar testes, como no piloto. A conferência feita com este pedido só conta junto com o registro dos testes de que fala a regra DC, em "Depende do dono".
 
-**Quem preenche.** Quem vai transcrever a conferência no PR. Junto da transcrição, ele publica os links dos comentários que entraram em SUAS REVISÕES e em RESPOSTA DO AUTOR e os comandos dos dois diffs, para que quem enfileira possa conferir.
+**Quem preenche.** Quem vai transcrever a conferência no PR. O comentário começa pela linha de quem publica (regra DC (g)) e segue só com o texto do revisor. Os links dos comentários que entraram em SUAS REVISÕES e em RESPOSTA DO AUTOR e os comandos dos dois diffs vão num comentário à parte, logo depois, para que quem enfileira possa conferir.
 
 **Como preencher.** Cada marcador entre arrobas é trocado em todos os lugares em que aparece, de uma só passada, para que um texto colado não seja lido como marcador:
 - `@@PR@@`: o número do PR;
@@ -32,7 +32,7 @@ Fora essas mudanças, as definições das situações, as duas partes e as regra
 - `@@REVISOES@@`: a revisão completa e as conferências que este revisor já fez do PR, inteiras, como foram escritas, da mais antiga à mais nova, cada uma depois de uma linha com o head em que foi feita;
 - `@@RESPOSTA@@`: a resposta do autor desta rodada, inteira (regra DC (h)). Na segunda rodada, as duas respostas, a mais antiga primeiro;
 - `@@PRDIFF@@`: a saída de `git diff $(git merge-base origin/main <head revisado>) <head revisado>`. No PR empilhado, entra o ramo de base no lugar de `origin/main`;
-- `@@FIXDIFF@@`: a saída de `git diff <head revisado> <head atual>`. Se o autor não mudou nenhum arquivo, escreva no lugar dela: "vazio: o autor não mudou nenhum arquivo". Se o head atual juntou o main depois do head revisado, ponha a saída só dos arquivos que o PR toca e escreva, na primeira linha do bloco: "Houve junção do main: este bloco mistura o que o autor mudou com o que veio do main."
+- `@@FIXDIFF@@`: a saída de `git diff <head revisado> <head atual>`. Se o autor não mudou nenhum arquivo, escreva no lugar dela: "vazio: o autor não mudou nenhum arquivo". Se o head atual juntou o main depois do head revisado, ponha a saída só dos arquivos que o PR toca; escreva, na primeira linha do bloco, "Houve junção do main: este bloco mistura o que o autor mudou com o que veio do main."; e acrescente, depois de uma linha "O QUE VEIO DO MAIN:", a saída de `git diff <base do head revisado> <main juntado>` só desses arquivos.
 
 Antes de enviar, confira que não sobrou nenhum marcador fora dos blocos colados e que nenhum bloco ficou vazio.
 
@@ -58,7 +58,8 @@ Três nomes usados neste pedido:
 - "a base" é o repositório antes do PR. Você não tem a pasta da base: para saber como ela era, desfaça de cabeça o DIFF DA CORREÇÃO e o DIFF DO PR. Um arquivo que não aparece em nenhum dos dois é, nesta pasta, igual ao da base.
 - "o head revisado" é a base com o DIFF DO PR.
 - "esta pasta" é o head atual: o head revisado com o DIFF DA CORREÇÃO.
-- Se a primeira linha do DIFF DA CORREÇÃO disser que houve junção do main, a base passa a ser o main que foi juntado: o bloco mistura o que o autor mudou com o que veio do main, e os outros arquivos desta pasta são os desse main. O que veio do main não foi criado pelo PR nem pela correção: um defeito que veio do main não entra na Parte B; liste-o em FORA DA CORREÇÃO como ANTERIOR.
+
+Quando houve junção do main (a primeira linha do DIFF DA CORREÇÃO diz isso): o bloco mistura o que o autor mudou com o que veio do main, e os outros arquivos desta pasta são os do main juntado. O que veio do main conta como se já estivesse na base: não foi criado pelo PR nem pela correção. Um defeito que veio do main não entra na Parte B; liste-o em FORA DA CORREÇÃO como ANTERIOR. Se o bloco trouxer a parte "O QUE VEIO DO MAIN", use-a para separar as duas coisas. Se, mesmo assim, você não conseguir saber se uma mudança veio do main ou do autor, trate-a como do autor: o defeito entra na Parte B.
 
 Sua tarefa tem duas partes, e só estas duas.
 
@@ -92,7 +93,7 @@ Regras desta conferência:
 Responda em português. A primeira linha da resposta é exatamente esta:
 Conferência do PR #@@PR@@ no head @@HEAD@@
 
-Depois dela, neste formato (os números novos seguem uma sequência só nesta resposta: N1, N2, ...):
+Depois dela, neste formato. Os números novos (N1, N2, ...) continuam a sequência das suas conferências anteriores: se a última parou em N2, comece em N3.
 1. Parte A: uma linha por achado, com o número (A1, A2, ..., ou um número novo), a situação e a prova (arquivo e linha desta pasta).
 2. Parte B: cada defeito criado pela correção, com um número novo, gravidade (GRAVE, ALTO, MÉDIO, LEVE ou MÍNIMO), arquivo e linha, o cenário concreto em que dá errado e a correção. Se não houver, escreva "nenhum defeito novo".
 3. FORA DA CORREÇÃO: cada item com um número novo, CRIADO ou ANTERIOR, gravidade, arquivo e linha e o cenário concreto, ou "nada".

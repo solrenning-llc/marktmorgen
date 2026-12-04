@@ -21,7 +21,7 @@ Este é o texto que se envia ao revisor na conferência da regra DC de [AGENTS.m
 
 Fora essas mudanças, as definições das situações, as duas partes e as regras são as do piloto, palavra por palavra.
 
-**Testes.** O pedido manda o revisor não rodar testes, como no piloto. A conferência feita com este pedido só conta junto com o registro dos testes de que fala a regra DC, em "Depende do dono".
+**Testes.** O pedido manda o revisor não rodar testes, como no piloto. A conferência feita com este pedido só conta junto com o que a regra DC pede em "Revisão só em leitura: os testes".
 
 **Quem preenche.** Quem vai transcrever a conferência no PR. O comentário começa pela linha de quem publica (regra DC (g)) e segue só com o texto do revisor. Os links dos comentários que entraram em SUAS REVISÕES e em RESPOSTA DO AUTOR e os comandos dos dois diffs vão num comentário à parte, logo depois, para que quem enfileira possa conferir.
 

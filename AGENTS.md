@@ -138,7 +138,63 @@ Decisão do dono DONO-20261120-1841-REGRAS-FILA (substitui DONO-20261120-1840-RE
 
 Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo.
 
+## DC — Defeito confirmado: bloqueia o que o PR criou, o que já existia vira issue e, depois da revisão completa, confere-se só a correção (dono, 04/12/2026, 01h05 Fortaleza)
+
+Decisão do dono, nas palavras dele. Em 02/12/2026, às 20h22 (Fortaleza): "sobre a regra ZA: a decisão quanto a ela deve ser a mais tecnicamente correta". No mesmo dia, às 20h30, à pergunta "preparo o piloto da regra do defeito confirmado, descrita acima, nos PRs #5382, #5202 e #5102?": "SE FOR O TECNICAMENTE MAIS CORRETO, SIM". Em 04/12/2026, à 01h05, diante do resultado do piloto, à pergunta "Preparo o PR que troca, no AGENTS.md, a regra ZA pela regra do defeito confirmado, escrita acima?": "se for a decisão tecnicamente mais correta, faça". As três foram recebidas pelo Claude 2, sessão "revisores" (`session_01FR6Z1PfYtpvU74sVv9xh9V`), que propôs a regra e fez o piloto. Vale para todo agente deste repositório (Claude 1 a 7, cada Codex e qualquer agente novo), em toda sessão, desde a entrada desta seção no main. É ordem posterior à ZA e prevalece sobre ela, e sobre FQ (1), RV (a) e (f), CV (f) e CO (e), onde divergirem (Pedidos repetidos, passo 3 (b)); o que não divergir continua valendo.
+
+**Motivo, medido.** Teste do Claude 2, sessão "revisores", de 02 a 04/12/2026, nos PRs #5382, #5202 e #5102, em cópias, sem nada publicado nesses PRs. Revisor: GPT-6.1 Terra, da OpenAI, só em leitura. Autores das correções: agentes Claude, da Anthropic. Os dois braços partiram das mesmas duas revisões completas de cada head.
+- **Pela ZA:** o autor corrigiu todo achado, e uma revisão completa nova achou 2, 1 e 3 defeitos; nenhum dos 3 PRs chegou a zero achados. Desses 6 achados, 4 estavam em código que a correção tinha acabado de criar. As correções mexeram em +57 −16, +134 −25 e +131 −25 linhas; depois da segunda correção, em +103 −18, +149 −25 e +266 −29. A terceira revisão não foi rodada.
+- **Por esta regra:** o autor respondeu a cada achado e corrigiu só o que o PR tinha criado (nenhuma linha, +46 −6 e +2 −2), e a primeira conferência fechou 2 dos 3 PRs pelo critério escrito antes do teste, que não contava o achado fora da correção. Contando-o, como manda (f), fechou 1 (#5102), e o #5382 ficou a uma correção de uma linha num comentário. O #5202 não fechou: 3 achados abertos, 1 defeito criado pela correção e 1 achado fora dela.
+- **Dois controles, com a resposta certa conhecida,** no #5102: o revisor manteve aberto um achado que a resposta do autor dizia, falsamente, que "já existia", e apontou, como ALTO, o defeito plantado numa correção.
+
+(a) **O que bloqueia.** Todo defeito confirmado que o próprio PR criou, de qualquer gravidade (GRAVE, ALTO, MÉDIO, LEVE ou mínimo, NIT inclusive). Criado pelo PR é o defeito cujo comportamento errado, ou cujo texto errado, não existia na base do PR; conta também o código antigo que só passou a falhar por causa de linhas novas do PR. Para esse defeito, a ZA (a) continua inteira: "não bloqueia", "fica para depois" e "follow-up" não existem.
+
+(b) **A situação de cada achado.** Antes de contar, cada achado apontado em qualquer head do PR recebe uma situação. Quem a escreve é quem apontou o achado (ZA (b): ninguém decide o achado de outro), depois de conferir no código a resposta do autor, que é uma alegação a conferir, nunca uma prova:
+- **CORRIGIDO:** o defeito existia no head revisado e não existe mais no head atual;
+- **ABERTO:** o defeito existe no head atual e não existia na base, isto é, foi o PR que o criou. O que a correção resolveu só em parte continua ABERTO;
+- **ANTERIOR:** o defeito existe no head atual, e o mesmo comportamento errado já existia na base: desfazer o PR não o tiraria;
+- **RETIRADO:** o achado estava errado. Quem o apontou diz por quê, em uma frase;
+- **INDEFINIDO:** não foi possível decidir. Quem o apontou diz o que faltou.
+
+Entre ABERTO e ANTERIOR, decide o comportamento na base, nunca a linha em que o defeito aparece. O achado que mistura duas coisas com situações diferentes é dividido em dois. Enquanto um achado não tem situação, o PR não está pronto.
+
+(c) **O ANTERIOR só vale com a prova no git,** escrita no PR, com o comando usado e o resultado, de um destes dois modos:
+1. o código que causa o defeito é igual na base e no head: o mesmo blob, ou as mesmas linhas, fora do diff do PR;
+2. as linhas mudaram, mas a versão da base tem o mesmo comportamento errado, mostrado pela leitura da linha da base ou por uma sonda rodada na base.
+
+Se, na base, o cenário do achado dá o resultado certo, o defeito nasceu no PR: é ABERTO. O autor escreve a prova na resposta; o revisor a aceita ou a recusa na conferência; e quem enfileira a repete antes de enfileirar.
+
+(d) **O ANTERIOR vira issue.** Para cada achado ANTERIOR, o autor abre uma issue antes do pedido de fila, com o cenário, o arquivo e a linha, a gravidade e o link do comentário da revisão, e escreve o número dela no PR. O defeito é corrigido num PR próprio, com teste que falha antes da correção (ZA (g), AD (c)), e não segura o PR em que foi achado. O mesmo vale para o defeito anterior que a correção tentou resolver e não resolveu por inteiro: o que sobra vai para a issue. O que a correção piorou em relação ao head revisado não é anterior: é defeito novo, da Parte B de (e).
+
+(e) **Uma revisão completa por revisor; depois, a conferência.** Cada revisor faz uma vez a revisão completa do PR (RV (f)). Depois dela, cada head novo recebe do mesmo revisor uma conferência, com duas partes, e só estas:
+- **Parte A:** a situação de (b) para cada achado apontado em qualquer head anterior (ZA (d));
+- **Parte B:** a revisão do diff da correção, do head revisado ao head atual, à procura dos defeitos que a correção criou. O revisor lê, em volta de cada mudança, quem chama, quem é chamado e os testes tocados, o quanto for preciso.
+
+A parte do PR que a correção não tocou não é revisada de novo. A junção do main sem outra mudança recebe a mesma conferência, sobre a junção. RV (f) continua valendo para a revisão completa e, na conferência, para o que a correção tocou.
+
+(f) **O achado fora da correção.** O defeito do PR em que o revisor esbarrar durante a conferência, fora da correção e fora das revisões anteriores, é listado à parte, em "FORA DA CORREÇÃO", sem que o revisor saia procurando por eles. É um achado como os outros: o veredito é CHANGES, o autor responde a ele, e a conferência seguinte lhe dá a situação de (b).
+
+(g) **O fecho da conferência.** A conferência termina com cinco linhas, nesta ordem: `VEREDITO:` (READY ou CHANGES), `ABERTOS:`, `INDEFINIDOS:`, `NOVOS:` (os defeitos da Parte B) e `FORA:` (os de (f)), cada uma com o seu número. O veredito é READY só quando os quatro números são zero. Achados ANTERIOR e RETIRADO não mudam o veredito. Esse READY traz as cinco linhas no lugar da frase "sem achados" da ZA (a). O texto do pedido de conferência está em [docs/confirmed-defect-conference-request.md](docs/confirmed-defect-conference-request.md).
+
+(h) **A resposta do autor e a correção mínima.** O autor responde a cada achado, um por um, pelo texto original da revisão, com a classificação (criado pelo PR, já existia, falso ou não é defeito) e a prova (arquivo, linha e, no "já existia", o comando de (c)). Corrige só o que o PR criou, com a menor mudança que resolve, e não muda nada fora dos achados. Diz, na resposta, o efeito de cada correção sobre o que o cliente vê e sobre o custo.
+
+(i) **Limite de rodadas.** Depois da revisão completa, cada revisor faz no máximo 2 conferências de correção; a conferência de uma junção do main sem outra mudança não conta. Se a segunda não der READY, o PR não recebe outra correção: é dividido ou refeito menor, num PR novo, que começa por uma revisão completa. O PR antigo é fechado com nota (PV (b)); o ramo fica. Nenhum PR entra com defeito conhecido.
+
+(j) **Pronto e fila.** Em FQ (1), "as revisões exigidas válidas no head exato" quer dizer, para cada revisor exigido (o número de RV (a) não muda): no head exato, a revisão completa com "sem achados", ou a conferência com READY. Quem enfileira lê todos os comentários do PR e os comentários de linha (ZA (e)) e recusa o PR em que:
+- algum achado, de qualquer head, não tem situação;
+- algum achado está ABERTO ou INDEFINIDO;
+- algum ANTERIOR está sem a prova de (c) ou sem a issue de (d);
+- a conferência não é do head exato.
+
+(k) **Medição.** Nos 10 primeiros PRs que entrarem por esta regra, quem enfileira escreve no PR, junto do `fila #N @sha`, a linha `DC: conferências N; fora da correção M; anteriores K`. Com os 10, o Claude 2 (sessão "revisores") ou o coordenador soma esses números e os defeitos achados nesses PRs depois de entrarem, e leva ao dono a recomendação de manter, ajustar ou voltar à ZA.
+
+**Estado (regra VR):** vigente desde a entrada desta seção no main. A medida é a do teste acima, que é pequeno: 3 PRs e 2 controles do mesmo PR, um só modelo revisor e autores Claude. Não foram medidos: o bloqueio de (f), acrescentado depois do teste; o limite de (i); a conferência feita por outro revisor; e os testes rodados na conferência (no teste, o revisor trabalhou só em leitura e não rodou testes). Nada é automático: nem o CI nem a ferramenta do correio leem as cinco linhas de (g). A recusa automática da ZA (f) continua não construída; o #5404, escrito para a ZA, precisa aceitar o READY de conferência com achados ANTERIOR ou RETIRADO antes de entrar.
+
+Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo.
+
 ## ZA — Zero achados: só entra PR sem nenhum defeito apontado, por todos os revisores (dono, 23/11/2026, 12h29 Fortaleza)
+
+> **Atualização DC, 04/12/2026 (dono, 01h05 Fortaleza):** a regra DC, logo acima, é ordem posterior e prevalece onde divergir. **Continuam:** (a), para todo defeito que o próprio PR criou, de qualquer tamanho; de (b), "ninguém retira o achado de outro"; (c); (f); e (g). **Mudam:** o defeito que já existia antes do PR vira issue e não segura o PR (DC (c) e (d)); (b), (d) e (e) passam a pedir a situação de cada achado, e não só a correção ou a retirada (DC (b) e (j)); o READY de uma conferência traz as cinco linhas de DC (g) e pode conviver com achados ANTERIOR ou RETIRADO; e, depois da revisão completa, confere-se só a correção (DC (e)), com no máximo 2 conferências (DC (i)). O texto abaixo fica como histórico nos pontos substituídos, sem nada apagado.
 
 Pedido do dono, nas palavras dele (23/11/2026, por volta das 12h25 Fortaleza): "todos revisores (nao apenas um deles) tem que dizer que nao tem nenhum defeito, nem leve nem mínimo"; aprovação dos itens 1 a 5 da proposta do Claude 6 (sessão `018ZjhH`), às 12h29: "faça". Vale para todo agente deste repositório (Claude 1 a 7, cada Codex e qualquer agente novo), em toda sessão. Motivo: conferido pelo Claude 6 em 23/11/2026, o #5130 entrou no main com 1 LEVE apontado e "não bloqueia" (comentário 7083359730), o #5251 com defeitos mínimos (NIT) apontados pelos revisores e não corrigidos (7090640746, 7090663224), e o #3650 com três LEVES de heads anteriores nunca corrigidos, porque as revisões do head final olharam só a junção do main (7058658361). É ordem posterior a FQ (1), RV (a) e (f), CV (f) e CO (e) e prevalece sobre elas onde divergirem (Pedidos repetidos, passo 3 (b)).
 

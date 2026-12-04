@@ -182,7 +182,7 @@ Escreve a prova quem alega o ANTERIOR: o autor, na resposta, ou o revisor, na co
 
 (e) **Uma revisão completa por revisor; depois, a conferência.** Cada revisor faz uma vez a revisão completa do PR (RV (f)). Depois dela, cada resposta do autor recebe uma conferência, com duas partes, e só estas:
 - **Parte A:** a situação de (b) para cada achado que ele apontou em qualquer revisão ou conferência anterior do PR (ZA (d)). Se ele não apontou nenhum, a Parte A diz "nenhum achado";
-- **Parte B:** a revisão do diff da correção, do head revisado ao head atual, à procura dos defeitos que a correção criou, isto é, que não existiam no head revisado. Entre o head revisado e o head atual só há mudanças do autor (h). O revisor lê, em volta de cada mudança, quem chama, quem é chamado e os testes tocados, o quanto for preciso. Se nenhum arquivo mudou desde o head revisado, a Parte B diz "nenhum defeito novo", e nenhum achado passa a CORRIGIDO nessa conferência: só continua CORRIGIDO o que já estava assim.
+- **Parte B:** a revisão do diff da correção, do head revisado ao head atual, à procura dos defeitos que a correção criou, isto é, que não existiam no head revisado. Entre o head revisado e o head atual só há mudanças do autor (h). O revisor lê, em volta de cada mudança, quem chama, quem é chamado e os testes tocados, o quanto for preciso. Se nenhum arquivo mudou desde o head revisado, a Parte B diz "nenhum defeito novo". Um achado só passa a CORRIGIDO se algum arquivo mudou depois do head em que ele foi apontado.
 
 A parte do PR que a correção não tocou não é revisada de novo.
 

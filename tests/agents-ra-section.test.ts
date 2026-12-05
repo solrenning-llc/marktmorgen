@@ -108,6 +108,8 @@ is("both ceilings are said to be triggers that a call can pass, and the hard lim
    /O limite duro de gasto é o da chave da API, posto pelo dono: se a chave recusar uma chamada, a execução termina sem resposta e segue o que este item \(c\) diz da execução que não trouxe resposta\./.test(ra)], [true, true, true]);
 is("the reviewer's text whole, then the run record with the hashes and the call ids",
   [/o texto do revisor inteiro, sem nenhuma palavra mudada/.test(ra), /o SHA-256 do pedido enviado, o da resposta e o do programa, os identificadores das chamadas na API/.test(ra)], [true, true]);
+is("a run with no answer is published with the run record alone, saying there was no answer and why",
+  /A execução que não trouxe resposta é publicada só com o comentário do registro, com o que dele existir: no lugar do texto do revisor e do SHA-256 da resposta, ele diz que não houve resposta e por quê\./.test(ra), true);
 
 part("what it does not change, and what it does not prove");
 is("where a read-only review counts stays with DC", /Não muda em que PR a revisão só em leitura conta nem como os testes ficam provados/.test(ra), true);

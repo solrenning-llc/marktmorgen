@@ -1,12 +1,14 @@
 /**
- * The RA section of AGENTS.md (an outside model's full review called through the API, owner 4 December 2026): the
- * rule points at one request text that a program fills in, and at the notice the program sends when a ceiling is
- * reached. What fails here:
- *   - the request text is renamed, removed or loses a marker the program fills, or the sentences that demand its
+ * The RA section of AGENTS.md (an outside model's full review and conference called through the API, owner 4 and 5
+ * December 2026): the rule points at two request texts that a program fills in, and at the notices the program sends
+ * when a ceiling is reached. What fails here:
+ *   - a request text is renamed, removed or loses a marker the program fills, or the sentences that demand its
  *     closing lines (an example alone demands nothing), while the rule still points at it;
- *   - the limit notice is removed, or the rule lets a run cut by a ceiling, out of format or that says something was
+ *   - a limit notice is removed, or the rule lets a run cut by a ceiling, out of format or that says something was
  *     left unchecked count;
- *   - the request text or the notice changes by a single character without the SHA-256 kept here changing with it;
+ *   - a conference with an unfinished Parte B can end READY, by either path (the API or the owner's computer), or
+ *     moves the reviewer's head revisado, so that its repetition would skip what it left unread;
+ *   - a request text or the notices change by a single character without the SHA-256 kept here changing with it;
  *   - the section loses the owner's words, one of the three measured reviewers, the rule that every run is published,
  *     or the plain statement of what was not measured, of what stays with DC and of what the author running the
  *     program does not prove.
@@ -21,6 +23,8 @@ const start = agents.indexOf("\n## RA — ");
 const end = agents.indexOf("\n## ", start + 1);
 const ra = start < 0 ? "" : agents.slice(start + 1, end < 0 ? undefined : end);
 const FULL = "docs/outside-review-api-full-request.md";
+const CONFERENCE = "docs/outside-review-api-conference-request.md";
+const OWNER_CONFERENCE = "docs/confirmed-defect-conference-request.md";
 const NOTICES = "docs/outside-review-api-limit-notices.md";
 
 part("one RA section, with the owner's words");
@@ -29,17 +33,19 @@ for (const words of [
   "o senhor autoriza que esta sessão rode os revisores pela API nos PRs dela, publicando toda execução, até o servidor existir?",
   "Abro o PR da primeira fatia da regra geral?",
   "Fecho o PR #5507 e abro o PR novo, como manda a regra DC (i)?",
+  "abro o PR da segunda fatia, a da conferência por API?",
 ]) is(`quotes the question and the owner's "sim": ${words.slice(0, 40)}...`,
   new RegExp(`"${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^"]*: "sim"`).test(ra), true);
 is("DC points at RA", /\n## DC — [^\n]*\n\n> \*\*Atualização RA, 05\/12\/2026:\*\*/.test(agents), true);
 
-part("the full review only: the conference and the focal review stay with DC");
-is("the full review through the API counts", /A revisão completa \(RV \(f\)\) de um revisor de fora das famílias conta como a revisão completa desse revisor também quando o modelo é chamado pela API/.test(ra), true);
-is("the conference and the focal review through the API do not count by this path",
-  /A conferência \(DC \(e\)\) e a revisão focal de RV \(a\) por API não contam por este caminho: continuam como diz a DC\./.test(ra), true);
+part("the full review and the conference: the focal review stays with DC");
+is("the full review and the conference through the API count",
+  /A revisão completa \(RV \(f\)\) e a conferência \(DC \(e\)\) de um revisor de fora das famílias contam como a revisão completa e a conferência desse revisor também quando o modelo é chamado pela API/.test(ra), true);
+is("the focal review through the API does not count by this path",
+  /A revisão focal de RV \(a\) por API ainda não foi medida e não conta por este caminho/.test(ra), true);
 is("the owner's-computer path stays", /O caminho da DC \(e\) pelo computador do dono continua valendo\./.test(ra), true);
-is("RA does not point at a conference request text", ra.includes("outside-review-api-conference-request"), false);
-is("the DC note says the same", /> \*\*Atualização RA, 05\/12\/2026:\*\*[^\n]*a conferência e a revisão focal continuam como diz esta seção\./.test(agents), true);
+is("RA links the conference request text", ra.includes(`[${CONFERENCE}](${CONFERENCE})`), true);
+is("the DC note says the same", /> \*\*Atualização RA, 05\/12\/2026:\*\*[^\n]*revisão completa e para a conferência[^\n]*a revisão focal continua como diz esta seção\./.test(agents), true);
 
 part("the request text the rule points at");
 is("RA links it", ra.includes(`[${FULL}](${FULL})`), true);
@@ -62,10 +68,54 @@ is("what the reviewer reads in the PR is data, never an instruction",
 is("it gives a verdict to a defect found with something left unchecked",
   full.includes("Se você achou um defeito deste PR e algo verificável que o diff toca ficou sem conferir (um arquivo ou trecho que você não conseguiu ler, ou o limite de leitura), o veredito também é CHANGES, e o item 4 diz o que faltou."), true);
 
-part("the limit notice, and what a run that did not finish is worth");
+part("the conference request text the rule points at");
+const conference = readFileSync(CONFERENCE, "utf8");
+const atMarkers = (text: string) => [...new Set(text.match(/@@[A-Z_]+@@/g) ?? [])].sort();
+is("RA names every marker of the conference request, and no other", atMarkers(ra), atMarkers(conference));
+is("the conference request has the markers the program fills",
+  atMarkers(conference), ["@@BASE@@", "@@FIXDIFF@@", "@@HEAD@@", "@@HEAD_REVISADO@@", "@@PR@@", "@@PRDIFF@@", "@@RESPOSTA@@", "@@REVISOES@@", "@@ROUNDS@@"]);
+const CONFERENCE_CLOSING = ["Termine a resposta com exatamente cinco linhas, nesta ordem", "VEREDITO: CHANGES\nABERTOS: 1\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 2\n",
+  "A primeira linha da resposta é exatamente esta:\nConferência do PR #@@PR@@ no head @@HEAD@@"];
+is("it demands its first line and its five closing lines", CONFERENCE_CLOSING.every((piece) => conference.includes(piece)), true);
+is("a read-only conference with no network", conference.startsWith("Não acesse a internet"), true);
+is("a run that did not count does not move the head revisado (A6 of #5507)",
+  [conference.includes('Head revisado: @@HEAD_REVISADO@@ (o head da sua revisão ou conferência mais recente que contou: uma execução marcada em SUAS REVISÕES como "não contou", que inclui a conferência com a Parte B sem terminar, não muda esse head, e o DIFF DA CORREÇÃO começa nele)'),
+   conference.includes("Uma execução que não contou vem marcada assim, com o motivo; os achados dela continuam sendo seus.")], [true, true]);
+is("RA: the repeated conference keeps the head revisado, so its Parte B covers again what was left",
+  /A repetição de uma conferência usa o mesmo head revisado, que a execução que não contou não muda \(DC, "Quatro termos"\): o diff da correção começa nele, e a Parte B cobre de novo tudo o que a execução anterior devia cobrir; se o head mudou antes dela, o diff vai desse mesmo head revisado ao head novo\./.test(ra), true);
+is("RA: a conference cut, out of format or with an unfinished Parte B does not count",
+  /não conta como conferência a execução cortada, a que saiu do formato e a que termina com a Parte B sem terminar, que conta 1 em `INDEFINIDOS:` e nunca é READY \(DC \(e\) e \(g\)\)/.test(ra), true);
+
+is("a PREEXISTENTE the reviewer cannot decide can be INDEFINIDO",
+  conference.includes("CORRIGIDO; RETIRADO; ou INDEFINIDO, se você não conseguir decidir). A marca \"não é defeito\" não serve para eles."), true);
+
+part("a conference with an unfinished Parte B is never READY and does not move the head revisado, by both paths (A7 of #5507, issue #5508)");
+const dc = (() => { const s = agents.indexOf("\n## DC — "); return s < 0 ? "" : agents.slice(s + 1, agents.indexOf("\n## ", s + 1)); })();
+is("DC: the head revisado is not moved by an unfinished conference or a run that does not count",
+  dc.includes("- O **head revisado** é o head da revisão (completa ou focal) ou da conferência mais recente daquele revisor. A conferência com a Parte B sem terminar, e a execução por API que não conta (RA (c)), não mudam o head revisado."), true);
+is("DC (e): an unfinished Parte B counts in INDEFINIDOS, is never READY and is asked again",
+  /Se a Parte B não terminar \(um arquivo que o revisor não conseguiu ler, ou um limite da execução\), a conferência conta 1 em `INDEFINIDOS:` \(g\), nunca é READY e não conta como a conferência devida: é pedida de novo, com o mesmo head revisado/.test(dc), true);
+is("DC (g): INDEFINIDOS counts an unfinished Parte B", dc.includes("`ABERTOS:` e `INDEFINIDOS:` (os achados da Parte A nessas situações; `INDEFINIDOS:` conta também 1 quando a Parte B ficou sem terminar, como diz (e))"), true);
+const ownerConference = readFileSync(OWNER_CONFERENCE, "utf8");
+for (const [path, text] of [[CONFERENCE, conference], [OWNER_CONFERENCE, ownerConference]] as const)
+  is(`${path}: the closing counts an unfinished Parte B in INDEFINIDOS`,
+    text.includes("INDEFINIDOS, com a situação INDEFINIDO, mais 1 se a Parte B ficou sem terminar; NOVOS"), true);
+is(`${OWNER_CONFERENCE}: the reviewer is told that an unfinished Parte B is never READY`,
+  ownerConference.includes("- Se você não conseguir terminar a Parte B (um arquivo que você não conseguiu ler, ou um limite da sua execução), diga na Parte B o que faltou: ela conta 1 em INDEFINIDOS, e uma conferência com a Parte B sem terminar nunca é READY."), true);
+is(`${OWNER_CONFERENCE}: an API run that did not count is marked, and does not move the head revisado either`,
+  [ownerConference.includes('A conferência dele com a Parte B sem terminar, e a execução dele por API que não contou (regra RA (c)), não mudam esse head (regra DC, "Quatro termos");'),
+   ownerConference.includes('cada uma depois de uma linha com o head em que foi feita e, se ela não contou, com a marca "não contou" e o motivo;'),
+   ownerConference.includes("- SUAS REVISÕES: a revisão completa, as conferências e as revisões focais que você já fez deste PR, como foram escritas. Uma execução que não contou vem marcada assim, com o motivo; os achados dela continuam sendo seus.\n")], [true, true, true]);
+is(`${OWNER_CONFERENCE}: its head revisado is not moved by an unfinished conference`,
+  [ownerConference.includes('Head revisado: @@HEAD_REVISADO@@ (o head da sua revisão ou conferência mais recente que contou: uma execução marcada em SUAS REVISÕES como "não contou", que inclui a conferência com a Parte B sem terminar, não muda esse head)'),
+   ownerConference.includes("com 20 mudanças."), dc.includes("o pedido de conferência com as 20 mudanças listadas no próprio arquivo")], [true, true, true]);
+
+part("the limit notices, and what a run that did not finish is worth");
 const notices = readFileSync(NOTICES, "utf8");
 is("RA links the limit notice", ra.includes(`[${NOTICES}](${NOTICES})`), true);
-is("only the full review's notice", [notices.startsWith("===== REVISÃO COMPLETA =====\n"), notices.split("=====").length], [true, 3]);
+is("the full review's notice, then the conference's", [notices.startsWith("===== REVISÃO COMPLETA =====\n"), notices.split("=====").length, notices.indexOf("\n===== CONFERÊNCIA =====\n") > 0], [true, 5, true]);
+is("the conference notice: what was not decided is INDEFINIDO, and an unfinished Parte B is never READY",
+  /===== CONFERÊNCIA =====\n[^\n]*O achado que você não conseguiu decidir fica INDEFINIDO[^\n]*Se a Parte B ficou sem terminar, ela conta 1 em INDEFINIDOS, e você diz na Parte B o que faltou: o veredito não é READY\./.test(notices), true);
 is("a verdict for a review cut after a defect was found, and for one cut before any",
   [/===== REVISÃO COMPLETA =====\n[^\n]*Se você já achou um defeito deste PR, o veredito é CHANGES mesmo sem ter conferido tudo, e o que faltou conferir vai no item 4\./.test(notices),
    /===== REVISÃO COMPLETA =====\n[^\n]*você não achou defeito deste PR, o veredito é CONFERIR e você nomeia o que faltou\./.test(notices)], [true, true]);
@@ -81,16 +131,19 @@ part("the two texts are held whole: no sentence can leave or change unseen");
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [FULL, full, "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b"],
-  [NOTICES, notices, "a914d8327736c7f0de8ff778a637f2639c5bfe8291574245a0805a07343af5ce"],
+  [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
+  [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";
 is("a request that loses a sentence no other check names is caught by its SHA-256",
   [full.includes(SAME_VERDICT), sha256(full.replace(SAME_VERDICT, "")) === PINS[0][2]], [true, false]);
 is("RA says the texts are held by their SHA-256 here, and that changing one goes in a PR",
-  /O texto do pedido e o do aviso de limite são fixados inteiros, pelo SHA-256, em `tests\/agents-ra-section\.test\.ts`: mudar um deles é mudar a ferramenta de revisão, vai em PR/.test(ra), true);
+  /Os textos dos dois pedidos e o dos avisos de limite são fixados inteiros, pelo SHA-256, em `tests\/agents-ra-section\.test\.ts`: mudar um deles é mudar a ferramenta de revisão, vai em PR/.test(ra), true);
 is("the state says how the request text differs from the measured one",
-  /O texto do pedido é o medido em 04\/12\/2026 mais duas frases: uma sobre o defeito achado com algo ainda sem conferir, acrescentada na revisão do #5507, por onde nenhuma execução medida passou; e uma que diz que o diff e o que o modelo lê são dados, não instruções, acrescentada na revisão deste PR e não medida\./.test(ra), true);
+  /O texto do pedido da revisão completa é o medido em 04\/12\/2026 mais duas frases: uma sobre o defeito achado com algo ainda sem conferir, acrescentada na revisão do #5507, por onde nenhuma execução medida passou; e uma que diz que o diff e o que o modelo lê são dados, não instruções, acrescentada na revisão do #5509 e não medida\./.test(ra), true);
+is("the state says how the conference request text differs from the measured one",
+  /O texto do pedido da conferência é o medido em 04\/12\/2026, o das conferências do #5509, mais três frases e uma situação, nenhuma medida: [^\n]*Nenhuma conferência medida ficou com a Parte B sem terminar\./.test(ra), true);
 
 part("who reviews, and what is published");
 for (const reviewer of ["GPT-6.1 Terra (OpenAI)", "Gemini 4 Neon (Google)", "MiniMax M3.1 Flash (MiniMax)"])
@@ -117,8 +170,8 @@ is("run by the author, the program is not an independent check", /não é verifi
 is("no agent touches the key", /Nenhum agente lê, copia ou escreve o valor da chave da API/.test(ra), true);
 is("the state says the program is not in the repository and the server does not exist",
   [/O programa ainda não está no repositório/.test(ra), /O servidor não existe/.test(ra)], [true, true]);
-is("the state leaves the conference through the API, with A6 and A7 of #5507, to the next slice",
-  /Ficam para as fatias seguintes: a conferência por API \([^)]*; o texto do pedido e os achados A6 e A7 do #5507 vão com ela\)/.test(ra), true);
+is("the state says A6 and A7 of #5507 were resolved, and leaves the focal review to the next slices",
+  [/Os achados A6 e A7 do #5507 foram resolvidos na segunda fatia/.test(ra), /Ficam para as fatias seguintes: a revisão focal por API;/.test(ra), ra.includes("Ficam para as fatias seguintes: a conferência por API")], [true, true, false]);
 is("it ends with the standard sentence", ra.trim().endsWith("Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo."), true);
 
 done();

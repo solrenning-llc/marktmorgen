@@ -117,6 +117,8 @@ for (const [path, text] of [[CONFERENCE, conference], [OWNER_CONFERENCE, ownerCo
   is(`${path}: Parte A gives a PREEXISTENTE its situation, and the note rule leaves it out`,
     [partA.includes(PREEXISTING_LINE), partA.includes("\n- Fora os PREEXISTENTES, as notas das suas revisões que não apontam defeito do PR não são achados:")], [true, true]);
 }
+is("DC (b): a problem a review listed as already on the base is a finding with a situation, not a note (issue #5513)",
+  dc.includes('O problema que a revisão apontou como já existente na base (por exemplo, os PREEXISTENTES da revisão completa, por API, RA (c), ou pelo computador do dono) é achado do revisor e recebe uma situação, ANTERIOR quando houver a prova de (c): a marca "não é defeito" não serve para ele. Fora esses, a nota que, numa revisão, não aponta defeito do PR'), true);
 is(`${OWNER_CONFERENCE}: item 13 leaves the PREEXISTENTES out of the note rule`,
   ownerConference.includes('13. a marca "não é defeito" vale para toda nota que não aponta defeito do PR, fora os PREEXISTENTES da revisão completa (mudança 21):'), true);
 is(`${OWNER_CONFERENCE}: the change is listed`,

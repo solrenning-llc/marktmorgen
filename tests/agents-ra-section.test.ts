@@ -179,6 +179,12 @@ is("a run with no answer is published with the run record alone, saying there wa
 part("what it does not change, and what it does not prove");
 is("where a read-only review counts stays with DC", /Não muda em que PR a revisão só em leitura conta nem como os testes ficam provados/.test(ra), true);
 is("run by the author, the program is not an independent check", /não é verificação independente de quem o roda/.test(ra), true);
+is("until the server exists, the owner's order of 18h26 lets this session enqueue its own PR only when every condition passes, written on the PR",
+  [/até o servidor existir, é feito por ordem direta do dono\./.test(ra),
+   ra.includes("Não fique parado esperando por mim"),
+   /a própria sessão enfileira o PR que passa em todas as condições da FQ \(1\) e da DC \(j\), salvo a de quem enfileira,/.test(ra),
+   /cada condição conferida, a linha da DC \(l\) e essa ordem; o PR em que falte uma delas não é enfileirado por ela\./.test(ra),
+   /Quem enfileira, até o servidor existir, está em \(d\)\./.test(ra), ra.includes("; e quem enfileira.")], [true, true, true, true, true, false]);
 is("no agent touches the key", /Nenhum agente lê, copia ou escreve o valor da chave da API/.test(ra), true);
 is("the state says the program is not in the repository and the server does not exist",
   [/O programa ainda não está no repositório/.test(ra), /O servidor não existe/.test(ra)], [true, true]);

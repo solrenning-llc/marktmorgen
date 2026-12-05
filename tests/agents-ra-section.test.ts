@@ -102,9 +102,10 @@ is("a new model counts only after a test with the answer written first", /só pa
 is("every run is published, and none is repeated to change the result",
   [/Toda execução é publicada no PR, na ordem em que foi feita/.test(ra), /Nenhuma execução é repetida para trocar o resultado/.test(ra)], [true, true]);
 is("each run has a cost and turn ceiling", /tem teto de custo e de turnos em cada execução; sem teto, não roda/.test(ra), true);
-is("the cost ceiling is said to be a trigger that a call can pass, and the hard limit is the key's",
-  [/O teto de custo é o gatilho do aviso de limite: antes de cada chamada, o programa confere o gasto da execução e, se ele passou de 85% do teto, manda o aviso\./.test(ra),
-   /uma chamada pode passar do teto, e também a que responde ao aviso/.test(ra), /O limite duro de gasto é o da chave da API, posto pelo dono\./.test(ra)], [true, true, true]);
+is("both ceilings are said to be triggers that a call can pass, and the hard limit is the key's",
+  [/Os dois tetos são gatilhos do aviso de limite: antes de cada chamada, o programa confere o gasto e o número da chamada e manda o aviso se o gasto passou de 85% do teto de custo ou se é a última chamada pelo teto de turnos\./.test(ra),
+   /uma chamada pode passar do teto de custo; e, se o modelo ainda chamar uma ferramenta na resposta ao aviso, o programa manda mais uma chamada, sem ferramentas, que pode passar dos dois tetos\./.test(ra),
+   /O limite duro de gasto é o da chave da API, posto pelo dono: se a chave recusar uma chamada, a execução termina sem resposta e segue o que este item \(c\) diz da execução que não trouxe resposta\./.test(ra)], [true, true, true]);
 is("the reviewer's text whole, then the run record with the hashes and the call ids",
   [/o texto do revisor inteiro, sem nenhuma palavra mudada/.test(ra), /o SHA-256 do pedido enviado, o da resposta e o do programa, os identificadores das chamadas na API/.test(ra)], [true, true]);
 

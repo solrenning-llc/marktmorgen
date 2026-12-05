@@ -4,10 +4,12 @@
  *   - a request text is renamed, removed or loses a marker the program fills, or the sentences that demand its closing
  *     lines (an example alone demands nothing), while the rule still points at it;
  *   - the limit notices are removed, or the rule lets a run cut by a ceiling, out of format or ended in CONFERIR count;
+ *   - a request text or the notices change by a single character without the SHA-256 kept here changing with them;
  *   - the section loses the owner's words, one of the three measured reviewers, the rule that every run is published,
  *     or the plain statement of what was not measured and of what the author running the program does not prove.
  * Reads the files as they are; no network.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { done, is, part } from "./check";
 
@@ -58,13 +60,36 @@ is("RA links the limit notices", ra.includes(`[${NOTICES}](${NOTICES})`), true);
 is("full review: a verdict for a review cut after a defect was found, and for one cut before any",
   [/===== REVISÃO COMPLETA =====\n[^\n]*Se você já achou um defeito deste PR, o veredito é CHANGES mesmo sem ter conferido tudo, e o que faltou conferir vai no item 4\./.test(notices),
    /===== REVISÃO COMPLETA =====\n[^\n]*você não achou defeito deste PR, o veredito é CONFERIR e você nomeia o que faltou\./.test(notices)], [true, true]);
-is("conference: what was not decided is INDEFINIDO, and item 4 says what was not read",
-  /===== CONFERÊNCIA =====\n[^\n]*O achado que você não conseguiu decidir fica INDEFINIDO, e você diz o que faltou\. No item 4, diga o que ficou sem ler por causa deste limite\./.test(notices), true);
-is("a cut run, one out of format and a CONFERIR do not count, whatever the verdict",
-  /Não contam como revisão nem como conferência, qualquer que seja o veredito: a execução cortada, a que saiu do formato e a revisão completa que termina em CONFERIR/.test(ra), true);
-is("the findings of such a run still count as that reviewer's", /os achados que elas trouxerem continuam valendo como achados desse revisor \(ZA \(b\)\)/.test(ra), true);
-is("a cut run and a CONFERIR can be repeated, and the repetition is published",
-  /só se repete a que não trouxe resposta, a cortada \(com teto maior\), a que saiu do formato e a que terminou em CONFERIR \(depois de sanado o que impediu a leitura, ou com teto maior\), e a repetição também é publicada/.test(ra), true);
+is("conference: what was not decided is INDEFINIDO, an unfinished Parte B is never READY, and item 4 says what was not read",
+  /===== CONFERÊNCIA =====\n[^\n]*O achado que você não conseguiu decidir fica INDEFINIDO, e você diz o que faltou\. Se a Parte B ficou sem terminar, ela conta 1 em INDEFINIDOS, e você diz na Parte B o que faltou: o veredito não é READY\. No item 4, diga o que ficou sem ler por causa deste limite\./.test(notices), true);
+is("the conference request itself says an unfinished Parte B counts in INDEFINIDOS and is never READY",
+  [conference.includes("Se a Parte B ficou sem terminar, por causa desse limite ou de um arquivo que você não conseguiu ler, ela conta 1 em INDEFINIDOS, e você diz na Parte B o que faltou: uma conferência com a Parte B sem terminar nunca é READY."),
+   conference.includes("INDEFINIDOS, com a situação INDEFINIDO, mais 1 se a Parte B ficou sem terminar;")], [true, true]);
+is("the full-review request gives a verdict to a defect found with something left unchecked",
+  full.includes("Se você achou um defeito deste PR e algo verificável que o diff toca ficou sem conferir (um arquivo ou trecho que você não conseguiu ler, ou o limite de leitura), o veredito também é CHANGES, e o item 4 diz o que faltou."), true);
+is("a run that was cut, is out of format or says something was left unchecked does not count, whatever the verdict",
+  /Não contam como revisão nem como conferência, qualquer que seja o veredito: a execução cortada; a que saiu do formato; e a que diz que algo ficou sem conferir, isto é, a revisão completa que termina em CONFERIR, ou em CHANGES com algo que o diff toca ainda sem conferir, e a conferência com a Parte B sem terminar\./.test(ra), true);
+is("the findings of such a run still count as that reviewer's", /Os achados que elas trouxerem continuam valendo como achados desse revisor \(ZA \(b\)\)/.test(ra), true);
+is("such a run can be repeated, and the repetition is published",
+  /só se repete a que não trouxe resposta, a cortada \(com teto maior\), a que saiu do formato e a que disse que algo ficou sem conferir \(depois de sanado o que impediu a leitura, ou com teto maior\), e a repetição também é publicada/.test(ra), true);
+is("RA says why an unfinished Parte B counts in INDEFINIDOS, beside the findings DC (g) speaks of",
+  /mandam contar 1 em `INDEFINIDOS:` quando a Parte B fica sem terminar, além dos achados da Parte A de que fala a DC \(g\), para que essa resposta nunca seja READY/.test(ra), true);
+
+part("the three texts are held whole: no sentence can leave or change unseen");
+const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+const PINS: ReadonlyArray<readonly [string, string, string]> = [
+  [FULL, full, "c904d507697813a455cac275e3caed8c028dff73f37928c85a893ae74997720e"],
+  [CONFERENCE, conference, "250b484503d5611d909f0cd3f20c33cc6d2462173e237cf25a1066fd56c33e4e"],
+  [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
+];
+for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
+const SAME_VERDICT = "(só a palavra, a mesma do item 1)";
+is("a request that loses a sentence no other check names is caught by its SHA-256",
+  [full.includes(SAME_VERDICT), sha256(full.replace(SAME_VERDICT, "")) === PINS[0][2]], [true, false]);
+is("RA says the texts are held by their SHA-256 here, and that changing one goes in a PR",
+  /O texto de cada pedido e o dos avisos de limite é fixado inteiro, pelo SHA-256, em `tests\/agents-ra-section\.test\.ts`: mudar um deles é mudar a ferramenta de revisão, vai em PR/.test(ra), true);
+is("the state says how the request texts differ from the measured ones",
+  /Os textos dos dois pedidos são os medidos em 04\/12\/2026 mais três frases sobre a revisão que fica sem terminar/.test(ra), true);
 
 part("who reviews, and what is published");
 for (const reviewer of ["GPT-6.1 Terra (OpenAI)", "Gemini 4 Neon (Google)", "MiniMax M3.1 Flash (MiniMax)"])

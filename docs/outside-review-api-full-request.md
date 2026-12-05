@@ -15,7 +15,7 @@ Um problema que já acontecia antes deste PR com o mesmo efeito (inclusive em c�
 
 Veredito:
 - READY: você conferiu tudo o que o diff toca (código, chamadores, chamados, testes e regras aplicáveis) e não achou nenhum defeito deste PR. Nunca dê READY se algo verificável que o diff toca ficou sem conferir.
-- CHANGES: depois de conferir tudo o que o diff toca (não pare ao achar o primeiro problema), você achou pelo menos um defeito real deste PR, de qualquer gravidade. Preferência de estilo, nome ou melhoria opcional, sem cenário concreto de erro nem regra descumprida, não é defeito.
+- CHANGES: depois de conferir tudo o que o diff toca (não pare ao achar o primeiro problema), você achou pelo menos um defeito real deste PR, de qualquer gravidade. Se você achou um defeito deste PR e algo verificável que o diff toca ficou sem conferir (um arquivo ou trecho que você não conseguiu ler, ou o limite de leitura), o veredito também é CHANGES, e o item 4 diz o que faltou. Preferência de estilo, nome ou melhoria opcional, sem cenário concreto de erro nem regra descumprida, não é defeito.
 - CONFERIR: você não achou defeito deste PR, mas algo verificável que o diff toca ficou sem conferir porque você não conseguiu ler um arquivo ou trecho que existe no repositório nessa versão, ou porque o limite de leitura chegou antes, e você o nomeia. Esta revisão é estática: não rode testes, build, verificação de tipos nem código. A falta de testes rodados, de histórico do git e de acesso externo (GitHub, serviços ou dependências de fora do repositório) é esperada e não é motivo de CONFERIR: confira pelo código. Um arquivo apagado pelo diff é lido em base/.
 
 Responda em português, neste formato:

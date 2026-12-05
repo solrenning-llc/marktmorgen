@@ -117,6 +117,8 @@ for (const [path, text] of [[CONFERENCE, conference], [OWNER_CONFERENCE, ownerCo
   is(`${path}: Parte A gives a PREEXISTENTE its situation, and the note rule leaves it out`,
     [partA.includes(PREEXISTING_LINE), partA.includes("\n- Fora os PREEXISTENTES, as notas das suas revisões que não apontam defeito do PR não são achados:")], [true, true]);
 }
+is(`${OWNER_CONFERENCE}: item 13 leaves the PREEXISTENTES out of the note rule`,
+  ownerConference.includes('13. a marca "não é defeito" vale para toda nota que não aponta defeito do PR, fora os PREEXISTENTES da revisão completa (mudança 21):'), true);
 is(`${OWNER_CONFERENCE}: the change is listed`,
   ownerConference.includes('21. os problemas que o revisor listou como PREEXISTENTES na revisão completa (regra RA (c)) são achados dele, com a situação, e não levam a marca "não é defeito", como no pedido de conferência por API. Até esta mudança, a regra das notas os deixava sem situação, e eles não viravam ANTERIOR com a prova e a issue da regra DC (c) e (d) (issue #5511).'), true);
 

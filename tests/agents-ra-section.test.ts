@@ -185,7 +185,9 @@ is("until the server exists, the owner's order of 18h26 lets this session enqueu
    /é ordem posterior à FQ \(1\) e à CO \(f\) e prevalece sobre elas só nesse ponto/.test(ra),
    /a própria sessão enfileira o PR que passa em todas as outras condições da FQ \(1\) e da DC \(j\), conferidas na hora,/.test(ra),
    /o enfileiramento deixa de ser uma conferência feita de fora da família do autor/.test(ra),
-   /esse enfileiramento não passa pelo correio: a sessão confere o head na hora e o entrega à fila de merge do GitHub com esse head exato, e o comentário `fila #N @sha` no PR é o registro\./.test(ra),
+   /esse enfileiramento não passa pelo correio, mas guarda o que a CO \(f\) confere: a sessão só enfileira quando `list-queue` não mostra nenhum pedido de fila aberto nem tomada ativa, para não passar à frente de um pedido mais antigo nem enfileirar junto com outra sessão;/.test(ra)
+     && /contra o main e contra cada grupo da fila de integração do GitHub \(`refs\/heads\/gh-readonly-queue\/\*`\), como faz `claim-enqueue`, e não enfileira com conflito nem sem essa conferência feita;/.test(ra)
+     && /e entrega à fila de merge do GitHub o head exato conferido, com o comentário `fila #N @sha` no PR como registro\./.test(ra),
    ra.includes("que, pela FQ (1), não é do autor"),
    /cada condição conferida, a linha da DC \(l\) e essa ordem; o PR em que falte uma delas não é enfileirado por ela\./.test(ra),
    /Quem enfileira, até o servidor existir, está em \(d\)\./.test(ra), ra.includes("; e quem enfileira.")], [true, true, true, true, true, true, false, true, true, false]);

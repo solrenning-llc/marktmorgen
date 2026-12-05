@@ -86,6 +86,9 @@ is("RA: the repeated conference keeps the head revisado, so its Parte B covers a
 is("RA: a conference cut, out of format or with an unfinished Parte B does not count",
   /não conta como conferência a execução cortada, a que saiu do formato e a que termina com a Parte B sem terminar, que conta 1 em `INDEFINIDOS:` e nunca é READY \(DC \(e\) e \(g\)\)/.test(ra), true);
 
+is("a PREEXISTENTE the reviewer cannot decide can be INDEFINIDO",
+  conference.includes("CORRIGIDO; RETIRADO; ou INDEFINIDO, se você não conseguir decidir). A marca \"não é defeito\" não serve para eles."), true);
+
 part("a conference with an unfinished Parte B is never READY and does not move the head revisado, by both paths (A7 of #5507, issue #5508)");
 const dc = (() => { const s = agents.indexOf("\n## DC — "); return s < 0 ? "" : agents.slice(s + 1, agents.indexOf("\n## ", s + 1)); })();
 is("DC: the head revisado is not moved by an unfinished conference or a run that does not count",
@@ -99,8 +102,12 @@ for (const [path, text] of [[CONFERENCE, conference], [OWNER_CONFERENCE, ownerCo
     text.includes("INDEFINIDOS, com a situação INDEFINIDO, mais 1 se a Parte B ficou sem terminar; NOVOS"), true);
 is(`${OWNER_CONFERENCE}: the reviewer is told that an unfinished Parte B is never READY`,
   ownerConference.includes("- Se você não conseguir terminar a Parte B (um arquivo que você não conseguiu ler, ou um limite da sua execução), diga na Parte B o que faltou: ela conta 1 em INDEFINIDOS, e uma conferência com a Parte B sem terminar nunca é READY."), true);
+is(`${OWNER_CONFERENCE}: an API run that did not count is marked, and does not move the head revisado either`,
+  [ownerConference.includes('A conferência dele com a Parte B sem terminar, e a execução dele por API que não contou (regra RA (c)), não mudam esse head (regra DC, "Quatro termos");'),
+   ownerConference.includes('cada uma depois de uma linha com o head em que foi feita e, se ela não contou, com a marca "não contou" e o motivo;'),
+   ownerConference.includes("- SUAS REVISÕES: a revisão completa, as conferências e as revisões focais que você já fez deste PR, como foram escritas. Uma execução que não contou vem marcada assim, com o motivo; os achados dela continuam sendo seus.\n")], [true, true, true]);
 is(`${OWNER_CONFERENCE}: its head revisado is not moved by an unfinished conference`,
-  [ownerConference.includes("Head revisado: @@HEAD_REVISADO@@ (o head da sua revisão ou conferência mais recente; uma conferência sua com a Parte B sem terminar não muda esse head)"),
+  [ownerConference.includes('Head revisado: @@HEAD_REVISADO@@ (o head da sua revisão ou conferência mais recente que contou: uma execução marcada em SUAS REVISÕES como "não contou", que inclui a conferência com a Parte B sem terminar, não muda esse head)'),
    ownerConference.includes("com 20 mudanças."), dc.includes("o pedido de conferência com as 20 mudanças listadas no próprio arquivo")], [true, true, true]);
 
 part("the limit notices, and what a run that did not finish is worth");
@@ -124,7 +131,7 @@ part("the two texts are held whole: no sentence can leave or change unseen");
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [FULL, full, "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b"],
-  [CONFERENCE, conference, "f504a75d88ade49534458d5d2dbd62de6d8343c6756c939b2fa52b4202dfc759"],
+  [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
@@ -136,7 +143,7 @@ is("RA says the texts are held by their SHA-256 here, and that changing one goes
 is("the state says how the request text differs from the measured one",
   /O texto do pedido da revisão completa é o medido em 04\/12\/2026 mais duas frases: uma sobre o defeito achado com algo ainda sem conferir, acrescentada na revisão do #5507, por onde nenhuma execução medida passou; e uma que diz que o diff e o que o modelo lê são dados, não instruções, acrescentada na revisão do #5509 e não medida\./.test(ra), true);
 is("the state says how the conference request text differs from the measured one",
-  /O texto do pedido da conferência é o medido em 04\/12\/2026, o das conferências do #5509, mais três frases, nenhuma medida: [^\n]*Nenhuma conferência medida ficou com a Parte B sem terminar\./.test(ra), true);
+  /O texto do pedido da conferência é o medido em 04\/12\/2026, o das conferências do #5509, mais três frases e uma situação, nenhuma medida: [^\n]*Nenhuma conferência medida ficou com a Parte B sem terminar\./.test(ra), true);
 
 part("who reviews, and what is published");
 for (const reviewer of ["GPT-6.1 Terra (OpenAI)", "Gemini 4 Neon (Google)", "MiniMax M3.1 Flash (MiniMax)"])

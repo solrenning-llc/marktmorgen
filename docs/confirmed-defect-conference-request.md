@@ -24,7 +24,7 @@ Este é o texto que se envia ao revisor na conferência da regra DC de [AGENTS.m
 17. o pedido não diz mais que os testes rodam nas verificações automáticas: a prova dos testes é tratada à parte (regra DC, "Revisão só em leitura: os testes");
 18. na Parte A, a prova do ANTERIOR traz também o arquivo e a linha da base, e quem não apontou nenhum achado escreve "nenhum achado";
 19. o bloco SUAS REVISÕES traz também as revisões focais do revisor, como a de uma junção do main feita antes da resposta (regra DC (h)). O pedido não trata o head que juntou o main ou, no PR empilhado, o ramo de base: entre o head revisado e o head atual só há mudanças do autor;
-20. a Parte B que fica sem terminar (um arquivo que o revisor não conseguiu ler, ou um limite da execução) conta 1 em INDEFINIDOS, e a conferência nunca é READY (regra DC (e) e (g)); essa conferência não muda o head revisado (regra DC, "Quatro termos"). Até esta mudança, uma conferência com a Parte B sem terminar podia terminar em READY (issue #5508).
+20. a Parte B que fica sem terminar (um arquivo que o revisor não conseguiu ler, ou um limite da execução) conta 1 em INDEFINIDOS, e a conferência nunca é READY (regra DC (e) e (g)); essa conferência, e a execução por API que não contou (regra RA (c)), não mudam o head revisado (regra DC, "Quatro termos"), e a execução que não contou vem marcada em SUAS REVISÕES. Até esta mudança, uma conferência com a Parte B sem terminar podia terminar em READY (issue #5508).
 
 Fora essas mudanças, as definições das situações, as duas partes e as regras são as do piloto, palavra por palavra.
 
@@ -34,9 +34,9 @@ Fora essas mudanças, as definições das situações, as duas partes e as regra
 
 **Como preencher.** Cada marcador entre arrobas é trocado em todos os lugares em que aparece, de uma só passada, para que um texto colado não seja lido como marcador:
 - `@@PR@@`: o número do PR;
-- `@@HEAD_REVISADO@@`: o head da revisão ou da conferência mais recente deste revisor, com os 40 caracteres. A conferência dele com a Parte B sem terminar não muda esse head (regra DC, "Quatro termos");
+- `@@HEAD_REVISADO@@`: o head da revisão ou da conferência mais recente deste revisor, com os 40 caracteres. A conferência dele com a Parte B sem terminar, e a execução dele por API que não contou (regra RA (c)), não mudam esse head (regra DC, "Quatro termos");
 - `@@HEAD@@`: o head atual do PR, com os 40 caracteres. A pasta enviada ao revisor é esse commit, exportado do git. Se o autor não mudou nenhum arquivo, é o mesmo commit do head revisado;
-- `@@REVISOES@@`: a revisão completa, as conferências e, se houver, as revisões focais que este revisor já fez do PR, inteiras, como foram escritas, da mais antiga à mais nova, cada uma depois de uma linha com o head em que foi feita;
+- `@@REVISOES@@`: a revisão completa, as conferências e, se houver, as revisões focais que este revisor já fez do PR, inteiras, como foram escritas, da mais antiga à mais nova, cada uma depois de uma linha com o head em que foi feita e, se ela não contou, com a marca "não contou" e o motivo;
 - `@@RESPOSTA@@`: a resposta do autor desta rodada, inteira (regra DC (h)). Na segunda rodada, as duas respostas, a mais antiga primeiro;
 - `@@PRDIFF@@`: a saída de `git diff $(git merge-base origin/main <head revisado>) <head revisado>`. No PR empilhado, entra o ramo de base no lugar de `origin/main`;
 - `@@FIXDIFF@@`: a saída de `git diff <head revisado> <head atual>`. Se o autor não mudou nenhum arquivo, escreva no lugar dela: "vazio: o autor não mudou nenhum arquivo". Entre o head revisado e o head atual não há junção do main nem, no PR empilhado, do ramo de base (regra DC (h)). Se houver, este pedido não serve: antes dele, o revisor faz a revisão focal da junção, e o head revisado passa a ser o dela.
@@ -51,12 +51,12 @@ Não acesse a internet, o GitHub nem nenhum site: trabalhe só com os arquivos d
 Você é o revisor independente de um pull request do repositório público https://github.com/solrenning-llc/marktmorgen. Esta é uma conferência: você já fez a revisão completa do PR, reproduzida abaixo com as conferências e as revisões focais que você já fez, se houver. Depois dela, o autor respondeu a cada achado e, se foi o caso, fez uma correção.
 
 PR: #@@PR@@
-Head revisado: @@HEAD_REVISADO@@ (o head da sua revisão ou conferência mais recente; uma conferência sua com a Parte B sem terminar não muda esse head)
+Head revisado: @@HEAD_REVISADO@@ (o head da sua revisão ou conferência mais recente que contou: uma execução marcada em SUAS REVISÕES como "não contou", que inclui a conferência com a Parte B sem terminar, não muda esse head)
 Head atual: @@HEAD@@
 O que está nesta pasta: o repositório inteiro no head atual. Você tem ferramentas só de leitura. A pasta não tem o histórico do git.
 
 Abaixo você recebe quatro blocos:
-- SUAS REVISÕES: a revisão completa, as conferências e as revisões focais que você já fez deste PR, como foram escritas.
+- SUAS REVISÕES: a revisão completa, as conferências e as revisões focais que você já fez deste PR, como foram escritas. Uma execução que não contou vem marcada assim, com o motivo; os achados dela continuam sendo seus.
 - RESPOSTA DO AUTOR: a classificação que o autor deu a cada achado (A1, A2, ...) e o que ele mudou.
 - DIFF DO PR: o que o PR mudava no head revisado (da base para o head revisado).
 - DIFF DA CORREÇÃO: o que mudou depois (do head revisado para o head atual).

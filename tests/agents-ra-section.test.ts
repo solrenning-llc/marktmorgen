@@ -108,7 +108,17 @@ is(`${OWNER_CONFERENCE}: an API run that did not count is marked, and does not m
    ownerConference.includes("- SUAS REVISÕES: a revisão completa, as conferências e as revisões focais que você já fez deste PR, como foram escritas. Uma execução que não contou vem marcada assim, com o motivo; os achados dela continuam sendo seus.\n")], [true, true, true]);
 is(`${OWNER_CONFERENCE}: its head revisado is not moved by an unfinished conference`,
   [ownerConference.includes('Head revisado: @@HEAD_REVISADO@@ (o head da sua revisão ou conferência mais recente que contou: uma execução marcada em SUAS REVISÕES como "não contou", que inclui a conferência com a Parte B sem terminar, não muda esse head)'),
-   ownerConference.includes("com 20 mudanças."), dc.includes("o pedido de conferência com as 20 mudanças listadas no próprio arquivo")], [true, true, true]);
+   ownerConference.includes("com 21 mudanças."), dc.includes("o pedido de conferência com as 21 mudanças listadas no próprio arquivo")], [true, true, true]);
+
+part("the PREEXISTENTES of a full review are findings with a situation, by both paths (issue #5511)");
+const PREEXISTING_LINE = '- Os problemas que você listou como PREEXISTENTES na revisão completa também são achados seus: dê a cada um a sua linha, com a situação (ANTERIOR, com o arquivo e a linha da base; ABERTO, se a conferência mostrar que foi o PR que o criou; CORRIGIDO; RETIRADO; ou INDEFINIDO, se você não conseguir decidir). A marca "não é defeito" não serve para eles.\n';
+for (const [path, text] of [[CONFERENCE, conference], [OWNER_CONFERENCE, ownerConference]] as const) {
+  const partA = text.slice(text.indexOf("Parte A. Decida"), text.indexOf("Parte B. Revise"));
+  is(`${path}: Parte A gives a PREEXISTENTE its situation, and the note rule leaves it out`,
+    [partA.includes(PREEXISTING_LINE), partA.includes("\n- Fora os PREEXISTENTES, as notas das suas revisões que não apontam defeito do PR não são achados:")], [true, true]);
+}
+is(`${OWNER_CONFERENCE}: the change is listed`,
+  ownerConference.includes('21. os problemas que o revisor listou como PREEXISTENTES na revisão completa (regra RA (c)) são achados dele, com a situação, e não levam a marca "não é defeito", como no pedido de conferência por API. Até esta mudança, a regra das notas os deixava sem situação, e eles não viravam ANTERIOR com a prova e a issue da regra DC (c) e (d) (issue #5511).'), true);
 
 part("the limit notices, and what a run that did not finish is worth");
 const notices = readFileSync(NOTICES, "utf8");

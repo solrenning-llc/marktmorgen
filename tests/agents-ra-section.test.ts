@@ -184,12 +184,14 @@ is("both requests with tests say that a run writing or copying any file in head/
    conferenceTests.includes("rode-o sem usar write_files nem copy_from_other_tree (os arquivos que o próprio teste cria enquanto roda não contam): uma execução que usa um deles em head/, mesmo para um arquivo novo (por exemplo, um apelido em tests/aliases/, que muda o que o teste importa), é uma sonda, não o teste do head"),
    fullTests.includes("Ao rodar em base/ o teste do PR, não use write_files e copie para base/ só os arquivos de teste que o PR acrescenta ou muda"),
    conferenceTests.includes("Ao rodar em base/ um teste da correção, não use write_files e copie para base/ só os arquivos de teste que a correção acrescenta ou muda")], [true, true, true, true]);
-is("the conference request: a wrong assertion the correction created or changed is a Parte B defect, and a right one is compared with the reviewed head's code",
-  [conferenceTests.includes("A asserção errada que a correção criou ou mudou é defeito da Parte B."),
-   conferenceTests.includes("rodando em head/ o teste como ele está, com os outros arquivos que a correção mudou voltados à versão do head revisado por write_files (os arquivos que a correção só acrescentou ficam, porque run_test não apaga arquivo; se um deles puder mudar o resultado e a leitura não decidir, a Parte B fica sem terminar)"),
-   conferenceTests.includes("A asserção certa que falha em head/ e não falhava do mesmo modo nessa sonda é defeito da Parte B, mesmo que o teste já falhasse em outra asserção; a que falha do mesmo modo em head/ e na sonda mostra um defeito do código que já existia no head revisado, e não é defeito da Parte B:"),
+is("the conference request: each failing assertion is compared with the reviewed head, as the test was there and, for a new right assertion, with its code",
+  [conferenceTests.includes("(1) Se o teste existia no head revisado, rode-o como ele era ali, numa sonda com os arquivos que a correção mudou, o teste inclusive, voltados à versão do head revisado por write_files: a verificação que já falhava do mesmo modo ali, com a mesma expectativa (mesmo que a correção só tenha mudado o texto ou o rótulo da asserção), não é defeito da Parte B."),
+   conferenceTests.includes("(2) A asserção sem correspondente no head revisado (nova, ou com outra expectativa) é defeito da Parte B se ela, ou a preparação do teste de que ela depende, está errada"),
+   conferenceTests.includes("rode em head/ o teste como ele está, com só os outros arquivos que a correção mudou voltados à versão do head revisado: se ela falha do mesmo modo nessa sonda, o defeito do código já existia no head revisado e não é da Parte B; se não, é."),
+   conferenceTests.includes("(3) Toda outra asserção que falha em head/ e não falhava do mesmo modo no head revisado é defeito da Parte B, mesmo que o teste já falhasse em outra asserção"),
+   conferenceTests.includes("Os arquivos que a correção só acrescentou ficam nas sondas, porque run_test não apaga arquivo; se um deles puder mudar o resultado e a leitura não decidir, a Parte B fica sem terminar."),
    conferenceTests.includes("ou a correção a criou ou a mudou"),
-   conferenceTests.includes("Um teste que a correção toca e que falha em head/ é defeito da Parte B.")], [true, true, true, false, false]);
+   conferenceTests.includes("Um teste que a correção toca e que falha em head/ é defeito da Parte B.")], [true, true, true, true, true, false, false]);
 is("the full request: a test that could not run is also left unchecked in a CHANGES",
   fullTests.includes("um teste dos arquivos que o diff toca que você não conseguiu rodar em head/, ou o limite de leitura), o veredito também é CHANGES"), true);
 is("RA: where it counts, and for whom",
@@ -201,7 +203,8 @@ is("RA: the record lists every test run, and the tests are not an independent ch
   [ra.includes("O registro de cada execução, de (c), lista também cada teste rodado"), ra.includes("Os testes passam pelo programa da sessão do autor (d): não são verificação independente de quem o roda, e o CI roda no PR só os testes que os jobs dele rodam (item 1 de \"Revisão só em leitura: os testes\"), não todo teste que o revisor pode rodar."),
    ra.includes("o CI roda os mesmos testes no PR"),
    ra.includes("o teste que uma correção acrescenta ou muda prova o RED também sobre o head revisado"),
-   ra.includes("em comentários de anexo publicados logo depois do registro, o conteúdo inteiro de cada arquivo escrito pelo revisor e a saída que ele recebeu de cada execução")], [true, true, false, true, true]);
+   ra.includes("(se um arquivo que a correção só acrescentou, e que fica na cópia, puder mudar o resultado, essa execução não vale como prova, e vale outra sonda)"),
+   ra.includes("em comentários de anexo publicados logo depois do registro, o conteúdo inteiro de cada arquivo escrito pelo revisor e a saída que ele recebeu de cada execução")], [true, true, false, true, true, true]);
 is("the state says what was measured with tests, and that it is one PR",
   [ra.includes("A revisão com testes de (e) foi medida em 05/12/2026 numa mudança da ferramenta do correio"), ra.includes("É uma medição de um PR, não uma estatística"),
    ra.includes("Os textos medidos com testes são os de (e)"), ra.includes("sem nova medição: o `.py` roda com `python3`, e não mais com `python3 -I`")], [true, true, true, true]);
@@ -214,7 +217,7 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
   [FULL_TESTS, fullTests, "711a50c64e8337c12b285ca49e75d7c1f52788626bb9c5a56c6e69f7b84fd19a"],
-  [CONFERENCE_TESTS, conferenceTests, "4d9a44a4523e5ebdc08469ef4f43aa00d6947139967cff990cb9d29f2c3151a7"],
+  [CONFERENCE_TESTS, conferenceTests, "3e6a397e2998585e3d5212b9b9c1130642ce78c49967949403a8db0f62b22dbf"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";

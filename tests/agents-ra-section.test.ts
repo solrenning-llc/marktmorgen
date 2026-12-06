@@ -170,24 +170,26 @@ is("RA: how a test is run",
   [ra.includes("- numa cópia descartável, feita para cada execução e apagada depois;"),
    ra.includes("- como um usuário sem privilégios do contêiner, que não lê as pastas da sessão;"),
    ra.includes("- num espaço de rede vazio, sem acesso a nenhum site, à API nem ao proxy;"),
-   ra.includes("- sem nenhuma variável de ambiente da sessão: só um `PATH` fixo do sistema, `HOME` e `TMPDIR` apontados para a própria cópia e `LANG=C.UTF-8`; e com limite de tempo de 10 minutos;"),
+   ra.includes("- sem nenhuma variável de ambiente da sessão: o processo começa só com um `PATH` fixo do sistema, `HOME` e `TMPDIR` apontados para a própria cópia e `LANG=C.UTF-8`, e o executor de `tests/` acrescenta, dentro dele, as variáveis sintéticas de `tests/test-config.mjs`, como no CI; e com limite de tempo de 10 minutos;"),
    ra.includes("- com o comando escolhido pelo programa pelo nome do arquivo, nunca escrito pelo modelo:"),
    ra.includes("um `.py`, com `python3`, como o CI roda os `scripts/test_*.py`"), ra.includes("python3 -I`.")], [true, true, true, true, true, true, false]);
 is("RA: a run that writes or copies any file in head/ is a probe, RED copies only the PR's test files and needs the assertion of the defect, and an unrun test with a defect is CHANGES that does not count",
   [ra.includes("- os testes que o revisor rodou no head sem nenhum arquivo escrito ou copiado por ele na cópia (no registro, \"nenhum\" entre os arquivos trocados, os novos e os copiados; os arquivos que o próprio teste cria enquanto roda não contam)"),
    ra.includes("a execução em que o revisor escreve ou copia qualquer arquivo no head, mesmo um arquivo novo (por exemplo, um apelido em `tests/aliases/`, que muda o que o teste importa), é uma sonda, não o teste do head;"),
    ra.includes("- vale como a prova de RED o teste do PR rodado em base/ sem nenhum arquivo escrito pelo revisor e com só os arquivos de teste que o PR acrescenta ou muda"),
-   ra.includes("quando o revisor diz a asserção que falhou e por que ela é a do defeito que o PR descreve; se o teste não chega a rodar sobre o código antigo, o erro não vale como prova, e vale uma sonda que mostre o defeito"),
-   ra.includes("deixa a revisão em CONFERIR (ou em CHANGES, quando ele também achou defeito, com o teste que faltou nomeado)")], [true, true, true, true, true]);
+   ra.includes("quando o revisor diz a asserção que falhou e por que ela é a do defeito que o PR descreve; o teste que uma correção acrescenta ou muda prova o RED também sobre o head revisado"), ra.includes("se o teste não chega a rodar sobre o código antigo, o erro não vale como prova, e vale uma sonda que mostre o defeito, como nesse mesmo item 2;"),
+   ra.includes("deixa a revisão em CONFERIR (ou em CHANGES, quando ele também achou defeito, com o teste que faltou nomeado)")], [true, true, true, true, true, true]);
 is("both requests with tests say that a run writing or copying any file in head/ is a probe, and copy only the PR's test files to base/",
   [fullTests.includes("rode-o sem usar write_files nem copy_from_other_tree (os arquivos que o próprio teste cria enquanto roda não contam): uma execução que usa um deles em head/, mesmo para um arquivo novo (por exemplo, um apelido em tests/aliases/, que muda o que o teste importa), é uma sonda, não o teste do head"),
    conferenceTests.includes("rode-o sem usar write_files nem copy_from_other_tree (os arquivos que o próprio teste cria enquanto roda não contam): uma execução que usa um deles em head/, mesmo para um arquivo novo (por exemplo, um apelido em tests/aliases/, que muda o que o teste importa), é uma sonda, não o teste do head"),
    fullTests.includes("Ao rodar em base/ o teste do PR, não use write_files e copie para base/ só os arquivos de teste que o PR acrescenta ou muda"),
    conferenceTests.includes("Ao rodar em base/ um teste da correção, não use write_files e copie para base/ só os arquivos de teste que a correção acrescenta ou muda")], [true, true, true, true]);
-is("the conference request: each failing assertion is compared, and one that fails because of the correction is a Parte B defect",
-  [conferenceTests.includes("rode em head/ o teste como ele está, com os outros arquivos que a correção mudou voltados à versão do head revisado por write_files (os arquivos que a correção só acrescentou ficam, porque run_test não apaga arquivo; diga se algum deles pode mudar o resultado). A asserção que falha em head/ e não falhava do mesmo modo nessa sonda é defeito da Parte B, mesmo que o teste já falhasse em outra asserção"),
+is("the conference request: a wrong assertion the correction created or changed is a Parte B defect, and a right one is compared with the reviewed head's code",
+  [conferenceTests.includes("A asserção errada que a correção criou ou mudou é defeito da Parte B."),
+   conferenceTests.includes("rodando em head/ o teste como ele está, com os outros arquivos que a correção mudou voltados à versão do head revisado por write_files (os arquivos que a correção só acrescentou ficam, porque run_test não apaga arquivo; se um deles puder mudar o resultado e a leitura não decidir, a Parte B fica sem terminar)"),
+   conferenceTests.includes("A asserção certa que falha em head/ e não falhava do mesmo modo nessa sonda é defeito da Parte B, mesmo que o teste já falhasse em outra asserção; a que falha do mesmo modo em head/ e na sonda mostra um defeito do código que já existia no head revisado, e não é defeito da Parte B:"),
    conferenceTests.includes("ou a correção a criou ou a mudou"),
-   conferenceTests.includes("Um teste que a correção toca e que falha em head/ é defeito da Parte B.")], [true, false, false]);
+   conferenceTests.includes("Um teste que a correção toca e que falha em head/ é defeito da Parte B.")], [true, true, true, false, false]);
 is("the full request: a test that could not run is also left unchecked in a CHANGES",
   fullTests.includes("um teste dos arquivos que o diff toca que você não conseguiu rodar em head/, ou o limite de leitura), o veredito também é CHANGES"), true);
 is("RA: where it counts, and for whom",
@@ -196,8 +198,10 @@ is("RA: where it counts, and for whom",
 is("RA: what stays with DC",
   ra.includes("Continuam como na DC: os PRs de dinheiro, imposto, cobrança, custo, segurança e apagamento de dados, em que a revisão com testes não foi medida; os PRs que mudam o que decide quais testes o CI roda (item 4 de \"Revisão só em leitura: os testes\"); o MiniMax M3.1 Flash, não medido com testes; e a revisão focal, que também não foi medida com testes."), true);
 is("RA: the record lists every test run, and the tests are not an independent check",
-  [ra.includes("O registro de cada execução, de (c), lista também cada teste rodado"), ra.includes("Os testes passam pelo programa da sessão do autor (d): não são verificação independente de quem o roda"),
-   ra.includes("em comentários de anexo publicados logo depois do registro, o conteúdo inteiro de cada arquivo escrito pelo revisor e a saída que ele recebeu de cada execução")], [true, true, true]);
+  [ra.includes("O registro de cada execução, de (c), lista também cada teste rodado"), ra.includes("Os testes passam pelo programa da sessão do autor (d): não são verificação independente de quem o roda, e o CI roda no PR só os testes que os jobs dele rodam (item 1 de \"Revisão só em leitura: os testes\"), não todo teste que o revisor pode rodar."),
+   ra.includes("o CI roda os mesmos testes no PR"),
+   ra.includes("o teste que uma correção acrescenta ou muda prova o RED também sobre o head revisado"),
+   ra.includes("em comentários de anexo publicados logo depois do registro, o conteúdo inteiro de cada arquivo escrito pelo revisor e a saída que ele recebeu de cada execução")], [true, true, false, true, true]);
 is("the state says what was measured with tests, and that it is one PR",
   [ra.includes("A revisão com testes de (e) foi medida em 05/12/2026 numa mudança da ferramenta do correio"), ra.includes("É uma medição de um PR, não uma estatística"),
    ra.includes("Os textos medidos com testes são os de (e)"), ra.includes("sem nova medição: o `.py` roda com `python3`, e não mais com `python3 -I`")], [true, true, true, true]);
@@ -210,7 +214,7 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
   [FULL_TESTS, fullTests, "711a50c64e8337c12b285ca49e75d7c1f52788626bb9c5a56c6e69f7b84fd19a"],
-  [CONFERENCE_TESTS, conferenceTests, "5b349fa55b27aeddb69ffd2d66a0b06448b48feceabffd6edefb56b3129f0a32"],
+  [CONFERENCE_TESTS, conferenceTests, "4d9a44a4523e5ebdc08469ef4f43aa00d6947139967cff990cb9d29f2c3151a7"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";

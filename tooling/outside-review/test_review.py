@@ -38,12 +38,15 @@ def shaped(lines):
     stream's first event, object, created, choices and a choice's index and delta) filled where a test leaves them out, so a
     test is about what it names: the strict reader (#5536) fails any event without them. Every number is kept as written."""
     first, out = {}, []
+    def once(pairs):
+        if len({k for k, _ in pairs}) < len(pairs): raise ValueError("a key twice")
+        return dict(pairs)
     for ln in lines:
         if not (isinstance(ln, (bytes, bytearray)) and ln.startswith(b"data: {")): out.append(ln); continue
         raw = []
         keep = lambda t: raw.append(t) or f"\0num{len(raw) - 1}\0"
-        try: d = json.loads(ln[6:], parse_float=keep, parse_int=keep, parse_constant=keep)
-        except ValueError: out.append(ln); continue
+        try: d = json.loads(ln[6:], parse_float=keep, parse_int=keep, parse_constant=keep, object_pairs_hook=once)
+        except ValueError: out.append(ln); continue   # a line a test wrote out of form (not JSON, a key twice) goes as it is
         if not isinstance(d, dict): out.append(ln); continue
         if d.get("error") is None:   # an error event may come bare; its choices are filled as any other's
             for k, v in (("id", "gen-t"), ("model", "m"), ("provider", "p")):
@@ -1646,6 +1649,72 @@ try:
         try: got = try_(lambda: review.make_trees(repo, head, base, dest_))
         finally: os.mkdir = real_mkdir
         checkf(f"a Ctrl-C right after {which_}/ is made leaves nothing behind", lambda: (str(got).startswith("raised KeyboardInterrupt"), os.path.exists(dest_)), (True, False))
+
+    print("corrections of the conferences of #5536 (20 of these checks failed on the code before them; the rest guard the same findings)")
+    # Terra A1: a key twice in one object is no reply this program can read: the later cost never replaces the earlier one.
+    r_, got = over_network([[line_(ok_ev()), (b'data: {"id": "gen-s", "object": "chat.completion.chunk", "created": 1, "model": "m", "provider": "p", '
+                                               b'"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"cost": 0.90, "cost": 0.01}}\n'), b"data: [DONE]\n"]],
+                           lambda r: raises(lambda: r.call(1)))
+    checkf("a key twice in one object fails the call, its cost marked unknown", lambda: ("the key \"cost\" twice in one object" in (got or ""), r_.cost_unknown), (True, True))
+    # Terra A2 and Gemini N2: the failure keeps both ids that differ, at their longest, and the line.
+    r_, got = over_network([[line_(ok_ev(id="a" * 300)), line_(ok_ev(id="b" * 300)), b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
+    checkf("a failure keeps both ids that differ, 300 characters each, and the line", lambda: ("b" * 300 in (got or ""), "the line:" in (got or "")), (True, True))
+    r_, got = over_network([[line_({"usage": "bad", "error": {"code": 500, "message": "m" * 300}})]], lambda r: raises(lambda: r.call(1)), max_turns=1)
+    checkf("a long API error in an event out of shape keeps the API's error and the shape problem", lambda: ("m" * 300 in (got or ""), "usage is not an object" in (got or "")), (True, True))
+    # Terra N9: a reasoning detail whose type is not a text, in an error event, never hides the API's error.
+    r_, got = over_network([[line_({"choices": [{"index": 0, "delta": {"reasoning_details": [{"type": [], "index": 0}]}}], "error": {"code": 429, "message": "Rate limited"}})]],
+                           lambda r: raises(lambda: r.call(1)))
+    checkf("a reasoning detail of type [] in an error event never hides the error, and marks the cost unknown",
+           lambda: ("Rate limited" in (got or ""), "not in the stream's shape" in (got or ""), r_.cost_unknown), (True, True, True))
+    # Terra N11: a block's signature comes once; a second one fails the call, never joined to the first.
+    sig_ = {"type": "reasoning.encrypted", "data": "z", "signature": "signed-value", "index": 0}
+    r_, got = over_network([[line_(ok_ev(choices=[{"index": 0, "delta": {"reasoning_details": [sig_]}}])),
+                             line_(ok_ev(choices=[{"index": 0, "delta": {"reasoning_details": [{"type": "reasoning.encrypted", "signature": "signed-value", "index": 0}]}}])),
+                             line_(stop_ev), b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
+    checkf("a second signature in one reasoning block fails the call", lambda: "a reasoning block brings its signature twice" in (got or ""), True)
+    # Terra N13 and Gemini N5: a value of another type fails the call, an empty one included.
+    for name_, ev_ in [("choices false", ok_ev(choices=False)), ("choices 0", ok_ev(choices=0)), ("choices {}", ok_ev(choices={})), ('choices ""', ok_ev(choices="")),
+                       ("reasoning details 0", ok_ev(choices=[{"index": 0, "delta": {"reasoning_details": 0}}])),
+                       ("tool calls {}", ok_ev(choices=[{"index": 0, "delta": {"tool_calls": {}}}])),
+                       ("a function []", ok_ev(choices=[{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c", "type": "function", "function": []}]}}])),
+                       ("a choice index false", ok_ev(choices=[{"index": False, "delta": {}}]))]:
+        r_, got = over_network([[line_(ev_), line_(stop_ev), b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
+        checkf(f"the stream fails on {name_}", lambda: "does not read" in (got or ""), True)
+    # Gemini N5: a zero cost out of range (0e20) fails at once: the text of its reply is never kept.
+    r_ = None
+    def zero_e20(r):
+        try: r.call(1)
+        except (ValueError, SystemExit, RuntimeError): pass
+        return r.last_text
+    r_, got = over_network([[line_(ok_ev(choices=[{"index": 0, "delta": {"content": "leaked answer"}}])),
+                             b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"cost": 0e20}}\n', b"data: [DONE]\n"]], zero_e20)
+    checkf("a cost of 0e20 fails the call, and the reply's text is never kept", lambda: (got, r_.cost_unknown), ("", True))
+    # Gemini N1: a reasoning block with another id is another block, even at the same index, type and format.
+    two_ = [{"type": "reasoning.summary", "summary": "s1", "format": "openai-responses-v1", "id": "rs_1", "index": 0},
+            {"type": "reasoning.summary", "summary": "s2", "format": "openai-responses-v1", "id": "rs_2", "index": 0}]
+    r_, got = over_network([[line_(ok_ev(choices=[{"index": 0, "delta": {"reasoning_details": [x]}}])) for x in two_] + [line_(stop_ev), b"data: [DONE]\n"]],
+                           lambda r: r._call())
+    checkf("two reasoning blocks at the same index with two ids are read as two blocks", lambda: [b.get("id") for b in got["reasoning"]], ["rs_1", "rs_2"])
+    # Terra A3 and Gemini N3: search finds a link by the real path of the folder it searches, however the path is written.
+    os.makedirs(os.path.join(trees, "head/ln/real")); real_open(os.path.join(trees, "head/ln/real/f.ts"), "w").write("needle\n")
+    os.symlink("real", os.path.join(trees, "head/ln/alias")); real_open(os.path.join(trees, "head/ln/alias_real.ts"), "w").write("needle\n")
+    os.makedirs(os.path.join(trees, "head/ln/a")); os.symlink("real", os.path.join(trees, "head/ln/ab"))
+    tl = review.Tools(trees, "the PR's code")
+    for glob_ in ("head/ln/./alias/", "head//ln/alias/", "head/ln/real/../alias/"):
+        checkf(f"a search through a link written as {glob_} is refused", lambda: tl.search("needle", glob_).startswith("error:"), True)
+    checkf("a search of head/./ln/ names the links it did not search", lambda: '"head/ln/alias" -> "real"' in tl.search("needle", "head/./ln/"), True)
+    checkf("a wildcard after a link's name searches the files it matches", lambda: '"head/ln/alias_real.ts":1:needle' in tl.search("needle", "head/ln/alias*"), True)
+    checkf("a wildcard after a folder's name names the link it did not search", lambda: '"head/ln/ab" -> "real"' in tl.search("needle", "head/ln/a*"), True)
+    shutil.rmtree(os.path.join(trees, "head/ln"))
+    # Terra N10 and Gemini N4: the note of the links is short, and a result with it stays within the size limit.
+    os.makedirs(os.path.join(trees, "head/big/t"))
+    for i in range(40): real_open(os.path.join(trees, f"head/big/f{i}.txt"), "w").write(("match " + "x" * 90 + "\n") * 40)
+    for i in range(30): os.symlink("t" * 1 + "/" + "y" * 200, os.path.join(trees, "head/big/" + f"l{i:02d}" + "z" * 200))
+    tl = review.Tools(trees, "the PR's code")
+    res_ = tl.search("match", "head/big/")
+    checkf("a search with many matches and many links stays within the size limit, naming how many links", lambda: (len(res_) <= review.MAX_TOOL_CHARS, "30 link(s)" in res_, "more (list_dir shows them)" in res_), (True, True, True))
+    checkf("a search with no match and many links is short", lambda: len(tl.search("nothing-here", "head/big/")) < 1_200, True)
+    shutil.rmtree(os.path.join(trees, "head/big"))
 
     print("the arguments")
     err = io.StringIO()

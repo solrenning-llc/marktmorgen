@@ -115,8 +115,8 @@ decimal, each cost read as the API wrote it, with no rounding at all, so none mo
 The run is then recorded as cut by `budget` or by `turns`. A reply cut by its length that came with tool calls, on any
 turn, the concluding one included, ends the run there, recorded as cut by `tokens`: its calls, which may be cut too, are never run. A negative cost, however tiny, is no cost:
 the run stops, its cost marked possibly incomplete, as for a cost with more than 100 decimal places or of US$ 10^15
-or more, which no real cost has, a zero included. A later usage with only token counts keeps the cost already read, and an error that
-comes with an id or a cost keeps them. Token counts are summed only as whole numbers below 10^15. The body of an HTTP
+or more, which no real cost has, a zero included. A second usage in one reply, even with token counts only, fails the call (the
+stream's shape, below), and an error event in that shape that comes with an id or a cost keeps them. Token counts are summed only as whole numbers below 10^15. The body of an HTTP
 error is read up to 600 bytes, never whole. If the model still calls a tool after the notice, the calls
 are refused, and one more call is sent with no tools, which counts as one more turn. Not when the API ended the reply that
 called them for an abnormal reason (a content filter, an error, no end reason) or cut it by its length: its calls may be

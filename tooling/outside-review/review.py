@@ -48,6 +48,7 @@ TREE_NAMES = ("head", "base")
 MAX_TOOL_CHARS = 60_000      # one result
 MAX_ROUND_CHARS = 150_000    # all the results of one round
 MAX_LINE_CHARS = 1_500       # one matching line of a search
+LINK_NOTE_CHARS = 900        # the note of a search that names the links it did not search
 PART_BYTES = 50_000          # one part of a line read with read_file's line_part
 SEARCH_SECONDS = 120         # one search
 BLOCKS = ("SUAS REVISÕES", "RESPOSTA DO AUTOR", "DIFF DO PR", "DIFF DA CORREÇÃO")
@@ -418,15 +419,32 @@ class Tools:
         if not pattern: return "error: empty pattern"
         fixed = re.split(r"[*?\[]", glob)[0]
         # A path with no wildcard must exist itself; with one, the folder before the wildcard must.
-        probe = fixed if (fixed == glob or fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
+        # The folder before a wildcard, never a file or a link whose name starts the wildcard (#5536, Gemini).
+        probe = fixed if (fixed == glob or fixed.endswith("/")) else os.path.dirname(fixed)
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
-        through = [l for l in self.links if (probe.rstrip("/") + "/").startswith(l + "/")]
-        if through: return (f"error: {probe} goes through the link {json.dumps(through[0])} (to {json.dumps(self.links[through[0]])}), which "
-                            "search does not follow; search the path it leads to")
-        skipped = sorted(l for l in self.links if l.startswith(probe.rstrip("/") + "/"))
-        note = ("" if not skipped else f"\n[not searched: {len(skipped)} link(s) in this path, which search does not follow: "
-                + ", ".join(f"{json.dumps(l)} -> {json.dumps(self.links[l])}" for l in skipped[:20]) + (", ..." if len(skipped) > 20 else "")
-                + ". read_file and list_dir follow them; search the paths they lead to.]")
+        # The path as the system finds it ("d/./x" and "d//x" are "d/x"): it goes through a link when its real path differs
+        # (#5536, Terra).
+        # (Within this function "cut" is a local name, so short_ cuts a text here.)
+        short_ = lambda t, n: t if len(t) <= n else t[:n] + "..."
+        plain_ = os.path.normpath(os.path.join(self.root, probe))
+        rel_ = os.path.relpath(plain_, self.root)
+        if os.path.realpath(plain_) != os.path.join(os.path.realpath(self.root), rel_):
+            through = next((l for l in sorted(self.links) if (rel_ + "/").startswith(l + "/")), rel_)
+            return (f"error: {short_(probe, 300)} goes through the link {short_(json.dumps(through), 300)} (to {short_(json.dumps(self.links.get(through, '')), 300)}), "
+                    "which search does not follow; search the path it leads to")
+        skipped = sorted(l for l in self.links if l.startswith(rel_ + "/"))
+        # The note is kept within LINK_NOTE_CHARS, inside the room the matching lines leave (MAX_TOOL_CHARS - 1,000), so a
+        # result with it never passes the size limit (#5536, Terra).
+        note = ""
+        if skipped:
+            shown_ = []
+            for l in skipped:
+                item = f"{short_(json.dumps(l), 120)} -> {short_(json.dumps(self.links[l]), 120)}"
+                if sum(len(x) + 2 for x in shown_) + len(item) > LINK_NOTE_CHARS - 300: break
+                shown_.append(item)
+            left_ = len(skipped) - len(shown_)
+            note = (f"\n[not searched: {len(skipped)} link(s) in this path, which search does not follow: " + ", ".join(shown_)
+                    + (f", and {left_} more (list_dir shows them)" if left_ else "") + ". read_file and list_dir follow them; search the paths they lead to.]")
         # The output of git grep is read as bytes, a piece at a time, and never past the size limit, so a search with a
         # huge output takes no more memory or time than the result it shows; git grep is then stopped. -z ends the file
         # name and the line number with a NUL, so a name holding ":" or a line break is read whole, and no line break is
@@ -463,7 +481,7 @@ class Tools:
                     row = (f"{json.dumps(name[0].decode('utf-8', 'surrogateescape'))}:{num[0].decode()}:{text}"
                            + (" [long line cut at 1,500 characters: read_file shows more of it]" if cut else "")
                            + (" [bytes that are not valid UTF-8 are shown as U+FFFD, one per byte]" if odd else ""))
-                    if used + len(row) + 1 > MAX_TOOL_CHARS - 1_000: more = True; break
+                    if used + len(row) + 1 > MAX_TOOL_CHARS - 1_000 - len(note): more = True; break
                     out.append(row); used += len(row) + 1
             finally:
                 timer.cancel()
@@ -637,6 +655,19 @@ def _no_constant(name):
     raise ValueError(f"{name} is not a JSON number")
 
 
+def _one_each(pairs):
+    """A JSON object with each key once: a key sent twice (two costs, say) is no reply this program can read (#5536, Terra)."""
+    d = {}
+    for k, v in pairs:
+        if k in d: raise ValueError(f"the key {cut(json.dumps(k), 100)} twice in one object")
+        d[k] = v
+    return d
+
+
+# What a check of the stream's shape may raise, on any value the API may send: each is a reply this program does not read.
+SHAPE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, RecursionError)
+
+
 def _keys(where, d, allowed, needed=frozenset()):
     if not isinstance(d, dict): raise ValueError(f"{where} is not an object")
     extra, missing = set(d) - allowed, set(needed) - set(d)
@@ -665,10 +696,12 @@ def _take_event(d, r, state):
     err = d.get("error")
     if err is None: return _check_and_take(d, r, state)
     try: _check_and_take(d, r, state); problem = ""
-    except ValueError as e:
-        r["meta"] = r["incomplete"] = True; problem = f"; the same event is not in the stream's shape: {e}"
+    except SHAPE_ERRORS as e:
+        r["meta"] = r["incomplete"] = True; problem = f"; the same event is not in the stream's shape: {type(e).__name__}: {cut(str(e), 600)}"
     code = err.get("code") if isinstance(err, dict) else None
-    msg = f"API error in stream: {cut(json.dumps(err, default=str), 400)}{problem}"
+    try: shown = cut(json.dumps(err, default=str), 400)
+    except SHAPE_ERRORS: shown = "(an error this program cannot show)"
+    msg = f"API error in stream: {shown}{problem}"
     if isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
     raise RuntimeError(msg)
 
@@ -685,13 +718,13 @@ def _check_and_take(d, r, state):
     if "object" in d and d["object"] != "chat.completion.chunk": raise ValueError(f"the event's object is {cut(str(d['object']), 100)}")
     if "created" in d: _whole("the event's created", d["created"])
     for k in ("service_tier", "system_fingerprint"): _text(f"the event's {k}", d.get(k))
-    choices = d.get("choices") or []
+    choices = d.get("choices", [])   # only an error event may come without them (EVENT_NEEDS)
     if not isinstance(choices, list) or len(choices) > 1: raise ValueError("the event's choices are not a list of at most one choice")
     pieces = []   # what this event adds, taken only once all of it is checked
     finish = None
     for ch in choices:
         _keys("a choice", ch, CHOICE_KEYS, CHOICE_NEEDS)
-        if ch["index"] != 0 or isinstance(ch["index"], bool): raise ValueError("a choice's index is not 0")
+        if type(ch["index"]) is not int or ch["index"] != 0: raise ValueError("a choice's index is not 0")
         if ch.get("logprobs") is not None: raise ValueError("a choice has logprobs")
         finish = _text("the end reason", ch.get("finish_reason"), empty=False)
         _text("the provider's end reason", ch.get("native_finish_reason"))
@@ -701,12 +734,13 @@ def _check_and_take(d, r, state):
         if delta.get("refusal") is not None: raise ValueError("the model sent a refusal")
         content = _text("a delta's content", delta.get("content"), short=False) or ""
         said = _text("a delta's reasoning", delta.get("reasoning"), short=False) or ""
-        details = delta.get("reasoning_details") or []
-        calls = delta.get("tool_calls") or []
+        # A null list is no list; any other value that is not a list (false, 0, {} or "") is not in the shape.
+        details = [] if delta.get("reasoning_details") is None else delta["reasoning_details"]
+        calls = [] if delta.get("tool_calls") is None else delta["tool_calls"]
         if not isinstance(details, list) or not isinstance(calls, list): raise ValueError("a delta's reasoning details or tool calls are not a list")
         for x in details:
             _keys("a reasoning detail", x, DETAIL_KEYS, {"type", "index"})
-            if x["type"] not in DETAIL_TYPES: raise ValueError(f"a reasoning detail of type {cut(str(x['type']), 100)}")
+            if not isinstance(x["type"], str) or x["type"] not in DETAIL_TYPES: raise ValueError(f"a reasoning detail of type {cut(str(x['type']), 100)}")
             _whole("a reasoning detail's index", x["index"])
             _text("a reasoning detail's id", x.get("id"), empty=False); _text("a reasoning detail's format", x.get("format"), empty=False)
             for k in ("text", "summary", "data", "signature"): _text(f"a reasoning detail's {k}", x.get(k), short=False)
@@ -714,7 +748,7 @@ def _check_and_take(d, r, state):
             _keys("a tool call", c, CALL_KEYS, {"index"})
             _whole("a tool call's index", c["index"])
             if c.get("type") not in (None, "function"): raise ValueError("a tool call's type is not function")
-            fn = c.get("function") or {}
+            fn = {} if c.get("function") is None else c["function"]
             _keys("a tool call's function", fn, FUNCTION_KEYS)
             _text("a tool call's id", c.get("id"), empty=False); _text("a tool call's name", fn.get("name"), empty=False)
             _text("a tool call's arguments", fn.get("arguments"), short=False)
@@ -733,7 +767,7 @@ def _check_and_take(d, r, state):
         cost = usage.get("cost")
         # The cost as the API wrote it, in decimal (parse_float), within a range the API's costs never leave (#5526, #5529).
         if isinstance(cost, bool) or not isinstance(cost, (decimal.Decimal, int)) or cost < 0 or \
-                (isinstance(cost, decimal.Decimal) and (cost.as_tuple().exponent < -100 or (cost and cost.adjusted() >= 15))) or \
+                (isinstance(cost, decimal.Decimal) and (cost.as_tuple().exponent < -100 or cost.adjusted() >= 15)) or \
                 (isinstance(cost, int) and cost >= 10**15):
             raise ValueError("the usage's cost is not a number of dollars in range")
     # The order of the pieces: after the end reason, nothing more is said; a second end reason is the same one.
@@ -750,15 +784,22 @@ def _check_and_take(d, r, state):
             last = blocks[-1] if blocks else None
             if last is not None and (last["index"], last["type"], last.get("format")) == key and (x.get("id") is None or last.get("id") in (None, x["id"])):
                 block = last
-            elif any((b["index"], b["type"], b.get("format")) == key for b in blocks):
+            # A block with another id is another block, even at the same index, type and format (#5536, Gemini).
+            elif any((b["index"], b["type"], b.get("format")) == key and (x.get("id") is None or b.get("id") in (None, x["id"])) for b in blocks):
                 raise ValueError("a reasoning block went on after another one started")
             else:
                 block = {k: x[k] for k in ("type", "index", "format") if x.get(k) is not None}; blocks.append(block)
             if x.get("id") is not None: block["id"] = x["id"]
-            for k in ("text", "summary", "data", "signature"):
+            # Text and summary stream in pieces; opaque data and a signature come once in a block, whole (as both reviewers
+            # sent them), so a second one is not joined to the first (#5536, Terra).
+            for k in ("text", "summary"):
                 if x.get(k): block[k] = block.get(k, "") + x[k]
+            for k in ("data", "signature"):
+                if x.get(k) is not None:
+                    if k in block: raise ValueError(f"a reasoning block brings its {k} twice")
+                    block[k] = x[k]
         for c in calls:
-            fn = c.get("function") or {}
+            fn = c.get("function") or {}   # checked above: an object, or null
             if c["index"] == len(calls_now):
                 if not c.get("id") or not fn.get("name") or c.get("type") != "function":
                     raise ValueError("a new tool call does not come with its id, its type and its name")
@@ -862,10 +903,10 @@ class Run:
                     if state["done"]: raise ValueError("data after the stream's end mark")
                     payload = line[5:][1:] if line[5:].startswith(" ") else line[5:]
                     if payload == "[DONE]": state["done"] = True; continue
-                    try: d = json.loads(payload, parse_float=decimal.Decimal, parse_constant=_no_constant)
-                    except ValueError as e: raise ValueError(f"a stream line that is not JSON ({e})") from None
+                    try: d = json.loads(payload, parse_float=decimal.Decimal, parse_constant=_no_constant, object_pairs_hook=_one_each)
+                    except (ValueError, RecursionError) as e: raise ValueError(f"a stream line that is not JSON ({e})") from None
                     _take_event(d, r, state)
-                except ValueError as e:
+                except SHAPE_ERRORS as e:
                     # Something arrived that this program cannot read: it may have been paid for, and whatever came after
                     # it, a cost included, is never read, so the reply's cost is at best a lower bound.
                     # The line goes into the failure as it came (cut), so what the reply said there is not lost.
@@ -957,7 +998,9 @@ class Run:
             self.stop(r, turn, tool_choice, f"FAILED: HTTP {e.code}: {detail}" + ("" if refused else
                       ": the provider may have started, and billed, a generation whose cost was never read"), empty_may_bill=not refused)
         except (OSError, RuntimeError, http.client.HTTPException, ValueError) as e:
-            why = f"{type(e).__name__}: {str(e)[:200]}"
+            # Long enough for a failure of the stream's shape whole: its reason, both values that differ (at most
+            # MAX_META_CHARS each) and the line, cut (#5536, Terra).
+            why = f"{type(e).__name__}: {str(e)[:1500]}"
             # Whatever broke (the stream, or writing the log), what came is recorded once (settle), and the run stops:
             # the request is never sent again, even when the cost of what came was read.
             if r.get("accounted") or self.has_data(r): self.stop(r, turn, tool_choice, f"FAILED: {why}: the reply broke, so the request is not sent again")

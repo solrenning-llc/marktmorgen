@@ -1138,7 +1138,7 @@ try:
     checkf("search shows the CR that ends a file it cannot read again", lambda: got, "head/cr4.txt:1:needle\r")
     os.remove(os.path.join(trees, "head/cr4.txt"))
 
-    print("corrections of the full reviews of #5526 (each check failed on the code before it)")
+    print("corrections of the full reviews of #5526 (each check failed on the code before it, but the one that a comment file that differs is still never written over, which guards what was right before)")
     out = os.path.join(tmp, "out")
     # Terra, ALTO: a negative cost is refused, never summed.
     s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": -10}, {"text": final_full, "cost": 0.9}], "n5526a")
@@ -1198,6 +1198,17 @@ try:
     open(os.path.join(trees, "head/nul.txt"), "wb").write(b"a\0b\nneedle\n")
     checkf("search finds a line in a file that has a NUL byte", lambda: t.search("needle", "head/nul.txt"), "head/nul.txt:2:needle")
     os.remove(os.path.join(trees, "head/nul.txt"))
+
+    print("corrections of the first conferences of #5526 (each check failed on the code before it)")
+    # Terra A2 and Gemini N1: a reply cut by its length with tool calls on the concluding turn ends the run as cut too.
+    s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.9},
+                                               {"text": "half of a finding", "calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01, "finish": "length"},
+                                               {"text": final_full, "cost": 0.01}], "n5526h")
+    checkf("a reply cut by its length with tool calls on the concluding turn ends the run as cut, with no more call",
+           lambda: (s["ended"], s["turns"], s["forced_conclusion"]), ("tokens", 2, False))
+    # Terra A7: exactly 85% of a ceiling whose float product rounds below it sends no notice.
+    s = run(["full", "--head", head] + [a if a != "1" else "0.29" for a in common], [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.2465}, {"text": final_full, "cost": 0.01}], "n5526i")
+    checkf("exactly 85% of a ceiling of US$ 0.29 sends no notice", lambda: s["ended"], "natural")
 
     print("the arguments")
     err = io.StringIO()

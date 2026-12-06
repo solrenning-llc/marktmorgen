@@ -24,7 +24,7 @@
 # over an existing file: if any of these is already there, it is refused, and a new run takes a new label.
 # --fake <file> replays canned replies (a JSON list of {"text", "calls": [{"name", "args"}], "cost", "finish"}) with no
 # network call, for the tests and for a rehearsal.
-import argparse, hashlib, http.client, json, math, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, decimal, hashlib, http.client, json, math, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 # Run as a script, the program reads its own file once and runs those very bytes, so the code that runs is the code its
 # SHA-256 names, even if the file changed between Python's load and this read.
@@ -512,6 +512,7 @@ class Run:
         self.a, self.request, self.tools, self.log, self.fake = a, request, tools, log, fake
         self.decls, self.table = tools.declarations(), tools.table()
         self.tot = {"prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0}
+        self.spent = decimal.Decimal(0)   # the same costs, summed in decimal, for the ceiling: no float rounding moves it
         self.gens = []
         self.served = self.provider = None
         self.last_text = ""   # the last answer the reviewer wrote (text with no tool call), kept if the run fails after it
@@ -653,7 +654,7 @@ class Run:
             if not math.isfinite(self.tot["cost"] + float(cost)):
                 self.cost_unknown = True
                 raise SystemExit("FAILED: the reply's cost makes the sum overflow: the spending cap cannot be applied")
-            self.tot["cost"] += float(cost)
+            self.tot["cost"] += float(cost); self.spent += decimal.Decimal(repr(float(cost)))
             r["costed"] = True
         finally:
             # The partial text and calls of a cut reply are kept here, marked as dropped: never taken for an answer.
@@ -789,7 +790,9 @@ class Run:
         # each pass of the loop is one turn more, and the turn at the ceiling ends it.
         while True:
             turn = self.turn = self.turn + 1
-            by_budget, by_turns = self.tot["cost"] > 0.85 * a.budget, turn >= a.max_turns   # "passed 85%" (RA (c))
+            # "Passed 85%" (RA (c)), summed and compared in decimal, so no float rounding moves it (#5526, Terra A7).
+            by_budget = self.spent > decimal.Decimal("0.85") * decimal.Decimal(repr(float(a.budget)))
+            by_turns = turn >= a.max_turns
             last = by_budget or by_turns
             if last:
                 # After a request for the form, the notice goes in the same message: two user messages never follow each other.
@@ -808,7 +811,7 @@ class Run:
                 self.finish = r["finish"]; final = self.last_text; ended = "stopped"; break
             # A reply cut by its length that came with tool calls may have cut a call or the text before it: its calls are
             # never run, and the run ends there as cut by tokens; its text, if any, is the answer, still not counted (#5526, Terra).
-            if not last and r["finish"] == "length" and r["calls"]:
+            if r["finish"] == "length" and r["calls"]:   # also on the concluding turn (#5526, Terra A2 and Gemini N1)
                 if r["text"].strip(): self.last_text, self.last_in_messages = r["text"], False
                 self.finish = r["finish"]; final = self.last_text; ended = "tokens"; break
             if empty(r):

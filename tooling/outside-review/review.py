@@ -24,7 +24,7 @@
 # over an existing file: if any of these is already there, it is refused, and a new run takes a new label.
 # --fake <file> replays canned replies (a JSON list of {"text", "calls": [{"name", "args"}], "cost", "finish"}) with no
 # network call, for the tests and for a rehearsal.
-import argparse, decimal, hashlib, http.client, json, math, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, decimal, errno, hashlib, http.client, json, math, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 # Run as a script, the program reads its own file once and runs those very bytes, so the code that runs is the code its
 # SHA-256 names, even if the file changed between Python's load and this read.
@@ -73,6 +73,7 @@ PROGRAM_SHA256 = sha256(globals()["_PROGRAM_BYTES"] if "_PROGRAM_BYTES" in globa
 # are joined and a lone half becomes U+FFFD, so the answer can always be written, and its SHA-256 is of the bytes written.
 whole = lambda t: t.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 GIT = shutil.which("git") or "git"
+RECORD_ROOM = 4 << 20   # the room reserved for a run's record: far more than any record takes
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree: no .gitattributes in it
 # The context the costs are summed in: precise enough for every cost within its range (account), and any rounding is an error.
 EXACT = decimal.Context(prec=300, traps=[decimal.Inexact, decimal.Rounded, decimal.InvalidOperation, decimal.Overflow])
@@ -664,7 +665,9 @@ class Run:
         if r["text"].strip() and (not r["calls"] or tool_choice == "none"): self.last_text, self.last_in_messages = r["text"], False
         for k in ("prompt_tokens", "completion_tokens"):
             v = usage.get(k)
-            if isinstance(v, int) and not isinstance(v, bool) and v >= 0: self.tot[k] += v   # never a float: 1e308 twice is infinity
+            # A whole number below 10**15, like a cost: never a float (1e308 twice is infinity) and never one so long that the
+            # record could not be written (#5529, Terra and Gemini).
+            if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10**15: self.tot[k] += v
         cost = usage.get("cost")
         try:
             # A reply accepted by the server that brought no generation data at all (no text, call, id, usage,
@@ -687,11 +690,13 @@ class Run:
             # The sum is exact (EXACT traps any rounding), so a cost is kept within a range the API's costs never leave:
             # at most 100 decimal places and below US$ 10**15, so no sum of them can overflow either (#5526, Gemini). Out of
             # it, it is no cost (#5529, Terra).
+            # A zero is held to the same range: 0e-500 is no cost either (#5529, Terra and Gemini).
             exact = decimal.Decimal(exact)
-            if exact and (exact.as_tuple().exponent < -100 or exact.adjusted() >= 15):
+            if exact.as_tuple().exponent < -100 or exact.adjusted() >= 15:
                 self.cost_unknown = True
                 raise SystemExit("FAILED: the reply's cost is out of any real range: the spending cap cannot be applied")
-            self.tot["cost"] += float(cost); self.spent = EXACT.add(self.spent, exact)
+            spent = EXACT.add(self.spent, exact)   # summed first: a failure here changes neither total
+            self.tot["cost"] += float(cost); self.spent = spent
             r["costed"] = True
         finally:
             # The partial text and calls of a cut reply are kept here, marked as dropped: never taken for an answer.
@@ -941,8 +946,19 @@ def main(argv=None):
     if taken: raise SystemExit(f"{taken[0]} already exists: a run never writes over another run's files; use another label or folder")
     # The label is taken at once, atomically: the record is created empty, and a second run with the same label, even
     # one started at the same moment, is refused before it writes anything.
-    try: os.close(os.open(out + "-run.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+    try: fd = os.open(out + "-run.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     except FileExistsError: raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
+    # The record's room is reserved now, before anything is paid for: the record is written into it at the end, so a disk
+    # that fills during the run still takes it (#5529, Terra). With no room, the run is refused here.
+    try:
+        try: os.posix_fallocate(fd, 0, RECORD_ROOM)
+        except OSError as e:
+            if e.errno not in (errno.EOPNOTSUPP, errno.EINVAL): raise
+            for _ in range(RECORD_ROOM // (1 << 20)): os.write(fd, bytes(1 << 20))   # a filesystem with no fallocate
+    except OSError as e:
+        os.close(fd); os.remove(out + "-run.json")
+        raise SystemExit(f"no room for the run's record ({e}): the run was not started")
+    os.close(fd)
     made, trees_made, run, interrupt = [out + "-run.json"], False, None, None
     # A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is raised
     # then: the record of a run that sent a request is never left empty by it (#5526, Terra). Before that, it interrupts
@@ -1037,9 +1053,10 @@ def main(argv=None):
                    **({"answer_text": answer_kept} if answer_kept is not None else {})}
         # The record is made whole before it is written. If the disk refuses it (a full disk), the whole record is
         # printed, so it can be saved by hand as <label>-run.json and published (#5529, Terra).
+        # It is written into the room reserved when the label was taken, never opened as a new file, and then cut to its size.
         record = json.dumps(summary, indent=1, allow_nan=False)
         try:
-            with open(out + "-run.json", "w", encoding="utf-8") as f: f.write(record)
+            with open(out + "-run.json", "r+b") as f: f.write(record.encode("utf-8")); f.truncate()
         except OSError as e:
             print("RECORD (save as " + os.path.basename(out) + "-run.json):\n" + record)
             raise SystemExit(f"FAILED: {out}-run.json could not be written ({e}): it is incomplete; the whole record was printed above")

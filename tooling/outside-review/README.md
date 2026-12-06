@@ -106,8 +106,8 @@ decimal, each cost read as the API wrote it, with no rounding at all, so none mo
 The run is then recorded as cut by `budget` or by `turns`. A reply cut by its length that came with tool calls, on any
 turn, the concluding one included, ends the run there, recorded as cut by `tokens`: its calls, which may be cut too, are never run. A negative cost, however tiny, is no cost:
 the run stops, its cost marked possibly incomplete, as for a cost with more than 100 decimal places or of US$ 10^15
-or more, which no real cost has. A later usage with only token counts keeps the cost already read, and an error that
-comes with an id or a cost keeps them. Token counts are summed only as whole numbers. The body of an HTTP
+or more, which no real cost has, a zero included. A later usage with only token counts keeps the cost already read, and an error that
+comes with an id or a cost keeps them. Token counts are summed only as whole numbers below 10^15. The body of an HTTP
 error is read up to 600 bytes, never whole. If the model still calls a tool after the notice, the calls
 are refused, and one more call is sent with no tools, which counts as one more turn.
 
@@ -139,7 +139,9 @@ is already there, the run is refused, and a new run takes a new `--label`.
   file, the record holds the answer in `answer_text`, which `publish.py` then publishes; a file already there is never
   written over.
 
-If the record itself cannot be written (a full disk), the whole record is printed, to be saved by hand as
+The record's room (4 MiB) is reserved when the label is taken, before anything is paid for, and the record is
+written into it at the end, so a disk that fills during the run still takes it; with no room, the run is refused at
+once. If the record still cannot be written, the whole record is printed, to be saved by hand as
 `<label>-run.json`, and the run fails saying the file is incomplete. A log that cannot be closed (its last lines could not be written: a full disk) does not stop the record either: the
 trees are removed, the record is written, and `failure` says the log may lack its last lines.
 

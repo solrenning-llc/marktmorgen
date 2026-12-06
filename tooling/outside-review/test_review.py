@@ -1229,7 +1229,7 @@ try:
     # Terra A1: a record the disk refuses is printed whole, and the run says run.json is incomplete.
     real_open = builtins.open
     def full_disk_record(path, mode="r", *x, **k):
-        if str(path).endswith("n5529a-run.json") and "w" in mode: raise OSError(28, "No space left on device")
+        if str(path).endswith("n5529a-run.json") and ("w" in mode or "+" in mode): raise OSError(28, "No space left on device")
         return real_open(path, mode, *x, **k)
     fake = os.path.join(tmp, "n5529a-fake.json"); json.dump([{"text": final_full, "cost": 0.01}], open(fake, "w"))
     printed = io.StringIO(); review.open = full_disk_record
@@ -1276,6 +1276,25 @@ try:
     # Gemini A9: a reply of only spaces before a refusal was generation data: its cost is unknown.
     r_, got = over_network([[line_({"choices": [{"delta": {"content": " "}}]}), line_({"error": {"code": 429, "message": "x"}})]], lambda r: raises(lambda: r.call(1)))
     checkf("a reply of only spaces before a refusal leaves the cost unknown", lambda: (r_.cost_unknown, "unknown" in (got or "")), (True, True))
+
+    print("corrections of the first conferences of #5529 (each check failed on the code before it)")
+    # Terra A1: the record's room is reserved when the label is taken, so a disk that fills during the run still takes it.
+    def full_disk_new(path, mode="r", *x, **k):
+        if str(path).endswith("n5529h-run.json") and "w" in mode: raise OSError(28, "No space left on device")
+        return real_open(path, mode, *x, **k)
+    review.open = full_disk_new
+    try: try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "n5529h"))
+    finally: del review.open
+    checkf("a disk full at the end still takes the record, written into the room reserved at the start",
+           lambda: (json.loads(real_open(os.path.join(tmp, "out", "n5529h-run.json"), encoding="utf-8").read())["ended"], os.path.getsize(os.path.join(tmp, "out", "n5529h-run.json")) < 100000), ("natural", True))
+    # Terra N8 and Gemini N2: a token count of 4,300 digits is not summed, so the record can always be written.
+    huge = [line_({"id": "gen-h", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
+            line_({"usage": {"prompt_tokens": 10 ** 4299 * 9, "cost": 0.01}}), b"data: [DONE]\n"]
+    r_, got = over_network([list(huge), list(huge)], lambda r: (r.call(1), r.call(2)))
+    checkf("token counts of 4,300 digits are not summed, and the totals stay writable", lambda: (r_.tot["prompt_tokens"], len(json.dumps(r_.tot)) < 200), (0, True))
+    # Terra N9 and Gemini N3: a zero with 500 decimal places is out of range too.
+    s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": "0e-500"}, {"text": final_full, "cost": "0.01"}], "n5529i")
+    checkf("a zero cost with 500 decimal places stops the run as out of range", lambda: (s["ended"], "real range" in (s["failure"] or ""), s["cost_complete"]), ("failed", True, False))
 
     print("the arguments")
     err = io.StringIO()

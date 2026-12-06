@@ -1487,6 +1487,29 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
      Boolean(id96) && /não segura esta sessão/.test(r.out) && /e esta sessão, pela fila própria/.test(r.out) && !/claim-enqueue não entrega o pedido\./.test(r.out), r.out);
   run(["release-pr", "--as", "Claude 2", "--pr", "70"], { ...m70, ...own });
   run(["cancel-enqueue", "--as", "Claude 2", id96 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // The own-queue session is told it can take its request when the request is the first open one of the queue, not now
+  // regardless of an older request or a take in progress (#5535, GPT-6.1 Terra N1).
+  is("request-enqueue tells the own-queue session it takes the request when it is the first open one of the queue",
+     /e esta sessão, pela fila própria \(CO \(f\)\): ela pode pegar este pedido com claim-enqueue quando ele for o primeiro pedido aberto da fila/.test(r.out), r.out);
+  // The own-queue request-enqueue does not read the queue's history again after writing the request (#5535, GPT-6.1 Terra
+  // N9): it makes no more `git show` reads than a sister session's request-enqueue, which does not weigh the own queue.
+  {
+    const binShow = join(T, "bin-show96"), logShow = join(T, "shows96.log");
+    mkdirSync(binShow, { recursive: true });
+    const realGit96 = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(binShow, "git"), `#!/bin/sh\nif [ "$1" = show ]; then echo show >> ${JSON.stringify(logShow)}; fi\nexec ${JSON.stringify(realGit96)} "$@"\n`, { mode: 0o755 });
+    const counted = (env) => {
+      writeFileSync(logShow, "");
+      const rr = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...env, PATH: `${binShow}:${process.env.PATH}` });
+      const idc = /registrado: (\S+)/.exec(rr.out)?.[1];
+      const n = readFileSync(logShow, "utf8").split("\n").filter(Boolean).length;
+      run(["cancel-enqueue", "--as", "Claude 2", idc ?? "x", "--reason", "fim do caso"], { ...m70, ...env });
+      return { n, ok: Boolean(idc), out: rr.out };
+    };
+    const ownReads = counted(own), sisterReads = counted(as("c2"));
+    is("the own-queue request-enqueue reads the queue's history no more than a sister session's",
+       ownReads.ok && sisterReads.ok && ownReads.n > 0 && ownReads.n <= sisterReads.n, JSON.stringify([ownReads.n, sisterReads.n]));
+  }
   // The stalled-queue warning reads the PR's commits once for all the families, and not again once the warning of the
   // block was sent (#5530, GPT-6.1 Terra: seven fetches per family-less branch at every watch round).
   g(["checkout", "-q", "-B", "pr85", M], P); const H85 = commit("f85.txt", "85\n", "pr85");

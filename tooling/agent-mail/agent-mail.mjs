@@ -2511,7 +2511,8 @@ async function main(argv) {
         if (pedeFilaPropria) {
           const noPr = excluidas.includes("claude-2") || revisoresFila.includes("claude-2") ? new Set() : revisoresNoPr(o.pr, o.sha);
           // Um HOLD, ou o CLAIMED de outra família ou de outra sessão, faz o claim-enqueue desta sessão esperar (#5535, Terra).
-          const pedidoNovo = pedidos("fila").find((x) => x.id === novoId) ?? { tipo: "fila", sessao: SESSAO_FILA_PROPRIA };
+          // O pedido acaba de ser gravado por esta sessão, a da fila própria: não se relê o histórico para sabê-lo (#5535, Terra N9).
+          const pedidoNovo = { tipo: "fila", sessao: SESSAO_FILA_PROPRIA };
           propria = excluidas.includes("claude-2") ? "não: a família foi excluída neste pedido"
             : revisoresFila.includes("claude-2") ? "não: a família revisou este head pelo correio"
             : noPr === null ? "NÃO CONFERIDO agora (as revisões escritas no PR não puderam ser lidas); o claim-enqueue confere"
@@ -2519,7 +2520,7 @@ async function main(argv) {
             : marcaSeguraFila(marca, o.de, pedidoNovo) ? `agora não: o PR está com ${marca.acao} de ${marca.por}, e o claim-enqueue espera até ele ser liberado` : "sim";
         }
         console.log(`${tipo === "fila" ? "podem enfileirar (sem o autor, quem revisou este head pelo correio e os excluídos; confira revisões feitas fora do correio)" : "podem revisar"}: ${podem.join(", ") || (propria === "sim" || propria.startsWith("agora não") ? "nenhuma outra família" : "NENHUMA família; peça ao coordenador")}`);
-        if (propria === "sim") console.log("e esta sessão, pela fila própria (CO (f)): ela pode pegar este pedido com claim-enqueue; nenhuma outra sessão da família pode");
+        if (propria === "sim") console.log("e esta sessão, pela fila própria (CO (f)): ela pode pegar este pedido com claim-enqueue quando ele for o primeiro pedido aberto da fila (claim-enqueue entrega um de cada vez, o mais antigo primeiro, e espera a tomada em curso); nenhuma outra sessão da família pode");
         else if (propria) console.log(`esta sessão pode pegar este pedido pela fila própria (CO (f))? ${propria}`);
         if (commits.desconhecidas.size) console.log(`sem família conhecida (confira à mão e use --exclude): ${[...commits.desconhecidas].join(", ")}`);
       }

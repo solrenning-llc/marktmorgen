@@ -1399,6 +1399,32 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   is("after the own-queue session released its request, its own watch warns that the queue stalls on it",
      r.ok && fAviso2.stdout.trim().split("\n").pop() !== '"nenhum"' && fAviso2.status === 0, r.out + fAviso2.stdout + fAviso2.stderr);
   run(["cancel-enqueue", "--as", "Claude 2", id79 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // The stalled-queue warning names only who claim-enqueue would let take the request (#5525, GPT-6.1 Terra N6 and N7):
+  // with a verdict of the family on the head in the PR, the own-queue session is not said to be able to take it ...
+  const avisoDe = (quem, env) => {
+    const fa = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada(${JSON.stringify(quem)}, new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`],
+      { env: { ...base, ...m70, ...env }, encoding: "utf8" });
+    try { return JSON.parse(fa.stdout.trim().split("\n").pop()); } catch { return fa.stdout + fa.stderr; }
+  };
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 1, Claude 3, Claude 4, Claude 5, Claude 6, Claude 7, Codex", "--text", "fila #70"], { ...m70, ...own });
+  const id80 = /registrado: (\S+)/.exec(r.out)?.[1];
+  let w = avisoDe("Claude 2 Y", { ...as("c2"), FAKE_COMMENTS: v70 });
+  // The warning is dated in the future, which read leaves out, so it is read from the mailbox's history.
+  const gravado = g(["log", "-p", "correio"], join(T, "mail70.git"));
+  is("with the family's verdict on the head in the PR, the sister session's warning does not say the own-queue session can take it",
+     Boolean(id80) && typeof w === "object" && gravado.includes(`(${id80}): nenhuma família com cota pode`) && !gravado.includes(`(${id80}): nenhuma outra família`), JSON.stringify(w));
+  run(["cancel-enqueue", "--as", "Claude 2", id80 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // ... and a family that is the author by the PR's branch prefix is not told it can enqueue it.
+  g(["checkout", "-q", "-B", "pr81", M], P); const H81 = commit("f81.txt", "81\n", "pr81");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude3/adopted-81", "HEAD:refs/pull/81/head"], P);
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "81", "--sha", H81, "--text", "fila #81"], { ...m70, ...own });
+  const id81 = /registrado: (\S+)/.exec(r.out)?.[1];
+  w = avisoDe("Claude 2 Y", as("c2"));
+  is("the stalled-queue warning is not sent to the family of the PR's branch, which claim-enqueue refuses",
+     Boolean(id81) && typeof w === "object" && Array.isArray(w.para) && w.para.length > 0 && !w.para.includes("Claude 3"), JSON.stringify(w));
+  r = run(["claim-enqueue", "--as", "Claude 3 X"], { ...m70, CLAUDE_CODE_REMOTE_SESSION_ID: "cse_014YNUxAAAAAAAAAAAAAAAAA" });
+  is("(claim-enqueue does refuse that family)", !/pegou/.test(r.out) && /ramo da sua família/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id81 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
   // A CLAIMED of another Claude 2 session on the PR holds an own-queue request; the own-queue session's own CLAIMED does
   // not (#5525, Gemini 4 Neon).
   r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });

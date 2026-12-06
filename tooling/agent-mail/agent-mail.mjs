@@ -1413,11 +1413,12 @@ export function vedadaNaVigia(p, eu, agora = Date.now()) {
  * leitura que não deu certo volta como "NÃO CONFERIDO". O claim-enqueue e a vigia usam a mesma regra (nota do Claude 4
  * 3Kc, da28: a vigia acordava a cada volta por um pedido que o claim-enqueue recusava).
  */
-export function filaVedadaPara(alvo, eu) {
+export function filaVedadaPara(alvo, eu, propria = filaPropria(alvo)) {
   const ramoAlvo = campoCabecalho(alvo.texto, "Ramo");
   const doRamo = familiaDoRamo(ramoAlvo);
   // Fila própria: a autora é esta sessão, que pode enfileirar o próprio pedido; fica só a conferência das revisões no PR.
-  const propria = filaPropria(alvo);
+  // O aviso de fila parada passa `propria` explícito: ele pergunta por outra família, ou pela sessão da fila própria, e
+  // não pela sessão que roda a vigia.
   if (!propria && doRamo === familia(eu)) return `o primeiro da fila, #${alvo.pr}, é de um ramo da sua família (${ramoAlvo}); outra família o enfileira (0410, 3 (b))`;
   // Ramo sem prefixo de família (claude/...): a autora é a família dominante nos commits (coordenador, dd03); sem ler
   // os commits, o pedido não é entregue.
@@ -1945,12 +1946,25 @@ export function avisarFilaParada(eu, agora = new Date()) {
   const c = cotas(agora);
   const outras = [...campo(alvo.texto, "Exclui").split(", ").filter(Boolean), ...alvo.devolveram, ...revisoresDoHead(alvo.pr, alvo.sha)];
   const fora = new Set([alvo.familia, ...outras]);
-  const podem = FAMILIAS.filter((f) => !fora.has(f) && !c[f]?.sem);
+  const nome = (f) => (f === "codex" ? "Codex" : f.replace(/^claude-(\d+)$/, "Claude $1"));
+  // Quem pode, pela mesma regra do claim-enqueue (filaVedadaPara): fora o prefixo do ramo, a autora de um ramo sem
+  // prefixo e o veredito no PR (#5525, GPT-6.1 Terra N6 e N7). Uma leitura que não deu certo não vira "pode": o aviso
+  // deste bloco não sai, e a vigia seguinte tenta de novo.
+  const vedada = (f, propria) => filaVedadaPara(alvo, nome(f), propria);
+  const candidatas = FAMILIAS.filter((f) => !fora.has(f) && !c[f]?.sem);
+  const motivos = candidatas.map((f) => vedada(f, false));
+  if (motivos.some((m) => m && /NÃO CONFERIDO/.test(m))) return null;
+  const podem = candidatas.filter((_, i) => !motivos[i]);
   // O pedido da fila própria pode ser pego também pela sessão que o gravou, e só por ela (CO (f)): é ela, e não a família,
   // que conta como quem pode; a vigia dela a acorda para pegá-lo, e a de uma sessão irmã avisa as outras famílias.
   // Uma devolução feita por uma sessão da família (a da fila própria, sem --family) também a tira (#5525, Gemini N4).
-  const propriaPode = alvo.sessao === SESSAO_FILA_PROPRIA && !outras.includes(alvo.familia) && !c[alvo.familia]?.sem
+  let propriaPode = alvo.sessao === SESSAO_FILA_PROPRIA && !outras.includes(alvo.familia) && !c[alvo.familia]?.sem
     && ![...(alvo.devolveramSessoes ?? [])].some((x) => familia(x) === alvo.familia);
+  if (propriaPode) {
+    const m = vedada(alvo.familia, true);
+    if (m && /NÃO CONFERIDO/.test(m)) return null;
+    propriaPode = !m;
+  }
   if (propriaPode && filaPropria(alvo)) return null;
   if (podem.includes(familia(eu))) return null; // quem pode pegar recebe o aviso da própria vigia
   try {
@@ -1959,15 +1973,15 @@ export function avisarFilaParada(eu, agora = new Date()) {
     if (/já existe no correio/.test(String(erro.message ?? erro))) return null;
     throw erro;
   }
-  const nome = (f) => (f === "codex" ? "Codex" : f.replace(/^claude-(\d+)$/, "Claude $1"));
   const para = podem.length ? podem.map(nome) : [alvo.autor];
   const texto = podem.length
-    ? `A fila do correio está parada há ${minutos} minutos no primeiro pedido, fila #${alvo.pr} @${alvo.sha} (autor ${alvo.autor}, pedido ${alvo.id}). Só a sua família, entre as com cota, pode enfileirá-lo (as outras são o autor, revisaram o head, foram excluídas ou o devolveram). Rode claim-enqueue e confira a FQ (1); se não puder, release-enqueue com o motivo. Nenhum pedido passa na frente dele.`
+    ? `A fila do correio está parada há ${minutos} minutos no primeiro pedido, fila #${alvo.pr} @${alvo.sha} (autor ${alvo.autor}, pedido ${alvo.id}). Só a sua família, entre as com cota, pode enfileirá-lo (as outras são o autor ou a família do ramo, revisaram o head, foram excluídas ou o devolveram). Rode claim-enqueue e confira a FQ (1); se não puder, release-enqueue com o motivo. Nenhum pedido passa na frente dele.`
     : propriaPode
       ? `A fila do correio está parada há ${minutos} minutos no seu pedido fila #${alvo.pr} @${alvo.sha} (${alvo.id}): nenhuma outra família com cota pode enfileirá-lo agora, e só a sessão que o gravou, pela fila própria (CO (f)), pode pegá-lo. Rode claim-enqueue nessa sessão; se ele vai esperar, retire com cancel-enqueue; a fila inteira espera atrás dele.`
       : `A fila do correio está parada há ${minutos} minutos no seu pedido fila #${alvo.pr} @${alvo.sha} (${alvo.id}): nenhuma família com cota pode enfileirá-lo agora (autor, revisores do head, exclusões, devoluções ou sem cota). Se ele vai esperar, retire com cancel-enqueue e peça de novo quando alguém puder; a fila inteira espera atrás dele.`;
-  enviar({ de: eu, para, assunto: `Fila parada em #${alvo.pr}: ${podem.length ? "você pode enfileirá-lo" : propriaPode ? "só a sessão da fila própria pode enfileirá-lo" : "ninguém disponível pode enfileirá-lo"}`, texto, agora });
-  return { pr: alvo.pr, para };
+  const assunto = `Fila parada em #${alvo.pr}: ${podem.length ? "você pode enfileirá-lo" : propriaPode ? "só a sessão da fila própria pode enfileirá-lo" : "ninguém disponível pode enfileirá-lo"}`;
+  enviar({ de: eu, para, assunto, texto, agora });
+  return { pr: alvo.pr, para, assunto };
 }
 
 /** As famílias que existem hoje (dono: Claude 1 a 7 e o Codex); um aviso a todos espera a confirmação de cada uma. */

@@ -28,6 +28,6 @@ const r = spawnSync("python3", ["tooling/outside-review/test_review.py"], { enco
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000));
-is("and runs at least 219 checks", Number(total ?? 0) >= 219, true);
+is("and runs at least 221 checks", Number(total ?? 0) >= 221, true);
 
 done();

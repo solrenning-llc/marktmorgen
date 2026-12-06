@@ -1041,6 +1041,19 @@ try:
            (True, True, True, 3))
     for i in range(7): os.remove(os.path.join(trees, f"head/q{i}.txt"))
 
+    print("corrections of the second conferences of #5523 (each check failed on the code before it)")
+    # A1 (Terra): a path through a link and ".." names the folder the system finds, which is the one made.
+    sl = os.path.join(tmp, "sl"); os.makedirs(os.path.join(sl, "a/b")); os.symlink(os.path.join(sl, "a/b"), os.path.join(sl, "link"))
+    err_ = try_(lambda: review.make_trees(repo, head, base, os.path.join(sl, "link/../t") + "/"))
+    checkf("make_trees makes the folder the system finds through a link and '..', never another",
+           lambda: (err_, os.path.isdir(os.path.join(sl, "a/t/head")), os.path.exists(os.path.join(sl, "t"))), (None, True, False))
+    # A6 (Terra): the round's results never pass its limit, even with more calls than refusals could fit.
+    r14 = review.Run(types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=3), "q", t, io.StringIO())
+    try_(lambda: r14.answer_calls({"text": "", "reasoning": [], "calls": [{"id": f"c{i}", "name": "list_dir", "args": json.dumps({"path": "head"})} for i in range(1_800)]}))
+    res14 = [m["content"] for m in r14.messages if m["role"] == "tool"]
+    checkf("the results of a turn of 1,800 calls stay within the round's limit, every call answered",
+           lambda: (len(res14), sum(len(x) for x in res14) <= review.MAX_ROUND_CHARS), (1_800, True))
+
     print("the arguments")
     err = io.StringIO()
     with contextlib.redirect_stderr(err):

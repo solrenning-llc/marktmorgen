@@ -21,7 +21,8 @@ user configuration, and no repository above the trees. `read_file` also reads a 
 the lines asked for, with the same line ends. The results of the tools called in one turn, refusals included, are kept within that
 turn's limit: room is kept for a short refusal of each call after the one being answered; a result that would pass what
 is left is cut on a line boundary and says so; and every call after a cut one, or with no room left, is refused without
-running its tool. Only a turn with so many calls that their refusals alone pass the limit (about 1,700) passes it.
+running its tool. In a turn with so many calls that their refusals alone would pass the limit (more than about 1,785),
+the refusals that do not fit are left empty.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them,
@@ -83,7 +84,7 @@ limit is recorded as `tokens`, also in a run already cut by a ceiling. Otherwise
 `budget` or `turns`, whatever its last reply's end reason. A run that no ceiling cut, whose final reply the API ended for
 any other reason than a normal end (`stop`), such as a content filter or no end reason at all, did not end by itself:
 it is recorded as `stopped`. A reply that the API ends for such a reason before the last turn, even an empty one, ends
-the run there, as `stopped`: it is never asked again, so no later answer can make the run look ended by itself; if it is
+the run there, as `stopped` (a reply whose cost was not read ends it as `failed` instead, below): it is never asked again, so no later answer can make the run look ended by itself; if it is
 empty, the last answer the reviewer wrote before it, if any, is the answer, which does not count. Only `natural` is a run
 that ended by itself; the others do not count.
 

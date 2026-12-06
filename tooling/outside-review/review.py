@@ -121,7 +121,9 @@ def make_trees(repo, head, base, dest, reviewed=None):
     tracked file as committed (no .git folder). A folder already there is refused, never removed."""
     # On a failure, only what this call made is removed: each copy whose folder it created (write_tree says so the moment
     # it creates it), and dest if it created dest. A folder made by anyone else, even at the same moment, is never removed.
-    dest = os.path.normpath(dest)   # a final slash names the same folder, whose parent is then made, never the folder itself
+    # A final slash names the same folder, so it is taken off, and the parent made is never the folder itself. Nothing
+    # else is changed: "link/.." stays as written, so the folder made is the one the system finds, which the caller removes.
+    dest = dest.rstrip("/") or "/"
     made, dest_made = [], False
     try:
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
@@ -676,8 +678,7 @@ class Run:
         for k, c in enumerate(r["calls"]):
             # What this call may return: the round's limit, less what is used and the room kept for a refusal of each call
             # after it. A call that cannot get a cut result is refused without running its tool, and every call after a
-            # cut one is refused, so the round's results stay within its limit (unless the calls are so many that their
-            # refusals alone pass it, about MAX_ROUND_CHARS / len(OVER_ROUND) of them).
+            # cut one is refused, so the round's results stay within its limit.
             room = MAX_ROUND_CHARS - used - len(OVER_ROUND) * (n - k - 1)
             if refuse: result = REFUSED
             elif round_cut or room <= len(CUT_ROUND): result = OVER_ROUND
@@ -690,6 +691,9 @@ class Run:
                 if len(result) > room:
                     keep = result[:room - len(CUT_ROUND)]
                     result = (keep[:keep.rfind("\n")] if "\n" in keep else "") + CUT_ROUND; round_cut = True
+            # A refusal that would itself pass the limit (only in a turn of more than about 1,785 calls) is left empty, so the
+            # round's results never pass it.
+            if used + len(result) > MAX_ROUND_CHARS: result = ""
             # A file name that is not UTF-8 comes from the copies as a lone surrogate. It stays one: the JSON of the
             # request and of the run's files escapes it (\udcff), and the name the reviewer sends back is read into the
             # same surrogate, so the tools open that very file; a name written with a backslash is escaped otherwise.
@@ -755,7 +759,8 @@ class Run:
                     continue
                 final = r["text"]; ended = "natural"; break
             self.answer_calls(r)
-        # The final answer goes into the conversation here, once, so the record of the conversation always ends with it.
+        # The final answer goes into the conversation here, once, unless it is already in it: an answer asked again for its
+        # form is. Then a run stopped by an empty abnormal reply, which keeps that answer, ends on the request that followed it.
         if final and not self.last_in_messages:
             self.messages.append({"role": "assistant", "content": final}); self.last_in_messages = True
         # A final reply that ended for length was cut by the token limit: the run is a cut run, like one cut by turns or cost.

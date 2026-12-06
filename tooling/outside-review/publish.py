@@ -17,7 +17,9 @@ cell = lambda v: str(v).replace("|", "\\|").replace("\r\n", " ").replace("\r", "
 def build(out, label, who, publisher):
     run = json.load(open(os.path.join(out, f"{label}-run.json"), encoding="utf-8"))
     answer_path = os.path.join(out, f"{label}-answer.md")
-    answer = open(answer_path, encoding="utf-8", newline="").read() if os.path.exists(answer_path) else ""   # as written: CRLF kept
+    # A run that could not create its answer file holds the answer in its record, and the file there, if any, is not its.
+    if "answer_text" in run: answer = run["answer_text"]
+    else: answer = open(answer_path, encoding="utf-8", newline="").read() if os.path.exists(answer_path) else ""   # as written: CRLF kept
     # Checked whatever the answer holds: a missing or emptied file of a run that had an answer is refused, never
     # published as a run with no answer.
     answer_sha = run.get("answer_sha256")

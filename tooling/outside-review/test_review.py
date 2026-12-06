@@ -894,7 +894,8 @@ try:
         def start(s): s.fn()
         def cancel(s): pass
     threading.Timer = AtOnce   # the module review uses
-    try: got = try_(lambda: Tools10.search("needle", "head/"))
+    # A pattern that matches nothing: whenever git grep is stopped, there is no matching line, so the answer is one.
+    try: got = try_(lambda: Tools10.search("no-such-text-anywhere", "head/"))
     finally: threading.Timer = real_timer
     checkf("a search stopped by its time limit says so", lambda: got, "error: the search took more than 120 seconds; narrow the pattern or the path_glob")
     # N26 (Terra): no destination is ever removed. A comment file that takes the second name after the check keeps the
@@ -921,6 +922,85 @@ try:
     finally: del publish.open
     checkf("a write that fails creates no comment file and leaves no work folder",
            lambda: (sorted(f for f in os.listdir(os.path.join(tmp, "out")) if f.startswith("full88-comment") or "publishing" in f), "No space left" in err_), ([], True))
+
+    print("corrections of the #5523 reviews (each check failed on the code before it, except the one marked as kept behavior)")
+    ready_full = "1. READY\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
+    # Terra 1 and Gemini 3: a trees folder that is already there is refused, mixed into by nothing and never removed,
+    # also when another process makes it after the run's check.
+    keep2 = os.path.join(tmp, "keep2"); os.makedirs(keep2); open(os.path.join(keep2, "mine.txt"), "w").write("mine")
+    err_ = try_(lambda: raises(lambda: review.make_trees(repo, head, base, keep2)))
+    checkf("make_trees refuses a folder already there, even with no head/ in it, and writes nothing in it",
+           lambda: (err_ is not None, sorted(os.listdir(keep2))), (True, ["mine.txt"]))
+    real_make = review.make_trees
+    def late_folder(repo_, h, b, dest, reviewed=None):
+        os.makedirs(dest); open(os.path.join(dest, "notes.txt"), "w").write("theirs"); return real_make(repo_, h, b, dest, reviewed)
+    review.make_trees = late_folder
+    try: err_ = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full89"))
+    finally: review.make_trees = real_make
+    checkf("a trees folder made by another process after the check is left whole",
+           lambda: open(os.path.join(tmp, "out/full89-trees/notes.txt")).read(), "theirs")
+    # Terra 2: a reply the API ended for an abnormal reason ends the run, even when it would be asked again for its form.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "1. The defect in lib/a.ts is", "finish": "content_filter", "cost": 0.01},
+                                                             {"text": ready_full, "cost": 0.01}], "full90"))
+    checkf("a filtered reply ends the run as stopped, and a later READY is never asked for",
+           lambda: (s["ended"], s["turns"], s["verdict"], s["finish"]), ("stopped", 1, None, "content_filter"))
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "", "finish": "content_filter", "cost": 0.01},
+                                                             {"text": ready_full, "cost": 0.01}], "full91"))
+    checkf("an empty filtered reply also ends the run as stopped", lambda: (s["ended"], s["turns"]), ("stopped", 1))
+    # Terra 3: an answer file put there by another process after the check leaves the record written, with the answer.
+    real_loop = review.Run.loop
+    def late_answer(self, *a):
+        res = real_loop(self, *a); open(os.path.join(tmp, "out/full92-answer.md"), "w").write("theirs"); return res
+    review.Run.loop = late_answer
+    try: s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full92"))
+    finally: review.Run.loop = real_loop
+    rec = try_(lambda: json.load(open(os.path.join(tmp, "out/full92-run.json"))))
+    checkf("an answer file taken after the check leaves the record, which holds the answer and names the file",
+           lambda: (rec["verdict"], rec["answer_text"], "full92-answer.md" in rec["failure"], open(os.path.join(tmp, "out/full92-answer.md")).read()),
+           ("CHANGES", final_full, True, "theirs"))
+    paths = try_(lambda: publish.build(os.path.join(tmp, "out"), "full92", "x (y)", "z"))
+    checkf("and it is published from the record", lambda: final_full in open(paths[0]).read(), True)
+    # Terra 4: a repository setting that takes small files as binary does not hide a text change in the diff.
+    repo11 = os.path.join(tmp, "repo11"); os.makedirs(repo11); g11 = lambda *x: subprocess.run(["git", "-C", repo11, *x], check=True, capture_output=True, text=True).stdout.strip()
+    g11("init", "-q"); open(os.path.join(repo11, "t.txt"), "w").write("a\nb\n"); g11("add", "t.txt"); g11("-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "1")
+    c11a = g11("rev-parse", "HEAD"); open(os.path.join(repo11, "t.txt"), "w").write("a\nc\n"); g11("-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qam", "2")
+    c11b = g11("rev-parse", "HEAD"); g11("config", "core.bigFileThreshold", "1")
+    checkf("core.bigFileThreshold in the repository does not turn a text change into Binary files",
+           lambda: ("+c" in review.diff(repo11, c11a, c11b), "Binary files" in review.diff(repo11, c11a, c11b)), (True, False))
+    # Terra 5: read_file reads a file a piece at a time: one line of a 2,000,000-line file in 100 MB.
+    open(os.path.join(trees, "head/long.txt"), "w").write("line of text\n" * 2_000_000)
+    child = ("import os, resource, sys; sys.path.insert(0, sys.argv[1]); import review; "
+             "resource.setrlimit(resource.RLIMIT_AS, (100_000_000, 100_000_000)); "
+             "print(review.Tools(sys.argv[2], 'x').read_file('head/long.txt', 1, 1).split(chr(10))[:2])")
+    got = try_(lambda: subprocess.run([sys.executable, "-I", "-c", child, os.path.dirname(os.path.abspath(review.__file__)), trees],
+                                      capture_output=True, text=True, timeout=300))
+    checkf("read_file reads one line of a 2,000,000-line file in 100 MB",
+           lambda: (got.returncode, got.stdout.strip()) if not isinstance(got, str) else got, (0, "['head/long.txt lines 1-1 of 2000001', '1\\tline of text']"))
+    os.remove(os.path.join(trees, "head/long.txt"))
+    # Gemini 4: a lone CR stays in its line in read_file, as in the diff and in search.
+    open(os.path.join(trees, "head/cr.txt"), "wb").write(b"line1a\rline1b\nline2 target\n")
+    checkf("read_file keeps a lone CR in its line", lambda: t.read_file("head/cr.txt").split("\n")[1:3], ["1\tline1a\rline1b", "2\tline2 target"])
+    # Kept behavior: a CRLF line is read without its CR.
+    open(os.path.join(trees, "head/crlf.txt"), "wb").write(b"x\r\ny\r\n")
+    checkf("read_file reads a CRLF line without its CR", lambda: t.read_file("head/crlf.txt").split("\n")[1:3], ["1\tx", "2\ty"])
+    os.remove(os.path.join(trees, "head/cr.txt")); os.remove(os.path.join(trees, "head/crlf.txt"))
+    # Terra 6: the results of one round stay within the round's limit.
+    for i in range(3): open(os.path.join(trees, f"head/r{i}.txt"), "w").write(("y" * 99 + "\n") * 590)
+    r12 = review.Run(types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=3), "q", t, io.StringIO())
+    try_(lambda: r12.answer_calls({"text": "", "reasoning": [], "calls": [{"id": f"c{i}", "name": "read_file", "args": json.dumps({"path": f"head/r{i}.txt", "end_line": 590})} for i in range(3)]}))
+    res12 = [m["content"] for m in r12.messages if m["role"] == "tool"]
+    checkf("the results of one round stay within its limit, and the cut one says so",
+           lambda: (sum(len(x) for x in res12) <= review.MAX_ROUND_CHARS, res12[-1].endswith("ask for it again in the next round]")), (True, True))
+    for i in range(3): os.remove(os.path.join(trees, f"head/r{i}.txt"))
+    # Gemini 1: search is not shaped by a setting of a repository above the trees (color, column).
+    up = os.path.join(tmp, "up"); os.makedirs(os.path.join(up, "trees/head")); os.makedirs(os.path.join(up, "trees/base"))
+    subprocess.run(["git", "init", "-q", up], check=True)
+    for k, v in (("color.ui", "always"), ("color.grep", "always"), ("grep.column", "true")): subprocess.run(["git", "-C", up, "config", k, v], check=True)
+    open(os.path.join(up, "trees/head/a.ts"), "w").write("export const a = 1;\n")
+    checkf("search is not shaped by the settings of a repository above the trees",
+           lambda: review.Tools(os.path.join(up, "trees"), "x").search("const a"), "head/a.ts:1:export const a = 1;")
+    # Gemini 2: the search tool's description promises no list of the files not shown.
+    checkf("the search tool's description promises no list of files", lambda: "lists the files" in json.dumps(t.declarations()), False)
 
     print("the arguments")
     err = io.StringIO()

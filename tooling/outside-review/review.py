@@ -61,6 +61,7 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
          "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)"}
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
+NORMAL_ENDS = (None, "stop", "tool_calls", "length")   # the end reasons of a reply that ended normally, or was cut by its length
 sha256 = lambda b: hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
 # The program's SHA-256 is of the bytes that run (above); imported as a module, as the tests do, it is of the file read
 # at import. The file is read again at the end of a run: a file changed during the run is recorded as such.
@@ -93,7 +94,7 @@ def diff(repo, a, b):
     """The diff from a to b, whatever any git attribute or setting says. Attributes come from nowhere: not from the trees
     (the empty tree is their source), not from the user's or the system's files, and a repository whose own
     info/attributes sets any is refused. No configuration but the repository's, no external diff, no text conversion,
-    no color, fixed prefixes, every submodule change shown, and no replacement object (git replace) followed, so the diff
+    no color, no size above which a file is taken as binary, fixed prefixes, every submodule change shown, and no replacement object (git replace) followed, so the diff
     is of the commits named. git then decides by the content alone: a file with a NUL byte is shown as "Binary files ...
     differ", and a text file in full. Bytes that are not UTF-8 are shown as U+FFFD, and a note at the end says so."""
     info = git(repo, "rev-parse", "--git-path", "info/attributes").strip()
@@ -101,7 +102,8 @@ def diff(repo, a, b):
     # Only a line that sets something counts: blank lines and comments set no attribute.
     if os.path.isfile(info) and any(l.strip() and not l.strip().startswith(b"#") for l in open(info, "rb").read().splitlines()):
         raise SystemExit(f"{info} sets git attributes in this repository: the diff would follow them; remove it or use a clean clone")
-    raw = subprocess.run([GIT, "--no-replace-objects", "-c", "core.attributesFile=/dev/null", f"--attr-source={EMPTY_TREE}", "diff",
+    raw = subprocess.run([GIT, "--no-replace-objects", "-c", "core.attributesFile=/dev/null", "-c", f"core.bigFileThreshold={2**63 - 1}",
+                          f"--attr-source={EMPTY_TREE}", "diff",
                           "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=none", "--submodule=short",
                           "--src-prefix=a/", "--dst-prefix=b/", a, b],
                          cwd=repo, capture_output=True, check=True,
@@ -121,7 +123,7 @@ def make_trees(repo, head, base, dest, reviewed=None):
     try:
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
         try: os.mkdir(dest); dest_made = True
-        except FileExistsError: pass
+        except FileExistsError: raise ValueError(f"{dest} already exists: a trees folder is never mixed into or removed") from None
         for name, sha in (("head", head), ("base", base)) + ((("revisado", reviewed),) if reviewed else ()):
             write_tree(repo, sha, os.path.join(dest, name), made)
     except BaseException:
@@ -182,7 +184,7 @@ def write_tree(repo, sha, target, created=None):
 class _Reader:
     """Reads a pipe a piece at a time: until(delim) gives (the bytes before delim, whether they were cut), keeping at most
     keep bytes and dropping the rest up to delim, or None at the end of the output with no delim (left then says
-    whether some bytes came before that end)."""
+    whether some bytes came before that end, and rest holds them, as until would have given them)."""
     def __init__(self, f): self.f, self.buf, self.left = f, bytearray(), False
 
     def until(self, delim, keep=None):
@@ -194,7 +196,7 @@ class _Reader:
             kept += part[:room]; cut = cut or len(part) > room
             if i >= 0: del self.buf[:i + 1]; return bytes(kept), cut
             self.buf = bytearray(); chunk = self.f.read1(65536) if hasattr(self.f, "read1") else self.f.read(65536)
-            if not chunk: self.left = bool(kept); return None
+            if not chunk: self.left, self.rest = bool(kept), (bytes(kept), cut); return None
             self.buf += chunk
 
 
@@ -221,20 +223,38 @@ class Tools:
     def read_file(self, path, start_line=1, end_line=None):
         p = self.inside(path)
         if os.path.isdir(p): return f"error: {path} is a directory; use list_dir"
-        lines = open(p, encoding="utf-8", errors="replace").read().split("\n")
+        # The file is read a piece at a time, never whole: only the lines asked for are kept, each cut at the size limit,
+        # and the others are only counted. Lines end at LF alone, as in the diff and in search: a lone CR stays in its
+        # line, and a CR that ends a line (CRLF) is not shown.
         s = max(1, int(start_line or 1))
-        e = min(len(lines), int(end_line) if end_line else s + 399)
-        if e < s: return f"{path} has {len(lines)} lines; lines {s}-{e} is an empty range"
+        want = int(end_line) if end_line else s + 399
+        kept, count, held = {}, 0, 0   # held: the bytes kept, which stop past what the size limit could show
+        with open(p, "rb") as f:
+            rd = _Reader(f)
+            while True:
+                got = rd.until(b"\n", MAX_TOOL_CHARS * 4)
+                if got is None:
+                    # What follows the last LF is the last line, empty when the file ends with LF, as split("\n") counts.
+                    count += 1
+                    if s <= count <= want and held <= MAX_TOOL_CHARS * 4: kept[count] = rd.rest
+                    break
+                count += 1
+                if s <= count <= want and held <= MAX_TOOL_CHARS * 4: kept[count] = got; held += len(got[0])
+        e = min(count, want)
+        if e < s: return f"{path} has {count} lines; lines {s}-{e} is an empty range"
         out, used, last = [], 0, s - 1
         for i in range(s, e + 1):
-            row = f"{i}\t{lines[i-1]}"
+            if i not in kept: break   # past the bytes kept: more than the size limit, so the note says where to go on
+            raw, cut = kept[i]
+            text = raw.removesuffix(b"\r").decode("utf-8", "replace")
+            row = f"{i}\t{text}"
             if out and used + len(row) + 1 > MAX_TOOL_CHARS: break
-            if len(row) > MAX_TOOL_CHARS:
+            if len(row) > MAX_TOOL_CHARS or cut:
                 row = row[:MAX_TOOL_CHARS] + f" [line {i} cut at 60,000 characters: the rest of this line was not returned and this tool cannot show it; search can find text in it]"
             out.append(row); used += len(row) + 1; last = i
         note = "" if last == e else f"\n[cut at the size limit: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]"
-        if last == e and e < len(lines) and not end_line: note = f"\n[the file continues: {len(lines) - e} more lines, from start_line={e + 1}]"
-        return f"{path} lines {s}-{last} of {len(lines)}\n" + "\n".join(out) + note
+        if last == e and e < count and not end_line: note = f"\n[the file continues: {count - e} more lines, from start_line={e + 1}]"
+        return f"{path} lines {s}-{last} of {count}\n" + "\n".join(out) + note
 
     def search(self, pattern, path_glob="head/"):
         glob = path_glob or "head/"
@@ -252,8 +272,13 @@ class Tools:
         # translated: a lone CR stays in its line. A name that is not UTF-8 is read as list_dir reads it (a lone
         # surrogate), so the name, sent back, opens that very file. A CR that ends the line (a CRLF file) is not shown.
         with tempfile.TemporaryFile() as err:
-            p = subprocess.Popen(["git", "grep", "--no-index", "-n", "-z", "-I", "-P", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
-                                 cwd=self.root, stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL)
+            # No setting outside the call shapes the output: no system or user configuration (no HOME), no repository
+            # above the trees (the ceiling stops the search for one), and no color or column whatever is set.
+            p = subprocess.Popen([GIT, "-c", "color.ui=never", "-c", "color.grep=never", "-c", "grep.column=false", "grep", "--no-index",
+                                  "--no-color", "--no-column", "-n", "-z", "-I", "-P", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
+                                 cwd=self.root, stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL,
+                                 env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1",
+                                      "GIT_CEILING_DIRECTORIES": os.path.dirname(self.root)})
             late = []
             def stop(): late.append(True); p.kill()
             timer = threading.Timer(SEARCH_SECONDS, stop); timer.start()
@@ -303,7 +328,7 @@ class Tools:
         return [{"type": "function", "function": d} for d in [
             {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + self.head_is + ") or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue.",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}},
-            {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. Every matching line is returned. A long result is cut and then lists the files whose matches were not shown.",
+            {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. Every matching line is returned, as file:line:text. A long result is cut at the size limit and says so; narrow the pattern or the path_glob to see the rest.",
              "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},
             {"name": "list_dir", "description": "List a directory, 800 entries at a time. The path starts with head/ or base/. contains keeps only the names that contain that text (useful in large folders such as head/tests); start is the number of the first entry to return.",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]}},
@@ -651,6 +676,12 @@ class Run:
                     if c["name"] not in self.table: raise ValueError(f"no tool named {c['name']!r}")
                     result = self.table[c["name"]](**json.loads(c["args"] or "{}"))
                 except Exception as e: result = f"error: {e}"
+                # A result that would take the round past its limit is cut to what is left, on a line boundary, and says so.
+                left = MAX_ROUND_CHARS - used
+                if len(result) > left:
+                    keep = result[:max(0, left - 300)]
+                    keep = keep[:keep.rfind("\n") + 1] if "\n" in keep else ""
+                    result = keep + "[cut at this round's reading limit: the rest was not returned; ask for it again in the next round]"
             # A file name that is not UTF-8 comes from the copies as a lone surrogate. It stays one: the JSON of the
             # request and of the run's files escapes it (\udcff), and the name the reviewer sends back is read into the
             # same surrogate, so the tools open that very file; a name written with a backslash is escaped otherwise.
@@ -687,6 +718,10 @@ class Run:
             # prefix still matches. Only if the reviewer calls a tool anyway are its calls refused and one more turn sent
             # with tool_choice "none", which some providers serve without the cache.
             r = self.call(turn)
+            # A reply the API ended for an abnormal reason (a content filter, an error) ends the run at once, even an
+            # empty one: it is never asked again, so a later answer cannot make the run look ended by itself.
+            if not last and r["finish"] not in NORMAL_ENDS:
+                self.finish = r["finish"]; final = r["text"]; ended = "stopped"; break
             if empty(r):
                 empties += 1; continue
             empties = 0
@@ -704,7 +739,7 @@ class Run:
                 final = r["text"]; ended = "budget" if by_budget else "turns"; break
             if not r["calls"]:
                 fmt_now = conf_check(r["text"], first)[0] if conference else full_check(r["text"])[0]
-                if fmt_now != "ok" and self.finish != "length" and self.nudges < 2:
+                if fmt_now != "ok" and self.finish in ("stop", None) and self.nudges < 2:
                     self.nudges += 1; self.asked_again.append(fmt_now)
                     self.messages.append({"role": "assistant", "content": r["text"]}); self.last_in_messages = True
                     self.messages.append({"role": "user", "content": again(fmt_now, first) if conference else NUDGE})
@@ -811,9 +846,19 @@ def main(argv=None):
     # The final answer is added to the conversation unless this very answer is already in it (the loop adds the answer it
     # ends with, and an answer asked for again is in it); an earlier answer with the same words does not count.
     # The JSON files are written with every character outside ASCII escaped, so no text can stop their writing.
-    with open(out + "-messages.json", "x", encoding="utf-8") as f:
-        json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []), f)
-    with open(out + "-answer.md", "x", encoding="utf-8", newline="") as f: f.write(final)   # its SHA-256 is of these exact bytes
+    # A file that cannot be created (one put there by another process after the check above, a full disk) never stops
+    # the record: the record is written below whatever happens here, says which file failed and, if it is the answer,
+    # holds the answer itself, so the run can still be published. A file already there is never written over.
+    unwritten = []
+    try:
+        with open(out + "-messages.json", "x", encoding="utf-8") as f:
+            json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []), f)
+    except Exception as e: unwritten.append(f"{out}-messages.json: {type(e).__name__}: {e}")
+    answer_kept = None
+    try:
+        with open(out + "-answer.md", "x", encoding="utf-8", newline="") as f: f.write(final)   # its SHA-256 is of these exact bytes
+    except Exception as e: unwritten.append(f"{out}-answer.md: {type(e).__name__}: {e}"); answer_kept = final
+    if unwritten: failure = (failure + "; " if failure else "") + "files not written: " + "; ".join(unwritten)
     fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
     try:
         if a.mode == "conference":
@@ -841,7 +886,8 @@ def main(argv=None):
                "nudges": nudges, "failure": failure, "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
                "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
                "program_sha256": PROGRAM_SHA256, "program_changed_during_run": program_now != PROGRAM_SHA256, "fake": bool(a.fake),
-               "generations": run.gens, **run.tot, "cost_complete": not run.cost_unknown}
+               "generations": run.gens, **run.tot, "cost_complete": not run.cost_unknown,
+               **({"answer_text": answer_kept} if answer_kept is not None else {})}
     with open(out + "-run.json", "w", encoding="utf-8") as f: json.dump(summary, f, indent=1)
     print(json.dumps({k: summary[k] for k in ("label", "turns", "ended", "secs", "format", "verdict", "findings", "preexisting", "cost")}))
     if interrupt is not None: raise interrupt

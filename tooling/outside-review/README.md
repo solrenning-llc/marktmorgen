@@ -5,7 +5,7 @@ model, called through the OpenRouter API. The reviewer reads two copies of the r
 through three read-only tools. It has no internet, and it runs nothing. The copies are written from git's own tree, so
 every tracked file is there as committed, whatever `.gitattributes` says about exports, and only tracked files are there:
 a tracked `node_modules/` is read like any other folder, and `.git` never. The diffs in the request follow no git
-attribute and no user or system setting: no external diff, no text conversion, and git decides by the content alone,
+attribute and no user or system setting: no external diff, no text conversion, no size above which a file is taken as binary, and git decides by the content alone,
 so a file with a NUL byte is shown as `Binary files ... differ` and a text file in full. Bytes that are not UTF-8 are
 shown as U+FFFD, with a note at the end of the diff. A repository whose own `info/attributes` sets any attribute is
 refused; one with only blank lines and comments there is not. Every submodule change is shown, whatever the repository's
@@ -16,7 +16,11 @@ The tool `search` returns every matching line, as `<file>:<line number>:<text>`,
 was cut. It reads the output of `git grep` as bytes, a piece at a time, and stops `git grep` at the size limit or after
 120 seconds, so a search takes no more memory than the result it shows. A file name is read whole, even with `:` or a
 line break in it; a name that is not UTF-8 is read as `list_dir` reads it, so it opens that very file; a lone CR stays
-in its line, and a CR that ends a line (CRLF) is not shown.
+in its line, and a CR that ends a line (CRLF) is not shown. No setting outside the call shapes its output: no system or
+user configuration, and no repository above the trees. `read_file` also reads a file a piece at a time and keeps only
+the lines asked for, with the same line ends. The results of the tools called in one turn are kept within that turn's
+limit: a result that would pass it is cut to what is left and says so, and a call made once the limit is reached gets a
+short refusal.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them,
@@ -77,12 +81,14 @@ How the run ended is recorded in `ended`, and its last reply's end reason in `fi
 limit is recorded as `tokens`, also in a run already cut by a ceiling. Otherwise a run cut by a ceiling is recorded as
 `budget` or `turns`, whatever its last reply's end reason. A run that no ceiling cut, whose final reply the API ended for
 any other reason than a normal end (`stop`), such as a content filter, did not end by itself: it is recorded as
-`stopped`. Only `natural` is a run that ended by itself; the others do not count.
+`stopped`. A reply that the API ends for such a reason before the last turn, even an empty one, ends the run there, as
+`stopped`: it is never asked again, so no later answer can make the run look ended by itself. Only `natural` is a run
+that ended by itself; the others do not count.
 
 The form of the answer is checked, line by line as written. A complete review ends with its three closing lines, and a
 conference starts with the line `Conferência do PR #N no head <sha>` and ends with its five closing lines, with no blank
-line between them, no space around them and at most one line break after them. A CRLF line end is read as a line end. An answer out of form is asked for again,
-twice at most, and the last one is the answer. A READY counts only for a run that ended by itself and is in form.
+line between them, no space around them and at most one line break after them. A CRLF line end is read as a line end. An answer out of form that ended normally is asked for
+again, twice at most, and the last one is the answer. A READY counts only for a run that ended by itself and is in form.
 
 ## The output
 
@@ -93,13 +99,17 @@ is already there, the run is refused, and a new run takes a new `--label`.
 - `<label>-messages.json`: the whole conversation.
 - `<label>-log.jsonl`: one line per call, with the API's call identifiers, the usage and, for a cut reply, what it dropped.
 - `<label>-run.json`: the record, with the SHA-256 of the request, the answer and the program, the cost and how the run
-  ended.
+  ended. It is written whatever happens to the other files: if one of them cannot be created (another process put a
+  file there after the run's check, or the disk is full), the record names it in `failure`, and if it is the answer
+  file, the record holds the answer in `answer_text`, which `publish.py` then publishes; a file already there is never
+  written over.
 
 A run that failed (an API error, a refused key, empty replies, an unexpected error) still writes its record, with
 `ended: failed`, the reason in `failure`, and the turns and requests for the form it had counted. If the reviewer wrote an answer before the failure, the last one is kept as
 the answer and published, and the record says why the run failed. With no answer, `publish.py` writes only the record
 comment, which says there was no answer and why. An empty reply is paid for and counts as a turn: the next turn tries
-again, under the same ceilings and with the limit notice; three in a row, or an empty concluding reply, end the run. The run's trees folder, `<label>-trees`, must not exist: a folder already there is never removed.
+again, under the same ceilings and with the limit notice; three in a row, or an empty concluding reply, end the run. The run's trees folder, `<label>-trees`, must not exist: a folder already there, even one made by another process after
+the run's check, is refused, never written into and never removed.
 
 The label is taken when the run starts: `<label>-run.json` is created at once, so a second run with the same label is
 refused before it writes anything; a failure before the first call removes what the run made and gives the label back.

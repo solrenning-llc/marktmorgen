@@ -1312,5 +1312,34 @@ console.log("d993: a review request on a moved head is closed as superseded; a r
     mod.devolvidoPara({ devolveram: new Set(), devolveramSessoes: new Set(["claude-5-x"]) }, "Claude 5 Q") === false, "");
 }
 
+console.log("own queue: the named Claude 2 session enqueues the requests it wrote itself (owner, 05/12/2026, 18h26; RA (d))");
+{
+  g(["init", "-q", "--bare", "mail70.git"]); g(["push", "-q", "../mail70.git", "HEAD:refs/heads/correio"], join(T, "w"));
+  const m70 = { CORREIO_REPO: join(T, "mail70.git"), CORREIO_GIT_DIR: join(T, "dir70.git"), CORREIO_SEM_COMMITS: "" };
+  const own = { CLAUDE_CODE_REMOTE_SESSION_ID: "cse_01FR6Z1PfYtpvU74sVv9xh9V" };
+  const mod = await import(TOOL);
+  is("the own-queue session is the full id of Claude 2 \"revisores\"", mod.SESSAO_FILA_PROPRIA === "session_01FR6Z1PfYtpvU74sVv9xh9V", mod.SESSAO_FILA_PROPRIA);
+  g(["checkout", "-q", "-B", "pr70", M], P); const H70 = commit("f70.txt", "70\n", "pr70");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude2/own-70", "HEAD:refs/pull/70/head"], P);
+  g(["checkout", "-q", "-B", "pr71", M], P); const H71 = commit("f71.txt", "71\n", "pr71");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude2/other-71", "HEAD:refs/pull/71/head"], P);
+  // A request written by another Claude 2 session: the own-queue session does not take it.
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "71", "--sha", H71, "--text", "fila #71"], { ...m70, ...as("c2") });
+  const id71 = /registrado: (\S+)/.exec(r.out)?.[1];
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("the own-queue session does not take a request written by another Claude 2 session", Boolean(id71) && !/pegou/.test(r.out) && /é da sua família/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id71 ?? "x", "--reason", "fim do caso"], { ...m70, ...as("c2") });
+  // Its own request: another Claude 2 session does not take it; the own-queue session does, and completes it.
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id70 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("the own-queue session records its own request", r.ok && Boolean(id70), r.out);
+  r = run(["claim-enqueue", "--as", "Claude 2 Y"], { ...m70, ...as("c2") });
+  is("another Claude 2 session does not take the own-queue session's request", !/pegou/.test(r.out) && /é da sua família/.test(r.out), r.out);
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("the own-queue session takes its own request, the oldest open one", /pegou/.test(r.out) && r.out.includes(id70 ?? "?"), r.out);
+  r = run(["complete-enqueue", "--as", "Claude 2", id70 ?? "x", "--result", "declined", "--text", "fim do caso"], { ...m70, ...own });
+  is("and completes it", r.ok && !/nunca da família do autor/.test(r.out), r.out);
+}
+
 console.log(`\n${total} checks, ${falhas ? `${falhas} failing` : "all passing"}.`);
 process.exitCode = falhas ? 1 : 0;

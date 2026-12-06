@@ -74,7 +74,8 @@ PROGRAM_SHA256 = sha256(globals()["_PROGRAM_BYTES"] if "_PROGRAM_BYTES" in globa
 whole = lambda t: t.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 GIT = shutil.which("git") or "git"
 # The room reserved for a run's record when its label is taken: a fixed part, a part per turn and room for the answer
-# the record holds when the answer file cannot be made. Every text from the API in the record is cut to a length (cut), so
+# the record holds when the answer file cannot be made. The model, provider, end reason and call ids are never longer than
+# MAX_META_CHARS (a longer one fails its call), and every other text from the API in the record is cut to a length (cut), so
 # the record fits in this room; an answer kept in the record that would not fit is left out of it, and the record says so.
 RECORD_FIXED, RECORD_PER_TURN, ANSWER_ROOM = 1 << 20, 4 << 10, 2 << 20
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree: no .gitattributes in it
@@ -127,7 +128,8 @@ MAX_META_CHARS = 300   # the longest model, provider, id or end reason a reply m
 
 
 def cut(v, n=300):
-    """A text from the API, as the record keeps it: at most n characters, and says how many it left out."""
+    """A text from the API, as the record keeps it: at most n characters, and says how many it left out. The model, provider,
+    end reason and call ids never reach it longer than MAX_META_CHARS (a longer one fails its call): for them it is only a guard."""
     return v[:n] + f" [... {len(v) - n} characters cut]" if isinstance(v, str) and len(v) > n else v
 
 
@@ -453,13 +455,15 @@ class Tools:
         if not os.path.isdir(p): return f"error: {path} is not a directory"
         # A name holding a control character (a line break would make one entry look like two), or starting with a double
         # quote, is shown as a JSON string, so every line names exactly one entry (#5533, Terra).
-        show = lambda n: json.dumps(n) if n.startswith('"') or any(ord(c) < 32 or ord(c) == 127 for c in n) else n
+        # The line breaks are all those a reader may split on: the C0 and C1 controls (U+0085 among them) and U+2028 and
+        # U+2029 (#5533, Terra). A folder's "/" goes inside the JSON string, so the string decodes as written (#5533, Terra N8).
+        show = lambda n: json.dumps(n) if n.startswith('"') or any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in "\u2028\u2029" for c in n) else n
         raw = sorted(n for n in os.listdir(p) if n != ".git")
         if contains: raw = [n for n in raw if str(contains).lower() in n.lower()]
-        names = [show(n) + ("/" if os.path.isdir(os.path.join(p, n)) else "") for n in raw]
+        names = [show(n + ("/" if os.path.isdir(os.path.join(p, n)) else "")) for n in raw]
         s = max(1, int(start or 1)); page = names[s - 1:s - 1 + 800]
         head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains '{contains}'" if contains else "") + (
-            "; a line that starts with a double quote is a name written as a JSON string" if any(n.startswith('"') for n in page) else "")
+            "; a line that starts with a double quote is a name written as a JSON string, with a folder's / inside it" if any(n.startswith('"') for n in page) else "")
         more = "" if s - 1 + len(page) >= len(names) else f"\n[more entries: call again with start={s + len(page)}, or pass contains to filter by name]"
         return head + "\n" + "\n".join(page) + more
 
@@ -678,14 +682,20 @@ class Run:
                         # cost would become -0.0 (#5526, Terra A1, A7 and N19).
                         c = (json.loads(line[5:], parse_float=decimal.Decimal).get("usage") or {}).get("cost")
                         r["cost_exact"] = c if isinstance(c, (decimal.Decimal, int)) and not isinstance(c, bool) else None
-                if odd: fill(); raise RuntimeError(f"the API sent a {' and a '.join(odd)} that is not a text of at most {MAX_META_CHARS} characters")
-                if d.get("error") is not None:   # "error": null is no error
+                # A reply this program cannot record (a value that is not a text of at most MAX_META_CHARS characters, or two
+                # different end reasons) fails the call, but only after the rest of its event is read: its text and calls
+                # then go to the log of the cut reply, as dropped, and are never taken for an answer (#5533, Terra N7).
+                fail = f"the API sent a {' and a '.join(odd)} that is not a text of at most {MAX_META_CHARS} characters" if odd else None
+                if not fail and d.get("error") is not None:   # "error": null is no error
                     err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
                     msg = f"API error in stream: {json.dumps(err)[:400]}"
                     # An error that comes with generation data (text, a call, reasoning or an end reason in the same event)
                     # came after a generation started, which may have been billed: the call counts as one that brought
                     # data, so its cost is unknown unless it came (#5533, Terra).
-                    if any(ch.get("delta") or ch.get("finish_reason") is not None for ch in choices): r["meta"] = True
+                    # Generation data is what a reply would keep: a non-empty text, a call, reasoning or an end reason; an
+                    # empty one brings nothing, as everywhere else (#5533, Gemini 4 Neon N2).
+                    if any(text_of(ch.get("finish_reason")) or (isinstance(ch.get("delta"), dict) and any(ch["delta"].get(k) for k in ("content", "tool_calls", "reasoning_details")))
+                           for ch in choices): r["meta"] = True
                     fill()
                     if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
                     raise RuntimeError(msg)
@@ -694,8 +704,8 @@ class Run:
                     # content filter, then "stop") is no end this program can trust: the call fails, so a reply cut short
                     # is never taken for a whole one (#5533, Terra).
                     f = text_of(ch.get("finish_reason"))
-                    if f and r["finish"] and f != r["finish"]: fill(); raise RuntimeError(f"the API sent two different end reasons: {r['finish']} and {f}")
-                    r["finish"] = f or r["finish"]
+                    if f and r["finish"] and f != r["finish"]: fail = fail or f"the API sent two different end reasons: {r['finish']} and {f}"
+                    else: r["finish"] = f or r["finish"]
                     delta = ch.get("delta") or {}
                     r["text"] += delta.get("content") or ""
                     # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces, kept
@@ -729,6 +739,7 @@ class Run:
                         slot["name"] = fn.get("name") or slot["name"]
                         slot["args"] += fn.get("arguments") or ""
                     fill()
+                if fail: fill(); raise RuntimeError(fail)
 
     def account(self, r, turn, tool_choice, note=None, dropped=None):
         # What the call brought is recorded first (its id, who served it, the answer, the cost), and the log line last,

@@ -1472,6 +1472,34 @@ try:
                lambda: (s["ended"], s["turns"], s["forced_conclusion"], s["finish"], real_open(os.path.join(tmp, f"out/{lab}-answer.md"), encoding="utf-8").read().strip()),
                ("budget", 2, False, fin, "partial finding"))
 
+    print("corrections of the first conferences of #5533 (each check failed on the code before it)")
+    # Terra A3, still open: U+0085, U+2028 and U+2029, which a reader may split lines on, are escaped too.
+    os.makedirs(os.path.join(trees, "head/nl2"))
+    for n in ("foo", "bar", "foo\x85bar", "a\u2028b"): real_open(os.path.join(trees, "head/nl2", n), "w").write("x\n")
+    listed2 = try_(lambda: t.list_dir("head/nl2").splitlines()[1:])
+    checkf("a name with U+0085 or U+2028 is listed as one JSON string, with no line split in it",
+           lambda: (len(listed2), json.dumps("foo\x85bar") in listed2, json.dumps("a\u2028b") in listed2), (4, True, True))
+    shutil.rmtree(os.path.join(trees, "head/nl2"))
+    # Terra N8: a folder's "/" goes inside the JSON string, so it decodes as written.
+    os.makedirs(os.path.join(trees, "head/nl3/d\nx"))
+    checkf("a folder with a line break in its name is one JSON string that decodes with its /",
+           lambda: json.loads(t.list_dir("head/nl3").split("\n")[1]), "d\nx/")
+    shutil.rmtree(os.path.join(trees, "head/nl3"))
+    # Terra N7: the text and calls of the event that fails the call (a second end reason, an id too long) are read first,
+    # so they reach the log of the cut reply as dropped.
+    for lab, ev in (("conflict", {"choices": [{"delta": {"content": " lost text"}, "finish_reason": "stop"}]}),
+                    ("long id", {"id": "gen-" + "y" * 400, "choices": [{"delta": {"content": " lost text"}}]})):
+        r_, got = over_network([[line_({"id": "gen-n7", "model": "m", "provider": "p", "choices": [{"delta": {"content": "first"}, "finish_reason": "content_filter"}]}),
+                                 line_(ev), line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
+        checkf(f"the text of the event that fails the call ({lab}) reaches the log as dropped",
+               lambda: ("first lost text" in r_.log.getvalue() and '"dropped"' in r_.log.getvalue(), "FAILED" in (got or "")), (True, True))
+
+    # Gemini 4 Neon N2: an error that comes with only empty choices (no text, call, reasoning or end reason) brought no
+    # generation data: a 429 then leaves the cost complete.
+    for ev in ({"delta": {}, "finish_reason": ""}, {"delta": {"content": ""}, "finish_reason": None}):
+        r_, got = over_network([[line_({"choices": [ev], "error": {"code": 429, "message": "x"}})]], lambda r: raises(lambda: r.call(1)))
+        checkf(f"a refusal with only empty choices {json.dumps(ev)} leaves the cost complete", lambda: (r_.cost_unknown, "429" in (got or "")), (False, True))
+
     print("the arguments")
     err = io.StringIO()
     with contextlib.redirect_stderr(err):

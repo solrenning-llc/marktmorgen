@@ -19,8 +19,9 @@ name holding `:` or a line break never makes two results look the same, up to th
 was cut. It reads the output of `git grep` as bytes, a piece at a time, and stops `git grep` at the size limit or after
 120 seconds, so a search takes no more memory than the result it shows. A file name is read whole, even with `:` or a
 line break in it; a name that is not UTF-8 is read as `list_dir` reads it, so it opens that very file. A matching line
-is cut at 1,500 characters. `list_dir` writes a name holding a control character (a line break), or starting with a
-double quote, as a JSON string, and says so in its first line, so every line names one entry. No setting outside the call shapes its output: no system or user configuration, and no
+is cut at 1,500 characters. `list_dir` writes a name holding a control character or a line break (U+0085, U+2028 and U+2029
+included), or starting with a double quote, as a JSON string, with a folder's `/` inside it, and says so in its first
+line, so every line names one entry. No setting outside the call shapes its output: no system or user configuration, and no
 repository above the trees. `read_file` also reads a file a piece at a time and keeps only the lines asked for; a line
 longer than its 60,000 characters is read whole with `line_part`, in parts of 50,000 bytes, each moved to whole
 characters (so at most 50,003 bytes), and every character is shown once. Both tools end a line at LF alone, as the diff
@@ -149,9 +150,9 @@ The record's room is reserved when the label is taken, before anything is paid f
 `--max-turns` and 2 MiB for an answer the record may have to hold. It is reserved with `posix_fallocate`, or, where the
 system has no such call or the filesystem does not take it, by writing zeros. The record's file stays open from then
 on, and the record is written into that room at the end, with no new opening of the file, so a disk that fills during
-the run, or a umask that gives the owner no read, still takes it. Every text from the API in the record (the model and
-provider that served, the end reason, the call identifiers) is cut at 300 characters, and the failure at 4,000, saying
-how many it left out, so the record fits in its room; an answer that the record would have to hold and that does not
+the run, or a umask that gives the owner no read, still takes it. The model and provider that served, the end reason and
+the call identifiers are never longer than 300 characters in the record (a longer one fails its call, below, and is not
+taken), and the failure is cut at 4,000 characters, saying how many it left out, so the record fits in its room; an answer that the record would have to hold and that does not
 fit is left out of it, and the record says so in `answer_omitted`; `publish.py` then publishes the record alone, saying
 the answer could not be kept and why the run failed, and never reads a partial answer file left there. With no room, the run is refused at once, and the label is given back. A Ctrl-C is held
 from before the record's file is made until the run can give its label back. If the record still cannot be written, the whole record is printed, to be saved by hand as
@@ -188,7 +189,8 @@ always be written. A model, a provider, an identifier or an end reason that came
 NaN, or a text the record could keep only cut) is no reply the program can record: the call fails there, after the cost on that same line is read, and counts as
 generation data, so its cost is unknown unless it was read. So a call identifier is never published cut short. An empty text brings nothing, as null.
 An end reason that differs from an earlier one in the same reply (a content filter, then `stop`) fails the call the same
-way: a reply cut short is never taken for a whole one. An error in the stream that comes with generation data in the same
+way: a reply cut short is never taken for a whole one. In both cases, the rest of that event (its text and calls) is read
+first, so it goes to the log as dropped, like the rest of a cut reply. An error in the stream that comes with generation data in the same
 event (text, a call, reasoning or an end reason) came after a generation started: the call counts as one that brought
 data, so its cost is unknown unless it came. A call's identifier, its answer, if it brought one, and its cost are
 recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none

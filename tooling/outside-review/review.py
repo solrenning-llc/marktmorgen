@@ -2,7 +2,7 @@
 #
 #   python3 -I tooling/outside-review/review.py full|conference --git <repository> --pr N --head <sha> --base <sha>
 #       --model <id> --provider '<json>' --max-tokens N --budget <usd> --max-turns N --out <folder> --label <name>
-#       [conference: --reviewed <sha> --answer <file> --review completa|conferencia[!why]:<sha>=<file> ...]
+#       [conference: --reviewed <sha> --answer <file> --review completa|conferencia|focal[!why]:<sha>=<file> ...]
 #       [--fake <file>]
 #
 # full: the complete review. The request is docs/outside-review-api-full-request.md with its markers filled, the diff
@@ -20,11 +20,19 @@
 # the session's network adds the key.
 #
 # Output, in --out: <label>-request.md (the request sent), <label>-answer.md, <label>-messages.json,
-# <label>-log.jsonl and <label>-run.json (the record that publish.py turns into the record comment). An existing
-# <label>-run.json is never overwritten: a new run takes a new label.
+# <label>-log.jsonl and <label>-run.json (the record that publish.py turns into the record comment). A run never writes
+# over an existing file: if any of these is already there, it is refused, and a new run takes a new label.
 # --fake <file> replays canned replies (a JSON list of {"text", "calls": [{"name", "args"}], "cost", "finish"}) with no
 # network call, for the tests and for a rehearsal.
 import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
+
+# Run as a script, the program reads its own file once and runs those very bytes, so the code that runs is the code its
+# SHA-256 names, even if the file changed between Python's load and this read.
+if __name__ == "__main__" and "_PROGRAM_BYTES" not in globals():
+    _bytes = open(os.path.abspath(__file__), "rb").read()
+    exec(compile(_bytes, os.path.abspath(__file__), "exec"),
+         {"__name__": "__main__", "__file__": __file__, "__builtins__": __builtins__, "_PROGRAM_BYTES": _bytes})
+    raise SystemExit(0)
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 EFFORT = "high"
@@ -51,9 +59,11 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 sha256 = lambda b: hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
-# The program's SHA-256 is read when it is loaded, the code that runs, and read again at the end of a run: a file changed
-# during the run is recorded as such, never named by the new file's SHA-256.
-PROGRAM_SHA256 = sha256(open(os.path.abspath(__file__), "rb").read())
+# The program's SHA-256 is of the bytes that run (above); imported as a module, as the tests do, it is of the file read
+# at import. The file is read again at the end of a run: a file changed during the run is recorded as such.
+PROGRAM_SHA256 = sha256(globals()["_PROGRAM_BYTES"] if "_PROGRAM_BYTES" in globals() else open(os.path.abspath(__file__), "rb").read())
+GIT = shutil.which("git") or "git"
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree: no .gitattributes in it
 
 
 class Permanent(Exception): pass
@@ -74,9 +84,23 @@ def git(repo, *args):
 
 
 def diff(repo, a, b):
-    """The diff from a to b as text, whatever .gitattributes says: no external diff, no text conversion, and a file git
-    would call binary shown as text."""
-    return git(repo, "diff", "--no-ext-diff", "--no-textconv", "--text", a, b)
+    """The diff from a to b, whatever any git attribute or setting says. Attributes come from nowhere: not from the trees
+    (the empty tree is their source), not from the user's or the system's files, and a repository whose own
+    info/attributes sets any is refused. No configuration but the repository's, no external diff, no text conversion,
+    no color, fixed prefixes. git then decides by the content alone: a file with a NUL byte is shown as "Binary files ...
+    differ", and a text file in full. Bytes that are not UTF-8 are shown as U+FFFD, and a note at the end says so."""
+    info = git(repo, "rev-parse", "--git-path", "info/attributes").strip()
+    info = info if os.path.isabs(info) else os.path.join(repo, info)
+    if os.path.isfile(info) and open(info, "rb").read().strip():
+        raise SystemExit(f"{info} sets git attributes in this repository: the diff would follow them; remove it or use a clean clone")
+    raw = subprocess.run([GIT, "-c", "core.attributesFile=/dev/null", f"--attr-source={EMPTY_TREE}", "diff", "--no-ext-diff",
+                          "--no-textconv", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", a, b],
+                         cwd=repo, capture_output=True, check=True,
+                         env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}).stdout
+    try: return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return (raw.decode("utf-8", "replace").rstrip("\n") + "\n[nota do programa: este diff tem bytes que não são UTF-8, "
+                "mostrados como \ufffd; as linhas com esse caractere não são exatas]\n")
 
 
 def make_trees(repo, head, base, dest, reviewed=None):
@@ -89,11 +113,11 @@ def make_trees(repo, head, base, dest, reviewed=None):
         for name, sha in (("head", head), ("base", base)) + ((("revisado", reviewed),) if reviewed else ()):
             target = os.path.join(dest, name)
             try: write_tree(repo, sha, target)
-            except Exception as e:
+            except BaseException as e:
                 if not getattr(e, "existed", False): made.append(target)
                 raise
             made.append(target)
-    except Exception:
+    except BaseException:
         for t in made: shutil.rmtree(t, ignore_errors=True)
         if dest_new:
             try: os.rmdir(dest)
@@ -445,7 +469,8 @@ class Run:
     def account(self, r, turn, tool_choice, note=None):
         # The call is recorded first (its id, who served it, the log line), so a reply that stops the run below is still
         # in the record.
-        usage = r["usage"]
+        usage = r["usage"] if isinstance(r["usage"], dict) else {}
+        self.finish = r["finish"]   # the end reason of the last call made, which a failed run records
         if r["gen"]: self.gens.append(r["gen"])
         self.served, self.provider = r["served"] or self.served, r["provider"] or self.provider
         self.log.write(json.dumps({"turn": turn, "gen": r["gen"], "served": r["served"], "provider": r["provider"], "usage": usage,
@@ -454,7 +479,9 @@ class Run:
                                    "reasoning_blocks": [x.get("type") for x in r["reasoning"]]}) + "\n"); self.log.flush()
         # An answer (text with no tool call) is kept before the cost is checked, so a run that stops here keeps it.
         if r["text"].strip() and not r["calls"]: self.last_text, self.last_in_messages = r["text"], False
-        for k in ("prompt_tokens", "completion_tokens"): self.tot[k] += usage.get(k, 0) or 0
+        for k in ("prompt_tokens", "completion_tokens"):
+            v = usage.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v): self.tot[k] += v
         cost = usage.get("cost")
         # A reply that brought no generation data at all (no text, call, id, usage, reasoning, model, provider or end
         # reason: a proxy page, a stream with only keep-alive lines) has no cost to read, and is an empty reply. Any
@@ -482,8 +509,7 @@ class Run:
                 self.account(r, turn, tool_choice, note=None if (r["text"].strip() or r["calls"]) else "empty reply")
                 return r
             except Permanent as e:
-                if self.has_data(r): self.cut(r, turn, tool_choice, str(e))
-                raise SystemExit(f"FAILED: {e}")
+                self.stop(r, turn, tool_choice, f"FAILED: {e}")
             except urllib.error.HTTPError as e:
                 detail = e.read()[:600].decode("utf-8", "replace")
                 if e.code not in (408, 429) and e.code < 500: raise SystemExit(f"HTTP {e.code}: {detail}")
@@ -491,11 +517,27 @@ class Run:
             except (OSError, RuntimeError, http.client.HTTPException, ValueError) as e:
                 last = f"{type(e).__name__}: {str(e)[:200]}"
                 if self.has_data(r): return self.cut(r, turn, tool_choice, last)
+                # A request that broke before any data came may still have been started, and billed, by the provider:
+                # its cost, if any, was never read, so the total becomes a lower bound.
+                self.cost_unknown = True
+            except Exception as e:
+                # An error nobody expected, while reading the reply: the run stops, with what came recorded.
+                self.stop(r, turn, tool_choice, f"FAILED: {type(e).__name__}: {str(e)[:300]}")
             if attempt == len(WAITS): break
             self.retries += 1
             self.log.write(json.dumps({"retry": attempt + 1, "why": last}) + "\n"); self.log.flush()
             if self.fake is None: time.sleep(WAITS[attempt])
         raise SystemExit(f"FAILED after {len(WAITS) + 1} attempts: {last}")
+
+    def stop(self, r, turn, tool_choice, why):
+        """A failure that ends the run. A reply that brought generation data is still recorded, with its cost if it came,
+        and the reason given is the failure's own, saying when that call's cost is unknown."""
+        if self.has_data(r):
+            try: self.cut(r, turn, tool_choice, why)
+            except (SystemExit, Exception):
+                self.cost_unknown = True
+                why += "; the cost of this call is unknown"
+        raise SystemExit(why)
 
     def cut(self, r, turn, tool_choice, why):
         """A reply whose stream broke after generation data arrived: recorded, with its cost, as an empty reply."""
@@ -592,7 +634,7 @@ def parse(argv):
     p.add_argument("--base", required=True)
     p.add_argument("--reviewed", help="conference: the reviewed head (DC, 'Quatro termos')")
     p.add_argument("--answer", help="conference: the author's answer, as published")
-    p.add_argument("--review", action="append", default=[], help="conference: completa|conferencia[!why]:<sha>=<file>, oldest first")
+    p.add_argument("--review", action="append", default=[], help="conference: completa|conferencia|focal[!why]:<sha>=<file>, oldest first")
     p.add_argument("--model", required=True)
     p.add_argument("--provider", required=True, type=json.loads, help="OpenRouter provider routing, as JSON")
     p.add_argument("--max-tokens", required=True, type=int)
@@ -629,21 +671,34 @@ def main(argv=None):
                                      diff(a.git, a.reviewed, a.head))
         head_is = "the current head: the PR with the author's correction"
     conclude = notices()[a.mode]
+    fake = json.load(open(a.fake, encoding="utf-8")) if a.fake else None   # read before the label is taken
     trees = out + "-trees"
-    if os.path.lexists(trees): raise SystemExit(f"{trees} already exists: it is never removed; use another label or folder")
+    # A run never writes over a file it did not make: if any of its files or its trees folder is already there (another
+    # run's, or one left by a run that was stopped), it is refused, and every file below is created only if absent.
+    taken = [p for p in [out + x for x in ("-run.json", "-request.md", "-answer.md", "-messages.json", "-log.jsonl")] + [trees] if os.path.lexists(p)]
+    if taken: raise SystemExit(f"{taken[0]} already exists: a run never writes over another run's files; use another label or folder")
     # The label is taken at once, atomically: the record is created empty, and a second run with the same label, even
     # one started at the same moment, is refused before it writes anything.
     try: os.close(os.open(out + "-run.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
     except FileExistsError: raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
-    try: make_trees(a.git, a.head, a.base, trees)
-    except BaseException:
-        os.remove(out + "-run.json")   # nothing ran: the label is given back
-        raise
-    open(out + "-request.md", "w", encoding="utf-8", newline="").write(request)   # newline="": written byte for byte
-    fake = json.load(open(a.fake, encoding="utf-8")) if a.fake else None
-    start = time.time()
-    with open(out + "-log.jsonl", "w", encoding="utf-8") as log:
+    made, trees_made = [out + "-run.json"], False
+    try:
+        make_trees(a.git, a.head, a.base, trees)
+        trees_made = True
+        with open(out + "-request.md", "x", encoding="utf-8", newline="") as f:   # newline="": written byte for byte
+            made.append(f.name); f.write(request)
+        log = open(out + "-log.jsonl", "x", encoding="utf-8"); made.append(log.name)
         run = Run(a, request, Tools(trees, head_is), log, fake)
+    except BaseException:
+        # Nothing ran: what this run made is removed, and the label is given back.
+        if len(made) == 3: log.close()
+        if trees_made: shutil.rmtree(trees, ignore_errors=True)
+        for p in made:
+            try: os.remove(p)
+            except OSError: pass
+        raise
+    start = time.time()
+    with log:
         failure, final = None, ""
         try:
             final, ended, finish, turn, forced, nudges, asked_again = run.loop(conclude, first)
@@ -657,10 +712,10 @@ def main(argv=None):
         finally:
             # The final answer is added to the conversation unless this very answer is already in it (the loop adds the
             # answer it ends with, and an answer asked for again is in it); an earlier answer with the same words does not count.
-            json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []),
-                      open(out + "-messages.json", "w", encoding="utf-8"), ensure_ascii=False)
             shutil.rmtree(trees, ignore_errors=True)
-    open(out + "-answer.md", "w", encoding="utf-8", newline="").write(final)   # its SHA-256 is of these exact bytes
+            with open(out + "-messages.json", "x", encoding="utf-8") as f:
+                json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []), f, ensure_ascii=False)
+    with open(out + "-answer.md", "x", encoding="utf-8", newline="") as f: f.write(final)   # its SHA-256 is of these exact bytes
     fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
     try:
         if a.mode == "conference":

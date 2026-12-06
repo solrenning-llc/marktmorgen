@@ -1,6 +1,6 @@
 # Tests of review.py and publish.py. They call no API: every run replays canned replies (--fake), on a throwaway git
 # repository. Run with `python3 tooling/outside-review/test_review.py`; tests/outside-review-tool.test.ts runs it in CI.
-import contextlib, io, json, os, shutil, subprocess, sys, tempfile
+import contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -141,7 +141,7 @@ try:
     check("the tool's result went back to the model", msgs[2]["role"] == "tool" and "export const a = 2;" in msgs[2]["content"], True)
     check("the request recorded is the one sent, and its SHA-256 is recorded", review.sha256(open(os.path.join(tmp, "out/full1-request.md")).read()), s["request_sha256"])
     check("the trees are removed after the run", os.path.exists(os.path.join(tmp, "out/full1-trees")), False)
-    check("a label already used is refused", raises(lambda: run(["full", "--head", head] + common, [], "full1")), f"{os.path.join(tmp, 'out', 'full1')}-run.json already exists: use another label for a new run")
+    check("a label already used is refused", raises(lambda: run(["full", "--head", head] + common, [], "full1")), f"{os.path.join(tmp, 'out', 'full1')}-run.json already exists: a run never writes over another run's files; use another label or folder")
 
     s = run(["full", "--head", head] + common, [{"text": "I think it is fine.", "cost": 0.01}, {"text": final_full, "cost": 0.01}], "full2")
     check("an answer out of form is asked for again once, and the next answer is read", (s["nudges"], s["asked_again"], s["verdict"]), (1, ["bad"], "CHANGES"))
@@ -394,15 +394,15 @@ try:
         finally: review.urllib.request.urlopen, review.WAITS = old_open, old_waits
     paid = [line_({"id": "gen-cut", "model": "m", "provider": "p", "choices": [{"delta": {"content": "half"}}]}),
             line_({"usage": {"prompt_tokens": 5, "completion_tokens": 3, "cost": 0.05}})]
-    good = [line_({"id": "gen-ok", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
+    good_stream = [line_({"id": "gen-ok", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
             line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
     # T1 (Terra): a stream that breaks after a paid generation is counted, and never sent again blindly.
-    r_, got = over_network([paid + [ConnectionResetError("reset")], good], lambda r: r.call(1))
+    r_, got = over_network([paid + [ConnectionResetError("reset")], good_stream], lambda r: r.call(1))
     checkf("a stream cut after a paid generation keeps its id and cost, and is not sent again", lambda: (r_.gens, round(r_.tot["cost"], 4), r_.retries, got["text"]), (["gen-cut"], 0.05, 0, ""))
-    r_, got = over_network([[paid[0], ConnectionResetError("reset")], good], lambda r: raises(lambda: r.call(1)))
+    r_, got = over_network([[paid[0], ConnectionResetError("reset")], good_stream], lambda r: raises(lambda: r.call(1)))
     checkf("a stream cut after a generation with no cost stops the run, its cost unknown", lambda: ("no cost" in got, r_.gens, r_.cost_unknown), (True, ["gen-cut"], True))
     # T3 (Terra): a stream with neither its end mark nor an end reason was cut, not finished.
-    r_, got = over_network([paid, good], lambda r: r.call(1))
+    r_, got = over_network([paid, good_stream], lambda r: r.call(1))
     checkf("a stream that stops before its end is a cut reply, not an answer", lambda: (got["text"], got["finish"], r_.gens), ("", "cut", ["gen-cut"]))
     # G6 (Gemini): a request tried N times counts N - 1 repetitions.
     r_, got = over_network([OSError("down")] * 3, lambda r: raises(lambda: r.call(1)))
@@ -478,7 +478,75 @@ try:
     try: s = try_(lambda: run(["full", "--head", head] + common, [], "full26"))
     finally: review.Run._call = old_call
     paths = try_(lambda: publish.build(os.path.join(tmp, "out"), "full26", "x (y)", "z"))
-    checkf("an unknown cost is published as such", lambda: "o custo de pelo menos uma chamada é desconhecido" in open(paths[-1], encoding="utf-8").read(), True)
+    checkf("an unknown cost is published as such", lambda: "a soma pode não ter o custo de pelo menos uma chamada, que não foi lido" in open(paths[-1], encoding="utf-8").read(), True)
+
+    print("corrections of the #5520 conferences (each check failed before its correction)")
+    # A2 (Terra) and N1 (Gemini): a reply that breaks in an unexpected way, or on a permanent error, after a generation
+    # began is recorded, its unknown cost said, and the failure keeps its own reason.
+    r_, got = over_network([[paid[0], TypeError("odd piece")]], lambda r: raises(lambda: r.call(1)))
+    checkf("an unexpected error after a generation with no cost marks the cost unknown", lambda: (r_.gens, r_.cost_unknown, "TypeError: odd piece" in got, "cost of this call is unknown" in got), (["gen-cut"], True, True, True))
+    r_, got = over_network([[paid[0], line_({"error": {"code": 402, "message": "Insufficient credits"}})]], lambda r: raises(lambda: r.call(1)))
+    checkf("a permanent error after a generation keeps its reason, with the unknown cost", lambda: ("Insufficient credits" in got, "402" in got, r_.cost_unknown, r_.gens), (True, True, True, ["gen-cut"]))
+    # N4 (Terra): a request that broke before any data is tried again, and the cost becomes a lower bound.
+    r_, got = over_network([[ConnectionResetError("reset")], good_stream], lambda r: r.call(1))
+    checkf("a request that broke before any data is retried, its possible cost unknown", lambda: (got["text"], r_.retries, r_.cost_unknown), ("done", 1, True))
+    # N3 (Terra): a failed run records the end reason of its last call.
+    seq = iter([{"text": "no closing lines", "calls": [], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "g1", "reasoning": [], "finish": "stop", "odd": None},
+                {"text": "", "calls": [{"id": "c1", "name": "list_dir", "args": "{}"}], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "g2", "reasoning": [], "finish": "tool_calls", "odd": None},
+                {"text": "", "calls": [], "usage": {}, "served": "m", "provider": "p", "gen": "g3", "reasoning": [], "finish": "length", "odd": None}])
+    old_call = review.Run._call
+    review.Run._call = lambda self, *x, **k: next(seq)
+    try: s = try_(lambda: run(["full", "--head", head] + common, [], "full30"))
+    finally: review.Run._call = old_call
+    checkf("a failed run records the last call's end reason", lambda: (s["ended"], s["finish"]), ("failed", "length"))
+    # A6 (Terra): a file left by another run is never written over, even with no record beside it.
+    os.makedirs(os.path.join(tmp, "out"), exist_ok=True)
+    open(os.path.join(tmp, "out/full31-request.md"), "w").write("mine")
+    err_ = try_(lambda: raises(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full31")))
+    checkf("a run refuses a label whose request file is already there, and leaves it", lambda: ("full31-request.md already exists" in (err_ or ""), open(os.path.join(tmp, "out/full31-request.md")).read()), (True, "mine"))
+    # N5 (Terra) and N2 (Gemini): a run that fails before its first call leaves nothing behind, and its label is free.
+    bad_fake = os.path.join(tmp, "missing-fake.json")
+    with contextlib.redirect_stdout(io.StringIO()):
+        err_ = try_(lambda: raises(lambda: review.main(["full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", "full32", "--fake", bad_fake])))
+    checkf("a missing --fake file leaves no record and no trees", lambda: (err_ is not None, os.path.exists(os.path.join(tmp, "out/full32-run.json")), os.path.exists(os.path.join(tmp, "out/full32-trees"))), (True, False, False))
+    old_tools = review.Tools
+    review.Tools = lambda *x, **k: (_ for _ in ()).throw(RuntimeError("tools"))
+    try: err_ = try_(lambda: raises(lambda: run(["full", "--head", head] + common, [], "full33")))
+    finally: review.Tools = old_tools
+    checkf("a failure while setting up the run gives back the label and removes its files",
+           lambda: ("RuntimeError: tools" in (err_ or ""), sorted(n for n in os.listdir(os.path.join(tmp, "out")) if n.startswith("full33-") and not n.endswith("-fake.json"))), (True, []))
+    # N3 (Gemini): the help names the focal review.
+    help_ = io.StringIO()
+    with contextlib.redirect_stdout(help_): raises(lambda: review.parse(["--help"]))
+    checkf("the help names the focal review", lambda: "completa|conferencia|focal" in help_.getvalue(), True)
+    # N2 (Terra): the diff says what it cannot show: a binary file as binary, bytes that are not UTF-8 with a note.
+    open(os.path.join(arepo, "bin.dat"), "wb").write(b"\x00\x01\x02"); ga("add", "-A"); ga("commit", "-qm", "4"); c4 = ga("rev-parse", "HEAD")
+    open(os.path.join(arepo, "bin.dat"), "wb").write(b"\x00\x01\x03"); ga("commit", "-qam", "5"); c5 = ga("rev-parse", "HEAD")
+    checkf("a binary file is shown as binary", lambda: "Binary files a/bin.dat and b/bin.dat differ" in review.diff(arepo, c4, c5), True)
+    checkf("a diff with bytes that are not UTF-8 says so", lambda: review.diff(arepo, c2, c3).endswith("as linhas com esse caractere não são exatas]\n"), True)
+    checkf("a text file under a -diff attribute is still shown as text", lambda: "+two" in review.diff(arepo, c1, c2), True)
+    info_ = os.path.join(arepo, ".git/info/attributes"); os.makedirs(os.path.dirname(info_), exist_ok=True)
+    open(info_, "w").write("*.ts diff=custom\n")
+    checkf("a repository whose own attributes file sets any is refused", lambda: "sets git attributes" in (raises(lambda: review.diff(arepo, c1, c2)) or ""), True)
+    os.remove(info_)
+    # A5 (Terra): run as a script, the code that runs is the one whose SHA-256 is recorded, even if the file changed
+    # between Python's load and the program's own read.
+    prog = os.path.join(tmp, "prog"); os.makedirs(os.path.join(prog, "tooling/outside-review")); os.makedirs(os.path.join(prog, "docs"))
+    for d in (review.FULL_REQUEST, review.CONFERENCE_REQUEST, review.NOTICES): shutil.copy(os.path.join(review.ROOT_REPO, d), os.path.join(prog, d))
+    copy_ = os.path.join(prog, "tooling/outside-review/review.py")
+    loaded = open(review.__file__, encoding="utf-8").read()
+    changed = loaded.replace('EFFORT = "high"', 'EFFORT = "probe"', 1)
+    open(copy_, "w", encoding="utf-8").write(changed)   # the file changes after Python loaded `loaded`
+    fake5 = os.path.join(tmp, "fake5.json"); json.dump([{"text": final_full, "cost": 0.01}], open(fake5, "w"))
+    argv_ = sys.argv
+    sys.argv = [copy_, "full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", "full34", "--fake", fake5]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            try: exec(compile(loaded, copy_, "exec"), {"__name__": "__main__", "__file__": copy_, "__builtins__": __builtins__})
+            except SystemExit: pass
+    finally: sys.argv = argv_
+    rec = try_(lambda: json.load(open(os.path.join(tmp, "out/full34-run.json"))))
+    checkf("the recorded SHA-256 is of the code that ran", lambda: (rec["effort"], rec["program_sha256"] == hashlib.sha256(changed.encode("utf-8")).hexdigest()), ("probe", True))
 
     print("the arguments")
     err = io.StringIO()

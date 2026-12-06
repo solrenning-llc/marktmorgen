@@ -4,8 +4,11 @@ The program of AGENTS.md rule RA (c): one complete review, or one conference (ru
 model, called through the OpenRouter API. The reviewer reads two copies of the repository, the PR's head and its base,
 through three read-only tools. It has no internet, and it runs nothing. The copies are written from git's own tree, so
 every tracked file is there as committed, whatever `.gitattributes` says about exports, and only tracked files are there:
-a tracked `node_modules/` is read like any other folder, and `.git` never. The diffs in the request ignore
-`.gitattributes` too: no external diff, no text conversion, and every file shown as text.
+a tracked `node_modules/` is read like any other folder, and `.git` never. The diffs in the request follow no git
+attribute and no user or system setting: no external diff, no text conversion, and git decides by the content alone,
+so a file with a NUL byte is shown as `Binary files ... differ` and a text file in full. Bytes that are not UTF-8 are
+shown as U+FFFD, with a note at the end of the diff. A repository whose own `info/attributes` sets any attribute is
+refused.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them.
@@ -65,7 +68,8 @@ twice at most, and the last one is the answer. A READY counts only for a run tha
 
 ## The output
 
-Each run writes these files to `--out`. A run never overwrites another run's record: a new run takes a new `--label`.
+Each run writes these files to `--out`. A run never writes over an existing file: if any of them, or the trees folder,
+is already there, the run is refused, and a new run takes a new `--label`.
 - `<label>-request.md`: the request sent.
 - `<label>-answer.md`: the reviewer's final text.
 - `<label>-messages.json`: the whole conversation.
@@ -80,11 +84,14 @@ comment, which says there was no answer and why. An empty reply is paid for and 
 again, under the same ceilings and with the limit notice; three in a row, or an empty concluding reply, end the run. The run's trees folder, `<label>-trees`, must not exist: a folder already there is never removed.
 
 The label is taken when the run starts: `<label>-run.json` is created at once, so a second run with the same label is
-refused before it writes anything. A stream that breaks, or ends with neither its end mark nor an end reason, after a
-generation began was, or may have been, paid for, so it is never sent again: it is recorded as a cut empty reply, with its
-cost; if its cost never came, the run stops, and the record says the cost is incomplete (`cost_complete: false`), which
-the published record shows as a lower bound. Only a request that brought no generation data is tried again. The record
-gives the SHA-256 of the program as loaded, and says if the file changed during the run.
+refused before it writes anything; a failure before the first call removes what the run made and gives the label back.
+A stream that breaks, or ends with neither its end mark nor an end reason, after some generation data came was, or may
+have been, paid for, so it is never sent again: it is recorded as a cut empty reply, with its cost; if its cost never
+came, the run stops. A request that broke before any data came is tried again, but the provider may have started it,
+and billed it, without the program knowing. In both cases the record says the cost is incomplete
+(`cost_complete: false`), and the published record shows the sum as a lower bound. A failed run records the end reason
+of its last call. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
+record is of the code that ran; the record also says if the file changed during the run.
 
 ```bash
 python3 -I tooling/outside-review/publish.py <folder> <label> "GPT-6.1 Terra (OpenAI)" "Claude 2, sessão \"revisores\""

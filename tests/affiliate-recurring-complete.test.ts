@@ -47,6 +47,8 @@ const REAL_NOW = Date.now;
 let shift = 0;
 Date.now = () => REAL_NOW() + shift;
 const NOW = Math.floor(REAL_NOW() / 1000);
+/** The date the payday is saved for and the payday run reads, taken once (todaysPayday). */
+const TODAY = new Date(REAL_NOW());
 const SARA = "0123456789ab";
 const CLIENT = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
 const SECRET = "EFGHijklMNOPqrstUVWXyz0123456789abcd";
@@ -111,9 +113,12 @@ const inv = (id: string, at: number, meta: Record<string, string>, status = "pai
  * the 31st, today's date is refused and the program is saved with no payday (NO_PAYDAY), so nothing is ever due. 28 is
  * still due on those days, inside PAYDAY_CATCH_UP_DAYS. Writing today's date itself made the payday part fail on those
  * days only (the main's daily run, 29 November 2026).
+ *
+ * It reads TODAY, the one date the payday part also hands to sendPaydayEmails: two separate reads of the clock would
+ * disagree when the run crosses midnight UTC into the 1st (payday 28 saved, day 1 read, nothing due).
  */
 function todaysPayday(): number {
-  return Math.min(new Date().getUTCDate(), MAX_PAYDAY);
+  return Math.min(TODAY.getUTCDate(), MAX_PAYDAY);
 }
 
 async function setUp(plan = true): Promise<{ product: string }> {
@@ -254,7 +259,7 @@ async function main(): Promise<void> {
   emails.length = 0;
   payouts.length = 0;
   asked = 0;
-  const day = await sendPaydayEmails(Date.now() + 20_000);
+  const day = await sendPaydayEmails(Date.now() + 20_000, TODAY);
   is("payday pays nobody by itself", payouts.length, 0);
   // Paying by itself reads the book a second time (payWithPayPal) before it is refused; the email to pay by hand does
   // not. The email itself is not sent here (no mail transport is proven in this harness: lib/email.ts,

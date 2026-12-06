@@ -123,6 +123,9 @@ def diff(repo, a, b):
                 "mostrados como \ufffd; as linhas com esse caractere não são exatas]\n")
 
 
+MAX_META_CHARS = 300   # the longest model, provider, id or end reason a reply may bring: the record keeps it whole
+
+
 def cut(v, n=300):
     """A text from the API, as the record keeps it: at most n characters, and says how many it left out."""
     return v[:n] + f" [... {len(v) - n} characters cut]" if isinstance(v, str) and len(v) > n else v
@@ -448,10 +451,15 @@ class Tools:
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")
         if not os.path.isdir(p): return f"error: {path} is not a directory"
-        names = sorted(n + ("/" if os.path.isdir(os.path.join(p, n)) else "") for n in os.listdir(p) if n != ".git")
-        if contains: names = [n for n in names if str(contains).lower() in n.lower()]
+        # A name holding a control character (a line break would make one entry look like two), or starting with a double
+        # quote, is shown as a JSON string, so every line names exactly one entry (#5533, Terra).
+        show = lambda n: json.dumps(n) if n.startswith('"') or any(ord(c) < 32 or ord(c) == 127 for c in n) else n
+        raw = sorted(n for n in os.listdir(p) if n != ".git")
+        if contains: raw = [n for n in raw if str(contains).lower() in n.lower()]
+        names = [show(n) + ("/" if os.path.isdir(os.path.join(p, n)) else "") for n in raw]
         s = max(1, int(start or 1)); page = names[s - 1:s - 1 + 800]
-        head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains '{contains}'" if contains else "")
+        head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains '{contains}'" if contains else "") + (
+            "; a line that starts with a double quote is a name written as a JSON string" if any(n.startswith('"') for n in page) else "")
         more = "" if s - 1 + len(page) >= len(names) else f"\n[more entries: call again with start={s + len(page)}, or pass contains to filter by name]"
         return head + "\n" + "\n".join(page) + more
 
@@ -652,11 +660,14 @@ class Run:
                 # not a text (a number, a list, NaN: 1e309 is infinity) is no reply this program can record: the call fails
                 # below, once the cost of this line is read, and counts as generation data, so it may have been paid for
                 # (#5531: Terra A1, N5, N6, N8 and N9, and Gemini 4 Neon A4 and N2, the same cause).
-                text_of = lambda v: v if isinstance(v, str) and v else None
+                # A text longer than MAX_META_CHARS is no reply this program can record whole either: the record would keep
+                # a fragment, and an id cut short cannot be found in the API's activity (#5533, Terra).
+                bad = lambda v: v is not None and not (isinstance(v, str) and len(v) <= MAX_META_CHARS)
+                text_of = lambda v: v if isinstance(v, str) and v and not bad(v) else None
                 r["served"] = text_of(d.get("model")) or r["served"]; r["provider"] = text_of(d.get("provider")) or r["provider"]; r["gen"] = text_of(d.get("id")) or r["gen"]
-                odd = [k for k in ("model", "provider", "id") if d.get(k) is not None and not isinstance(d.get(k), str)]
-                odd += ["finish_reason"] if any(isinstance(ch, dict) and ch.get("finish_reason") is not None and not isinstance(ch.get("finish_reason"), str)
-                                                for ch in (d.get("choices") if isinstance(d.get("choices"), list) else [])) else []
+                odd = [k for k in ("model", "provider", "id") if bad(d.get(k))]
+                choices = [ch for ch in (d.get("choices") if isinstance(d.get("choices"), list) else []) if isinstance(ch, dict)]
+                odd += ["finish_reason"] if any(bad(ch.get("finish_reason")) for ch in choices) else []
                 if odd: r["meta"] = True
                 if d.get("usage"):
                     u = d["usage"]
@@ -667,15 +678,24 @@ class Run:
                         # cost would become -0.0 (#5526, Terra A1, A7 and N19).
                         c = (json.loads(line[5:], parse_float=decimal.Decimal).get("usage") or {}).get("cost")
                         r["cost_exact"] = c if isinstance(c, (decimal.Decimal, int)) and not isinstance(c, bool) else None
-                if odd: fill(); raise RuntimeError(f"the API sent a {' and a '.join(odd)} that is not a text")
+                if odd: fill(); raise RuntimeError(f"the API sent a {' and a '.join(odd)} that is not a text of at most {MAX_META_CHARS} characters")
                 if d.get("error") is not None:   # "error": null is no error
                     err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
                     msg = f"API error in stream: {json.dumps(err)[:400]}"
+                    # An error that comes with generation data (text, a call, reasoning or an end reason in the same event)
+                    # came after a generation started, which may have been billed: the call counts as one that brought
+                    # data, so its cost is unknown unless it came (#5533, Terra).
+                    if any(ch.get("delta") or ch.get("finish_reason") is not None for ch in choices): r["meta"] = True
                     fill()
                     if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
                     raise RuntimeError(msg)
                 for ch in d.get("choices") or []:
-                    r["finish"] = text_of(ch.get("finish_reason")) or r["finish"]   # one that is not a text failed the call above
+                    # One that is not a text failed the call above. A second end reason that differs from the first (a
+                    # content filter, then "stop") is no end this program can trust: the call fails, so a reply cut short
+                    # is never taken for a whole one (#5533, Terra).
+                    f = text_of(ch.get("finish_reason"))
+                    if f and r["finish"] and f != r["finish"]: fill(); raise RuntimeError(f"the API sent two different end reasons: {r['finish']} and {f}")
+                    r["finish"] = f or r["finish"]
                     delta = ch.get("delta") or {}
                     r["text"] += delta.get("content") or ""
                     # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces, kept
@@ -914,6 +934,12 @@ class Run:
             if r["finish"] == "length" and r["calls"]:   # also on the concluding turn (#5526, Terra A2 and Gemini N1)
                 if r["text"].strip(): self.last_text, self.last_in_messages = r["text"], False
                 self.finish = r["finish"]; final = self.last_text; ended = "tokens"; break
+            # On the concluding turn, a reply the API ended for an abnormal reason (a content filter, an error, no end
+            # reason) that came with tool calls is not answered either: its calls may be cut, and no further call is sent
+            # past the ceiling. Its text, if any, is the answer, still not counted; the run is cut by the ceiling (#5533, Gemini).
+            if last and r["calls"] and r["finish"] not in NORMAL_ENDS:
+                if r["text"].strip(): self.last_text, self.last_in_messages = r["text"], False
+                self.finish = r["finish"]; final = self.last_text; ended = "budget" if by_budget else "turns"; break
             if empty(r):
                 empties += 1; continue
             empties = 0

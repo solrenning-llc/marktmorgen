@@ -1438,6 +1438,40 @@ try:
     r_, got = over_network([[line_({"id": "", "model": "", "provider": "", "error": {"code": 429, "message": "Rate limited"}})]], lambda r: raises(lambda: r.call(1)))
     checkf("an empty model, provider and id before a refusal leave the cost complete", lambda: (r_.cost_unknown, "HTTP 429" in (got or "") or "429" in (got or "")), (False, True))
 
+    print("corrections of the full reviews of #5533 (each check failed on the code before it)")
+    # Terra A1: an end reason that differs from an earlier one (a content filter, then "stop") fails the call: a reply cut by
+    # the filter is never taken for a whole one.
+    s = live_run([[line_({"id": "gen-a1", "model": "m", "provider": "p", "choices": [{"delta": {"content": final_full}, "finish_reason": "content_filter"}]}),
+                   line_({"choices": [{"delta": {}, "finish_reason": "stop"}]}), line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]], "full5533a1")
+    checkf("a content filter, then stop, never leaves the run ended as natural",
+           lambda: (s["ended"], "two different end reasons" in (s.get("failure") or ""), s["verdict"]), ("failed", True, None))
+    # Terra A2: an error that comes with generated text in the same event leaves the cost unknown, not complete.
+    r_, got = over_network([[line_({"choices": [{"delta": {"content": "generated"}}], "error": {"code": 429, "message": "x"}})]], lambda r: raises(lambda: r.call(1)))
+    checkf("an error that comes with generated text leaves the cost unknown", lambda: (r_.cost_unknown, "unknown" in (got or "")), (True, True))
+    # Terra A3: a name with a line break never makes one entry look like two.
+    os.makedirs(os.path.join(trees, "head/nl"))
+    for n in ("foo", "bar", "foo\nbar", '"q"'): real_open(os.path.join(trees, "head/nl", n), "w").write("x\n")
+    listed = try_(lambda: t.list_dir("head/nl").split("\n")[1:])
+    checkf("a name with a line break or a leading double quote is listed as one JSON string",
+           lambda: (len(listed), '"foo\\nbar"' in listed, json.dumps('"q"') in listed, "foo" in listed, "bar" in listed), (4, True, True, True, True))
+    shutil.rmtree(os.path.join(trees, "head/nl"))
+    # Terra A4: an id longer than the record keeps is never published as a fragment: the call fails, the id not taken.
+    long_id = "gen-" + "x" * 400
+    r_, got = over_network([[line_({"id": long_id, "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
+                             line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
+    checkf("an id longer than 300 characters is not taken: the call fails, and no fragment is recorded",
+           lambda: (r_.gens, "id that is not a text of at most 300 characters" in (got or "")), ([], True))
+
+    # Gemini 4 Neon: on the concluding turn, a reply ended by a content filter, or with no end reason, that came with tool
+    # calls sends no further call past the ceiling, and its text is kept as the answer.
+    for fin, lab in (("content_filter", "n5533g1"), (None, "n5533g2")):
+        s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.9},
+                                                   {"text": "partial finding", "calls": [{"name": "read_file", "args": {"path": "head/a"}}], "cost": 0.01, "finish": fin},
+                                                   {"text": final_full, "cost": 0.01}], lab)
+        checkf(f"an end reason {fin} with tool calls on the concluding turn sends no more call and keeps the text",
+               lambda: (s["ended"], s["turns"], s["forced_conclusion"], s["finish"], real_open(os.path.join(tmp, f"out/{lab}-answer.md"), encoding="utf-8").read().strip()),
+               ("budget", 2, False, fin, "partial finding"))
+
     print("the arguments")
     err = io.StringIO()
     with contextlib.redirect_stderr(err):

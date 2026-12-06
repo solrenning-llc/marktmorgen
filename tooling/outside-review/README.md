@@ -19,7 +19,8 @@ name holding `:` or a line break never makes two results look the same, up to th
 was cut. It reads the output of `git grep` as bytes, a piece at a time, and stops `git grep` at the size limit or after
 120 seconds, so a search takes no more memory than the result it shows. A file name is read whole, even with `:` or a
 line break in it; a name that is not UTF-8 is read as `list_dir` reads it, so it opens that very file. A matching line
-is cut at 1,500 characters. No setting outside the call shapes its output: no system or user configuration, and no
+is cut at 1,500 characters. `list_dir` writes a name holding a control character (a line break), or starting with a
+double quote, as a JSON string, and says so in its first line, so every line names one entry. No setting outside the call shapes its output: no system or user configuration, and no
 repository above the trees. `read_file` also reads a file a piece at a time and keeps only the lines asked for; a line
 longer than its 60,000 characters is read whole with `line_part`, in parts of 50,000 bytes, each moved to whole
 characters (so at most 50,003 bytes), and every character is shown once. Both tools end a line at LF alone, as the diff
@@ -111,7 +112,10 @@ the run stops, its cost marked possibly incomplete, as for a cost with more than
 or more, which no real cost has, a zero included. A later usage with only token counts keeps the cost already read, and an error that
 comes with an id or a cost keeps them. Token counts are summed only as whole numbers below 10^15. The body of an HTTP
 error is read up to 600 bytes, never whole. If the model still calls a tool after the notice, the calls
-are refused, and one more call is sent with no tools, which counts as one more turn.
+are refused, and one more call is sent with no tools, which counts as one more turn. Not when the API ended the reply that
+called them for an abnormal reason (a content filter, an error, no end reason) or cut it by its length: its calls may be
+cut, so nothing more is sent past the ceiling; its text, if any, is the answer, which does not count, and the run is
+recorded as cut by the ceiling (as `tokens`, for a cut by length).
 
 How the run ended is recorded in `ended`, and its last reply's end reason in `finish`. A final reply cut by the token
 limit is recorded as `tokens`, also in a run already cut by a ceiling. Otherwise a run cut by a ceiling is recorded as
@@ -180,9 +184,13 @@ raised then. The requests and the JSON files of a run escape every character out
 reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as
 U+FFFD, so the answer can always be written. Only a text is taken from the API as the model, the provider, a call's
 identifier or an end reason, and any value in the record that JSON cannot hold is kept as its repr, so the record can
-always be written. A model, a provider, an identifier or an end reason that came but is not a text (a number, a list,
-NaN) is no reply the program can record: the call fails there, after the cost on that same line is read, and counts as
-generation data, so its cost is unknown unless it was read. An empty text brings nothing, as null. A call's identifier, its answer, if it brought one, and its cost are
+always be written. A model, a provider, an identifier or an end reason that came but is not a text of at most 300 characters (a number, a list,
+NaN, or a text the record could keep only cut) is no reply the program can record: the call fails there, after the cost on that same line is read, and counts as
+generation data, so its cost is unknown unless it was read. So a call identifier is never published cut short. An empty text brings nothing, as null.
+An end reason that differs from an earlier one in the same reply (a content filter, then `stop`) fails the call the same
+way: a reply cut short is never taken for a whole one. An error in the stream that comes with generation data in the same
+event (text, a call, reasoning or an end reason) came after a generation started: the call counts as one that brought
+data, so its cost is unknown unless it came. A call's identifier, its answer, if it brought one, and its cost are
 recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none
 of those, and the run stops there. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
 record is of the code that ran; a file that changed, before that read, to a version that would not record this is refused.

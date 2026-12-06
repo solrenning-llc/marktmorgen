@@ -1528,6 +1528,46 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   is("the stalled-queue warning reads the PR's commits once for every family, and not again after the warning",
      Boolean(id85) && f85.status === 0 && fetches85 === 1 && f85.stdout.trim().split("\n").pop() === '["aviso","nenhum"]', `${fetches85} ${f85.stdout}${f85.stderr}`);
   run(["cancel-enqueue", "--as", "Claude 2", id85 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // A watch started again does not read the PR again within VEDADA_MIN minutes: the time of the read is kept in the
+  // mailbox's own repository, and the warning waits instead (#5537, GPT-6.1 Terra: every restarted watch read it again).
+  g(["checkout", "-q", "-B", "pr86", M], P); const H86 = commit("f86.txt", "86\n", "pr86");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude/no-family-86", "HEAD:refs/pull/86/head"], P);
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "86", "--sha", H86, "--text", "fila #86"], { ...m70, ...own });
+  const id86 = /registrado: (\S+)/.exec(r.out)?.[1];
+  const log86 = join(T, "fetches86.log");
+  writeFileSync(join(binGit, "git"), `#!/bin/sh\nif [ "$1" = fetch ]; then case "$*" in *agent-mail-pr/prs-main*) echo fetch >> ${JSON.stringify(log86)};; esac; fi\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+  const watch86 = (min) => {
+    const f = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada("Claude 2 Z", new Date(Date.now() + ${min} * 60000)) ? "aviso" : "nenhum"));`],
+      { cwd: join(T, "w"), env: { ...base, ...m70, ...as("c2"), FAKE_COMMENTS_DOWN: "1", PATH: `${binGit}:${base.PATH}` }, encoding: "utf8" });
+    return { out: f.stdout.trim().split("\n").pop(), fetches: existsSync(log86) ? readFileSync(log86, "utf8").split("\n").filter(Boolean).length : 0, err: f.stderr };
+  };
+  const w31 = watch86(31), w33 = watch86(33), w42 = watch86(42);
+  is("a restarted watch does not read the PR again within the time a read is kept, and reads it again after",
+     Boolean(id86) && w31.out === '"nenhum"' && w31.fetches > 0 && w33.out === '"nenhum"' && w33.fetches === w31.fetches && w42.fetches > w33.fetches,
+     JSON.stringify([w31, w33, w42]));
+  run(["cancel-enqueue", "--as", "Claude 2", id86 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // The stalled-queue warning leaves out every family that another family's CLAIMED holds, as claim-enqueue would
+  // (#5537, GPT-6.1 Terra; issue #5532): with Claude 4 and Claude 5 left and a CLAIMED of Claude 5, it goes to Claude 5.
+  g(["checkout", "-q", "-B", "pr87", M], P); const H87 = commit("f87.txt", "87\n", "pr87");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude2/own-87", "HEAD:refs/pull/87/head"], P);
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "87", "--sha", H87, "--exclude", "Claude 1, Claude 3, Claude 6, Claude 7, Codex", "--text", "fila #87"], { ...m70, ...own });
+  const id87 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["claim-pr", "--as", "Claude 5 X", "--pr", "87"], { ...m70, ...as("c5") });
+  w = avisoDe("Claude 2 Y", as("c2"));
+  is("a CLAIMED of another family keeps the families it holds out of the stalled-queue warning",
+     Boolean(id87) && typeof w === "object" && JSON.stringify(w.para) === '["Claude 5"]', JSON.stringify(w));
+  run(["release-pr", "--as", "Claude 5 X", "--pr", "87"], { ...m70, ...as("c5") });
+  run(["cancel-enqueue", "--as", "Claude 2", id87 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // The read of the queue's whole order has a larger output limit than a command's, so a history that fit before the
+  // parents and sessions were read still fits; an output over a limit is said as such, not as a timeout (#5537, GPT-6.1 Terra).
+  const binBig = join(T, "bin-git-big");
+  mkdirSync(binBig, { recursive: true });
+  writeFileSync(join(binBig, "git"), `#!/bin/sh\ncase "$*" in *--reverse*--topo-order*) yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | head -c 83886080; exit 0;; esac\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+  const big = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.ordem("HEAD").size)); try { mod.git(["log", "-1"], undefined, 120000, null, {}, 10); } catch (e) { console.log(JSON.stringify(String(e.message))); }`],
+    { cwd: join(T, "w"), env: { ...base, ...m70, PATH: `${binBig}:${base.PATH}` }, encoding: "utf8", maxBuffer: 1 << 26 });
+  const bigOut = big.stdout.trim().split("\n");
+  is("the queue's order reads an 80 MiB history, and an output over a limit is said as such, not as a timeout",
+     big.status === 0 && bigOut[0] === "1" && /saída maior que 0 MiB/.test(bigOut[1] ?? "") && !/limite de tempo/.test(bigOut[1] ?? ""), big.stdout.slice(0, 500) + big.stderr.slice(0, 500));
   // With an older request taken, the own-queue session's new request waits: request-enqueue says it is taken when it is
   // the first open one of the queue, after the take in progress, and claim-enqueue does not hand it over meanwhile
   // (#5535, GPT-6.1 Terra N20: the check read only the start of the message, in a queue with no take).

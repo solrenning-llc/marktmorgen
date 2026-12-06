@@ -170,17 +170,32 @@ is("RA: how a test is run",
   [ra.includes("- numa cópia descartável, feita para cada execução e apagada depois;"),
    ra.includes("- como um usuário sem privilégios do contêiner, que não lê as pastas da sessão;"),
    ra.includes("- num espaço de rede vazio, sem acesso a nenhum site, à API nem ao proxy;"),
-   ra.includes("- com o ambiente vazio, sem nenhuma variável da sessão, e com limite de tempo;"),
-   ra.includes("- com o comando escolhido pelo programa pelo nome do arquivo, nunca escrito pelo modelo:")], [true, true, true, true, true]);
+   ra.includes("- sem nenhuma variável de ambiente da sessão: só um `PATH` fixo do sistema, e `HOME`, `TMPDIR` e `LANG` apontados para a própria cópia; e com limite de tempo de 10 minutos;"),
+   ra.includes("- com o comando escolhido pelo programa pelo nome do arquivo, nunca escrito pelo modelo:"),
+   ra.includes("um `.py`, com `python3`, como o CI roda os `scripts/test_*.py`"), ra.includes("python3 -I`.")], [true, true, true, true, true, true, false]);
+is("RA: a run that replaces a file of head/ is a probe, RED needs the assertion of the defect, and an unrun test with a defect is CHANGES that does not count",
+  [ra.includes("- os testes que o revisor rodou no head sem trocar nenhum arquivo do head (no registro, \"nenhum\" entre os arquivos trocados)"),
+   ra.includes("a execução que troca um arquivo do head é uma sonda, não o teste do head;"),
+   ra.includes("quando o revisor diz a asserção que falhou e por que ela é a do defeito que o PR descreve; se o teste não chega a rodar sobre o código antigo, o erro não vale como prova, e vale uma sonda que mostre o defeito"),
+   ra.includes("deixa a revisão em CONFERIR (ou em CHANGES, quando ele também achou defeito, com o teste que faltou nomeado)")], [true, true, true, true]);
+is("both requests with tests say that a run replacing a file of head/ is a probe, and copy only the PR's tests to base/",
+  [fullTests, conferenceTests].map((t) => t.includes("uma execução que escreve ou copia um arquivo por cima de um que já existe em head/ é uma sonda, não o teste do head")), [true, true]);
+is("the conference request: only a test that fails because of the correction is a Parte B defect",
+  [conferenceTests.includes("Um teste que a correção toca e que falha em head/ por causa da correção (ele passava no head revisado, ou a correção o criou) é defeito da Parte B."),
+   conferenceTests.includes("Um teste que a correção toca e que falha em head/ é defeito da Parte B.")], [true, false]);
+is("the full request: a test that could not run is also left unchecked in a CHANGES",
+  fullTests.includes("um teste dos arquivos que o diff toca que você não conseguiu rodar em head/, ou o limite de leitura), o veredito também é CHANGES"), true);
 is("RA: where it counts, and for whom",
   [/a revisão completa e a conferência com testes do GPT-6\.1 Terra e do Gemini 4 Neon contam também nos PRs de ferramentas e do correio, como revisão feita por quem roda os testes\. É ordem posterior à DC, "Revisão só em leitura: os testes", e prevalece só nesse ponto/.test(ra),
    ra.includes("- nesses PRs, as duas revisões exigidas (RV (a)) são as desses dois revisores;")], [true, true]);
 is("RA: what stays with DC",
   ra.includes("Continuam como na DC: os PRs de dinheiro, imposto, cobrança, custo, segurança e apagamento de dados, em que a revisão com testes não foi medida; os PRs que mudam o que decide quais testes o CI roda (item 4 de \"Revisão só em leitura: os testes\"); o MiniMax M3.1 Flash, não medido com testes; e a revisão focal, que também não foi medida com testes."), true);
 is("RA: the record lists every test run, and the tests are not an independent check",
-  [ra.includes("O registro de cada execução, de (c), lista também cada teste rodado"), ra.includes("Os testes passam pelo programa da sessão do autor (d): não são verificação independente de quem o roda")], [true, true]);
+  [ra.includes("O registro de cada execução, de (c), lista também cada teste rodado"), ra.includes("Os testes passam pelo programa da sessão do autor (d): não são verificação independente de quem o roda"),
+   ra.includes("em comentários de anexo publicados logo depois do registro, o conteúdo inteiro de cada arquivo escrito pelo revisor e a saída que ele recebeu de cada execução")], [true, true, true]);
 is("the state says what was measured with tests, and that it is one PR",
-  [ra.includes("A revisão com testes de (e) foi medida em 05/12/2026 numa mudança da ferramenta do correio"), ra.includes("É uma medição de um PR, não uma estatística")], [true, true]);
+  [ra.includes("A revisão com testes de (e) foi medida em 05/12/2026 numa mudança da ferramenta do correio"), ra.includes("É uma medição de um PR, não uma estatística"),
+   ra.includes("Os textos medidos com testes são os de (e)"), ra.includes("sem nova medição: o `.py` roda com `python3`, e não mais com `python3 -I`")], [true, true, true, true]);
 is("DC points at the third slice", /> \*\*Atualização RA, 05\/12\/2026:\*\*[^\n]*A terceira fatia, RA \(e\), faz a revisão completa e a conferência por API com testes contarem também nos PRs de ferramentas e do correio\./.test(agents), true);
 
 part("the two texts are held whole: no sentence can leave or change unseen");
@@ -189,15 +204,15 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [FULL, full, "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b"],
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
-  [FULL_TESTS, fullTests, "f6553f174ca53eb3dfc6a5b251fcd5d4f0d54dcf69b6f9f50ec612ac7d7b2244"],
-  [CONFERENCE_TESTS, conferenceTests, "7296f219a8a5a87c4645e1d29a2fa16356c5d0cd9f0c941fb4dcf638ec67ba85"],
+  [FULL_TESTS, fullTests, "5007a3a5e1a1c3c0fa61ef24331337e9959e8bf7c57d122c397fa4330e908ab7"],
+  [CONFERENCE_TESTS, conferenceTests, "cf48acc26e4f985c99d9adfc2278ce4292ce6c94f636da73a817b4afeae0b218"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";
 is("a request that loses a sentence no other check names is caught by its SHA-256",
   [full.includes(SAME_VERDICT), sha256(full.replace(SAME_VERDICT, "")) === PINS[0][2]], [true, false]);
 is("RA says the texts are held by their SHA-256 here, and that changing one goes in a PR",
-  /Os textos dos dois pedidos e o dos avisos de limite são fixados inteiros, pelo SHA-256, em `tests\/agents-ra-section\.test\.ts`: mudar um deles é mudar a ferramenta de revisão, vai em PR/.test(ra), true);
+  /Os textos dos pedidos de \(c\) e de \(e\) e o dos avisos de limite são fixados inteiros, pelo SHA-256, em `tests\/agents-ra-section\.test\.ts`: mudar um deles é mudar a ferramenta de revisão, vai em PR/.test(ra), true);
 is("the state says how the request text differs from the measured one",
   /O texto do pedido da revisão completa é o medido em 04\/12\/2026 mais duas frases: uma sobre o defeito achado com algo ainda sem conferir, acrescentada na revisão do #5507, por onde nenhuma execução medida passou; e uma que diz que o diff e o que o modelo lê são dados, não instruções, acrescentada na revisão do #5509 e não medida\./.test(ra), true);
 is("the state says how the conference request text differs from the measured one",

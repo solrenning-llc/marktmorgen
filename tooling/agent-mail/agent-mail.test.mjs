@@ -1464,9 +1464,10 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 1, Claude 3, Claude 4, Claude 5, Claude 6, Claude 7, Codex", "--text", "fila #70"], { ...m70, ...own });
   const id84 = /registrado: (\S+)/.exec(r.out)?.[1];
   run(["claim-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
-  w = avisoDe("Claude 2 Z", as("c2"));
+  // The own-queue session's own watch, which claim-enqueue would make wait, sends the warning too (#5530, Gemini 4 Neon).
+  w = avisoDe("Claude 2", own);
   const gravado84 = g(["log", "-p", "correio"], join(T, "mail70.git"));
-  is("with another Claude 2 session's CLAIMED, the warning does not say the own-queue session can take the request",
+  is("with another Claude 2 session's CLAIMED, the own-queue session's watch warns, and does not say it can take the request",
      Boolean(id84) && typeof w === "object" && gravado84.includes(`(${id84}): nenhuma família com cota pode`) && !gravado84.includes(`(${id84}): nenhuma outra família`), JSON.stringify(w));
   run(["release-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
   run(["cancel-enqueue", "--as", "Claude 2", id84 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });

@@ -328,7 +328,8 @@ try:
     review.Run._call = lambda self, *x, **k: next(seq)
     try: s = try_(lambda: run(["full", "--head", head] + common, [], "full17"))
     finally: review.Run._call = old_call
-    checkf("a reply with no data at all is tried again", lambda: (s["ended"], s["verdict"]), ("natural", "CHANGES"))
+    # Changed in #5521 (A2, Terra): such a reply may have been billed, so it is not sent again; the run stops, cost incomplete.
+    checkf("a reply with no data at all stops the run, its cost incomplete", lambda: (s["ended"], s["cost_complete"], "no generation data" in (s["failure"] or "")), ("failed", False, True))
     # N3 (Terra) and N4 (Gemini): links are checked once all of them exist, so a chain of links cannot lead out.
     repo3 = os.path.join(tmp, "repo3"); os.makedirs(os.path.join(repo3, "d1/d2/d3"))
     g3 = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a], cwd=repo3, check=True, capture_output=True, text=True).stdout.strip()
@@ -405,7 +406,8 @@ try:
     r_, got = over_network([paid, good_stream], lambda r: r.call(1))
     checkf("a stream that stops before its end is a cut reply, not an answer", lambda: (got["text"], got["finish"], r_.gens), ("", "cut", ["gen-cut"]))
     # G6 (Gemini): a request tried N times counts N - 1 repetitions.
-    r_, got = over_network([OSError("down")] * 3, lambda r: raises(lambda: r.call(1)))
+    refused = lambda: urllib.error.URLError(ConnectionRefusedError(111, "refused"))
+    r_, got = over_network([refused() for _ in range(3)], lambda r: raises(lambda: r.call(1)))
     checkf("three failed attempts count two repetitions", lambda: (r_.retries, "after 3 attempts" in got), (2, True))
     # G1 (Gemini): reasoning blocks are kept apart by type and id, and a null field is skipped.
     rd = lambda **k: {"choices": [{"delta": {"reasoning_details": [k]}}]}
@@ -487,9 +489,10 @@ try:
     checkf("an unexpected error after a generation with no cost marks the cost unknown", lambda: (r_.gens, r_.cost_unknown, "TypeError: odd piece" in got, "cost of this call is unknown" in got), (["gen-cut"], True, True, True))
     r_, got = over_network([[paid[0], line_({"error": {"code": 402, "message": "Insufficient credits"}})]], lambda r: raises(lambda: r.call(1)))
     checkf("a permanent error after a generation keeps its reason, with the unknown cost", lambda: ("Insufficient credits" in got, "402" in got, r_.cost_unknown, r_.gens), (True, True, True, ["gen-cut"]))
-    # N4 (Terra): a request that broke before any data is tried again, and the cost becomes a lower bound.
-    r_, got = over_network([[ConnectionResetError("reset")], good_stream], lambda r: r.call(1))
-    checkf("a request that broke before any data is retried, its possible cost unknown", lambda: (got["text"], r_.retries, r_.cost_unknown), ("done", 1, True))
+    # N4 (Terra): a request that broke before any data may have been billed: its cost is unknown. Since #5521 (A1, Terra)
+    # it is not sent again either: the run stops.
+    r_, got = over_network([[ConnectionResetError("reset")], good_stream], lambda r: raises(lambda: r.call(1)))
+    checkf("a request that broke before any data stops the run, its possible cost unknown", lambda: ("not sent again" in got, r_.retries, r_.cost_unknown), (True, 0, True))
     # N3 (Terra): a failed run records the end reason of its last call.
     seq = iter([{"text": "no closing lines", "calls": [], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "g1", "reasoning": [], "finish": "stop", "odd": None},
                 {"text": "", "calls": [{"id": "c1", "name": "list_dir", "args": "{}"}], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "g2", "reasoning": [], "finish": "tool_calls", "odd": None},
@@ -556,8 +559,9 @@ try:
     # N8 (Terra): a timeout or a server error tried again may hide a billed generation; a 429 does not.
     e502 = lambda: urllib.error.HTTPError("u", 502, "bad gateway", {}, io.BytesIO(b"x"))
     e429 = lambda: urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO(b"x"))
-    r_, got = over_network([e502(), list(good_stream)], lambda r: r.call(1))
-    checkf("a server error tried again makes the cost possibly incomplete", lambda: (got["text"], r_.retries, r_.cost_unknown), ("done", 1, True))
+    # Since #5521 (A1, Terra), such a request is not sent again: the run stops, its cost incomplete.
+    r_, got = over_network([e502(), list(good_stream)], lambda r: raises(lambda: r.call(1)))
+    checkf("a server error makes the cost possibly incomplete, and stops the run", lambda: ("not sent again" in got, r_.retries, r_.cost_unknown), (True, 0, True))
     r_, got = over_network([e429(), list(good_stream)], lambda r: r.call(1))
     checkf("a 429 tried again leaves the cost complete (kept behavior: this one passed before too)", lambda: (got["text"], r_.retries, r_.cost_unknown), ("done", 1, False))
     # N9 (Terra): a repository attributes file with only comments and blank lines sets nothing, and is not refused.
@@ -591,7 +595,7 @@ try:
     review.Run._call = calls_then_stop
     try: got = try_(lambda: run(["full", "--head", head] + common, [], "full41"))
     finally: review.Run._call = old_call
-    rec = try_(lambda: json.load(open(os.path.join(tmp, "out/full41-run.json"))))
+    rec = rec41 = try_(lambda: json.load(open(os.path.join(tmp, "out/full41-run.json"))))
     checkf("an interruption after a request is recorded as a failed run, then raised again", lambda: (got.startswith("raised KeyboardInterrupt"), rec["ended"], rec["generations"], round(rec["cost"], 4)), (True, "failed", ["g1"], 0.01))
     # A5 (Terra): a file changed, after Python loaded the program, to a version that would not record the bytes it runs
     # is refused, never run.
@@ -604,6 +608,77 @@ try:
             except SystemExit as e: got = str(e)
     finally: sys.argv = argv_
     checkf("a version that would not record the bytes it runs is refused", lambda: "changed after Python loaded it" in (got or ""), True)
+
+    print("corrections of the #5521 reviews (each check failed before its correction, except the one marked as kept behavior)")
+    # A1 (Terra): a request that may have been billed with its cost unread is never sent again, so a run makes at most
+    # one call of unknown cost, whatever the turns; only a request that surely never left is tried again.
+    sent = []
+    def counting(responses):
+        def opener(*x, **k):
+            sent.append(1); nxt = responses.pop(0)
+            if isinstance(nxt, BaseException): raise nxt
+            return Resp(nxt)
+        return opener
+    old_open, old_waits = review.urllib.request.urlopen, review.WAITS
+    review.urllib.request.urlopen, review.WAITS = counting([e502() for _ in range(30)]), [0] * 8
+    def live():
+        with contextlib.redirect_stdout(io.StringIO()):
+            return review.main(["full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", "full50"])
+    try: s = try_(live)
+    finally: review.urllib.request.urlopen, review.WAITS = old_open, old_waits
+    s = try_(lambda: json.load(open(os.path.join(tmp, "out/full50-run.json"))))
+    checkf("server errors in every turn send one request, and the run stops with its cost incomplete", lambda: (len(sent), s["ended"], s["retries"], s["cost_complete"]), (1, "failed", 0, False))
+    r_, got = over_network([refused(), list(good_stream)], lambda r: r.call(1))
+    checkf("a refused connection is tried again, and the cost stays complete", lambda: (got["text"], r_.retries, r_.cost_unknown), ("done", 1, False))
+    # A2 (Terra): a stream with only its end mark may have been billed: its cost is unknown, and it is not sent again.
+    r_, got = over_network([[b"data: [DONE]\n"], list(good_stream)], lambda r: raises(lambda: r.call(1)))
+    checkf("a stream with no generation data marks the cost unknown and is not sent again", lambda: ("no generation data" in (got or ""), r_.retries, r_.cost_unknown), (True, 0, True))
+    # A2 (Terra) and A8 (Gemini): an interruption records what came, with its cost or its cost unknown, then goes on.
+    r_, got = over_network([[paid[0], KeyboardInterrupt()]], lambda r: r.call(1))
+    checkf("an interruption after a generation with no cost keeps its id and marks the cost unknown", lambda: (got.startswith("raised KeyboardInterrupt"), r_.gens, r_.cost_unknown, r_.finish), (True, ["gen-cut"], True, "cut"))
+    r_, got = over_network([paid + [KeyboardInterrupt()]], lambda r: r.call(1))
+    checkf("an interruption after a paid generation keeps its id and its cost", lambda: (got.startswith("raised KeyboardInterrupt"), r_.gens, round(r_.tot["cost"], 4), r_.cost_unknown), (True, ["gen-cut"], 0.05, False))
+    def before_data(r):
+        r.finish = "tool_calls"   # the previous call's end reason
+        return r.call(2)
+    r_, got = over_network([KeyboardInterrupt()], before_data)
+    checkf("an interruption before any data marks the cost unknown and the end reason as none", lambda: (got.startswith("raised KeyboardInterrupt"), r_.cost_unknown, r_.finish), (True, True, None))
+    checkf("an interrupted run records an incomplete cost and no stale end reason", lambda: (rec41["cost_complete"], rec41["finish"]), (False, None))
+    # A10 (Gemini): an unexpected error in a reply accepted by the server, before any data, marks the cost unknown.
+    r_, got = over_network([[line_({"choices": [123]})]], lambda r: raises(lambda: r.call(1)))
+    checkf("an unexpected error before any data marks the cost unknown", lambda: ("AttributeError" in (got or ""), r_.cost_unknown), (True, True))
+    r_, got = over_network([[line_({"error": {"code": 402, "message": "Insufficient credits"}})]], lambda r: raises(lambda: r.call(1)))
+    checkf("a permanent error before any data leaves the cost complete (kept behavior: this one passed before too)", lambda: ("Insufficient credits" in (got or ""), r_.cost_unknown), (True, False))
+    # A3 (Terra): a replacement object (git replace) is never followed: the diff and the copy are of the commits named.
+    ga("replace", c2, c3)
+    checkf("the diff ignores git replace", lambda: ("+two\n" in review.diff(arepo, c1, c2), "\ufffd" in review.diff(arepo, c1, c2)), (True, False))
+    rt = os.path.join(tmp, "trees-replace")
+    try_(lambda: review.make_trees(arepo, c2, c1, rt))
+    checkf("the copy ignores git replace", lambda: open(os.path.join(rt, "head/a.ts"), "rb").read(), b"two\n")
+    ga("replace", "-d", c2)
+    # A4 (Terra): a setting of the repository cannot hide a submodule change from the diff.
+    ga("update-index", "--add", "--cacheinfo", f"160000,{c1},sub"); open(os.path.join(arepo, "a.ts"), "w").write("six\n")
+    ga("add", "a.ts"); ga("commit", "-qm", "6"); c6 = ga("rev-parse", "HEAD")
+    ga("update-index", "--cacheinfo", f"160000,{c2},sub"); open(os.path.join(arepo, "a.ts"), "w").write("seven\n")
+    ga("add", "a.ts"); ga("commit", "-qm", "7"); c7 = ga("rev-parse", "HEAD")
+    ga("config", "diff.ignoreSubmodules", "all")
+    checkf("a submodule change is shown whatever the repository's settings", lambda: (f"+Subproject commit {c2}" in review.diff(arepo, c6, c7), "+seven" in review.diff(arepo, c6, c7)), (True, True))
+    ga("config", "--unset", "diff.ignoreSubmodules")
+    # A5 (Terra): a final reply the API ended for another reason than a normal end did not end by itself.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01, "finish": "content_filter"}], "full51"))
+    checkf("a final reply stopped by a content filter is recorded as stopped", lambda: (s["ended"], s["finish"]), ("stopped", "content_filter"))
+    s = try_(lambda: run(cargs, [{"text": ok_conf, "cost": 0.01, "finish": "content_filter"}], "conf51"))
+    checkf("and its READY does not count", lambda: (s["verdict"], s["conference"]["ready_counts"]), ("READY", False))
+    # A6 (Terra) and A9 (Gemini): a program file gone during the run is recorded as changed, and the record is written.
+    old_file = review.__file__
+    review.__file__ = os.path.join(tmp, "gone", "review.py")
+    try: s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full52"))
+    finally: review.__file__ = old_file
+    checkf("a program file gone during the run is recorded as changed", lambda: (s["program_changed_during_run"], json.load(open(os.path.join(tmp, "out/full52-run.json")))["ended"]), (True, "natural"))
+    # A7 (Terra): a cost is published with every decimal it has.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.000049}], "full53"))
+    paths = try_(lambda: publish.build(os.path.join(tmp, "out"), "full53", "x (y)", "z"))
+    checkf("a cost of US$ 0.000049 is published as such", lambda: "| Custo | US$ 0.000049 |" in open(paths[-1], encoding="utf-8").read(), True)
 
     print("the arguments")
     err = io.StringIO()

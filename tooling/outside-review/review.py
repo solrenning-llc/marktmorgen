@@ -24,7 +24,7 @@
 # over an existing file: if any of these is already there, it is refused, and a new run takes a new label.
 # --fake <file> replays canned replies (a JSON list of {"text", "calls": [{"name", "args"}], "cost", "finish"}) with no
 # network call, for the tests and for a rehearsal.
-import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
+import argparse, hashlib, http.client, json, math, os, re, shutil, socket, subprocess, sys, time, urllib.error, urllib.request
 
 # Run as a script, the program reads its own file once and runs those very bytes, so the code that runs is the code its
 # SHA-256 names, even if the file changed between Python's load and this read.
@@ -83,22 +83,24 @@ def notices(repo=ROOT_REPO):
 
 
 def git(repo, *args):
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
+    return subprocess.run(["git", "--no-replace-objects", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
 
 
 def diff(repo, a, b):
     """The diff from a to b, whatever any git attribute or setting says. Attributes come from nowhere: not from the trees
     (the empty tree is their source), not from the user's or the system's files, and a repository whose own
     info/attributes sets any is refused. No configuration but the repository's, no external diff, no text conversion,
-    no color, fixed prefixes. git then decides by the content alone: a file with a NUL byte is shown as "Binary files ...
+    no color, fixed prefixes, every submodule change shown, and no replacement object (git replace) followed, so the diff
+    is of the commits named. git then decides by the content alone: a file with a NUL byte is shown as "Binary files ...
     differ", and a text file in full. Bytes that are not UTF-8 are shown as U+FFFD, and a note at the end says so."""
     info = git(repo, "rev-parse", "--git-path", "info/attributes").strip()
     info = info if os.path.isabs(info) else os.path.join(repo, info)
     # Only a line that sets something counts: blank lines and comments set no attribute.
     if os.path.isfile(info) and any(l.strip() and not l.strip().startswith(b"#") for l in open(info, "rb").read().splitlines()):
         raise SystemExit(f"{info} sets git attributes in this repository: the diff would follow them; remove it or use a clean clone")
-    raw = subprocess.run([GIT, "-c", "core.attributesFile=/dev/null", f"--attr-source={EMPTY_TREE}", "diff", "--no-ext-diff",
-                          "--no-textconv", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", a, b],
+    raw = subprocess.run([GIT, "--no-replace-objects", "-c", "core.attributesFile=/dev/null", f"--attr-source={EMPTY_TREE}", "diff",
+                          "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=none", "--submodule=short",
+                          "--src-prefix=a/", "--dst-prefix=b/", a, b],
                          cwd=repo, capture_output=True, check=True,
                          env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}).stdout
     try: return raw.decode("utf-8")
@@ -130,14 +132,14 @@ def make_trees(repo, head, base, dest, reviewed=None):
 def write_tree(repo, sha, target, created=None):
     """The commit's tree, read from git's objects, so .gitattributes (export-ignore, export-subst, filters) changes
     nothing: every tracked file, byte for byte, with its executable bit; a link stays a link if it stays inside the tree;
-    a submodule is an empty folder. The folder is added to created the moment it is made, so a caller removes only it."""
+    a submodule is an empty folder. No replacement object (git replace) is followed: the copy is of the commit named. The folder is added to created the moment it is made, so a caller removes only it."""
     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
     try: os.mkdir(target)   # one step: a folder already there, even one made by another run at this moment, is refused
     except FileExistsError:
         e = ValueError(f"{target} already exists: it is never removed or mixed into"); e.existed = True; raise e
     if created is not None: created.append(target)
     root = os.path.realpath(target)
-    listing = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", sha], cwd=repo, capture_output=True, check=True).stdout
+    listing = subprocess.run(["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", sha], cwd=repo, capture_output=True, check=True).stdout
     entries = []
     for item in listing.split(b"\0"):
         if not item: continue
@@ -148,7 +150,7 @@ def write_tree(repo, sha, target, created=None):
         if os.path.isabs(path) or not full.startswith(root + os.sep) or ".git" in path.split("/"): raise ValueError(f"unsafe path in the tree: {path!r}")
         entries.append((mode, kind, obj, path))
     blobs = [e for e in entries if e[1] == "blob"]
-    data = subprocess.run(["git", "cat-file", "--batch"], cwd=repo, input=b"".join(e[2].encode() + b"\n" for e in blobs),
+    data = subprocess.run(["git", "--no-replace-objects", "cat-file", "--batch"], cwd=repo, input=b"".join(e[2].encode() + b"\n" for e in blobs),
                           capture_output=True, check=True).stdout
     pos, links = 0, []
     for mode, kind, obj, path in entries:
@@ -362,6 +364,13 @@ def again(fmt, first):
             "você enviar agora será lida.")
 
 
+def never_sent(e):
+    """Whether a failed request surely never reached the server: the connection was refused, the name did not resolve,
+    or the proxy's tunnel did not open. Only such a request, and a 429, is sent again."""
+    reason = e.reason if isinstance(e, urllib.error.URLError) else e
+    return isinstance(reason, (ConnectionRefusedError, socket.gaierror)) or str(reason).startswith("Tunnel connection failed")
+
+
 class Run:
     def __init__(self, a, request, tools, log, fake=None):
         self.a, self.request, self.tools, self.log, self.fake = a, request, tools, log, fake
@@ -479,6 +488,7 @@ class Run:
         # The call is recorded first (its id, who served it, the log line), so a reply that stops the run below is still
         # in the record.
         usage = r["usage"] if isinstance(r["usage"], dict) else {}
+        r["accounted"] = True   # recorded: an error from here on never records it twice
         self.finish = r["finish"]   # the end reason of the last call made, which a failed run records
         if r["gen"]: self.gens.append(r["gen"])
         self.served, self.provider = r["served"] or self.served, r["provider"] or self.provider
@@ -492,24 +502,28 @@ class Run:
             v = usage.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v): self.tot[k] += v
         cost = usage.get("cost")
-        # A reply that brought no generation data at all (no text, call, id, usage, reasoning, model, provider or end
-        # reason: a proxy page, a stream with only keep-alive lines) has no cost to read, and is an empty reply. Any
-        # other reply needs its cost.
-        if not self.has_data(r): return
+        # A reply accepted by the server that brought no generation data at all (no text, call, id, usage, reasoning,
+        # model, provider or end reason: a page of a proxy, a stream with only keep-alive lines and its end mark) may
+        # still have been billed, and nothing says what it cost: it is never sent again, and the run stops.
+        if not self.has_data(r):
+            self.cost_unknown = True
+            raise SystemExit("FAILED: the reply brought no generation data: whether it was billed, and what it cost, is unknown, so it is not sent again")
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
             self.cost_unknown = True
             raise SystemExit("FAILED: the reply's usage has no cost: the spending cap cannot be applied")
         self.tot["cost"] += float(cost)
+        r["costed"] = True
 
     def call(self, turn, tool_choice=None):
-        # A refused or dropped request (429, 5xx, a cut connection, an unreadable line) is tried again after a wait, keeping
-        # the conversation, so the turns already paid for are not lost. An error that will not change (4xx other than
-        # 408/429) stops the run. A reply that came, even empty, is paid for: it is returned and counted, and the loop
-        # treats an empty one as a turn, under the same ceilings.
-        # A stream that broke after generation data arrived was, or may have been, paid for: it is never sent again
-        # blindly. It is recorded as a cut empty reply, with its text and calls dropped (they are incomplete); its cost,
-        # if it came, is counted and the loop treats it as an empty turn, and with no cost the run stops (the total
-        # would be a guess). Only a request that brought no generation data is tried again.
+        # A request is sent again only when it cannot have been billed: a 429, which refuses it before any generation, or a
+        # connection that never carried it (refused, a name that did not resolve, a proxy tunnel that did not open). Any
+        # other failure may come after the provider started, and billed, a generation whose cost was never read (a timeout,
+        # a server error, a connection that broke before any data): the run stops there, its cost said to be incomplete,
+        # so at most one call of unknown cost is ever made, and the cost ceiling stays a bound on what is known.
+        # A stream that broke after generation data arrived was, or may have been, paid for: it is recorded as a cut
+        # empty reply, with its text and calls dropped (they are incomplete); its cost, if it came, is counted and the
+        # loop treats it as an empty turn, and with no cost the run stops (the total would be a guess). An error that
+        # will not change (4xx other than 408/429) stops the run. An interruption records what came, then goes on.
         last = None
         for attempt in range(len(WAITS) + 1):
             r = self.new_reply()
@@ -519,37 +533,55 @@ class Run:
                 self.account(r, turn, tool_choice, note=None if (r["text"].strip() or r["calls"]) else "empty reply")
                 return r
             except Permanent as e:
-                self.stop(r, turn, tool_choice, f"FAILED: {e}")
+                # The server refused the request in its stream: before any data, nothing was generated or billed.
+                self.stop(r, turn, tool_choice, f"FAILED: {e}", empty_may_bill=False)
             except urllib.error.HTTPError as e:
                 detail = e.read()[:600].decode("utf-8", "replace")
-                if e.code not in (408, 429) and e.code < 500: raise SystemExit(f"HTTP {e.code}: {detail}")
                 last = f"HTTP {e.code}: {detail[:200]}"
-                # A timeout or a server error may come after the provider started, and billed, a generation that a proxy
-                # then lost: its cost, if any, was never read. A 429 refuses the request before any generation.
-                if e.code != 429: self.cost_unknown = True
+                if e.code == 408 or e.code >= 500:
+                    self.stop(r, turn, tool_choice, f"FAILED: {last}: the provider may have started, and billed, a generation "
+                              "whose cost was never read, so the request is not sent again")
+                if e.code != 429: raise SystemExit(f"HTTP {e.code}: {detail}")
             except (OSError, RuntimeError, http.client.HTTPException, ValueError) as e:
                 last = f"{type(e).__name__}: {str(e)[:200]}"
                 if self.has_data(r): return self.cut(r, turn, tool_choice, last)
-                # A request that broke before any data came may still have been started, and billed, by the provider:
-                # its cost, if any, was never read, so the total becomes a lower bound.
-                self.cost_unknown = True
+                if not never_sent(e):
+                    self.stop(r, turn, tool_choice, f"FAILED: {last}: the request may have been started, and billed, with "
+                              "its cost never read, so it is not sent again")
+            except SystemExit:
+                raise
             except Exception as e:
                 # An error nobody expected, while reading the reply: the run stops, with what came recorded.
                 self.stop(r, turn, tool_choice, f"FAILED: {type(e).__name__}: {str(e)[:300]}")
+            except BaseException:
+                # An interruption (Ctrl-C): what came is recorded, and an unknown cost is said, before it goes on.
+                self.settle(r, turn, tool_choice, "interrupted")
+                raise
             if attempt == len(WAITS): break
             self.retries += 1
             self.log.write(json.dumps({"retry": attempt + 1, "why": last}) + "\n"); self.log.flush()
             if self.fake is None: time.sleep(WAITS[attempt])
         raise SystemExit(f"FAILED after {len(WAITS) + 1} attempts: {last}")
 
-    def stop(self, r, turn, tool_choice, why):
-        """A failure that ends the run. A reply that brought generation data is still recorded, with its cost if it came,
-        and the reason given is the failure's own, saying when that call's cost is unknown."""
-        if self.has_data(r):
-            try: self.cut(r, turn, tool_choice, why)
-            except (SystemExit, Exception):
-                self.cost_unknown = True
-                why += "; the cost of this call is unknown"
+    def settle(self, r, turn, tool_choice, why, empty_may_bill=True):
+        """Records a call that ended in an error. A reply already recorded is not recorded again; one that brought
+        generation data is recorded as cut, with its cost if it came; one with no data may still have been billed (unless
+        empty_may_bill is false). Returns True when this call's cost is unknown, and then says so in the record."""
+        if r.get("accounted"):
+            unknown = not r.get("costed")
+        elif self.has_data(r):
+            try: self.cut(r, turn, tool_choice, why); unknown = False
+            except (SystemExit, Exception): unknown = True
+        else:
+            self.finish = None   # this call brought no end reason; the previous call's is not its
+            unknown = empty_may_bill
+        if unknown: self.cost_unknown = True
+        return unknown
+
+    def stop(self, r, turn, tool_choice, why, empty_may_bill=True):
+        """A failure that ends the run. What came is recorded (settle), and the reason given is the failure's own,
+        saying when that call's cost is unknown."""
+        if self.settle(r, turn, tool_choice, why, empty_may_bill): why += "; the cost of this call is unknown"
         raise SystemExit(why)
 
     def cut(self, r, turn, tool_choice, why):
@@ -635,6 +667,9 @@ class Run:
             self.messages.append({"role": "assistant", "content": final}); self.last_in_messages = True
         # A final reply that ended for length was cut by the token limit: the run is a cut run, like one cut by turns or cost.
         if self.finish == "length": ended = "tokens"
+        # A final reply the API ended for another reason than a normal end (a content filter, an error) did not end by
+        # itself: it is recorded as stopped, and its READY does not count.
+        elif ended == "natural" and self.finish != "stop": ended = "stopped"
         return final, ended, self.finish, self.turn, self.forced, self.nudges, self.asked_again
 
 
@@ -744,7 +779,9 @@ def main(argv=None):
         fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
         failure = failure or f"the answer could not be read: {type(e).__name__}: {e}"
     # The program's SHA-256 is the code that was loaded; a file changed during the run is recorded as changed.
-    program_now = sha256(open(os.path.abspath(__file__), "rb").read())
+    # A file that is gone or cannot be read counts as changed; the record is still written.
+    try: program_now = sha256(open(os.path.abspath(__file__), "rb").read())
+    except OSError: program_now = None
     summary = {"mode": a.mode, "pr": a.pr, "head": a.head, "base": a.base, "reviewed": a.reviewed, "label": a.label,
                "model": a.model, "served": run.served, "provider": run.provider, "provider_request": a.provider,
                "max_tokens": a.max_tokens, "budget": a.budget, "max_turns": a.max_turns, "effort": EFFORT,

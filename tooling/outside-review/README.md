@@ -180,9 +180,9 @@ raised then. The requests and the JSON files of a run escape every character out
 reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as
 U+FFFD, so the answer can always be written. Only a text is taken from the API as the model, the provider, a call's
 identifier or an end reason, and any value in the record that JSON cannot hold is kept as its repr, so the record can
-always be written. A model, a provider or an identifier that came but is not a text is not kept, and still counts as
-generation data, so the call may have been paid for. An end reason that came but is not a text is recorded as `(an end
-reason that is not a text)`, never a normal end, and the end reason read before it is not kept. A call's identifier, its answer, if it brought one, and its cost are
+always be written. A model, a provider, an identifier or an end reason that came but is not a text (a number, a list,
+NaN) is no reply the program can record: the call fails there, after the cost on that same line is read, and counts as
+generation data, so its cost is unknown unless it was read. An empty text brings nothing, as null. A call's identifier, its answer, if it brought one, and its cost are
 recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none
 of those, and the run stops there. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
 record is of the code that ran; a file that changed, before that read, to a version that would not record this is refused.

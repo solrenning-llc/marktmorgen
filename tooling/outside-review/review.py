@@ -63,7 +63,6 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 CUT_ROUND = "\n[cut at this round's reading limit: the rest was not returned; ask for it again in the next round]"
-INVALID_END = "(an end reason that is not a text)"   # never a normal end: the reply's end is not known
 NORMAL_ENDS = ("stop", "tool_calls", "length")   # the end reasons of a reply that ended normally, or was cut by its length;
 # a reply with no end reason (a stream that ended with its end mark but none) did not end normally either
 sha256 = lambda b: hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
@@ -649,11 +648,16 @@ class Run:
                 if not isinstance(d, dict): fill(); raise ValueError(f"unreadable stream line: {line[:200]}")
                 # A field sent as null keeps what was already read. It is read before an error in the same event is
                 # handled, so an error that comes with an id or a cost keeps them (#5529, Terra).
-                # Only a text is taken as the model, the provider or the id: a number (1e309 is infinity) would stop the record (#5531, Terra).
+                # Only a text is taken as the model, the provider or the id; an empty one brings nothing, as null. One that is
+                # not a text (a number, a list, NaN: 1e309 is infinity) is no reply this program can record: the call fails
+                # below, once the cost of this line is read, and counts as generation data, so it may have been paid for
+                # (#5531: Terra A1, N5, N6, N8 and N9, and Gemini 4 Neon A4 and N2, the same cause).
                 text_of = lambda v: v if isinstance(v, str) and v else None
                 r["served"] = text_of(d.get("model")) or r["served"]; r["provider"] = text_of(d.get("provider")) or r["provider"]; r["gen"] = text_of(d.get("id")) or r["gen"]
-                # One that came but is not a text is not kept, and still says the call brought data, so it may have been paid for (#5531, Terra N5).
-                if any(d.get(k) is not None for k in ("model", "provider", "id")): r["meta"] = True
+                odd = [k for k in ("model", "provider", "id") if d.get(k) is not None and not isinstance(d.get(k), str)]
+                odd += ["finish_reason"] if any(isinstance(ch, dict) and ch.get("finish_reason") is not None and not isinstance(ch.get("finish_reason"), str)
+                                                for ch in (d.get("choices") if isinstance(d.get("choices"), list) else [])) else []
+                if odd: r["meta"] = True
                 if d.get("usage"):
                     u = d["usage"]
                     # A later usage adds to the earlier one: one with only token counts keeps the cost already read (#5529, Terra).
@@ -663,6 +667,7 @@ class Run:
                         # cost would become -0.0 (#5526, Terra A1, A7 and N19).
                         c = (json.loads(line[5:], parse_float=decimal.Decimal).get("usage") or {}).get("cost")
                         r["cost_exact"] = c if isinstance(c, (decimal.Decimal, int)) and not isinstance(c, bool) else None
+                if odd: fill(); raise RuntimeError(f"the API sent a {' and a '.join(odd)} that is not a text")
                 if d.get("error") is not None:   # "error": null is no error
                     err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
                     msg = f"API error in stream: {json.dumps(err)[:400]}"
@@ -670,9 +675,7 @@ class Run:
                     if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
                     raise RuntimeError(msg)
                 for ch in d.get("choices") or []:
-                    # An end reason that came but is not a text is no normal end, and the earlier one is not kept for it (#5531, Terra N6).
-                    fr = ch.get("finish_reason")
-                    if fr is not None and fr != "": r["finish"] = text_of(fr) or INVALID_END   # "" brings no reason, as null
+                    r["finish"] = text_of(ch.get("finish_reason")) or r["finish"]   # one that is not a text failed the call above
                     delta = ch.get("delta") or {}
                     r["text"] += delta.get("content") or ""
                     # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces, kept

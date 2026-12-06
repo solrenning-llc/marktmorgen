@@ -581,8 +581,11 @@ export function pedidos(tipo, agora = new Date(), commit = buscar()) {
   const devolvidasSessoes = new Map(); // id -> sessões que devolveram só por si (ESCOPO_SESSAO); a família continua apta
   // id -> identificadores completos das sessões que devolveram só por si (trailer Mail-Session do commit): o nome em --as
   // pode mudar, e a devolução tem de valer para a sessão, não para o nome (#5530, GPT-6.1 Terra). Um registro antigo,
-  // sem a sessão, continua valendo pelo nome.
+  // sem a sessão, continua valendo pelo nome e, num pedido da fila própria, também pela família (devolvidasSemId).
   const devolvidasIds = new Map();
+  // A devolução por sessão sem o identificador da sessão (um commit sem o trailer Mail-Session), por família: num pedido
+  // da fila própria, ela barra a sessão da fila própria, que não se pode distinguir de quem devolveu (#5530, GPT-6.1 Terra A3).
+  const devolvidasSemId = new Map();
   const ord = ordem(commit);
   const maiorN = new Map();
   // Passo 3: as tomadas de cada pedido valem na ordem dos commits (o número n só dá nome ao arquivo); uma liberação do
@@ -603,6 +606,7 @@ export function pedidos(tipo, agora = new Date(), commit = buscar()) {
       devolvidasSessoes.set(id, new Set([...(devolvidasSessoes.get(id) ?? []), slug(quem)]));
       const sid = ord.get(c)?.s;
       if (sid) devolvidasIds.set(id, new Set([...(devolvidasIds.get(id) ?? []), sid]));
+      else devolvidasSemId.set(id, new Set([...(devolvidasSemId.get(id) ?? []), familia(quem)]));
     }
     else if (acao === "DEVOLVIDO") devolvidas.set(id, new Set([...(devolvidas.get(id) ?? []), familia(quem)]));
     // A tomada vale da hora declarada ou da do commit, a que vier primeiro; uma declarada no futuro não vale.
@@ -628,7 +632,7 @@ export function pedidos(tipo, agora = new Date(), commit = buscar()) {
     return { id, tipo, pr: campo(texto, "PR"), sha: campo(texto, "Head"), autor: campo(texto, "Autor"), familia: familia(campo(texto, "Autor")),
       texto, estado, tomadoPor: viva ? tomada.por : null, ultimaTomadaPor: tomada && !tomada.devolvida ? tomada.por : null,
       proximaTomada: maiorN.has(id) ? maiorN.get(id) + 1 : 0, devolveram: devolvidas.get(id) ?? new Set(),
-      devolveramSessoes: devolvidasSessoes.get(id) ?? new Set(), devolveramIds: devolvidasIds.get(id) ?? new Set(), sessao: ord.get(`${tipo}/pedidos/${id}.md`)?.s ?? null };
+      devolveramSessoes: devolvidasSessoes.get(id) ?? new Set(), devolveramIds: devolvidasIds.get(id) ?? new Set(), devolveramSemId: devolvidasSemId.get(id) ?? new Set(), sessao: ord.get(`${tipo}/pedidos/${id}.md`)?.s ?? null };
   });
 }
 
@@ -641,7 +645,9 @@ export const ESCOPO_FAMILIA = "escopo: família";
  * e pelo identificador completo da sessão que roda a ferramenta.
  */
 export function devolvidoPara(p, eu, s = sessaoAtual()) {
-  return p.devolveram.has(familia(eu)) || Boolean(p.devolveramSessoes?.has(slug(eu))) || Boolean(s?.id && p.devolveramIds?.has(s.id));
+  return p.devolveram.has(familia(eu)) || Boolean(p.devolveramSessoes?.has(slug(eu))) || Boolean(s?.id && p.devolveramIds?.has(s.id))
+    // Num pedido da fila própria, a devolução da família sem o identificador da sessão barra a sessão da fila própria (#5530, Terra A3).
+    || Boolean(filaPropria(p, s) && p.devolveramSemId?.has(familia(eu)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1968,9 +1974,11 @@ export function avisarFilaParada(eu, agora = new Date()) {
   // Quem pode, pela mesma regra do claim-enqueue (filaVedadaPara): fora o prefixo do ramo, a autora de um ramo sem
   // prefixo e o veredito no PR (#5525, GPT-6.1 Terra N6 e N7). Uma leitura que não deu certo não vira "pode": o aviso
   // deste bloco não sai, e a vigia seguinte tenta de novo.
-  // Os commits e as revisões do PR são lidos uma vez para todas as famílias, e a leitura (a que deu certo e a que não deu)
-  // vale VEDADA_MIN minutos nesta vigia: no máximo uma busca e uma leitura do PR por pedido e head nesse prazo, em vez de
-  // uma por família a cada 30 s (#5530, GPT-6.1 Terra). Uma leitura que não deu certo adia o aviso, não o manda errado.
+  // Os commits e as revisões do PR são lidos uma vez para todas as famílias, e essa leitura (a que deu certo e a que não
+  // deu) vale VEDADA_MIN minutos nesta vigia: no máximo uma busca e uma leitura do PR por pedido e head nesse prazo, em vez
+  // de uma por família a cada 30 s (#5530, GPT-6.1 Terra). As revisões lidas com sucesso ficam ainda guardadas por
+  // revisoresNoPr até o processo terminar, como antes (#5530, GPT-6.1 Terra N3). Uma leitura que não deu certo adia o
+  // aviso, não o manda errado.
   const leitura = leituraDoAviso(alvo, agora);
   const vedada = (f, propria) => filaVedadaPara(alvo, nome(f), propria, leitura);
   const candidatas = FAMILIAS.filter((f) => !fora.has(f) && !c[f]?.sem);

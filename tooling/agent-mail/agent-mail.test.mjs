@@ -1349,7 +1349,7 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   is("and completes it", r.ok && !/nunca da família do autor/.test(r.out), r.out);
   // In a child process with this mailbox: the module reads the mailbox's address once, when it is imported.
   const noFilho = (code, env) => spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); ${code}`],
-    { env: { ...base, ...m70, ...env }, encoding: "utf8" });
+    { cwd: join(T, "w"), env: { ...base, ...m70, ...env }, encoding: "utf8" });
   // The watch's cached answer is kept per session: what another Claude 2 session got never answers the own-queue session.
   const pv = JSON.stringify({ id: "v1", sha: "abc", pr: "x", tipo: "fila", sessao: "session_01FR6Z1PfYtpvU74sVv9xh9V", texto: "Ramo: claude2/own-x\n\nfila #x" });
   let f = noFilho(`const p = ${pv}; const outra = mod.vedadaNaVigia(p, "Claude 2", 1000);`
@@ -1386,7 +1386,7 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
      Boolean(id78) && /podem enfileirar[^\n]*: nenhuma outra família/.test(r.out) && !/NENHUMA família/.test(r.out), r.out);
   // A sister session's watch, which cannot take the own-queue request, still warns when the queue stalls on it (Terra N3).
   const fAviso = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada("Claude 2 Y", new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`],
-    { env: { ...base, ...m70, ...as("c2") }, encoding: "utf8" });
+    { cwd: join(T, "w"), env: { ...base, ...m70, ...as("c2") }, encoding: "utf8" });
   is("a sister session's watch warns when the queue stalls on an own-queue request", fAviso.stdout.trim().split("\n").pop() !== '"nenhum"' && fAviso.status === 0, fAviso.stdout + fAviso.stderr);
   run(["cancel-enqueue", "--as", "Claude 2", id78 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
   // After the own-queue session released its own request, it can no longer take it, so its watch warns (Gemini N4).
@@ -1395,7 +1395,7 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
   r = run(["release-enqueue", "--as", "Claude 2", id79 ?? "x", "--reason", "teste"], { ...m70, ...own });
   const fAviso2 = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada("Claude 2", new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`],
-    { env: { ...base, ...m70, ...own }, encoding: "utf8" });
+    { cwd: join(T, "w"), env: { ...base, ...m70, ...own }, encoding: "utf8" });
   is("after the own-queue session released its request, its own watch warns that the queue stalls on it",
      r.ok && fAviso2.stdout.trim().split("\n").pop() !== '"nenhum"' && fAviso2.status === 0, r.out + fAviso2.stdout + fAviso2.stderr);
   // release-enqueue says that only another family can now take an own-queue request (#5530, GPT-6.1 Terra).
@@ -1406,7 +1406,7 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   // with a verdict of the family on the head in the PR, the own-queue session is not said to be able to take it ...
   const avisoDe = (quem, env) => {
     const fa = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada(${JSON.stringify(quem)}, new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`],
-      { env: { ...base, ...m70, ...env }, encoding: "utf8" });
+      { cwd: join(T, "w"), env: { ...base, ...m70, ...env }, encoding: "utf8" });
     try { return JSON.parse(fa.stdout.trim().split("\n").pop()); } catch { return fa.stdout + fa.stderr; }
   };
   r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 1, Claude 3, Claude 4, Claude 5, Claude 6, Claude 7, Codex", "--text", "fila #70"], { ...m70, ...own });
@@ -1482,11 +1482,23 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
   writeFileSync(join(binGit, "git"), `#!/bin/sh\nif [ "$1" = fetch ]; then case "$*" in *agent-mail-pr/prs-main*) echo fetch >> ${JSON.stringify(log85)};; esac; fi\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
   const f85 = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); const a = mod.avisarFilaParada("Claude 2 Z", new Date(Date.now() + 31 * 60000)); const b = mod.avisarFilaParada("Claude 2 Z", new Date(Date.now() + 32 * 60000)); console.log(JSON.stringify([a ? "aviso" : "nenhum", b ? "aviso" : "nenhum"]));`],
-    { env: { ...base, ...m70, ...as("c2"), PATH: `${binGit}:${base.PATH}` }, encoding: "utf8" });
+    { cwd: join(T, "w"), env: { ...base, ...m70, ...as("c2"), PATH: `${binGit}:${base.PATH}` }, encoding: "utf8" });
   const fetches85 = existsSync(log85) ? readFileSync(log85, "utf8").split("\n").filter(Boolean).length : 0;
   is("the stalled-queue warning reads the PR's commits once for every family, and not again after the warning",
      Boolean(id85) && f85.status === 0 && fetches85 === 1 && f85.stdout.trim().split("\n").pop() === '["aviso","nenhum"]', `${fetches85} ${f85.stdout}${f85.stderr}`);
   run(["cancel-enqueue", "--as", "Claude 2", id85 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+
+  // A release with no session id (a commit with no Mail-Session trailer, as an older tool wrote) bars the own-queue
+  // session from taking its own request back by changing --as (#5530, GPT-6.1 Terra A3, from its probe).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const idOld = /registrado: (\S+)/.exec(r.out)?.[1];
+  const firstOld = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  const stampOld = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  raw(`fila/tomadas/${idOld}/1`, `${stampOld}-claude-2-ab12\nClaude 2\nDEVOLVIDO\nescopo: sessão\nsem trailer\n`, join(T, "mail70.git"));
+  const afterOld = run(["claim-enqueue", "--as", "Claude 2 renamed"], { ...m70, ...own });
+  is("a release with no session id bars the own-queue session from taking its request back by changing --as",
+     Boolean(idOld) && /^pegou: /.test(firstOld.out) && !afterOld.out.includes(`pegou: ${idOld}`), afterOld.out);
+  run(["cancel-enqueue", "--as", "Claude 2", idOld ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
 }
 
 console.log(`\n${total} checks, ${falhas ? `${falhas} failing` : "all passing"}.`);

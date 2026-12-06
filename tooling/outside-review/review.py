@@ -525,7 +525,7 @@ class Run:
 
     @staticmethod
     def new_reply():
-        return {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None}
+        return {"text": "", "calls": [], "usage": {}, "cost_exact": None, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None}
 
     @staticmethod
     def has_data(r):
@@ -543,7 +543,10 @@ class Run:
                 # A rehearsed broken stream: what arrived before the break, then the error.
                 r.update({k: v for k, v in f.get("partial", {}).items()})
                 raise RuntimeError(f["raise"])
-            r.update({"text": f.get("text", ""), "usage": {"prompt_tokens": 0, "completion_tokens": 0, "cost": float(f.get("cost", 0))},
+            # A canned cost written as a string is the exact text the API would send (for the costs a float cannot hold).
+            c = f.get("cost", 0)
+            r.update({"text": f.get("text", ""), "usage": {"prompt_tokens": 0, "completion_tokens": 0, "cost": float(c)},
+                    "cost_exact": decimal.Decimal(c) if isinstance(c, str) else None,
                     "calls": [{"id": f"call_{len(self.messages)}_{i}", "name": c["name"], "args": json.dumps(c.get("args", {}))} for i, c in enumerate(f.get("calls", []))],
                     "served": "fake", "provider": "fake", "gen": None, "reasoning": [], "finish": f.get("finish", "stop"), "odd": None})
             return r
@@ -584,7 +587,12 @@ class Run:
                     raise RuntimeError(msg)
                 # A field sent as null keeps what was already read.
                 r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
-                r["usage"] = d.get("usage") or r["usage"]
+                if d.get("usage"):
+                    r["usage"] = d["usage"]
+                    # The cost as the API wrote it, read again in decimal: a float would round it, and a tiny negative
+                    # cost would become -0.0 (#5526, Terra A1, A7 and N19).
+                    c = (json.loads(line[5:], parse_float=decimal.Decimal).get("usage") or {}).get("cost")
+                    r["cost_exact"] = c if isinstance(c, (decimal.Decimal, int)) and not isinstance(c, bool) else None
                 for ch in d.get("choices") or []:
                     r["finish"] = ch.get("finish_reason") or r["finish"]
                     delta = ch.get("delta") or {}
@@ -646,15 +654,19 @@ class Run:
             if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
                 self.cost_unknown = True
                 raise SystemExit("FAILED: the reply's usage has no cost: the spending cap cannot be applied")
+            # The cost as the API wrote it, in decimal; the float is only what the record shows.
+            exact = r.get("cost_exact")
+            if isinstance(exact, bool) or not isinstance(exact, (decimal.Decimal, int)) or (isinstance(exact, decimal.Decimal) and not exact.is_finite()):
+                exact = decimal.Decimal(repr(float(cost)))
             # A negative cost is no cost: summed, it would lower the spending and hide the cap (#5526, Terra).
-            if cost < 0:
+            if cost < 0 or exact < 0:
                 self.cost_unknown = True
                 raise SystemExit("FAILED: the reply's usage has a negative cost: the spending cap cannot be applied")
             # A sum that would pass the largest float is no sum either (#5526, Gemini).
             if not math.isfinite(self.tot["cost"] + float(cost)):
                 self.cost_unknown = True
                 raise SystemExit("FAILED: the reply's cost makes the sum overflow: the spending cap cannot be applied")
-            self.tot["cost"] += float(cost); self.spent += decimal.Decimal(repr(float(cost)))
+            self.tot["cost"] += float(cost); self.spent += decimal.Decimal(exact)
             r["costed"] = True
         finally:
             # The partial text and calls of a cut reply are kept here, marked as dropped: never taken for an answer.

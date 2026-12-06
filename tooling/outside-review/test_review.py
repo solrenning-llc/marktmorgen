@@ -1210,6 +1210,20 @@ try:
     s = run(["full", "--head", head] + [a if a != "1" else "0.29" for a in common], [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.2465}, {"text": final_full, "cost": 0.01}], "n5526i")
     checkf("exactly 85% of a ceiling of US$ 0.29 sends no notice", lambda: s["ended"], "natural")
 
+    print("corrections of the second conferences of #5526 (each check failed on the code before it)")
+    # Terra A1: a tiny negative cost, which a float reads as -0.0, is still negative.
+    s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": "-1e-400"}, {"text": final_full, "cost": 0.01}], "n5526j")
+    checkf("a tiny negative cost that a float reads as -0.0 stops the run", lambda: (s["ended"], "negative cost" in (s["failure"] or "")), ("failed", True))
+    # Terra A7 and N19: the cost is compared with the ceiling as the API wrote it, not as a float rounded it.
+    s = run(["full", "--head", head] + [a if a != "1" else "0.29" for a in common], [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": "0.24650000000000001"}, {"text": final_full, "cost": 0.01}], "n5526k")
+    checkf("a cost just past 85% that a float rounds to exactly 85% sends the notice", lambda: s["ended"], "budget")
+    s = run(["full", "--head", head] + [a if a != "1" else "0.2002783120652701" for a in common], [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": "0.170236565255479585"}, {"text": final_full, "cost": 0.01}], "n5526l")
+    checkf("a cost of exactly 85% that a float rounds above it sends no notice", lambda: s["ended"], "natural")
+    # The stream path reads the cost in decimal too.
+    neg = [b'data: {"id":"gen-n","model":"m","provider":"p","choices":[{"delta":{"content":"' + final_full.encode().replace(b"\n", b"\\n") + b'"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"cost":-1e-400}}\n', b"data: [DONE]\n"]
+    r_, got = over_network([neg], lambda r: r.call(1))
+    checkf("a tiny negative cost in the stream is read as negative", lambda: (r_.cost_unknown, "negative cost" in (got or "")), (True, True))
+
     print("the arguments")
     err = io.StringIO()
     with contextlib.redirect_stderr(err):

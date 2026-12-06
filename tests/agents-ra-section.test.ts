@@ -170,7 +170,7 @@ is("RA: how a test is run",
   [ra.includes("- numa cópia descartável, feita para cada execução e apagada depois;"),
    ra.includes("- como um usuário sem privilégios do contêiner, que não lê as pastas da sessão;"),
    ra.includes("- num espaço de rede vazio, sem acesso a nenhum site, à API nem ao proxy;"),
-   ra.includes("- sem nenhuma variável de ambiente da sessão: o processo começa só com um `PATH` fixo do sistema, `HOME` e `TMPDIR` apontados para a própria cópia e `LANG=C.UTF-8`, e o executor de `tests/` acrescenta, dentro dele, as variáveis sintéticas de `tests/test-config.mjs`, como no CI; com limite de tempo de 10 minutos, de memória (4 GiB), de processos (512), de tamanho de cada arquivo escrito (1 GiB) e do espaço da cópia, com a saída do teste (2 GiB), da qual o revisor recebe só o fim; e, ao fim da execução, ou quando um limite passa, todo processo que ela deixou, inclusive em segundo plano, é encerrado;"),
+   ra.includes("- sem nenhuma variável de ambiente da sessão: o processo começa só com um `PATH` fixo do sistema, `HOME` e `TMPDIR` apontados para a própria cópia e `LANG=C.UTF-8`, e o executor de `tests/` acrescenta, dentro dele, as variáveis sintéticas de `tests/test-config.mjs`, como no CI; com limite de tempo de 10 minutos, de memória (4 GiB), de processos (512), de tamanho de cada arquivo escrito (1 GiB) e do espaço da cópia (2 GiB), que inclui a saída do teste, da qual o revisor recebe o fim e, à parte, as linhas que indicam falha em toda a saída; e, ao fim da execução, ou quando um limite passa, todo processo que ela deixou, inclusive em segundo plano, é encerrado;"),
    ra.includes("- com o comando escolhido pelo programa pelo nome do arquivo, nunca escrito pelo modelo:"),
    ra.includes("um `.py`, com `python3`, como o CI roda os `scripts/test_*.py`"), ra.includes("python3 -I`.")], [true, true, true, true, true, true, false]);
 is("RA: a run that writes or copies any file in head/ is a probe, RED copies only the PR's test files and needs the assertion of the defect, and an unrun test with a defect is CHANGES that does not count",
@@ -183,26 +183,35 @@ is("both requests with tests say that a run writing or copying any file in head/
   [fullTests.includes("rode-o sem usar write_files nem copy_from_other_tree (os arquivos que o próprio teste cria enquanto roda não contam): uma execução que usa um deles em head/, mesmo para um arquivo novo (por exemplo, um apelido em tests/aliases/, que muda o que o teste importa), é uma sonda, não o teste do head"),
    conferenceTests.includes("rode-o sem usar write_files nem copy_from_other_tree (os arquivos que o próprio teste cria enquanto roda não contam): uma execução que usa um deles em head/, mesmo para um arquivo novo (por exemplo, um apelido em tests/aliases/, que muda o que o teste importa), é uma sonda, não o teste do head"),
    fullTests.includes("Ao rodar em base/ o teste do PR, não use write_files e copie para base/ só os arquivos de teste que o PR acrescenta ou muda"),
-   conferenceTests.includes("Ao rodar em base/ um teste da correção, não use write_files e copie para base/ só os arquivos de teste que a correção acrescenta ou muda")], [true, true, true, true]);
+   conferenceTests.includes("Ao rodar em revisado/ ou em base/ um teste da correção, não use write_files e copie para lá só os arquivos de teste que a correção acrescenta ou muda")], [true, true, true, true]);
 is("the conference request: a failing test of the touched files holds the PR, each failing assertion counted once, with no cause analysis (A7 to A9 of #5517)",
-  [conferenceTests.includes("Um teste dos arquivos que a correção tocou que falha em head/ segura o PR, mesmo que já falhasse no head revisado, e você não precisa decidir a causa da falha: cada asserção que falha conta uma vez, na Parte A, quando é um achado seu ainda ABERTO ou INDEFINIDO, e, quando não é, como defeito da Parte B; na dúvida, Parte B. É a única exceção à definição da Parte B acima"),
+  [conferenceTests.includes("Um teste dos arquivos que a correção tocou que falha em head/ é contado sem decidir a causa da falha, por uma comparação mecânica: rode o mesmo arquivo em revisado/, sem write_files nem copy_from_other_tree."),
    conferenceTests.includes("na execução em head/, se um arquivo que a correção só acrescentou, e que fica na cópia, puder mudar esse resultado, a falha não prova o achado sem outra sonda."),
    conferenceTests.includes("(1) Se o teste existia no head revisado"),
    conferenceTests.includes("(2) A asserção sem correspondente no head revisado"),
    conferenceTests.includes("(3) Toda outra asserção que falha em head/"),
    conferenceTests.includes("Os arquivos que a correção só acrescentou ficam nas sondas"),
-   conferenceTests.includes("ou a correção a criou ou a mudou")], [true, true, false, false, false, false, false]);
+   conferenceTests.includes("ou a correção a criou ou a mudou")], [true, false, false, false, false, false, false]);
 is("first round of #5518: an old failing test is the stated exception to Parte B (A1), a test that does not run on the old code needs a probe (A2), an unrun test is not excused as missing access (A4), and RA (c) names the path of (e) (A6)",
-  [ra.includes("- na conferência com testes, um teste dos arquivos que a correção tocou que falha em head/ segura o PR, mesmo que já falhasse no head revisado: cada asserção que falha conta uma vez, na Parte A quando é achado ABERTO ou INDEFINIDO do próprio revisor e, quando não é, em `NOVOS:` (DC (g)), sem que ele decida a causa; nesse ponto, prevalece sobre a definição da Parte B de DC (e);"),
+  [ra.includes("- na conferência com testes, um teste dos arquivos que a correção tocou que falha em head/ é contado sem que o revisor decida a causa, pela comparação mecânica com o mesmo arquivo rodado em `revisado/`"),
    fullTests.includes("Se o teste nem chega a rodar em base/ (por exemplo, porque importa o que o PR criou), esse erro não prova o defeito: mostre-o numa sonda à parte, escrita com write_files, ou diga que a prova ficou sem fazer; a prova de RED sem fazer deixa a revisão em CONFERIR, ou em CHANGES, se você achou defeito, com a prova que faltou nomeada."),
    conferenceTests.includes("Se o teste nem chega a rodar sem a correção (por exemplo, porque importa o que a correção criou), esse erro não prova o achado: mostre-o numa sonda à parte, escrita com write_files, ou diga que a prova ficou sem fazer; a prova sem fazer deixa a Parte B sem terminar."),
    fullTests.includes("Fora o teste que não rodou, dito acima, a falta de histórico do git e de acesso externo"),
    fullTests.includes("A falta de histórico do git e de acesso externo"),
    ra.includes("sem internet e sem rodar nada (o caminho de (e) acrescenta a ferramenta `run_test`, com os pedidos próprios dele);")], [true, true, true, true, false, true]);
 is("second round of #5518: a failing test must be fixed whatever the cause, with no claim about CI, and the reviewer says when it already failed (A1, A7); a RED proof left undone is CONFERIR or an unfinished Parte B (A8)",
-  [conferenceTests.includes("um teste dos arquivos tocados que falha precisa ser consertado antes de o PR entrar, qualquer que seja a causa. Para cada asserção que falha, diga, quando souber, se ela já falhava no head revisado; isso informa o autor e não muda a contagem."),
+  [conferenceTests.includes("e, quando ela já falhava ali com o mesmo resultado, em FORA DA CORREÇÃO, como CRIADO, ou como ANTERIOR, se também falha com o mesmo resultado em base/, rodada como acima. Na dúvida, Parte B."),
    conferenceTests.includes("deixa o CI vermelho"),
    ra.includes("- um teste dos arquivos tocados que o revisor não conseguiu rodar, ou a prova de RED que ficou sem fazer, deixa a revisão em CONFERIR (ou em CHANGES, quando ele também achou defeito, com o teste ou a prova que faltou nomeado)")], [true, false, true]);
+is("third round of #5518: the conference has revisado/ for the mechanical comparison (A1), the reviewer gets the failure lines of the whole output (N6 of both), the 2 GiB is the copy's (N5), the record hashes the output received, and the state lists what changed (N7)",
+  [conferenceTests.includes("A pasta de trabalho tem três cópias do repositório, sem histórico do git: head/ é o repositório inteiro no head atual, revisado/ é o repositório inteiro no head revisado, de antes da correção, e base/ é o código de antes do PR"),
+   conferenceTests.includes("Todo caminho começa por head/, revisado/ ou base/."),
+   conferenceTests.includes("ou em head/ com o arquivo corrigido voltado à versão do head revisado por write_files"),
+   ra.includes("que roda um arquivo de teste de head/ ou de base/ e, na conferência, também de `revisado/`, a cópia do head revisado:"),
+   ra.includes("e do espaço da cópia (2 GiB), que inclui a saída do teste, da qual o revisor recebe o fim e, à parte, as linhas que indicam falha em toda a saída;"),
+   ra.includes("os códigos de saída e o SHA-256 da saída que o revisor recebeu)"),
+   ra.includes("pela comparação mecânica com a cópia do head revisado, da sonda pedida quando o teste não chega a rodar no código antigo, da prova de RED sem fazer, que deixa a revisão em CONFERIR,"),
+   ra.includes("o revisor passou a receber as linhas que indicam falha em toda a saída, a conferência ganhou a cópia `revisado/`,")], [true, true, false, true, true, true, true, true]);
 is("the full request: a test that could not run is also left unchecked in a CHANGES",
   fullTests.includes("um teste dos arquivos que o diff toca que você não conseguiu rodar em head/, ou o limite de leitura), o veredito também é CHANGES"), true);
 is("RA: where it counts, and for whom",
@@ -214,7 +223,7 @@ is("RA: the record lists every test run, and the tests are not an independent ch
   [ra.includes("O registro de cada execução, de (c), lista também cada teste rodado"), ra.includes("Os testes passam pelo programa da sessão do autor (d): não são verificação independente de quem o roda, e o CI roda no PR só os testes que os jobs dele rodam (item 1 de \"Revisão só em leitura: os testes\"), não todo teste que o revisor pode rodar."),
    ra.includes("o CI roda os mesmos testes no PR"),
    ra.includes("o teste que uma correção acrescenta ou muda prova o RED também sobre o head revisado"),
-   ra.includes("(se um arquivo que a correção só acrescentou, e que fica na cópia, puder mudar o resultado, essa execução não vale como prova, e vale outra sonda)"),
+   ra.includes("rodado em `revisado/`, com só os arquivos de teste que a correção acrescenta ou muda copiados de head/;"),
    ra.includes("em comentários de anexo publicados logo depois do registro, o conteúdo inteiro de cada arquivo escrito pelo revisor e a saída que ele recebeu de cada execução")], [true, true, false, true, true, true]);
 is("the state says what was measured with tests, and that it is one PR",
   [ra.includes("A revisão com testes de (e) foi medida em 05/12/2026 numa mudança da ferramenta do correio"), ra.includes("É uma medição de um PR, não uma estatística"),
@@ -228,7 +237,7 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
   [FULL_TESTS, fullTests, "a2f9f9a2934fa8433383210300a690092ae0d10e76b8503049ec484a5a5b584f"],
-  [CONFERENCE_TESTS, conferenceTests, "23bf650e2c413e13326a539ed5b02b1fd315dd113a442c6603912fa24b33ebac"],
+  [CONFERENCE_TESTS, conferenceTests, "2330d9e3e6aa91d50ecdafbdb1ff9d202a9d2c74c20615f4c390afcf41e54809"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";

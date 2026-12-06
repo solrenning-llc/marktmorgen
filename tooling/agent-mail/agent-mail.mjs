@@ -191,16 +191,20 @@ const ordens = new Map();
 /**
  * A posição de cada arquivo na sequência dos commits (a do commit que o criou), a hora desse commit e a sessão que ele
  * grava no trailer Mail-Session (`s`, o identificador "session_..." completo, ou null numa escrita não identificada).
+ * Num clone raso, os arquivos de antes da borda aparecem como criados pelo commit da borda, que não os criou: a sessão
+ * deles fica null (não conferida), para nenhum pedido de outra sessão passar por pedido de quem gravou a borda (#5525).
  */
 export function ordem(commit) {
   if (!commit) return new Map();
   if (ordens.has(commit)) return ordens.get(commit);
   const mapa = new Map();
   let i = -1, t = 0, s = null;
-  for (const linha of gitC(["log", "--reverse", "--topo-order", "--format=%x01%ct%x02%(trailers:key=Mail-Session,valueonly,separator=%x20)", "--name-only", "--diff-filter=A", "--no-renames", commit]).split("\n")) {
+  const raso = gitC(["rev-parse", "--is-shallow-repository"]) === "true";
+  for (const linha of gitC(["log", "--reverse", "--topo-order", "--format=%x01%ct%x02%P%x02%(trailers:key=Mail-Session,valueonly,separator=%x20)", "--name-only", "--diff-filter=A", "--no-renames", commit]).split("\n")) {
     if (linha.startsWith("\x01")) {
-      const [quando, ses = ""] = linha.slice(1).split("\x02");
-      i += 1; t = Number(quando) * 1000; s = /^(session_[0-9A-Za-z]{20,40}) \(/.exec(ses.trim())?.[1] ?? null;
+      const [quando, pais = "", ses = ""] = linha.slice(1).split("\x02");
+      i += 1; t = Number(quando) * 1000;
+      s = raso && !pais.trim() ? null : /^(session_[0-9A-Za-z]{20,40}) \(/.exec(ses.trim())?.[1] ?? null;
     } else if (linha && !mapa.has(linha)) mapa.set(linha, { i, t, s });
   }
   ordens.set(commit, mapa);
@@ -916,6 +920,15 @@ export const SESSAO_FILA_PROPRIA = "session_01FR6Z1PfYtpvU74sVv9xh9V";
 export function filaPropria(p, s = sessaoAtual()) {
   return Boolean(s && s.id === SESSAO_FILA_PROPRIA && p?.tipo === "fila" && p.sessao === SESSAO_FILA_PROPRIA);
 }
+/**
+ * A tomada de um pedido da fila própria (a família do autor pegou o próprio pedido, o que só SESSAO_FILA_PROPRIA pode) é
+ * só dessa sessão: nenhuma outra sessão da família a confere, renova, devolve ou retira, nem com o mesmo nome em --as.
+ */
+export function exigirSessaoDaTomada(p, id, s = sessaoAtual()) {
+  if (p.tipo === "fila" && p.estado === "tomado" && familia(p.tomadoPor) === p.familia && !filaPropria(p, s)) {
+    throw new Error(`a tomada de ${id} é da fila própria da sessão ${SESSAO_FILA_PROPRIA}; só ela a confere, renova, devolve ou retira`);
+  }
+}
 export const CANAL_PEDIDOS = 4932; // a parte do canal em que a regra nasceu; o canal em vigor é lido em canaisDePedido()
 export const SINAL_MIN = 60;
 export const PEDIDO_MAX_H = 2;
@@ -1343,7 +1356,9 @@ export function pedir({ tipo, de, pr, sha, texto = "", para = "", exclui = "", c
       // Commits no PR excluem só da revisão (CO (e)); na fila, a FQ (1) exclui só o autor e quem revisou o head
       // (coordenador, 21/11/2026, 19h41 UTC).
       const todas = new Set([...String(exclui).split(",").map((n) => n.trim()).filter(Boolean).map(familia), ...(tipo === "revisao" ? lidas?.familias ?? [] : []), ...revisores]);
-      todas.delete(familia(de));
+      // A família do autor nunca precisa de exclusão, salvo no pedido de fila da fila própria, que ela pode pegar: ali, a
+      // exclusão escrita pelo autor vale (#5525, GPT-6.1 Terra).
+      if (!(tipo === "fila" && sessaoAtual()?.id === SESSAO_FILA_PROPRIA)) todas.delete(familia(de));
       return [...(todas.size ? [`Exclui: ${[...todas].sort().join(", ")}`] : []),
         lidas ? `Commits de: ${[...lidas.familias].sort().join(", ") || "nenhuma família conhecida"}` : "Commits de: não conferido (o PR não pôde ser lido)",
         ...(tipo === "revisao" ? [`Linhas fora dos testes: ${Number.isInteger(lidas?.linhas) ? lidas.linhas : "não conferido"}`] : []),
@@ -1380,7 +1395,8 @@ function revisaoParaMim(p, eu, agora, c) {
 export const VEDADA_MIN = 10;
 const vedadas = new Map();
 export function vedadaNaVigia(p, eu, agora = Date.now()) {
-  const chave = `${p.id}@${p.sha}@${familia(eu)}`;
+  // A resposta depende também da sessão (a fila própria), então a sessão entra na chave.
+  const chave = `${p.id}@${p.sha}@${familia(eu)}@${sessaoAtual()?.id ?? ""}`;
   const guardada = vedadas.get(chave);
   if (guardada && agora - guardada.em < VEDADA_MIN * 60000) return guardada.vedada;
   let motivo;
@@ -1563,6 +1579,7 @@ export function pegar({ tipo, eu, agora = new Date() }) {
 export function devolver({ tipo, eu, id, motivo = "", familiaToda = false, agora = new Date() }) {
   const p = pedidos(tipo, agora).find((x) => x.id === id);
   if (!p) throw new Error(`pedido não encontrado: ${id}`);
+  exigirSessaoDaTomada(p, id);
   if (p.estado !== "tomado" || familia(p.tomadoPor) !== familia(eu)) throw new Error(`o pedido ${id} não está tomado pela sua família`);
   // Só a sessão que pegou devolve: outra sessão da mesma família desfaria a tomada de uma irmã (caso real: #3929, 21/11/2026).
   if (slug(p.tomadoPor) !== slug(eu)) throw new Error(`o pedido ${id} foi pegado por ${p.tomadoPor}; só essa sessão o devolve`);
@@ -1580,6 +1597,7 @@ export function devolver({ tipo, eu, id, motivo = "", familiaToda = false, agora
 export function renovar({ tipo, eu, id, agora = new Date() }) {
   const p = pedidos(tipo, agora).find((x) => x.id === id);
   if (!p) throw new Error(`pedido não encontrado: ${id}`);
+  exigirSessaoDaTomada(p, id);
   if (p.estado !== "tomado" || slug(p.tomadoPor) !== slug(eu)) {
     throw new Error(`só renova a sessão que tem a tomada viva do pedido ${id}${p.tomadoPor ? ` (hoje: ${p.tomadoPor})` : " (ninguém a tem agora; pegue de novo)"}`);
   }
@@ -1702,6 +1720,7 @@ export function conferirSoAcrescentar(commit, desde = null) {
 export function conferirTomada({ eu, id, agora = new Date() }) {
   const p = pedidos("fila", agora).find((x) => x.id === id);
   if (!p) throw new Error(`pedido não encontrado: ${id}`);
+  exigirSessaoDaTomada(p, id);
   if (p.estado !== "tomado" || slug(p.tomadoPor) !== slug(eu)) throw new Error(`a tomada de ${id} não é desta sessão agora (${p.estado === "tomado" ? `está com ${p.tomadoPor}` : "ninguém a tem"}); não enfileire; pegue de novo com claim-enqueue`);
   const { sha, fonte } = headDoPr(p.pr, campoCabecalho(p.texto, "Ramo") || null);
   if (!sha || fonte === "ref") throw new Error(`o head atual de #${p.pr} NÃO FOI CONFERIDO agora; não enfileire (passo 4: nada NÃO CONFERIDO segue)`);
@@ -1737,6 +1756,7 @@ export function concluir({ tipo, eu, id, resultado, texto = "", agora = new Date
 export function retirar({ tipo, eu, id, motivo = "", agora = new Date() }) {
   const p = pedidos(tipo, agora).find((x) => x.id === id);
   if (!p) throw new Error(`pedido não encontrado: ${id}`);
+  exigirSessaoDaTomada(p, id);
   if (p.estado === "feito") throw new Error(`pedido já concluído: ${id}`);
   const marca = estadoPr(p.pr, agora);
   const segurou = marca.ativo && marca.acao === "HOLD" && marca.segurando.has(familia(eu));
@@ -1921,7 +1941,8 @@ export function avisarFilaParada(eu, agora = new Date()) {
   const marca = estadoPr(alvo.pr, agora);
   if (marca.ativo && marca.acao === "HOLD") return null;
   const c = cotas(agora);
-  const fora = new Set([alvo.familia, ...campo(alvo.texto, "Exclui").split(", ").filter(Boolean), ...alvo.devolveram, ...revisoresDoHead(alvo.pr, alvo.sha)]);
+  // O pedido da fila própria pode ser pego também pela família do autor (pela sessão dele), que então conta entre as que podem.
+  const fora = new Set([...(alvo.sessao === SESSAO_FILA_PROPRIA ? [] : [alvo.familia]), ...campo(alvo.texto, "Exclui").split(", ").filter(Boolean), ...alvo.devolveram, ...revisoresDoHead(alvo.pr, alvo.sha)]);
   const podem = FAMILIAS.filter((f) => !fora.has(f) && !c[f]?.sem);
   if (podem.includes(familia(eu))) return null; // quem pode pegar recebe o aviso da própria vigia
   try {
@@ -2402,6 +2423,8 @@ async function main(argv) {
         if (jaRevisaram.length) console.log(`famílias com READY neste head (ficam de fora, c944): ${[...new Set(jaRevisaram)].sort().join(", ")}`);
         const podem = [...FAMILIAS].filter((f) => !fora.has(f));
         console.log(`${tipo === "fila" ? "podem enfileirar (sem o autor, quem revisou este head pelo correio e os excluídos; confira revisões feitas fora do correio)" : "podem revisar"}: ${podem.join(", ") || "NENHUMA família; peça ao coordenador"}`);
+        // Fila própria (CO (f)): o pedido desta sessão pode ser pego também por ela, salvo se ela mesma excluiu a família.
+        if (tipo === "fila" && sessaoAtual()?.id === SESSAO_FILA_PROPRIA && familia(o.de) === "claude-2" && !excluidas.includes("claude-2")) console.log("e esta sessão, pela fila própria (CO (f)): ela pode pegar este pedido com claim-enqueue; nenhuma outra sessão da família pode");
         if (commits.desconhecidas.size) console.log(`sem família conhecida (confira à mão e use --exclude): ${[...commits.desconhecidas].join(", ")}`);
       }
     }

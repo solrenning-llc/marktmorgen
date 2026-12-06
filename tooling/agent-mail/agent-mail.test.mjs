@@ -1337,8 +1337,51 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   is("another Claude 2 session does not take the own-queue session's request", !/pegou/.test(r.out) && /é da sua família/.test(r.out), r.out);
   r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
   is("the own-queue session takes its own request, the oldest open one", /pegou/.test(r.out) && r.out.includes(id70 ?? "?"), r.out);
+  // Its take is that session's alone (#5525, Gemini 4 Neon): another Claude 2 session, even under the same --as name,
+  // neither verifies, renews, releases nor cancels it.
+  for (const [cmd, extra] of [["verify-enqueue", []], ["renew-enqueue", []], ["release-enqueue", ["--reason", "teste"]], ["cancel-enqueue", ["--reason", "teste"]]]) {
+    r = run([cmd, "--as", "Claude 2", id70 ?? "x", ...extra], { ...m70, ...as("c2") });
+    is(`another Claude 2 session cannot ${cmd} the own-queue session's take`, !r.ok && /fila própria da sessão/.test(r.out), r.out);
+  }
+  r = run(["renew-enqueue", "--as", "Claude 2", id70 ?? "x"], { ...m70, ...own });
+  is("the own-queue session still renews its take", r.ok, r.out);
   r = run(["complete-enqueue", "--as", "Claude 2", id70 ?? "x", "--result", "declined", "--text", "fim do caso"], { ...m70, ...own });
   is("and completes it", r.ok && !/nunca da família do autor/.test(r.out), r.out);
+  // In a child process with this mailbox: the module reads the mailbox's address once, when it is imported.
+  const noFilho = (code, env) => spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); ${code}`],
+    { env: { ...base, ...m70, ...env }, encoding: "utf8" });
+  // The watch's cached answer is kept per session: what another Claude 2 session got never answers the own-queue session.
+  const pv = JSON.stringify({ id: "v1", sha: "abc", pr: "x", tipo: "fila", sessao: "session_01FR6Z1PfYtpvU74sVv9xh9V", texto: "Ramo: claude2/own-x\n\nfila #x" });
+  let f = noFilho(`const p = ${pv}; const outra = mod.vedadaNaVigia(p, "Claude 2", 1000);`
+    + ` process.env.CLAUDE_CODE_REMOTE_SESSION_ID = ${JSON.stringify(own.CLAUDE_CODE_REMOTE_SESSION_ID)}; console.log(JSON.stringify([outra, mod.vedadaNaVigia(p, "Claude 2", 2000)]));`, as("c2"));
+  is("the watch's cached answer for a queue request is per session", f.stdout.trim().split("\n").pop() === "[true,false]", f.stdout + f.stderr);
+  // An own-queue request left open: the own-queue session can take it, so its watch sends no "queue stalled" warning.
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id72 = /registrado: (\S+)/.exec(r.out)?.[1];
+  f = noFilho(`console.log(JSON.stringify(mod.avisarFilaParada("Claude 2", new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`, own);
+  is("the own-queue session gets no 'nobody can enqueue it' warning for its own open request", Boolean(id72) && f.stdout.trim().split("\n").pop() === '"nenhum"', f.stdout + f.stderr);
+  run(["cancel-enqueue", "--as", "Claude 2", id72 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // request-enqueue tells the own-queue session that it can take its own request (#5525, GPT-6.1 Terra).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id73 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("request-enqueue says the own-queue session can take its own request", /e esta sessão, pela fila própria/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id73 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // An explicit --exclude "Claude 2" holds on an own-queue request: the own-queue session does not take it.
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 2", "--text", "fila #70"], { ...m70, ...own });
+  const id74 = /registrado: (\S+)/.exec(r.out)?.[1];
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("an explicit --exclude of the author's family holds on an own-queue request", Boolean(id74) && !/pegou/.test(r.out) && /excluído/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id74 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // A shallow clone: a request of another Claude 2 session, older than a boundary the own-queue session wrote, is not
+  // taken as the own-queue session's (#5525, GPT-6.1 Terra).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "71", "--sha", H71, "--text", "fila #71"], { ...m70, ...as("c2") });
+  const id75 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["set-quota", "--as", "Claude 2", "--available"], { ...m70, ...own });
+  const raso70 = join(T, "dir70s.git"); g(["init", "-q", "--bare", raso70]);
+  g(["--git-dir", raso70, "fetch", "-q", "--depth", "1", `file://${join(T, "mail70.git")}`, "+refs/heads/correio:refs/heads/correio"]);
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own, CORREIO_GIT_DIR: raso70 });
+  is("in a shallow clone, a request from before the boundary is not taken as the own-queue session's", Boolean(id75) && !/pegou/.test(r.out) && /é da sua família/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id75 ?? "x", "--reason", "fim do caso"], { ...m70, ...as("c2") });
 }
 
 console.log(`\n${total} checks, ${falhas ? `${falhas} failing` : "all passing"}.`);

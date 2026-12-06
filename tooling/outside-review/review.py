@@ -34,6 +34,8 @@ FULL_REQUEST = "docs/outside-review-api-full-request.md"
 CONFERENCE_REQUEST = "docs/outside-review-api-conference-request.md"
 NOTICES = "docs/outside-review-api-limit-notices.md"
 TREE_NAMES = ("head", "base")
+FULL_REQUEST_TESTS = "docs/outside-review-api-full-request-tests.md"
+CONFERENCE_REQUEST_TESTS = "docs/outside-review-api-conference-request-tests.md"
 MAX_TOOL_CHARS = 60_000      # one result
 MAX_ROUND_CHARS = 150_000    # all the results of one round
 MAX_LINE_CHARS = 1_500       # one matching line of a search
@@ -49,6 +51,7 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
          "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)"}
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
+RUNNER = None   # what runs one test: sandbox.run, loaded only for a review with tests; the tests set a stand-in
 sha256 = lambda b: hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
 
 
@@ -118,17 +121,22 @@ def write_tree(repo, sha, target):
 class Tools:
     """The reviewer's read-only tools, confined to head/ and base/ under root."""
 
-    def __init__(self, root, head_is):
+    def __init__(self, root, head_is, names=TREE_NAMES, max_runs=0, node_modules=None, runner=None):
+        """names: the trees, head/ and base/, and revisado/ in a conference with tests. max_runs: the test runs allowed;
+        0 gives no run_test tool. runner: what runs one test (sandbox.run; the tests pass a stand-in)."""
         self.root = os.path.realpath(root)
-        assert all(os.path.isdir(os.path.join(self.root, t)) for t in TREE_NAMES), "the trees folder needs head/ and base/"
+        self.names = tuple(names)
+        assert all(os.path.isdir(os.path.join(self.root, t)) for t in self.names), "the trees folder needs " + ", ".join(t + "/" for t in self.names)
         self.head_is = head_is
+        self.listed = "head/, revisado/ or base/" if "revisado" in self.names else "head/ or base/"
+        self.max_runs, self.node_modules, self.runner, self.test_runs = max_runs, node_modules, runner, []
 
     def inside(self, path):
         p = os.path.realpath(os.path.join(self.root, str(path)))
         if p != self.root and not p.startswith(self.root + os.sep): raise ValueError("path outside the folder")
         rel = p[len(self.root):]
-        if not (rel == "" or any(rel == "/" + t or rel.startswith("/" + t + "/") for t in TREE_NAMES)):
-            raise ValueError("paths start with head/ or base/")
+        if not (rel == "" or any(rel == "/" + t or rel.startswith("/" + t + "/") for t in self.names)):
+            raise ValueError("paths start with " + self.listed)
         if "/.git/" in rel + "/" or "/node_modules/" in rel + "/": raise ValueError("path not allowed")
         return p
 
@@ -154,8 +162,8 @@ class Tools:
 
     def search(self, pattern, path_glob="head/"):
         glob = path_glob or "head/"
-        if glob in TREE_NAMES: glob += "/"
-        if not any(glob.startswith(t + "/") for t in TREE_NAMES): return "error: path_glob must start with head/ or base/"
+        if glob in self.names: glob += "/"
+        if not any(glob.startswith(t + "/") for t in self.names): return "error: path_glob must start with " + self.listed
         if ".." in glob.split("/") or ".git" in glob.split("/") or "node_modules" in glob.split("/"): return "error: path not allowed"
         if not pattern: return "error: empty pattern"
         fixed = re.split(r"[*?\[]", glob)[0]
@@ -194,24 +202,64 @@ class Tools:
         more = "" if s - 1 + len(page) >= len(names) else f"\n[more entries: call again with start={s + len(page)}, or pass contains to filter by name]"
         return head + "\n" + "\n".join(page) + more
 
+    def run_test(self, tree, path, args=None, write_files=None, copy_from_other_tree=None, module="esm"):
+        if tree not in self.names: return "error: tree is " + " or ".join(self.names)
+        if len(self.test_runs) >= self.max_runs: return f"error: the limit of {self.max_runs} test runs of this review was reached"
+        other = "base" if tree == "head" else "head"   # base/ and revisado/ copy from head/
+        t0, rep = time.time(), {}
+        try:
+            out = self.runner(os.path.join(self.root, tree), path, args=args or [], write_files=write_files or [],
+                              copy_from=os.path.join(self.root, other), copy_files=copy_from_other_tree or [],
+                              module=module or "esm", node_modules=self.node_modules, report=rep)
+        except Exception as e:
+            out = f"error: {e}"
+        if write_files or copy_from_other_tree:
+            out += (f"\n[this run wrote or copied files into {tree}/"
+                    + (f" (files of {tree}/ replaced: {', '.join(rep['changed_tree_files'])})" if rep.get("changed_tree_files") else "")
+                    + f": it did not run {tree}/ as it is; for the test of head/, run it with nothing written or copied]")
+        self.test_runs.append({"tree": tree, "path": path, "args": args or [], "module": module or "esm",
+                               "copied_from_other_tree": copy_from_other_tree or [],
+                               "written": [{"path": f.get("path"), "sha256": sha256(str(f.get("content", ""))), "content": str(f.get("content", ""))} for f in (write_files or [])],
+                               "changed_tree_files": rep.get("changed_tree_files", []),
+                               "exit_codes": [int(x) for x in re.findall(r"exit code (\d+)", out)], "secs": int(time.time() - t0),
+                               "output_sha256": sha256(out), "output": out})
+        return f"run {len(self.test_runs)} of at most {self.max_runs}\n" + out
+
     def table(self):
-        return {"read_file": self.read_file, "search": self.search, "list_dir": self.list_dir}
+        t = {"read_file": self.read_file, "search": self.search, "list_dir": self.list_dir}
+        if self.max_runs: t["run_test"] = self.run_test
+        return t
 
     def declarations(self):
-        return [{"type": "function", "function": d} for d in [
+        decls = [
             {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + self.head_is + ") or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue.",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}},
             {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. At most 50 matches per file. A long result is cut and then lists the files whose matches were not shown.",
              "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},
             {"name": "list_dir", "description": "List a directory, 800 entries at a time. The path starts with head/ or base/. contains keeps only the names that contain that text (useful in large folders such as head/tests); start is the number of the first entry to return.",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]}},
-        ]]
+        ]
+        if self.max_runs:
+            decls.append({"name": "run_test", "description": "Run one test file in a throwaway copy of head/ or base/, with no network, as an unprivileged user, with a 10-minute limit. The command is chosen by the file's name: a tests/*.test.ts file runs exactly as the repository's test runner runs one file in CI (esbuild, CommonJS, the test aliases and environment of tests/test-config.mjs); another .ts file is bundled with esbuild and run with node (module esm, or cjs); a .mjs, .js or .cjs file runs with node; a .py file with python3, as CI runs it. args are passed to the file. write_files writes files into the copy before the run (for example a short probe test of your own, or a changed line); copy_from_other_tree copies files from the other tree into the copy (for example the PR's test from head/ into base/, to see whether it fails before the change). Nothing you write or copy is kept: every run starts from a fresh copy. Returns the exit code, the lines that report a failure anywhere in the output, and the end of the output.",
+                "parameters": {"type": "object", "properties": {
+                    "tree": {"type": "string", "enum": list(self.names)},
+                    "path": {"type": "string", "description": "the file to run, relative to the tree, e.g. tests/agent-mail-tool.test.ts"},
+                    "args": {"type": "array", "items": {"type": "string"}},
+                    "write_files": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}},
+                    "copy_from_other_tree": {"type": "array", "items": {"type": "string"}},
+                    "module": {"type": "string", "enum": ["esm", "cjs"]}}, "required": ["tree", "path"]}})
+        if "revisado" in self.names:   # the conference with tests: a third tree, the repository at the reviewed head
+            note = " revisado/ is the repository at the reviewed head (before the correction); copy_from_other_tree copies from head/ into base/ or revisado/."
+            for d in decls:
+                d["description"] = d["description"].replace("head/ or base/", self.listed) + (note if d["name"] in ("read_file", "run_test") else "")
+        return [{"type": "function", "function": d} for d in decls]
 
 
-def full_request(template, pr, head, base, rounds, diff):
+def full_request(template, pr, head, base, rounds, diff, runs=None):
+    """runs: the most test runs allowed, for the request with tests ({{RUNS}}); None for the read-only request."""
     assert diff.strip(), "empty diff"
     text = template
-    for k, v in (("{{PR}}", str(pr)), ("{{COMMIT}}", head), ("{{BASE}}", base), ("{{ROUNDS}}", str(rounds))):
+    for k, v in (("{{PR}}", str(pr)), ("{{COMMIT}}", head), ("{{BASE}}", base), ("{{ROUNDS}}", str(rounds))) + ((("{{RUNS}}", str(runs)),) if runs is not None else ()):
         assert k in text, k
         text = text.replace(k, v)
     assert text.count("{{DIFF}}") == 1 and "{{" not in text.replace("{{DIFF}}", ""), "a marker was left in the request"
@@ -232,12 +280,12 @@ def review_block(spec, pr):
     return f"{name} do PR #{pr}, feita por você no head {sha}.{mark} Como foi escrita:\n\n" + review
 
 
-def conference_request(template, pr, head, reviewed, base, rounds, reviews, answer, prdiff, fixdiff):
+def conference_request(template, pr, head, reviewed, base, rounds, reviews, answer, prdiff, fixdiff, runs=None):
     assert reviews, "a conference needs this reviewer's earlier reviews"
     assert prdiff.strip(), "empty diff from the base to the reviewed head"
     if not fixdiff.strip(): fixdiff = "vazio: o autor não mudou nenhum arquivo"
     text = template
-    for k, v in (("@@PR@@", str(pr)), ("@@HEAD_REVISADO@@", reviewed), ("@@HEAD@@", head), ("@@BASE@@", base), ("@@ROUNDS@@", str(rounds))):
+    for k, v in (("@@PR@@", str(pr)), ("@@HEAD_REVISADO@@", reviewed), ("@@HEAD@@", head), ("@@BASE@@", base), ("@@ROUNDS@@", str(rounds))) + ((("@@RUNS@@", str(runs)),) if runs is not None else ()):
         assert k in text, k
         text = text.replace(k, v)
     blocks = {"@@REVISOES@@": "\n\n".join(reviews), "@@RESPOSTA@@": answer.strip(), "@@PRDIFF@@": prdiff.rstrip("\n"), "@@FIXDIFF@@": fixdiff.rstrip("\n")}
@@ -484,6 +532,8 @@ def parse(argv):
     p.add_argument("--max-turns", required=True, type=int, help="the turn ceiling; the request names it minus one as rounds")
     p.add_argument("--out", required=True)
     p.add_argument("--label", required=True)
+    p.add_argument("--tests", type=int, default=0, help="the most test runs allowed (RA (e)); 0, the default, is the read-only review of RA (c)")
+    p.add_argument("--node-modules", default=os.path.join(ROOT_REPO, "node_modules"), help="with --tests: the node_modules folder linked into each test's copy")
     p.add_argument("--fake", help="canned replies (JSON), for a rehearsal with no network call")
     a = p.parse_args(argv)
     full_sha = re.compile(r"[0-9a-f]{40}")
@@ -492,6 +542,7 @@ def parse(argv):
     if a.mode == "conference" and not (a.answer and a.review): p.error("a conference needs --answer and at least one --review")
     if a.mode == "full" and (a.reviewed or a.answer or a.review): p.error("--reviewed, --answer and --review belong to a conference")
     if not math.isfinite(a.budget) or a.budget <= 0 or a.max_turns < 2 or a.max_tokens <= 0: p.error("the ceilings must be finite and positive, and --max-turns at least 2")
+    if a.tests < 0: p.error("--tests is a number of runs, 0 or more")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", a.label): p.error("--label: letters, digits, _ . - only")
     return a
 
@@ -501,27 +552,44 @@ def main(argv=None):
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, a.label)
     if os.path.exists(out + "-run.json"): raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
-    rounds = a.max_turns - 1
+    rounds, runs = a.max_turns - 1, (a.tests or None)
     first = first_line(a.pr, a.head)
+    runner, sandbox_sha = None, None
+    if a.tests:
+        # The review with tests of RA (e). A rehearsal (--fake) runs no test, so it needs no sandbox.
+        global RUNNER
+        if RUNNER is None and not a.fake:
+            sys.path.insert(0, HERE)
+            import sandbox
+            missing = sandbox.ready()
+            if missing: raise SystemExit(f"the sandbox cannot run on this machine: {missing}")
+            RUNNER = sandbox.run
+        runner = RUNNER or (lambda *x, **k: "error: a rehearsal runs no test")
+        sandbox_sha = sha256(open(os.path.join(HERE, "sandbox.py"), "rb").read())
     if a.mode == "full":
-        request = full_request(open(os.path.join(ROOT_REPO, FULL_REQUEST), encoding="utf-8").read(), a.pr, a.head, a.base, rounds,
-                               git(a.git, "diff", a.base, a.head))
-        head_is = "the PR's code"
+        request_doc = FULL_REQUEST_TESTS if a.tests else FULL_REQUEST
+        request = full_request(open(os.path.join(ROOT_REPO, request_doc), encoding="utf-8").read(), a.pr, a.head, a.base, rounds,
+                               git(a.git, "diff", a.base, a.head), runs)
+        head_is, names = "the PR's code", TREE_NAMES
     else:
-        request = conference_request(open(os.path.join(ROOT_REPO, CONFERENCE_REQUEST), encoding="utf-8").read(), a.pr, a.head,
+        request_doc = CONFERENCE_REQUEST_TESTS if a.tests else CONFERENCE_REQUEST
+        request = conference_request(open(os.path.join(ROOT_REPO, request_doc), encoding="utf-8").read(), a.pr, a.head,
                                      a.reviewed, a.base, rounds, [review_block(s, a.pr) for s in a.review],
                                      open(a.answer, encoding="utf-8").read(), git(a.git, "diff", a.base, a.reviewed),
-                                     git(a.git, "diff", a.reviewed, a.head))
+                                     git(a.git, "diff", a.reviewed, a.head), runs)
         head_is = "the current head: the PR with the author's correction"
+        # The conference with tests reads and runs a third tree, the repository at the reviewed head (RA (e)).
+        names = TREE_NAMES + ("revisado",) if a.tests else TREE_NAMES
     conclude = notices()[a.mode]
     trees = out + "-trees"
     if os.path.lexists(trees): raise SystemExit(f"{trees} already exists: it is never removed; use another label or folder")
-    make_trees(a.git, a.head, a.base, trees)
+    make_trees(a.git, a.head, a.base, trees, a.reviewed if "revisado" in names else None)
     open(out + "-request.md", "w", encoding="utf-8").write(request)
     fake = json.load(open(a.fake, encoding="utf-8")) if a.fake else None
     start = time.time()
     with open(out + "-log.jsonl", "w", encoding="utf-8") as log:
-        run = Run(a, request, Tools(trees, head_is), log, fake)
+        tools = Tools(trees, head_is, names, a.tests, a.node_modules, runner)
+        run = Run(a, request, tools, log, fake)
         failure, final = None, ""
         try:
             final, ended, finish, turn, forced, nudges, asked_again = run.loop(conclude, first)
@@ -549,11 +617,12 @@ def main(argv=None):
     summary = {"mode": a.mode, "pr": a.pr, "head": a.head, "base": a.base, "reviewed": a.reviewed, "label": a.label,
                "model": a.model, "served": run.served, "provider": run.provider, "provider_request": a.provider,
                "max_tokens": a.max_tokens, "budget": a.budget, "max_turns": a.max_turns, "effort": EFFORT,
-               "request_doc": FULL_REQUEST if a.mode == "full" else CONFERENCE_REQUEST, "conference": conference,
+               "request_doc": request_doc, "conference": conference,
                "finish": finish, "asked_again": asked_again, "turns": turn, "ended": ended, "forced_conclusion": forced,
                "nudges": nudges, "failure": failure, "retries": run.retries, "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
                "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
                "program_sha256": sha256(open(os.path.abspath(__file__), "rb").read()), "fake": bool(a.fake),
+               "tests": bool(a.tests), "max_test_runs": a.tests, "test_runs": tools.test_runs, "sandbox_sha256": sandbox_sha,
                "generations": run.gens, **run.tot}
     json.dump(summary, open(out + "-run.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(json.dumps({k: summary[k] for k in ("label", "turns", "ended", "secs", "format", "verdict", "findings", "preexisting", "cost")}))

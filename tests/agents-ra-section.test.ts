@@ -302,9 +302,10 @@ part("what it does not change, and what it does not prove");
 is("where a read-only review counts stays with DC", /Não muda em que PR a revisão só em leitura conta nem como os testes ficam provados/.test(ra), true);
 is("run by the author, the program is not an independent check", /não é verificação independente de quem o roda/.test(ra), true);
 is("no agent touches the key", /Nenhum agente lê, copia ou escreve o valor da chave da API/.test(ra), true);
-is("the state says the read-only program is in tooling/, the one with tests is not yet, and the server does not exist",
+is("the state says both programs are in tooling/, the one with tests with its sandbox's reviewed SHA-256, and the server does not exist",
   [/O programa ainda não está no repositório/.test(ra), /O programa da revisão só em leitura de \(c\) está em `tooling\/outside-review\/`, com os testes no CI/.test(ra),
-   /O programa da revisão com testes de \(e\) ainda está na pasta de trabalho e entra num PR próprio de `tooling\/`\./.test(ra), /O servidor não existe/.test(ra)], [false, true, true, true]);
+   /O programa da revisão com testes de \(e\) também está em `tooling\/outside-review\/`: é o `review.py` com `--tests`, e quem roda cada teste é `tooling\/outside-review\/sandbox.py`, com o SHA-256 revisado em `tooling\/outside-review\/sandbox.sha256`\./.test(ra),
+   /O servidor não existe/.test(ra), /ainda está na pasta de trabalho e entra num PR próprio/.test(ra)], [false, true, true, true, false]);
 is("RA (c) names the program and the file holding its reviewed SHA-256",
   ra.includes("o da revisão só em leitura é `tooling/outside-review/review.py`, e o SHA-256 revisado dele fica em `tooling/outside-review/review.sha256`"), true);
 is("the state says A6 and A7 of #5507 were resolved, and leaves the focal review to the next slices",

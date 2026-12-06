@@ -80,6 +80,34 @@ reached. The run's trees folder, `<label>-trees`, must not exist: a folder alrea
 python3 -I tooling/outside-review/publish.py <folder> <label> "GPT-6.1 Terra (OpenAI)" "Claude 2, sessão \"revisores\""
 ```
 
-## Not here yet
+## The review with tests (RA (e))
 
-The `run_test` tool and the third copy, `revisado/`, used by the review with tests of RA (e), come in their own PR.
+`--tests N` gives the reviewer a fourth tool, `run_test`, that runs one test file at most N times in all, and uses the
+requests with tests, `docs/outside-review-api-full-request-tests.md` and
+`docs/outside-review-api-conference-request-tests.md`, with `{{RUNS}}` or `@@RUNS@@` set to N. A conference with tests
+also gets a third copy, `revisado/`: the repository at the reviewed head.
+
+`sandbox.py` runs each test in a throwaway copy of one tree, as an unprivileged user, in an empty network namespace,
+with an empty environment, and with time, memory, process, file-size and disk limits; every process the run leaves is
+killed at the end. The command is chosen by the file's name, never written by the model. The record lists every run:
+the tree, the file, the files written or copied, the exit codes and the SHA-256 of the output the reviewer saw. Annex
+comments hold each file the reviewer wrote and each output. The record also gives the SHA-256 of `sandbox.py`, which a
+reader compares with `sandbox.sha256`, its reviewed SHA-256; `tests/outside-review-tool.test.ts` fails when `sandbox.py`
+changes without that file.
+
+### The sandbox
+
+`review.py --tests` runs as root, because it creates the namespace and the control groups. The test itself runs as the
+user `ortest`. The machine is set up once, as root:
+
+```bash
+useradd --system --no-create-home --shell /usr/sbin/nologin ortest
+```
+
+```bash
+install -d -m 0755 -o root -g root /var/tmp/ort
+```
+
+It also needs cgroup v1 with the `memory` and `pids` controllers, and `unshare`, `runuser`, `prlimit` and `timeout`.
+`sandbox.ready()` says what is missing, and `review.py --tests` refuses to start without it. The sandbox checks in
+`test_review.py` run only on such a machine. Elsewhere, CI included, the test output says they were not run.

@@ -1091,7 +1091,7 @@ try:
     checkf("search marks a row with bytes that are not UTF-8, and not one with U+FFFD written in it",
            lambda: [x.endswith("one per byte]") for x in t.search("x ", "head/bad1.txt").split("\n")], [True, False])
     os.remove(os.path.join(trees, "head/bad1.txt"))
-    # A6 (Terra): a lone CR that ends the file is shown; the CR of a CRLF line end is not.
+    # A6 (Terra): a lone CR that ends the file is shown. Since #5526, the CR of a CRLF line end is shown too, as here.
     open(os.path.join(trees, "head/cr2.txt"), "wb").write(b"a\r\nneedle\r")
     checkf("read_file shows a lone CR at the end of the file", lambda: t.read_file("head/cr2.txt").split("\n")[1:3], ["1\ta\r", "2\tneedle\r"])
     os.remove(os.path.join(trees, "head/cr2.txt"))
@@ -1112,7 +1112,7 @@ try:
     checkf("a read_file result cut at the round's limit keeps the note on bytes that are not UTF-8",
            lambda: (res15[-1].endswith("ask for it again in the next round]"), "one per byte, on lines 1]" in res15[-1]), (True, True))
     for i in range(3): os.remove(os.path.join(trees, f"head/u{i}.txt"))
-    # A6, search (Terra): a lone CR that ends the file is shown; the CR of a CRLF line end is not.
+    # A6, search (Terra): a lone CR that ends the file is shown. Since #5526, the CR of a CRLF line end is shown too.
     open(os.path.join(trees, "head/cr3.txt"), "wb").write(b"needle\r\nneedle\r")
     checkf("search shows a lone CR that ends the file", lambda: t.search("needle", "head/cr3.txt").split("\n")[1], "head/cr3.txt:2:needle\r")
     os.remove(os.path.join(trees, "head/cr3.txt"))
@@ -1137,6 +1137,57 @@ try:
     finally: builtins.open = real_open
     checkf("search shows the CR that ends a file it cannot read again", lambda: got, "head/cr4.txt:1:needle\r")
     os.remove(os.path.join(trees, "head/cr4.txt"))
+
+    print("corrections of the full reviews of #5526 (each check failed on the code before it)")
+    out = os.path.join(tmp, "out")
+    # Terra, ALTO: a negative cost is refused, never summed.
+    s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": -10}, {"text": final_full, "cost": 0.9}], "n5526a")
+    checkf("a negative cost stops the run, its cost marked incomplete", lambda: (s["ended"], "negative cost" in (s["failure"] or ""), s["cost_complete"]), ("failed", True, False))
+    # Terra, ALTO: a reply cut by its length that came with tool calls ends the run as cut; its calls are not run.
+    s = run(["full", "--head", head] + common, [{"text": "half of a finding", "calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01, "finish": "length"}, {"text": final_full, "cost": 0.01}], "n5526b")
+    msgs81 = json.load(open(os.path.join(out, "n5526b-messages.json")))
+    checkf("a reply cut by its length with tool calls ends the run as cut, and its calls are not run", lambda: (s["ended"], s["turns"], any(m.get("role") == "tool" for m in msgs81)), ("tokens", 1, False))
+    # Terra, LEVE: the notice goes when the spending passed 85%, not when it is exactly 85%.
+    s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.85}, {"text": final_full, "cost": 0.01}], "n5526c")
+    checkf("a spending of exactly 85% of the ceiling sends no notice", lambda: s["ended"], "natural")
+    # Terra, MÉDIO: a Ctrl-C while the files are written waits for the record, and is raised after it.
+    import signal
+    real_dump = review.json.dump
+    sent = []
+    def dump_then_interrupt(obj, *a, **k):
+        if isinstance(obj, list) and obj and isinstance(obj[0], dict) and "role" in obj[0] and not sent: sent.append(1); os.kill(os.getpid(), signal.SIGINT)
+        return real_dump(obj, *a, **k)
+    review.json.dump = dump_then_interrupt
+    try: got = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "n5526d"))
+    finally: review.json.dump = real_dump
+    checkf("a Ctrl-C while the files are written is raised only after the record is written", lambda: (got.startswith("raised KeyboardInterrupt"), json.load(open(os.path.join(out, "n5526d-run.json")))["ended"]), (True, "natural"))
+    # Terra, MÉDIO: a lone surrogate the API sent in the model, the provider or an id never stops the publication.
+    run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "n5526e")
+    rec84 = json.load(open(os.path.join(out, "n5526e-run.json"))); rec84.update(served="m\udc80", provider="p\udc80", generations=["g\udc80"])
+    json.dump(rec84, open(os.path.join(out, "n5526e-run.json"), "w"))
+    checkf("a lone surrogate in the record's metadata is shown escaped, and the comments are written",
+           lambda: "`m\\udc80`" in open(publish.build(out, "n5526e", "GPT-6.1 Terra (OpenAI)", "x")[1], encoding="utf-8").read(), True)
+    # Terra, MÉDIO: a publication stopped after its first comment (a full disk) is completed by the same call, never
+    # writing over the comment already there.
+    run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "n5526f")
+    real_link, links = os.link, []
+    def link_full(src, dst):
+        links.append(dst)
+        if len(links) == 2: raise OSError(28, "No space left on device")
+        return real_link(src, dst)
+    os.link = link_full
+    try: got = try_(lambda: publish.build(out, "n5526f", "GPT-6.1 Terra (OpenAI)", "x"))
+    finally: os.link = real_link
+    first85 = open(os.path.join(out, "n5526f-comment-1.md"), "rb").read()
+    checkf("a publication stopped after its first comment is completed by the same call, the first kept as it was",
+           lambda: (got.startswith("raised FileExistsError"), [os.path.basename(p) for p in publish.build(out, "n5526f", "GPT-6.1 Terra (OpenAI)", "x")],
+                    open(os.path.join(out, "n5526f-comment-1.md"), "rb").read() == first85), (True, ["n5526f-comment-1.md", "n5526f-comment-2.md"], True))
+    open(os.path.join(out, "n5526f-comment-1.md"), "a").write("a note")
+    checkf("a comment file that differs from the text is still never written over", lambda: try_(lambda: publish.build(out, "n5526f", "GPT-6.1 Terra (OpenAI)", "x")).startswith("raised FileExistsError"), True)
+    # Terra, MÉDIO: search reads a file with a NUL byte too.
+    open(os.path.join(trees, "head/nul.txt"), "wb").write(b"a\0b\nneedle\n")
+    checkf("search finds a line in a file that has a NUL byte", lambda: t.search("needle", "head/nul.txt"), "head/nul.txt:2:needle")
+    os.remove(os.path.join(trees, "head/nul.txt"))
 
     print("the arguments")
     err = io.StringIO()

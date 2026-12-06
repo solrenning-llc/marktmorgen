@@ -24,7 +24,7 @@
 # over an existing file: if any of these is already there, it is refused, and a new run takes a new label.
 # --fake <file> replays canned replies (a JSON list of {"text", "calls": [{"name", "args"}], "cost", "finish"}) with no
 # network call, for the tests and for a rehearsal.
-import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, hashlib, http.client, json, math, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 # Run as a script, the program reads its own file once and runs those very bytes, so the code that runs is the code its
 # SHA-256 names, even if the file changed between Python's load and this read.
@@ -334,12 +334,13 @@ class Tools:
         # name and the line number with a NUL, so a name holding ":" or a line break is read whole, and no line break is
         # translated: a lone CR stays in its line. A name that is not UTF-8 is read as list_dir reads it (a lone
         # surrogate), so the name, sent back, opens that very file. Every byte of the line before the LF git grep prints is
-        # shown, as read_file shows it: a CR is shown wherever it is, the CR of a CRLF line end included.
+        # shown, as read_file shows it: a CR is shown wherever it is, the CR of a CRLF line end included. -a searches a file with
+        # a NUL byte too, as text, so no file is left out of "every matching line" (#5526, Terra).
         with tempfile.TemporaryFile() as err:
             # No setting outside the call shapes the output: no system or user configuration (no HOME), no repository
             # above the trees (the ceiling stops the search for one), and no color or column whatever is set.
             p = subprocess.Popen([GIT, "-c", "color.ui=never", "-c", "color.grep=never", "-c", "grep.column=false", "grep", "--no-index",
-                                  "--no-color", "--no-column", "-n", "-z", "-I", "-P", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
+                                  "--no-color", "--no-column", "-n", "-z", "-a", "-P", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
                                  cwd=self.root, stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL,
                                  env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1",
                                       "GIT_CEILING_DIRECTORIES": os.path.dirname(self.root)})
@@ -644,6 +645,10 @@ class Run:
             if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
                 self.cost_unknown = True
                 raise SystemExit("FAILED: the reply's usage has no cost: the spending cap cannot be applied")
+            # A negative cost is no cost: summed, it would lower the spending and hide the cap (#5526, Terra).
+            if cost < 0:
+                self.cost_unknown = True
+                raise SystemExit("FAILED: the reply's usage has a negative cost: the spending cap cannot be applied")
             self.tot["cost"] += float(cost)
             r["costed"] = True
         finally:
@@ -780,7 +785,7 @@ class Run:
         # each pass of the loop is one turn more, and the turn at the ceiling ends it.
         while True:
             turn = self.turn = self.turn + 1
-            by_budget, by_turns = self.tot["cost"] >= 0.85 * a.budget, turn >= a.max_turns
+            by_budget, by_turns = self.tot["cost"] > 0.85 * a.budget, turn >= a.max_turns   # "passed 85%" (RA (c))
             last = by_budget or by_turns
             if last:
                 # After a request for the form, the notice goes in the same message: two user messages never follow each other.
@@ -797,6 +802,11 @@ class Run:
                 # even one that came with tool calls, is the answer then, and so goes into the conversation.
                 if r["text"].strip(): self.last_text, self.last_in_messages = r["text"], False
                 self.finish = r["finish"]; final = self.last_text; ended = "stopped"; break
+            # A reply cut by its length that came with tool calls may have cut a call or the text before it: its calls are
+            # never run, and the run ends there as cut by tokens; its text, if any, is the answer, still not counted (#5526, Terra).
+            if not last and r["finish"] == "length" and r["calls"]:
+                if r["text"].strip(): self.last_text, self.last_in_messages = r["text"], False
+                self.finish = r["finish"]; final = self.last_text; ended = "tokens"; break
             if empty(r):
                 empties += 1; continue
             empties = 0
@@ -890,87 +900,102 @@ def main(argv=None):
     try: os.close(os.open(out + "-run.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
     except FileExistsError: raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
     made, trees_made, run, interrupt = [out + "-run.json"], False, None, None
-    start = time.time()
+    # A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is raised
+    # then: the record of a run that sent a request is never left empty by it (#5526, Terra). Before that, it interrupts
+    # the run as before, and the run is recorded as failed.
+    held = {"on": False, "came": False}
+    def on_sigint(signum, frame):
+        if held["on"]: held["came"] = True
+        else: raise KeyboardInterrupt()
+    try: old_sigint = signal.signal(signal.SIGINT, on_sigint)
+    except ValueError: old_sigint = None   # not the main thread, where no handler can be set: the default stays
     try:
-        make_trees(a.git, a.head, a.base, trees)
-        trees_made = True
-        with open(out + "-request.md", "x", encoding="utf-8", newline="") as f:   # newline="": written byte for byte
-            made.append(f.name); f.write(request)
-        log = open(out + "-log.jsonl", "x", encoding="utf-8"); made.append(log.name)
-        run = Run(a, request, Tools(trees, head_is), log, fake)
-        final, ended, finish, turn, forced, nudges, asked_again = run.loop(conclude, first)
-        failure = None
-    except BaseException as e:
-        if run is None or not run.called:
-            # Nothing was sent: what this run made is removed, and the label is given back.
-            if len(made) == 3:
-                try: log.close()
-                except Exception: pass   # the original error is the one raised; what the run made is removed anyway
-            if trees_made: shutil.rmtree(trees, ignore_errors=True)
-            for p in made:
-                try: os.remove(p)
-                except OSError: pass
-            raise
-        # A run that failed after a request was sent (an API error, a refused key, empty replies, an unexpected error,
-        # an interruption) is still recorded and published, with the reason (RA (c)); the last answer the reviewer wrote
-        # before the failure, if any, is kept and published as its text. An interruption is raised again once recorded.
-        if not isinstance(e, (SystemExit, Exception)): interrupt = e
-        failure = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
-        # What the loop had counted is kept: the turns, the forced conclusion, the requests for the form.
-        final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", run.finish, run.turn, run.forced, run.nudges, run.asked_again
-    # A log that cannot be closed (its last lines could not be written: a full disk) never stops the record: the trees
-    # are still removed and the record is still written, and it says the log is incomplete.
-    try: log.close()
-    except Exception as e: failure = (failure + "; " if failure else "") + f"the log could not be closed, so it may lack its last lines: {type(e).__name__}: {e}"
-    shutil.rmtree(trees, ignore_errors=True)
-    final = whole(final)
-    # The final answer is added to the conversation unless this very answer is already in it (the loop adds the answer it
-    # ends with, and an answer asked for again is in it); an earlier answer with the same words does not count.
-    # The JSON files are written with every character outside ASCII escaped, so no text can stop their writing.
-    # A file that cannot be created (one put there by another process after the check above, a full disk) never stops
-    # the record: the record is written below whatever happens here, says which file failed and, if it is the answer,
-    # holds the answer itself, so the run can still be published. A file already there is never written over.
-    unwritten = []
-    try:
-        with open(out + "-messages.json", "x", encoding="utf-8") as f:
-            json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []), f)
-    except Exception as e: unwritten.append(f"{out}-messages.json: {type(e).__name__}: {e}")
-    answer_kept = None
-    try:
-        with open(out + "-answer.md", "x", encoding="utf-8", newline="") as f: f.write(final)   # its SHA-256 is of these exact bytes
-    except Exception as e: unwritten.append(f"{out}-answer.md: {type(e).__name__}: {e}"); answer_kept = final
-    if unwritten: failure = (failure + "; " if failure else "") + "files not written: " + "; ".join(unwritten)
-    fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
-    try:
-        if a.mode == "conference":
-            fmt, nums, first_ok, m = conf_check(final, first)
-            # A READY only counts when the run ended by itself: a run cut by a limit did not read all it was asked to.
-            conference = {"open": nums[0], "undefined": nums[1], "new": nums[2], "outside": nums[3], "first_line_ok": first_ok,
-                          "ready_counts": m[0].group(1) == "READY" and fmt == "ok" and ended == "natural"} if all(m) else None
-            verdict = m[0].group(1) if all(m) else None
-        else:
-            fmt, m = full_check(final)
-            verdict, findings, preexisting = (m[0].group(1), int(m[1].group(1)), int(m[2].group(1))) if all(m) else (None, None, None)
-    except Exception as e:
-        # The record is always written: an answer that cannot be read is out of form, with the reason.
+        start = time.time()
+        try:
+            make_trees(a.git, a.head, a.base, trees)
+            trees_made = True
+            with open(out + "-request.md", "x", encoding="utf-8", newline="") as f:   # newline="": written byte for byte
+                made.append(f.name); f.write(request)
+            log = open(out + "-log.jsonl", "x", encoding="utf-8"); made.append(log.name)
+            run = Run(a, request, Tools(trees, head_is), log, fake)
+            final, ended, finish, turn, forced, nudges, asked_again = run.loop(conclude, first)
+            failure = None
+            held["on"] = True
+        except BaseException as e:
+            held["on"] = True
+            if run is None or not run.called:
+                # Nothing was sent: what this run made is removed, and the label is given back.
+                if len(made) == 3:
+                    try: log.close()
+                    except Exception: pass   # the original error is the one raised; what the run made is removed anyway
+                if trees_made: shutil.rmtree(trees, ignore_errors=True)
+                for p in made:
+                    try: os.remove(p)
+                    except OSError: pass
+                raise
+            # A run that failed after a request was sent (an API error, a refused key, empty replies, an unexpected error,
+            # an interruption) is still recorded and published, with the reason (RA (c)); the last answer the reviewer wrote
+            # before the failure, if any, is kept and published as its text. An interruption is raised again once recorded.
+            if not isinstance(e, (SystemExit, Exception)): interrupt = e
+            failure = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
+            # What the loop had counted is kept: the turns, the forced conclusion, the requests for the form.
+            final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", run.finish, run.turn, run.forced, run.nudges, run.asked_again
+        # A log that cannot be closed (its last lines could not be written: a full disk) never stops the record: the trees
+        # are still removed and the record is still written, and it says the log is incomplete.
+        try: log.close()
+        except Exception as e: failure = (failure + "; " if failure else "") + f"the log could not be closed, so it may lack its last lines: {type(e).__name__}: {e}"
+        shutil.rmtree(trees, ignore_errors=True)
+        final = whole(final)
+        # The final answer is added to the conversation unless this very answer is already in it (the loop adds the answer it
+        # ends with, and an answer asked for again is in it); an earlier answer with the same words does not count.
+        # The JSON files are written with every character outside ASCII escaped, so no text can stop their writing.
+        # A file that cannot be created (one put there by another process after the check above, a full disk) never stops
+        # the record: the record is written below whatever happens here, says which file failed and, if it is the answer,
+        # holds the answer itself, so the run can still be published. A file already there is never written over.
+        unwritten = []
+        try:
+            with open(out + "-messages.json", "x", encoding="utf-8") as f:
+                json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []), f)
+        except Exception as e: unwritten.append(f"{out}-messages.json: {type(e).__name__}: {e}")
+        answer_kept = None
+        try:
+            with open(out + "-answer.md", "x", encoding="utf-8", newline="") as f: f.write(final)   # its SHA-256 is of these exact bytes
+        except Exception as e: unwritten.append(f"{out}-answer.md: {type(e).__name__}: {e}"); answer_kept = final
+        if unwritten: failure = (failure + "; " if failure else "") + "files not written: " + "; ".join(unwritten)
         fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
-        failure = failure or f"the answer could not be read: {type(e).__name__}: {e}"
-    # The program's SHA-256 is the code that was loaded; a file changed during the run is recorded as changed.
-    # A file that is gone or cannot be read counts as changed; the record is still written.
-    try: program_now = sha256(open(os.path.abspath(__file__), "rb").read())
-    except OSError: program_now = None
-    summary = {"mode": a.mode, "pr": a.pr, "head": a.head, "base": a.base, "reviewed": a.reviewed, "label": a.label,
-               "model": a.model, "served": run.served, "provider": run.provider, "provider_request": a.provider,
-               "max_tokens": a.max_tokens, "budget": a.budget, "max_turns": a.max_turns, "effort": EFFORT,
-               "request_doc": FULL_REQUEST if a.mode == "full" else CONFERENCE_REQUEST, "conference": conference,
-               "finish": finish, "asked_again": asked_again, "turns": turn, "ended": ended, "forced_conclusion": forced,
-               "nudges": nudges, "failure": failure, "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
-               "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
-               "program_sha256": PROGRAM_SHA256, "program_changed_during_run": program_now != PROGRAM_SHA256, "fake": bool(a.fake),
-               "generations": run.gens, **run.tot, "cost_complete": not run.cost_unknown,
-               **({"answer_text": answer_kept} if answer_kept is not None else {})}
-    with open(out + "-run.json", "w", encoding="utf-8") as f: json.dump(summary, f, indent=1)
-    print(json.dumps({k: summary[k] for k in ("label", "turns", "ended", "secs", "format", "verdict", "findings", "preexisting", "cost")}))
+        try:
+            if a.mode == "conference":
+                fmt, nums, first_ok, m = conf_check(final, first)
+                # A READY only counts when the run ended by itself: a run cut by a limit did not read all it was asked to.
+                conference = {"open": nums[0], "undefined": nums[1], "new": nums[2], "outside": nums[3], "first_line_ok": first_ok,
+                              "ready_counts": m[0].group(1) == "READY" and fmt == "ok" and ended == "natural"} if all(m) else None
+                verdict = m[0].group(1) if all(m) else None
+            else:
+                fmt, m = full_check(final)
+                verdict, findings, preexisting = (m[0].group(1), int(m[1].group(1)), int(m[2].group(1))) if all(m) else (None, None, None)
+        except Exception as e:
+            # The record is always written: an answer that cannot be read is out of form, with the reason.
+            fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
+            failure = failure or f"the answer could not be read: {type(e).__name__}: {e}"
+        # The program's SHA-256 is the code that was loaded; a file changed during the run is recorded as changed.
+        # A file that is gone or cannot be read counts as changed; the record is still written.
+        try: program_now = sha256(open(os.path.abspath(__file__), "rb").read())
+        except OSError: program_now = None
+        summary = {"mode": a.mode, "pr": a.pr, "head": a.head, "base": a.base, "reviewed": a.reviewed, "label": a.label,
+                   "model": a.model, "served": run.served, "provider": run.provider, "provider_request": a.provider,
+                   "max_tokens": a.max_tokens, "budget": a.budget, "max_turns": a.max_turns, "effort": EFFORT,
+                   "request_doc": FULL_REQUEST if a.mode == "full" else CONFERENCE_REQUEST, "conference": conference,
+                   "finish": finish, "asked_again": asked_again, "turns": turn, "ended": ended, "forced_conclusion": forced,
+                   "nudges": nudges, "failure": failure, "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
+                   "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
+                   "program_sha256": PROGRAM_SHA256, "program_changed_during_run": program_now != PROGRAM_SHA256, "fake": bool(a.fake),
+                   "generations": run.gens, **run.tot, "cost_complete": not run.cost_unknown,
+                   **({"answer_text": answer_kept} if answer_kept is not None else {})}
+        with open(out + "-run.json", "w", encoding="utf-8") as f: json.dump(summary, f, indent=1)
+        print(json.dumps({k: summary[k] for k in ("label", "turns", "ended", "secs", "format", "verdict", "findings", "preexisting", "cost")}))
+    finally:
+        if old_sigint is not None: signal.signal(signal.SIGINT, old_sigint)
+    if held["came"] and interrupt is None: interrupt = KeyboardInterrupt()
     if interrupt is not None: raise interrupt
     return summary
 

@@ -28,13 +28,17 @@ about. The results of the tools called in one turn, refusals included, are kept 
 turn's limit: room is kept for a short refusal of each call after the one being answered; a result that would pass what
 is left is cut on a line boundary and says so; and every call after a cut one, or with no room left, is refused without
 running its tool. In a turn with so many calls that their refusals alone would pass the limit (more than about 1,785),
-the refusals that do not fit are left empty.
+the refusals that do not fit are left empty. `search` also reads a file that has a NUL byte, as text, so no file is
+left out of its matching lines.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them,
   and it never writes over a comment file already there, nor removes one. Each text is written whole in a
-  folder of its own first, and then linked to its name, so a write that fails leaves no comment file; only if another
-  process takes the second name while it publishes does the first stay, and the error names it.
+  folder of its own first, and then linked to its name, so a write that fails leaves no comment file. If the first comment
+  is linked and the second is not (a full disk, or another process that took the name), the first stays and the error
+  names it; the same call, run again, keeps a comment file that holds exactly its text and writes the rest. A lone
+  surrogate the API sent in the model, the provider or an identifier is shown escaped (`\udc80`), so it never stops the
+  comments.
 - `review.sha256` is the reviewed SHA-256 of `review.py`. Every record published on a PR gives the SHA-256 of the
   program that ran, so a reader can compare the two. `tests/outside-review-tool.test.ts` fails when the program changes
   without this file.
@@ -96,7 +100,9 @@ The reviewed head is the head of this reviewer's last run that counted (DC, "Qua
 A run needs both ceilings, `--budget` (a finite number of US dollars) and `--max-turns`. A turn is a request sent, and no
 request is ever sent again (below). Before each call, the program sends the limit
 notice of `docs/outside-review-api-limit-notices.md` if more than 85% of the budget is spent or if this is the last turn.
-The run is then recorded as cut by `budget` or by `turns`. If the model still calls a tool after the notice, the calls
+The run is then recorded as cut by `budget` or by `turns`. A reply cut by its length that came with tool calls ends
+the run there, recorded as cut by `tokens`: its calls, which may be cut too, are never run. A negative cost is no cost:
+the run stops, its cost marked possibly incomplete. If the model still calls a tool after the notice, the calls
 are refused, and one more call is sent with no tools, which counts as one more turn.
 
 How the run ended is recorded in `ended`, and its last reply's end reason in `finish`. A final reply cut by the token
@@ -151,7 +157,8 @@ call of unknown cost, and then the record says the cost may be incomplete (`cost
 shows the sum as a lower bound, with every decimal the cost has. A cut reply whose cost came is counted, and the cost stays complete. A failed run, or one interrupted after
 its first request, is recorded, with the end reason of its last call and, when it was interrupted during a call, what that
 call brought, its partial text and calls in the log as dropped; one interrupted before its first request leaves nothing
-behind. The requests and the JSON files of a run escape every character outside ASCII: a file name that is not UTF-8
+behind. A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is
+raised then. The requests and the JSON files of a run escape every character outside ASCII: a file name that is not UTF-8
 reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as
 U+FFFD, so the answer can always be written. A call's identifier, its answer, if it brought one, and its cost are
 recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none

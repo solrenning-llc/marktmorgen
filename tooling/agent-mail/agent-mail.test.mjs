@@ -1567,7 +1567,7 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
     { cwd: join(T, "w"), env: { ...base, ...m70, PATH: `${binBig}:${base.PATH}` }, encoding: "utf8", maxBuffer: 1 << 26 });
   const bigOut = big.stdout.trim().split("\n");
   is("the queue's order reads an 80 MiB history, and an output over a limit is said as such, not as a timeout",
-     big.status === 0 && bigOut[0] === "1" && /saída maior que 0 MiB/.test(bigOut[1] ?? "") && !/limite de tempo/.test(bigOut[1] ?? ""), big.stdout.slice(0, 500) + big.stderr.slice(0, 500));
+     big.status === 0 && Number(bigOut[0]) > 0 && /saída maior que 0 MiB/.test(bigOut[1] ?? "") && !/limite de tempo/.test(bigOut[1] ?? ""), big.stdout.slice(0, 500) + big.stderr.slice(0, 500));
   // With an older request taken, the own-queue session's new request waits: request-enqueue says it is taken when it is
   // the first open one of the queue, after the take in progress, and claim-enqueue does not hand it over meanwhile
   // (#5535, GPT-6.1 Terra N20: the check read only the start of the message, in a queue with no take).

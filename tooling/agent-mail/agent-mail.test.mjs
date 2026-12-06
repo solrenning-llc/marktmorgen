@@ -1312,5 +1312,182 @@ console.log("d993: a review request on a moved head is closed as superseded; a r
     mod.devolvidoPara({ devolveram: new Set(), devolveramSessoes: new Set(["claude-5-x"]) }, "Claude 5 Q") === false, "");
 }
 
+console.log("own queue: the named Claude 2 session enqueues the requests it wrote itself (owner, 05/12/2026, 18h26; RA (d))");
+{
+  g(["init", "-q", "--bare", "mail70.git"]); g(["push", "-q", "../mail70.git", "HEAD:refs/heads/correio"], join(T, "w"));
+  const m70 = { CORREIO_REPO: join(T, "mail70.git"), CORREIO_GIT_DIR: join(T, "dir70.git"), CORREIO_SEM_COMMITS: "" };
+  const own = { CLAUDE_CODE_REMOTE_SESSION_ID: "cse_01FR6Z1PfYtpvU74sVv9xh9V" };
+  const mod = await import(TOOL);
+  is("the own-queue session is the full id of Claude 2 \"revisores\"", mod.SESSAO_FILA_PROPRIA === "session_01FR6Z1PfYtpvU74sVv9xh9V", mod.SESSAO_FILA_PROPRIA);
+  g(["checkout", "-q", "-B", "pr70", M], P); const H70 = commit("f70.txt", "70\n", "pr70");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude2/own-70", "HEAD:refs/pull/70/head"], P);
+  g(["checkout", "-q", "-B", "pr71", M], P); const H71 = commit("f71.txt", "71\n", "pr71");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude2/other-71", "HEAD:refs/pull/71/head"], P);
+  // A request written by another Claude 2 session: the own-queue session does not take it.
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "71", "--sha", H71, "--text", "fila #71"], { ...m70, ...as("c2") });
+  const id71 = /registrado: (\S+)/.exec(r.out)?.[1];
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("the own-queue session does not take a request written by another Claude 2 session", Boolean(id71) && !/pegou/.test(r.out) && /é da sua família/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id71 ?? "x", "--reason", "fim do caso"], { ...m70, ...as("c2") });
+  // Its own request: another Claude 2 session does not take it; the own-queue session does, and completes it.
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id70 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("the own-queue session records its own request", r.ok && Boolean(id70), r.out);
+  r = run(["claim-enqueue", "--as", "Claude 2 Y"], { ...m70, ...as("c2") });
+  is("another Claude 2 session does not take the own-queue session's request", !/pegou/.test(r.out) && /é da sua família/.test(r.out), r.out);
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("the own-queue session takes its own request, the oldest open one", /pegou/.test(r.out) && r.out.includes(id70 ?? "?"), r.out);
+  // Its take is that session's alone (#5525, Gemini 4 Neon): another Claude 2 session, even under the same --as name,
+  // neither verifies, renews, releases nor cancels it.
+  for (const [cmd, extra] of [["verify-enqueue", []], ["renew-enqueue", []], ["release-enqueue", ["--reason", "teste"]], ["cancel-enqueue", ["--reason", "teste"]]]) {
+    r = run([cmd, "--as", "Claude 2", id70 ?? "x", ...extra], { ...m70, ...as("c2") });
+    is(`another Claude 2 session cannot ${cmd} the own-queue session's take`, !r.ok && /fila própria da sessão/.test(r.out), r.out);
+  }
+  r = run(["renew-enqueue", "--as", "Claude 2", id70 ?? "x"], { ...m70, ...own });
+  is("the own-queue session still renews its take", r.ok, r.out);
+  r = run(["complete-enqueue", "--as", "Claude 2", id70 ?? "x", "--result", "declined", "--text", "fim do caso"], { ...m70, ...own });
+  is("and completes it", r.ok && !/nunca da família do autor/.test(r.out), r.out);
+  // In a child process with this mailbox: the module reads the mailbox's address once, when it is imported.
+  const noFilho = (code, env) => spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); ${code}`],
+    { env: { ...base, ...m70, ...env }, encoding: "utf8" });
+  // The watch's cached answer is kept per session: what another Claude 2 session got never answers the own-queue session.
+  const pv = JSON.stringify({ id: "v1", sha: "abc", pr: "x", tipo: "fila", sessao: "session_01FR6Z1PfYtpvU74sVv9xh9V", texto: "Ramo: claude2/own-x\n\nfila #x" });
+  let f = noFilho(`const p = ${pv}; const outra = mod.vedadaNaVigia(p, "Claude 2", 1000);`
+    + ` process.env.CLAUDE_CODE_REMOTE_SESSION_ID = ${JSON.stringify(own.CLAUDE_CODE_REMOTE_SESSION_ID)}; console.log(JSON.stringify([outra, mod.vedadaNaVigia(p, "Claude 2", 2000)]));`, as("c2"));
+  is("the watch's cached answer for a queue request is per session", f.stdout.trim().split("\n").pop() === "[true,false]", f.stdout + f.stderr);
+  // An own-queue request left open: the own-queue session can take it, so its watch sends no "queue stalled" warning.
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id72 = /registrado: (\S+)/.exec(r.out)?.[1];
+  f = noFilho(`console.log(JSON.stringify(mod.avisarFilaParada("Claude 2", new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`, own);
+  is("the own-queue session gets no 'nobody can enqueue it' warning for its own open request", Boolean(id72) && f.stdout.trim().split("\n").pop() === '"nenhum"', f.stdout + f.stderr);
+  run(["cancel-enqueue", "--as", "Claude 2", id72 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // request-enqueue tells the own-queue session that it can take its own request (#5525, GPT-6.1 Terra).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id73 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("request-enqueue says the own-queue session can take its own request", /e esta sessão, pela fila própria/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id73 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // An explicit --exclude "Claude 2" holds on an own-queue request: the own-queue session does not take it.
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 2", "--text", "fila #70"], { ...m70, ...own });
+  const id74 = /registrado: (\S+)/.exec(r.out)?.[1];
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("an explicit --exclude of the author's family holds on an own-queue request", Boolean(id74) && !/pegou/.test(r.out) && /excluído/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id74 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // request-enqueue checks the automatic exclusions too before saying the own-queue session can take it (#5525, Terra N4),
+  // and says "no other family", not "NO family", when only that session can (Terra A5).
+  const v70 = JSON.stringify([`Claude 2 Y review #70 @${H70.slice(0, 10)}: READY\n\nbody`, "COLLABORATOR"]) + "\n";
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own, FAKE_COMMENTS: v70 });
+  const id77 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("request-enqueue says the own-queue session cannot take it when the family has a verdict on the head in the PR",
+     Boolean(id77) && /não: a família tem veredito neste head no PR/.test(r.out) && !/e esta sessão, pela fila própria/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id77 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 1, Claude 3, Claude 4, Claude 5, Claude 6, Claude 7, Codex", "--text", "fila #70"], { ...m70, ...own });
+  const id78 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("with no other family able, request-enqueue says only the own-queue session can, not that no family can",
+     Boolean(id78) && /podem enfileirar[^\n]*: nenhuma outra família/.test(r.out) && !/NENHUMA família/.test(r.out), r.out);
+  // A sister session's watch, which cannot take the own-queue request, still warns when the queue stalls on it (Terra N3).
+  const fAviso = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada("Claude 2 Y", new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`],
+    { env: { ...base, ...m70, ...as("c2") }, encoding: "utf8" });
+  is("a sister session's watch warns when the queue stalls on an own-queue request", fAviso.stdout.trim().split("\n").pop() !== '"nenhum"' && fAviso.status === 0, fAviso.stdout + fAviso.stderr);
+  run(["cancel-enqueue", "--as", "Claude 2", id78 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // After the own-queue session released its own request, it can no longer take it, so its watch warns (Gemini N4).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id79 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  r = run(["release-enqueue", "--as", "Claude 2", id79 ?? "x", "--reason", "teste"], { ...m70, ...own });
+  const fAviso2 = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada("Claude 2", new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`],
+    { env: { ...base, ...m70, ...own }, encoding: "utf8" });
+  is("after the own-queue session released its request, its own watch warns that the queue stalls on it",
+     r.ok && fAviso2.stdout.trim().split("\n").pop() !== '"nenhum"' && fAviso2.status === 0, r.out + fAviso2.stdout + fAviso2.stderr);
+  // release-enqueue says that only another family can now take an own-queue request (#5530, GPT-6.1 Terra).
+  is("release-enqueue of an own-queue request says only another family can take it",
+     /fila própria/.test(r.out) && /só outra família pode enfileirá-lo/.test(r.out) && !/inclusive da família/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id79 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // The stalled-queue warning names only who claim-enqueue would let take the request (#5525, GPT-6.1 Terra N6 and N7):
+  // with a verdict of the family on the head in the PR, the own-queue session is not said to be able to take it ...
+  const avisoDe = (quem, env) => {
+    const fa = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada(${JSON.stringify(quem)}, new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`],
+      { env: { ...base, ...m70, ...env }, encoding: "utf8" });
+    try { return JSON.parse(fa.stdout.trim().split("\n").pop()); } catch { return fa.stdout + fa.stderr; }
+  };
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 1, Claude 3, Claude 4, Claude 5, Claude 6, Claude 7, Codex", "--text", "fila #70"], { ...m70, ...own });
+  const id80 = /registrado: (\S+)/.exec(r.out)?.[1];
+  let w = avisoDe("Claude 2 Y", { ...as("c2"), FAKE_COMMENTS: v70 });
+  // The warning is dated in the future, which read leaves out, so it is read from the mailbox's history.
+  const gravado = g(["log", "-p", "correio"], join(T, "mail70.git"));
+  is("with the family's verdict on the head in the PR, the sister session's warning does not say the own-queue session can take it",
+     Boolean(id80) && typeof w === "object" && gravado.includes(`(${id80}): nenhuma família com cota pode`) && !gravado.includes(`(${id80}): nenhuma outra família`), JSON.stringify(w));
+  run(["cancel-enqueue", "--as", "Claude 2", id80 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // ... and a family that is the author by the PR's branch prefix is not told it can enqueue it.
+  g(["checkout", "-q", "-B", "pr81", M], P); const H81 = commit("f81.txt", "81\n", "pr81");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude3/adopted-81", "HEAD:refs/pull/81/head"], P);
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "81", "--sha", H81, "--text", "fila #81"], { ...m70, ...own });
+  const id81 = /registrado: (\S+)/.exec(r.out)?.[1];
+  w = avisoDe("Claude 2 Y", as("c2"));
+  is("the stalled-queue warning is not sent to the family of the PR's branch, which claim-enqueue refuses",
+     Boolean(id81) && typeof w === "object" && Array.isArray(w.para) && w.para.length > 0 && !w.para.includes("Claude 3"), JSON.stringify(w));
+  r = run(["claim-enqueue", "--as", "Claude 3 X"], { ...m70, CLAUDE_CODE_REMOTE_SESSION_ID: "cse_014YNUxAAAAAAAAAAAAAAAAA" });
+  is("(claim-enqueue does refuse that family)", !/pegou/.test(r.out) && /ramo da sua família/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id81 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // A CLAIMED of another Claude 2 session on the PR holds an own-queue request; the own-queue session's own CLAIMED does
+  // not (#5525, Gemini 4 Neon).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id76 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["claim-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("another Claude 2 session's CLAIMED holds an own-queue request", Boolean(id76) && !/pegou/.test(r.out) && /CLAIMED/.test(r.out), r.out);
+  run(["release-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  run(["claim-pr", "--as", "Claude 2", "--pr", "70"], { ...m70, ...own });
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("and the own-queue session's own CLAIMED does not", /pegou/.test(r.out) && r.out.includes(id76 ?? "?"), r.out);
+  run(["release-pr", "--as", "Claude 2", "--pr", "70"], { ...m70, ...own });
+  run(["cancel-enqueue", "--as", "Claude 2", id76 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // A shallow clone: a request of another Claude 2 session, older than a boundary the own-queue session wrote, is not
+  // taken as the own-queue session's (#5525, GPT-6.1 Terra).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "71", "--sha", H71, "--text", "fila #71"], { ...m70, ...as("c2") });
+  const id75 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["set-quota", "--as", "Claude 2", "--available"], { ...m70, ...own });
+  const raso70 = join(T, "dir70s.git"); g(["init", "-q", "--bare", raso70]);
+  g(["--git-dir", raso70, "fetch", "-q", "--depth", "1", `file://${join(T, "mail70.git")}`, "+refs/heads/correio:refs/heads/correio"]);
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own, CORREIO_GIT_DIR: raso70 });
+  is("in a shallow clone, a request from before the boundary is not taken as the own-queue session's", Boolean(id75) && !/pegou/.test(r.out) && /é da sua família/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id75 ?? "x", "--reason", "fim do caso"], { ...m70, ...as("c2") });
+  // The own-queue session's release holds for the session, not for the --as name (#5530, GPT-6.1 Terra).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id83 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  run(["release-enqueue", "--as", "Claude 2", id83 ?? "x", "--reason", "teste"], { ...m70, ...own });
+  r = run(["claim-enqueue", "--as", "Claude 2 renamed"], { ...m70, ...own });
+  is("the own-queue session does not take back a request it released by changing --as", Boolean(id83) && !/pegou/.test(r.out) && /devolvido/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id83 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // With a CLAIMED of another Claude 2 session on the PR, a sister session's warning does not say the own-queue session
+  // can take the request: its claim-enqueue would only wait (#5530, GPT-6.1 Terra).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 1, Claude 3, Claude 4, Claude 5, Claude 6, Claude 7, Codex", "--text", "fila #70"], { ...m70, ...own });
+  const id84 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["claim-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  // The own-queue session's own watch, which claim-enqueue would make wait, sends the warning too (#5530, Gemini 4 Neon).
+  w = avisoDe("Claude 2", own);
+  const gravado84 = g(["log", "-p", "correio"], join(T, "mail70.git"));
+  is("with another Claude 2 session's CLAIMED, the own-queue session's watch warns, and does not say it can take the request",
+     Boolean(id84) && typeof w === "object" && gravado84.includes(`(${id84}): nenhuma família com cota pode`) && !gravado84.includes(`(${id84}): nenhuma outra família`), JSON.stringify(w));
+  run(["release-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  run(["cancel-enqueue", "--as", "Claude 2", id84 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // The stalled-queue warning reads the PR's commits once for all the families, and not again once the warning of the
+  // block was sent (#5530, GPT-6.1 Terra: seven fetches per family-less branch at every watch round).
+  g(["checkout", "-q", "-B", "pr85", M], P); const H85 = commit("f85.txt", "85\n", "pr85");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude/no-family-85", "HEAD:refs/pull/85/head"], P);
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "85", "--sha", H85, "--text", "fila #85"], { ...m70, ...own });
+  const id85 = /registrado: (\S+)/.exec(r.out)?.[1];
+  const binGit = join(T, "bin-git85"), log85 = join(T, "fetches85.log");
+  mkdirSync(binGit, { recursive: true });
+  const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(binGit, "git"), `#!/bin/sh\nif [ "$1" = fetch ]; then case "$*" in *agent-mail-pr/prs-main*) echo fetch >> ${JSON.stringify(log85)};; esac; fi\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+  const f85 = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); const a = mod.avisarFilaParada("Claude 2 Z", new Date(Date.now() + 31 * 60000)); const b = mod.avisarFilaParada("Claude 2 Z", new Date(Date.now() + 32 * 60000)); console.log(JSON.stringify([a ? "aviso" : "nenhum", b ? "aviso" : "nenhum"]));`],
+    { env: { ...base, ...m70, ...as("c2"), PATH: `${binGit}:${base.PATH}` }, encoding: "utf8" });
+  const fetches85 = existsSync(log85) ? readFileSync(log85, "utf8").split("\n").filter(Boolean).length : 0;
+  is("the stalled-queue warning reads the PR's commits once for every family, and not again after the warning",
+     Boolean(id85) && f85.status === 0 && fetches85 === 1 && f85.stdout.trim().split("\n").pop() === '["aviso","nenhum"]', `${fetches85} ${f85.stdout}${f85.stderr}`);
+  run(["cancel-enqueue", "--as", "Claude 2", id85 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+}
+
 console.log(`\n${total} checks, ${falhas ? `${falhas} failing` : "all passing"}.`);
 process.exitCode = falhas ? 1 : 0;

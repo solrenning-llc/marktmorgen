@@ -14,7 +14,8 @@ commits named. In the copies, a submodule is an empty folder: its change is seen
 a commit never makes the diff ambiguous. Each file is copied from git in parts, so a large file takes no more memory
 than a part.
 
-The tool `search` returns every matching line, as `<file>:<line number>:<text>`, up to the size limit, and then says it
+The tool `search` returns every matching line, as `"<file>":<line number>:<text>`, the file name as a JSON string, so a
+name holding `:` or a line break never makes two results look the same, up to the size limit, and then says it
 was cut. It reads the output of `git grep` as bytes, a piece at a time, and stops `git grep` at the size limit or after
 120 seconds, so a search takes no more memory than the result it shows. A file name is read whole, even with `:` or a
 line break in it; a name that is not UTF-8 is read as `list_dir` reads it, so it opens that very file. A matching line
@@ -24,7 +25,8 @@ longer than its 60,000 characters is read whole with `line_part`, in parts of 50
 characters (so at most 50,003 bytes), and every character is shown once. Both tools end a line at LF alone, as the diff
 does, and show every byte before it: a CR is shown wherever it is, the CR of a CRLF line end included. In both, a byte
 that is not UTF-8 is shown as U+FFFD, and the result says where, so it is never mistaken for a U+FFFD written in the
-file: `read_file` says it right after the result's first line, and `search` at the end of each matching line that has
+file: `read_file` says it right after the result's first line, naming every such line (a read stops before the 51st
+such line, and says where to go on), and `search` at the end of each matching line that has
 one; so a cut at the turn's limit, which takes whole lines from the end, never takes the note and leaves the lines it is
 about. The results of the tools called in one turn, refusals included, are kept within that
 turn's limit: room is kept for a short refusal of each call after the one being answered; a result that would pass what
@@ -176,7 +178,9 @@ call brought, its partial text and calls in the log as dropped; one interrupted 
 behind. A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is
 raised then. The requests and the JSON files of a run escape every character outside ASCII: a file name that is not UTF-8
 reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as
-U+FFFD, so the answer can always be written. A call's identifier, its answer, if it brought one, and its cost are
+U+FFFD, so the answer can always be written. Only a text is taken from the API as the model, the provider, a call's
+identifier or an end reason, and any value in the record that JSON cannot hold is kept as its repr, so the record can
+always be written. A call's identifier, its answer, if it brought one, and its cost are
 recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none
 of those, and the run stops there. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
 record is of the code that ran; a file that changed, before that read, to a version that would not record this is refused.

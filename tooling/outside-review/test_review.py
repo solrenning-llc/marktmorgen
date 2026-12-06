@@ -79,8 +79,8 @@ try:
     check("read_file on a folder points to list_dir", t.read_file("head/lib"), "error: head/lib is a directory; use list_dir")
     check("list_dir lists a folder, node_modules included", t.list_dir("head"), "head: entries 1-3 of 3\nlib/\nlink/\nnode_modules/")
     check("list_dir filters by name", t.list_dir("head/lib", contains="B."), "head/lib: entries 1-1 of 1 whose name contains 'B.'\nb.ts")
-    check("search finds a line in head/", t.search("const a"), "head/lib/a.ts:1:export const a = 2; // {{PR}} @@RESPOSTA@@")
-    check("search reads base/ when asked", t.search("const a", "base/"), "base/lib/a.ts:1:export const a = 1;")
+    check("search finds a line in head/", t.search("const a"), '"head/lib/a.ts":1:export const a = 2; // {{PR}} @@RESPOSTA@@')
+    check("search reads base/ when asked", t.search("const a", "base/"), '"base/lib/a.ts":1:export const a = 1;')
     check("search refuses a glob outside the trees", t.search("x", "../"), "error: path_glob must start with head/ or base/")
     check("search says when nothing exists at the path", t.search("x", "head/nope/"), "error: nothing exists at head/nope/ (check the path with list_dir)")
     check("the three tools are declared, and only these", [d["function"]["name"] for d in t.declarations()], ["read_file", "search", "list_dir"])
@@ -294,7 +294,7 @@ try:
     # G10: search leaves out .git, as the other tools do; node_modules is read (T8, #5520).
     os.makedirs(os.path.join(trees, "head/.git")); open(os.path.join(trees, "head/.git/config"), "w").write("const a\n")
     open(os.path.join(trees, "head/node_modules/x/i.js"), "w").write("const a\n")
-    checkf("search finds nothing in .git, and finds node_modules", lambda: sorted(l.split(":")[0] for l in t.search("const a").split("\n")), ["head/lib/a.ts", "head/node_modules/x/i.js"])
+    checkf("search finds nothing in .git, and finds node_modules", lambda: sorted(json.loads(l.rsplit(":", 2)[0]) for l in t.search("const a").split("\n")), ["head/lib/a.ts", "head/node_modules/x/i.js"])
     checkf("search refuses a glob inside .git", lambda: t.search("x", "head/.git/"), "error: path not allowed")
 
     print("corrections of the first conferences (each check failed before its correction)")
@@ -817,7 +817,7 @@ try:
     got = try_(lambda: t.search("hit", "head/colon/"))
     # Kept behavior: this check passed also before the correction, whose rows were read whole; the list of matches not
     # shown, where the colon was misread, is gone (second conferences of #5522).
-    checkf("a name holding a colon is read whole", lambda: sorted(got.split("\n")), sorted(f"head/colon/a:{w}:{i}:hit" for w in ("one", "two") for i in (1, 2, 3)))
+    checkf("a name holding a colon is read whole", lambda: sorted(got.split("\n")), sorted(f'"head/colon/a:{w}":{i}:hit' for w in ("one", "two") for i in (1, 2, 3)))
     shutil.rmtree(os.path.join(trees, "head/colon"))
     # N8 (Terra) and N1 (Gemini): a search result is never above the size limit.
     os.makedirs(os.path.join(trees, "head/many"))
@@ -874,19 +874,19 @@ try:
         return json.loads(json.dumps(r10.messages[-1]["content"]))
     rows10 = try_(lambda: via_run10("search", {"pattern": "needle"}).split("\n"))
     checkf("search tells names that are not UTF-8 apart, and each, sent back, opens its own file",
-           lambda: sorted((row.rsplit(":", 2)[2], via_run10("read_file", {"path": row.rsplit(":", 2)[0]}).split("\n")[1]) for row in rows10),
+           lambda: sorted((row.rsplit(":", 2)[2], via_run10("read_file", {"path": json.loads(row.rsplit(":", 2)[0])}).split("\n")[1]) for row in rows10),
            [("needle fe", "1\tneedle fe"), ("needle ff", "1\tneedle ff"), ("needle fffd", "1\tneedle fffd")])
     # N25 (Terra) and N5 (Gemini): a lone CR stays in its line, and the next file's name is read whole.
     Tools10 = review.Tools(root10, "x")
     open(os.path.join(root10, "head/a.txt"), "wb").write(b"before\rneedle after\n"); open(os.path.join(root10, "head/b.txt"), "wb").write(b"needle2\nneedle3\n")
     checkf("a lone CR stays in its matching line, and the next file is read whole",
-           lambda: Tools10.search("needle", "head/[ab].txt").split("\n"), ["head/a.txt:1:before\rneedle after", "head/b.txt:1:needle2", "head/b.txt:2:needle3"])
+           lambda: Tools10.search("needle", "head/[ab].txt").split("\n"), ['"head/a.txt":1:before\rneedle after', '"head/b.txt":1:needle2', '"head/b.txt":2:needle3'])
     # Kept behavior: a file name holding a line break is read whole (the NUL of -z ends it).
     open(os.path.join(root10, "head/l\nb.txt"), "w").write("lb needle\n")
-    checkf("a file name holding a line break is read whole", lambda: Tools10.search("lb needle", "head/"), "head/l\nb.txt:1:lb needle")
+    checkf("a file name holding a line break is read whole", lambda: Tools10.search("lb needle", "head/"), '"head/l\\nb.txt":1:lb needle')
     # Every byte before the LF is shown, the CR of a CRLF line end included (corrections of the second conferences of #5524).
     open(os.path.join(root10, "head/c.txt"), "wb").write(b"crlf needle\r\n")
-    checkf("a CRLF line is shown with its CR, as every byte before the LF", lambda: Tools10.search("needle", "head/c.txt"), "head/c.txt:1:crlf needle\r")
+    checkf("a CRLF line is shown with its CR, as every byte before the LF", lambda: Tools10.search("needle", "head/c.txt"), '"head/c.txt":1:crlf needle\r')
     # A search stopped by its time limit says so (the timer is made to fire at once).
     real_timer = threading.Timer
     class AtOnce:
@@ -998,7 +998,7 @@ try:
     for k, v in (("color.ui", "always"), ("color.grep", "always"), ("grep.column", "true")): subprocess.run(["git", "-C", up, "config", k, v], check=True)
     open(os.path.join(up, "trees/head/a.ts"), "w").write("export const a = 1;\n")
     checkf("search is not shaped by the settings of a repository above the trees",
-           lambda: review.Tools(os.path.join(up, "trees"), "x").search("const a"), "head/a.ts:1:export const a = 1;")
+           lambda: review.Tools(os.path.join(up, "trees"), "x").search("const a"), '"head/a.ts":1:export const a = 1;')
     # Gemini 2: the search tool's description promises no list of the files not shown.
     checkf("the search tool's description promises no list of files", lambda: "lists the files" in json.dumps(t.declarations()), False)
 
@@ -1114,7 +1114,7 @@ try:
     for i in range(3): os.remove(os.path.join(trees, f"head/u{i}.txt"))
     # A6, search (Terra): a lone CR that ends the file is shown. Since #5526, the CR of a CRLF line end is shown too.
     open(os.path.join(trees, "head/cr3.txt"), "wb").write(b"needle\r\nneedle\r")
-    checkf("search shows a lone CR that ends the file", lambda: t.search("needle", "head/cr3.txt").split("\n")[1], "head/cr3.txt:2:needle\r")
+    checkf("search shows a lone CR that ends the file", lambda: t.search("needle", "head/cr3.txt").split("\n")[1], '"head/cr3.txt":2:needle\r')
     os.remove(os.path.join(trees, "head/cr3.txt"))
     # A10 (Terra): the tool's description gives the real size of a part.
     checkf("read_file's description says a part holds at most 50,003 bytes", lambda: "at most 50,003 bytes" in json.dumps(t.declarations()), True)
@@ -1135,7 +1135,7 @@ try:
     builtins.open = lambda f, *k, **kw: (_ for _ in ()).throw(OSError(5, "read error")) if str(f).endswith("cr4.txt") else real_open(f, *k, **kw)
     try: got = try_(lambda: t.search("needle", "head/cr4.txt"))
     finally: builtins.open = real_open
-    checkf("search shows the CR that ends a file it cannot read again", lambda: got, "head/cr4.txt:1:needle\r")
+    checkf("search shows the CR that ends a file it cannot read again", lambda: got, '"head/cr4.txt":1:needle\r')
     os.remove(os.path.join(trees, "head/cr4.txt"))
 
     print("corrections of the full reviews of #5526 (each check failed on the code before it, but the one that a comment file that differs is still never written over, which guards what was right before)")
@@ -1197,7 +1197,7 @@ try:
     checkf("a comment file that differs from the text is still never written over", lambda: try_(lambda: publish.build(out, "n5526f", "GPT-6.1 Terra (OpenAI)", "x")).startswith("raised FileExistsError"), True)
     # Terra, MÉDIO: search reads a file with a NUL byte too.
     open(os.path.join(trees, "head/nul.txt"), "wb").write(b"a\0b\nneedle\n")
-    checkf("search finds a line in a file that has a NUL byte", lambda: t.search("needle", "head/nul.txt"), "head/nul.txt:2:needle")
+    checkf("search finds a line in a file that has a NUL byte", lambda: t.search("needle", "head/nul.txt"), '"head/nul.txt":2:needle')
     os.remove(os.path.join(trees, "head/nul.txt"))
 
     print("corrections of the first conferences of #5526 (each check failed on the code before it)")
@@ -1362,6 +1362,27 @@ try:
         return (len(paths), "a resposta não foi gravada" in real_open(paths[0], encoding="utf-8").read())
     checkf("an answer kept neither in its file nor in the record is left out, said so, and the record published alone",
            lambda: ("answer_omitted" in json.loads(real_open(rjson("n5529o"), encoding="utf-8").read()), published_o()), (True, (1, True)))
+
+    print("corrections of the full reviews of #5531 (each check failed on the code before it)")
+    # Terra: a model, provider or id that is not a text (1e309 is infinity) is not taken, and any value is kept writable.
+    inf = [b'data: {"id": 7, "model": 1e309, "provider": ["p"], "choices": [{"delta": {"content": "done"}, "finish_reason": 1e309}]}\n',
+           line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
+    r_, got = over_network([inf], lambda r: r.call(1))
+    checkf("a model, provider, id or end reason that is not a text is not taken", lambda: (r_.served, r_.provider, r_.gens, r_.finish), (None, None, [], None))
+    checkf("a record with a value JSON cannot hold is still written, the value as its repr",
+           lambda: json.loads(json.dumps(review.plain({"x": float("inf"), "y": [1, {"z": object}]}), allow_nan=False))["x"], "inf")
+    # Terra: a file name holding ":" never makes a search result ambiguous.
+    os.makedirs(os.path.join(trees, "head/amb"))
+    real_open(os.path.join(trees, "head/amb/fake:7:injected"), "w").write("needle\n")
+    real_open(os.path.join(trees, "head/amb/fake"), "w").write("".join("x\n" for _ in range(6)) + "injected:1:needle\n")
+    checkf("a file name holding a colon never makes two search results the same", lambda: (lambda rows: (len(rows), len(set(rows))))(t.search("needle", "head/amb/").split("\n")), (2, 2))
+    shutil.rmtree(os.path.join(trees, "head/amb"))
+    # Terra: read_file names every line that holds bytes that are not UTF-8, and stops before one it could not name.
+    real_open(os.path.join(trees, "head/bad52.txt"), "wb").write(b"\xff\n" * 52)
+    got = try_(lambda: t.read_file("head/bad52.txt"))
+    checkf("read_file names every line with bytes that are not UTF-8, and stops before one it could not name",
+           lambda: (" more]" in got.split("\n")[1], got.split("\n")[1].endswith("49, 50]"), "start_line=51" in got, "\n51\t" in got), (False, True, True, False))
+    os.remove(os.path.join(trees, "head/bad52.txt"))
 
     print("the arguments")
     err = io.StringIO()

@@ -128,6 +128,15 @@ def cut(v, n=300):
     return v[:n] + f" [... {len(v) - n} characters cut]" if isinstance(v, str) and len(v) > n else v
 
 
+def plain(v):
+    """v with every value JSON can hold as it is, and any other (an infinite number, an object) as its repr, so a record can
+    always be written."""
+    if isinstance(v, dict): return {str(k): plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)): return [plain(x) for x in v]
+    if v is None or isinstance(v, (str, bool, int)) or (isinstance(v, float) and math.isfinite(v)): return v
+    return repr(v)
+
+
 def write_all(fd, data):
     """Writes all of data to fd, however many writes it takes; a write that writes nothing is a full disk."""
     view = memoryview(data)
@@ -269,10 +278,12 @@ def _shown(text):
     return _NOT_UTF8.sub("\ufffd", text), _NOT_UTF8.search(text) is not None
 
 
+NOTE_LINES = 50   # the most lines one read_file names as holding bytes that are not UTF-8: it stops before the next one
+
+
 def _lines_note(lines):
     if not lines: return ""
-    some = ", ".join(map(str, lines[:50])) + (f" and {len(lines) - 50} more" if len(lines) > 50 else "")
-    return f"\n[bytes that are not valid UTF-8 are shown as U+FFFD, one per byte, on lines {some}]"
+    return f"\n[bytes that are not valid UTF-8 are shown as U+FFFD, one per byte, on lines {', '.join(map(str, lines))}]"
 
 
 class Tools:
@@ -330,10 +341,15 @@ class Tools:
             long = len(row) > MAX_TOOL_CHARS or cut
             # The row is cut before it is shown, so the bytes of a character cut at the end of what was kept never show.
             row, odd = _shown(row[:MAX_TOOL_CHARS])
+            # The note names every such line: a read stops before the line that would make them more than it names, and
+            # says where to go on (#5531, Terra).
+            if odd and len(bad) == NOTE_LINES: break
             if odd: bad.append(i)
             if long: row += f" [line {i} cut at 60,000 characters: read it in parts with start_line={i} and line_part=1, 2, ...]"
             out.append(row); used += len(row) + 1; last = i
-        note = "" if last == e else f"\n[cut at the size limit: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]"
+        note = "" if last == e else (f"\n[cut at the size limit: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]"
+                                     if len(bad) < NOTE_LINES else
+                                     f"\n[cut after {NOTE_LINES} lines with bytes that are not UTF-8: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]")
         if last == e and e < count and not end_line: note = f"\n[the file continues: {count - e} more lines, from start_line={e + 1}]"
         # The note on bytes that are not UTF-8 comes right after the first line, so a cut at the round's limit, which
         # takes from the end, never takes it without the rows it is about.
@@ -410,7 +426,8 @@ class Tools:
                     text, cut = line[0].decode("utf-8", "surrogateescape"), line[1]
                     if len(text) > MAX_LINE_CHARS: text, cut = text[:MAX_LINE_CHARS], True
                     text, odd = _shown(text)   # cut first, so the bytes of a character cut at the end never show
-                    row = (f"{name[0].decode('utf-8', 'surrogateescape')}:{num[0].decode()}:{text}"
+                    # The name in JSON quotes: a name holding ":" or a line break never makes a result ambiguous (#5531, Terra).
+                    row = (f"{json.dumps(name[0].decode('utf-8', 'surrogateescape'))}:{num[0].decode()}:{text}"
                            + (" [long line cut at 1,500 characters: read_file shows more of it]" if cut else "")
                            + (" [bytes that are not valid UTF-8 are shown as U+FFFD, one per byte]" if odd else ""))
                     if used + len(row) + 1 > MAX_TOOL_CHARS - 1_000: more = True; break
@@ -445,7 +462,7 @@ class Tools:
         return [{"type": "function", "function": d} for d in [
             {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + self.head_is + ") or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue. With line_part, only line start_line is read, in parts of 50,000 bytes, each moved to whole characters (so at most 50,003 bytes): line_part=1 is the first part, 2 the next, and so on (for a line too long to show whole).",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "line_part": {"type": "integer"}}, "required": ["path"]}},
-            {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. Every matching line is returned, as file:line:text. A long result is cut at the size limit and says so; narrow the pattern or the path_glob to see the rest.",
+            {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. Every matching line is returned, as \"file\":line:text, the file name as a JSON string. A long result is cut at the size limit and says so; narrow the pattern or the path_glob to see the rest.",
              "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},
             {"name": "list_dir", "description": "List a directory, 800 entries at a time. The path starts with head/ or base/. contains keeps only the names that contain that text (useful in large folders such as head/tests); start is the number of the first entry to return.",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]}},
@@ -630,7 +647,9 @@ class Run:
                 if not isinstance(d, dict): fill(); raise ValueError(f"unreadable stream line: {line[:200]}")
                 # A field sent as null keeps what was already read. It is read before an error in the same event is
                 # handled, so an error that comes with an id or a cost keeps them (#5529, Terra).
-                r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
+                # Only a text is taken as the model, the provider or the id: a number (1e309 is infinity) would stop the record (#5531, Terra).
+                text_of = lambda v: v if isinstance(v, str) and v else None
+                r["served"] = text_of(d.get("model")) or r["served"]; r["provider"] = text_of(d.get("provider")) or r["provider"]; r["gen"] = text_of(d.get("id")) or r["gen"]
                 if d.get("usage"):
                     u = d["usage"]
                     # A later usage adds to the earlier one: one with only token counts keeps the cost already read (#5529, Terra).
@@ -647,7 +666,7 @@ class Run:
                     if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
                     raise RuntimeError(msg)
                 for ch in d.get("choices") or []:
-                    r["finish"] = ch.get("finish_reason") or r["finish"]
+                    r["finish"] = text_of(ch.get("finish_reason")) or r["finish"]
                     delta = ch.get("delta") or {}
                     r["text"] += delta.get("content") or ""
                     # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces, kept
@@ -1094,6 +1113,8 @@ def main(argv=None):
         # kept open since then, and the file is then cut to its size. An answer kept in the record that would not fit in the
         # room is left out, and the record says so. If the disk still refuses it, the whole record is printed, so it can be
         # saved by hand as <label>-run.json and published (#5529, Terra).
+        # Whatever value came into it, the record is always JSON: any value JSON cannot hold is kept as its repr (#5531, Terra).
+        summary = plain(summary)
         record = json.dumps(summary, indent=1, allow_nan=False).encode("utf-8")
         if len(record) > room and "answer_text" in summary:
             summary.pop("answer_text")

@@ -35,7 +35,12 @@ turn's limit: room is kept for a short refusal of each call after the one being 
 is left is cut on a line boundary and says so; and every call after a cut one, or with no room left, is refused without
 running its tool. In a turn with so many calls that their refusals alone would pass the limit (more than about 1,785),
 the refusals that do not fit are left empty. `search` also reads a file that has a NUL byte, as text, so no file is
-left out of its matching lines.
+left out of its matching lines. A link in the copies stays a link (one that leads out of the tree is refused when the copy
+is made). `read_file` and `list_dir` follow it; `git grep` does not, so `search` refuses a path that goes through a link,
+naming where it leads, and a search over a folder ends by naming the links in it that it did not search. `list_dir` shows
+a link as `name -> "target"`, the target as a JSON string, and says so in its first line. Making a copy's folder and
+recording it as made are one step, which a Ctrl-C cannot split, so a failed or interrupted copy never leaves a folder
+behind.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them,
@@ -169,7 +174,7 @@ the run's check, is refused, never written into and never removed.
 The label is taken when the run starts: `<label>-run.json` is created at once, so a second run with the same label is
 refused before it writes anything; a failure before the first call removes what the run made and gives the label back.
 A request is sent once. Whatever fails, the run stops there, and is recorded and published, and a new run may be made
-(RA (c)). A stream that breaks, or ends with neither its end mark nor an end reason, after some generation data came was,
+(RA (c)). A stream that breaks, or ends before its end mark or with no end reason, after some generation data came was,
 or may have been, paid for: it is recorded as a cut reply, with its cost if it came, and its partial text and calls go to
 the log, marked as dropped, never taken for an answer. A redirect is never followed: the request is answered by the server it was sent to.
 A 429, an error that will not change (4xx other than 408) and such a refusal in the stream before any data (a 429
@@ -183,17 +188,24 @@ call brought, its partial text and calls in the log as dropped; one interrupted 
 behind. A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is
 raised then. The requests and the JSON files of a run escape every character outside ASCII: a file name that is not UTF-8
 reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as
-U+FFFD, so the answer can always be written. Only a text is taken from the API as the model, the provider, a call's
-identifier or an end reason, and any value in the record that JSON cannot hold is kept as its repr, so the record can
-always be written. A model, a provider, an identifier or an end reason that came but is not a text of at most 300 characters (a number, a list,
-NaN, or a text the record could keep only cut) is no reply the program can record: the call fails there, after the cost on that same line is read, and counts as
-generation data, so its cost is unknown unless it was read. So a call identifier is never published cut short. An empty text brings nothing, as null.
-An end reason that differs from an earlier one in the same reply (a content filter, then `stop`) fails the call the same
-way: a reply cut short is never taken for a whole one. In both cases, the rest of that event (its text and calls) is read
-first, so it goes to the log as dropped, like the rest of a cut reply. An error in the stream is handled only after its whole event is
-read: one that comes with generation data in the same event (text, a call, reasoning, an end reason, or any other
-non-empty field of the piece but its role) came after a generation started, so the call counts as one that brought data,
-its cost unknown unless it came, and its text and calls go to the log as dropped. A rehearsal's canned end reason is held
+U+FFFD, so the answer can always be written. Any value in the record that JSON cannot hold is kept as its repr, so the
+record can always be written.
+
+The stream is read strictly: only the shape both reviewers' streams had when they were checked, on 06/12/2026 (empty
+lines, comment lines, `data:` lines with one JSON event each, and `data: [DONE]` once, at the end). Each event carries its
+id, model and provider (the same in every event of the reply, each a text of at most 300 characters), `object`
+(`chat.completion.chunk`) and `created`; at most one choice, at index 0, whose delta holds only the role (`assistant`),
+the text, the reasoning as plain text and in blocks (`reasoning.text`, `reasoning.summary` and `reasoning.encrypted`) and
+the tool calls; a new tool call comes at the next index, whole in its id, its type and its name, and its arguments may
+follow in later pieces of that index; after the end reason, only that same end reason; and one usage, with its cost a
+number of dollars. A key the program does not read, a value of another type, a line that is not UTF-8 or JSON, NaN, or any
+other order fails the call there: nothing of that event is taken, the line goes into the failure (cut), what came before
+goes to the log as dropped, and the call counts as one that brought generation data, so its cost is unknown or, if a cost
+was read before, a lower bound. So a call identifier is never published cut short, a reply cut by a content filter is
+never taken for a whole one, and two costs never replace each other. A change in the API stops the reviews, visibly,
+until the program reads it; it never makes a reply be read wrong. An error in the stream fails the call with the API's
+error, which a problem in the shape of the same event never hides; a bare 429 or other refusal (4xx other than 408)
+before any data leaves the cost complete. A rehearsal's canned end reason is held
 to the same rule: one that is not a text of at most 300 characters fails the rehearsal. A call's identifier, its answer, if it brought one, and its cost are
 recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none
 of those, and the run stops there. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the

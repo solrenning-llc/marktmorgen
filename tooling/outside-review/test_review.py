@@ -33,6 +33,32 @@ def checkf(name, fn, want):
     check(name, try_(fn), want)
 
 
+def shaped(lines):
+    """A recorded stream line by line, with the fields the API sends in every event (id, model and provider, as in the
+    stream's first event, object, created, choices and a choice's index and delta) filled where a test leaves them out, so a
+    test is about what it names: the strict reader (#5536) fails any event without them. Every number is kept as written."""
+    first, out = {}, []
+    for ln in lines:
+        if not (isinstance(ln, (bytes, bytearray)) and ln.startswith(b"data: {")): out.append(ln); continue
+        raw = []
+        keep = lambda t: raw.append(t) or f"\0num{len(raw) - 1}\0"
+        try: d = json.loads(ln[6:], parse_float=keep, parse_int=keep, parse_constant=keep)
+        except ValueError: out.append(ln); continue
+        if not isinstance(d, dict): out.append(ln); continue
+        if d.get("error") is None:   # an error event may come bare; its choices are filled as any other's
+            for k, v in (("id", "gen-t"), ("model", "m"), ("provider", "p")):
+                if k not in d: d[k] = first.get(k, v)
+                first.setdefault(k, d[k])
+            d.setdefault("object", "chat.completion.chunk"); d.setdefault("created", 1)
+            if "choices" not in d: d["choices"] = []
+        for ch in d.get("choices") if isinstance(d.get("choices"), list) else []:
+            if isinstance(ch, dict): ch.setdefault("index", 0); ch.setdefault("delta", {})
+        text = json.dumps(d)
+        for i, t in enumerate(raw): text = text.replace(json.dumps(f"\0num{i}\0"), t)
+        out.append(b"data: " + text.encode() + (b"\n\n" if ln.endswith(b"\n\n") else b"\n"))
+    return out
+
+
 tmp = tempfile.mkdtemp(prefix="outside-review-test-")
 try:
     # A throwaway repository with two commits: the base and the PR's head.
@@ -77,7 +103,8 @@ try:
     check("read_file returns 400 lines and says where the file continues", (r.split("\n")[0], r.endswith("[the file continues: 601 more lines, from start_line=401]")), ("head/lib/b.ts lines 1-400 of 1001", True))
     check("read_file reads a range", t.read_file("head/lib/b.ts", 999, 1001).split("\n")[1:], ["999\tline 999", "1000\tline 1000", "1001\t"])
     check("read_file on a folder points to list_dir", t.read_file("head/lib"), "error: head/lib is a directory; use list_dir")
-    check("list_dir lists a folder, node_modules included", t.list_dir("head"), "head: entries 1-3 of 3\nlib/\nlink/\nnode_modules/")
+    check("list_dir lists a folder, node_modules included, and a link as a link, with where it leads (#5536, Terra)", t.list_dir("head"),
+          'head: entries 1-3 of 3; a line with " -> " after the name is a link, with where it leads as a JSON string (read_file and list_dir follow it, search does not)\nlib/\nlink -> "/etc"\nnode_modules/')
     check("list_dir filters by name", t.list_dir("head/lib", contains="B."), "head/lib: entries 1-1 of 1 whose name contains 'B.'\nb.ts")
     check("search finds a line in head/", t.search("const a"), '"head/lib/a.ts":1:export const a = 2; // {{PR}} @@RESPOSTA@@')
     check("search reads base/ when asked", t.search("const a", "base/"), '"base/lib/a.ts":1:export const a = 1;')
@@ -258,19 +285,32 @@ try:
         a_ = types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=budget, mode="full", max_turns=3)
         log_ = io.StringIO()
         r_ = review.Run(a_, "q", t, log_)
-        body = b"".join(b"data: " + json.dumps(x).encode() + b"\n\n" for x in lines) + b"data: [DONE]\n\n"
+        body = b"".join(shaped([b"data: " + json.dumps(x).encode() + b"\n\n" for x in lines])) + b"data: [DONE]\n\n"
         old = review.urllib.request.urlopen
         review.urllib.request.urlopen = lambda *x, **k: io.BytesIO(body)
         try: return r_, r_._call(), log_
         finally: review.urllib.request.urlopen = old
-    tc = lambda i, id_, name, args: {"choices": [{"delta": {"tool_calls": [{**({"index": i} if i is not None else {}), **({"id": id_} if id_ else {}), "function": {**({"name": name} if name else {}), "arguments": args}}]}}]}
-    got = try_(lambda: streamed([tc(0, "call_1", "read_file", '{"path":'), tc(0, None, None, '"head/a"}'), tc(0, "call_2", "search", '{"pattern":'), tc(0, None, None, '"x"}'), tc(0, "call_2", None, "")])[1])
-    checkf("two calls under one index are kept apart, whole", lambda: [(c["id"], c["name"], c["args"]) for c in got["calls"]], [("call_1", "read_file", '{"path":"head/a"}'), ("call_2", "search", '{"pattern":"x"}')])
+    # A new tool call comes whole in its id, type and name at the next index; its arguments follow under the same index, as
+    # both reviewers' streams sent them when they were checked (#5536).
+    tc = lambda i, id_, name, args: {"choices": [{"delta": {"tool_calls": [{**({"index": i} if i is not None else {}), **({"id": id_, "type": "function"} if id_ else {}), "function": {**({"name": name} if name else {}), "arguments": args}}]}}]}
+    end_ = lambda f: {"choices": [{"delta": {}, "finish_reason": f}], "usage": {"cost": 0.01}}
+    got = try_(lambda: streamed([tc(0, "call_1", "read_file", ""), tc(0, None, None, '{"path":'), tc(0, None, None, '"head/a"}'), tc(1, "call_2", "search", '{"pattern":'), tc(1, None, None, '"x"}'), end_("tool_calls")])[1])
+    checkf("tool calls at indexes 0 and 1 are read whole, in order", lambda: [(c["id"], c["name"], c["args"]) for c in got["calls"]], [("call_1", "read_file", '{"path":"head/a"}'), ("call_2", "search", '{"pattern":"x"}')])
+    # The strict reader (#5536): a piece that does not follow that order fails the call, and is never read some other way.
+    for name_, pieces_, why_ in [
+            ("a second call under the index of the first", [tc(0, "call_1", "read_file", "{}"), tc(0, "call_2", "search", "{}")], "another id or a name"),
+            ("a name in pieces (#5536, Terra)", [tc(0, "call_1", "read_", "{}"), tc(0, None, "file", "")], "another id or a name"),
+            ("a call that skips an index", [tc(1, "call_1", "read_file", "{}")], "out of order"),
+            ("a piece of an earlier call", [tc(0, "call_1", "read_file", ""), tc(1, "call_2", "search", ""), tc(0, None, None, "{}")], "out of order"),
+            ("a new call with no id", [tc(0, None, "read_file", "{}")], "its id, its type and its name"),
+            ("two calls with one id", [tc(0, "call_1", "read_file", "{}"), tc(1, "call_1", "search", "{}")], "the same id")]:
+        got = try_(lambda: streamed(pieces_ + [end_("tool_calls")])[1])
+        checkf(f"the stream fails on {name_}", lambda: isinstance(got, str) and "does not read" in got and why_ in got, True)
     got = try_(lambda: streamed([{"id": "gen-1", "model": "m1", "provider": "p1", "choices": [{"delta": {"content": "hi"}}]}, {"id": None, "model": None, "provider": None, "choices": None, "usage": {"cost": 0.1}}])[1])
-    checkf("null fields in a stream keep what was already read", lambda: (got["gen"], got["served"], got["provider"], got["text"]), ("gen-1", "m1", "p1", "hi"))
-    r_, _, _ = streamed([], 1.0)
+    checkf("an event with a null id, model or provider fails the call (#5536)", lambda: isinstance(got, str) and "lacks its id, model or provider" in got, True)
+    r_ = review.Run(types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=3), "q", t, io.StringIO())
     old = review.urllib.request.urlopen
-    review.urllib.request.urlopen = lambda *x, **k: io.BytesIO(b'data: {"id": "gen-3", "model": "m3", "provider": "p3", "choices": [{"delta": {"content": "hi"}}]}\n\ndata: {"usage": {"prompt_tokens": 1, "cost": null}}\n\n')
+    review.urllib.request.urlopen = lambda *x, **k: io.BytesIO(b"".join(shaped([b'data: {"id": "gen-3", "model": "m3", "provider": "p3", "choices": [{"delta": {"content": "hi"}}]}\n\n', b'data: {"usage": {"prompt_tokens": 1, "cost": null}}\n\n'])))
     try: err_ = try_(lambda: raises(lambda: r_.call(1)))
     finally: review.urllib.request.urlopen = old
     checkf("a reply whose cost is null stops the run, after its call is recorded", lambda: ("cost of this call is unknown" in (err_ or ""), r_.gens, r_.served, r_.provider, "gen-3" in r_.log.getvalue()), (True, ["gen-3"], "m3", "p3", True))
@@ -374,7 +414,7 @@ try:
     print("corrections of the #5520 reviews (each check failed before its correction)")
     class Resp:
         """A response whose lines may end in a broken connection."""
-        def __init__(self, items): self.items = items
+        def __init__(self, items): self.items = shaped(items)
         def __enter__(self): return self
         def __exit__(self, *x): return False
         def __iter__(self):
@@ -632,7 +672,7 @@ try:
     checkf("server errors in every turn send one request, and the run stops with its cost incomplete", lambda: (len(sent), s["ended"], s["cost_complete"]), (1, "failed", False))
     # A2 (Terra): a stream with only its end mark may have been billed: its cost is unknown, and it is not sent again.
     r_, got = over_network([[b"data: [DONE]\n"], list(good_stream)], lambda r: raises(lambda: r.call(1)))
-    checkf("a stream with no generation data marks the cost unknown and is not sent again", lambda: ("no generation data" in (got or ""), r_.cost_unknown), (True, True))
+    checkf("a stream with no generation data marks the cost unknown and is not sent again", lambda: ("ended with no end reason" in (got or ""), "cost of this call is unknown" in (got or ""), r_.cost_unknown), (True, True, True))
     # A2 (Terra) and A8 (Gemini): an interruption records what came, with its cost or its cost unknown, then goes on.
     r_, got = over_network([[paid[0], KeyboardInterrupt()]], lambda r: r.call(1))
     checkf("an interruption after a generation with no cost keeps its id and marks the cost unknown", lambda: (got.startswith("raised KeyboardInterrupt"), r_.gens, r_.cost_unknown, r_.finish), (True, ["gen-cut"], True, "cut"))
@@ -646,7 +686,7 @@ try:
     checkf("an interrupted run records an incomplete cost and no stale end reason", lambda: (rec41["cost_complete"], rec41["finish"]), (False, None))
     # A10 (Gemini): an unexpected error in a reply accepted by the server, before any data, marks the cost unknown.
     r_, got = over_network([[line_({"choices": [123]})]], lambda r: raises(lambda: r.call(1)))
-    checkf("an unexpected error before any data marks the cost unknown", lambda: ("AttributeError" in (got or ""), r_.cost_unknown), (True, True))
+    checkf("a choice that is not an object fails the call, its cost unknown (#5536)", lambda: ("a choice is not an object" in (got or ""), r_.cost_unknown), (True, True))
     r_, got = over_network([[line_({"error": {"code": 402, "message": "Insufficient credits"}})]], lambda r: raises(lambda: r.call(1)))
     checkf("a permanent error before any data leaves the cost complete (kept behavior: this one passed before too)", lambda: ("Insufficient credits" in (got or ""), r_.cost_unknown), (True, False))
     # A3 (Terra): a replacement object (git replace) is never followed: the diff and the copy are of the commits named.
@@ -825,7 +865,7 @@ try:
     checkf("a search over many files stays under the size limit", lambda: len(t.search("hit", "head/many/")) <= review.MAX_TOOL_CHARS, True)
     shutil.rmtree(os.path.join(trees, "head/many"))
     # A4 (Terra): a dropped tool call keeps its id.
-    tcall = line_({"id": "gen-tc", "model": "m", "provider": "p", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_abc", "function": {"name": "list_dir", "arguments": "{"}}]}}]})
+    tcall = line_({"id": "gen-tc", "model": "m", "provider": "p", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_abc", "type": "function", "function": {"name": "list_dir", "arguments": "{"}}]}}]})
     r_, got = over_network([[tcall, KeyboardInterrupt()]], lambda r: r.call(1))
     checkf("a dropped tool call keeps its id in the log", lambda: '"call_abc"' in r_.log.getvalue(), True)
     # N9 (Terra): a name that is not UTF-8 and the name written with its escape are two files, each read as itself.
@@ -1223,7 +1263,7 @@ try:
     # The stream path reads the cost in decimal too.
     neg = [b'data: {"id":"gen-n","model":"m","provider":"p","choices":[{"delta":{"content":"' + final_full.encode().replace(b"\n", b"\\n") + b'"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"cost":-1e-400}}\n', b"data: [DONE]\n"]
     r_, got = over_network([neg], lambda r: r.call(1))
-    checkf("a tiny negative cost in the stream is read as negative", lambda: (r_.cost_unknown, "negative cost" in (got or "")), (True, True))
+    checkf("a tiny negative cost in the stream fails the call, its cost unknown", lambda: (r_.cost_unknown, "cost is not a number of dollars in range" in (got or "")), (True, True))
 
     print("corrections of the full reviews of #5529 (each check failed on the code before it)")
     # Terra A1: a record the disk refuses is printed whole, and the run says run.json is incomplete.
@@ -1255,10 +1295,12 @@ try:
     import tracemalloc
     tracemalloc.start(); t9 = os.path.join(tmp, "trees5529"); review.make_trees(repo5529m, c9, c9, t9); peak = tracemalloc.get_traced_memory()[1]; tracemalloc.stop()
     checkf("a large file is copied whole, in parts, never held in memory", lambda: (real_open(os.path.join(t9, "head/big.bin"), "rb").read() == big, real_open(os.path.join(t9, "base/s.txt")).read(), peak < (4 << 20)), (True, "x\n", True))
-    # Terra A4: a later usage with only token counts keeps the cost already read.
-    r_, got = over_network([[line_({"id": "gen-u", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
-                             line_({"usage": {"cost": 0.01}}), line_({"usage": {"prompt_tokens": 5}}), b"data: [DONE]\n"]], lambda r: r.call(1))
-    checkf("a later usage with only token counts keeps the cost already read", lambda: (r_.tot["cost"], r_.tot["prompt_tokens"], r_.cost_unknown), (0.01, 5, False))
+    # One usage per reply (#5536, Terra): a second one, even with only token counts, fails the call; the cost already read
+    # is kept, as a lower bound, and a second cost never replaces it.
+    for second_ in ({"prompt_tokens": 5}, {"cost": 0.001}):
+        r_, got = over_network([[line_({"id": "gen-u", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
+                                 line_({"usage": {"cost": 0.01}}), line_({"usage": second_}), b"data: [DONE]\n"]], lambda r: r.call(1))
+        checkf(f"a second usage {json.dumps(second_)} fails the call, and the cost read first stays, as a lower bound", lambda: (r_.tot["cost"], r_.cost_unknown, "a second usage" in (got or "")), (0.01, True, True))
     # Terra A5: a cost past 85% by less than the default decimal precision still sends the notice.
     s = run(["full", "--head", head] + [a if a != "1" else "0.29" for a in common], [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": "0.24650000000000000000000000001"}, {"text": final_full, "cost": 0.01}], "n5529e")
     checkf("a cost past 85% by less than the default decimal precision sends the notice", lambda: s["ended"], "budget")
@@ -1370,13 +1412,13 @@ try:
            line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
     r_, got = over_network([inf], lambda r: raises(lambda: r.call(1)))
     checkf("a model, provider, id or end reason that is not a text is not taken: the call fails, its cost unknown",
-           lambda: (r_.served, r_.provider, r_.gens, "that is not a text" in (got or ""), r_.cost_unknown), (None, None, [], True, True))
+           lambda: (r_.served, r_.provider, r_.gens, "does not read" in (got or ""), r_.cost_unknown), (None, None, [], True, True))
     # Gemini 4 Neon: NaN, and a large list, from the API are not taken either, and the record still fits its room.
     nan = [b'data: {"id": NaN, "model": ' + json.dumps(["x" * 1000] * 40).encode() + b', "provider": Infinity, "choices": [{"delta": {"content": "done"}, "finish_reason": NaN}]}\n',
            line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
     r_, got = over_network([nan], lambda r: raises(lambda: r.call(1)))
     checkf("NaN, Infinity and a large list from the API are not taken as the model, provider, id or end reason",
-           lambda: (r_.served, r_.provider, r_.gens, "that is not a text" in (got or ""), r_.cost_unknown), (None, None, [], True, True))
+           lambda: (r_.served, r_.provider, r_.gens, "does not read" in (got or ""), r_.cost_unknown), (None, None, [], True, True))
     # Gemini 4 Neon: a run whose answer was left out is published even when a partial answer file is there, and its
     # failure is in the record.
     with real_open(os.path.join(tmp, "out", "n5529o-run.json"), encoding="utf-8") as f: rec = json.load(f)
@@ -1416,7 +1458,7 @@ try:
     s = live_run([[line_({"id": "gen-n6", "model": "m", "provider": "p", "choices": [{"delta": {"content": final_full}, "finish_reason": "stop"}]}),
                    line_({"choices": [{"delta": {}, "finish_reason": 123}]}), line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]], "full5531n6")
     checkf("an end reason that is not a text, after stop, never leaves the run ended as natural",
-           lambda: (s["ended"], "finish_reason that is not a text" in (s.get("failure") or "")), ("failed", True))
+           lambda: (s["ended"], "the end reason is not a text" in (s.get("failure") or "")), ("failed", True))
     # Gemini 4 Neon N1: with 50 lines holding bytes that are not UTF-8 and a cut at the size limit, the note says the size limit.
     real_open(os.path.join(trees, "head/bad50.txt"), "wb").write(b"\xff\n" * 50 + (b"y" * 400 + b"\n") * 300)
     got = try_(lambda: t.read_file("head/bad50.txt"))
@@ -1429,14 +1471,17 @@ try:
     r_, got = over_network([[line_({"id": "gen-n8", "model": "m", "provider": "p", "choices": [{"delta": {"content": final_full}, "finish_reason": 123}]}),
                              line_({"usage": {"cost": 0.01}})]], lambda r: raises(lambda: r.call(1)))
     checkf("an end reason that is not a text, with no end mark, never takes the text as an answer",
-           lambda: ("finish_reason that is not a text" in (got or ""), r_.cost_unknown), (True, True))
+           lambda: ("the end reason is not a text" in (got or ""), r_.cost_unknown), (True, True))
     # Terra N9: an end reason that is not a text after a cut by length fails the call: no other call is sent.
     r_, got = over_network([[line_({"id": "gen-n9", "model": "m", "provider": "p", "choices": [{"delta": {"content": "half"}, "finish_reason": "length"}]}),
                              line_({"choices": [{"delta": {}, "finish_reason": 123}]}), line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
-    checkf("an end reason that is not a text, after a cut by length, fails the call", lambda: "finish_reason that is not a text" in (got or ""), True)
+    checkf("an end reason that is not a text, after a cut by length, fails the call", lambda: "the end reason is not a text" in (got or ""), True)
     # Gemini 4 Neon N2: an empty model, provider or id brings nothing, so a refusal before any data leaves the cost complete.
     r_, got = over_network([[line_({"id": "", "model": "", "provider": "", "error": {"code": 429, "message": "Rate limited"}})]], lambda r: raises(lambda: r.call(1)))
-    checkf("an empty model, provider and id before a refusal leave the cost complete", lambda: (r_.cost_unknown, "HTTP 429" in (got or "") or "429" in (got or "")), (False, True))
+    checkf("an empty model, provider and id before a refusal are not in the stream's shape: the refusal is said, its cost unknown (#5536)",
+           lambda: (r_.cost_unknown, "429" in (got or ""), "not in the stream's shape" in (got or "")), (True, True, True))
+    r_, got = over_network([[line_({"error": {"code": 429, "message": "Rate limited"}})]], lambda r: raises(lambda: r.call(1)))
+    checkf("a bare refusal before any data leaves the cost complete", lambda: (r_.cost_unknown, "429" in (got or "")), (False, True))
 
     print("corrections of the full reviews of #5533 (each check failed on the code before it)")
     # Terra A1: an end reason that differs from an earlier one (a content filter, then "stop") fails the call: a reply cut by
@@ -1460,7 +1505,7 @@ try:
     r_, got = over_network([[line_({"id": long_id, "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
                              line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
     checkf("an id longer than 300 characters is not taken: the call fails, and no fragment is recorded",
-           lambda: (r_.gens, "id that is not a text of at most 300 characters" in (got or "")), ([], True))
+           lambda: (r_.gens, "id is not a text of at most 300 characters" in (got or "")), ([], True))
 
     # Gemini 4 Neon: on the concluding turn, a reply ended by a content filter, or with no end reason, that came with tool
     # calls sends no further call past the ceiling, and its text is kept as the answer.
@@ -1485,20 +1530,22 @@ try:
     checkf("a folder with a line break in its name is one JSON string that decodes with its /",
            lambda: json.loads(t.list_dir("head/nl3").split("\n")[1]), "d\nx/")
     shutil.rmtree(os.path.join(trees, "head/nl3"))
-    # Terra N7: the text and calls of the event that fails the call (a second end reason, an id too long) are read first,
-    # so they reach the log of the cut reply as dropped.
-    for lab, ev in (("conflict", {"choices": [{"delta": {"content": " lost text"}, "finish_reason": "stop"}]}),
-                    ("long id", {"id": "gen-" + "y" * 400, "choices": [{"delta": {"content": " lost text"}}]})):
+    # Terra N7: the event that fails the call (a second end reason, an id too long) is not taken (#5536: the strict reader
+    # takes no part of an event it cannot read whole); what came before it reaches the log of the cut reply as dropped, and
+    # the line itself is in the failure.
+    for lab, ev, seen_ in (("conflict", {"choices": [{"delta": {"content": " lost text"}, "finish_reason": "stop"}]}, " lost text"),
+                           ("long id", {"id": "gen-" + "y" * 400, "choices": [{"delta": {"content": " lost text"}}]}, "gen-yyyy")):
         r_, got = over_network([[line_({"id": "gen-n7", "model": "m", "provider": "p", "choices": [{"delta": {"content": "first"}, "finish_reason": "content_filter"}]}),
                                  line_(ev), line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
         checkf(f"the text of the event that fails the call ({lab}) reaches the log as dropped",
-               lambda: ("first lost text" in r_.log.getvalue() and '"dropped"' in r_.log.getvalue(), "FAILED" in (got or "")), (True, True))
+               lambda: ('"text": "first"' in r_.log.getvalue() and '"dropped"' in r_.log.getvalue(), "FAILED" in (got or ""), seen_ in (got or "")), (True, True, True))
 
     # Gemini 4 Neon N2: an error that comes with only empty choices (no text, call, reasoning or end reason) brought no
     # generation data: a 429 then leaves the cost complete.
-    for ev in ({"delta": {}, "finish_reason": ""}, {"delta": {"content": ""}, "finish_reason": None}):
+    # An empty end reason is not in the stream's shape (#5536): the refusal is said, and the cost is then unknown.
+    for ev, unknown_ in (({"delta": {}, "finish_reason": ""}, True), ({"delta": {"content": ""}, "finish_reason": None}, False)):
         r_, got = over_network([[line_({"choices": [ev], "error": {"code": 429, "message": "x"}})]], lambda r: raises(lambda: r.call(1)))
-        checkf(f"a refusal with only empty choices {json.dumps(ev)} leaves the cost complete", lambda: (r_.cost_unknown, "429" in (got or "")), (False, True))
+        checkf(f"a refusal with only empty choices {json.dumps(ev)} leaves the cost {'unknown' if unknown_ else 'complete'}", lambda: (r_.cost_unknown, "429" in (got or "")), (unknown_, True))
 
     print("corrections of the second conferences of #5533 (each check failed on the code before it)")
     # Terra A2, still open: reasoning sent as plain text in the delta, with a 429 in the same event, is generation data.
@@ -1508,12 +1555,97 @@ try:
     r_, got = over_network([[line_({"id": "gen-a6", "model": "m", "provider": "p", "choices": [{"delta": {"content": "first"}, "finish_reason": "content_filter"}]}),
                              line_({"choices": [{"delta": {"content": " lost text"}, "finish_reason": "stop"}], "error": {"code": 429, "message": "x"}})]],
                            lambda r: raises(lambda: r.call(1)))
-    checkf("an event with an error and a second end reason reaches the log as dropped, its cost unknown",
-           lambda: ("first lost text" in r_.log.getvalue() and '"dropped"' in r_.log.getvalue(), r_.cost_unknown), (True, True))
+    checkf("an event with an error and a second end reason fails with both said; what came before reaches the log as dropped, its cost unknown",
+           lambda: ('"text": "first"' in r_.log.getvalue() and '"dropped"' in r_.log.getvalue(), r_.cost_unknown, "429" in (got or "") and "went on after its end reason" in (got or "")), (True, True, True))
     # Terra N17: a canned end reason longer than 300 characters is held to the API's rule: the rehearsal fails.
     s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01, "finish": "x" * 301}], "n5533n17"))
     checkf("a canned end reason longer than 300 characters fails the rehearsal, and is never recorded cut",
            lambda: (s["ended"], "finish_reason that is not a text of at most 300 characters" in (s.get("failure") or ""), s["finish"]), ("failed", True, None))
+
+    print("corrections of the full reviews of #5536 (each check failed on the code before it)")
+    # The strict reader: the stream as both reviewers sent it on 06/12/2026 (long values shortened), read whole.
+    G = '"id":"gen-g1","object":"chat.completion.chunk","created":1796582157,"model":"google/gemini-4-neon","provider":"Google AI Studio"'
+    U = ('"usage":{"prompt_tokens":111,"completion_tokens":605,"total_tokens":716,"cost":0.004704,"is_byok":false,"prompt_tokens_details":{"cached_tokens":0,'
+         '"cache_write_tokens":0,"audio_tokens":0,"video_tokens":0},"cost_details":{"upstream_inference_cost":0.004704,"upstream_inference_prompt_cost":0.0001665,'
+         '"upstream_inference_completions_cost":0.0045375},"completion_tokens_details":{"reasoning_tokens":592,"image_tokens":0,"audio_tokens":0}}')
+    gem = [b": OPENROUTER PROCESSING\n", b"\n",
+           ('data: {' + G + ',"choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":"**Analyzing ","reasoning_details":[{"type":"reasoning.text","text":"**Analyzing ","format":"google-gemini-v1","index":0}]},"finish_reason":null,"native_finish_reason":null}]}\n').encode(), b"\n",
+           ('data: {' + G + ',"choices":[{"index":0,"delta":{"content":"Yes, 1009","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}\n').encode(), b"\n",
+           ('data: {' + G + ',"choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null,"reasoning_details":[{"type":"reasoning.encrypted","data":"Ev4MCvsMAVjV","format":"google-gemini-v1","index":0}]},"finish_reason":null,"native_finish_reason":null}]}\n').encode(), b"\n",
+           ('data: {' + G + ',"choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null},"finish_reason":"stop","native_finish_reason":"STOP"}]}\n').encode(), b"\n",
+           ('data: {' + G + ',"service_tier":"flex","choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"stop","native_finish_reason":"STOP"}],' + U + '}\n').encode(), b"\n",
+           b"data: [DONE]\n"]
+    r_, got = over_network([list(gem)], lambda r: r._call())
+    checkf("a reply in the shape Gemini 4 Neon sends is read whole: text, both reasoning blocks, end reason and exact cost",
+           lambda: (got["text"], [(b["type"], b["index"]) for b in got["reasoning"]], got["finish"], got["cost_exact"], got["gen"], got["provider"]),
+           ("Yes, 1009", [("reasoning.text", 0), ("reasoning.encrypted", 0)], "stop", review.decimal.Decimal("0.004704"), "gen-g1", "Google AI Studio"))
+    T = '"id":"gen-t3","object":"chat.completion.chunk","created":1796582137,"model":"openai/gpt-6.1-terra","provider":"OpenAI"'
+    piece = lambda i, rest: ('data: {' + T + ',"choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":' + str(i) + ',' + rest + '}]},"finish_reason":null,"native_finish_reason":null}],"service_tier":null}\n').encode()
+    terra = []
+    for i, f in enumerate("abc"):
+        terra += [piece(i, f'"id":"call_{f}","type":"function","function":{{"name":"read_file","arguments":""}}'), piece(i, '"function":{"arguments":""}'),
+                  piece(i, '"function":{"arguments":"{\\"path\\": \\"head/' + f + '.md\\"}"}')]
+    terra += [('data: {' + T + ',"choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"tool_calls","native_finish_reason":"completed"}],"service_tier":null}\n').encode(),
+              ('data: {' + T + ',"service_tier":"flex","choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"tool_calls","native_finish_reason":"completed"}],' + U + '}\n').encode(),
+              b"data: [DONE]\n"]
+    r_, got = over_network([list(terra)], lambda r: r._call())
+    checkf("three tool calls in the shape GPT-6.1 Terra sends are read whole, in order",
+           lambda: [(c["id"], c["name"], c["args"]) for c in got["calls"]], [(f"call_{f}", "read_file", '{"path": "head/' + f + '.md"}') for f in "abc"])
+    # Each departure from that shape fails the call, whole, with what it was; nothing of the event is taken.
+    ok_ev = lambda **k: {"id": "gen-s", "model": "m", "provider": "p", "choices": [{"index": 0, "delta": {"content": "x"}}], **k}
+    stop_ev = {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"cost": 0.01}}
+    for name_, lines_, why_ in [
+            ("a key the program does not read, in an event", [line_(ok_ev(annotations=[]))], "a key this program does not read: annotations"),
+            ("a key the program does not read, in a delta", [line_(ok_ev(choices=[{"index": 0, "delta": {"images": []}}]))], "a key this program does not read: images"),
+            ("a key the program does not read, in the usage", [line_(ok_ev()), line_({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"cost": 0.01, "credits": 1}})], "a key this program does not read: credits"),
+            ("another object", [line_(ok_ev(object="chat.completion"))], "object is chat.completion"),
+            ("two choices", [line_(ok_ev(choices=[{"index": 0, "delta": {}}, {"index": 1, "delta": {}}]))], "at most one choice"),
+            ("a choice at index 1", [line_(ok_ev(choices=[{"index": 1, "delta": {}}]))], "index is not 0"),
+            ("an id that changes within the reply (#5536, Terra)", [line_(ok_ev()), line_(ok_ev(id="gen-other"))], "the id changed within the reply"),
+            ("a provider that changes within the reply (#5536, Terra)", [line_(ok_ev()), line_(ok_ev(provider="q"))], "the provider changed within the reply"),
+            ("text after the end reason", [line_(ok_ev()), line_(stop_ev), line_(ok_ev())], "went on after its end reason"),
+            ("a role that is not assistant", [line_(ok_ev(choices=[{"index": 0, "delta": {"role": "user"}}]))], "role is not assistant"),
+            ("a refusal", [line_(ok_ev(choices=[{"index": 0, "delta": {"refusal": "no"}}]))], "the model sent a refusal"),
+            ("a reasoning detail of another type", [line_(ok_ev(choices=[{"index": 0, "delta": {"reasoning_details": [{"type": "reasoning.image", "index": 0}]}}]))], "of type reasoning.image"),
+            ("a reasoning block that goes on after another started", [line_(ok_ev(choices=[{"index": 0, "delta": {"reasoning_details": [
+                {"type": "reasoning.text", "text": "a", "index": 0}, {"type": "reasoning.encrypted", "data": "z", "index": 1}, {"type": "reasoning.text", "text": "b", "index": 0}]}}]))], "went on after another one started"),
+            ("a cost that is not a number", [line_(ok_ev()), line_({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"cost": "0.01"}})], "cost is not a number of dollars in range")]:
+        r_, got = over_network([lines_ + [line_(stop_ev) if "usage" not in json.dumps(lines_[-1].decode()) else b"", b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
+        checkf(f"the stream fails on {name_}", lambda: ("does not read" in (got or ""), why_ in (got or ""), r_.cost_unknown), (True, True, True))
+    for name_, body_, why_ in [("a line that is not data", [line_(ok_ev()), b"event: ping\n"], "not data"),
+                               ("data after the end mark", [line_(ok_ev()), line_(stop_ev), b"data: [DONE]\n", line_(ok_ev())], "after the stream's end mark"),
+                               ("a line that is not UTF-8", [line_(ok_ev()), b"data: {\"x\": \"\xff\"}\n"], "not UTF-8"),
+                               ("NaN as a number", [line_(ok_ev()), b'data: {"usage": {"cost": NaN}}\n'], "NaN is not a JSON number")]:
+        r_, got = over_network([body_ + [b"data: [DONE]\n"]], lambda r: raises(lambda: r.call(1)))
+        checkf(f"the stream fails on {name_}", lambda: ("does not read" in (got or ""), why_ in (got or "")), (True, True))
+    r_, got = over_network([[line_(ok_ev()), line_(stop_ev)]], lambda r: raises(lambda: r.call(1)))
+    checkf("a stream with an end reason but no end mark was cut", lambda: ("before its end mark" in (got or ""), r_.cost_unknown), (True, False))
+    # Gemini 4 Neon (#5536): a usage that is not an object, in an error event, never hides the API's error.
+    for bad_ in ([1, 2], "bad", 123):
+        r_, got = over_network([[line_({"usage": bad_, "error": {"code": 429, "message": "Rate limited"}})]], lambda r: raises(lambda: r.call(1)))
+        checkf(f"a usage {json.dumps(bad_)} in an error event never hides the error", lambda: ("Rate limited" in (got or ""), "usage is not an object" in (got or "")), (True, True))
+    # Gemini 4 Neon (#5536): the closing counts are ASCII digits only.
+    checkf("a count in Arabic-Indic digits is out of form", lambda: review.full_check("x\nVEREDITO: READY\nACHADOS: \u0660\nPREEXISTENTES: \u0660")[0], "bad")
+    checkf("a count in full-width digits is out of form", lambda: review.conf_check(ok_conf.replace("ABERTOS: 0", "ABERTOS: \uff10"), first)[0], "bad")
+    # Terra (#5536): search does not follow a link, so it refuses a path through one and names the links it did not search.
+    os.makedirs(os.path.join(trees, "head/ln/real")); real_open(os.path.join(trees, "head/ln/real/f.ts"), "w").write("needle\n")
+    os.symlink("real", os.path.join(trees, "head/ln/alias"))
+    tl = review.Tools(trees, "the PR's code")
+    checkf("a search through a link is refused, naming where it leads", lambda: (tl.search("needle", "head/ln/alias/").startswith("error:"), '"real"' in tl.search("needle", "head/ln/alias/")), (True, True))
+    checkf("a search over a folder with a link names the link it did not search", lambda: ("head/ln/real/f.ts" in tl.search("needle", "head/ln/"), '"head/ln/alias" -> "real"' in tl.search("needle", "head/ln/")), (True, True))
+    checkf("list_dir shows the link as a link", lambda: "alias -> \"real\"" in tl.list_dir("head/ln"), True)
+    shutil.rmtree(os.path.join(trees, "head/ln"))
+    # Terra (#5536): a Ctrl-C right after a folder is made never leaves it behind: making and recording it is one step.
+    for which_ in ("dest", "head"):
+        dest_ = os.path.join(tmp, f"sigint-{which_}")
+        target_ = dest_ if which_ == "dest" else os.path.join(dest_, "head")
+        def mkdir_then_sigint(path, *a, **k):
+            real_mkdir(path, *a, **k)
+            if path == target_: os.kill(os.getpid(), review.signal.SIGINT)
+        os.mkdir = mkdir_then_sigint
+        try: got = try_(lambda: review.make_trees(repo, head, base, dest_))
+        finally: os.mkdir = real_mkdir
+        checkf(f"a Ctrl-C right after {which_}/ is made leaves nothing behind", lambda: (str(got).startswith("raised KeyboardInterrupt"), os.path.exists(dest_)), (True, False))
 
     print("the arguments")
     err = io.StringIO()

@@ -51,9 +51,10 @@ MAX_LINE_CHARS = 1_500       # one matching line of a search
 PART_BYTES = 50_000          # one part of a line read with read_file's line_part
 SEARCH_SECONDS = 120         # one search
 BLOCKS = ("SUAS REVISÕES", "RESPOSTA DO AUTOR", "DIFF DO PR", "DIFF DA CORREÇÃO")
-# A count has at most six digits: a longer one is out of form, never read as a number.
-PATS = (r"VEREDITO: (READY|CHANGES)", r"ABERTOS: (\d{1,6})", r"INDEFINIDOS: (\d{1,6})", r"NOVOS: (\d{1,6})", r"FORA: (\d{1,6})")
-FULL_PATS = (r"VEREDITO: (READY|CHANGES|CONFERIR)", r"ACHADOS: (\d{1,6})", r"PREEXISTENTES: (\d{1,6})")
+# A count has at most six ASCII digits: a longer one, or a digit of another script (U+0660, a full-width 0), is out of form,
+# never read as a number (#5536, Gemini 4 Neon).
+PATS = (r"VEREDITO: (READY|CHANGES)", r"ABERTOS: ([0-9]{1,6})", r"INDEFINIDOS: ([0-9]{1,6})", r"NOVOS: ([0-9]{1,6})", r"FORA: ([0-9]{1,6})")
+FULL_PATS = (r"VEREDITO: (READY|CHANGES|CONFERIR)", r"ACHADOS: ([0-9]{1,6})", r"PREEXISTENTES: ([0-9]{1,6})")
 NUDGE = ("Sua resposta não trouxe chamada de ferramenta nem a resposta final. Continue: use as ferramentas ou escreva a "
          "resposta final no formato pedido, terminando pelas três linhas.")
 WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO, ABERTOS, INDEFINIDOS, NOVOS e FORA, nesta ordem, cada "
@@ -164,6 +165,18 @@ def reserve(fd, room):
         part = min(room, len(zeros)); write_all(fd, zeros[:part]); room -= part
 
 
+def _make_dir(path, made):
+    """Makes the folder and records it in made as one step: a Ctrl-C, held during it, never comes between the two, so a
+    folder this program made is always one it knows it made and removes (#5536, Terra)."""
+    mask = getattr(signal, "pthread_sigmask", None)
+    old = mask(signal.SIG_BLOCK, {signal.SIGINT}) if mask else None
+    try:
+        os.mkdir(path)
+        if made is not None: made.append(path)
+    finally:
+        if mask: mask(signal.SIG_SETMASK, old)
+
+
 def make_trees(repo, head, base, dest, reviewed=None):
     """head/ and base/ under dest, and revisado/ when reviewed is given, each the repository at that commit, every
     tracked file as committed (no .git folder). A folder already there is refused, never removed."""
@@ -171,18 +184,19 @@ def make_trees(repo, head, base, dest, reviewed=None):
     # it creates it), and dest if it created dest. A folder made by anyone else, even at the same moment, is never removed.
     # A final slash names the same folder, so it is taken off, and the parent made is never the folder itself. Nothing
     # else is changed: "link/.." stays as written, so the folder made is the one the system finds, which the caller removes.
+    # Each folder is made and recorded in one step (_make_dir), so a Ctrl-C never leaves one this call made unrecorded.
     dest = dest.rstrip("/") or "/"
-    made, dest_made = [], False
+    made, owned = [], []
     try:
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-        try: os.mkdir(dest); dest_made = True
+        try: _make_dir(dest, owned)
         except FileExistsError: raise ValueError(f"{dest} already exists: a trees folder is never mixed into or removed") from None
         for name, sha in (("head", head), ("base", base)) + ((("revisado", reviewed),) if reviewed else ()):
             write_tree(repo, sha, os.path.join(dest, name), made)
     except BaseException:
         for t in made: shutil.rmtree(t, ignore_errors=True)
-        if dest_made:
-            try: os.rmdir(dest)
+        for t in owned:
+            try: os.rmdir(t)
             except OSError: pass
         raise
 
@@ -192,10 +206,9 @@ def write_tree(repo, sha, target, created=None):
     nothing: every tracked file, byte for byte, with its executable bit; a link stays a link if it stays inside the tree;
     a submodule is an empty folder. No replacement object (git replace) is followed: the copy is of the commit named. The folder is added to created the moment it is made, so a caller removes only it."""
     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-    try: os.mkdir(target)   # one step: a folder already there, even one made by another run at this moment, is refused
+    try: _make_dir(target, created)   # one step: a folder already there, even one made by another run at this moment, is refused
     except FileExistsError:
         e = ValueError(f"{target} already exists: it is never removed or mixed into"); e.existed = True; raise e
-    if created is not None: created.append(target)
     root = os.path.realpath(target)
     listing = subprocess.run(["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", sha], cwd=repo, capture_output=True, check=True).stdout
     entries = []
@@ -298,6 +311,14 @@ class Tools:
         self.root = os.path.realpath(root)
         assert all(os.path.isdir(os.path.join(self.root, t)) for t in TREE_NAMES), "the trees folder needs head/ and base/"
         self.head_is = head_is
+        # The links in the copies, read once: search (git grep) does not follow them, so a search names the links it
+        # did not search, and refuses a path that goes through one (#5536, Terra).
+        self.links = {}
+        for t in TREE_NAMES:
+            for dirpath, dirnames, filenames in os.walk(os.path.join(self.root, t)):
+                for n in dirnames + filenames:
+                    full = os.path.join(dirpath, n)
+                    if os.path.islink(full): self.links[os.path.relpath(full, self.root)] = os.readlink(full)
 
     def inside(self, path):
         p = os.path.realpath(os.path.join(self.root, str(path)))
@@ -399,6 +420,13 @@ class Tools:
         # A path with no wildcard must exist itself; with one, the folder before the wildcard must.
         probe = fixed if (fixed == glob or fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
+        through = [l for l in self.links if (probe.rstrip("/") + "/").startswith(l + "/")]
+        if through: return (f"error: {probe} goes through the link {json.dumps(through[0])} (to {json.dumps(self.links[through[0]])}), which "
+                            "search does not follow; search the path it leads to")
+        skipped = sorted(l for l in self.links if l.startswith(probe.rstrip("/") + "/"))
+        note = ("" if not skipped else f"\n[not searched: {len(skipped)} link(s) in this path, which search does not follow: "
+                + ", ".join(f"{json.dumps(l)} -> {json.dumps(self.links[l])}" for l in skipped[:20]) + (", ..." if len(skipped) > 20 else "")
+                + ". read_file and list_dir follow them; search the paths they lead to.]")
         # The output of git grep is read as bytes, a piece at a time, and never past the size limit, so a search with a
         # huge output takes no more memory or time than the result it shows; git grep is then stopped. -z ends the file
         # name and the line number with a NUL, so a name holding ":" or a line break is read whole, and no line break is
@@ -444,11 +472,11 @@ class Tools:
             err.seek(0); why = err.read(400).decode("utf-8", "replace").strip()
         if late and not more:
             if not out: return f"error: the search took more than {SEARCH_SECONDS} seconds; narrow the pattern or the path_glob"
-            return "\n".join(out) + f"\n[cut: the search took more than {SEARCH_SECONDS} seconds, and was stopped after {len(out)} matching lines. Narrow the pattern or the path_glob.]"
+            return "\n".join(out) + f"\n[cut: the search took more than {SEARCH_SECONDS} seconds, and was stopped after {len(out)} matching lines. Narrow the pattern or the path_glob.]" + note
         if not more and (code not in (0, 1) or (not out and why)): return "error: " + (why or f"git grep ended with code {code}")
-        if not out: return "(no matches)"
-        if more: return "\n".join(out) + f"\n[cut at the size limit: {len(out)} matching lines shown, and there are more. Narrow the pattern or the path_glob to see them.]"
-        return "\n".join(out)
+        if not out: return "(no matches)" + note
+        if more: return "\n".join(out) + f"\n[cut at the size limit: {len(out)} matching lines shown, and there are more. Narrow the pattern or the path_glob to see them.]" + note
+        return "\n".join(out) + note
 
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")
@@ -457,13 +485,18 @@ class Tools:
         # quote, is shown as a JSON string, so every line names exactly one entry (#5533, Terra).
         # The line breaks are all those a reader may split on: the C0 and C1 controls (U+0085 among them) and U+2028 and
         # U+2029 (#5533, Terra). A folder's "/" goes inside the JSON string, so the string decodes as written (#5533, Terra N8).
-        show = lambda n: json.dumps(n) if n.startswith('"') or any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in "\u2028\u2029" for c in n) else n
+        # A link is shown as a link, with where it leads, as "name -> target": search does not follow it (#5536, Terra); a name
+        # holding " -> " is then written as a JSON string too.
+        show = lambda n: json.dumps(n) if n.startswith('"') or " -> " in n or any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in "\u2028\u2029" for c in n) else n
         raw = sorted(n for n in os.listdir(p) if n != ".git")
         if contains: raw = [n for n in raw if str(contains).lower() in n.lower()]
-        names = [show(n + ("/" if os.path.isdir(os.path.join(p, n)) else "")) for n in raw]
-        s = max(1, int(start or 1)); page = names[s - 1:s - 1 + 800]
+        links = {n for n in raw if os.path.islink(os.path.join(p, n))}
+        names = [show(n) + " -> " + json.dumps(os.readlink(os.path.join(p, n))) if n in links else show(n + ("/" if os.path.isdir(os.path.join(p, n)) else "")) for n in raw]
+        s = max(1, int(start or 1)); page = names[s - 1:s - 1 + 800]; page_links = any(n in links for n in raw[s - 1:s - 1 + 800])
         head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains '{contains}'" if contains else "") + (
-            "; a line that starts with a double quote is a name written as a JSON string, with a folder's / inside it" if any(n.startswith('"') for n in page) else "")
+            "; a line that starts with a double quote is a name written as a JSON string, with a folder's / inside it" if any(n.startswith('"') for n in page) else "") + (
+            "; a line with \" -> \" after the name is a link, with where it leads as a JSON string (read_file and list_dir follow it, search does not)"
+            if page_links else "")
         more = "" if s - 1 + len(page) >= len(names) else f"\n[more entries: call again with start={s + len(page)}, or pass contains to filter by name]"
         return head + "\n" + "\n".join(page) + more
 
@@ -585,6 +618,172 @@ OPENER = urllib.request.build_opener(NoRedirect)
 urllib.request.install_opener(OPENER)   # the program's requests go through urlopen, with this opener
 
 
+# The shape of the API's stream, as it was sent for both reviewers (GPT-6.1 Terra and Gemini 4 Neon, through OpenRouter) on
+# 06/12/2026, in replies with text, reasoning and one or three tool calls (#5536). Every key outside these sets, and every
+# value of another type, fails the call: a change in the API stops the reviews, visibly, until this program is changed to
+# read it, and never makes a reply be read wrong.
+EVENT_KEYS = {"id", "object", "created", "model", "provider", "choices", "service_tier", "system_fingerprint", "usage", "error"}
+EVENT_NEEDS = {"id", "object", "created", "model", "provider", "choices"}
+CHOICE_KEYS, CHOICE_NEEDS = {"index", "delta", "finish_reason", "native_finish_reason", "logprobs"}, {"index", "delta"}
+DELTA_KEYS = {"role", "content", "reasoning", "reasoning_details", "tool_calls", "refusal"}
+DETAIL_KEYS = {"type", "text", "summary", "data", "signature", "format", "id", "index"}
+DETAIL_TYPES = {"reasoning.text", "reasoning.summary", "reasoning.encrypted"}
+CALL_KEYS, FUNCTION_KEYS = {"index", "id", "type", "function"}, {"name", "arguments"}
+USAGE_KEYS = {"prompt_tokens", "completion_tokens", "total_tokens", "cost", "is_byok", "prompt_tokens_details",
+              "completion_tokens_details", "cost_details"}
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def _keys(where, d, allowed, needed=frozenset()):
+    if not isinstance(d, dict): raise ValueError(f"{where} is not an object")
+    extra, missing = set(d) - allowed, set(needed) - set(d)
+    if extra: raise ValueError(f"{where} has a key this program does not read: {cut(', '.join(sorted(map(str, extra))), 200)}")
+    if missing: raise ValueError(f"{where} lacks {', '.join(sorted(missing))}")
+
+
+def _text(where, v, empty=True, short=True):
+    """A text, or null; a short one (an id, a name, an end reason) is at most MAX_META_CHARS characters."""
+    if v is None: return None
+    if not isinstance(v, str) or (not empty and not v) or (short and len(v) > MAX_META_CHARS):
+        raise ValueError(f"{where} is not a text{' of at most ' + str(MAX_META_CHARS) + ' characters' if short else ''}")
+    return v
+
+
+def _whole(where, v, low=0):
+    if isinstance(v, bool) or not isinstance(v, int) or not low <= v < 10**15: raise ValueError(f"{where} is not a whole number in range")
+    return v
+
+
+def _take_event(d, r, state):
+    """Checks one event of the stream whole, then takes it into the reply r; an event that is not in the stream's shape
+    fails before any of it is taken. An error event is checked and taken the same way, then fails the call with the API's
+    error, which a problem of shape in the same event never hides (#5536, Gemini 4 Neon)."""
+    if not isinstance(d, dict): raise ValueError("an event is not an object")
+    err = d.get("error")
+    if err is None: return _check_and_take(d, r, state)
+    try: _check_and_take(d, r, state); problem = ""
+    except ValueError as e:
+        r["meta"] = r["incomplete"] = True; problem = f"; the same event is not in the stream's shape: {e}"
+    code = err.get("code") if isinstance(err, dict) else None
+    msg = f"API error in stream: {cut(json.dumps(err, default=str), 400)}{problem}"
+    if isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
+    raise RuntimeError(msg)
+
+
+def _check_and_take(d, r, state):
+    err = d.get("error")
+    _keys("an event", d, EVENT_KEYS, set() if err is not None else EVENT_NEEDS)   # an error event may come bare
+    # The call's id, model and provider are the same in every event: another one is a reply of something else.
+    meta = {k: _text(f"the event's {k}", d.get(k), empty=False) for k in ("id", "model", "provider")}
+    if err is None and None in meta.values(): raise ValueError("an event lacks its id, model or provider")
+    first = state["first"] or {}
+    for k, v in meta.items():
+        if v is not None and first.get(k) is not None and v != first[k]: raise ValueError(f"the {k} changed within the reply: {first[k]} and {v}")
+    if "object" in d and d["object"] != "chat.completion.chunk": raise ValueError(f"the event's object is {cut(str(d['object']), 100)}")
+    if "created" in d: _whole("the event's created", d["created"])
+    for k in ("service_tier", "system_fingerprint"): _text(f"the event's {k}", d.get(k))
+    choices = d.get("choices") or []
+    if not isinstance(choices, list) or len(choices) > 1: raise ValueError("the event's choices are not a list of at most one choice")
+    pieces = []   # what this event adds, taken only once all of it is checked
+    finish = None
+    for ch in choices:
+        _keys("a choice", ch, CHOICE_KEYS, CHOICE_NEEDS)
+        if ch["index"] != 0 or isinstance(ch["index"], bool): raise ValueError("a choice's index is not 0")
+        if ch.get("logprobs") is not None: raise ValueError("a choice has logprobs")
+        finish = _text("the end reason", ch.get("finish_reason"), empty=False)
+        _text("the provider's end reason", ch.get("native_finish_reason"))
+        delta = ch["delta"]
+        _keys("a delta", delta, DELTA_KEYS)
+        if delta.get("role") not in (None, "assistant"): raise ValueError("a delta's role is not assistant")
+        if delta.get("refusal") is not None: raise ValueError("the model sent a refusal")
+        content = _text("a delta's content", delta.get("content"), short=False) or ""
+        said = _text("a delta's reasoning", delta.get("reasoning"), short=False) or ""
+        details = delta.get("reasoning_details") or []
+        calls = delta.get("tool_calls") or []
+        if not isinstance(details, list) or not isinstance(calls, list): raise ValueError("a delta's reasoning details or tool calls are not a list")
+        for x in details:
+            _keys("a reasoning detail", x, DETAIL_KEYS, {"type", "index"})
+            if x["type"] not in DETAIL_TYPES: raise ValueError(f"a reasoning detail of type {cut(str(x['type']), 100)}")
+            _whole("a reasoning detail's index", x["index"])
+            _text("a reasoning detail's id", x.get("id"), empty=False); _text("a reasoning detail's format", x.get("format"), empty=False)
+            for k in ("text", "summary", "data", "signature"): _text(f"a reasoning detail's {k}", x.get(k), short=False)
+        for c in calls:
+            _keys("a tool call", c, CALL_KEYS, {"index"})
+            _whole("a tool call's index", c["index"])
+            if c.get("type") not in (None, "function"): raise ValueError("a tool call's type is not function")
+            fn = c.get("function") or {}
+            _keys("a tool call's function", fn, FUNCTION_KEYS)
+            _text("a tool call's id", c.get("id"), empty=False); _text("a tool call's name", fn.get("name"), empty=False)
+            _text("a tool call's arguments", fn.get("arguments"), short=False)
+        pieces.append((content, said, details, calls))
+    usage = d.get("usage")
+    cost = None
+    if usage is not None:
+        # One usage per reply: a second one, even with the same figures, is no reply this program can price (#5536, Terra).
+        if state["usage"]: raise ValueError("a second usage in the reply")
+        _keys("the usage", usage, USAGE_KEYS)
+        for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            if k in usage: _whole(f"the usage's {k}", usage[k])
+        if "is_byok" in usage and not isinstance(usage["is_byok"], bool): raise ValueError("the usage's is_byok is not true or false")
+        for k in ("prompt_tokens_details", "completion_tokens_details", "cost_details"):
+            if usage.get(k) is not None and not isinstance(usage[k], dict): raise ValueError(f"the usage's {k} is not an object")
+        cost = usage.get("cost")
+        # The cost as the API wrote it, in decimal (parse_float), within a range the API's costs never leave (#5526, #5529).
+        if isinstance(cost, bool) or not isinstance(cost, (decimal.Decimal, int)) or cost < 0 or \
+                (isinstance(cost, decimal.Decimal) and (cost.as_tuple().exponent < -100 or (cost and cost.adjusted() >= 15))) or \
+                (isinstance(cost, int) and cost >= 10**15):
+            raise ValueError("the usage's cost is not a number of dollars in range")
+    # The order of the pieces: after the end reason, nothing more is said; a second end reason is the same one.
+    for content, said, details, calls in pieces:
+        if r["finish"] and (content or said or details or calls): raise ValueError("the reply went on after its end reason")
+    if finish and r["finish"] and finish != r["finish"]: raise ValueError(f"two different end reasons: {r['finish']} and {finish}")
+    # Reasoning blocks: a piece joins the last block when it has its index, type and format (and no other id); otherwise it
+    # starts a new one, which may not be one already closed. A tool call: a new one comes at the next index, whole in its
+    # id and name; its arguments may follow in later pieces of the same index, with no other id and no name.
+    blocks, calls_now = [dict(b) for b in r["reasoning"]], [dict(c) for c in r["calls"]]
+    for _, _, details, calls in pieces:
+        for x in details:
+            key = (x["index"], x["type"], x.get("format"))
+            last = blocks[-1] if blocks else None
+            if last is not None and (last["index"], last["type"], last.get("format")) == key and (x.get("id") is None or last.get("id") in (None, x["id"])):
+                block = last
+            elif any((b["index"], b["type"], b.get("format")) == key for b in blocks):
+                raise ValueError("a reasoning block went on after another one started")
+            else:
+                block = {k: x[k] for k in ("type", "index", "format") if x.get(k) is not None}; blocks.append(block)
+            if x.get("id") is not None: block["id"] = x["id"]
+            for k in ("text", "summary", "data", "signature"):
+                if x.get(k): block[k] = block.get(k, "") + x[k]
+        for c in calls:
+            fn = c.get("function") or {}
+            if c["index"] == len(calls_now):
+                if not c.get("id") or not fn.get("name") or c.get("type") != "function":
+                    raise ValueError("a new tool call does not come with its id, its type and its name")
+                if any(o["id"] == c["id"] for o in calls_now): raise ValueError("two tool calls with the same id")
+                calls_now.append({"id": c["id"], "name": fn["name"], "args": fn.get("arguments") or ""})
+            elif c["index"] == len(calls_now) - 1:
+                if c.get("id") not in (None, calls_now[-1]["id"]) or fn.get("name") is not None:
+                    raise ValueError("a later piece of a tool call brings another id or a name")
+                calls_now[-1]["args"] += fn.get("arguments") or ""
+            else:
+                raise ValueError("a tool call's piece is out of order")
+    # All of it is checked: it is taken.
+    state["first"] = {k: first.get(k) or meta[k] for k in meta}
+    r["gen"], r["served"], r["provider"] = state["first"]["id"], state["first"]["model"], state["first"]["provider"]
+    r["reasoning"], r["calls"] = blocks, calls_now
+    for content, said, _, _ in pieces:
+        r["text"] += content
+        if said: r["meta"] = True   # reasoning sent as plain text too: generation data, which the blocks already hold
+    r["finish"] = finish or r["finish"]
+    if usage is not None:
+        state["usage"] = True
+        r["usage"] = {**{k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens") if k in usage}, "cost": float(cost) if cost is not None else None}
+        r["cost_exact"] = cost
+
+
 class Run:
     def __init__(self, a, request, tools, log, fake=None):
         self.a, self.request, self.tools, self.log, self.fake = a, request, tools, log, fake
@@ -603,7 +802,7 @@ class Run:
 
     @staticmethod
     def new_reply():
-        return {"text": "", "calls": [], "usage": {}, "cost_exact": None, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None, "meta": False}
+        return {"text": "", "calls": [], "usage": {}, "cost_exact": None, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "meta": False, "incomplete": False}
 
     @staticmethod
     def has_data(r):
@@ -631,119 +830,47 @@ class Run:
             r.update({"text": f.get("text", ""), "usage": {"prompt_tokens": 0, "completion_tokens": 0, "cost": float(c)},
                     "cost_exact": decimal.Decimal(c) if isinstance(c, str) else None,
                     "calls": [{"id": f"call_{len(self.messages)}_{i}", "name": c["name"], "args": json.dumps(c.get("args", {}))} for i, c in enumerate(f.get("calls", []))],
-                    "served": "fake", "provider": "fake", "gen": None, "reasoning": [], "finish": f.get("finish", "stop"), "odd": None})
+                    "served": "fake", "provider": "fake", "gen": None, "reasoning": [], "finish": f.get("finish", "stop")})
             return r
         body = {"model": self.a.model, "messages": self.messages, "stream": True, "provider": self.a.provider, "usage": {"include": True},
                 "reasoning": {"effort": EFFORT}, "max_tokens": self.a.max_tokens, "tools": self.decls}
         if tool_choice: body["tool_choice"] = tool_choice
         req = urllib.request.Request(URL, data=json.dumps(body).encode(),
                                      headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
-        slots, order, reasoning, state = {}, [], [], {"done": False}
-        active, by_id, active_r = {}, {}, {}
-
-        def fill():
-            r["calls"] = [slots[k] for k in order]; r["reasoning"] = list(reasoning)
-        # Whatever stops the reading, what came is put in r first (fill), so the caller sees every generation datum.
-        try: self._read(urllib.request.urlopen(req, timeout=1800), r, fill, slots, order, reasoning, active, by_id, active_r, state)
-        finally: fill()
-        # A stream that stopped with neither its end mark nor an end reason was cut on the way, not finished.
-        if not (state["done"] or r["finish"]): raise RuntimeError("the stream ended before its end")
+        state = {"done": False, "first": None, "usage": False}
+        # Whatever stops the reading, what came is already in r, so the caller sees every generation datum.
+        self._read(urllib.request.urlopen(req, timeout=1800), r, state)
+        # A stream that stopped before its end mark, or with no end reason, was cut on the way, not finished.
+        if not state["done"]: raise RuntimeError("the stream ended before its end mark")
+        if not r["finish"]: raise RuntimeError("the stream ended with no end reason")
         return r
 
     @staticmethod
-    def _read(opened, r, fill, slots, order, reasoning, active, by_id, active_r, state):
+    def _read(opened, r, state):
+        """Reads the API's stream strictly: only the shape the API sent for both reviewers when it was checked (STREAM_SHAPE),
+        and any other line, key, type or order fails the call (#5536). What a bad event brought is not taken, the reply
+        counts as one that may have been paid for, and its cost, if it was read before, is a lower bound."""
         with opened as resp:
             for raw in resp:
-                line = raw.decode("utf-8", "replace").strip()
-                if line == "data: [DONE]": state["done"] = True; continue
-                if not line or line.startswith(":"): continue
-                if not line.startswith("data:"):
-                    r["odd"] = r["odd"] or line[:300]; continue
-                try: d = json.loads(line[5:])
-                except ValueError: d = None
-                if not isinstance(d, dict): fill(); raise ValueError(f"unreadable stream line: {line[:200]}")
-                # A field sent as null keeps what was already read. It is read before an error in the same event is
-                # handled, so an error that comes with an id or a cost keeps them (#5529, Terra).
-                # Only a text is taken as the model, the provider or the id; an empty one brings nothing, as null. One that is
-                # not a text (a number, a list, NaN: 1e309 is infinity) is no reply this program can record: the call fails
-                # below, once the cost of this line is read, and counts as generation data, so it may have been paid for
-                # (#5531: Terra A1, N5, N6, N8 and N9, and Gemini 4 Neon A4 and N2, the same cause).
-                # A text longer than MAX_META_CHARS is no reply this program can record whole either: the record would keep
-                # a fragment, and an id cut short cannot be found in the API's activity (#5533, Terra).
-                bad = lambda v: v is not None and not (isinstance(v, str) and len(v) <= MAX_META_CHARS)
-                text_of = lambda v: v if isinstance(v, str) and v and not bad(v) else None
-                r["served"] = text_of(d.get("model")) or r["served"]; r["provider"] = text_of(d.get("provider")) or r["provider"]; r["gen"] = text_of(d.get("id")) or r["gen"]
-                odd = [k for k in ("model", "provider", "id") if bad(d.get(k))]
-                choices = [ch for ch in (d.get("choices") if isinstance(d.get("choices"), list) else []) if isinstance(ch, dict)]
-                odd += ["finish_reason"] if any(bad(ch.get("finish_reason")) for ch in choices) else []
-                if odd: r["meta"] = True
-                if d.get("usage"):
-                    u = d["usage"]
-                    # A later usage adds to the earlier one: one with only token counts keeps the cost already read (#5529, Terra).
-                    r["usage"] = {**r["usage"], **u} if isinstance(u, dict) and isinstance(r["usage"], dict) else u
-                    if not isinstance(u, dict) or "cost" in u:
-                        # The cost as the API wrote it, read again in decimal: a float would round it, and a tiny negative
-                        # cost would become -0.0 (#5526, Terra A1, A7 and N19).
-                        c = (json.loads(line[5:], parse_float=decimal.Decimal).get("usage") or {}).get("cost")
-                        r["cost_exact"] = c if isinstance(c, (decimal.Decimal, int)) and not isinstance(c, bool) else None
-                # A reply this program cannot record (a value that is not a text of at most MAX_META_CHARS characters, or two
-                # different end reasons) fails the call, but only after the rest of its event is read: its text and calls
-                # then go to the log of the cut reply, as dropped, and are never taken for an answer (#5533, Terra N7).
-                fail = f"the API sent a {' and a '.join(odd)} that is not a text of at most {MAX_META_CHARS} characters" if odd else None
-                for ch in d.get("choices") or []:
-                    # One that is not a text failed the call above. A second end reason that differs from the first (a
-                    # content filter, then "stop") is no end this program can trust: the call fails, so a reply cut short
-                    # is never taken for a whole one (#5533, Terra).
-                    f = text_of(ch.get("finish_reason"))
-                    if f and r["finish"] and f != r["finish"]: fail = fail or f"the API sent two different end reasons: {r['finish']} and {f}"
-                    else: r["finish"] = f or r["finish"]
-                    delta = ch.get("delta") or {}
-                    r["text"] += delta.get("content") or ""
-                    # Any other non-empty field of the piece (reasoning sent as plain text, a refusal, a field this program
-                    # does not keep) is generation data too: the reply may have been paid for (#5533, Terra A2).
-                    if any(v for k, v in delta.items() if k not in ("role", "content")): r["meta"] = True
-                    # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces, kept
-                    # in the order they came. A piece joins the last block of its index only when its type and id do
-                    # not differ from that block's; otherwise it starts a new block. A field sent as null is skipped.
-                    for rd in delta.get("reasoning_details") or []:
-                        if not isinstance(rd, dict): continue
-                        i = rd.get("index") or 0
-                        slot = active_r.get(i)
-                        if slot is None or any(rd.get(k) is not None and slot.get(k) is not None and rd.get(k) != slot.get(k) for k in ("type", "id")):
-                            slot = {}; reasoning.append(slot); active_r[i] = slot
-                        for k, v in rd.items():
-                            if v is None: continue
-                            if k in ("text", "summary", "data") and isinstance(v, str): slot[k] = (slot.get(k) or "") + v
-                            else: slot[k] = v
-                    # A tool call arrives in pieces too. A piece with a known id goes to that call; a piece with no id
-                    # goes to the call its index holds now (with no index, to the last call); a piece that brings a new
-                    # id starts a new call, which its index then holds, unless the call there has no id yet.
-                    for tc in delta.get("tool_calls") or []:
-                        idx, tid = tc.get("index"), tc.get("id")
-                        if tid and tid in by_id: key = by_id[tid]
-                        elif idx is not None and idx in active and not (tid and slots[active[idx]]["id"]): key = active[idx]
-                        elif idx is None and not tid and order: key = order[-1]
-                        else: key = len(order)
-                        if key not in slots: slots[key] = {"id": "", "name": "", "args": ""}; order.append(key)
-                        if idx is not None: active[idx] = key
-                        if tid: by_id[tid] = key
-                        slot = slots[key]
-                        slot["id"] = tc.get("id") or slot["id"]
-                        fn = tc.get("function") or {}
-                        slot["name"] = fn.get("name") or slot["name"]
-                        slot["args"] += fn.get("arguments") or ""
-                    fill()
-                if fail: fill(); raise RuntimeError(fail)
-                # An error is handled only after the whole event was read, so what came with it (text, calls, reasoning,
-                # an end reason) is in the reply: a refusal that came with generation data counts as a reply that brought
-                # data, its cost unknown unless it came, and its text and calls reach the log as dropped (#5533, Terra
-                # A2 and A6). An empty text, call or end reason brings nothing (#5533, Gemini 4 Neon N2).
-                if d.get("error") is not None:   # "error": null is no error
-                    err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
-                    msg = f"API error in stream: {json.dumps(err)[:400]}"
-                    fill()
-                    if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
-                    raise RuntimeError(msg)
+                line = raw.decode("utf-8", "replace")   # as the failure shows it, if the line is not read
+                try:
+                    try: line = raw.decode("utf-8")
+                    except UnicodeDecodeError: raise ValueError("a stream line that is not UTF-8") from None
+                    line = line.rstrip("\r\n")
+                    if not line or line.startswith(":"): continue   # an empty line ends an event; a comment keeps it alive
+                    if not line.startswith("data:"): raise ValueError("a stream line that is not data")
+                    if state["done"]: raise ValueError("data after the stream's end mark")
+                    payload = line[5:][1:] if line[5:].startswith(" ") else line[5:]
+                    if payload == "[DONE]": state["done"] = True; continue
+                    try: d = json.loads(payload, parse_float=decimal.Decimal, parse_constant=_no_constant)
+                    except ValueError as e: raise ValueError(f"a stream line that is not JSON ({e})") from None
+                    _take_event(d, r, state)
+                except ValueError as e:
+                    # Something arrived that this program cannot read: it may have been paid for, and whatever came after
+                    # it, a cost included, is never read, so the reply's cost is at best a lower bound.
+                    # The line goes into the failure as it came (cut), so what the reply said there is not lost.
+                    r["meta"] = r["incomplete"] = True
+                    raise RuntimeError(f"the API sent a stream this program does not read: {e}; the line: {cut(line.rstrip(), 300)}") from None
 
     def account(self, r, turn, tool_choice, note=None, dropped=None):
         # What the call brought is recorded first (its id, who served it, the answer, the cost), and the log line last,
@@ -791,6 +918,8 @@ class Run:
             spent = EXACT.add(self.spent, exact)   # summed first: a failure here changes neither total
             self.tot["cost"] += float(cost); self.spent = spent
             r["costed"] = True
+            # A stream that broke on something this program does not read may have billed more than the cost it read.
+            if r.get("incomplete"): self.cost_unknown = True
         finally:
             # The partial text and calls of a cut reply are kept here, marked as dropped: never taken for an answer.
             self.log.write(json.dumps({"turn": turn, "gen": r["gen"], "served": r["served"], "provider": r["provider"], "usage": usage,
@@ -915,7 +1044,7 @@ class Run:
             # An empty reply is paid for and is a turn: it is tried again by the next turn, under the ceilings and with the
             # notice. Never when it ended for length, which the same request would only repeat; three in a row stop the run.
             if r["text"].strip() or r["calls"]: return False
-            why = f"(finish={r['finish']}, first odd line={r['odd']})"
+            why = f"(finish={r['finish']})"
             if r["finish"] == "length": raise SystemExit(f"FAILED: the reply ended for length with no text and no tool call {why}")
             if last: raise SystemExit(f"FAILED: the concluding reply was empty {why}")
             if empties >= 2: raise SystemExit(f"FAILED: three empty replies in a row {why}")

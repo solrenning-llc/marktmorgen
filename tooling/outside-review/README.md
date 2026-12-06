@@ -57,7 +57,7 @@ are refused, and one more call is sent with no tools, which counts as one more t
 
 The form of the answer is checked, line by line as written. A complete review ends with its three closing lines, and a
 conference starts with the line `Conferência do PR #N no head <sha>` and ends with its five closing lines, with no blank
-line between them and no space around them. An answer out of form is asked for again,
+line between them, no space around them and at most one line break after them. A CRLF line end is read as a line end. An answer out of form is asked for again,
 twice at most, and the last one is the answer. A READY counts only for a run that ended by itself and is in form.
 
 ## The output
@@ -73,8 +73,8 @@ Each run writes these files to `--out`. A run never overwrites another run's rec
 A run that failed (an API error, a refused key, empty replies, an unexpected error) still writes its record, with
 `ended: failed` and the reason in `failure`. If the reviewer wrote an answer before the failure, the last one is kept as
 the answer and published, and the record says why the run failed. With no answer, `publish.py` writes only the record
-comment, which says there was no answer and why. Empty replies are tried again only while the cost ceiling is not
-reached. The run's trees folder, `<label>-trees`, must not exist: a folder already there is never removed.
+comment, which says there was no answer and why. An empty reply is paid for and counts as a turn: the next turn tries
+again, under the same ceilings and with the limit notice; three in a row, or an empty concluding reply, end the run. The run's trees folder, `<label>-trees`, must not exist: a folder already there is never removed.
 
 ```bash
 python3 -I tooling/outside-review/publish.py <folder> <label> "GPT-6.1 Terra (OpenAI)" "Claude 2, sessão \"revisores\""

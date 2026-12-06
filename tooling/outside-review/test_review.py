@@ -208,7 +208,8 @@ try:
     checkf("a run whose trees folder already exists is refused, and the folder stays", lambda: (raises(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full8")) is not None, os.path.exists(os.path.join(tmp, "out/full8-trees/head/mine.txt"))), (True, True))
     # T2: an empty reply is tried again only while the cost ceiling is not reached.
     s = try_(lambda: run(["full", "--head", head] + common, [{"text": "", "cost": 0.9}, {"text": "", "cost": 0.9}, {"text": final_full, "cost": 0.1}], "full9"))
-    checkf("empty replies that reach the cost ceiling are not tried again", lambda: (s["ended"], round(s["cost"], 6), "cost ceiling" in (s["failure"] or "")), ("failed", 1.8, True))
+    checkf("an empty reply counts as a turn: past 85% of the cost ceiling the notice goes out, and an empty concluding reply ends the run",
+           lambda: (s["ended"], round(s["cost"], 6), json.load(open(os.path.join(tmp, "out/full9-messages.json")))[-1]["content"].endswith(review.notices()["full"]), "concluding reply was empty" in (s["failure"] or "")), ("failed", 1.8, True, True))
     # T3 and G11: the cost ceiling is a finite number.
     with contextlib.redirect_stderr(io.StringIO()):
         check("a cost ceiling of nan or inf is refused", [raises(lambda: review.parse(["full", "--head", head] + [x if x != "1" else v for x in common] + ["--out", "o", "--label", "l"])) for v in ("nan", "inf")], ["2", "2"])
@@ -249,7 +250,7 @@ try:
     checkf("a blank line inside the closing is not in form", lambda: review.full_check("x\nVEREDITO: READY\n\nACHADOS: 0\nPREEXISTENTES: 0")[0], "bad")
     checkf("a space before a closing line is not in form", lambda: review.full_check("x\nVEREDITO: READY\n ACHADOS: 0\nPREEXISTENTES: 0")[0], "bad")
     checkf("a conference closing with a blank line is not in form", lambda: review.conf_check(ok_conf.replace("NOVOS: 0\n", "NOVOS: 0\n\n"), first)[0], "bad")
-    checkf("a final line break is still in form", lambda: review.full_check("x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n\n")[0], "ok")
+    checkf("one final line break is still in form", lambda: review.full_check("x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n")[0], "ok")
     # G2, G3 and G4: the stream reader, with the network replaced by recorded lines.
     import types
     def streamed(lines, budget=1.0):
@@ -294,6 +295,50 @@ try:
     open(os.path.join(trees, "head/node_modules/x/i.js"), "w").write("const a\n")
     checkf("search finds nothing in node_modules or .git", lambda: [l.split(":")[0] for l in t.search("const a").split("\n")], ["head/lib/a.ts"])
     checkf("search refuses a glob inside node_modules", lambda: t.search("x", "head/node_modules/"), "error: path not allowed")
+
+    print("corrections of the first conferences (each check failed before its correction)")
+    # A2 (still open in the conference): an empty reply is a turn, so the ceilings and the notice apply to it.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "", "cost": 0.9}, {"text": final_full, "cost": 0.1}], "full13"))
+    checkf("after an empty reply that passes 85% of the cost ceiling, the notice is sent and the run is cut by cost",
+           lambda: (s["ended"], json.load(open(os.path.join(tmp, "out/full13-messages.json")))[-2]["content"].endswith(review.notices()["full"])), ("budget", True))
+    many = [{"text": "", "cost": 0.01}, {"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01}] * 2 + [{"text": final_full, "cost": 0.01}] * 20
+    s = try_(lambda: run(["full", "--head", head] + common, many, "full14"))
+    calls14 = try_(lambda: sum(1 for l in open(os.path.join(tmp, "out/full14-log.jsonl")) if '"turn"' in l))
+    checkf("empty replies count against the turn ceiling: four turns, two of them empty, and one turn with no tools", lambda: (s["ended"], s["turns"], calls14), ("turns", 5, 5))
+    # A9 and N5: one final line break at most; CRLF line ends are line ends.
+    checkf("two final line breaks are not in form", lambda: review.full_check("x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n\n")[0], "bad")
+    checkf("a conference followed by a blank line is not in form", lambda: review.conf_check(ok_conf + "\n", first)[0], "bad")
+    checkf("CRLF line ends are read as line ends", lambda: (review.full_check("x\r\nVEREDITO: READY\r\nACHADOS: 0\r\nPREEXISTENTES: 0\r\n")[0], review.conf_check(ok_conf.replace("\n", "\r\n"), first)[0]), ("ok", "ok"))
+    # N1 (Gemini): text written with a tool call is not an answer.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "I will read lib/a.ts first.", "calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01}], "full15"))
+    checkf("text sent with a tool call is not kept as the answer of a run that fails", lambda: (s["ended"], open(os.path.join(tmp, "out/full15-answer.md")).read()), ("failed", ""))
+    # N2 (Terra): an answer whose reply has no cost is kept, and the run stops.
+    old_call = review.Run._call
+    review.Run._call = lambda self, tool_choice=None: {"text": final_full, "calls": [], "usage": {"cost": None}, "served": "m", "provider": "p", "gen": "gen-9", "reasoning": [], "finish": "stop", "odd": None}
+    try: s = try_(lambda: run(["full", "--head", head] + common, [], "full16"))
+    finally: review.Run._call = old_call
+    checkf("an answer whose cost is unknown is kept, and the run fails", lambda: (s["ended"], open(os.path.join(tmp, "out/full16-answer.md")).read(), "no cost" in s["failure"]), ("failed", final_full, True))
+    checkf("and the kept answer is in the conversation once", lambda: sum(1 for m in json.load(open(os.path.join(tmp, "out/full16-messages.json"))) if m.get("content") == final_full), 1)
+    # N2 (Gemini): a failure after a request for the form does not add the answer twice.
+    checkf("a failure after a request for the form records the conversation as it was", lambda: [m["role"] for m in json.load(open(os.path.join(tmp, "out/full10-messages.json")))], ["user", "assistant", "user"])
+    # N3 (Gemini): a reply with no data at all is an empty reply, tried again, not a reply with no cost.
+    seq = iter([{"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": "<html>502</html>"},
+                {"text": final_full, "calls": [], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "gen-10", "reasoning": [], "finish": "stop", "odd": None}])
+    review.Run._call = lambda self, tool_choice=None: next(seq)
+    try: s = try_(lambda: run(["full", "--head", head] + common, [], "full17"))
+    finally: review.Run._call = old_call
+    checkf("a reply with no data at all is tried again", lambda: (s["ended"], s["verdict"]), ("natural", "CHANGES"))
+    # N3 (Terra) and N4 (Gemini): links are checked once all of them exist, so a chain of links cannot lead out.
+    repo3 = os.path.join(tmp, "repo3"); os.makedirs(os.path.join(repo3, "d1/d2/d3"))
+    g3 = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a], cwd=repo3, check=True, capture_output=True, text=True).stdout.strip()
+    g3("init", "-q")
+    os.symlink("d1/d2/d3/z/../../../../secret.txt", os.path.join(repo3, "a")); os.symlink("../../..", os.path.join(repo3, "d1/d2/d3/z"))
+    open(os.path.join(repo3, "f.txt"), "w").write("x")
+    g3("add", "."); g3("commit", "-q", "-m", "c"); c3 = g3("rev-parse", "HEAD")
+    open(os.path.join(tmp, "secret.txt"), "w").write("outside")
+    t3 = os.path.join(tmp, "t3", "trees")
+    err3 = try_(lambda: raises(lambda: review.make_trees(repo3, c3, c3, t3)))
+    checkf("a chain of links that leads out of the tree is refused, and the copy it made is removed", lambda: (err3 is not None and "leads out of the tree" in err3, os.path.exists(t3 + "/head")), (True, False))
 
     print("the arguments")
     err = io.StringIO()

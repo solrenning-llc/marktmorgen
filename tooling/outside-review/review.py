@@ -73,14 +73,20 @@ def make_trees(repo, head, base, dest, reviewed=None):
     """head/ and base/ under dest, and revisado/ when reviewed is given, each the repository at that commit, every
     tracked file as committed (no .git folder). A folder already there is refused, never removed."""
     for name, sha in (("head", head), ("base", base)) + ((("revisado", reviewed),) if reviewed else ()):
-        write_tree(repo, sha, os.path.join(dest, name))
+        target = os.path.join(dest, name)
+        try: write_tree(repo, sha, target)
+        except Exception:
+            # Only a copy this call made is removed: write_tree refuses a folder that already existed.
+            if not getattr(sys.exc_info()[1], "existed", False): shutil.rmtree(target, ignore_errors=True)
+            raise
 
 
 def write_tree(repo, sha, target):
     """The commit's tree, read from git's objects, so .gitattributes (export-ignore, export-subst, filters) changes
     nothing: every tracked file, byte for byte, with its executable bit; a link stays a link if it stays inside the tree;
     a submodule is an empty folder."""
-    if os.path.lexists(target): raise ValueError(f"{target} already exists: it is never removed or mixed into")
+    if os.path.lexists(target):
+        e = ValueError(f"{target} already exists: it is never removed or mixed into"); e.existed = True; raise e
     os.makedirs(target)
     root = os.path.realpath(target)
     listing = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", sha], cwd=repo, capture_output=True, check=True).stdout
@@ -96,7 +102,7 @@ def write_tree(repo, sha, target):
     blobs = [e for e in entries if e[1] == "blob"]
     data = subprocess.run(["git", "cat-file", "--batch"], cwd=repo, input=b"".join(e[2].encode() + b"\n" for e in blobs),
                           capture_output=True, check=True).stdout
-    pos = 0
+    pos, links = 0, []
     for mode, kind, obj, path in entries:
         full = os.path.join(root, path)
         os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -107,12 +113,17 @@ def write_tree(repo, sha, target):
         assert got == obj, "git cat-file answered out of order"
         body = data[nl + 1:nl + 1 + int(size)]; pos = nl + 1 + int(size) + 1
         if mode == "120000":
-            link = body.decode("utf-8", "surrogateescape")
-            to = os.path.realpath(os.path.join(os.path.dirname(full), link))
-            if os.path.isabs(link) or not (to == root or to.startswith(root + os.sep)): raise ValueError(f"the link {path} leads out of the tree")
-            os.symlink(link, full); continue
+            links.append((path, body.decode("utf-8", "surrogateescape"))); continue
         with open(full, "wb") as f: f.write(body)
         os.chmod(full, 0o755 if mode == "100755" else 0o644)
+    # Links are made after every file, and checked once all of them exist, so neither a file written through a link nor
+    # a chain of links can lead out of the tree.
+    for path, link in links:
+        if os.path.isabs(link): raise ValueError(f"the link {path} leads out of the tree")
+        os.symlink(link, os.path.join(root, path))
+    for path, link in links:
+        to = os.path.realpath(os.path.join(root, path))
+        if not (to == root or to.startswith(root + os.sep)): raise ValueError(f"the link {path} leads out of the tree")
 
 
 class Tools:
@@ -265,10 +276,15 @@ def check_conference_request(request, pr, head, rounds):
     assert [b.strip() for b in blocks[2::2]] == ["@@REVISOES@@", "@@RESPOSTA@@", "@@PRDIFF@@", "@@FIXDIFF@@"], "each block holds only its marker"
 
 
+def lines_of(text):
+    """The answer's lines as written: a CRLF line end is a line end, and one final line break is left out."""
+    t = text.replace("\r\n", "\n")
+    return (t[:-1] if t.endswith("\n") else t).split("\n")
+
+
 def conf_check(text, first):
     """The form of a conference answer: its first line, its five closing lines and a verdict that matches the numbers."""
-    # The lines are read as written: only line breaks before the first line and after the last are left out.
-    rows = text.strip("\n").split("\n")
+    rows = lines_of(text)
     first_ok = rows[0] == first
     tail = rows[-5:]
     m = [re.fullmatch(p, l) for p, l in zip(PATS, tail)] if len(tail) == 5 else [None]
@@ -281,7 +297,7 @@ def conf_check(text, first):
 
 def full_check(text):
     """The form of a complete review: its three closing lines, with CHANGES exactly when there is a finding."""
-    tail = text.strip("\n").split("\n")[-3:]   # read as written, like conf_check
+    tail = lines_of(text)[-3:]
     m = [re.fullmatch(p, l) for p, l in zip(FULL_PATS, tail)] if len(tail) == 3 else [None]
     if not all(m): return "bad", [None]
     v, a = m[0].group(1), int(m[1].group(1))
@@ -301,7 +317,7 @@ class Run:
         self.tot = {"prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0}
         self.gens, self.retries = [], 0
         self.served = self.provider = None
-        self.last_text = ""   # the last answer the reviewer wrote, kept if the run fails after it
+        self.last_text = ""   # the last answer the reviewer wrote (text with no tool call), kept if the run fails after it
         self.messages = [{"role": "user", "content": request}]
 
     def _call(self, tool_choice=None):
@@ -375,8 +391,13 @@ class Run:
                                    "finish": r["finish"], "tool_choice": tool_choice, "note": note,
                                    "calls": [(c["name"], c["args"][:300]) for c in r["calls"]], "text_chars": len(r["text"]),
                                    "reasoning_blocks": [x.get("type") for x in r["reasoning"]]}) + "\n"); self.log.flush()
+        # An answer (text with no tool call) is kept before the cost is checked, so a run that stops here keeps it.
+        if r["text"].strip() and not r["calls"]: self.last_text = r["text"]
         for k in ("prompt_tokens", "completion_tokens"): self.tot[k] += usage.get(k, 0) or 0
         cost = usage.get("cost")
+        # A reply that brought nothing at all (no text, no call, no id, no usage: a proxy page, a stream with only
+        # keep-alive lines) has no cost to read, and is an empty reply. Any other reply needs its cost.
+        if not (r["text"].strip() or r["calls"] or r["gen"] or usage): return
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
             raise SystemExit("FAILED: the reply's usage has no cost: the spending cap cannot be applied")
         self.tot["cost"] += float(cost)
@@ -384,19 +405,14 @@ class Run:
     def call(self, turn, tool_choice=None):
         # A refused or dropped request (429, 5xx, a cut connection, an unreadable line) is tried again after a wait, keeping
         # the conversation, so the turns already paid for are not lost. An error that will not change (4xx other than
-        # 408/429) stops the run. An empty reply is paid for and counted, and is tried again twice at most; never when the
-        # reply ended for length, which the same request would only repeat.
-        last, empties = None, 0
+        # 408/429) stops the run. A reply that came, even empty, is paid for: it is returned and counted, and the loop
+        # treats an empty one as a turn, under the same ceilings.
+        last = None
         for attempt in range(len(WAITS) + 1):
             try:
                 r = self._call(tool_choice)
-                if r["text"].strip() or r["calls"]:
-                    self.account(r, turn, tool_choice); return r
-                self.account(r, turn, tool_choice, note="empty reply")
-                empties += 1; last = f"empty reply (finish={r['finish']}, first odd line={r['odd']})"
-                if r["finish"] == "length": raise SystemExit("FAILED: the reply ended for length with no text and no tool call")
-                if empties > 2: raise SystemExit(f"FAILED: three empty replies: {last}")
-                if self.tot["cost"] >= self.a.budget: raise SystemExit(f"FAILED: the cost ceiling was reached by empty replies: {last}")
+                self.account(r, turn, tool_choice, note=None if (r["text"].strip() or r["calls"]) else "empty reply")
+                return r
             except Permanent as e:
                 raise SystemExit(f"FAILED: {e}")
             except urllib.error.HTTPError as e:
@@ -432,7 +448,18 @@ class Run:
     def loop(self, conclude, first):
         """Returns (final text, how it ended, finish reason, turns, forced conclusion, nudges, formats asked again)."""
         a, conference = self.a, self.a.mode == "conference"
-        final, ended, forced, nudges, finish, asked_again, turn = "", "?", False, 0, None, [], 0
+        final, ended, forced, nudges, finish, asked_again, turn, empties = "", "?", False, 0, None, [], 0, 0
+
+        def empty(r):
+            # An empty reply is paid for and is a turn: it is tried again by the next turn, under the ceilings and with the
+            # notice. Never when it ended for length, which the same request would only repeat; three in a row stop the run.
+            if r["text"].strip() or r["calls"]: return False
+            why = f"(finish={r['finish']}, first odd line={r['odd']})"
+            if r["finish"] == "length": raise SystemExit(f"FAILED: the reply ended for length with no text and no tool call {why}")
+            if last: raise SystemExit(f"FAILED: the concluding reply was empty {why}")
+            if empties >= 2: raise SystemExit(f"FAILED: three empty replies in a row {why}")
+            return True
+
         for turn in range(1, a.max_turns + 1):
             by_budget, by_turns = self.tot["cost"] >= 0.85 * a.budget, turn == a.max_turns
             last = by_budget or by_turns
@@ -444,13 +471,16 @@ class Run:
             # prefix still matches. Only if the reviewer calls a tool anyway are its calls refused and one more turn sent
             # with tool_choice "none", which some providers serve without the cache.
             r = self.call(turn)
+            if empty(r):
+                empties += 1; continue
+            empties = 0
             if last and r["calls"]:
                 forced = True
                 self.answer_calls(r, refuse=True)
                 turn += 1   # the turn with no tools is a turn, as the log counts it
                 r = self.call(turn, "none")
+                empty(r)    # an empty reply here is an empty concluding reply
             finish = r["finish"]
-            if r["text"].strip(): self.last_text = r["text"]
             if last:
                 final = r["text"]; ended = "budget" if by_budget else "turns"; break
             if not r["calls"]:
@@ -532,7 +562,10 @@ def main(argv=None):
             failure = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
             final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", None, None, False, 0, []
         finally:
-            json.dump(run.messages + ([{"role": "assistant", "content": final}] if final else []),
+            # The final answer is added to the conversation unless it is already in it (an answer asked for again before
+            # a failure is already there).
+            json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not any(
+                          m.get("role") == "assistant" and m.get("content") == final for m in run.messages) else []),
                       open(out + "-messages.json", "w", encoding="utf-8"), ensure_ascii=False)
             shutil.rmtree(trees, ignore_errors=True)
     open(out + "-answer.md", "w", encoding="utf-8").write(final)

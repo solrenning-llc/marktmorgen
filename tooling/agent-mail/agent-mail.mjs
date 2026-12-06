@@ -1460,7 +1460,7 @@ export function pegar({ tipo, eu, agora = new Date() }) {
       if (vedado) return { espera: vedado };
     }
     const marca = alvo ? estadoPr(alvo.pr, agora) : null;
-    if (marca?.ativo && (marca.acao === "HOLD" || familia(marca.por) !== familia(eu))) {
+    if (marcaSeguraFila(marca, eu, alvo)) {
       return { espera: `o primeiro da fila, #${alvo.pr}, está com ${marca.acao} de ${marca.por}${marca.motivo ? ` (${marca.motivo})` : ""}; a fila espera até alguém liberar, ou até o autor (ou quem pôs o HOLD) retirar o pedido com cancel-enqueue ${alvo.id}` };
     }
   } else {
@@ -2103,6 +2103,16 @@ export function estadoPr(pr, agora = new Date(), commit = buscar()) {
   return { ...e, ativo: ativoEm(e, agora), proximo, ignoradas };
 }
 
+/**
+ * Se uma marca no PR segura o primeiro da fila para `eu`: HOLD de qualquer um, CLAIMED de outra família ou, no pedido da
+ * fila própria, CLAIMED de outra sessão da família, que antes não podia pegar esse pedido (#5525, Gemini 4 Neon).
+ */
+export function marcaSeguraFila(m, eu, p) {
+  if (!m?.ativo) return false;
+  if (m.acao === "HOLD" || familia(m.por) !== familia(eu)) return true;
+  return m.acao === "CLAIMED" && filaPropria(p) && m.sessao !== sessaoAtual()?.id;
+}
+
 /** O identificador de uma decisão do dono (CP: PREFIXO-AAAAMMDD-HHMM-ASSUNTO; a hora pode vir sem preencher, "HHMM"). */
 export const ID_DONO = /^OWNER-\d{8}-(?:\d{4}|HHMM)-[A-Z0-9][A-Z0-9-]*$/;
 
@@ -2315,7 +2325,7 @@ async function main(argv) {
           const ps = pedidos(tipo);
           const agora = new Date(), c = cotas(agora);
           const vez = tipo === "fila"
-            ? (ps.some((p) => p.estado === "tomado") ? [] : ps.filter((p) => p.estado === "aberto").slice(0, 1).filter((p) => (p.familia !== familia(o.eu) || filaPropria(p)) && !devolvidoPara(p, o.eu) && !campo(p.texto, "Exclui").split(", ").includes(familia(o.eu)) && !revisoresDoHead(p.pr, p.sha).has(familia(o.eu)) && !(() => { const m = estadoPr(p.pr); return m.ativo && (m.acao === "HOLD" || familia(m.por) !== familia(o.eu)); })() && !vedadaNaVigia(p, o.eu)))
+            ? (ps.some((p) => p.estado === "tomado") ? [] : ps.filter((p) => p.estado === "aberto").slice(0, 1).filter((p) => (p.familia !== familia(o.eu) || filaPropria(p)) && !devolvidoPara(p, o.eu) && !campo(p.texto, "Exclui").split(", ").includes(familia(o.eu)) && !revisoresDoHead(p.pr, p.sha).has(familia(o.eu)) && !marcaSeguraFila(estadoPr(p.pr), o.eu, p) && !vedadaNaVigia(p, o.eu)))
             : ps.filter((p) => revisaoParaMim(p, o.eu, agora, c));
           abertos.push(...vez.map((p) => `${tipo} #${p.pr}`));
         }

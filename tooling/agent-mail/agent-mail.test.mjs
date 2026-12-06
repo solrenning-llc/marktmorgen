@@ -1372,6 +1372,19 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
   is("an explicit --exclude of the author's family holds on an own-queue request", Boolean(id74) && !/pegou/.test(r.out) && /excluído/.test(r.out), r.out);
   run(["cancel-enqueue", "--as", "Claude 2", id74 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // A CLAIMED of another Claude 2 session on the PR holds an own-queue request; the own-queue session's own CLAIMED does
+  // not (#5525, Gemini 4 Neon).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id76 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["claim-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("another Claude 2 session's CLAIMED holds an own-queue request", Boolean(id76) && !/pegou/.test(r.out) && /CLAIMED/.test(r.out), r.out);
+  run(["release-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  run(["claim-pr", "--as", "Claude 2", "--pr", "70"], { ...m70, ...own });
+  r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("and the own-queue session's own CLAIMED does not", /pegou/.test(r.out) && r.out.includes(id76 ?? "?"), r.out);
+  run(["release-pr", "--as", "Claude 2", "--pr", "70"], { ...m70, ...own });
+  run(["cancel-enqueue", "--as", "Claude 2", id76 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
   // A shallow clone: a request of another Claude 2 session, older than a boundary the own-queue session wrote, is not
   // taken as the own-queue session's (#5525, GPT-6.1 Terra).
   r = run(["request-enqueue", "--from", "Claude 2", "--pr", "71", "--sha", H71, "--text", "fila #71"], { ...m70, ...as("c2") });

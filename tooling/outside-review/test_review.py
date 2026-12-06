@@ -1054,6 +1054,55 @@ try:
     checkf("the results of a turn of 1,800 calls stay within the round's limit, every call answered",
            lambda: (len(res14), sum(len(x) for x in res14) <= review.MAX_ROUND_CHARS), (1_800, True))
 
+    print("corrections of the #5524 reviews (each check failed on the code before it)")
+    # A3 (Terra) and A7 (Gemini): a log that cannot be closed (a full disk) never stops the record or the clean-up.
+    class FailClose(io.StringIO):
+        name = "log"
+        def close(self):
+            if not getattr(self, "failed_once", False): self.failed_once = True; raise OSError(28, "No space left on device")
+            super().close()
+    review.open = lambda f, *k, **kw: FailClose() if str(f).endswith("-log.jsonl") else builtins.open(f, *k, **kw)
+    try: s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full95"))
+    finally: del review.open
+    rec = try_(lambda: json.load(open(os.path.join(tmp, "out/full95-run.json"))))
+    checkf("a log that cannot be closed leaves the record written, saying so, and the trees removed",
+           lambda: (rec["verdict"], "the log could not be closed" in rec["failure"], os.path.exists(os.path.join(tmp, "out/full95-trees"))),
+           ("CHANGES", True, False))
+    # A4 (Terra): a line longer than the size limit is read whole, in parts, every character once.
+    longline = ("ab\u00e9\u4e2d\U0001f600" * 30_000).encode("utf-8")   # 330,000 bytes, characters of 1 to 4 bytes
+    open(os.path.join(trees, "head/long1.txt"), "wb").write(b"first\n" + longline + b"\r\nlast\n")
+    def parts_of(path, line):
+        got, k = [], 1
+        while k < 20:
+            r = t.read_file(path, line, None, k); head_, _, body = r.partition("\n")
+            got.append(body.split("\n[line ")[0]); k += 1
+            if "continues: call again with line_part=" not in r: break
+        return got
+    pl = try_(lambda: parts_of("head/long1.txt", 2))
+    checkf("read_file reads a 330,000-byte line in parts of at most 50,000 bytes, every character whole and once",
+           lambda: (len(pl), "".join(pl).encode("utf-8") == longline, max(len(x.encode("utf-8")) for x in pl) <= review.PART_BYTES + 3), (7, True, True))
+    checkf("the cut row says how to read the line in parts", lambda: "line_part=1" in t.read_file("head/long1.txt", 2, 2), True)
+    checkf("search no longer says read_file shows a long line whole", lambda: "shows it whole" in t.search("ab", "head/long1.txt"), False)
+    os.remove(os.path.join(trees, "head/long1.txt"))
+    # A5 (Terra): bytes that are not UTF-8 are told apart from a U+FFFD written in the file.
+    open(os.path.join(trees, "head/bad1.txt"), "wb").write(b"x \xff y\nx \xef\xbf\xbd y\n")
+    checkf("read_file says which lines hold bytes that are not UTF-8", lambda: t.read_file("head/bad1.txt").split("\n")[-1],
+           "[bytes that are not valid UTF-8 are shown as U+FFFD, one per byte, on lines 1]")
+    checkf("search marks a row with bytes that are not UTF-8, and not one with U+FFFD written in it",
+           lambda: [x.endswith("one per byte]") for x in t.search("x ", "head/bad1.txt").split("\n")], [True, False])
+    os.remove(os.path.join(trees, "head/bad1.txt"))
+    # A6 (Terra): a lone CR that ends the file is shown; the CR of a CRLF line end is not.
+    open(os.path.join(trees, "head/cr2.txt"), "wb").write(b"a\r\nneedle\r")
+    checkf("read_file shows a lone CR at the end of the file", lambda: t.read_file("head/cr2.txt").split("\n")[1:3], ["1\ta", "2\tneedle\r"])
+    os.remove(os.path.join(trees, "head/cr2.txt"))
+    # A9 (Gemini): a reply ended abnormally with text and tool calls, after an answer asked again for its form, puts
+    # its text, which is the answer, into the conversation.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "1. MÉDIO lib/a.ts:1 the defect", "cost": 0.01},
+         {"text": "second partial", "calls": [{"name": "list_dir", "args": {"path": "head"}}], "finish": "content_filter", "cost": 0.01}], "full96"))
+    msgs = try_(lambda: json.load(open(os.path.join(tmp, "out/full96-messages.json"))))
+    checkf("the text of an abnormal reply with tool calls is the answer and the conversation's last message",
+           lambda: (s["ended"], open(os.path.join(tmp, "out/full96-answer.md"), encoding="utf-8").read(), msgs[-1]), ("stopped", "second partial", {"role": "assistant", "content": "second partial"}))
+
     print("the arguments")
     err = io.StringIO()
     with contextlib.redirect_stderr(err):

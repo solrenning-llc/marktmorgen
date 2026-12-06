@@ -16,9 +16,13 @@ The tool `search` returns every matching line, as `<file>:<line number>:<text>`,
 was cut. It reads the output of `git grep` as bytes, a piece at a time, and stops `git grep` at the size limit or after
 120 seconds, so a search takes no more memory than the result it shows. A file name is read whole, even with `:` or a
 line break in it; a name that is not UTF-8 is read as `list_dir` reads it, so it opens that very file; a lone CR stays
-in its line, and a CR that ends a line (CRLF) is not shown. No setting outside the call shapes its output: no system or
-user configuration, and no repository above the trees. `read_file` also reads a file a piece at a time and keeps only
-the lines asked for, with the same line ends. The results of the tools called in one turn, refusals included, are kept within that
+in its line, and a CR that ends a matching line is not shown (`git grep` ends every line it prints with LF, so a CRLF
+line and a last line ending in a lone CR look the same there). A matching line is cut at 1,500 characters. No setting
+outside the call shapes its output: no system or user configuration, and no repository above the trees. `read_file`
+also reads a file a piece at a time and keeps only the lines asked for, with the same line ends, except that it shows a
+lone CR at the end of the file; a line longer than its 60,000 characters is read whole with `line_part`, in parts of at
+most 50,000 bytes, each moved to whole characters, so every character is shown once. In both tools, a byte that is not
+UTF-8 is shown as U+FFFD, and the result says where, so it is never mistaken for a U+FFFD written in the file. The results of the tools called in one turn, refusals included, are kept within that
 turn's limit: room is kept for a short refusal of each call after the one being answered; a result that would pass what
 is left is cut on a line boundary and says so; and every call after a cut one, or with no room left, is refused without
 running its tool. In a turn with so many calls that their refusals alone would pass the limit (more than about 1,785),
@@ -34,6 +38,20 @@ the refusals that do not fit are left empty.
   without this file.
 - `test_review.py` holds the program's tests. They replay canned replies (`--fake`) on a throwaway git repository, so
   no API is called. CI runs them through `tests/outside-review-tool.test.ts`.
+
+## The conditions of use
+
+The program is made to be run by one session, in that session's own environment, and is reviewed under these
+conditions (the requests to the reviewers say so, RA (c)):
+- one run per label, with an output folder (`--out`) and a trees folder that only that session writes: no other process
+  makes, changes, links or removes a file there during a run;
+- no environment variable set to mislead it, such as `GIT_DIR` pointing at another repository;
+- the git repository (`--git`) is the session's own clone.
+
+Within them, all that comes from outside is still hostile: the reviewed PR (its files, their names, its commits, its
+diffs and its texts) and the API's replies. A full disk, a file that cannot be written, a failed call and an
+interrupted run are within them too. A scenario that only happens outside these conditions is not a defect of the
+program.
 
 ## The key
 
@@ -106,6 +124,9 @@ is already there, the run is refused, and a new run takes a new `--label`.
   file there after the run's check, or the disk is full), the record names it in `failure`, and if it is the answer
   file, the record holds the answer in `answer_text`, which `publish.py` then publishes; a file already there is never
   written over.
+
+A log that cannot be closed (its last lines could not be written: a full disk) does not stop the record either: the
+trees are removed, the record is written, and `failure` says the log may lack its last lines.
 
 A run that failed (an API error, a refused key, empty replies, an unexpected error) still writes its record, with
 `ended: failed`, the reason in `failure`, and the turns and requests for the form it had counted. If the reviewer wrote an answer before the failure, the last one is kept as

@@ -48,6 +48,7 @@ TREE_NAMES = ("head", "base")
 MAX_TOOL_CHARS = 60_000      # one result
 MAX_ROUND_CHARS = 150_000    # all the results of one round
 MAX_LINE_CHARS = 1_500       # one matching line of a search
+PART_BYTES = 50_000          # one part of a line read with read_file's line_part
 SEARCH_SECONDS = 120         # one search
 BLOCKS = ("SUAS REVISÕES", "RESPOSTA DO AUTOR", "DIFF DO PR", "DIFF DA CORREÇÃO")
 # A count has at most six digits: a longer one is out of form, never read as a number.
@@ -187,22 +188,43 @@ def write_tree(repo, sha, target, created=None):
 
 
 class _Reader:
-    """Reads a pipe a piece at a time: until(delim) gives (the bytes before delim, whether they were cut), keeping at most
-    keep bytes and dropping the rest up to delim, or None at the end of the output with no delim (left then says
-    whether some bytes came before that end, and rest holds them, as until would have given them)."""
+    """Reads a pipe a piece at a time: until(delim) gives (the bytes before delim, whether they were cut), skipping the
+    first skip bytes, keeping at most keep bytes after them and dropping the rest up to delim, or None at the end of the
+    output with no delim (left then says whether some bytes came before that end, and rest holds them, as until would
+    have given them). total then holds how many bytes came before delim (or the end), and last the last of them."""
     def __init__(self, f): self.f, self.buf, self.left = f, bytearray(), False
 
-    def until(self, delim, keep=None):
-        kept, cut = bytearray(), False
+    def until(self, delim, keep=None, skip=0):
+        kept, cut, seen, last = bytearray(), False, 0, None
         while True:
             i = self.buf.find(delim)
             part = self.buf if i < 0 else self.buf[:i]
-            room = len(part) if keep is None else max(0, keep - len(kept))
-            kept += part[:room]; cut = cut or len(part) > room
-            if i >= 0: del self.buf[:i + 1]; return bytes(kept), cut
+            if part: last = part[-1]
+            lo = min(len(part), max(0, skip - seen))   # the bytes of this piece still skipped
+            room = len(part) - lo if keep is None else max(0, keep - len(kept))
+            kept += part[lo:lo + room]; cut = cut or len(part) - lo > room
+            seen += len(part)
+            if i >= 0: del self.buf[:i + 1]; self.total, self.last = seen, last; return bytes(kept), cut
             self.buf = bytearray(); chunk = self.f.read1(65536) if hasattr(self.f, "read1") else self.f.read(65536)
-            if not chunk: self.left, self.rest = bool(kept), (bytes(kept), cut); return None
+            if not chunk:
+                self.left, self.rest, self.total, self.last = seen > 0, (bytes(kept), cut), seen, last; return None
             self.buf += chunk
+
+
+# Bytes that are not UTF-8 are decoded one per byte, as lone surrogates (surrogateescape), so that after a text is cut
+# to what a tool shows, the tool knows whether what it shows had any; each is then shown as U+FFFD.
+_NOT_UTF8 = re.compile("[\udc80-\udcff]")
+
+
+def _shown(text):
+    """The text as a tool shows it, and whether it held bytes that are not UTF-8 (each now shown as U+FFFD)."""
+    return _NOT_UTF8.sub("\ufffd", text), _NOT_UTF8.search(text) is not None
+
+
+def _lines_note(lines):
+    if not lines: return ""
+    some = ", ".join(map(str, lines[:50])) + (f" and {len(lines) - 50} more" if len(lines) > 50 else "")
+    return f"\n[bytes that are not valid UTF-8 are shown as U+FFFD, one per byte, on lines {some}]"
 
 
 class Tools:
@@ -225,13 +247,14 @@ class Tools:
 
     # Every result is cut on a line boundary and says what it left out, so a cut is never read as the end of a file,
     # of a folder or of the matches.
-    def read_file(self, path, start_line=1, end_line=None):
+    def read_file(self, path, start_line=1, end_line=None, line_part=None):
         p = self.inside(path)
         if os.path.isdir(p): return f"error: {path} is a directory; use list_dir"
+        s = max(1, int(start_line or 1))
+        if line_part is not None: return self.read_part(path, p, s, max(1, int(line_part)))
         # The file is read a piece at a time, never whole: only the lines asked for are kept, each cut at the size limit,
         # and the others are only counted. Lines end at LF alone, as in the diff and in search: a lone CR stays in its
-        # line, and a CR that ends a line (CRLF) is not shown.
-        s = max(1, int(start_line or 1))
+        # line, even at the end of the file, and a CR followed by the LF that ends a line (CRLF) is not shown.
         want = int(end_line) if end_line else s + 399
         kept, count, held = {}, 0, 0   # held: the bytes kept, which stop past what the size limit could show
         with open(p, "rb") as f:
@@ -246,22 +269,56 @@ class Tools:
                 count += 1
                 # Each kept line counts its bytes and the characters its row adds (number, tab, line break), so even empty
                 # lines stop being kept once the rows could not fit: a row has at least a quarter as many characters.
-                if s <= count <= want and held <= MAX_TOOL_CHARS * 4: kept[count] = got; held += len(got[0]) + len(str(count)) + 2
+                if s <= count <= want and held <= MAX_TOOL_CHARS * 4:
+                    kept[count] = got[0].removesuffix(b"\r") if not got[1] else got[0], got[1]; held += len(got[0]) + len(str(count)) + 2
         e = min(count, want)
         if e < s: return f"{path} has {count} lines; lines {s}-{e} is an empty range"
-        out, used, last = [], 0, s - 1
+        out, used, last, bad = [], 0, s - 1, []
         for i in range(s, e + 1):
             if i not in kept: break   # past the bytes kept: more than the size limit, so the note says where to go on
             raw, cut = kept[i]
-            text = raw.removesuffix(b"\r").decode("utf-8", "replace")
-            row = f"{i}\t{text}"
+            row = f"{i}\t{raw.decode('utf-8', 'surrogateescape')}"
             if out and used + len(row) + 1 > MAX_TOOL_CHARS: break
-            if len(row) > MAX_TOOL_CHARS or cut:
-                row = row[:MAX_TOOL_CHARS] + f" [line {i} cut at 60,000 characters: the rest of this line was not returned and this tool cannot show it; search can find text in it]"
+            long = len(row) > MAX_TOOL_CHARS or cut
+            # The row is cut before it is shown, so the bytes of a character cut at the end of what was kept never show.
+            row, odd = _shown(row[:MAX_TOOL_CHARS])
+            if odd: bad.append(i)
+            if long: row += f" [line {i} cut at 60,000 characters: read it in parts with start_line={i} and line_part=1, 2, ...]"
             out.append(row); used += len(row) + 1; last = i
         note = "" if last == e else f"\n[cut at the size limit: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]"
         if last == e and e < count and not end_line: note = f"\n[the file continues: {count - e} more lines, from start_line={e + 1}]"
-        return f"{path} lines {s}-{last} of {count}\n" + "\n".join(out) + note
+        return f"{path} lines {s}-{last} of {count}\n" + "\n".join(out) + note + _lines_note(bad)
+
+    def read_part(self, path, p, s, k):
+        """Part k of line s: its bytes from (k - 1) * PART_BYTES, at most PART_BYTES of them, moved to whole characters."""
+        skip = (k - 1) * PART_BYTES
+        with open(p, "rb") as f:
+            rd, count = _Reader(f), 0
+            while True:
+                count += 1
+                here = count == s
+                got = rd.until(b"\n", PART_BYTES + 3 if here else 0, skip if here else 0)
+                lf = got is not None
+                if not lf: got = rd.rest
+                if here: break
+                if not lf: return f"{path} has {count} lines; line {s} does not exist"
+        # The CR of a CRLF line end is not part of the line, as read_file shows it; a lone CR at the end of the file is.
+        size = rd.total - (1 if lf and rd.last == 0x0D else 0)
+        parts = max(1, -(-size // PART_BYTES))
+        if k > parts: return f"{path} line {s} has {size} bytes, in {parts} parts of at most {PART_BYTES:,} bytes; part {k} does not exist"
+        data = got[0][:max(0, size - skip)]
+        # A part starts after the UTF-8 continuation bytes at its start, which end the last character of the part before,
+        # and ends after the continuation bytes that end its own last character: at most 3 each way, so every character
+        # is shown whole, in exactly one part.
+        cont = lambda b: 0x80 <= b <= 0xBF
+        a = 0
+        while k > 1 and a < 3 and a < len(data) and cont(data[a]): a += 1
+        end = min(PART_BYTES, len(data))
+        while end < len(data) and end - PART_BYTES < 3 and cont(data[end]): end += 1
+        text, odd = _shown(data[a:end].decode("utf-8", "surrogateescape"))
+        more = f"\n[line {s} continues: call again with line_part={k + 1}]" if k < parts else ""
+        return (f"{path} line {s}, part {k} of {parts}: bytes {skip + a + 1}-{skip + end} of {size}\n{text}{more}"
+                + (_lines_note([s]) if odd else ""))
 
     def search(self, pattern, path_glob="head/"):
         glob = path_glob or "head/"
@@ -277,7 +334,9 @@ class Tools:
         # huge output takes no more memory or time than the result it shows; git grep is then stopped. -z ends the file
         # name and the line number with a NUL, so a name holding ":" or a line break is read whole, and no line break is
         # translated: a lone CR stays in its line. A name that is not UTF-8 is read as list_dir reads it (a lone
-        # surrogate), so the name, sent back, opens that very file. A CR that ends the line (a CRLF file) is not shown.
+        # surrogate), so the name, sent back, opens that very file. A CR that ends a matching line is not shown: git grep
+        # ends every line it prints with LF, so a CRLF line and a last line ending in a lone CR look the same; read_file
+        # tells them apart.
         with tempfile.TemporaryFile() as err:
             # No setting outside the call shapes the output: no system or user configuration (no HOME), no repository
             # above the trees (the ceiling stops the search for one), and no color or column whatever is set.
@@ -300,9 +359,12 @@ class Tools:
                         if (name is None and not rd.left) or late: break
                         raise ValueError("git grep ended in the middle of a matching line")
                     if not num[0].isdigit(): raise ValueError("git grep gave a matching line out of its form")
-                    text, cut = line[0].removesuffix(b"\r").decode("utf-8", "replace"), line[1]
+                    text, cut = line[0].removesuffix(b"\r").decode("utf-8", "surrogateescape"), line[1]
                     if len(text) > MAX_LINE_CHARS: text, cut = text[:MAX_LINE_CHARS], True
-                    row = f"{name[0].decode('utf-8', 'surrogateescape')}:{num[0].decode()}:{text}" + (" [long line cut: read_file shows it whole]" if cut else "")
+                    text, odd = _shown(text)   # cut first, so the bytes of a character cut at the end never show
+                    row = (f"{name[0].decode('utf-8', 'surrogateescape')}:{num[0].decode()}:{text}"
+                           + (" [long line cut at 1,500 characters: read_file shows more of it]" if cut else "")
+                           + (" [bytes that are not valid UTF-8 are shown as U+FFFD, one per byte]" if odd else ""))
                     if used + len(row) + 1 > MAX_TOOL_CHARS - 1_000: more = True; break
                     out.append(row); used += len(row) + 1
             finally:
@@ -333,8 +395,8 @@ class Tools:
 
     def declarations(self):
         return [{"type": "function", "function": d} for d in [
-            {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + self.head_is + ") or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue.",
-             "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}},
+            {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + self.head_is + ") or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue. With line_part, only line start_line is read, in parts of at most 50,000 bytes: line_part=1 is the first part, 2 the next, and so on (for a line too long to show whole).",
+             "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "line_part": {"type": "integer"}}, "required": ["path"]}},
             {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. Every matching line is returned, as file:line:text. A long result is cut at the size limit and says so; narrow the pattern or the path_glob to see the rest.",
              "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},
             {"name": "list_dir", "description": "List a directory, 800 entries at a time. The path starts with head/ or base/. contains keeps only the names that contain that text (useful in large folders such as head/tests); start is the number of the first entry to return.",
@@ -733,8 +795,10 @@ class Run:
             # A reply the API ended for an abnormal reason (a content filter, an error) ends the run at once, even an
             # empty one: it is never asked again, so a later answer cannot make the run look ended by itself.
             if not last and r["finish"] not in NORMAL_ENDS:
-                # An empty one leaves the last answer the reviewer wrote, if any, as the answer, still not counted.
-                self.finish = r["finish"]; final = r["text"] if r["text"].strip() else self.last_text; ended = "stopped"; break
+                # An empty one leaves the last answer the reviewer wrote, if any, as the answer, still not counted. Its text,
+                # even one that came with tool calls, is the answer then, and so goes into the conversation.
+                if r["text"].strip(): self.last_text, self.last_in_messages = r["text"], False
+                self.finish = r["finish"]; final = self.last_text; ended = "stopped"; break
             if empty(r):
                 empties += 1; continue
             empties = 0
@@ -841,7 +905,9 @@ def main(argv=None):
     except BaseException as e:
         if run is None or not run.called:
             # Nothing was sent: what this run made is removed, and the label is given back.
-            if len(made) == 3: log.close()
+            if len(made) == 3:
+                try: log.close()
+                except Exception: pass   # the original error is the one raised; what the run made is removed anyway
             if trees_made: shutil.rmtree(trees, ignore_errors=True)
             for p in made:
                 try: os.remove(p)
@@ -854,7 +920,10 @@ def main(argv=None):
         failure = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
         # What the loop had counted is kept: the turns, the forced conclusion, the requests for the form.
         final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", run.finish, run.turn, run.forced, run.nudges, run.asked_again
-    log.close()
+    # A log that cannot be closed (its last lines could not be written: a full disk) never stops the record: the trees
+    # are still removed and the record is still written, and it says the log is incomplete.
+    try: log.close()
+    except Exception as e: failure = (failure + "; " if failure else "") + f"the log could not be closed, so it may lack its last lines: {type(e).__name__}: {e}"
     shutil.rmtree(trees, ignore_errors=True)
     final = whole(final)
     # The final answer is added to the conversation unless this very answer is already in it (the loop adds the answer it

@@ -262,13 +262,19 @@ is("DC points at the third slice", /> \*\*Atualização RA, 05\/12\/2026:\*\*[^\
 part("the two texts are held whole: no sentence can leave or change unseen");
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const PINS: ReadonlyArray<readonly [string, string, string]> = [
-  [FULL, full, "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b"],
-  [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
+  [FULL, full, "01ca9ed324b1bab58b8d226c30b7b511366ffef1e0400f52d65fce3e553fa0d4"],
+  [CONFERENCE, conference, "698e7233019fca5e8b9937d6a33825ff7c8c740f8025237b988466fecaf351fc"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
-  [FULL_TESTS, fullTests, "a2f9f9a2934fa8433383210300a690092ae0d10e76b8503049ec484a5a5b584f"],
-  [CONFERENCE_TESTS, conferenceTests, "38b25f52175eaba7a7a6e87f695d10ca1d96a49b06ee6f67ea18f9bf63d69cd6"],
+  [FULL_TESTS, fullTests, "0c2db380e1898c6dc36fbe58a763b2f11175726e0fc084eba9736bb714f35e13"],
+  [CONFERENCE_TESTS, conferenceTests, "f9c1aafedf732b48e727ff312cfe25a9d0a92309bc25d6c0ea539b048835d9e2"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
+const CONDITIONS = "nas condições de uso escritas no README.md dessa pasta: ele é rodado por uma única sessão, no ambiente dela, com um rótulo por execução";
+is("the four requests carry the review program's conditions of use, and its README writes them (owner, 06/12/2026)",
+  [full, conference, fullTests, conferenceTests].map((t) => t.includes(CONDITIONS)).concat(
+    readFileSync("tooling/outside-review/README.md", "utf8").includes("## The conditions of use"),
+    ra.includes("os quatro pedidos de (c) e de (e) passaram a trazer as condições de uso do programa de revisão")),
+  [true, true, true, true, true, true]);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";
 is("a request that loses a sentence no other check names is caught by its SHA-256",
   [full.includes(SAME_VERDICT), sha256(full.replace(SAME_VERDICT, "")) === PINS[0][2]], [true, false]);

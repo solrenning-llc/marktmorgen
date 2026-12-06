@@ -28,8 +28,11 @@ import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, s
 
 # Run as a script, the program reads its own file once and runs those very bytes, so the code that runs is the code its
 # SHA-256 names, even if the file changed between Python's load and this read.
+# A version of the file that would not record the SHA-256 of the bytes it runs is refused, never run.
 if __name__ == "__main__" and "_PROGRAM_BYTES" not in globals():
     _bytes = open(os.path.abspath(__file__), "rb").read()
+    if b'PROGRAM_SHA256 = sha256(globals()["_PROGRAM_BYTES"] if "_PROGRAM_BYTES" in globals()' not in _bytes:
+        raise SystemExit("review.py changed after Python loaded it, to a version that does not record the bytes it runs: run it again")
     exec(compile(_bytes, os.path.abspath(__file__), "exec"),
          {"__name__": "__main__", "__file__": __file__, "__builtins__": __builtins__, "_PROGRAM_BYTES": _bytes})
     raise SystemExit(0)
@@ -91,7 +94,8 @@ def diff(repo, a, b):
     differ", and a text file in full. Bytes that are not UTF-8 are shown as U+FFFD, and a note at the end says so."""
     info = git(repo, "rev-parse", "--git-path", "info/attributes").strip()
     info = info if os.path.isabs(info) else os.path.join(repo, info)
-    if os.path.isfile(info) and open(info, "rb").read().strip():
+    # Only a line that sets something counts: blank lines and comments set no attribute.
+    if os.path.isfile(info) and any(l.strip() and not l.strip().startswith(b"#") for l in open(info, "rb").read().splitlines()):
         raise SystemExit(f"{info} sets git attributes in this repository: the diff would follow them; remove it or use a clean clone")
     raw = subprocess.run([GIT, "-c", "core.attributesFile=/dev/null", f"--attr-source={EMPTY_TREE}", "diff", "--no-ext-diff",
                           "--no-textconv", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", a, b],
@@ -106,33 +110,32 @@ def diff(repo, a, b):
 def make_trees(repo, head, base, dest, reviewed=None):
     """head/ and base/ under dest, and revisado/ when reviewed is given, each the repository at that commit, every
     tracked file as committed (no .git folder). A folder already there is refused, never removed."""
-    # On a failure, every copy this call made is removed, and dest if this call made it and it is left empty; a folder
-    # that already existed is never removed (write_tree refuses it).
-    made, dest_new = [], not os.path.lexists(dest)
+    # On a failure, only what this call made is removed: each copy whose folder it created (write_tree says so the moment
+    # it creates it), and dest if it created dest. A folder made by anyone else, even at the same moment, is never removed.
+    made, dest_made = [], False
     try:
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        try: os.mkdir(dest); dest_made = True
+        except FileExistsError: pass
         for name, sha in (("head", head), ("base", base)) + ((("revisado", reviewed),) if reviewed else ()):
-            target = os.path.join(dest, name)
-            try: write_tree(repo, sha, target)
-            except BaseException as e:
-                if not getattr(e, "existed", False): made.append(target)
-                raise
-            made.append(target)
+            write_tree(repo, sha, os.path.join(dest, name), made)
     except BaseException:
         for t in made: shutil.rmtree(t, ignore_errors=True)
-        if dest_new:
+        if dest_made:
             try: os.rmdir(dest)
             except OSError: pass
         raise
 
 
-def write_tree(repo, sha, target):
+def write_tree(repo, sha, target, created=None):
     """The commit's tree, read from git's objects, so .gitattributes (export-ignore, export-subst, filters) changes
     nothing: every tracked file, byte for byte, with its executable bit; a link stays a link if it stays inside the tree;
-    a submodule is an empty folder."""
+    a submodule is an empty folder. The folder is added to created the moment it is made, so a caller removes only it."""
     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
     try: os.mkdir(target)   # one step: a folder already there, even one made by another run at this moment, is refused
     except FileExistsError:
         e = ValueError(f"{target} already exists: it is never removed or mixed into"); e.existed = True; raise e
+    if created is not None: created.append(target)
     root = os.path.realpath(target)
     listing = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", sha], cwd=repo, capture_output=True, check=True).stdout
     entries = []
@@ -369,6 +372,7 @@ class Run:
         self.last_text = ""   # the last answer the reviewer wrote (text with no tool call), kept if the run fails after it
         self.last_in_messages = False   # whether that answer is already in the conversation (asked for again)
         self.cost_unknown = False   # a call was paid for but its cost was never read: the total is then a lower bound
+        self.called = False   # whether a request was ever about to be sent: before it, a failure leaves nothing to record
         # The loop's own counts live here, so a run that fails keeps them in its record.
         self.turn, self.forced, self.nudges, self.asked_again, self.finish = 0, False, 0, [], None
         self.messages = [{"role": "user", "content": request}]
@@ -402,15 +406,24 @@ class Run:
         if tool_choice: body["tool_choice"] = tool_choice
         req = urllib.request.Request(URL, data=json.dumps(body).encode(),
                                      headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
-        slots, order, reasoning, done = {}, [], [], False
+        slots, order, reasoning, state = {}, [], [], {"done": False}
         active, by_id, active_r = {}, {}, {}
 
         def fill():
             r["calls"] = [slots[k] for k in order]; r["reasoning"] = list(reasoning)
-        with urllib.request.urlopen(req, timeout=1800) as resp:
+        # Whatever stops the reading, what came is put in r first (fill), so the caller sees every generation datum.
+        try: self._read(urllib.request.urlopen(req, timeout=1800), r, fill, slots, order, reasoning, active, by_id, active_r, state)
+        finally: fill()
+        # A stream that stopped with neither its end mark nor an end reason was cut on the way, not finished.
+        if not (state["done"] or r["finish"]): raise RuntimeError("the stream ended before its end")
+        return r
+
+    @staticmethod
+    def _read(opened, r, fill, slots, order, reasoning, active, by_id, active_r, state):
+        with opened as resp:
             for raw in resp:
                 line = raw.decode("utf-8", "replace").strip()
-                if line == "data: [DONE]": done = True; continue
+                if line == "data: [DONE]": state["done"] = True; continue
                 if not line or line.startswith(":"): continue
                 if not line.startswith("data:"):
                     r["odd"] = r["odd"] or line[:300]; continue
@@ -461,10 +474,6 @@ class Run:
                         slot["name"] = fn.get("name") or slot["name"]
                         slot["args"] += fn.get("arguments") or ""
                     fill()
-        fill()
-        # A stream that stopped with neither its end mark nor an end reason was cut on the way, not finished.
-        if not (done or r["finish"]): raise RuntimeError("the stream ended before its end")
-        return r
 
     def account(self, r, turn, tool_choice, note=None):
         # The call is recorded first (its id, who served it, the log line), so a reply that stops the run below is still
@@ -504,6 +513,7 @@ class Run:
         last = None
         for attempt in range(len(WAITS) + 1):
             r = self.new_reply()
+            self.called = True
             try:
                 r = self._call(tool_choice, r)
                 self.account(r, turn, tool_choice, note=None if (r["text"].strip() or r["calls"]) else "empty reply")
@@ -514,6 +524,9 @@ class Run:
                 detail = e.read()[:600].decode("utf-8", "replace")
                 if e.code not in (408, 429) and e.code < 500: raise SystemExit(f"HTTP {e.code}: {detail}")
                 last = f"HTTP {e.code}: {detail[:200]}"
+                # A timeout or a server error may come after the provider started, and billed, a generation that a proxy
+                # then lost: its cost, if any, was never read. A 429 refuses the request before any generation.
+                if e.code != 429: self.cost_unknown = True
             except (OSError, RuntimeError, http.client.HTTPException, ValueError) as e:
                 last = f"{type(e).__name__}: {str(e)[:200]}"
                 if self.has_data(r): return self.cut(r, turn, tool_choice, last)
@@ -681,7 +694,8 @@ def main(argv=None):
     # one started at the same moment, is refused before it writes anything.
     try: os.close(os.open(out + "-run.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
     except FileExistsError: raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
-    made, trees_made = [out + "-run.json"], False
+    made, trees_made, run, interrupt = [out + "-run.json"], False, None, None
+    start = time.time()
     try:
         make_trees(a.git, a.head, a.base, trees)
         trees_made = True
@@ -689,32 +703,30 @@ def main(argv=None):
             made.append(f.name); f.write(request)
         log = open(out + "-log.jsonl", "x", encoding="utf-8"); made.append(log.name)
         run = Run(a, request, Tools(trees, head_is), log, fake)
-    except BaseException:
-        # Nothing ran: what this run made is removed, and the label is given back.
-        if len(made) == 3: log.close()
-        if trees_made: shutil.rmtree(trees, ignore_errors=True)
-        for p in made:
-            try: os.remove(p)
-            except OSError: pass
-        raise
-    start = time.time()
-    with log:
-        failure, final = None, ""
-        try:
-            final, ended, finish, turn, forced, nudges, asked_again = run.loop(conclude, first)
-        except (SystemExit, Exception) as e:
-            # A run that failed (an API error, a refused key, empty replies, an unexpected error) is still recorded and
-            # published, with the reason (RA (c)); the last answer the reviewer wrote before the failure, if any, is kept
-            # and published as its text.
-            failure = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
-            # What the loop had counted is kept: the turns, the forced conclusion, the requests for the form.
-            final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", run.finish, run.turn, run.forced, run.nudges, run.asked_again
-        finally:
-            # The final answer is added to the conversation unless this very answer is already in it (the loop adds the
-            # answer it ends with, and an answer asked for again is in it); an earlier answer with the same words does not count.
-            shutil.rmtree(trees, ignore_errors=True)
-            with open(out + "-messages.json", "x", encoding="utf-8") as f:
-                json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []), f, ensure_ascii=False)
+        final, ended, finish, turn, forced, nudges, asked_again = run.loop(conclude, first)
+        failure = None
+    except BaseException as e:
+        if run is None or not run.called:
+            # Nothing was sent: what this run made is removed, and the label is given back.
+            if len(made) == 3: log.close()
+            if trees_made: shutil.rmtree(trees, ignore_errors=True)
+            for p in made:
+                try: os.remove(p)
+                except OSError: pass
+            raise
+        # A run that failed after a request was sent (an API error, a refused key, empty replies, an unexpected error,
+        # an interruption) is still recorded and published, with the reason (RA (c)); the last answer the reviewer wrote
+        # before the failure, if any, is kept and published as its text. An interruption is raised again once recorded.
+        if not isinstance(e, (SystemExit, Exception)): interrupt = e
+        failure = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
+        # What the loop had counted is kept: the turns, the forced conclusion, the requests for the form.
+        final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", run.finish, run.turn, run.forced, run.nudges, run.asked_again
+    log.close()
+    shutil.rmtree(trees, ignore_errors=True)
+    # The final answer is added to the conversation unless this very answer is already in it (the loop adds the answer it
+    # ends with, and an answer asked for again is in it); an earlier answer with the same words does not count.
+    with open(out + "-messages.json", "x", encoding="utf-8") as f:
+        json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []), f, ensure_ascii=False)
     with open(out + "-answer.md", "x", encoding="utf-8", newline="") as f: f.write(final)   # its SHA-256 is of these exact bytes
     fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
     try:
@@ -742,8 +754,9 @@ def main(argv=None):
                "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
                "program_sha256": PROGRAM_SHA256, "program_changed_during_run": program_now != PROGRAM_SHA256, "fake": bool(a.fake),
                "generations": run.gens, **run.tot, "cost_complete": not run.cost_unknown}
-    json.dump(summary, open(out + "-run.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    with open(out + "-run.json", "w", encoding="utf-8") as f: json.dump(summary, f, ensure_ascii=False, indent=1)
     print(json.dumps({k: summary[k] for k in ("label", "turns", "ended", "secs", "format", "verdict", "findings", "preexisting", "cost")}))
+    if interrupt is not None: raise interrupt
     return summary
 
 

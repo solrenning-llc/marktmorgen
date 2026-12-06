@@ -8,7 +8,7 @@ a tracked `node_modules/` is read like any other folder, and `.git` never. The d
 attribute and no user or system setting: no external diff, no text conversion, and git decides by the content alone,
 so a file with a NUL byte is shown as `Binary files ... differ` and a text file in full. Bytes that are not UTF-8 are
 shown as U+FFFD, with a note at the end of the diff. A repository whose own `info/attributes` sets any attribute is
-refused.
+refused; one with only blank lines and comments there is not.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them.
@@ -87,11 +87,15 @@ The label is taken when the run starts: `<label>-run.json` is created at once, s
 refused before it writes anything; a failure before the first call removes what the run made and gives the label back.
 A stream that breaks, or ends with neither its end mark nor an end reason, after some generation data came was, or may
 have been, paid for, so it is never sent again: it is recorded as a cut empty reply, with its cost; if its cost never
-came, the run stops. A request that broke before any data came is tried again, but the provider may have started it,
-and billed it, without the program knowing. In both cases the record says the cost is incomplete
-(`cost_complete: false`), and the published record shows the sum as a lower bound. A failed run records the end reason
-of its last call. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
-record is of the code that ran; the record also says if the file changed during the run.
+came, the run stops. A request that broke before any data came, or was answered with a timeout (408) or a server error
+(5xx), is tried again, but the provider may have started it, and billed it, without the program knowing; a 429 refuses
+the request before any generation. When a cost was never read (a reply that came without it, or a request tried again
+for any of those reasons), the record says the cost may be incomplete (`cost_complete: false`), and the published record
+shows the sum as a lower bound; a cut reply whose cost came is counted, and the cost stays complete. A failed run, or one
+interrupted after its first request, is recorded, with the end reason of its last call; one interrupted before its first
+request leaves nothing behind. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
+record is of the code that ran; a file that changed, before that read, to a version that would not record this is refused.
+The record also says if the file changed during the run.
 
 ```bash
 python3 -I tooling/outside-review/publish.py <folder> <label> "GPT-6.1 Terra (OpenAI)" "Claude 2, sessão \"revisores\""

@@ -1,6 +1,6 @@
 # Tests of review.py and publish.py. They call no API: every run replays canned replies (--fake), on a throwaway git
 # repository. Run with `python3 tooling/outside-review/test_review.py`; tests/outside-review-tool.test.ts runs it in CI.
-import contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile
+import contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile, urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -480,7 +480,7 @@ try:
     paths = try_(lambda: publish.build(os.path.join(tmp, "out"), "full26", "x (y)", "z"))
     checkf("an unknown cost is published as such", lambda: "a soma pode não ter o custo de pelo menos uma chamada, que não foi lido" in open(paths[-1], encoding="utf-8").read(), True)
 
-    print("corrections of the #5520 conferences (each check failed before its correction)")
+    print("corrections of the #5520 conferences (each check failed before its correction, except the one marked as kept behavior)")
     # A2 (Terra) and N1 (Gemini): a reply that breaks in an unexpected way, or on a permanent error, after a generation
     # began is recorded, its unknown cost said, and the failure keeps its own reason.
     r_, got = over_network([[paid[0], TypeError("odd piece")]], lambda r: raises(lambda: r.call(1)))
@@ -524,7 +524,7 @@ try:
     open(os.path.join(arepo, "bin.dat"), "wb").write(b"\x00\x01\x03"); ga("commit", "-qam", "5"); c5 = ga("rev-parse", "HEAD")
     checkf("a binary file is shown as binary", lambda: "Binary files a/bin.dat and b/bin.dat differ" in review.diff(arepo, c4, c5), True)
     checkf("a diff with bytes that are not UTF-8 says so", lambda: review.diff(arepo, c2, c3).endswith("as linhas com esse caractere não são exatas]\n"), True)
-    checkf("a text file under a -diff attribute is still shown as text", lambda: "+two" in review.diff(arepo, c1, c2), True)
+    checkf("a text file under a -diff attribute is still shown as text (kept behavior: this one passed before too)", lambda: "+two" in review.diff(arepo, c1, c2), True)
     info_ = os.path.join(arepo, ".git/info/attributes"); os.makedirs(os.path.dirname(info_), exist_ok=True)
     open(info_, "w").write("*.ts diff=custom\n")
     checkf("a repository whose own attributes file sets any is refused", lambda: "sets git attributes" in (raises(lambda: review.diff(arepo, c1, c2)) or ""), True)
@@ -547,6 +547,63 @@ try:
     finally: sys.argv = argv_
     rec = try_(lambda: json.load(open(os.path.join(tmp, "out/full34-run.json"))))
     checkf("the recorded SHA-256 is of the code that ran", lambda: (rec["effort"], rec["program_sha256"] == hashlib.sha256(changed.encode("utf-8")).hexdigest()), ("probe", True))
+
+    print("corrections of the second conferences of #5520 (each check failed before its correction, except the one marked as kept behavior)")
+    # A2 (Terra): a reply that brought only reasoning before a malformed piece is still seen, and its cost said unknown.
+    rpieces = line_({"choices": [{"delta": {"reasoning_details": [{"type": "reasoning.text", "text": "t", "index": 0}, {"type": "reasoning.text", "text": "u", "index": [1]}]}}]})
+    r_, got = over_network([[rpieces]], lambda r: raises(lambda: r.call(1)))
+    checkf("reasoning that came before a malformed piece is recorded, its cost unknown", lambda: (r_.cost_unknown, "cost of this call is unknown" in (got or "")), (True, True))
+    # N8 (Terra): a timeout or a server error tried again may hide a billed generation; a 429 does not.
+    e502 = lambda: urllib.error.HTTPError("u", 502, "bad gateway", {}, io.BytesIO(b"x"))
+    e429 = lambda: urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO(b"x"))
+    r_, got = over_network([e502(), list(good_stream)], lambda r: r.call(1))
+    checkf("a server error tried again makes the cost possibly incomplete", lambda: (got["text"], r_.retries, r_.cost_unknown), ("done", 1, True))
+    r_, got = over_network([e429(), list(good_stream)], lambda r: r.call(1))
+    checkf("a 429 tried again leaves the cost complete (kept behavior: this one passed before too)", lambda: (got["text"], r_.retries, r_.cost_unknown), ("done", 1, False))
+    # N9 (Terra): a repository attributes file with only comments and blank lines sets nothing, and is not refused.
+    open(info_, "w").write("# nothing set here\n\n")
+    checkf("an attributes file with only comments is not refused", lambda: "+two" in review.diff(arepo, c1, c2), True)
+    os.remove(info_)
+    # N6 (Terra): a folder another run makes at the same moment is kept, even if this run is interrupted right then.
+    race2 = os.path.join(tmp, "race2")
+    real_mkdir = os.mkdir
+    def interrupted_mkdir(path, *a, **k):
+        if path == os.path.join(race2, "head"):
+            subprocess.run(["mkdir", "-p", path], check=True); open(os.path.join(path, "theirs.txt"), "w").write("theirs")
+            raise KeyboardInterrupt()
+        return real_mkdir(path, *a, **k)
+    os.mkdir = interrupted_mkdir
+    try: try_(lambda: review.make_trees(repo, head, base, race2))
+    finally: os.mkdir = real_mkdir
+    checkf("an interruption while another run makes the folder leaves its folder", lambda: os.path.exists(os.path.join(race2, "head/theirs.txt")), True)
+    # A21 (Terra): an interruption before the first request leaves nothing; one after it is recorded, then raised again.
+    old_loop = review.Run.loop
+    review.Run.loop = lambda self, *x: (_ for _ in ()).throw(KeyboardInterrupt())
+    try: got = try_(lambda: run(["full", "--head", head] + common, [], "full40"))
+    finally: review.Run.loop = old_loop
+    checkf("an interruption before the first request gives back the label and leaves no file",
+           lambda: (got.startswith("raised KeyboardInterrupt"), sorted(n for n in os.listdir(os.path.join(tmp, "out")) if n.startswith("full40-") and not n.endswith("-fake.json"))), (True, []))
+    seq = iter([{"text": "", "calls": [{"id": "c1", "name": "list_dir", "args": "{}"}], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "g1", "reasoning": [], "finish": "tool_calls", "odd": None}])
+    def calls_then_stop(self, *x, **k):
+        try: return next(seq)
+        except StopIteration: raise KeyboardInterrupt()
+    old_call = review.Run._call
+    review.Run._call = calls_then_stop
+    try: got = try_(lambda: run(["full", "--head", head] + common, [], "full41"))
+    finally: review.Run._call = old_call
+    rec = try_(lambda: json.load(open(os.path.join(tmp, "out/full41-run.json"))))
+    checkf("an interruption after a request is recorded as a failed run, then raised again", lambda: (got.startswith("raised KeyboardInterrupt"), rec["ended"], rec["generations"], round(rec["cost"], 4)), (True, "failed", ["g1"], 0.01))
+    # A5 (Terra): a file changed, after Python loaded the program, to a version that would not record the bytes it runs
+    # is refused, never run.
+    open(copy_, "w", encoding="utf-8").write("raise SystemExit('the other version ran')\n")
+    sys.argv = [copy_, "full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", "full42", "--fake", fake5]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = None
+            try: exec(compile(loaded, copy_, "exec"), {"__name__": "__main__", "__file__": copy_, "__builtins__": __builtins__})
+            except SystemExit as e: got = str(e)
+    finally: sys.argv = argv_
+    checkf("a version that would not record the bytes it runs is refused", lambda: "changed after Python loaded it" in (got or ""), True)
 
     print("the arguments")
     err = io.StringIO()

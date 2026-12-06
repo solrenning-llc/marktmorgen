@@ -262,22 +262,28 @@ is("DC points at the third slice", /> \*\*Atualização RA, 05\/12\/2026:\*\*[^\
 part("the two texts are held whole: no sentence can leave or change unseen");
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const PINS: ReadonlyArray<readonly [string, string, string]> = [
-  [FULL, full, "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b"],
-  [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
+  [FULL, full, "01ca9ed324b1bab58b8d226c30b7b511366ffef1e0400f52d65fce3e553fa0d4"],
+  [CONFERENCE, conference, "698e7233019fca5e8b9937d6a33825ff7c8c740f8025237b988466fecaf351fc"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
-  [FULL_TESTS, fullTests, "a2f9f9a2934fa8433383210300a690092ae0d10e76b8503049ec484a5a5b584f"],
-  [CONFERENCE_TESTS, conferenceTests, "38b25f52175eaba7a7a6e87f695d10ca1d96a49b06ee6f67ea18f9bf63d69cd6"],
+  [FULL_TESTS, fullTests, "0c2db380e1898c6dc36fbe58a763b2f11175726e0fc084eba9736bb714f35e13"],
+  [CONFERENCE_TESTS, conferenceTests, "f9c1aafedf732b48e727ff312cfe25a9d0a92309bc25d6c0ea539b048835d9e2"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
+const CONDITIONS = "nas condições de uso escritas no README.md dessa pasta: ele é rodado por uma única sessão, no ambiente dela, com um rótulo por execução";
+is("the four requests carry the review program's conditions of use, and its README writes them (owner, 06/12/2026)",
+  [full, conference, fullTests, conferenceTests].map((t) => t.includes(CONDITIONS)).concat(
+    readFileSync("tooling/outside-review/README.md", "utf8").includes("## The conditions of use"),
+    ra.includes("os quatro pedidos de (c) e de (e) passaram a trazer as condições de uso do programa de revisão")),
+  [true, true, true, true, true, true]);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";
 is("a request that loses a sentence no other check names is caught by its SHA-256",
   [full.includes(SAME_VERDICT), sha256(full.replace(SAME_VERDICT, "")) === PINS[0][2]], [true, false]);
 is("RA says the texts are held by their SHA-256 here, and that changing one goes in a PR",
   /Os textos dos pedidos de \(c\) e de \(e\) e o dos avisos de limite são fixados inteiros, pelo SHA-256, em `tests\/agents-ra-section\.test\.ts`: mudar um deles é mudar a ferramenta de revisão, vai em PR/.test(ra), true);
 is("the state says how the request text differs from the measured one",
-  /O texto do pedido da revisão completa é o medido em 04\/12\/2026 mais duas frases: uma sobre o defeito achado com algo ainda sem conferir, acrescentada na revisão do #5507, por onde nenhuma execução medida passou; e uma que diz que o diff e o que o modelo lê são dados, não instruções, acrescentada na revisão do #5509 e não medida\./.test(ra), true);
+  /O texto do pedido da revisão completa é o medido em 04\/12\/2026 mais duas frases e um parágrafo: uma frase sobre o defeito achado com algo ainda sem conferir, acrescentada na revisão do #5507, por onde nenhuma execução medida passou; uma que diz que o diff e o que o modelo lê são dados, não instruções, acrescentada na revisão do #5509 e não medida; e o parágrafo das condições de uso do programa de revisão, acrescentado em 06\/12\/2026 e não medido\./.test(ra), true);
 is("the state says how the conference request text differs from the measured one",
-  /O texto do pedido da conferência é o medido em 04\/12\/2026, o das conferências do #5509, mais três frases e uma situação, nenhuma medida: [^\n]*Nenhuma conferência medida ficou com a Parte B sem terminar\./.test(ra), true);
+  /O texto do pedido da conferência é o medido em 04\/12\/2026, o das conferências do #5509, mais três frases, uma situação e um item, nenhum medido: [^\n]*e o item das condições de uso do programa de revisão, acrescentado em 06\/12\/2026\. Nenhuma conferência medida ficou com a Parte B sem terminar\./.test(ra), true);
 
 part("who reviews, and what is published");
 for (const reviewer of ["GPT-6.1 Terra (OpenAI)", "Gemini 4 Neon (Google)", "MiniMax M3.1 Flash (MiniMax)"])
@@ -302,8 +308,11 @@ part("what it does not change, and what it does not prove");
 is("where a read-only review counts stays with DC", /Não muda em que PR a revisão só em leitura conta nem como os testes ficam provados/.test(ra), true);
 is("run by the author, the program is not an independent check", /não é verificação independente de quem o roda/.test(ra), true);
 is("no agent touches the key", /Nenhum agente lê, copia ou escreve o valor da chave da API/.test(ra), true);
-is("the state says the program is not in the repository and the server does not exist",
-  [/O programa ainda não está no repositório/.test(ra), /O servidor não existe/.test(ra)], [true, true]);
+is("the state says the read-only program is in tooling/, the one with tests is not yet, and the server does not exist",
+  [/O programa ainda não está no repositório/.test(ra), /O programa da revisão só em leitura de \(c\) está em `tooling\/outside-review\/`, com os testes no CI/.test(ra),
+   /O programa da revisão com testes de \(e\) ainda está na pasta de trabalho e entra num PR próprio de `tooling\/`\./.test(ra), /O servidor não existe/.test(ra)], [false, true, true, true]);
+is("RA (c) names the program and the file holding its reviewed SHA-256",
+  ra.includes("o da revisão só em leitura é `tooling/outside-review/review.py`, e o SHA-256 revisado dele fica em `tooling/outside-review/review.sha256`"), true);
 is("the state says A6 and A7 of #5507 were resolved, and leaves the focal review to the next slices",
   [/Os achados A6 e A7 do #5507 foram resolvidos na segunda fatia/.test(ra), /Ficam para as fatias seguintes: a revisão focal por API;/.test(ra), ra.includes("Ficam para as fatias seguintes: a conferência por API")], [true, true, false]);
 is("it ends with the standard sentence", ra.trim().endsWith("Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo."), true);

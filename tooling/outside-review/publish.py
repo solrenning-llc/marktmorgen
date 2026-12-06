@@ -51,7 +51,6 @@ def build(out, label, who, publisher):
         # A call whose cost was never read (a reply with no cost, a request that broke) makes the sum a lower bound.
         ("Custo", (f"US$ {usd(cost)}" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else str(cost))
                   + ("" if run.get("cost_complete", True) else " conhecidos; a soma pode não ter o custo de pelo menos uma chamada, que não foi lido")),
-        ("Chamadas repetidas por falha de rede", str(run.get("retries"))),
         ("Novo pedido de formato", str(len(run.get("asked_again") or []))),
         ("Identificadores das chamadas na API", "<br>".join(f"`{g}`" for g in run.get("generations") or []) or "-"),
     ]

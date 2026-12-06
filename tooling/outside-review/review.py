@@ -24,7 +24,7 @@
 # over an existing file: if any of these is already there, it is refused, and a new run takes a new label.
 # --fake <file> replays canned replies (a JSON list of {"text", "calls": [{"name", "args"}], "cost", "finish"}) with no
 # network call, for the tests and for a rehearsal.
-import argparse, hashlib, http.client, json, math, os, re, shutil, socket, subprocess, sys, time, urllib.error, urllib.request
+import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
 
 # Run as a script, the program reads its own file once and runs those very bytes, so the code that runs is the code its
 # SHA-256 names, even if the file changed between Python's load and this read.
@@ -48,7 +48,6 @@ TREE_NAMES = ("head", "base")
 MAX_TOOL_CHARS = 60_000      # one result
 MAX_ROUND_CHARS = 150_000    # all the results of one round
 MAX_LINE_CHARS = 1_500       # one matching line of a search
-WAITS = [15, 45, 90, 150, 240, 300, 300, 300]
 BLOCKS = ("SUAS REVISÕES", "RESPOSTA DO AUTOR", "DIFF DO PR", "DIFF DA CORREÇÃO")
 # A count has at most six digits: a longer one is out of form, never read as a number.
 PATS = (r"VEREDITO: (READY|CHANGES)", r"ABERTOS: (\d{1,6})", r"INDEFINIDOS: (\d{1,6})", r"NOVOS: (\d{1,6})", r"FORA: (\d{1,6})")
@@ -374,19 +373,12 @@ OPENER = urllib.request.build_opener(NoRedirect)
 urllib.request.install_opener(OPENER)   # the program's requests go through urlopen, with this opener
 
 
-def never_sent(e):
-    """Whether a failed request surely never reached the server: the connection was refused, the name did not resolve,
-    or the proxy's tunnel did not open. Only such a request, and a 429, is sent again."""
-    reason = e.reason if isinstance(e, urllib.error.URLError) else e
-    return isinstance(reason, (ConnectionRefusedError, socket.gaierror)) or str(reason).startswith("Tunnel connection failed")
-
-
 class Run:
     def __init__(self, a, request, tools, log, fake=None):
         self.a, self.request, self.tools, self.log, self.fake = a, request, tools, log, fake
         self.decls, self.table = tools.declarations(), tools.table()
         self.tot = {"prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0}
-        self.gens, self.retries = [], 0
+        self.gens = []
         self.served = self.provider = None
         self.last_text = ""   # the last answer the reviewer wrote (text with no tool call), kept if the run fails after it
         self.last_in_messages = False   # whether that answer is already in the conversation (asked for again)
@@ -525,59 +517,47 @@ class Run:
         r["costed"] = True
 
     def call(self, turn, tool_choice=None):
-        # A request is sent again only when it cannot have been billed: a 429, which refuses it before any generation, or a
-        # connection that never carried it (refused, a name that did not resolve, a proxy tunnel that did not open). Each
-        # request sent again is one more turn, under the turn ceiling, and only while a turn is left after it for the limit
-        # notice; otherwise the run stops, its cost complete. Any
-        # other failure may come after the provider started, and billed, a generation whose cost was never read (a timeout,
-        # a server error, a connection that broke before any data): the run stops there, its cost said to be incomplete,
-        # so at most one call of unknown cost is ever made, and the cost ceiling stays a bound on what is known.
+        # A request is sent once, never again: whatever fails, the run stops there, and it is still recorded and published,
+        # and a new run may be made (RA (c)). So every request sent is a turn, the turn ceiling bounds the requests, and a
+        # run makes at most one call of unknown cost. A failure that may come after the provider started, and billed, a
+        # generation leaves the cost possibly incomplete: any failure but a 429 or an error that will not change (4xx other
+        # than 408), which refuse the request before any generation, and a refusal in the stream before any data.
         # A stream that broke after generation data arrived was, or may have been, paid for: it is recorded as a cut
         # empty reply, with its text and calls dropped (they are incomplete); its cost, if it came, is counted and the
-        # loop treats it as an empty turn, and with no cost the run stops (the total would be a guess). An error that
-        # will not change (4xx other than 408/429) stops the run. An interruption records what came, then goes on.
-        last = None
-        for attempt in range(len(WAITS) + 1):
-            r = self.new_reply()
-            self.called = True
-            try:
-                r = self._call(tool_choice, r)
-                self.account(r, turn, tool_choice, note=None if (r["text"].strip() or r["calls"]) else "empty reply")
-                return r
-            except Permanent as e:
-                # The server refused the request in its stream: before any data, nothing was generated or billed.
-                self.stop(r, turn, tool_choice, f"FAILED: {e}", empty_may_bill=False)
-            except urllib.error.HTTPError as e:
-                detail = e.read()[:600].decode("utf-8", "replace")
-                last = f"HTTP {e.code}: {detail[:200]}"
-                # A redirect (3xx) is not followed: the request reached a server, which may have started it.
-                if e.code == 408 or e.code >= 500 or e.code < 400:
-                    self.stop(r, turn, tool_choice, f"FAILED: {last}: the provider may have started, and billed, a generation "
-                              "whose cost was never read, so the request is not sent again")
-                if e.code != 429: raise SystemExit(f"HTTP {e.code}: {detail}")
-            except (OSError, RuntimeError, http.client.HTTPException, ValueError) as e:
-                last = f"{type(e).__name__}: {str(e)[:200]}"
-                if self.has_data(r): return self.cut(r, turn, tool_choice, last)
-                if not never_sent(e):
-                    self.stop(r, turn, tool_choice, f"FAILED: {last}: the request may have been started, and billed, with "
-                              "its cost never read, so it is not sent again")
-            except SystemExit:
-                raise
-            except Exception as e:
-                # An error nobody expected, while reading the reply: the run stops, with what came recorded.
-                self.stop(r, turn, tool_choice, f"FAILED: {type(e).__name__}: {str(e)[:300]}")
-            except BaseException:
-                # An interruption (Ctrl-C): what came is recorded, and an unknown cost is said, before it goes on.
-                self.settle(r, turn, tool_choice, "interrupted")
-                raise
-            if attempt == len(WAITS): break
-            if max(self.turn, turn) + 1 >= self.a.max_turns:
-                raise SystemExit(f"FAILED after {attempt + 1} attempts: {last}; the turn ceiling leaves no turn to send it again")
-            self.turn = turn = max(self.turn, turn) + 1
-            self.retries += 1
-            self.log.write(json.dumps({"retry": attempt + 1, "turn": turn, "why": last}) + "\n"); self.log.flush()
-            if self.fake is None: time.sleep(WAITS[attempt])
-        raise SystemExit(f"FAILED after {len(WAITS) + 1} attempts: {last}")
+        # loop treats it as an empty turn, and with no cost the run stops (the total would be a guess). An interruption
+        # records what came, then goes on.
+        r = self.new_reply()
+        self.called = True
+        try:
+            r = self._call(tool_choice, r)
+            self.account(r, turn, tool_choice, note=None if (r["text"].strip() or r["calls"]) else "empty reply")
+            return r
+        except Permanent as e:
+            # The server refused the request in its stream: before any data, nothing was generated or billed.
+            self.stop(r, turn, tool_choice, f"FAILED: {e}", empty_may_bill=False)
+        except urllib.error.HTTPError as e:
+            # A redirect (3xx) is never followed (NoRedirect): it is the answer of the server the request reached.
+            refused = e.code == 429 or (400 <= e.code < 500 and e.code != 408)
+            # What is known is set before the body is read, so a body that cannot be read changes nothing of it.
+            self.finish = None
+            if not refused: self.cost_unknown = True
+            try: detail = e.read()[:600].decode("utf-8", "replace")
+            except Exception as x: detail = f"(its body could not be read: {type(x).__name__})"
+            self.stop(r, turn, tool_choice, f"FAILED: HTTP {e.code}: {detail}" + ("" if refused else
+                      ": the provider may have started, and billed, a generation whose cost was never read"), empty_may_bill=not refused)
+        except (OSError, RuntimeError, http.client.HTTPException, ValueError) as e:
+            why = f"{type(e).__name__}: {str(e)[:200]}"
+            if self.has_data(r): return self.cut(r, turn, tool_choice, why)
+            self.stop(r, turn, tool_choice, f"FAILED: {why}: the request may have been started, and billed, with its cost never read")
+        except SystemExit:
+            raise
+        except Exception as e:
+            # An error nobody expected, while reading the reply: the run stops, with what came recorded.
+            self.stop(r, turn, tool_choice, f"FAILED: {type(e).__name__}: {str(e)[:300]}")
+        except BaseException:
+            # An interruption (Ctrl-C): what came is recorded, and an unknown cost is said, before it goes on.
+            self.settle(r, turn, tool_choice, "interrupted")
+            raise
 
     def settle(self, r, turn, tool_choice, why, empty_may_bill=True):
         """Records a call that ended in an error. A reply already recorded is not recorded again; one that brought
@@ -641,8 +621,8 @@ class Run:
             if empties >= 2: raise SystemExit(f"FAILED: three empty replies in a row {why}")
             return True
 
-        # self.turn counts every request sent, a request sent again included (call adds those), so the turn ceiling
-        # bounds the requests; each pass of the loop is at least one turn more, and the turn at the ceiling ends it.
+        # self.turn counts every request sent (a request is never sent again), so the turn ceiling bounds the requests;
+        # each pass of the loop is one turn more, and the turn at the ceiling ends it.
         while True:
             turn = self.turn = self.turn + 1
             by_budget, by_turns = self.tot["cost"] >= 0.85 * a.budget, turn >= a.max_turns
@@ -655,7 +635,6 @@ class Run:
             # prefix still matches. Only if the reviewer calls a tool anyway are its calls refused and one more turn sent
             # with tool_choice "none", which some providers serve without the cache.
             r = self.call(turn)
-            turn = self.turn   # a request sent again inside call took more turns
             if empty(r):
                 empties += 1; continue
             empties = 0
@@ -806,7 +785,7 @@ def main(argv=None):
                "max_tokens": a.max_tokens, "budget": a.budget, "max_turns": a.max_turns, "effort": EFFORT,
                "request_doc": FULL_REQUEST if a.mode == "full" else CONFERENCE_REQUEST, "conference": conference,
                "finish": finish, "asked_again": asked_again, "turns": turn, "ended": ended, "forced_conclusion": forced,
-               "nudges": nudges, "failure": failure, "retries": run.retries, "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
+               "nudges": nudges, "failure": failure, "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
                "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
                "program_sha256": PROGRAM_SHA256, "program_changed_during_run": program_now != PROGRAM_SHA256, "fake": bool(a.fake),
                "generations": run.gens, **run.tot, "cost_complete": not run.cost_unknown}

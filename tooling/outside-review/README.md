@@ -58,15 +58,17 @@ The reviewed head is the head of this reviewer's last run that counted (DC, "Qua
 
 ## The ceilings
 
-A run needs both ceilings, `--budget` (a finite number of US dollars) and `--max-turns`. A turn is a request sent: a
-request sent again counts as one more turn, and so takes one of the rounds the request names. Before each call, the program sends the limit
+A run needs both ceilings, `--budget` (a finite number of US dollars) and `--max-turns`. A turn is a request sent, and no
+request is ever sent again (below). Before each call, the program sends the limit
 notice of `docs/outside-review-api-limit-notices.md` if more than 85% of the budget is spent or if this is the last turn.
 The run is then recorded as cut by `budget` or by `turns`. If the model still calls a tool after the notice, the calls
-are refused, and one more call is sent with no tools, which counts as one more turn. A final reply cut by the token limit is recorded as cut by `tokens`.
-A final reply that the API ended for any other reason than a normal end (`stop`), such as a content filter, did not end
-by itself: it is recorded as `stopped`, and, like a cut run, it does not count. A run already cut by a ceiling keeps
-that record (`budget` or `turns`), whatever its last reply's end reason, which the record also gives (`finish`); a
-final reply cut by the token limit is recorded as `tokens`.
+are refused, and one more call is sent with no tools, which counts as one more turn.
+
+How the run ended is recorded in `ended`, and its last reply's end reason in `finish`. A final reply cut by the token
+limit is recorded as `tokens`, also in a run already cut by a ceiling. Otherwise a run cut by a ceiling is recorded as
+`budget` or `turns`, whatever its last reply's end reason. A run that no ceiling cut, whose final reply the API ended for
+any other reason than a normal end (`stop`), such as a content filter, did not end by itself: it is recorded as
+`stopped`. Only `natural` is a run that ended by itself; the others do not count.
 
 The form of the answer is checked, line by line as written. A complete review ends with its three closing lines, and a
 conference starts with the line `Conferência do PR #N no head <sha>` and ends with its five closing lines, with no blank
@@ -80,7 +82,7 @@ is already there, the run is refused, and a new run takes a new `--label`.
 - `<label>-request.md`: the request sent.
 - `<label>-answer.md`: the reviewer's final text.
 - `<label>-messages.json`: the whole conversation.
-- `<label>-log.jsonl`: one line per call, with the API's call identifiers, the usage and the retries.
+- `<label>-log.jsonl`: one line per call, with the API's call identifiers and the usage.
 - `<label>-run.json`: the record, with the SHA-256 of the request, the answer and the program, the cost and how the run
   ended.
 
@@ -94,14 +96,14 @@ The label is taken when the run starts: `<label>-run.json` is created at once, s
 refused before it writes anything; a failure before the first call removes what the run made and gives the label back.
 A stream that breaks, or ends with neither its end mark nor an end reason, after some generation data came was, or may
 have been, paid for, so it is never sent again: it is recorded as a cut empty reply, with its cost; if its cost never
-came, the run stops. A request is sent again only when it cannot have been billed: a 429, which refuses it before any
-generation, or a connection that never carried it (refused, a name that did not resolve, a proxy tunnel that did not
-open). It is sent again only while a turn is left after it for the limit notice; otherwise the run stops, its cost
-complete. A redirect is never followed: the request is answered by the server it was sent to. Any other failure may come after the provider started, and billed, a generation whose cost the program never read:
-a request that broke before any data came, a timeout (408), a server error (5xx), a redirect (3xx), a reply accepted with no generation data
-at all, an unexpected error. Then the run stops, so a run makes at most one call of unknown cost, and the record says the
-cost may be incomplete (`cost_complete: false`); the published record shows the sum as a lower bound, with every decimal
-the cost has. A cut reply whose cost came is counted, and the cost stays complete. A failed run, or one interrupted after
+came, the run stops. Any other failed request is never sent again: the run stops there, and is recorded and published,
+and a new run may be made (RA (c)). A redirect is never followed: the request is answered by the server it was sent to.
+A 429, an error that will not change (4xx other than 408) and a refusal in the stream before any data refuse the request
+before any generation, so the cost stays complete. Any other failure may come after the provider started, and billed, a
+generation whose cost the program never read: a request that broke before any data came, a timeout (408), a server error
+(5xx), a redirect (3xx), a reply accepted with no generation data at all, an unexpected error. So a run makes at most one
+call of unknown cost, and then the record says the cost may be incomplete (`cost_complete: false`); the published record
+shows the sum as a lower bound, with every decimal the cost has. A cut reply whose cost came is counted, and the cost stays complete. A failed run, or one interrupted after
 its first request, is recorded, with the end reason of its last call and, when it was interrupted during a call, what that
 call brought; one interrupted before its first request leaves nothing behind. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
 record is of the code that ran; a file that changed, before that read, to a version that would not record this is refused.

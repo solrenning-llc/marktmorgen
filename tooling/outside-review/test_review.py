@@ -382,33 +382,34 @@ try:
                 if isinstance(it, BaseException): raise it
                 yield it
     line_ = lambda d: b"data: " + json.dumps(d).encode() + b"\n"
-    def over_network(responses, fn, waits=(0, 0), max_turns=3):
+    def over_network(responses, fn, max_turns=3):
         a_ = types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=max_turns)
         r_ = review.Run(a_, "q", t, io.StringIO())
-        old_open, old_waits = review.urllib.request.urlopen, review.WAITS
+        old_open = review.urllib.request.urlopen
         def opener(*x, **k):
             nxt = responses.pop(0)
             if isinstance(nxt, BaseException): raise nxt
             return Resp(nxt)
-        review.urllib.request.urlopen, review.WAITS = opener, list(waits)
+        review.urllib.request.urlopen = opener
         try: return r_, try_(lambda: fn(r_))
-        finally: review.urllib.request.urlopen, review.WAITS = old_open, old_waits
+        finally: review.urllib.request.urlopen = old_open
     paid = [line_({"id": "gen-cut", "model": "m", "provider": "p", "choices": [{"delta": {"content": "half"}}]}),
             line_({"usage": {"prompt_tokens": 5, "completion_tokens": 3, "cost": 0.05}})]
     good_stream = [line_({"id": "gen-ok", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
             line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
     # T1 (Terra): a stream that breaks after a paid generation is counted, and never sent again blindly.
     r_, got = over_network([paid + [ConnectionResetError("reset")], good_stream], lambda r: r.call(1))
-    checkf("a stream cut after a paid generation keeps its id and cost, and is not sent again", lambda: (r_.gens, round(r_.tot["cost"], 4), r_.retries, got["text"]), (["gen-cut"], 0.05, 0, ""))
+    checkf("a stream cut after a paid generation keeps its id and cost, and is not sent again", lambda: (r_.gens, round(r_.tot["cost"], 4), got["text"]), (["gen-cut"], 0.05, ""))
     r_, got = over_network([[paid[0], ConnectionResetError("reset")], good_stream], lambda r: raises(lambda: r.call(1)))
     checkf("a stream cut after a generation with no cost stops the run, its cost unknown", lambda: ("no cost" in got, r_.gens, r_.cost_unknown), (True, ["gen-cut"], True))
     # T3 (Terra): a stream with neither its end mark nor an end reason was cut, not finished.
     r_, got = over_network([paid, good_stream], lambda r: r.call(1))
     checkf("a stream that stops before its end is a cut reply, not an answer", lambda: (got["text"], got["finish"], r_.gens), ("", "cut", ["gen-cut"]))
-    # G6 (Gemini): a request tried N times counts N - 1 repetitions.
+    # G6 (Gemini) asked that repetitions be counted; since the PR that replaced #5521, a request is never sent again.
     refused = lambda: urllib.error.URLError(ConnectionRefusedError(111, "refused"))
-    r_, got = over_network([refused() for _ in range(3)], lambda r: raises(lambda: r.call(1)), max_turns=10)
-    checkf("three failed attempts count two repetitions", lambda: (r_.retries, "after 3 attempts" in got), (2, True))
+    left = [refused() for _ in range(3)]
+    r_, got = over_network(left, lambda r: raises(lambda: r.call(1)), max_turns=10)
+    checkf("a failed request is not sent again: the run stops at the first failure", lambda: ("URLError" in (got or ""), len(left)), (True, 2))
     # G1 (Gemini): reasoning blocks are kept apart by type and id, and a null field is skipped.
     rd = lambda **k: {"choices": [{"delta": {"reasoning_details": [k]}}]}
     _, got = over_network([[line_(rd(type="reasoning.text", text="a", index=0)), line_(rd(type="reasoning.text", text=None, index=0)),
@@ -492,7 +493,7 @@ try:
     # N4 (Terra): a request that broke before any data may have been billed: its cost is unknown. Since #5521 (A1, Terra)
     # it is not sent again either: the run stops.
     r_, got = over_network([[ConnectionResetError("reset")], good_stream], lambda r: raises(lambda: r.call(1)))
-    checkf("a request that broke before any data stops the run, its possible cost unknown", lambda: ("not sent again" in got, r_.retries, r_.cost_unknown), (True, 0, True))
+    checkf("a request that broke before any data stops the run, its possible cost unknown", lambda: ("may have been started" in got, r_.cost_unknown), (True, True))
     # N3 (Terra): a failed run records the end reason of its last call.
     seq = iter([{"text": "no closing lines", "calls": [], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "g1", "reasoning": [], "finish": "stop", "odd": None},
                 {"text": "", "calls": [{"id": "c1", "name": "list_dir", "args": "{}"}], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "g2", "reasoning": [], "finish": "tool_calls", "odd": None},
@@ -561,9 +562,9 @@ try:
     e429 = lambda: urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO(b"x"))
     # Since #5521 (A1, Terra), such a request is not sent again: the run stops, its cost incomplete.
     r_, got = over_network([e502(), list(good_stream)], lambda r: raises(lambda: r.call(1)))
-    checkf("a server error makes the cost possibly incomplete, and stops the run", lambda: ("not sent again" in got, r_.retries, r_.cost_unknown), (True, 0, True))
-    r_, got = over_network([e429(), list(good_stream)], lambda r: r.call(1))
-    checkf("a 429 tried again leaves the cost complete (kept behavior: this one passed before too)", lambda: (got["text"], r_.retries, r_.cost_unknown), ("done", 1, False))
+    checkf("a server error makes the cost possibly incomplete, and stops the run", lambda: ("may have started" in got, r_.cost_unknown), (True, True))
+    r_, got = over_network([e429(), list(good_stream)], lambda r: raises(lambda: r.call(1)))
+    checkf("a 429 stops the run, and leaves the cost complete", lambda: ("HTTP 429" in (got or ""), r_.cost_unknown), (True, False))
     # N9 (Terra): a repository attributes file with only comments and blank lines sets nothing, and is not refused.
     open(info_, "w").write("# nothing set here\n\n")
     checkf("an attributes file with only comments is not refused", lambda: "+two" in review.diff(arepo, c1, c2), True)
@@ -619,20 +620,18 @@ try:
             if isinstance(nxt, BaseException): raise nxt
             return Resp(nxt)
         return opener
-    old_open, old_waits = review.urllib.request.urlopen, review.WAITS
-    review.urllib.request.urlopen, review.WAITS = counting([e502() for _ in range(30)]), [0] * 8
+    old_open = review.urllib.request.urlopen
+    review.urllib.request.urlopen = counting([e502() for _ in range(30)])
     def live():
         with contextlib.redirect_stdout(io.StringIO()):
             return review.main(["full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", "full50"])
     try: s = try_(live)
-    finally: review.urllib.request.urlopen, review.WAITS = old_open, old_waits
+    finally: review.urllib.request.urlopen = old_open
     s = try_(lambda: json.load(open(os.path.join(tmp, "out/full50-run.json"))))
-    checkf("server errors in every turn send one request, and the run stops with its cost incomplete", lambda: (len(sent), s["ended"], s["retries"], s["cost_complete"]), (1, "failed", 0, False))
-    r_, got = over_network([refused(), list(good_stream)], lambda r: r.call(1))
-    checkf("a refused connection is tried again, and the cost stays complete", lambda: (got["text"], r_.retries, r_.cost_unknown), ("done", 1, False))
+    checkf("server errors in every turn send one request, and the run stops with its cost incomplete", lambda: (len(sent), s["ended"], s["cost_complete"]), (1, "failed", False))
     # A2 (Terra): a stream with only its end mark may have been billed: its cost is unknown, and it is not sent again.
     r_, got = over_network([[b"data: [DONE]\n"], list(good_stream)], lambda r: raises(lambda: r.call(1)))
-    checkf("a stream with no generation data marks the cost unknown and is not sent again", lambda: ("no generation data" in (got or ""), r_.retries, r_.cost_unknown), (True, 0, True))
+    checkf("a stream with no generation data marks the cost unknown and is not sent again", lambda: ("no generation data" in (got or ""), r_.cost_unknown), (True, True))
     # A2 (Terra) and A8 (Gemini): an interruption records what came, with its cost or its cost unknown, then goes on.
     r_, got = over_network([[paid[0], KeyboardInterrupt()]], lambda r: r.call(1))
     checkf("an interruption after a generation with no cost keeps its id and marks the cost unknown", lambda: (got.startswith("raised KeyboardInterrupt"), r_.gens, r_.cost_unknown, r_.finish), (True, ["gen-cut"], True, "cut"))
@@ -685,20 +684,20 @@ try:
     # turn ceiling bounds the requests; a request is sent again only while a turn is left after it for the notice.
     def live_run(responses, label):
         sent.clear()
-        old_open, old_waits = review.urllib.request.urlopen, review.WAITS
-        review.urllib.request.urlopen, review.WAITS = counting(responses), [0] * 8
+        old_open = review.urllib.request.urlopen
+        review.urllib.request.urlopen = counting(responses)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 try_(lambda: review.main(["full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", label]))
-        finally: review.urllib.request.urlopen, review.WAITS = old_open, old_waits
+        finally: review.urllib.request.urlopen = old_open
         return try_(lambda: json.load(open(os.path.join(tmp, f"out/{label}-run.json"))))
     s = live_run([e429() for _ in range(30)], "full60")
     checkf("a 429 in every turn sends no more requests than the turn ceiling, and stops with the cost complete",
-           lambda: (len(sent) < 4, s["turns"] == len(sent), s["ended"], "turn ceiling" in s["failure"], s["cost_complete"]), (True, True, "failed", True, True))
+           lambda: (len(sent) < 4, s["turns"] == len(sent), s["ended"], "HTTP 429" in s["failure"], s["cost_complete"]), (True, True, "failed", True, True))
     final_stream = [line_({"id": "gen-f", "model": "m", "provider": "p", "choices": [{"delta": {"content": final_full}, "finish_reason": "stop"}]}),
                     line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
     s = live_run([e429(), final_stream], "full61")
-    checkf("a request sent again is counted as a turn", lambda: (len(sent), s["turns"], s["retries"], s["ended"]), (2, 2, 1, "natural"))
+    checkf("a 429 is never sent again: one request, one turn, the cost complete", lambda: (len(sent), s["turns"], s["ended"], s["cost_complete"]), (1, 1, "failed", True))
     # N2 (Terra): a redirect is never followed, so a request already sent never comes back as an error of another
     # connection that would be taken for one never sent.
     import http.server, threading
@@ -722,7 +721,28 @@ try:
            lambda: [type(h).__name__ for h in review.urllib.request._opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)], ["NoRedirect"])
     e302 = lambda: urllib.error.HTTPError("u", 302, "found", {}, io.BytesIO(b"x"))
     r_, got = over_network([e302(), list(good_stream)], lambda r: raises(lambda: r.call(1)))
-    checkf("a redirect answer stops the run, its cost possibly incomplete", lambda: ("not sent again" in (got or ""), r_.retries, r_.cost_unknown), (True, 0, True))
+    checkf("a redirect answer stops the run, its cost possibly incomplete", lambda: ("may have started" in (got or ""), r_.cost_unknown), (True, True))
+
+    print("corrections of the second conferences of #5521 (each check failed before its correction)")
+    # A15 (N7, Terra): there is no wait before a request is sent again, since none is: an interruption right after a
+    # 429 records the one turn sent.
+    old_sleep = review.time.sleep
+    review.time.sleep = lambda *x: (_ for _ in ()).throw(KeyboardInterrupt())
+    try: s = live_run([e429(), final_stream], "full70")
+    finally: review.time.sleep = old_sleep
+    checkf("after a 429, the record counts the one request sent", lambda: (len(sent), s["turns"]), (1, 1))
+    # A16 (N8, Terra): an answer whose body cannot be read still leaves its cost possibly incomplete.
+    class BrokenBody(io.BytesIO):
+        def __init__(self, exc): super().__init__(b""); self.exc = exc
+        def read(self, *x): raise self.exc
+    e302_broken = lambda exc: urllib.error.HTTPError("u", 302, "found", {}, BrokenBody(exc))
+    r_, got = over_network([e302_broken(ConnectionResetError("reset")), list(good_stream)], lambda r: raises(lambda: r.call(1)))
+    checkf("a redirect whose body breaks stops the run with its cost possibly incomplete", lambda: ("HTTP 302" in (got or ""), r_.cost_unknown), (True, True))
+    def interrupted_read(r):
+        r.finish = "tool_calls"
+        return r.call(2)
+    r_, got = over_network([e302_broken(KeyboardInterrupt())], interrupted_read)
+    checkf("an interruption while its body is read leaves the cost possibly incomplete, and no stale end reason", lambda: (got.startswith("raised KeyboardInterrupt"), r_.cost_unknown, r_.finish), (True, True, None))
 
     print("the arguments")
     err = io.StringIO()

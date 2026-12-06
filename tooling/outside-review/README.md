@@ -10,7 +10,7 @@ so a file with a NUL byte is shown as `Binary files ... differ` and a text file 
 shown as U+FFFD, with a note at the end of the diff. A repository whose own `info/attributes` sets any attribute is
 refused; one with only blank lines and comments there is not. Every submodule change is shown, whatever the repository's
 settings say, and no replacement object (`git replace`) is ever followed, in the diffs or in the copies: both are of the
-commits named.
+commits named. In the copies, a submodule is an empty folder: its change is seen only in the diff.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them.
@@ -58,12 +58,15 @@ The reviewed head is the head of this reviewer's last run that counted (DC, "Qua
 
 ## The ceilings
 
-A run needs both ceilings, `--budget` (a finite number of US dollars) and `--max-turns`. Before each call, the program sends the limit
+A run needs both ceilings, `--budget` (a finite number of US dollars) and `--max-turns`. A turn is a request sent: a
+request sent again counts as one more turn, and so takes one of the rounds the request names. Before each call, the program sends the limit
 notice of `docs/outside-review-api-limit-notices.md` if more than 85% of the budget is spent or if this is the last turn.
 The run is then recorded as cut by `budget` or by `turns`. If the model still calls a tool after the notice, the calls
 are refused, and one more call is sent with no tools, which counts as one more turn. A final reply cut by the token limit is recorded as cut by `tokens`.
 A final reply that the API ended for any other reason than a normal end (`stop`), such as a content filter, did not end
-by itself: it is recorded as `stopped`, and, like a cut run, it does not count.
+by itself: it is recorded as `stopped`, and, like a cut run, it does not count. A run already cut by a ceiling keeps
+that record (`budget` or `turns`), whatever its last reply's end reason, which the record also gives (`finish`); a
+final reply cut by the token limit is recorded as `tokens`.
 
 The form of the answer is checked, line by line as written. A complete review ends with its three closing lines, and a
 conference starts with the line `Conferência do PR #N no head <sha>` and ends with its five closing lines, with no blank
@@ -93,8 +96,9 @@ A stream that breaks, or ends with neither its end mark nor an end reason, after
 have been, paid for, so it is never sent again: it is recorded as a cut empty reply, with its cost; if its cost never
 came, the run stops. A request is sent again only when it cannot have been billed: a 429, which refuses it before any
 generation, or a connection that never carried it (refused, a name that did not resolve, a proxy tunnel that did not
-open). Any other failure may come after the provider started, and billed, a generation whose cost the program never read:
-a request that broke before any data came, a timeout (408), a server error (5xx), a reply accepted with no generation data
+open). It is sent again only while a turn is left after it for the limit notice; otherwise the run stops, its cost
+complete. A redirect is never followed: the request is answered by the server it was sent to. Any other failure may come after the provider started, and billed, a generation whose cost the program never read:
+a request that broke before any data came, a timeout (408), a server error (5xx), a redirect (3xx), a reply accepted with no generation data
 at all, an unexpected error. Then the run stops, so a run makes at most one call of unknown cost, and the record says the
 cost may be incomplete (`cost_complete: false`); the published record shows the sum as a lower bound, with every decimal
 the cost has. A cut reply whose cost came is counted, and the cost stays complete. A failed run, or one interrupted after

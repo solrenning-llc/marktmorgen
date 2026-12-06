@@ -1,6 +1,6 @@
 # Tests of review.py and publish.py. They call no API: every run replays canned replies (--fake), on a throwaway git
 # repository. Run with `python3 tooling/outside-review/test_review.py`; tests/outside-review-tool.test.ts runs it in CI.
-import contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile, urllib.error
+import contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -382,8 +382,8 @@ try:
                 if isinstance(it, BaseException): raise it
                 yield it
     line_ = lambda d: b"data: " + json.dumps(d).encode() + b"\n"
-    def over_network(responses, fn, waits=(0, 0)):
-        a_ = types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=3)
+    def over_network(responses, fn, waits=(0, 0), max_turns=3):
+        a_ = types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=max_turns)
         r_ = review.Run(a_, "q", t, io.StringIO())
         old_open, old_waits = review.urllib.request.urlopen, review.WAITS
         def opener(*x, **k):
@@ -407,7 +407,7 @@ try:
     checkf("a stream that stops before its end is a cut reply, not an answer", lambda: (got["text"], got["finish"], r_.gens), ("", "cut", ["gen-cut"]))
     # G6 (Gemini): a request tried N times counts N - 1 repetitions.
     refused = lambda: urllib.error.URLError(ConnectionRefusedError(111, "refused"))
-    r_, got = over_network([refused() for _ in range(3)], lambda r: raises(lambda: r.call(1)))
+    r_, got = over_network([refused() for _ in range(3)], lambda r: raises(lambda: r.call(1)), max_turns=10)
     checkf("three failed attempts count two repetitions", lambda: (r_.retries, "after 3 attempts" in got), (2, True))
     # G1 (Gemini): reasoning blocks are kept apart by type and id, and a null field is skipped.
     rd = lambda **k: {"choices": [{"delta": {"reasoning_details": [k]}}]}
@@ -679,6 +679,50 @@ try:
     s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.000049}], "full53"))
     paths = try_(lambda: publish.build(os.path.join(tmp, "out"), "full53", "x (y)", "z"))
     checkf("a cost of US$ 0.000049 is published as such", lambda: "| Custo | US$ 0.000049 |" in open(paths[-1], encoding="utf-8").read(), True)
+
+    print("corrections of the #5521 conferences (each check failed before its correction)")
+    # A1 (Terra, still open after the first round): every request sent is a turn, a request sent again included, so the
+    # turn ceiling bounds the requests; a request is sent again only while a turn is left after it for the notice.
+    def live_run(responses, label):
+        sent.clear()
+        old_open, old_waits = review.urllib.request.urlopen, review.WAITS
+        review.urllib.request.urlopen, review.WAITS = counting(responses), [0] * 8
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                try_(lambda: review.main(["full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", label]))
+        finally: review.urllib.request.urlopen, review.WAITS = old_open, old_waits
+        return try_(lambda: json.load(open(os.path.join(tmp, f"out/{label}-run.json"))))
+    s = live_run([e429() for _ in range(30)], "full60")
+    checkf("a 429 in every turn sends no more requests than the turn ceiling, and stops with the cost complete",
+           lambda: (len(sent) < 4, s["turns"] == len(sent), s["ended"], "turn ceiling" in s["failure"], s["cost_complete"]), (True, True, "failed", True, True))
+    final_stream = [line_({"id": "gen-f", "model": "m", "provider": "p", "choices": [{"delta": {"content": final_full}, "finish_reason": "stop"}]}),
+                    line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
+    s = live_run([e429(), final_stream], "full61")
+    checkf("a request sent again is counted as a turn", lambda: (len(sent), s["turns"], s["retries"], s["ended"]), (2, 2, 1, "natural"))
+    # N2 (Terra): a redirect is never followed, so a request already sent never comes back as an error of another
+    # connection that would be taken for one never sent.
+    import http.server, threading
+    hits = []
+    class Redirecting(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            hits.append(self.path); self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(302); self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/second"); self.send_header("Content-Length", "0"); self.end_headers()
+        do_GET = do_POST
+        def log_message(self, *x): pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirecting)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    def post_once():
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), review.NoRedirect)
+        try: opener.open(urllib.request.Request(f"http://127.0.0.1:{srv.server_port}/first", data=b"{}"), timeout=10)
+        except urllib.error.HTTPError as e: return e.code
+    checkf("a redirect is not followed: the 302 is the answer, and the second address is never asked", lambda: (post_once(), hits), (302, ["/first"]))
+    srv.shutdown(); srv.server_close()
+    # (The program run as a script, above, installed its own copy of the opener: the check is on what is installed.)
+    checkf("the program's requests go through an opener that follows no redirect",
+           lambda: [type(h).__name__ for h in review.urllib.request._opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)], ["NoRedirect"])
+    e302 = lambda: urllib.error.HTTPError("u", 302, "found", {}, io.BytesIO(b"x"))
+    r_, got = over_network([e302(), list(good_stream)], lambda r: raises(lambda: r.call(1)))
+    checkf("a redirect answer stops the run, its cost possibly incomplete", lambda: ("not sent again" in (got or ""), r_.retries, r_.cost_unknown), (True, 0, True))
 
     print("the arguments")
     err = io.StringIO()

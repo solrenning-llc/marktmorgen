@@ -364,6 +364,16 @@ def again(fmt, first):
             "você enviar agora será lida.")
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed: a request is answered by the server it was sent to, or it fails there, so a request
+    that was already sent can never come back as an error of another connection."""
+    def redirect_request(self, *args, **kwargs): return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+urllib.request.install_opener(OPENER)   # the program's requests go through urlopen, with this opener
+
+
 def never_sent(e):
     """Whether a failed request surely never reached the server: the connection was refused, the name did not resolve,
     or the proxy's tunnel did not open. Only such a request, and a 429, is sent again."""
@@ -516,7 +526,9 @@ class Run:
 
     def call(self, turn, tool_choice=None):
         # A request is sent again only when it cannot have been billed: a 429, which refuses it before any generation, or a
-        # connection that never carried it (refused, a name that did not resolve, a proxy tunnel that did not open). Any
+        # connection that never carried it (refused, a name that did not resolve, a proxy tunnel that did not open). Each
+        # request sent again is one more turn, under the turn ceiling, and only while a turn is left after it for the limit
+        # notice; otherwise the run stops, its cost complete. Any
         # other failure may come after the provider started, and billed, a generation whose cost was never read (a timeout,
         # a server error, a connection that broke before any data): the run stops there, its cost said to be incomplete,
         # so at most one call of unknown cost is ever made, and the cost ceiling stays a bound on what is known.
@@ -538,7 +550,8 @@ class Run:
             except urllib.error.HTTPError as e:
                 detail = e.read()[:600].decode("utf-8", "replace")
                 last = f"HTTP {e.code}: {detail[:200]}"
-                if e.code == 408 or e.code >= 500:
+                # A redirect (3xx) is not followed: the request reached a server, which may have started it.
+                if e.code == 408 or e.code >= 500 or e.code < 400:
                     self.stop(r, turn, tool_choice, f"FAILED: {last}: the provider may have started, and billed, a generation "
                               "whose cost was never read, so the request is not sent again")
                 if e.code != 429: raise SystemExit(f"HTTP {e.code}: {detail}")
@@ -558,8 +571,11 @@ class Run:
                 self.settle(r, turn, tool_choice, "interrupted")
                 raise
             if attempt == len(WAITS): break
+            if max(self.turn, turn) + 1 >= self.a.max_turns:
+                raise SystemExit(f"FAILED after {attempt + 1} attempts: {last}; the turn ceiling leaves no turn to send it again")
+            self.turn = turn = max(self.turn, turn) + 1
             self.retries += 1
-            self.log.write(json.dumps({"retry": attempt + 1, "why": last}) + "\n"); self.log.flush()
+            self.log.write(json.dumps({"retry": attempt + 1, "turn": turn, "why": last}) + "\n"); self.log.flush()
             if self.fake is None: time.sleep(WAITS[attempt])
         raise SystemExit(f"FAILED after {len(WAITS) + 1} attempts: {last}")
 
@@ -625,9 +641,11 @@ class Run:
             if empties >= 2: raise SystemExit(f"FAILED: three empty replies in a row {why}")
             return True
 
-        for turn in range(1, a.max_turns + 1):
-            self.turn = turn
-            by_budget, by_turns = self.tot["cost"] >= 0.85 * a.budget, turn == a.max_turns
+        # self.turn counts every request sent, a request sent again included (call adds those), so the turn ceiling
+        # bounds the requests; each pass of the loop is at least one turn more, and the turn at the ceiling ends it.
+        while True:
+            turn = self.turn = self.turn + 1
+            by_budget, by_turns = self.tot["cost"] >= 0.85 * a.budget, turn >= a.max_turns
             last = by_budget or by_turns
             if last:
                 # After a request for the form, the notice goes in the same message: two user messages never follow each other.
@@ -637,6 +655,7 @@ class Run:
             # prefix still matches. Only if the reviewer calls a tool anyway are its calls refused and one more turn sent
             # with tool_choice "none", which some providers serve without the cache.
             r = self.call(turn)
+            turn = self.turn   # a request sent again inside call took more turns
             if empty(r):
                 empties += 1; continue
             empties = 0

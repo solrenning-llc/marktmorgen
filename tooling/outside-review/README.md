@@ -102,7 +102,8 @@ request is ever sent again (below). Before each call, the program sends the limi
 notice of `docs/outside-review-api-limit-notices.md` if more than 85% of the budget is spent or if this is the last turn.
 The run is then recorded as cut by `budget` or by `turns`. A reply cut by its length that came with tool calls ends
 the run there, recorded as cut by `tokens`: its calls, which may be cut too, are never run. A negative cost is no cost:
-the run stops, its cost marked possibly incomplete. If the model still calls a tool after the notice, the calls
+the run stops, its cost marked possibly incomplete, as when a cost would make the sum overflow. The body of an HTTP
+error is read up to 600 bytes, never whole. If the model still calls a tool after the notice, the calls
 are refused, and one more call is sent with no tools, which counts as one more turn.
 
 How the run ended is recorded in `ended`, and its last reply's end reason in `finish`. A final reply cut by the token

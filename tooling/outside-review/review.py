@@ -649,6 +649,10 @@ class Run:
             if cost < 0:
                 self.cost_unknown = True
                 raise SystemExit("FAILED: the reply's usage has a negative cost: the spending cap cannot be applied")
+            # A sum that would pass the largest float is no sum either (#5526, Gemini).
+            if not math.isfinite(self.tot["cost"] + float(cost)):
+                self.cost_unknown = True
+                raise SystemExit("FAILED: the reply's cost makes the sum overflow: the spending cap cannot be applied")
             self.tot["cost"] += float(cost)
             r["costed"] = True
         finally:
@@ -683,7 +687,7 @@ class Run:
             # What is known is set before the body is read, so a body that cannot be read changes nothing of it.
             self.finish = None
             if not refused: self.cost_unknown = True
-            try: detail = e.read()[:600].decode("utf-8", "replace")
+            try: detail = e.read(600).decode("utf-8", "replace")   # never more: an error body may be huge (#5526, Gemini)
             except Exception as x: detail = f"(its body could not be read: {type(x).__name__})"
             self.stop(r, turn, tool_choice, f"FAILED: HTTP {e.code}: {detail}" + ("" if refused else
                       ": the provider may have started, and billed, a generation whose cost was never read"), empty_may_bill=not refused)

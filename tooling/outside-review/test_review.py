@@ -1143,6 +1143,16 @@ try:
     # Terra, ALTO: a negative cost is refused, never summed.
     s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": -10}, {"text": final_full, "cost": 0.9}], "n5526a")
     checkf("a negative cost stops the run, its cost marked incomplete", lambda: (s["ended"], "negative cost" in (s["failure"] or ""), s["cost_complete"]), ("failed", True, False))
+    # Gemini, MÉDIO: a cost that makes the sum overflow is refused, and the record stays valid JSON.
+    s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 1e308}, {"text": final_full, "cost": 1e308}], "n5526g")
+    checkf("a cost that makes the sum overflow stops the run, its cost marked incomplete and finite",
+           lambda: (s["ended"], "overflow" in (s["failure"] or ""), s["cost_complete"], json.loads(open(os.path.join(out, "n5526g-run.json")).read(), parse_constant=lambda c: c)["cost"] == 1e308), ("failed", True, False, True))
+    # Gemini, MÉDIO: the body of an HTTP error is read up to 600 bytes, never whole.
+    class Big(io.BytesIO):
+        asked = []
+        def read(self, n=-1): Big.asked.append(n); return super().read(n)
+    r_, got = over_network([urllib.error.HTTPError("u", 502, "bad gateway", {}, Big(b"x" * 5_000_000))], lambda r: raises(lambda: r.call(1)))
+    checkf("the body of an HTTP error is read up to 600 bytes", lambda: (bool(Big.asked), all(0 <= n <= 600 for n in Big.asked)), (True, True))
     # Terra, ALTO: a reply cut by its length that came with tool calls ends the run as cut; its calls are not run.
     s = run(["full", "--head", head] + common, [{"text": "half of a finding", "calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01, "finish": "length"}, {"text": final_full, "cost": 0.01}], "n5526b")
     msgs81 = json.load(open(os.path.join(out, "n5526b-messages.json")))

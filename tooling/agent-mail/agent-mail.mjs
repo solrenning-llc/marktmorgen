@@ -42,7 +42,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 
@@ -68,11 +68,20 @@ const SUBCOMANDOS_GIT = ["cat-file", "commit-tree", "config", "diff", "fetch", "
   "ls-tree", "merge-base", "merge-tree", "push", "read-tree", "rev-list", "rev-parse", "show", "update-index", "update-ref", "write-tree"];
 /** Prazo de cada comando do git (passo 4): um comando que trava não segura a ferramenta; vence e falha com o motivo. */
 export const GIT_PRAZO_MS = 120000;
-export function git(args, input, prazoMs = GIT_PRAZO_MS, dir = null, envExtra = {}) {
+/** A maior saída de um comando git que a ferramenta lê; a da ordem de todo o histórico do correio tem a sua (ordem). */
+export const GIT_SAIDA_MAX = 64 << 20;
+export function git(args, input, prazoMs = GIT_PRAZO_MS, dir = null, envExtra = {}, saidaMax = GIT_SAIDA_MAX) {
   try {
     const env = dir ? { ...process.env, ...envExtra, GIT_DIR: dir } : { ...process.env, ...envExtra };
-    return execFileSync("git", args, { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: 64 << 20, timeout: prazoMs, killSignal: "SIGKILL", env }).trim();
+    return execFileSync("git", args, { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: saidaMax, timeout: prazoMs, killSignal: "SIGKILL", env }).trim();
   } catch (erro) {
+    // Uma saída maior que o limite também para o git com SIGKILL: ela é dita como tal, e não como tempo esgotado (#5537,
+    // GPT-6.1 Terra).
+    if (erro?.code === "ENOBUFS") {
+      const e = new Error(`git ${SUBCOMANDOS_GIT.find((c) => c === args?.[0]) ?? "comando"} deu uma saída maior que ${Math.round(saidaMax / 2 ** 20)} MiB e foi parado; nada foi feito com o resultado`);
+      e.status = null; e.stderr = e.message;
+      throw e;
+    }
     if (erro?.code === "ETIMEDOUT" || (erro?.signal === "SIGKILL" && !erro?.status)) {
       const e = new Error(`git ${SUBCOMANDOS_GIT.find((c) => c === args?.[0]) ?? "comando"} passou do limite de tempo (${prazoMs / 1000} s) e foi parado; nada foi feito com o resultado`);
       e.status = null; e.stderr = e.message;
@@ -106,7 +115,7 @@ export const DIR_CORREIO = process.env.CORREIO_GIT_DIR || join(homedir(), ".agen
 const ARQUIVO_ANCORA = () => join(DIR_CORREIO, "agent-mail-ancora-do-clone");
 let dirPronto = false;
 /** O git no repositório do correio, criado na primeira vez. */
-export function gitC(args, input) {
+export function gitC(args, input, saidaMax = GIT_SAIDA_MAX) {
   if (!dirPronto) {
     if (!existsSync(join(DIR_CORREIO, "HEAD"))) {
       execFileSync("git", ["init", "-q", "--bare", DIR_CORREIO], { stdio: ["ignore", "pipe", "pipe"] });
@@ -125,7 +134,7 @@ export function gitC(args, input) {
     }
     dirPronto = true;
   }
-  return git(args, input, GIT_PRAZO_MS, DIR_CORREIO);
+  return git(args, input, GIT_PRAZO_MS, DIR_CORREIO, {}, saidaMax);
 }
 
 /** O nome de um agente como pasta: "Claude 5 ibqho" -> "claude-5-ibqho"; "todos" é reservado. */
@@ -187,6 +196,10 @@ export const FUTURO_MIN = 5;
 /** Prazo máximo de uma tomada, somando as renovações da mesma sessão em seguida (passo 3): fila 30 min, revisão 2 h. */
 export const TOMADA_MAX_MIN = { fila: 30, revisao: 120 };
 const ordens = new Map();
+/** A maior saída da leitura da ordem: cada commit traz também os pais e a sessão, perto do dobro do que trazia antes do
+ * #5525, então o limite é quatro vezes o de um comando, para todo histórico que cabia antes continuar cabendo (#5537,
+ * GPT-6.1 Terra). */
+export const ORDEM_SAIDA_MAX = 4 * GIT_SAIDA_MAX;
 
 /**
  * A posição de cada arquivo na sequência dos commits (a do commit que o criou), a hora desse commit e a sessão que ele
@@ -200,7 +213,7 @@ export function ordem(commit) {
   const mapa = new Map();
   let i = -1, t = 0, s = null;
   const raso = gitC(["rev-parse", "--is-shallow-repository"]) === "true";
-  for (const linha of gitC(["log", "--reverse", "--topo-order", "--format=%x01%ct%x02%P%x02%(trailers:key=Mail-Session,valueonly,separator=%x20)", "--name-only", "--diff-filter=A", "--no-renames", commit]).split("\n")) {
+  for (const linha of gitC(["log", "--reverse", "--topo-order", "--format=%x01%ct%x02%P%x02%(trailers:key=Mail-Session,valueonly,separator=%x20)", "--name-only", "--diff-filter=A", "--no-renames", commit], undefined, ORDEM_SAIDA_MAX).split("\n")) {
     if (linha.startsWith("\x01")) {
       const [quando, pais = "", ses = ""] = linha.slice(1).split("\x02");
       i += 1; t = Number(quando) * 1000;
@@ -1980,8 +1993,11 @@ export function avisarFilaParada(eu, agora = new Date()) {
   // revisoresNoPr até o processo terminar, como antes (#5530, GPT-6.1 Terra N3). Uma leitura que não deu certo adia o
   // aviso, não o manda errado.
   const leitura = leituraDoAviso(alvo, agora);
+  if (!leitura) return null;
   const vedada = (f, propria) => filaVedadaPara(alvo, nome(f), propria, leitura);
-  const candidatas = FAMILIAS.filter((f) => !fora.has(f) && !c[f]?.sem);
+  // Um CLAIMED ativo de outra família segura cada candidata como seguraria o claim-enqueue dela (marcaSeguraFila): o aviso
+  // não manda rodar um claim-enqueue que só esperaria (#5537, GPT-6.1 Terra; issue #5532).
+  const candidatas = FAMILIAS.filter((f) => !fora.has(f) && !c[f]?.sem && !(marca.ativo && marca.acao === "CLAIMED" && familia(marca.por) !== f));
   const motivos = candidatas.map((f) => vedada(f, false));
   if (motivos.some((m) => m && /NÃO CONFERIDO/.test(m))) return null;
   const podem = candidatas.filter((_, i) => !motivos[i]);
@@ -2017,14 +2033,34 @@ export function avisarFilaParada(eu, agora = new Date()) {
   return { pr: alvo.pr, para, assunto };
 }
 
-/** A leitura do PR que o aviso de fila parada usa, guardada VEDADA_MIN minutos por pedido e head nesta vigia. */
+/**
+ * A leitura do PR que o aviso de fila parada usa, guardada VEDADA_MIN minutos por pedido e head nesta vigia. A hora de
+ * cada leitura fica também num arquivo do repositório do correio, para uma vigia religada não ler de novo dentro do
+ * prazo: sem a leitura na memória, ela devolve null, e o aviso espera o fim do prazo (#5537, GPT-6.1 Terra). Um arquivo
+ * que não se lê vale como vazio, e um que não se grava deixa só a guarda da memória.
+ */
 const leiturasAviso = new Map();
+const ARQUIVO_LEITURAS_AVISO = () => join(DIR_CORREIO, "agent-mail-leituras-do-aviso.json");
 function leituraDoAviso(alvo, agora) {
   const chave = `${alvo.id}@${alvo.sha}`;
+  const prazo = VEDADA_MIN * 60000;
   const guardada = leiturasAviso.get(chave);
-  if (guardada && agora - guardada.em < VEDADA_MIN * 60000) return guardada.leitura;
+  if (guardada && agora - guardada.em < prazo) return guardada.leitura;
+  let horas = {};
+  try {
+    const lidas = JSON.parse(readFileSync(ARQUIVO_LEITURAS_AVISO(), "utf8"));
+    if (lidas && typeof lidas === "object" && !Array.isArray(lidas)) horas = lidas;
+  } catch { /* sem arquivo, ou ilegível: vale como vazio */ }
+  const antes = Number(horas[chave]);
+  if (!guardada && Number.isFinite(antes) && agora - antes >= 0 && agora - antes < prazo) return null;
   const leitura = {};
   leiturasAviso.set(chave, { leitura, em: agora });
+  const novas = Object.fromEntries(Object.entries(horas).filter(([, em]) => Number.isFinite(Number(em)) && agora - Number(em) < prazo));
+  novas[chave] = agora.getTime();
+  try {
+    const tmp = `${ARQUIVO_LEITURAS_AVISO()}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(novas)); renameSync(tmp, ARQUIVO_LEITURAS_AVISO());
+  } catch { /* fica só a guarda da memória */ }
   return leitura;
 }
 

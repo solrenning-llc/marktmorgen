@@ -12,9 +12,17 @@ refused; one with only blank lines and comments there is not. Every submodule ch
 settings say, and no replacement object (`git replace`) is ever followed, in the diffs or in the copies: both are of the
 commits named. In the copies, a submodule is an empty folder: its change is seen only in the diff.
 
+The tool `search` returns every matching line, as `<file>:<line number>:<text>`, up to the size limit, and then says it
+was cut. It reads the output of `git grep` as bytes, a piece at a time, and stops `git grep` at the size limit or after
+120 seconds, so a search takes no more memory than the result it shows. A file name is read whole, even with `:` or a
+line break in it; a name that is not UTF-8 is read as `list_dir` reads it, so it opens that very file; a lone CR stays
+in its line, and a CR that ends a line (CRLF) is not shown.
+
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them,
-  and it never writes over a comment file already there.
+  and it never writes over a comment file already there, nor removes one. Each text is written whole in a
+  folder of its own first, and then linked to its name, so a write that fails leaves no comment file; only if another
+  process takes the second name while it publishes does the first stay, and the error names it.
 - `review.sha256` is the reviewed SHA-256 of `review.py`. Every record published on a PR gives the SHA-256 of the
   program that ran, so a reader can compare the two. `tests/outside-review-tool.test.ts` fails when the program changes
   without this file.

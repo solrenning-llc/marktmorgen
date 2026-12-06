@@ -1,6 +1,6 @@
 # Tests of review.py and publish.py. They call no API: every run replays canned replies (--fake), on a throwaway git
 # repository. Run with `python3 tooling/outside-review/test_review.py`; tests/outside-review-tool.test.ts runs it in CI.
-import contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile, urllib.error, urllib.request
+import builtins, contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile, threading, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -810,14 +810,14 @@ try:
     # A12 (Gemini): a path with no wildcard that does not exist is an error, not "no matches".
     checkf("a search in a file that does not exist says so", lambda: t.search("x", "head/lib/nonexistent.ts"), "error: nothing exists at head/lib/nonexistent.ts (check the path with list_dir)")
 
-    print("corrections of the first conferences of #5522 (each check failed before its correction)")
+    print("corrections of the first conferences of #5522 (each check failed before its correction, except the one marked as kept behavior)")
     # A3 and N7 (Terra): a file name holding ":" is read whole, in the rows and in the list of matches not shown.
     os.makedirs(os.path.join(trees, "head/colon"))
     open(os.path.join(trees, "head/colon/a:one"), "w").write("hit\n" * 3); open(os.path.join(trees, "head/colon/a:two"), "w").write("hit\n" * 3)
     got = try_(lambda: t.search("hit", "head/colon/"))
+    # Kept behavior: this check passed also before the correction, whose rows were read whole; the list of matches not
+    # shown, where the colon was misread, is gone (second conferences of #5522).
     checkf("a name holding a colon is read whole", lambda: sorted(got.split("\n")), sorted(f"head/colon/a:{w}:{i}:hit" for w in ("one", "two") for i in (1, 2, 3)))
-    open(os.path.join(trees, "head/colon/x:y"), "w").write(("hit " + "z" * 1400 + "\n") * 60)
-    checkf("the matches not shown are listed by the whole name", lambda: "head/colon/x:y (" in t.search("hit", "head/colon/x:y"), True)
     shutil.rmtree(os.path.join(trees, "head/colon"))
     # N8 (Terra) and N1 (Gemini): a search result is never above the size limit.
     os.makedirs(os.path.join(trees, "head/many"))
@@ -852,6 +852,75 @@ try:
         r.log = BadLog(); return raises(lambda: r.call(1))
     r_, got = over_network([paid + [ConnectionResetError("reset")]], bad_log_cut)
     checkf("a cut reply whose cost was counted before the log failed keeps the cost complete", lambda: (round(r_.tot["cost"], 4), r_.cost_unknown), (0.05, False))
+
+    print("corrections of the second conferences of #5522 (each check failed on the code before it, except the two marked as kept behavior)")
+    # N23 (Terra): a search takes no more memory than the result it shows: 600,000 matching lines under 100 MB.
+    child = ("import os, resource, sys; sys.path.insert(0, sys.argv[1]); import review; "
+             "resource.setrlimit(resource.RLIMIT_AS, (100_000_000, 100_000_000)); "
+             "r = review.Tools(sys.argv[2], 'x').search('hit', 'head/big.txt'); print(len(r) <= review.MAX_TOOL_CHARS, r.endswith('to see them.]'))")
+    open(os.path.join(trees, "head/big.txt"), "w").write("hit\n" * 600_000)
+    got = try_(lambda: subprocess.run([sys.executable, "-I", "-c", child, os.path.dirname(os.path.abspath(review.__file__)), trees],
+                                      capture_output=True, text=True, timeout=300))
+    checkf("a search of 600,000 matching lines runs in 100 MB, and is cut at the size limit",
+           lambda: (got.returncode, got.stdout.strip()) if not isinstance(got, str) else got, (0, "True True"))
+    os.remove(os.path.join(trees, "head/big.txt"))
+    # N24 (Terra) and N4 (Gemini): names that are not UTF-8 are told apart by search, and each, sent back, opens its file.
+    root10 = os.path.join(tmp, "trees10"); os.makedirs(os.path.join(root10, "head")); os.makedirs(os.path.join(root10, "base"))
+    for raw, word in ((b"x\xfe", "fe"), (b"x\xff", "ff"), (b"x\xef\xbf\xbd", "fffd")):
+        open(os.path.join(root10.encode(), b"head/" + raw), "w").write(f"needle {word}\n")
+    r10 = review.Run(types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=3), "q", review.Tools(root10, "x"), io.StringIO())
+    def via_run10(name, args):
+        r10.answer_calls({"text": "", "reasoning": [], "calls": [{"id": "c", "name": name, "args": json.dumps(args)}]})
+        return json.loads(json.dumps(r10.messages[-1]["content"]))
+    rows10 = try_(lambda: via_run10("search", {"pattern": "needle"}).split("\n"))
+    checkf("search tells names that are not UTF-8 apart, and each, sent back, opens its own file",
+           lambda: sorted((row.rsplit(":", 2)[2], via_run10("read_file", {"path": row.rsplit(":", 2)[0]}).split("\n")[1]) for row in rows10),
+           [("needle fe", "1\tneedle fe"), ("needle ff", "1\tneedle ff"), ("needle fffd", "1\tneedle fffd")])
+    # N25 (Terra) and N5 (Gemini): a lone CR stays in its line, and the next file's name is read whole.
+    Tools10 = review.Tools(root10, "x")
+    open(os.path.join(root10, "head/a.txt"), "wb").write(b"before\rneedle after\n"); open(os.path.join(root10, "head/b.txt"), "wb").write(b"needle2\nneedle3\n")
+    checkf("a lone CR stays in its matching line, and the next file is read whole",
+           lambda: Tools10.search("needle", "head/[ab].txt").split("\n"), ["head/a.txt:1:before\rneedle after", "head/b.txt:1:needle2", "head/b.txt:2:needle3"])
+    # Kept behavior: a file name holding a line break is read whole (the NUL of -z ends it).
+    open(os.path.join(root10, "head/l\nb.txt"), "w").write("lb needle\n")
+    checkf("a file name holding a line break is read whole", lambda: Tools10.search("lb needle", "head/"), "head/l\nb.txt:1:lb needle")
+    # Kept behavior: a CRLF line is shown without its CR, as the text reading of the output did before.
+    open(os.path.join(root10, "head/c.txt"), "wb").write(b"crlf needle\r\n")
+    checkf("a CRLF line is shown without its CR", lambda: Tools10.search("needle", "head/c.txt"), "head/c.txt:1:crlf needle")
+    # A search stopped by its time limit says so (the timer is made to fire at once).
+    real_timer = threading.Timer
+    class AtOnce:
+        def __init__(s, secs, fn): s.fn = fn
+        def start(s): s.fn()
+        def cancel(s): pass
+    threading.Timer = AtOnce   # the module review uses
+    try: got = try_(lambda: Tools10.search("needle", "head/"))
+    finally: threading.Timer = real_timer
+    checkf("a search stopped by its time limit says so", lambda: got, "error: the search took more than 120 seconds; narrow the pattern or the path_glob")
+    # N26 (Terra): no destination is ever removed. A comment file that takes the second name after the check keeps the
+    # first, which the error names; a write that fails creates no destination and leaves no work folder.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full87"))
+    real_link = publish.os.link
+    def racing_link(src, dst):
+        if dst.endswith("full87-comment-2.md"): open(dst, "w").write("theirs")
+        if dst.endswith("full87-comment-1.md"):
+            real_link(src, dst); os.remove(dst); open(dst, "w").write("replaced"); return
+        return real_link(src, dst)
+    publish.os.link = racing_link
+    try: err_ = try_(lambda: publish.build(os.path.join(tmp, "out"), "full87", "x (y)", "z"))
+    finally: publish.os.link = real_link
+    checkf("a comment file replaced while publishing is never removed, and the error names the first",
+           lambda: (open(os.path.join(tmp, "out/full87-comment-1.md")).read(), open(os.path.join(tmp, "out/full87-comment-2.md")).read(), "full87-comment-1.md was created by this call and is kept" in err_,
+                    [f for f in os.listdir(os.path.join(tmp, "out")) if "publishing" in f]), ("replaced", "theirs", True, []))
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full88"))
+    def full_disk(path, mode="r", *a, **k):
+        if "publishing" in str(path) and path.endswith("/1"): raise OSError(28, "No space left on device")
+        return builtins.open(path, mode, *a, **k)
+    publish.open = full_disk
+    try: err_ = try_(lambda: publish.build(os.path.join(tmp, "out"), "full88", "x (y)", "z"))
+    finally: del publish.open
+    checkf("a write that fails creates no comment file and leaves no work folder",
+           lambda: (sorted(f for f in os.listdir(os.path.join(tmp, "out")) if f.startswith("full88-comment") or "publishing" in f), "No space left" in err_), ([], True))
 
     print("the arguments")
     err = io.StringIO()

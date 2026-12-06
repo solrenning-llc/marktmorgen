@@ -24,7 +24,7 @@
 # over an existing file: if any of these is already there, it is refused, and a new run takes a new label.
 # --fake <file> replays canned replies (a JSON list of {"text", "calls": [{"name", "args"}], "cost", "finish"}) with no
 # network call, for the tests and for a rehearsal.
-import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
+import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 # Run as a script, the program reads its own file once and runs those very bytes, so the code that runs is the code its
 # SHA-256 names, even if the file changed between Python's load and this read.
@@ -48,6 +48,7 @@ TREE_NAMES = ("head", "base")
 MAX_TOOL_CHARS = 60_000      # one result
 MAX_ROUND_CHARS = 150_000    # all the results of one round
 MAX_LINE_CHARS = 1_500       # one matching line of a search
+SEARCH_SECONDS = 120         # one search
 BLOCKS = ("SUAS REVISÕES", "RESPOSTA DO AUTOR", "DIFF DO PR", "DIFF DA CORREÇÃO")
 # A count has at most six digits: a longer one is out of form, never read as a number.
 PATS = (r"VEREDITO: (READY|CHANGES)", r"ABERTOS: (\d{1,6})", r"INDEFINIDOS: (\d{1,6})", r"NOVOS: (\d{1,6})", r"FORA: (\d{1,6})")
@@ -178,6 +179,25 @@ def write_tree(repo, sha, target, created=None):
         if not (to == root or to.startswith(root + os.sep)): raise ValueError(f"the link {path} leads out of the tree")
 
 
+class _Reader:
+    """Reads a pipe a piece at a time: until(delim) gives (the bytes before delim, whether they were cut), keeping at most
+    keep bytes and dropping the rest up to delim, or None at the end of the output with no delim (left then says
+    whether some bytes came before that end)."""
+    def __init__(self, f): self.f, self.buf, self.left = f, bytearray(), False
+
+    def until(self, delim, keep=None):
+        kept, cut = bytearray(), False
+        while True:
+            i = self.buf.find(delim)
+            part = self.buf if i < 0 else self.buf[:i]
+            room = len(part) if keep is None else max(0, keep - len(kept))
+            kept += part[:room]; cut = cut or len(part) > room
+            if i >= 0: del self.buf[:i + 1]; return bytes(kept), cut
+            self.buf = bytearray(); chunk = self.f.read1(65536) if hasattr(self.f, "read1") else self.f.read(65536)
+            if not chunk: self.left = bool(kept); return None
+            self.buf += chunk
+
+
 class Tools:
     """The reviewer's read-only tools, confined to head/ and base/ under root."""
 
@@ -226,30 +246,45 @@ class Tools:
         # A path with no wildcard must exist itself; with one, the folder before the wildcard must.
         probe = fixed if (fixed == glob or fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
-        # Every matching line is returned (no count per file), cut only at the size limit, which then lists, by file, the
-        # matches not shown. -z ends the file name and the line number with a NUL, so a name holding ":" is read whole.
-        r = subprocess.run(["git", "grep", "--no-index", "-n", "-z", "-I", "-P", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
-                           cwd=self.root, capture_output=True, text=True, encoding="utf-8", timeout=120, errors="replace")
-        if r.returncode not in (0, 1) or (not r.stdout and r.stderr.strip()): return "error: " + r.stderr.strip()[:400]
-        hits = re.findall(r"([^\0]*)\0(\d+)\0([^\n]*)\n", r.stdout)
-        if not hits: return "(no matches)"
-        out, used = [], 0
-        for f, n, line in hits:
-            row = f"{f}:{n}:{line}"
-            if len(row) > MAX_LINE_CHARS: row = row[:MAX_LINE_CHARS] + " [long line cut: read_file shows it whole]"
-            if used + len(row) + 1 > MAX_TOOL_CHARS - 12_000: break
-            out.append(row); used += len(row) + 1
-        else:
-            return "\n".join(out)
-        rest = {}
-        for f, _, _ in hits[len(out):]: rest[f] = rest.get(f, 0) + 1
-        tail, used2 = [], 0
-        for f, c in rest.items():
-            item = f"{f} ({c})"
-            if used2 + len(item) + 2 > 10_000: tail.append(f"... and {len(rest) - len(tail)} more files"); break
-            tail.append(item); used2 += len(item) + 2
-        return ("\n".join(out) + f"\n[cut at the size limit: {len(out)} of {len(hits)} matching lines shown. Matching lines not shown, "
-                f"by file (count): " + ", ".join(tail) + ". Narrow the pattern or the path_glob to see them.]")
+        # The output of git grep is read as bytes, a piece at a time, and never past the size limit, so a search with a
+        # huge output takes no more memory or time than the result it shows; git grep is then stopped. -z ends the file
+        # name and the line number with a NUL, so a name holding ":" or a line break is read whole, and no line break is
+        # translated: a lone CR stays in its line. A name that is not UTF-8 is read as list_dir reads it (a lone
+        # surrogate), so the name, sent back, opens that very file. A CR that ends the line (a CRLF file) is not shown.
+        with tempfile.TemporaryFile() as err:
+            p = subprocess.Popen(["git", "grep", "--no-index", "-n", "-z", "-I", "-P", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
+                                 cwd=self.root, stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL)
+            late = []
+            def stop(): late.append(True); p.kill()
+            timer = threading.Timer(SEARCH_SECONDS, stop); timer.start()
+            out, used, more = [], 0, False
+            try:
+                rd = _Reader(p.stdout)
+                while True:
+                    name = rd.until(b"\0")
+                    num = name and rd.until(b"\0", 20)
+                    line = num and rd.until(b"\n", MAX_LINE_CHARS * 4)
+                    if line is None:
+                        if (name is None and not rd.left) or late: break
+                        raise ValueError("git grep ended in the middle of a matching line")
+                    if not num[0].isdigit(): raise ValueError("git grep gave a matching line out of its form")
+                    text, cut = line[0].removesuffix(b"\r").decode("utf-8", "replace"), line[1]
+                    if len(text) > MAX_LINE_CHARS: text, cut = text[:MAX_LINE_CHARS], True
+                    row = f"{name[0].decode('utf-8', 'surrogateescape')}:{num[0].decode()}:{text}" + (" [long line cut: read_file shows it whole]" if cut else "")
+                    if used + len(row) + 1 > MAX_TOOL_CHARS - 1_000: more = True; break
+                    out.append(row); used += len(row) + 1
+            finally:
+                timer.cancel()
+                if p.poll() is None: p.kill()
+                p.stdout.close(); code = p.wait()
+            err.seek(0); why = err.read(400).decode("utf-8", "replace").strip()
+        if late and not more:
+            if not out: return f"error: the search took more than {SEARCH_SECONDS} seconds; narrow the pattern or the path_glob"
+            return "\n".join(out) + f"\n[cut: the search took more than {SEARCH_SECONDS} seconds, and was stopped after {len(out)} matching lines. Narrow the pattern or the path_glob.]"
+        if not more and (code not in (0, 1) or (not out and why)): return "error: " + (why or f"git grep ended with code {code}")
+        if not out: return "(no matches)"
+        if more: return "\n".join(out) + f"\n[cut at the size limit: {len(out)} matching lines shown, and there are more. Narrow the pattern or the path_glob to see them.]"
+        return "\n".join(out)
 
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")

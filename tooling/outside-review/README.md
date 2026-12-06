@@ -3,7 +3,9 @@
 The program of AGENTS.md rule RA (c): one complete review, or one conference (rule DC (e)), of one PR by one outside
 model, called through the OpenRouter API. The reviewer reads two copies of the repository, the PR's head and its base,
 through three read-only tools. It has no internet, and it runs nothing. The copies are written from git's own tree, so
-every tracked file is there as committed, whatever `.gitattributes` says about exports.
+every tracked file is there as committed, whatever `.gitattributes` says about exports, and only tracked files are there:
+a tracked `node_modules/` is read like any other folder, and `.git` never. The diffs in the request ignore
+`.gitattributes` too: no external diff, no text conversion, and every file shown as text.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them.
@@ -45,8 +47,9 @@ python3 -I tooling/outside-review/review.py conference --git . --pr 5600 \
 The request is `docs/outside-review-api-conference-request.md`. Its markers are filled, and its four blocks are pasted
 as they are: every review and conference by this reviewer, oldest first, the author's answer, the diff from the base to
 the reviewed head and the diff from the reviewed head to the current head. A run that did not count is passed with
-`!<why>` and is marked in the request with its reason. The reviewed head is the head of this reviewer's last run that
-counted (DC, "Quatro termos").
+`!<why>` and is marked in the request with its reason. A focal review (RV (a)) is passed as
+`focal:<head>=<file>`, with no closing lines required. Every text is pasted as written, spaces and line breaks included.
+The reviewed head is the head of this reviewer's last run that counted (DC, "Quatro termos").
 
 ## The ceilings
 
@@ -71,10 +74,17 @@ Each run writes these files to `--out`. A run never overwrites another run's rec
   ended.
 
 A run that failed (an API error, a refused key, empty replies, an unexpected error) still writes its record, with
-`ended: failed` and the reason in `failure`. If the reviewer wrote an answer before the failure, the last one is kept as
+`ended: failed`, the reason in `failure`, and the turns and requests for the form it had counted. If the reviewer wrote an answer before the failure, the last one is kept as
 the answer and published, and the record says why the run failed. With no answer, `publish.py` writes only the record
 comment, which says there was no answer and why. An empty reply is paid for and counts as a turn: the next turn tries
 again, under the same ceilings and with the limit notice; three in a row, or an empty concluding reply, end the run. The run's trees folder, `<label>-trees`, must not exist: a folder already there is never removed.
+
+The label is taken when the run starts: `<label>-run.json` is created at once, so a second run with the same label is
+refused before it writes anything. A stream that breaks, or ends with neither its end mark nor an end reason, after a
+generation began was, or may have been, paid for, so it is never sent again: it is recorded as a cut empty reply, with its
+cost; if its cost never came, the run stops, and the record says the cost is incomplete (`cost_complete: false`), which
+the published record shows as a lower bound. Only a request that brought no generation data is tried again. The record
+gives the SHA-256 of the program as loaded, and says if the file changed during the run.
 
 ```bash
 python3 -I tooling/outside-review/publish.py <folder> <label> "GPT-6.1 Terra (OpenAI)" "Claude 2, sessão \"revisores\""
@@ -89,7 +99,9 @@ also gets a third copy, `revisado/`: the repository at the reviewed head.
 
 `sandbox.py` runs each test in a throwaway copy of one tree, as an unprivileged user, in an empty network namespace,
 with an empty environment, and with time, memory, process, file-size and disk limits; every process the run leaves is
-killed at the end. The command is chosen by the file's name, never written by the model. The record lists every run:
+killed at the end. The copy leaves out `.git`, and its root `node_modules` is the installed one, linked in; a
+`node_modules` tracked deeper in the tree is copied like any other folder. The command is chosen by the file's name,
+never written by the model. The record lists every run:
 the tree, the file, the files written or copied, the exit codes and the SHA-256 of the output the reviewer saw. Annex
 comments hold each file the reviewer wrote and each output. The record also gives the SHA-256 of `sandbox.py`, which a
 reader compares with `sandbox.sha256`, its reviewed SHA-256; `tests/outside-review-tool.test.ts` fails when `sandbox.py`

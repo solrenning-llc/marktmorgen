@@ -41,8 +41,9 @@ MAX_ROUND_CHARS = 150_000    # all the results of one round
 MAX_LINE_CHARS = 1_500       # one matching line of a search
 WAITS = [15, 45, 90, 150, 240, 300, 300, 300]
 BLOCKS = ("SUAS REVISÕES", "RESPOSTA DO AUTOR", "DIFF DO PR", "DIFF DA CORREÇÃO")
-PATS = (r"VEREDITO: (READY|CHANGES)", r"ABERTOS: (\d+)", r"INDEFINIDOS: (\d+)", r"NOVOS: (\d+)", r"FORA: (\d+)")
-FULL_PATS = (r"VEREDITO: (READY|CHANGES|CONFERIR)", r"ACHADOS: (\d+)", r"PREEXISTENTES: (\d+)")
+# A count has at most six digits: a longer one is out of form, never read as a number.
+PATS = (r"VEREDITO: (READY|CHANGES)", r"ABERTOS: (\d{1,6})", r"INDEFINIDOS: (\d{1,6})", r"NOVOS: (\d{1,6})", r"FORA: (\d{1,6})")
+FULL_PATS = (r"VEREDITO: (READY|CHANGES|CONFERIR)", r"ACHADOS: (\d{1,6})", r"PREEXISTENTES: (\d{1,6})")
 NUDGE = ("Sua resposta não trouxe chamada de ferramenta nem a resposta final. Continue: use as ferramentas ou escreva a "
          "resposta final no formato pedido, terminando pelas três linhas.")
 WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO, ABERTOS, INDEFINIDOS, NOVOS e FORA, nesta ordem, cada "
@@ -53,6 +54,9 @@ REFUSED = "error: the reading limit of this review was reached; write the final 
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 RUNNER = None   # what runs one test: sandbox.run, loaded only for a review with tests; the tests set a stand-in
 sha256 = lambda b: hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
+# The program's SHA-256 is read when it is loaded, the code that runs, and read again at the end of a run: a file changed
+# during the run is recorded as such, never named by the new file's SHA-256.
+PROGRAM_SHA256 = sha256(open(os.path.abspath(__file__), "rb").read())
 
 
 class Permanent(Exception): pass
@@ -69,19 +73,35 @@ def notices(repo=ROOT_REPO):
 
 
 def git(repo, *args):
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
+
+
+def diff(repo, a, b):
+    """The diff from a to b as text, whatever .gitattributes says: no external diff, no text conversion, and a file git
+    would call binary shown as text."""
+    return git(repo, "diff", "--no-ext-diff", "--no-textconv", "--text", a, b)
 
 
 def make_trees(repo, head, base, dest, reviewed=None):
     """head/ and base/ under dest, and revisado/ when reviewed is given, each the repository at that commit, every
     tracked file as committed (no .git folder). A folder already there is refused, never removed."""
-    for name, sha in (("head", head), ("base", base)) + ((("revisado", reviewed),) if reviewed else ()):
-        target = os.path.join(dest, name)
-        try: write_tree(repo, sha, target)
-        except Exception:
-            # Only a copy this call made is removed: write_tree refuses a folder that already existed.
-            if not getattr(sys.exc_info()[1], "existed", False): shutil.rmtree(target, ignore_errors=True)
-            raise
+    # On a failure, every copy this call made is removed, and dest if this call made it and it is left empty; a folder
+    # that already existed is never removed (write_tree refuses it).
+    made, dest_new = [], not os.path.lexists(dest)
+    try:
+        for name, sha in (("head", head), ("base", base)) + ((("revisado", reviewed),) if reviewed else ()):
+            target = os.path.join(dest, name)
+            try: write_tree(repo, sha, target)
+            except Exception as e:
+                if not getattr(e, "existed", False): made.append(target)
+                raise
+            made.append(target)
+    except Exception:
+        for t in made: shutil.rmtree(t, ignore_errors=True)
+        if dest_new:
+            try: os.rmdir(dest)
+            except OSError: pass
+        raise
 
 
 def write_tree(repo, sha, target):
@@ -149,7 +169,8 @@ class Tools:
         rel = p[len(self.root):]
         if not (rel == "" or any(rel == "/" + t or rel.startswith("/" + t + "/") for t in self.names)):
             raise ValueError("paths start with " + self.listed)
-        if "/.git/" in rel + "/" or "/node_modules/" in rel + "/": raise ValueError("path not allowed")
+        # The copies hold only tracked files (write_tree), so a tracked node_modules/ is read like any other folder.
+        if "/.git/" in rel + "/": raise ValueError("path not allowed")
         return p
 
     # Every result is cut on a line boundary and says what it left out, so a cut is never read as the end of a file,
@@ -176,13 +197,13 @@ class Tools:
         glob = path_glob or "head/"
         if glob in self.names: glob += "/"
         if not any(glob.startswith(t + "/") for t in self.names): return "error: path_glob must start with " + self.listed
-        if ".." in glob.split("/") or ".git" in glob.split("/") or "node_modules" in glob.split("/"): return "error: path not allowed"
+        if ".." in glob.split("/") or ".git" in glob.split("/"): return "error: path not allowed"
         if not pattern: return "error: empty pattern"
         fixed = re.split(r"[*?\[]", glob)[0]
         probe = fixed if (fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
-        r = subprocess.run(["git", "grep", "--no-index", "-n", "-I", "-P", "--max-count=50", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**", ":(exclude,glob)**/node_modules/**"],
-                           cwd=self.root, capture_output=True, text=True, timeout=120, errors="replace")
+        r = subprocess.run(["git", "grep", "--no-index", "-n", "-I", "-P", "--max-count=50", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
+                           cwd=self.root, capture_output=True, text=True, encoding="utf-8", timeout=120, errors="replace")
         if r.returncode not in (0, 1) or (not r.stdout and r.stderr.strip()): return "error: " + r.stderr.strip()[:400]
         if not r.stdout: return "(no matches)"
         rows = r.stdout.rstrip("\n").split("\n")
@@ -207,7 +228,7 @@ class Tools:
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")
         if not os.path.isdir(p): return f"error: {path} is not a directory"
-        names = sorted(n + ("/" if os.path.isdir(os.path.join(p, n)) else "") for n in os.listdir(p) if n not in (".git", "node_modules"))
+        names = sorted(n + ("/" if os.path.isdir(os.path.join(p, n)) else "") for n in os.listdir(p) if n != ".git")
         if contains: names = [n for n in names if str(contains).lower() in n.lower()]
         s = max(1, int(start or 1)); page = names[s - 1:s - 1 + 800]
         head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains '{contains}'" if contains else "")
@@ -279,15 +300,17 @@ def full_request(template, pr, head, base, rounds, diff, runs=None):
 
 
 def review_block(spec, pr):
-    """One entry of SUAS REVISÕES from "completa|conferencia[!why]:<sha>=<file>"."""
-    m = re.fullmatch(r"(completa|conferencia)(?:!(.+?))?:([0-9a-f]{40})=(.+)", spec)
-    if not m: raise ValueError(f"a review is completa|conferencia[!why]:<40-character head>=<file>, not {spec!r}")
+    """One entry of SUAS REVISÕES from "completa|conferencia|focal[!why]:<sha>=<file>". The text is pasted as written."""
+    m = re.fullmatch(r"(completa|conferencia|focal)(?:!(.+?))?:([0-9a-f]{40})=(.+)", spec)
+    if not m: raise ValueError(f"a review is completa|conferencia|focal[!why]:<40-character head>=<file>, not {spec!r}")
     kind, why, sha, path = m.groups()
-    name = {"completa": "Revisão completa", "conferencia": "Conferência"}[kind]
-    review = open(path, encoding="utf-8").read().strip()
-    # A run that did not count is pasted whole, as published, whatever its form (RA (c)); one that counted has its verdict.
-    assert review, f"{path} is empty"
-    assert why or re.search(r"(?m)^VEREDITO: (READY|CHANGES|CONFERIR)$", review), f"{path} has no closing verdict"
+    name = {"completa": "Revisão completa", "conferencia": "Conferência", "focal": "Revisão focal"}[kind]
+    review = open(path, encoding="utf-8", newline="").read()
+    # A run that did not count is pasted whole, as published, whatever its form (RA (c)), and so is a focal review (DC (e)),
+    # which may have been written on the owner's computer, with no closing lines; a review or conference that counted has
+    # its verdict.
+    assert review.strip(), f"{path} is empty"
+    assert why or kind == "focal" or re.search(r"(?m)^VEREDITO: (READY|CHANGES|CONFERIR)\r?$", review), f"{path} has no closing verdict"
     mark = f" Esta execução não contou: {why}." if why else ""
     return f"{name} do PR #{pr}, feita por você no head {sha}.{mark} Como foi escrita:\n\n" + review
 
@@ -300,7 +323,8 @@ def conference_request(template, pr, head, reviewed, base, rounds, reviews, answ
     for k, v in (("@@PR@@", str(pr)), ("@@HEAD_REVISADO@@", reviewed), ("@@HEAD@@", head), ("@@BASE@@", base), ("@@ROUNDS@@", str(rounds))) + ((("@@RUNS@@", str(runs)),) if runs is not None else ()):
         assert k in text, k
         text = text.replace(k, v)
-    blocks = {"@@REVISOES@@": "\n\n".join(reviews), "@@RESPOSTA@@": answer.strip(), "@@PRDIFF@@": prdiff.rstrip("\n"), "@@FIXDIFF@@": fixdiff.rstrip("\n")}
+    # The pasted texts are kept as written; only the line break that ends a diff is left out, so the block ends cleanly.
+    blocks = {"@@REVISOES@@": "\n\n".join(reviews), "@@RESPOSTA@@": answer, "@@PRDIFF@@": prdiff.rstrip("\n"), "@@FIXDIFF@@": fixdiff.rstrip("\n")}
     for k in blocks: assert text.count(k) == 1, k
     # The structure is checked on the template, before pasting: a pasted review, answer or diff may quote a header line.
     check_conference_request(text, pr, head, rounds)
@@ -368,34 +392,59 @@ class Run:
         self.served = self.provider = None
         self.last_text = ""   # the last answer the reviewer wrote (text with no tool call), kept if the run fails after it
         self.last_in_messages = False   # whether that answer is already in the conversation (asked for again)
+        self.cost_unknown = False   # a call was paid for but its cost was never read: the total is then a lower bound
+        # The loop's own counts live here, so a run that fails keeps them in its record.
+        self.turn, self.forced, self.nudges, self.asked_again, self.finish = 0, False, 0, [], None
         self.messages = [{"role": "user", "content": request}]
 
-    def _call(self, tool_choice=None):
+    @staticmethod
+    def new_reply():
+        return {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None}
+
+    @staticmethod
+    def has_data(r):
+        """Whether a reply brought any generation data: then it was, or may have been, paid for."""
+        return bool(r["text"].strip() or r["calls"] or r["gen"] or r["usage"] or r["reasoning"] or r["served"] or r["provider"] or r["finish"])
+
+    def _call(self, tool_choice=None, r=None):
+        # The reply is filled in r as it arrives, so the caller keeps what came even when the stream breaks.
+        r = self.new_reply() if r is None else r
         if self.fake is not None:
             # Rehearsal: the next canned reply, with no network call and no cost beyond the canned one.
             if not self.fake: raise SystemExit("FAILED: the canned replies ran out")
             f = self.fake.pop(0)
-            return {"text": f.get("text", ""), "usage": {"prompt_tokens": 0, "completion_tokens": 0, "cost": float(f.get("cost", 0))},
+            if f.get("raise"):
+                # A rehearsed broken stream: what arrived before the break, then the error.
+                r.update({k: v for k, v in f.get("partial", {}).items()})
+                raise RuntimeError(f["raise"])
+            r.update({"text": f.get("text", ""), "usage": {"prompt_tokens": 0, "completion_tokens": 0, "cost": float(f.get("cost", 0))},
                     "calls": [{"id": f"call_{len(self.messages)}_{i}", "name": c["name"], "args": json.dumps(c.get("args", {}))} for i, c in enumerate(f.get("calls", []))],
-                    "served": "fake", "provider": "fake", "gen": None, "reasoning": [], "finish": f.get("finish", "stop"), "odd": None}
+                    "served": "fake", "provider": "fake", "gen": None, "reasoning": [], "finish": f.get("finish", "stop"), "odd": None})
+            return r
         body = {"model": self.a.model, "messages": self.messages, "stream": True, "provider": self.a.provider, "usage": {"include": True},
                 "reasoning": {"effort": EFFORT}, "max_tokens": self.a.max_tokens, "tools": self.decls}
         if tool_choice: body["tool_choice"] = tool_choice
         req = urllib.request.Request(URL, data=json.dumps(body).encode(),
                                      headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
-        r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None}
-        slots, order, reasoning, active, by_id = {}, [], {}, {}, {}
+        slots, order, reasoning, done = {}, [], [], False
+        active, by_id, active_r = {}, {}, {}
+
+        def fill():
+            r["calls"] = [slots[k] for k in order]; r["reasoning"] = list(reasoning)
         with urllib.request.urlopen(req, timeout=1800) as resp:
             for raw in resp:
                 line = raw.decode("utf-8", "replace").strip()
-                if not line or line.startswith(":") or line == "data: [DONE]": continue
+                if line == "data: [DONE]": done = True; continue
+                if not line or line.startswith(":"): continue
                 if not line.startswith("data:"):
                     r["odd"] = r["odd"] or line[:300]; continue
-                d = json.loads(line[5:])
-                if not isinstance(d, dict): raise ValueError(f"unreadable stream line: {line[:200]}")
+                try: d = json.loads(line[5:])
+                except ValueError: d = None
+                if not isinstance(d, dict): fill(); raise ValueError(f"unreadable stream line: {line[:200]}")
                 if "error" in d:
                     err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
                     msg = f"API error in stream: {json.dumps(err)[:400]}"
+                    fill()
                     if isinstance(code, int) and 400 <= code < 500 and code not in (408, 429): raise Permanent(msg)
                     raise RuntimeError(msg)
                 # A field sent as null keeps what was already read.
@@ -405,11 +454,18 @@ class Run:
                     r["finish"] = ch.get("finish_reason") or r["finish"]
                     delta = ch.get("delta") or {}
                     r["text"] += delta.get("content") or ""
-                    # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces.
+                    # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces, kept
+                    # in the order they came. A piece joins the last block of its index only when its type and id do
+                    # not differ from that block's; otherwise it starts a new block. A field sent as null is skipped.
                     for rd in delta.get("reasoning_details") or []:
-                        slot = reasoning.setdefault(rd.get("index") or 0, {})
+                        if not isinstance(rd, dict): continue
+                        i = rd.get("index") or 0
+                        slot = active_r.get(i)
+                        if slot is None or any(rd.get(k) is not None and slot.get(k) is not None and rd.get(k) != slot.get(k) for k in ("type", "id")):
+                            slot = {}; reasoning.append(slot); active_r[i] = slot
                         for k, v in rd.items():
-                            if k in ("text", "summary", "data") and isinstance(v, str): slot[k] = slot.get(k, "") + v
+                            if v is None: continue
+                            if k in ("text", "summary", "data") and isinstance(v, str): slot[k] = (slot.get(k) or "") + v
                             else: slot[k] = v
                     # A tool call arrives in pieces too. A piece with a known id goes to that call; a piece with no id
                     # goes to the call its index holds now (with no index, to the last call); a piece that brings a new
@@ -428,7 +484,10 @@ class Run:
                         fn = tc.get("function") or {}
                         slot["name"] = fn.get("name") or slot["name"]
                         slot["args"] += fn.get("arguments") or ""
-        r["calls"] = [slots[k] for k in order]; r["reasoning"] = [reasoning[i] for i in sorted(reasoning)]
+                    fill()
+        fill()
+        # A stream that stopped with neither its end mark nor an end reason was cut on the way, not finished.
+        if not (done or r["finish"]): raise RuntimeError("the stream ended before its end")
         return r
 
     def account(self, r, turn, tool_choice, note=None):
@@ -448,8 +507,9 @@ class Run:
         # A reply that brought no generation data at all (no text, call, id, usage, reasoning, model, provider or end
         # reason: a proxy page, a stream with only keep-alive lines) has no cost to read, and is an empty reply. Any
         # other reply needs its cost.
-        if not (r["text"].strip() or r["calls"] or r["gen"] or usage or r["reasoning"] or r["served"] or r["provider"] or r["finish"]): return
+        if not self.has_data(r): return
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
+            self.cost_unknown = True
             raise SystemExit("FAILED: the reply's usage has no cost: the spending cap cannot be applied")
         self.tot["cost"] += float(cost)
 
@@ -458,13 +518,19 @@ class Run:
         # the conversation, so the turns already paid for are not lost. An error that will not change (4xx other than
         # 408/429) stops the run. A reply that came, even empty, is paid for: it is returned and counted, and the loop
         # treats an empty one as a turn, under the same ceilings.
+        # A stream that broke after generation data arrived was, or may have been, paid for: it is never sent again
+        # blindly. It is recorded as a cut empty reply, with its text and calls dropped (they are incomplete); its cost,
+        # if it came, is counted and the loop treats it as an empty turn, and with no cost the run stops (the total
+        # would be a guess). Only a request that brought no generation data is tried again.
         last = None
         for attempt in range(len(WAITS) + 1):
+            r = self.new_reply()
             try:
-                r = self._call(tool_choice)
+                r = self._call(tool_choice, r)
                 self.account(r, turn, tool_choice, note=None if (r["text"].strip() or r["calls"]) else "empty reply")
                 return r
             except Permanent as e:
+                if self.has_data(r): self.cut(r, turn, tool_choice, str(e))
                 raise SystemExit(f"FAILED: {e}")
             except urllib.error.HTTPError as e:
                 detail = e.read()[:600].decode("utf-8", "replace")
@@ -472,10 +538,19 @@ class Run:
                 last = f"HTTP {e.code}: {detail[:200]}"
             except (OSError, RuntimeError, http.client.HTTPException, ValueError) as e:
                 last = f"{type(e).__name__}: {str(e)[:200]}"
+                if self.has_data(r): return self.cut(r, turn, tool_choice, last)
+            if attempt == len(WAITS): break
             self.retries += 1
             self.log.write(json.dumps({"retry": attempt + 1, "why": last}) + "\n"); self.log.flush()
-            if attempt < len(WAITS) and self.fake is None: time.sleep(WAITS[attempt])
+            if self.fake is None: time.sleep(WAITS[attempt])
         raise SystemExit(f"FAILED after {len(WAITS) + 1} attempts: {last}")
+
+    def cut(self, r, turn, tool_choice, why):
+        """A reply whose stream broke after generation data arrived: recorded, with its cost, as an empty reply."""
+        r["text"], r["calls"] = "", []
+        r["finish"] = r["finish"] or "cut"
+        self.account(r, turn, tool_choice, note=f"stream cut: {why}")
+        return r
 
     def answer_calls(self, r, refuse=False):
         # The reviewer's reasoning blocks of the turn go back unchanged with its tool calls, as the providers ask for a
@@ -499,7 +574,7 @@ class Run:
     def loop(self, conclude, first):
         """Returns (final text, how it ended, finish reason, turns, forced conclusion, nudges, formats asked again)."""
         a, conference = self.a, self.a.mode == "conference"
-        final, ended, forced, nudges, finish, asked_again, turn, empties = "", "?", False, 0, None, [], 0, 0
+        final, ended, empties = "", "?", 0
 
         def empty(r):
             # An empty reply is paid for and is a turn: it is tried again by the next turn, under the ceilings and with the
@@ -512,6 +587,7 @@ class Run:
             return True
 
         for turn in range(1, a.max_turns + 1):
+            self.turn = turn
             by_budget, by_turns = self.tot["cost"] >= 0.85 * a.budget, turn == a.max_turns
             last = by_budget or by_turns
             if last:
@@ -526,26 +602,33 @@ class Run:
                 empties += 1; continue
             empties = 0
             if last and r["calls"]:
-                forced = True
+                self.forced = True
                 self.answer_calls(r, refuse=True)
-                turn += 1   # the turn with no tools is a turn, as the log counts it
+                turn += 1; self.turn = turn   # the turn with no tools is a turn, as the log counts it
                 r = self.call(turn, "none")
                 empty(r)    # an empty reply here is an empty concluding reply
-            finish = r["finish"]
+                # The reply to the call with no tools must bring text: tool calls alone are not an answer. Calls that
+                # come with text are not answered (they are in the log), and the text is the answer.
+                if not r["text"].strip(): raise SystemExit("FAILED: the concluding reply, sent with no tools, brought no text")
+                if r["calls"]: self.last_text, self.last_in_messages = r["text"], False
+            self.finish = r["finish"]
             if last:
                 final = r["text"]; ended = "budget" if by_budget else "turns"; break
             if not r["calls"]:
                 fmt_now = conf_check(r["text"], first)[0] if conference else full_check(r["text"])[0]
-                if fmt_now != "ok" and finish != "length" and nudges < 2:
-                    nudges += 1; asked_again.append(fmt_now)
+                if fmt_now != "ok" and self.finish != "length" and self.nudges < 2:
+                    self.nudges += 1; self.asked_again.append(fmt_now)
                     self.messages.append({"role": "assistant", "content": r["text"]}); self.last_in_messages = True
                     self.messages.append({"role": "user", "content": again(fmt_now, first) if conference else NUDGE})
                     continue
                 final = r["text"]; ended = "natural"; break
             self.answer_calls(r)
+        # The final answer goes into the conversation here, once, so the record of the conversation always ends with it.
+        if final and not self.last_in_messages:
+            self.messages.append({"role": "assistant", "content": final}); self.last_in_messages = True
         # A final reply that ended for length was cut by the token limit: the run is a cut run, like one cut by turns or cost.
-        if finish == "length": ended = "tokens"
-        return final, ended, finish, turn, forced, nudges, asked_again
+        if self.finish == "length": ended = "tokens"
+        return final, ended, self.finish, self.turn, self.forced, self.nudges, self.asked_again
 
 
 def parse(argv):
@@ -584,7 +667,6 @@ def main(argv=None):
     a = parse(argv if argv is not None else sys.argv[1:])
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, a.label)
-    if os.path.exists(out + "-run.json"): raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
     rounds, runs = a.max_turns - 1, (a.tests or None)
     first = first_line(a.pr, a.head)
     runner, sandbox_sha = None, None
@@ -602,21 +684,28 @@ def main(argv=None):
     if a.mode == "full":
         request_doc = FULL_REQUEST_TESTS if a.tests else FULL_REQUEST
         request = full_request(open(os.path.join(ROOT_REPO, request_doc), encoding="utf-8").read(), a.pr, a.head, a.base, rounds,
-                               git(a.git, "diff", a.base, a.head), runs)
+                               diff(a.git, a.base, a.head), runs)
         head_is, names = "the PR's code", TREE_NAMES
     else:
         request_doc = CONFERENCE_REQUEST_TESTS if a.tests else CONFERENCE_REQUEST
         request = conference_request(open(os.path.join(ROOT_REPO, request_doc), encoding="utf-8").read(), a.pr, a.head,
                                      a.reviewed, a.base, rounds, [review_block(s, a.pr) for s in a.review],
-                                     open(a.answer, encoding="utf-8").read(), git(a.git, "diff", a.base, a.reviewed),
-                                     git(a.git, "diff", a.reviewed, a.head), runs)
+                                     open(a.answer, encoding="utf-8", newline="").read(), diff(a.git, a.base, a.reviewed),
+                                     diff(a.git, a.reviewed, a.head), runs)
         head_is = "the current head: the PR with the author's correction"
         # The conference with tests reads and runs a third tree, the repository at the reviewed head (RA (e)).
         names = TREE_NAMES + ("revisado",) if a.tests else TREE_NAMES
     conclude = notices()[a.mode]
     trees = out + "-trees"
     if os.path.lexists(trees): raise SystemExit(f"{trees} already exists: it is never removed; use another label or folder")
-    make_trees(a.git, a.head, a.base, trees, a.reviewed if "revisado" in names else None)
+    # The label is taken at once, atomically: the record is created empty, and a second run with the same label, even
+    # one started at the same moment, is refused before it writes anything.
+    try: os.close(os.open(out + "-run.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+    except FileExistsError: raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
+    try: make_trees(a.git, a.head, a.base, trees, a.reviewed if "revisado" in names else None)
+    except BaseException:
+        os.remove(out + "-run.json")   # nothing ran: the label is given back
+        raise
     open(out + "-request.md", "w", encoding="utf-8", newline="").write(request)   # newline="": written byte for byte
     fake = json.load(open(a.fake, encoding="utf-8")) if a.fake else None
     start = time.time()
@@ -631,24 +720,32 @@ def main(argv=None):
             # published, with the reason (RA (c)); the last answer the reviewer wrote before the failure, if any, is kept
             # and published as its text.
             failure = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
-            final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", None, None, False, 0, []
+            # What the loop had counted is kept: the turns, the forced conclusion, the requests for the form.
+            final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", run.finish, run.turn, run.forced, run.nudges, run.asked_again
         finally:
-            # The final answer is added to the conversation unless this very answer is already in it (one asked for
-            # again before a failure); an earlier answer with the same words does not count.
+            # The final answer is added to the conversation unless this very answer is already in it (the loop adds the
+            # answer it ends with, and an answer asked for again is in it); an earlier answer with the same words does not count.
             json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []),
                       open(out + "-messages.json", "w", encoding="utf-8"), ensure_ascii=False)
             shutil.rmtree(trees, ignore_errors=True)
     open(out + "-answer.md", "w", encoding="utf-8", newline="").write(final)   # its SHA-256 is of these exact bytes
-    if a.mode == "conference":
-        fmt, nums, first_ok, m = conf_check(final, first)
-        # A READY only counts when the run ended by itself: a run cut by a limit did not read all it was asked to.
-        conference = {"open": nums[0], "undefined": nums[1], "new": nums[2], "outside": nums[3], "first_line_ok": first_ok,
-                      "ready_counts": m[0].group(1) == "READY" and fmt == "ok" and ended == "natural"} if all(m) else None
-        verdict, findings, preexisting = (m[0].group(1) if all(m) else None), None, None
-    else:
-        fmt, m = full_check(final)
-        conference = None
-        verdict, findings, preexisting = (m[0].group(1), int(m[1].group(1)), int(m[2].group(1))) if all(m) else (None, None, None)
+    fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
+    try:
+        if a.mode == "conference":
+            fmt, nums, first_ok, m = conf_check(final, first)
+            # A READY only counts when the run ended by itself: a run cut by a limit did not read all it was asked to.
+            conference = {"open": nums[0], "undefined": nums[1], "new": nums[2], "outside": nums[3], "first_line_ok": first_ok,
+                          "ready_counts": m[0].group(1) == "READY" and fmt == "ok" and ended == "natural"} if all(m) else None
+            verdict = m[0].group(1) if all(m) else None
+        else:
+            fmt, m = full_check(final)
+            verdict, findings, preexisting = (m[0].group(1), int(m[1].group(1)), int(m[2].group(1))) if all(m) else (None, None, None)
+    except Exception as e:
+        # The record is always written: an answer that cannot be read is out of form, with the reason.
+        fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
+        failure = failure or f"the answer could not be read: {type(e).__name__}: {e}"
+    # The program's SHA-256 is the code that was loaded; a file changed during the run is recorded as changed.
+    program_now = sha256(open(os.path.abspath(__file__), "rb").read())
     summary = {"mode": a.mode, "pr": a.pr, "head": a.head, "base": a.base, "reviewed": a.reviewed, "label": a.label,
                "model": a.model, "served": run.served, "provider": run.provider, "provider_request": a.provider,
                "max_tokens": a.max_tokens, "budget": a.budget, "max_turns": a.max_turns, "effort": EFFORT,
@@ -656,9 +753,9 @@ def main(argv=None):
                "finish": finish, "asked_again": asked_again, "turns": turn, "ended": ended, "forced_conclusion": forced,
                "nudges": nudges, "failure": failure, "retries": run.retries, "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
                "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
-               "program_sha256": sha256(open(os.path.abspath(__file__), "rb").read()), "fake": bool(a.fake),
+               "program_sha256": PROGRAM_SHA256, "program_changed_during_run": program_now != PROGRAM_SHA256, "fake": bool(a.fake),
                "tests": bool(a.tests), "max_test_runs": a.tests, "test_runs": tools.test_runs, "sandbox_sha256": sandbox_sha,
-               "generations": run.gens, **run.tot}
+               "generations": run.gens, **run.tot, "cost_complete": not run.cost_unknown}
     json.dump(summary, open(out + "-run.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(json.dumps({k: summary[k] for k in ("label", "turns", "ended", "secs", "format", "verdict", "findings", "preexisting", "cost")}))
     return summary

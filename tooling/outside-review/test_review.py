@@ -69,14 +69,15 @@ try:
     check("an absolute path is refused", raises(lambda: t.read_file("/etc/passwd")), "path outside the folder")
     check("a path outside head/ and base/ is refused", raises(lambda: t.read_file("other/x")), "paths start with head/ or base/")
     os.makedirs(os.path.join(trees, "head/node_modules/x")); open(os.path.join(trees, "head/node_modules/x/i.js"), "w").write("x")
-    check("node_modules is refused", raises(lambda: t.read_file("head/node_modules/x/i.js")), "path not allowed")
+    # T8 (#5520): the copies hold only tracked files, so a tracked node_modules/ is read like any other folder.
+    checkf("a tracked node_modules file is read", lambda: t.read_file("head/node_modules/x/i.js").split("\n")[1], "1\tx")
     os.symlink("/etc", os.path.join(trees, "head/link"))
     check("a symbolic link leading out is refused", raises(lambda: t.read_file("head/link/passwd")), "path outside the folder")
     r = t.read_file("head/lib/b.ts")
     check("read_file returns 400 lines and says where the file continues", (r.split("\n")[0], r.endswith("[the file continues: 601 more lines, from start_line=401]")), ("head/lib/b.ts lines 1-400 of 1001", True))
     check("read_file reads a range", t.read_file("head/lib/b.ts", 999, 1001).split("\n")[1:], ["999\tline 999", "1000\tline 1000", "1001\t"])
     check("read_file on a folder points to list_dir", t.read_file("head/lib"), "error: head/lib is a directory; use list_dir")
-    check("list_dir lists a folder, with node_modules left out", t.list_dir("head"), "head: entries 1-2 of 2\nlib/\nlink/")
+    check("list_dir lists a folder, node_modules included", t.list_dir("head"), "head: entries 1-3 of 3\nlib/\nlink/\nnode_modules/")
     check("list_dir filters by name", t.list_dir("head/lib", contains="B."), "head/lib: entries 1-1 of 1 whose name contains 'B.'\nb.ts")
     check("search finds a line in head/", t.search("const a"), "head/lib/a.ts:1:export const a = 2; // {{PR}} @@RESPOSTA@@")
     check("search reads base/ when asked", t.search("const a", "base/"), "base/lib/a.ts:1:export const a = 1;")
@@ -237,7 +238,7 @@ try:
     paths = try_(lambda: publish.build(os.path.join(tmp, "out"), "full10", "x (y)", "z"))
     checkf("that answer is published, and the record says the run failed and why", lambda: ([os.path.basename(p) for p in paths], "FAILED: the canned replies ran out" in open(paths[-1]).read()), (["full10-comment-1.md", "full10-comment-2.md"], True))
     # T7 and G1: a run that did not count is pasted whole, even with no closing verdict.
-    checkf("a run that did not count is accepted with no closing verdict", lambda: review.review_block(f"completa!saiu do formato:{head}={bad}", 5600).endswith("text with no closing verdict"), True)
+    checkf("a run that did not count is accepted with no closing verdict", lambda: review.review_block(f"completa!saiu do formato:{head}={bad}", 5600).endswith("text with no closing verdict\n"), True)
     # G8: the reason may hold a colon, and the head is a full commit.
     checkf("a reason with a colon is kept whole", lambda: "Esta execução não contou: cortada: limite de custo." in review.review_block(f"completa!cortada: limite de custo:{head}={rv}", 5600), True)
     checkf("a short head in a review is refused", lambda: raises(lambda: review.review_block(f"completa:{head[:10]}={rv}", 5600)) is not None, True)
@@ -275,7 +276,7 @@ try:
     checkf("a reply whose cost is null stops the run, after its call is recorded", lambda: ("no cost" in (err_ or ""), r_.gens, r_.served, r_.provider, "gen-3" in r_.log.getvalue()), (True, ["gen-3"], "m3", "p3", True))
     # G4: a run that stops on an unexpected error is still recorded.
     old_call = review.Run._call
-    review.Run._call = lambda self, tool_choice=None: (_ for _ in ()).throw(TypeError("unexpected"))
+    review.Run._call = lambda self, *x, **k: (_ for _ in ()).throw(TypeError("unexpected"))
     try: s = try_(lambda: run(["full", "--head", head] + common, [], "full11"))
     finally: review.Run._call = old_call
     checkf("an unexpected error ends the run as failed, recorded with the reason", lambda: (s["ended"], "TypeError: unexpected" in (s["failure"] or "")), ("failed", True))
@@ -290,11 +291,11 @@ try:
     # G7: an answer recorded by the run but missing is refused, never published as no answer.
     os.remove(os.path.join(tmp, "out/full2-answer.md"))
     checkf("a missing answer file of a run that had an answer is refused", lambda: raises(lambda: publish.build(os.path.join(tmp, "out"), "full2", "x", "y")), "the answer file is not the one the run recorded")
-    # G10: search leaves out node_modules and .git, as the other tools do.
+    # G10: search leaves out .git, as the other tools do; node_modules is read (T8, #5520).
     os.makedirs(os.path.join(trees, "head/.git")); open(os.path.join(trees, "head/.git/config"), "w").write("const a\n")
     open(os.path.join(trees, "head/node_modules/x/i.js"), "w").write("const a\n")
-    checkf("search finds nothing in node_modules or .git", lambda: [l.split(":")[0] for l in t.search("const a").split("\n")], ["head/lib/a.ts"])
-    checkf("search refuses a glob inside node_modules", lambda: t.search("x", "head/node_modules/"), "error: path not allowed")
+    checkf("search finds nothing in .git, and finds node_modules", lambda: sorted(l.split(":")[0] for l in t.search("const a").split("\n")), ["head/lib/a.ts", "head/node_modules/x/i.js"])
+    checkf("search refuses a glob inside .git", lambda: t.search("x", "head/.git/"), "error: path not allowed")
 
     print("corrections of the first conferences (each check failed before its correction)")
     # A2 (still open in the conference): an empty reply is a turn, so the ceilings and the notice apply to it.
@@ -314,7 +315,7 @@ try:
     checkf("text sent with a tool call is not kept as the answer of a run that fails", lambda: (s["ended"], open(os.path.join(tmp, "out/full15-answer.md")).read()), ("failed", ""))
     # N2 (Terra): an answer whose reply has no cost is kept, and the run stops.
     old_call = review.Run._call
-    review.Run._call = lambda self, tool_choice=None: {"text": final_full, "calls": [], "usage": {"cost": None}, "served": "m", "provider": "p", "gen": "gen-9", "reasoning": [], "finish": "stop", "odd": None}
+    review.Run._call = lambda self, *x, **k: {"text": final_full, "calls": [], "usage": {"cost": None}, "served": "m", "provider": "p", "gen": "gen-9", "reasoning": [], "finish": "stop", "odd": None}
     try: s = try_(lambda: run(["full", "--head", head] + common, [], "full16"))
     finally: review.Run._call = old_call
     checkf("an answer whose cost is unknown is kept, and the run fails", lambda: (s["ended"], open(os.path.join(tmp, "out/full16-answer.md")).read(), "no cost" in s["failure"]), ("failed", final_full, True))
@@ -324,7 +325,7 @@ try:
     # N3 (Gemini): a reply with no data at all is an empty reply, tried again, not a reply with no cost.
     seq = iter([{"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": "<html>502</html>"},
                 {"text": final_full, "calls": [], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "gen-10", "reasoning": [], "finish": "stop", "odd": None}])
-    review.Run._call = lambda self, tool_choice=None: next(seq)
+    review.Run._call = lambda self, *x, **k: next(seq)
     try: s = try_(lambda: run(["full", "--head", head] + common, [], "full17"))
     finally: review.Run._call = old_call
     checkf("a reply with no data at all is tried again", lambda: (s["ended"], s["verdict"]), ("natural", "CHANGES"))
@@ -354,7 +355,7 @@ try:
     finally: os.makedirs, os.mkdir = real_makedirs, real_mkdir
     checkf("a folder made by another run at the same moment is refused and kept", lambda: (err5 is not None, os.path.exists(os.path.join(race, "head/theirs.txt"))), (True, True))
     # N6 (Terra): a reply with generation data but no usage has an unknown cost and stops the run.
-    review.Run._call = lambda self, tool_choice=None: {"text": "", "calls": [], "usage": {}, "served": "m", "provider": "p", "gen": None, "reasoning": [{"type": "reasoning.text", "text": "thinking"}], "finish": "stop", "odd": None}
+    review.Run._call = lambda self, *x, **k: {"text": "", "calls": [], "usage": {}, "served": "m", "provider": "p", "gen": None, "reasoning": [{"type": "reasoning.text", "text": "thinking"}], "finish": "stop", "odd": None}
     try: s = try_(lambda: run(["full", "--head", head] + common, [], "full18"))
     finally: review.Run._call = old_call
     checkf("a reply with reasoning but no usage stops the run for its unknown cost", lambda: (s["ended"], "no cost" in (s["failure"] or "")), ("failed", True))
@@ -368,6 +369,116 @@ try:
     paths = try_(lambda: publish.build(os.path.join(tmp, "out"), "conf3", "x (y)", "z"))
     checkf("a READY with CRLF line ends counts, and is published with its SHA-256", lambda: (s["conference"]["ready_counts"], [os.path.basename(p) for p in paths], crlf in open(paths[0], newline="").read()),
            (True, ["conf3-comment-1.md", "conf3-comment-2.md"], True))
+
+    print("corrections of the #5520 reviews (each check failed before its correction)")
+    class Resp:
+        """A response whose lines may end in a broken connection."""
+        def __init__(self, items): self.items = items
+        def __enter__(self): return self
+        def __exit__(self, *x): return False
+        def __iter__(self):
+            for it in self.items:
+                if isinstance(it, BaseException): raise it
+                yield it
+    line_ = lambda d: b"data: " + json.dumps(d).encode() + b"\n"
+    def over_network(responses, fn, waits=(0, 0)):
+        a_ = types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=3)
+        r_ = review.Run(a_, "q", t, io.StringIO())
+        old_open, old_waits = review.urllib.request.urlopen, review.WAITS
+        def opener(*x, **k):
+            nxt = responses.pop(0)
+            if isinstance(nxt, BaseException): raise nxt
+            return Resp(nxt)
+        review.urllib.request.urlopen, review.WAITS = opener, list(waits)
+        try: return r_, try_(lambda: fn(r_))
+        finally: review.urllib.request.urlopen, review.WAITS = old_open, old_waits
+    paid = [line_({"id": "gen-cut", "model": "m", "provider": "p", "choices": [{"delta": {"content": "half"}}]}),
+            line_({"usage": {"prompt_tokens": 5, "completion_tokens": 3, "cost": 0.05}})]
+    good_stream = [line_({"id": "gen-ok", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
+            line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
+    # T1 (Terra): a stream that breaks after a paid generation is counted, and never sent again blindly.
+    r_, got = over_network([paid + [ConnectionResetError("reset")], good_stream], lambda r: r.call(1))
+    checkf("a stream cut after a paid generation keeps its id and cost, and is not sent again", lambda: (r_.gens, round(r_.tot["cost"], 4), r_.retries, got["text"]), (["gen-cut"], 0.05, 0, ""))
+    r_, got = over_network([[paid[0], ConnectionResetError("reset")], good_stream], lambda r: raises(lambda: r.call(1)))
+    checkf("a stream cut after a generation with no cost stops the run, its cost unknown", lambda: ("no cost" in got, r_.gens, r_.cost_unknown), (True, ["gen-cut"], True))
+    # T3 (Terra): a stream with neither its end mark nor an end reason was cut, not finished.
+    r_, got = over_network([paid, good_stream], lambda r: r.call(1))
+    checkf("a stream that stops before its end is a cut reply, not an answer", lambda: (got["text"], got["finish"], r_.gens), ("", "cut", ["gen-cut"]))
+    # G6 (Gemini): a request tried N times counts N - 1 repetitions.
+    r_, got = over_network([OSError("down")] * 3, lambda r: raises(lambda: r.call(1)))
+    checkf("three failed attempts count two repetitions", lambda: (r_.retries, "after 3 attempts" in got), (2, True))
+    # G1 (Gemini): reasoning blocks are kept apart by type and id, and a null field is skipped.
+    rd = lambda **k: {"choices": [{"delta": {"reasoning_details": [k]}}]}
+    _, got = over_network([[line_(rd(type="reasoning.text", text="a", index=0)), line_(rd(type="reasoning.text", text=None, index=0)),
+                            line_(rd(type="reasoning.text", text="b", index=0)), line_(rd(type="reasoning.encrypted", data="zz", index=0)),
+                            line_({"usage": {"cost": 0.01}, "choices": [{"delta": {}, "finish_reason": "stop"}]}), b"data: [DONE]\n"]], lambda r: r._call())
+    checkf("reasoning pieces join only their own block, in order", lambda: got["reasoning"], [{"type": "reasoning.text", "text": "ab", "index": 0}, {"type": "reasoning.encrypted", "data": "zz", "index": 0}])
+    # T4 (Terra): the diff ignores .gitattributes, so a file marked -diff is shown as text.
+    arepo = os.path.join(tmp, "attrs"); os.makedirs(arepo)
+    ga = lambda *x: subprocess.run(["git", "-C", arepo, *x], check=True, capture_output=True, text=True).stdout.strip()
+    ga("init", "-q"); ga("config", "user.email", "t@t"); ga("config", "user.name", "t"); ga("config", "commit.gpgsign", "false")
+    open(os.path.join(arepo, ".gitattributes"), "w").write("*.ts -diff\n"); open(os.path.join(arepo, "a.ts"), "w").write("one\n")
+    ga("add", "-A"); ga("commit", "-qm", "1"); c1 = ga("rev-parse", "HEAD")
+    open(os.path.join(arepo, "a.ts"), "w").write("two\n"); ga("commit", "-qam", "2"); c2 = ga("rev-parse", "HEAD")
+    s = try_(lambda: run(["full", "--git", arepo, "--pr", "5600", "--head", c2, "--base", c1] + common[6:], [{"text": final_full, "cost": 0.01}], "full27"))
+    checkf("a file marked -diff is sent as text in the request", lambda: "+two" in open(os.path.join(tmp, "out/full27-request.md"), encoding="utf-8").read(), True)
+    # G4 (Gemini): bytes that are not UTF-8 never stop the program.
+    open(os.path.join(arepo, "a.ts"), "wb").write(b"two \xff\n"); ga("commit", "-qam", "3"); c3 = ga("rev-parse", "HEAD")
+    checkf("git output that is not UTF-8 is read with a replacement", lambda: "two \ufffd" in review.git(arepo, "cat-file", "-p", f"{c3}:a.ts"), True)
+    # G5 (Gemini): a copy that fails removes every copy this call made, and the folder it made.
+    dest5 = os.path.join(tmp, "trees-g5")
+    err5 = try_(lambda: raises(lambda: review.make_trees(repo, head, "f" * 40, dest5)))
+    checkf("a failed base copy leaves nothing behind", lambda: (err5 is not None, os.path.exists(dest5)), (True, False))
+    # T7 (Terra): a focal review is pasted, with its own name and with no closing lines required.
+    focal = os.path.join(tmp, "focal.md"); open(focal, "w").write("Revisão focal: sem achados.\n")
+    blk = try_(lambda: review.review_block(f"focal:{head}={focal}", 5600))
+    checkf("a focal review is accepted and named as such", lambda: (blk.startswith(f"Revisão focal do PR #5600"), blk.endswith("Revisão focal: sem achados.\n")), (True, True))
+    # T10 (Terra): the texts that must be reproduced whole keep their spaces and line breaks.
+    spaced = os.path.join(tmp, "spaced.md"); open(spaced, "w").write("  indented first line\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0\n\n")
+    blk = try_(lambda: review.review_block(f"completa:{head}={spaced}", 5600))
+    checkf("a pasted review keeps its first spaces and last line breaks", lambda: blk.endswith("\n  indented first line\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0\n\n"), True)
+    req10 = try_(lambda: review.conference_request(ctpl, 5600, fixed, head, base, 24, blocks, "  A1: kept as written.\n", diff, review.git(repo, "diff", head, fixed)))
+    checkf("the author's answer is pasted as written", lambda: "\n  A1: kept as written.\n" in req10, True)
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full + "\n\n", "cost": 0.01}], "full20"))
+    paths = try_(lambda: publish.build(os.path.join(tmp, "out"), "full20", "x (y)", "z"))
+    checkf("the published comment holds the answer whole", lambda: (final_full + "\n\n" + publish.FOOT) in open(paths[0], encoding="utf-8").read(), True)
+    # T9 (Terra): a count too long to be a number is out of form, and the record is still written.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "x\nVEREDITO: CHANGES\nACHADOS: " + "9" * 5000 + "\nPREEXISTENTES: 0", "cost": 0.01}], "full21"))
+    checkf("a 5,000-digit count is out of form, recorded", lambda: (s["format"], os.path.getsize(os.path.join(tmp, "out/full21-run.json")) > 0), ("bad", True))
+    # T11 (Terra) and G2 (Gemini): a run that fails keeps the turns and the requests for the form it had counted.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "no closing lines", "cost": 0.01}], "full22"))
+    checkf("a failed run keeps its turns and its requests for the form", lambda: (s["ended"], s["turns"], s["nudges"], s["asked_again"]), ("failed", 2, 1, ["bad"]))
+    # G3 (Gemini): the reply sent with no tools must be text.
+    call_ = {"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01}
+    s = try_(lambda: run(["full", "--head", head] + common, [call_] * 5, "full23"))
+    checkf("a concluding reply with no text is a failure, not an answer", lambda: (s["ended"], "brought no text" in (s["failure"] or "")), ("failed", True))
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "no closing lines", "cost": 0.01}] + [call_] * 3 + [{**call_, "text": "the answer, with a stray call"}], "full28"))
+    checkf("after a request for the form, a concluding reply with text and a call is the answer, and ends the conversation", lambda: (s["ended"], open(os.path.join(tmp, "out/full28-answer.md")).read(), json.load(open(os.path.join(tmp, "out/full28-messages.json")))[-1]),
+           ("turns", "the answer, with a stray call", {"role": "assistant", "content": "the answer, with a stray call"}))
+    # T5 (Terra): the program's SHA-256 is the code that was loaded, and a change during the run is recorded.
+    old_sha = review.PROGRAM_SHA256 if hasattr(review, "PROGRAM_SHA256") else None
+    review.PROGRAM_SHA256 = "0" * 64
+    try: s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full24"))
+    finally:
+        if old_sha is None: del review.PROGRAM_SHA256
+        else: review.PROGRAM_SHA256 = old_sha
+    checkf("the record names the loaded program and says the file changed", lambda: (s["program_sha256"], s["program_changed_during_run"]), ("0" * 64, True))
+    # T6 (Terra): the label is taken before the run starts, so a second run with it is refused at once.
+    seen = []
+    old_call = review.Run._call
+    def watching(self, *x, **k):
+        seen.append(os.path.exists(os.path.join(tmp, "out/full25-run.json")))
+        return {"text": final_full, "calls": [], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": "g", "reasoning": [], "finish": "stop", "odd": None}
+    review.Run._call = watching
+    try: s = try_(lambda: run(["full", "--head", head] + common, [], "full25"))
+    finally: review.Run._call = old_call
+    checkf("the record is reserved before the first call", lambda: seen, [True])
+    # T2 (Terra): a run with a call of unknown cost publishes its total as a lower bound.
+    review.Run._call = lambda self, *x, **k: {"text": "", "calls": [], "usage": {}, "served": "m", "provider": "p", "gen": "g", "reasoning": [], "finish": "stop", "odd": None}
+    try: s = try_(lambda: run(["full", "--head", head] + common, [], "full26"))
+    finally: review.Run._call = old_call
+    paths = try_(lambda: publish.build(os.path.join(tmp, "out"), "full26", "x (y)", "z"))
+    checkf("an unknown cost is published as such", lambda: "o custo de pelo menos uma chamada é desconhecido" in open(paths[-1], encoding="utf-8").read(), True)
 
     print("the arguments")
     err = io.StringIO()
@@ -444,6 +555,11 @@ try:
         o = sandbox.run(os.path.join(trees, "head"), "fail.py", write_files=[{"path": "fail.py", "content": "print('FAIL one')\nraise SystemExit(3)\n"}], report=rep)
         check("its exit code and failure lines come back", ("exit code 3" in o, "FAIL one" in o.split("lines reporting a failure")[-1]), (True, True))
         check("the run's copy is deleted after it", (rep["work"].startswith(sandbox.WORK_ROOT + "/"), os.path.exists(rep["work"])), (True, False))
+        # A node_modules tracked deeper in the tree is copied; only the root one is replaced by the installed folder.
+        os.makedirs(os.path.join(trees, "head/lib/node_modules"), exist_ok=True)
+        open(os.path.join(trees, "head/lib/node_modules/fx.py"), "w").write("print('tracked fixture')\n")
+        o = sandbox.run(os.path.join(trees, "head"), "lib/node_modules/fx.py")
+        check("a node_modules tracked below the root is copied and runs", "tracked fixture" in o, True)
     else:
         print(f"the sandbox itself: NOT RUN here ({sandbox.ready()}); these checks are not counted")
 finally:

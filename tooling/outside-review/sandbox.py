@@ -195,7 +195,11 @@ def run(tree_dir, test, args=(), write_files=(), copy_from=None, copy_files=(), 
     dest = os.path.join(work, "w")
     os.makedirs(work, mode=0o755)
     try:
-        shutil.copytree(tree_dir, dest, symlinks=True, ignore=shutil.ignore_patterns(".git", "node_modules"))
+        # .git is left out everywhere; node_modules only at the root, where the installed one is linked: a node_modules
+        # tracked deeper in the tree is part of the PR's code and is copied (the trees hold only tracked files).
+        root = os.path.abspath(tree_dir)
+        shutil.copytree(tree_dir, dest, symlinks=True,
+                        ignore=lambda d, names: [n for n in names if n == ".git" or (n == "node_modules" and os.path.abspath(d) == root)])
         for p in copy_files or ():
             p = rel(p); src = os.path.join(copy_from, p)
             if not os.path.isfile(src): raise ValueError(f"{p} does not exist in the other tree")

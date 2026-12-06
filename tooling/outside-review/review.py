@@ -220,20 +220,31 @@ class Tools:
         if ".." in glob.split("/") or ".git" in glob.split("/"): return "error: path not allowed"
         if not pattern: return "error: empty pattern"
         fixed = re.split(r"[*?\[]", glob)[0]
-        probe = fixed if (fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
+        # A path with no wildcard must exist itself; with one, the folder before the wildcard must.
+        probe = fixed if (fixed == glob or fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
-        r = subprocess.run(["git", "grep", "--no-index", "-n", "-I", "-P", "--max-count=50", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
+        r = subprocess.run(["git", "grep", "--no-index", "-n", "-I", "-P", "--max-count=51", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
                            cwd=self.root, capture_output=True, text=True, encoding="utf-8", timeout=120, errors="replace")
         if r.returncode not in (0, 1) or (not r.stdout and r.stderr.strip()): return "error: " + r.stderr.strip()[:400]
         if not r.stdout: return "(no matches)"
         rows = r.stdout.rstrip("\n").split("\n")
+        # At most 50 matching lines of a file are shown: git grep is asked for 51, so a file with more is known, and
+        # its note says where the 50th is and how to reach the rest.
+        per, kept, over = {}, [], {}
+        for row in rows:
+            f = row.split(":", 1)[0]; per[f] = per.get(f, 0) + 1
+            if per[f] <= 50: kept.append(row)
+            else: over[f] = kept[-1].split(":", 2)[1]
+        rows = kept
+        more = "".join(f"\n[{f}: more than 50 matching lines; the 50th is at line {n}. Read on from there with read_file, or narrow the pattern]"
+                       for f, n in over.items())
         out, used = [], 0
         for row in rows:
             if len(row) > MAX_LINE_CHARS: row = row[:MAX_LINE_CHARS] + " [long line cut: read_file shows it whole]"
             if used + len(row) + 1 > MAX_TOOL_CHARS - 12_000: break
             out.append(row); used += len(row) + 1
         else:
-            return "\n".join(out)
+            return "\n".join(out) + more
         rest = {}
         for row in rows[len(out):]:
             f = row.split(":", 1)[0]; rest[f] = rest.get(f, 0) + 1
@@ -243,7 +254,7 @@ class Tools:
             if used2 + len(item) + 2 > 10_000: tail.append(f"... and {len(rest) - len(tail)} more files"); break
             tail.append(item); used2 += len(item) + 2
         return ("\n".join(out) + f"\n[cut at the size limit: {len(out)} of {len(rows)} matching lines shown. Matching lines not shown, "
-                f"by file (count): " + ", ".join(tail) + ". Narrow the pattern or the path_glob to see them.]")
+                f"by file (count): " + ", ".join(tail) + ". Narrow the pattern or the path_glob to see them.]" + more)
 
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")
@@ -262,7 +273,7 @@ class Tools:
         return [{"type": "function", "function": d} for d in [
             {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + self.head_is + ") or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue.",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}},
-            {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. At most 50 matches per file. A long result is cut and then lists the files whose matches were not shown.",
+            {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. At most 50 matches per file are shown; a file with more says so, and where the 50th is. A long result is cut and then lists the files whose matches were not shown.",
              "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},
             {"name": "list_dir", "description": "List a directory, 800 entries at a time. The path starts with head/ or base/. contains keeps only the names that contain that text (useful in large folders such as head/tests); start is the number of the first entry to return.",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]}},
@@ -441,11 +452,11 @@ class Run:
                 try: d = json.loads(line[5:])
                 except ValueError: d = None
                 if not isinstance(d, dict): fill(); raise ValueError(f"unreadable stream line: {line[:200]}")
-                if "error" in d:
+                if d.get("error") is not None:   # "error": null is no error
                     err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
                     msg = f"API error in stream: {json.dumps(err)[:400]}"
                     fill()
-                    if isinstance(code, int) and 400 <= code < 500 and code not in (408, 429): raise Permanent(msg)
+                    if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
                     raise RuntimeError(msg)
                 # A field sent as null keeps what was already read.
                 r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
@@ -486,35 +497,40 @@ class Run:
                         slot["args"] += fn.get("arguments") or ""
                     fill()
 
-    def account(self, r, turn, tool_choice, note=None):
-        # The call is recorded first (its id, who served it, the log line), so a reply that stops the run below is still
-        # in the record.
+    def account(self, r, turn, tool_choice, note=None, dropped=None):
+        # What the call brought is recorded first (its id, who served it, the answer, the cost), and the log line last,
+        # whatever happens, so a reply that stops the run, or a log that cannot be written, loses none of it.
         usage = r["usage"] if isinstance(r["usage"], dict) else {}
         r["accounted"] = True   # recorded: an error from here on never records it twice
         self.finish = r["finish"]   # the end reason of the last call made, which a failed run records
         if r["gen"]: self.gens.append(r["gen"])
         self.served, self.provider = r["served"] or self.served, r["provider"] or self.provider
-        self.log.write(json.dumps({"turn": turn, "gen": r["gen"], "served": r["served"], "provider": r["provider"], "usage": usage,
-                                   "finish": r["finish"], "tool_choice": tool_choice, "note": note,
-                                   "calls": [(c["name"], c["args"][:300]) for c in r["calls"]], "text_chars": len(r["text"]),
-                                   "reasoning_blocks": [x.get("type") for x in r["reasoning"]]}) + "\n"); self.log.flush()
-        # An answer (text with no tool call) is kept before the cost is checked, so a run that stops here keeps it.
-        if r["text"].strip() and not r["calls"]: self.last_text, self.last_in_messages = r["text"], False
+        # An answer is kept before the cost is checked, so a run that stops here keeps it: text with no tool call, or
+        # the text of the concluding call sent with no tools, whose stray calls are never answered.
+        if r["text"].strip() and (not r["calls"] or tool_choice == "none"): self.last_text, self.last_in_messages = r["text"], False
         for k in ("prompt_tokens", "completion_tokens"):
             v = usage.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v): self.tot[k] += v
         cost = usage.get("cost")
-        # A reply accepted by the server that brought no generation data at all (no text, call, id, usage, reasoning,
-        # model, provider or end reason: a page of a proxy, a stream with only keep-alive lines and its end mark) may
-        # still have been billed, and nothing says what it cost: it is never sent again, and the run stops.
-        if not self.has_data(r):
-            self.cost_unknown = True
-            raise SystemExit("FAILED: the reply brought no generation data: whether it was billed, and what it cost, is unknown, so it is not sent again")
-        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
-            self.cost_unknown = True
-            raise SystemExit("FAILED: the reply's usage has no cost: the spending cap cannot be applied")
-        self.tot["cost"] += float(cost)
-        r["costed"] = True
+        try:
+            # A reply accepted by the server that brought no generation data at all (no text, call, id, usage,
+            # reasoning, model, provider or end reason: a page of a proxy, a stream with only keep-alive lines and its
+            # end mark) may still have been billed, and nothing says what it cost: it is never sent again, and the run stops.
+            if not self.has_data(r):
+                self.cost_unknown = True
+                raise SystemExit("FAILED: the reply brought no generation data: whether it was billed, and what it cost, is unknown, so it is not sent again")
+            if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
+                self.cost_unknown = True
+                raise SystemExit("FAILED: the reply's usage has no cost: the spending cap cannot be applied")
+            self.tot["cost"] += float(cost)
+            r["costed"] = True
+        finally:
+            # The partial text and calls of a cut reply are kept here, marked as dropped: never taken for an answer.
+            self.log.write(json.dumps({"turn": turn, "gen": r["gen"], "served": r["served"], "provider": r["provider"], "usage": usage,
+                                       "finish": r["finish"], "tool_choice": tool_choice, "note": note,
+                                       "calls": [(c["name"], c["args"][:300]) for c in r["calls"]], "text_chars": len(r["text"]),
+                                       "reasoning_blocks": [x.get("type") for x in r["reasoning"]],
+                                       **({"dropped": dropped} if dropped else {})}) + "\n"); self.log.flush()
 
     def call(self, turn, tool_choice=None):
         # A request is sent once, never again: whatever fails, the run stops there, and it is still recorded and published,
@@ -523,9 +539,8 @@ class Run:
         # generation leaves the cost possibly incomplete: any failure but a 429 or an error that will not change (4xx other
         # than 408), which refuse the request before any generation, and a refusal in the stream before any data.
         # A stream that broke after generation data arrived was, or may have been, paid for: it is recorded as a cut
-        # empty reply, with its text and calls dropped (they are incomplete); its cost, if it came, is counted and the
-        # loop treats it as an empty turn, and with no cost the run stops (the total would be a guess). An interruption
-        # records what came, then goes on.
+        # reply, with its text and calls dropped to the log (they are incomplete) and its cost, if it came, counted; with
+        # no cost, the cost is said to be unknown. Then the run stops. An interruption records what came, then goes on.
         r = self.new_reply()
         self.called = True
         try:
@@ -547,7 +562,9 @@ class Run:
                       ": the provider may have started, and billed, a generation whose cost was never read"), empty_may_bill=not refused)
         except (OSError, RuntimeError, http.client.HTTPException, ValueError) as e:
             why = f"{type(e).__name__}: {str(e)[:200]}"
-            if self.has_data(r): return self.cut(r, turn, tool_choice, why)
+            # Whatever broke (the stream, or writing the log), what came is recorded once (settle), and the run stops:
+            # the request is never sent again, even when the cost of what came was read.
+            if r.get("accounted") or self.has_data(r): self.stop(r, turn, tool_choice, f"FAILED: {why}: the reply broke, so the request is not sent again")
             self.stop(r, turn, tool_choice, f"FAILED: {why}: the request may have been started, and billed, with its cost never read")
         except SystemExit:
             raise
@@ -581,10 +598,12 @@ class Run:
         raise SystemExit(why)
 
     def cut(self, r, turn, tool_choice, why):
-        """A reply whose stream broke after generation data arrived: recorded, with its cost, as an empty reply."""
+        """A reply whose stream broke after generation data arrived: recorded, with its cost, as an empty reply. Its
+        partial text and calls go to the log, marked as dropped, and are never taken for an answer."""
+        dropped = {"text": r["text"], "calls": [(c["name"], c["args"]) for c in r["calls"]]} if (r["text"] or r["calls"]) else None
         r["text"], r["calls"] = "", []
         r["finish"] = r["finish"] or "cut"
-        self.account(r, turn, tool_choice, note=f"stream cut: {why}")
+        self.account(r, turn, tool_choice, note=f"stream cut: {why}", dropped=dropped)
         return r
 
     def answer_calls(self, r, refuse=False):
@@ -602,6 +621,9 @@ class Run:
                     if c["name"] not in self.table: raise ValueError(f"no tool named {c['name']!r}")
                     result = self.table[c["name"]](**json.loads(c["args"] or "{}"))
                 except Exception as e: result = f"error: {e}"
+            # A file name that is not UTF-8 comes from the copies as a lone surrogate: it is shown escaped (\udcff),
+            # so the conversation can always be sent and written.
+            result = result.encode("utf-8", "backslashreplace").decode("utf-8")
             used += len(result); sizes.append((c["name"], len(result), "[cut" in result[-400:] or result == OVER_ROUND))
             self.messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
         self.log.write(json.dumps({"results": sizes}) + "\n"); self.log.flush()
@@ -647,7 +669,6 @@ class Run:
                 # The reply to the call with no tools must bring text: tool calls alone are not an answer. Calls that
                 # come with text are not answered (they are in the log), and the text is the answer.
                 if not r["text"].strip(): raise SystemExit("FAILED: the concluding reply, sent with no tools, brought no text")
-                if r["calls"]: self.last_text, self.last_in_messages = r["text"], False
             self.finish = r["finish"]
             if last:
                 final = r["text"]; ended = "budget" if by_budget else "turns"; break
@@ -758,8 +779,9 @@ def main(argv=None):
     shutil.rmtree(trees, ignore_errors=True)
     # The final answer is added to the conversation unless this very answer is already in it (the loop adds the answer it
     # ends with, and an answer asked for again is in it); an earlier answer with the same words does not count.
+    # The JSON files are written with every character outside ASCII escaped, so no text can stop their writing.
     with open(out + "-messages.json", "x", encoding="utf-8") as f:
-        json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []), f, ensure_ascii=False)
+        json.dump(run.messages + ([{"role": "assistant", "content": final}] if final and not run.last_in_messages else []), f)
     with open(out + "-answer.md", "x", encoding="utf-8", newline="") as f: f.write(final)   # its SHA-256 is of these exact bytes
     fmt, conference, verdict, findings, preexisting = "bad", None, None, None, None
     try:
@@ -789,7 +811,7 @@ def main(argv=None):
                "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
                "program_sha256": PROGRAM_SHA256, "program_changed_during_run": program_now != PROGRAM_SHA256, "fake": bool(a.fake),
                "generations": run.gens, **run.tot, "cost_complete": not run.cost_unknown}
-    with open(out + "-run.json", "w", encoding="utf-8") as f: json.dump(summary, f, ensure_ascii=False, indent=1)
+    with open(out + "-run.json", "w", encoding="utf-8") as f: json.dump(summary, f, indent=1)
     print(json.dumps({k: summary[k] for k in ("label", "turns", "ended", "secs", "format", "verdict", "findings", "preexisting", "cost")}))
     if interrupt is not None: raise interrupt
     return summary

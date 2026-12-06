@@ -13,7 +13,8 @@ settings say, and no replacement object (`git replace`) is ever followed, in the
 commits named. In the copies, a submodule is an empty folder: its change is seen only in the diff.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
-- `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them.
+- `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them,
+  and it never writes over a comment file already there.
 - `review.sha256` is the reviewed SHA-256 of `review.py`. Every record published on a PR gives the SHA-256 of the
   program that ran, so a reader can compare the two. `tests/outside-review-tool.test.ts` fails when the program changes
   without this file.
@@ -82,7 +83,7 @@ is already there, the run is refused, and a new run takes a new `--label`.
 - `<label>-request.md`: the request sent.
 - `<label>-answer.md`: the reviewer's final text.
 - `<label>-messages.json`: the whole conversation.
-- `<label>-log.jsonl`: one line per call, with the API's call identifiers and the usage.
+- `<label>-log.jsonl`: one line per call, with the API's call identifiers, the usage and, for a cut reply, what it dropped.
 - `<label>-run.json`: the record, with the SHA-256 of the request, the answer and the program, the cost and how the run
   ended.
 
@@ -94,18 +95,21 @@ again, under the same ceilings and with the limit notice; three in a row, or an 
 
 The label is taken when the run starts: `<label>-run.json` is created at once, so a second run with the same label is
 refused before it writes anything; a failure before the first call removes what the run made and gives the label back.
-A stream that breaks, or ends with neither its end mark nor an end reason, after some generation data came was, or may
-have been, paid for, so it is never sent again: it is recorded as a cut empty reply, with its cost; if its cost never
-came, the run stops. Any other failed request is never sent again: the run stops there, and is recorded and published,
-and a new run may be made (RA (c)). A redirect is never followed: the request is answered by the server it was sent to.
-A 429, an error that will not change (4xx other than 408) and a refusal in the stream before any data refuse the request
-before any generation, so the cost stays complete. Any other failure may come after the provider started, and billed, a
+A request is sent once. Whatever fails, the run stops there, and is recorded and published, and a new run may be made
+(RA (c)). A stream that breaks, or ends with neither its end mark nor an end reason, after some generation data came was,
+or may have been, paid for: it is recorded as a cut reply, with its cost if it came, and its partial text and calls go to
+the log, marked as dropped, never taken for an answer. A redirect is never followed: the request is answered by the server it was sent to.
+A 429, an error that will not change (4xx other than 408) and such a refusal in the stream before any data (a 429
+included) refuse the request before any generation, so the cost stays complete. Any other failure may come after the provider started, and billed, a
 generation whose cost the program never read: a request that broke before any data came, a timeout (408), a server error
 (5xx), a redirect (3xx), a reply accepted with no generation data at all, an unexpected error. So a run makes at most one
 call of unknown cost, and then the record says the cost may be incomplete (`cost_complete: false`); the published record
 shows the sum as a lower bound, with every decimal the cost has. A cut reply whose cost came is counted, and the cost stays complete. A failed run, or one interrupted after
 its first request, is recorded, with the end reason of its last call and, when it was interrupted during a call, what that
-call brought; one interrupted before its first request leaves nothing behind. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
+call brought, its partial text and calls in the log as dropped; one interrupted before its first request leaves nothing
+behind. The JSON files of a run escape every character outside ASCII, and a file name that is not UTF-8 is shown to the
+reviewer escaped (`\udcff`), so no text can stop the record from being written. What a call brought is recorded before
+its log line, which is written last: a log that cannot be written loses none of it, and records nothing twice. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
 record is of the code that ran; a file that changed, before that read, to a version that would not record this is refused.
 The record also says if the file changed during the run, or was gone at its end.
 

@@ -273,7 +273,7 @@ try:
     review.urllib.request.urlopen = lambda *x, **k: io.BytesIO(b'data: {"id": "gen-3", "model": "m3", "provider": "p3", "choices": [{"delta": {"content": "hi"}}]}\n\ndata: {"usage": {"prompt_tokens": 1, "cost": null}}\n\n')
     try: err_ = try_(lambda: raises(lambda: r_.call(1)))
     finally: review.urllib.request.urlopen = old
-    checkf("a reply whose cost is null stops the run, after its call is recorded", lambda: ("no cost" in (err_ or ""), r_.gens, r_.served, r_.provider, "gen-3" in r_.log.getvalue()), (True, ["gen-3"], "m3", "p3", True))
+    checkf("a reply whose cost is null stops the run, after its call is recorded", lambda: ("cost of this call is unknown" in (err_ or ""), r_.gens, r_.served, r_.provider, "gen-3" in r_.log.getvalue()), (True, ["gen-3"], "m3", "p3", True))
     # G4: a run that stops on an unexpected error is still recorded.
     old_call = review.Run._call
     review.Run._call = lambda self, *x, **k: (_ for _ in ()).throw(TypeError("unexpected"))
@@ -398,13 +398,14 @@ try:
     good_stream = [line_({"id": "gen-ok", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
             line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
     # T1 (Terra): a stream that breaks after a paid generation is counted, and never sent again blindly.
-    r_, got = over_network([paid + [ConnectionResetError("reset")], good_stream], lambda r: r.call(1))
-    checkf("a stream cut after a paid generation keeps its id and cost, and is not sent again", lambda: (r_.gens, round(r_.tot["cost"], 4), got["text"]), (["gen-cut"], 0.05, ""))
+    # Since #5522 (A1, Terra), the run stops there, even when the cost came: the request is never sent again.
+    r_, got = over_network([paid + [ConnectionResetError("reset")], good_stream], lambda r: raises(lambda: r.call(1)))
+    checkf("a stream cut after a paid generation keeps its id and cost, and is not sent again", lambda: (r_.gens, round(r_.tot["cost"], 4), "not sent again" in got, r_.cost_unknown), (["gen-cut"], 0.05, True, False))
     r_, got = over_network([[paid[0], ConnectionResetError("reset")], good_stream], lambda r: raises(lambda: r.call(1)))
-    checkf("a stream cut after a generation with no cost stops the run, its cost unknown", lambda: ("no cost" in got, r_.gens, r_.cost_unknown), (True, ["gen-cut"], True))
+    checkf("a stream cut after a generation with no cost stops the run, its cost unknown", lambda: ("cost of this call is unknown" in got, r_.gens, r_.cost_unknown), (True, ["gen-cut"], True))
     # T3 (Terra): a stream with neither its end mark nor an end reason was cut, not finished.
-    r_, got = over_network([paid, good_stream], lambda r: r.call(1))
-    checkf("a stream that stops before its end is a cut reply, not an answer", lambda: (got["text"], got["finish"], r_.gens), ("", "cut", ["gen-cut"]))
+    r_, got = over_network([paid, good_stream], lambda r: raises(lambda: r.call(1)))
+    checkf("a stream that stops before its end is a cut reply, not an answer", lambda: (r_.last_text, r_.finish, r_.gens), ("", "cut", ["gen-cut"]))
     # G6 (Gemini) asked that repetitions be counted; since the PR that replaced #5521, a request is never sent again.
     refused = lambda: urllib.error.URLError(ConnectionRefusedError(111, "refused"))
     left = [refused() for _ in range(3)]
@@ -743,6 +744,69 @@ try:
         return r.call(2)
     r_, got = over_network([e302_broken(KeyboardInterrupt())], interrupted_read)
     checkf("an interruption while its body is read leaves the cost possibly incomplete, and no stale end reason", lambda: (got.startswith("raised KeyboardInterrupt"), r_.cost_unknown, r_.finish), (True, True, None))
+
+    print("corrections of the #5522 reviews (each check failed before its correction, except the one marked as kept behavior)")
+    # A1 (Terra): a stream that broke after its cost came stops the run: the request is never sent again.
+    s = live_run([paid + [ConnectionResetError("reset")], final_stream], "full80")
+    checkf("a run whose stream broke after a paid generation sends no other request", lambda: (len(sent), s["ended"], round(s["cost"], 4), s["cost_complete"]), (1, "failed", 0.05, True))
+    # A2 (Terra): a file name that is not UTF-8 never stops the run's record.
+    repo8 = os.path.join(tmp, "repo8"); os.makedirs(repo8)
+    g8 = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a], cwd=repo8, check=True, capture_output=True).stdout.strip()
+    g8("init", "-q"); open(os.path.join(repo8, "a.txt"), "w").write("a\n"); g8("add", "-A"); g8("commit", "-qm", "0"); b8 = g8("rev-parse", "HEAD").decode()
+    open(os.path.join(repo8.encode(), b"x\xff.txt"), "w").write("x\n"); g8("add", "-A"); g8("commit", "-qm", "1"); c8 = g8("rev-parse", "HEAD").decode()
+    s = try_(lambda: run(["full", "--git", repo8, "--pr", "5600", "--head", c8, "--base", b8] + common[6:],
+                         [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01}, {"text": final_full, "cost": 0.01}], "full81"))
+    checkf("a file name that is not UTF-8 is listed escaped, and the run is recorded", lambda: (s["ended"], "x\\udcff.txt" in json.load(open(os.path.join(tmp, "out/full81-messages.json")))[2]["content"]), ("natural", True))
+    # A3 (Terra): a file with more than 50 matching lines says so, and where to go on.
+    open(os.path.join(trees, "head/lib/many.ts"), "w").write("hit\n" * 60)
+    checkf("a file with more than 50 matches says so, with the line of the 50th", lambda: ("head/lib/many.ts: more than 50 matching lines; the 50th is at line 50" in t.search("hit", "head/lib/many.ts")), True)
+    os.remove(os.path.join(trees, "head/lib/many.ts"))
+    # A4 (Terra): an interrupted reply keeps its partial text in the log, marked as dropped.
+    r_, got = over_network([[paid[0], KeyboardInterrupt()]], lambda r: r.call(1))
+    checkf("the partial text of an interrupted reply is kept in the log, as dropped", lambda: ('"dropped": {"text": "half"' in r_.log.getvalue(), r_.last_text), (True, ""))
+    # A5 (Terra): a comment file already there is never written over.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full82"))
+    open(os.path.join(tmp, "out/full82-comment-1.md"), "w").write("mine")
+    err_ = try_(lambda: publish.build(os.path.join(tmp, "out"), "full82", "x (y)", "z"))
+    checkf("a comment file already there is refused, and kept", lambda: ("FileExistsError" in str(err_), open(os.path.join(tmp, "out/full82-comment-1.md")).read()), (True, "mine"))
+    # A6 (Terra): a key in the environment is never sent: the request carries only the placeholder.
+    seen_req = []
+    def capturing(*x, **k):
+        seen_req.append(x[0]); return Resp(list(final_stream))
+    old_open = review.urllib.request.urlopen; review.urllib.request.urlopen = capturing
+    os.environ["OPENROUTER_API_KEY"] = "sk-or-test-secret"
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            try_(lambda: review.main(["full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", "full83"]))
+    finally: review.urllib.request.urlopen = old_open; del os.environ["OPENROUTER_API_KEY"]
+    checkf("a key in the environment is never sent (kept behavior: this one passed before too)",
+           lambda: (seen_req[0].get_header("Authorization"), any("sk-or-test-secret" in str(v) for v in seen_req[0].header_items()), b"sk-or-test-secret" in seen_req[0].data), ("Bearer placeholder", False, False))
+    # A7 (Gemini): a log that cannot be written records the call once, with its answer and its cost.
+    class BadLog(io.StringIO):
+        def write(self, *x): raise OSError(28, "No space left on device")
+    def bad_log(r):
+        r.log = BadLog(); return raises(lambda: r.call(1))
+    r_, got = over_network([list(good_stream)], bad_log)
+    checkf("a log that cannot be written records the call once, with its answer and cost", lambda: (r_.gens, r_.last_text, round(r_.tot["cost"], 4), r_.cost_unknown), (["gen-ok"], "done", 0.01, False))
+    # A8 (Gemini): a 429 in the stream, before any data, refuses the request: the cost stays complete.
+    r_, got = over_network([[line_({"error": {"code": 429, "message": "Rate limited"}})]], lambda r: raises(lambda: r.call(1)))
+    checkf("a 429 in the stream leaves the cost complete", lambda: ("Rate limited" in (got or ""), r_.cost_unknown), (True, False))
+    # A9 (Gemini): "error": null is no error.
+    _, got = over_network([[line_({"error": None, "id": "gen-n", "model": "m", "provider": "p", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}),
+                            line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]], lambda r: r.call(1))
+    checkf("a stream line with error: null is read as data", lambda: got["text"], "ok")
+    # A10 (Gemini): a table cell never holds a line break, CR included.
+    checkf("a table cell holds no carriage return", lambda: publish.cell("a\r\nb\rc|d"), "a b c\\|d")
+    # A11 (Gemini): the text of the concluding reply sent with no tools is kept, even when its cost is unknown.
+    seq = iter([{"text": "", "calls": [{"id": f"c{i}", "name": "list_dir", "args": "{}"}], "usage": {"cost": 0.01}, "served": "m", "provider": "p", "gen": f"g{i}", "reasoning": [], "finish": "tool_calls", "odd": None} for i in range(4)]
+               + [{"text": "the concluding words", "calls": [{"id": "c9", "name": "list_dir", "args": "{}"}], "usage": {"cost": None}, "served": "m", "provider": "p", "gen": "g9", "reasoning": [], "finish": "stop", "odd": None}])
+    old_call = review.Run._call
+    review.Run._call = lambda self, *x, **k: next(seq)
+    try: s = try_(lambda: run(["full", "--head", head] + common, [], "full84"))
+    finally: review.Run._call = old_call
+    checkf("the concluding reply's text is kept when its cost is unknown", lambda: (s["ended"], open(os.path.join(tmp, "out/full84-answer.md")).read()), ("failed", "the concluding words"))
+    # A12 (Gemini): a path with no wildcard that does not exist is an error, not "no matches".
+    checkf("a search in a file that does not exist says so", lambda: t.search("x", "head/lib/nonexistent.ts"), "error: nothing exists at head/lib/nonexistent.ts (check the path with list_dir)")
 
     print("the arguments")
     err = io.StringIO()

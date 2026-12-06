@@ -18,15 +18,16 @@ is("tooling/outside-review/review.sha256 is review.py's SHA-256", readFileSync("
 
 part("the program never reads a key");
 // The key is added by the session's network (RA (d): no agent reads, copies or writes it). The program sends a fixed
-// placeholder and reads no environment variable at all.
+// placeholder, and its own code names no environment variable, so it reads no key from one. (The libraries it imports
+// read their own settings, such as PATH and the proxy; test_review.py checks that a key in the environment is never sent.)
 is("review.py sends only the placeholder bearer", /"Authorization": "Bearer placeholder"/.test(program.toString()), true);
-is("review.py reads no environment variable", /os\.environ|getenv/.test(program.toString()), false);
+is("review.py's own code names no environment variable", /os\.environ|getenv/.test(program.toString()), false);
 
 part("the program's own tests");
 const r = spawnSync("python3", ["tooling/outside-review/test_review.py"], { encoding: "utf8", timeout: 300_000 });
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000));
-is("and runs at least 175 checks", Number(total ?? 0) >= 175, true);
+is("and runs at least 185 checks", Number(total ?? 0) >= 185, true);
 
 done();

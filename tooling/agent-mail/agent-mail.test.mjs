@@ -1500,15 +1500,17 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
     writeFileSync(join(binShow, "git"), `#!/bin/sh\nif [ "$1" = show ]; then echo show >> ${JSON.stringify(logShow)}; fi\nexec ${JSON.stringify(realGit96)} "$@"\n`, { mode: 0o755 });
     const counted = (env) => {
       writeFileSync(logShow, "");
-      const rr = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...env, PATH: `${binShow}:${process.env.PATH}` });
+      const rr = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...env, PATH: `${binShow}:${base.PATH}` });
       const idc = /registrado: (\S+)/.exec(rr.out)?.[1];
       const n = readFileSync(logShow, "utf8").split("\n").filter(Boolean).length;
       run(["cancel-enqueue", "--as", "Claude 2", idc ?? "x", "--reason", "fim do caso"], { ...m70, ...env });
       return { n, ok: Boolean(idc), out: rr.out };
     };
     const ownReads = counted(own), sisterReads = counted(as("c2"));
-    is("the own-queue request-enqueue reads the queue's history no more than a sister session's",
-       ownReads.ok && sisterReads.ok && ownReads.n > 0 && ownReads.n <= sisterReads.n, JSON.stringify([ownReads.n, sisterReads.n]));
+    // The wrapper keeps the suite's fake gh first in PATH, so the reviews on the PR are read from it, never from a real gh
+    // (#5535, Gemini 4 Neon N1).
+    is("the own-queue request-enqueue reads the queue's history no more than a sister session's, with the fake gh",
+       ownReads.ok && sisterReads.ok && ownReads.n > 0 && ownReads.n <= sisterReads.n && !/NÃO CONFERIDO/.test(ownReads.out), `${JSON.stringify([ownReads.n, sisterReads.n])}\n${ownReads.out}`);
   }
   // The stalled-queue warning reads the PR's commits once for all the families, and not again once the warning of the
   // block was sent (#5530, GPT-6.1 Terra: seven fetches per family-less branch at every watch round).
@@ -1526,6 +1528,21 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   is("the stalled-queue warning reads the PR's commits once for every family, and not again after the warning",
      Boolean(id85) && f85.status === 0 && fetches85 === 1 && f85.stdout.trim().split("\n").pop() === '["aviso","nenhum"]', `${fetches85} ${f85.stdout}${f85.stderr}`);
   run(["cancel-enqueue", "--as", "Claude 2", id85 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // With an older request taken, the own-queue session's new request waits: request-enqueue says it is taken when it is
+  // the first open one of the queue, after the take in progress, and claim-enqueue does not hand it over meanwhile
+  // (#5535, GPT-6.1 Terra N20: the check read only the start of the message, in a queue with no take).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const idTaken = /registrado: (\S+)/.exec(r.out)?.[1];
+  const tookOld = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "85", "--sha", H85, "--text", "fila #85"], { ...m70, ...own });
+  const idWaits = /registrado: (\S+)/.exec(r.out)?.[1];
+  const meanwhile = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  is("with an older request taken, request-enqueue says the own-queue session takes its request after the take in progress, and claim-enqueue waits",
+     Boolean(idTaken) && Boolean(idWaits) && tookOld.out.includes(`pegou: ${idTaken}`)
+       && r.out.includes("ela pode pegar este pedido com claim-enqueue quando ele for o primeiro pedido aberto da fila (claim-enqueue entrega um de cada vez, o mais antigo primeiro, e espera a tomada em curso)")
+       && !meanwhile.out.includes(`pegou: ${idWaits}`), `${tookOld.out}\n${r.out}\n${meanwhile.out}`);
+  run(["complete-enqueue", "--as", "Claude 2", idTaken ?? "x", "--result", "declined", "--text", "fim do caso"], { ...m70, ...own });
+  run(["cancel-enqueue", "--as", "Claude 2", idWaits ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
 
   // A release with no session id (a commit with no Mail-Session trailer, as an older tool wrote) bars the own-queue
   // session from taking its own request back by changing --as (#5530, GPT-6.1 Terra A3, from its probe).

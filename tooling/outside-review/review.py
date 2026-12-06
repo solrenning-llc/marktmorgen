@@ -61,7 +61,9 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
          "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)"}
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
-NORMAL_ENDS = (None, "stop", "tool_calls", "length")   # the end reasons of a reply that ended normally, or was cut by its length
+CUT_ROUND = "\n[cut at this round's reading limit: the rest was not returned; ask for it again in the next round]"
+NORMAL_ENDS = ("stop", "tool_calls", "length")   # the end reasons of a reply that ended normally, or was cut by its length;
+# a reply with no end reason (a stream that ended with its end mark but none) did not end normally either
 sha256 = lambda b: hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
 # The program's SHA-256 is of the bytes that run (above); imported as a module, as the tests do, it is of the file read
 # at import. The file is read again at the end of a run: a file changed during the run is recorded as such.
@@ -119,6 +121,7 @@ def make_trees(repo, head, base, dest, reviewed=None):
     tracked file as committed (no .git folder). A folder already there is refused, never removed."""
     # On a failure, only what this call made is removed: each copy whose folder it created (write_tree says so the moment
     # it creates it), and dest if it created dest. A folder made by anyone else, even at the same moment, is never removed.
+    dest = os.path.normpath(dest)   # a final slash names the same folder, whose parent is then made, never the folder itself
     made, dest_made = [], False
     try:
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
@@ -239,7 +242,9 @@ class Tools:
                     if s <= count <= want and held <= MAX_TOOL_CHARS * 4: kept[count] = rd.rest
                     break
                 count += 1
-                if s <= count <= want and held <= MAX_TOOL_CHARS * 4: kept[count] = got; held += len(got[0])
+                # Each kept line counts its bytes and the characters its row adds (number, tab, line break), so even empty
+                # lines stop being kept once the rows could not fit: a row has at least a quarter as many characters.
+                if s <= count <= want and held <= MAX_TOOL_CHARS * 4: kept[count] = got; held += len(got[0]) + len(str(count)) + 2
         e = min(count, want)
         if e < s: return f"{path} has {count} lines; lines {s}-{e} is an empty range"
         out, used, last = [], 0, s - 1
@@ -667,21 +672,24 @@ class Run:
         self.messages.append({"role": "assistant", "content": r["text"] or None,
                               **({"reasoning_details": r["reasoning"]} if r["reasoning"] else {}),
                               "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in r["calls"]]})
-        used, sizes = 0, []
-        for c in r["calls"]:
+        used, sizes, n, round_cut = 0, [], len(r["calls"]), False
+        for k, c in enumerate(r["calls"]):
+            # What this call may return: the round's limit, less what is used and the room kept for a refusal of each call
+            # after it. A call that cannot get a cut result is refused without running its tool, and every call after a
+            # cut one is refused, so the round's results stay within its limit (unless the calls are so many that their
+            # refusals alone pass it, about MAX_ROUND_CHARS / len(OVER_ROUND) of them).
+            room = MAX_ROUND_CHARS - used - len(OVER_ROUND) * (n - k - 1)
             if refuse: result = REFUSED
-            elif used >= MAX_ROUND_CHARS: result = OVER_ROUND
+            elif round_cut or room <= len(CUT_ROUND): result = OVER_ROUND
             else:
                 try:
                     if c["name"] not in self.table: raise ValueError(f"no tool named {c['name']!r}")
                     result = self.table[c["name"]](**json.loads(c["args"] or "{}"))
                 except Exception as e: result = f"error: {e}"
-                # A result that would take the round past its limit is cut to what is left, on a line boundary, and says so.
-                left = MAX_ROUND_CHARS - used
-                if len(result) > left:
-                    keep = result[:max(0, left - 300)]
-                    keep = keep[:keep.rfind("\n") + 1] if "\n" in keep else ""
-                    result = keep + "[cut at this round's reading limit: the rest was not returned; ask for it again in the next round]"
+                # A result that would take the round past what it may return is cut on a line boundary and says so.
+                if len(result) > room:
+                    keep = result[:room - len(CUT_ROUND)]
+                    result = (keep[:keep.rfind("\n")] if "\n" in keep else "") + CUT_ROUND; round_cut = True
             # A file name that is not UTF-8 comes from the copies as a lone surrogate. It stays one: the JSON of the
             # request and of the run's files escapes it (\udcff), and the name the reviewer sends back is read into the
             # same surrogate, so the tools open that very file; a name written with a backslash is escaped otherwise.
@@ -721,7 +729,8 @@ class Run:
             # A reply the API ended for an abnormal reason (a content filter, an error) ends the run at once, even an
             # empty one: it is never asked again, so a later answer cannot make the run look ended by itself.
             if not last and r["finish"] not in NORMAL_ENDS:
-                self.finish = r["finish"]; final = r["text"]; ended = "stopped"; break
+                # An empty one leaves the last answer the reviewer wrote, if any, as the answer, still not counted.
+                self.finish = r["finish"]; final = r["text"] if r["text"].strip() else self.last_text; ended = "stopped"; break
             if empty(r):
                 empties += 1; continue
             empties = 0
@@ -739,7 +748,7 @@ class Run:
                 final = r["text"]; ended = "budget" if by_budget else "turns"; break
             if not r["calls"]:
                 fmt_now = conf_check(r["text"], first)[0] if conference else full_check(r["text"])[0]
-                if fmt_now != "ok" and self.finish in ("stop", None) and self.nudges < 2:
+                if fmt_now != "ok" and self.finish == "stop" and self.nudges < 2:
                     self.nudges += 1; self.asked_again.append(fmt_now)
                     self.messages.append({"role": "assistant", "content": r["text"]}); self.last_in_messages = True
                     self.messages.append({"role": "user", "content": again(fmt_now, first) if conference else NUDGE})

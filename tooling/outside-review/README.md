@@ -18,9 +18,10 @@ was cut. It reads the output of `git grep` as bytes, a piece at a time, and stop
 line break in it; a name that is not UTF-8 is read as `list_dir` reads it, so it opens that very file; a lone CR stays
 in its line, and a CR that ends a line (CRLF) is not shown. No setting outside the call shapes its output: no system or
 user configuration, and no repository above the trees. `read_file` also reads a file a piece at a time and keeps only
-the lines asked for, with the same line ends. The results of the tools called in one turn are kept within that turn's
-limit: a result that would pass it is cut to what is left and says so, and a call made once the limit is reached gets a
-short refusal.
+the lines asked for, with the same line ends. The results of the tools called in one turn, refusals included, are kept within that
+turn's limit: room is kept for a short refusal of each call after the one being answered; a result that would pass what
+is left is cut on a line boundary and says so; and every call after a cut one, or with no room left, is refused without
+running its tool. Only a turn with so many calls that their refusals alone pass the limit (about 1,700) passes it.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them,
@@ -80,14 +81,15 @@ are refused, and one more call is sent with no tools, which counts as one more t
 How the run ended is recorded in `ended`, and its last reply's end reason in `finish`. A final reply cut by the token
 limit is recorded as `tokens`, also in a run already cut by a ceiling. Otherwise a run cut by a ceiling is recorded as
 `budget` or `turns`, whatever its last reply's end reason. A run that no ceiling cut, whose final reply the API ended for
-any other reason than a normal end (`stop`), such as a content filter, did not end by itself: it is recorded as
-`stopped`. A reply that the API ends for such a reason before the last turn, even an empty one, ends the run there, as
-`stopped`: it is never asked again, so no later answer can make the run look ended by itself. Only `natural` is a run
+any other reason than a normal end (`stop`), such as a content filter or no end reason at all, did not end by itself:
+it is recorded as `stopped`. A reply that the API ends for such a reason before the last turn, even an empty one, ends
+the run there, as `stopped`: it is never asked again, so no later answer can make the run look ended by itself; if it is
+empty, the last answer the reviewer wrote before it, if any, is the answer, which does not count. Only `natural` is a run
 that ended by itself; the others do not count.
 
 The form of the answer is checked, line by line as written. A complete review ends with its three closing lines, and a
 conference starts with the line `Conferência do PR #N no head <sha>` and ends with its five closing lines, with no blank
-line between them, no space around them and at most one line break after them. A CRLF line end is read as a line end. An answer out of form that ended normally is asked for
+line between them, no space around them and at most one line break after them. A CRLF line end is read as a line end. An answer out of form that ended normally (`stop`) is asked for
 again, twice at most, and the last one is the answer. A READY counts only for a run that ended by itself and is in form.
 
 ## The output

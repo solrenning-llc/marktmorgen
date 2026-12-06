@@ -1002,6 +1002,45 @@ try:
     # Gemini 2: the search tool's description promises no list of the files not shown.
     checkf("the search tool's description promises no list of files", lambda: "lists the files" in json.dumps(t.declarations()), False)
 
+    print("corrections of the first conferences of #5523 (each check failed on the code before it)")
+    # A2 (Terra) and N3 (Gemini): a reply with no end reason is not a normal end: it ends the run, never asked again.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "1. The defect in lib/a.ts is", "finish": None, "cost": 0.01},
+                                                             {"text": ready_full, "cost": 0.01}], "full93"))
+    checkf("a reply with no end reason ends the run as stopped, and a later READY is never asked for",
+           lambda: (s["ended"], s["turns"], s["verdict"]), ("stopped", 1, None))
+    # N8 (Terra): an empty filtered reply after an answer asked again for its form leaves that answer as the answer.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "1. MÉDIO lib/a.ts:1 the defect", "cost": 0.01},
+                                                             {"text": "", "finish": "content_filter", "cost": 0.01}], "full94"))
+    checkf("an empty filtered reply keeps the answer written before it, and the run is stopped",
+           lambda: (s["ended"], open(os.path.join(tmp, "out/full94-answer.md"), encoding="utf-8").read()), ("stopped", "1. MÉDIO lib/a.ts:1 the defect"))
+    # N4 (Gemini): a trees folder named with a final slash is made, as before.
+    slash = os.path.join(tmp, "slash-trees") + "/"
+    err_ = try_(lambda: review.make_trees(repo, head, base, slash))
+    checkf("make_trees makes a new folder named with a final slash", lambda: (err_, sorted(os.listdir(slash))), (None, ["base", "head"]))
+    # N7 (Terra) and N1 (Gemini): read_file of 2,000,000 empty lines, all asked for, runs in 100 MB.
+    open(os.path.join(trees, "head/blanks.txt"), "w").write("\n" * 2_000_000)
+    child = ("import os, resource, sys; sys.path.insert(0, sys.argv[1]); import review; "
+             "resource.setrlimit(resource.RLIMIT_AS, (100_000_000, 100_000_000)); "
+             "r = review.Tools(sys.argv[2], 'x').read_file('head/blanks.txt', 1, 2_000_000); print(len(r) <= review.MAX_TOOL_CHARS + 200, r.split(chr(10))[0][:24])")
+    got = try_(lambda: subprocess.run([sys.executable, "-I", "-c", child, os.path.dirname(os.path.abspath(review.__file__)), trees],
+                                      capture_output=True, text=True, timeout=300))
+    checkf("read_file of 2,000,000 empty lines, all asked for, runs in 100 MB",
+           lambda: (got.returncode, got.stdout.strip()) if not isinstance(got, str) else got, (0, "True head/blanks.txt lines 1-"))
+    os.remove(os.path.join(trees, "head/blanks.txt"))
+    # A6 (Terra) and N2 (Gemini): the round's results stay within its limit, refusals included, and no tool runs once
+    # the round is cut.
+    for i in range(7): open(os.path.join(trees, f"head/q{i}.txt"), "w").write(("y" * 99 + "\n") * 590)
+    r13 = review.Run(types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=3), "q", t, io.StringIO())
+    ran = []
+    real_read = r13.table["read_file"]
+    r13.table["read_file"] = lambda **k: (ran.append(k["path"]), real_read(**k))[1]
+    try_(lambda: r13.answer_calls({"text": "", "reasoning": [], "calls": [{"id": f"c{i}", "name": "read_file", "args": json.dumps({"path": f"head/q{i}.txt", "end_line": 590})} for i in range(7)]}))
+    res13 = [m["content"] for m in r13.messages if m["role"] == "tool"]
+    checkf("the results of one round, refusals included, stay within its limit, and every call after the cut one is refused",
+           lambda: (sum(len(x) for x in res13) <= review.MAX_ROUND_CHARS, res13[2].endswith("ask for it again in the next round]"), res13[3:] == [review.OVER_ROUND] * 4, len(ran)),
+           (True, True, True, 3))
+    for i in range(7): os.remove(os.path.join(trees, f"head/q{i}.txt"))
+
     print("the arguments")
     err = io.StringIO()
     with contextlib.redirect_stderr(err):

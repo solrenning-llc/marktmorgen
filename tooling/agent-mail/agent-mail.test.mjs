@@ -1471,6 +1471,22 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
      Boolean(id84) && typeof w === "object" && gravado84.includes(`(${id84}): nenhuma família com cota pode`) && !gravado84.includes(`(${id84}): nenhuma outra família`), JSON.stringify(w));
   run(["release-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
   run(["cancel-enqueue", "--as", "Claude 2", id84 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // request-enqueue weighs the PR's mark for the own-queue session (#5535, GPT-6.1 Terra): a sister session's CLAIMED makes
+  // its claim-enqueue wait, so it is not told it can take the request now; its own CLAIMED does not hold it.
+  run(["claim-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id95 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("with a sister session's CLAIMED, request-enqueue does not say the own-queue session can take the request now",
+     Boolean(id95) && /agora não: o PR está com CLAIMED/.test(r.out) && !/e esta sessão, pela fila própria/.test(r.out), r.out);
+  run(["release-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  run(["cancel-enqueue", "--as", "Claude 2", id95 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  run(["claim-pr", "--as", "Claude 2", "--pr", "70"], { ...m70, ...own });
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id96 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("with the own-queue session's own CLAIMED, request-enqueue says it does not hold that session, which can take the request",
+     Boolean(id96) && /não segura esta sessão/.test(r.out) && /e esta sessão, pela fila própria/.test(r.out) && !/claim-enqueue não entrega o pedido\./.test(r.out), r.out);
+  run(["release-pr", "--as", "Claude 2", "--pr", "70"], { ...m70, ...own });
+  run(["cancel-enqueue", "--as", "Claude 2", id96 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
   // The stalled-queue warning reads the PR's commits once for all the families, and not again once the warning of the
   // block was sent (#5530, GPT-6.1 Terra: seven fetches per family-less branch at every watch round).
   g(["checkout", "-q", "-B", "pr85", M], P); const H85 = commit("f85.txt", "85\n", "pr85");

@@ -2463,11 +2463,16 @@ async function main(argv) {
     const texto = o.arquivo ? readFileSync(o.arquivo === "-" ? 0 : o.arquivo, "utf8") : (o.texto === true ? "" : o.texto ?? "");
     const para = o.para === true ? "" : o.para ?? "";
     const commits = commitsDoPr(o.pr);
+    // A sessão da fila própria pedindo a fila do próprio PR (CO (f)): o pedido dela é de fila própria.
+    const pedeFilaPropria = tipo === "fila" && sessaoAtual()?.id === SESSAO_FILA_PROPRIA && familia(o.de) === "claude-2";
+    let marca = null;
     if (tipo === "fila") {
       const cf = commits ? conflitosDoPr(o.pr) : null;
       if (cf?.conflitos.length) console.log(`ATENÇÃO: #${o.pr} conflita agora com ${cf.conflitos.join(", ")} (main e fila de integração); quem pegar este pedido vai recusá-lo. Junte o main depois que ele entrar e peça de novo.`);
-      const marca = estadoPr(o.pr);
-      if (marca.ativo) console.log(`ATENÇÃO: #${o.pr} está com ${marca.acao} de ${marca.por}; enquanto ele valer, claim-enqueue não entrega o pedido. Se o trabalho acabou, rode release-pr --as "${marca.por}" --pr ${o.pr}.`);
+      marca = estadoPr(o.pr);
+      // O CLAIMED da própria sessão da fila própria segura as outras famílias e sessões, mas não ela (marcaSeguraFila; #5535, Terra).
+      if (marca.ativo && pedeFilaPropria && marca.acao === "CLAIMED" && marca.sessao === SESSAO_FILA_PROPRIA) console.log(`ATENÇÃO: #${o.pr} está com CLAIMED desta sessão; enquanto ele valer, claim-enqueue não entrega o pedido a outra família nem a outra sessão, mas não segura esta sessão, pela fila própria. Se o trabalho acabou, rode release-pr --as "${marca.por}" --pr ${o.pr}.`);
+      else if (marca.ativo) console.log(`ATENÇÃO: #${o.pr} está com ${marca.acao} de ${marca.por}; enquanto ele valer, claim-enqueue não entrega o pedido. Se o trabalho acabou, rode release-pr --as "${marca.por}" --pr ${o.pr}.`);
     }
     // c944: na revisão, as famílias que já deram READY neste head só no PR também ficam de fora; sem ler o PR, o pedido
     // é feito mesmo assim e diz que isso NÃO FOI CONFERIDO.
@@ -2503,14 +2508,17 @@ async function main(argv) {
         // Fila própria (CO (f)): o pedido desta sessão pode ser pego também por ela, salvo o que a tira dele como tira
         // qualquer família: a exclusão escrita no pedido, a revisão deste head pelo correio ou o veredito no PR.
         let propria = "";
-        if (tipo === "fila" && sessaoAtual()?.id === SESSAO_FILA_PROPRIA && familia(o.de) === "claude-2") {
+        if (pedeFilaPropria) {
           const noPr = excluidas.includes("claude-2") || revisoresFila.includes("claude-2") ? new Set() : revisoresNoPr(o.pr, o.sha);
+          // Um HOLD, ou o CLAIMED de outra família ou de outra sessão, faz o claim-enqueue desta sessão esperar (#5535, Terra).
+          const pedidoNovo = pedidos("fila").find((x) => x.id === novoId) ?? { tipo: "fila", sessao: SESSAO_FILA_PROPRIA };
           propria = excluidas.includes("claude-2") ? "não: a família foi excluída neste pedido"
             : revisoresFila.includes("claude-2") ? "não: a família revisou este head pelo correio"
             : noPr === null ? "NÃO CONFERIDO agora (as revisões escritas no PR não puderam ser lidas); o claim-enqueue confere"
-            : noPr.has("claude-2") ? "não: a família tem veredito neste head no PR" : "sim";
+            : noPr.has("claude-2") ? "não: a família tem veredito neste head no PR"
+            : marcaSeguraFila(marca, o.de, pedidoNovo) ? `agora não: o PR está com ${marca.acao} de ${marca.por}, e o claim-enqueue espera até ele ser liberado` : "sim";
         }
-        console.log(`${tipo === "fila" ? "podem enfileirar (sem o autor, quem revisou este head pelo correio e os excluídos; confira revisões feitas fora do correio)" : "podem revisar"}: ${podem.join(", ") || (propria === "sim" ? "nenhuma outra família" : "NENHUMA família; peça ao coordenador")}`);
+        console.log(`${tipo === "fila" ? "podem enfileirar (sem o autor, quem revisou este head pelo correio e os excluídos; confira revisões feitas fora do correio)" : "podem revisar"}: ${podem.join(", ") || (propria === "sim" || propria.startsWith("agora não") ? "nenhuma outra família" : "NENHUMA família; peça ao coordenador")}`);
         if (propria === "sim") console.log("e esta sessão, pela fila própria (CO (f)): ela pode pegar este pedido com claim-enqueue; nenhuma outra sessão da família pode");
         else if (propria) console.log(`esta sessão pode pegar este pedido pela fila própria (CO (f))? ${propria}`);
         if (commits.desconhecidas.size) console.log(`sem família conhecida (confira à mão e use --exclude): ${[...commits.desconhecidas].join(", ")}`);

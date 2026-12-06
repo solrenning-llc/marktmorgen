@@ -1398,6 +1398,9 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
     { env: { ...base, ...m70, ...own }, encoding: "utf8" });
   is("after the own-queue session released its request, its own watch warns that the queue stalls on it",
      r.ok && fAviso2.stdout.trim().split("\n").pop() !== '"nenhum"' && fAviso2.status === 0, r.out + fAviso2.stdout + fAviso2.stderr);
+  // release-enqueue says that only another family can now take an own-queue request (#5530, GPT-6.1 Terra).
+  is("release-enqueue of an own-queue request says only another family can take it",
+     /fila própria/.test(r.out) && /só outra família pode enfileirá-lo/.test(r.out) && !/inclusive da família/.test(r.out), r.out);
   run(["cancel-enqueue", "--as", "Claude 2", id79 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
   // The stalled-queue warning names only who claim-enqueue would let take the request (#5525, GPT-6.1 Terra N6 and N7):
   // with a verdict of the family on the head in the PR, the own-queue session is not said to be able to take it ...
@@ -1448,6 +1451,41 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own, CORREIO_GIT_DIR: raso70 });
   is("in a shallow clone, a request from before the boundary is not taken as the own-queue session's", Boolean(id75) && !/pegou/.test(r.out) && /é da sua família/.test(r.out), r.out);
   run(["cancel-enqueue", "--as", "Claude 2", id75 ?? "x", "--reason", "fim do caso"], { ...m70, ...as("c2") });
+  // The own-queue session's release holds for the session, not for the --as name (#5530, GPT-6.1 Terra).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id83 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  run(["release-enqueue", "--as", "Claude 2", id83 ?? "x", "--reason", "teste"], { ...m70, ...own });
+  r = run(["claim-enqueue", "--as", "Claude 2 renamed"], { ...m70, ...own });
+  is("the own-queue session does not take back a request it released by changing --as", Boolean(id83) && !/pegou/.test(r.out) && /devolvido/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id83 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // With a CLAIMED of another Claude 2 session on the PR, a sister session's warning does not say the own-queue session
+  // can take the request: its claim-enqueue would only wait (#5530, GPT-6.1 Terra).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 1, Claude 3, Claude 4, Claude 5, Claude 6, Claude 7, Codex", "--text", "fila #70"], { ...m70, ...own });
+  const id84 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["claim-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  w = avisoDe("Claude 2 Z", as("c2"));
+  const gravado84 = g(["log", "-p", "correio"], join(T, "mail70.git"));
+  is("with another Claude 2 session's CLAIMED, the warning does not say the own-queue session can take the request",
+     Boolean(id84) && typeof w === "object" && gravado84.includes(`(${id84}): nenhuma família com cota pode`) && !gravado84.includes(`(${id84}): nenhuma outra família`), JSON.stringify(w));
+  run(["release-pr", "--as", "Claude 2 Y", "--pr", "70"], { ...m70, ...as("c2") });
+  run(["cancel-enqueue", "--as", "Claude 2", id84 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // The stalled-queue warning reads the PR's commits once for all the families, and not again once the warning of the
+  // block was sent (#5530, GPT-6.1 Terra: seven fetches per family-less branch at every watch round).
+  g(["checkout", "-q", "-B", "pr85", M], P); const H85 = commit("f85.txt", "85\n", "pr85");
+  g(["push", "-q", "../prs.git", "HEAD:refs/heads/claude/no-family-85", "HEAD:refs/pull/85/head"], P);
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "85", "--sha", H85, "--text", "fila #85"], { ...m70, ...own });
+  const id85 = /registrado: (\S+)/.exec(r.out)?.[1];
+  const binGit = join(T, "bin-git85"), log85 = join(T, "fetches85.log");
+  mkdirSync(binGit, { recursive: true });
+  const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(binGit, "git"), `#!/bin/sh\nif [ "$1" = fetch ]; then case "$*" in *agent-mail-pr/prs-main*) echo fetch >> ${JSON.stringify(log85)};; esac; fi\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+  const f85 = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); const a = mod.avisarFilaParada("Claude 2 Z", new Date(Date.now() + 31 * 60000)); const b = mod.avisarFilaParada("Claude 2 Z", new Date(Date.now() + 32 * 60000)); console.log(JSON.stringify([a ? "aviso" : "nenhum", b ? "aviso" : "nenhum"]));`],
+    { env: { ...base, ...m70, ...as("c2"), PATH: `${binGit}:${base.PATH}` }, encoding: "utf8" });
+  const fetches85 = existsSync(log85) ? readFileSync(log85, "utf8").split("\n").filter(Boolean).length : 0;
+  is("the stalled-queue warning reads the PR's commits once for every family, and not again after the warning",
+     Boolean(id85) && f85.status === 0 && fetches85 === 1 && f85.stdout.trim().split("\n").pop() === '["aviso","nenhum"]', `${fetches85} ${f85.stdout}${f85.stderr}`);
+  run(["cancel-enqueue", "--as", "Claude 2", id85 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
 }
 
 console.log(`\n${total} checks, ${falhas ? `${falhas} failing` : "all passing"}.`);

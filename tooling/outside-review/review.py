@@ -191,23 +191,22 @@ class _Reader:
     """Reads a pipe a piece at a time: until(delim) gives (the bytes before delim, whether they were cut), skipping the
     first skip bytes, keeping at most keep bytes after them and dropping the rest up to delim, or None at the end of the
     output with no delim (left then says whether some bytes came before that end, and rest holds them, as until would
-    have given them). total then holds how many bytes came before delim (or the end), and last the last of them."""
+    have given them). total then holds how many bytes came before delim (or the end)."""
     def __init__(self, f): self.f, self.buf, self.left = f, bytearray(), False
 
     def until(self, delim, keep=None, skip=0):
-        kept, cut, seen, last = bytearray(), False, 0, None
+        kept, cut, seen = bytearray(), False, 0
         while True:
             i = self.buf.find(delim)
             part = self.buf if i < 0 else self.buf[:i]
-            if part: last = part[-1]
             lo = min(len(part), max(0, skip - seen))   # the bytes of this piece still skipped
             room = len(part) - lo if keep is None else max(0, keep - len(kept))
             kept += part[lo:lo + room]; cut = cut or len(part) - lo > room
             seen += len(part)
-            if i >= 0: del self.buf[:i + 1]; self.total, self.last = seen, last; return bytes(kept), cut
+            if i >= 0: del self.buf[:i + 1]; self.total = seen; return bytes(kept), cut
             self.buf = bytearray(); chunk = self.f.read1(65536) if hasattr(self.f, "read1") else self.f.read(65536)
             if not chunk:
-                self.left, self.rest, self.total, self.last = seen > 0, (bytes(kept), cut), seen, last; return None
+                self.left, self.rest, self.total = seen > 0, (bytes(kept), cut), seen; return None
             self.buf += chunk
 
 
@@ -253,8 +252,8 @@ class Tools:
         s = max(1, int(start_line or 1))
         if line_part is not None: return self.read_part(path, p, s, max(1, int(line_part)))
         # The file is read a piece at a time, never whole: only the lines asked for are kept, each cut at the size limit,
-        # and the others are only counted. Lines end at LF alone, as in the diff and in search: a lone CR stays in its
-        # line, even at the end of the file, and a CR followed by the LF that ends a line (CRLF) is not shown.
+        # and the others are only counted. Lines end at LF alone, as in the diff and in search, and every byte before the
+        # LF is shown: a CR is shown wherever it is, the CR of a CRLF line end included.
         want = int(end_line) if end_line else s + 399
         kept, count, held = {}, 0, 0   # held: the bytes kept, which stop past what the size limit could show
         with open(p, "rb") as f:
@@ -270,7 +269,7 @@ class Tools:
                 # Each kept line counts its bytes and the characters its row adds (number, tab, line break), so even empty
                 # lines stop being kept once the rows could not fit: a row has at least a quarter as many characters.
                 if s <= count <= want and held <= MAX_TOOL_CHARS * 4:
-                    kept[count] = got[0].removesuffix(b"\r") if not got[1] else got[0], got[1]; held += len(got[0]) + len(str(count)) + 2
+                    kept[count] = got; held += len(got[0]) + len(str(count)) + 2
         e = min(count, want)
         if e < s: return f"{path} has {count} lines; lines {s}-{e} is an empty range"
         out, used, last, bad = [], 0, s - 1, []
@@ -304,8 +303,7 @@ class Tools:
                 if not lf: got = rd.rest
                 if here: break
                 if not lf: return f"{path} has {count} lines; line {s} does not exist"
-        # The CR of a CRLF line end is not part of the line, as read_file shows it; a lone CR at the end of the file is.
-        size = rd.total - (1 if lf and rd.last == 0x0D else 0)
+        size = rd.total   # every byte before the LF, a CR included, as read_file shows the line
         if size == 0: return f"{path} line {s} is empty (0 bytes)"
         data = got[0][:max(0, size - skip)]
         # A part starts after the UTF-8 continuation bytes at its start, which end the last character of the part before,
@@ -335,9 +333,8 @@ class Tools:
         # huge output takes no more memory or time than the result it shows; git grep is then stopped. -z ends the file
         # name and the line number with a NUL, so a name holding ":" or a line break is read whole, and no line break is
         # translated: a lone CR stays in its line. A name that is not UTF-8 is read as list_dir reads it (a lone
-        # surrogate), so the name, sent back, opens that very file. git grep ends every line it prints with LF, so a CRLF
-        # line and a last line ending in a lone CR look the same there: the file itself tells them apart (as read_file
-        # does), and only the second keeps its CR.
+        # surrogate), so the name, sent back, opens that very file. Every byte of the line before the LF git grep prints is
+        # shown, as read_file shows it: a CR is shown wherever it is, the CR of a CRLF line end included.
         with tempfile.TemporaryFile() as err:
             # No setting outside the call shapes the output: no system or user configuration (no HOME), no repository
             # above the trees (the ceiling stops the search for one), and no color or column whatever is set.
@@ -349,7 +346,7 @@ class Tools:
             late = []
             def stop(): late.append(True); p.kill()
             timer = threading.Timer(SEARCH_SECONDS, stop); timer.start()
-            out, used, more, cr_end = [], 0, False, {}
+            out, used, more = [], 0, False
             try:
                 rd = _Reader(p.stdout)
                 while True:
@@ -360,12 +357,7 @@ class Tools:
                         if (name is None and not rd.left) or late: break
                         raise ValueError("git grep ended in the middle of a matching line")
                     if not num[0].isdigit(): raise ValueError("git grep gave a matching line out of its form")
-                    raw, cut = line
-                    # A CR before the LF git grep prints is shown only when it is a lone CR that ends the file.
-                    if raw.endswith(b"\r") and not cut:
-                        if name[0] not in cr_end: cr_end[name[0]] = self.last_line_after_cr(name[0])
-                        if cr_end[name[0]] != int(num[0]): raw = raw[:-1]
-                    text = raw.decode("utf-8", "surrogateescape")
+                    text, cut = line[0].decode("utf-8", "surrogateescape"), line[1]
                     if len(text) > MAX_LINE_CHARS: text, cut = text[:MAX_LINE_CHARS], True
                     text, odd = _shown(text)   # cut first, so the bytes of a character cut at the end never show
                     row = (f"{name[0].decode('utf-8', 'surrogateescape')}:{num[0].decode()}:{text}"
@@ -385,19 +377,6 @@ class Tools:
         if not out: return "(no matches)"
         if more: return "\n".join(out) + f"\n[cut at the size limit: {len(out)} matching lines shown, and there are more. Narrow the pattern or the path_glob to see them.]"
         return "\n".join(out)
-
-    def last_line_after_cr(self, name):
-        """For a file that ends with a lone CR (no LF after it), the number of its last line, which that CR ends; else
-        None. The file is read a piece at a time, and only when its last byte is a CR."""
-        try:
-            with open(self.inside(name.decode("utf-8", "surrogateescape")), "rb") as f:
-                if f.seek(0, 2) == 0: return None
-                f.seek(-1, 2)
-                if f.read(1) != b"\r": return None
-                f.seek(0); n = 1
-                while chunk := f.read(1 << 20): n += chunk.count(b"\n")
-                return n
-        except (OSError, ValueError): return None
 
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")

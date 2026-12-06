@@ -884,9 +884,9 @@ try:
     # Kept behavior: a file name holding a line break is read whole (the NUL of -z ends it).
     open(os.path.join(root10, "head/l\nb.txt"), "w").write("lb needle\n")
     checkf("a file name holding a line break is read whole", lambda: Tools10.search("lb needle", "head/"), "head/l\nb.txt:1:lb needle")
-    # Kept behavior: a CRLF line is shown without its CR, as the text reading of the output did before.
+    # Every byte before the LF is shown, the CR of a CRLF line end included (corrections of the second conferences of #5524).
     open(os.path.join(root10, "head/c.txt"), "wb").write(b"crlf needle\r\n")
-    checkf("a CRLF line is shown without its CR", lambda: Tools10.search("needle", "head/c.txt"), "head/c.txt:1:crlf needle")
+    checkf("a CRLF line is shown with its CR, as every byte before the LF", lambda: Tools10.search("needle", "head/c.txt"), "head/c.txt:1:crlf needle\r")
     # A search stopped by its time limit says so (the timer is made to fire at once).
     real_timer = threading.Timer
     class AtOnce:
@@ -980,9 +980,9 @@ try:
     # Gemini 4: a lone CR stays in its line in read_file, as in the diff and in search.
     open(os.path.join(trees, "head/cr.txt"), "wb").write(b"line1a\rline1b\nline2 target\n")
     checkf("read_file keeps a lone CR in its line", lambda: t.read_file("head/cr.txt").split("\n")[1:3], ["1\tline1a\rline1b", "2\tline2 target"])
-    # Kept behavior: a CRLF line is read without its CR.
+    # Every byte before the LF is shown, the CR of a CRLF line end included (corrections of the second conferences of #5524).
     open(os.path.join(trees, "head/crlf.txt"), "wb").write(b"x\r\ny\r\n")
-    checkf("read_file reads a CRLF line without its CR", lambda: t.read_file("head/crlf.txt").split("\n")[1:3], ["1\tx", "2\ty"])
+    checkf("read_file reads a CRLF line with its CR, as every byte before the LF", lambda: t.read_file("head/crlf.txt").split("\n")[1:3], ["1\tx\r", "2\ty\r"])
     os.remove(os.path.join(trees, "head/cr.txt")); os.remove(os.path.join(trees, "head/crlf.txt"))
     # Terra 6: the results of one round stay within the round's limit.
     for i in range(3): open(os.path.join(trees, f"head/r{i}.txt"), "w").write(("y" * 99 + "\n") * 590)
@@ -1080,7 +1080,7 @@ try:
         return got
     pl = try_(lambda: parts_of("head/long1.txt", 2))
     checkf("read_file reads a 330,000-byte line in parts of at most 50,000 bytes, every character whole and once",
-           lambda: (len(pl), "".join(pl).encode("utf-8") == longline, max(len(x.encode("utf-8")) for x in pl) <= review.PART_BYTES + 3), (7, True, True))
+           lambda: (len(pl), "".join(pl).encode("utf-8") == longline + b"\r", max(len(x.encode("utf-8")) for x in pl) <= review.PART_BYTES + 3), (7, True, True))
     checkf("the cut row says how to read the line in parts", lambda: "line_part=1" in t.read_file("head/long1.txt", 2, 2), True)
     checkf("search no longer says read_file shows a long line whole", lambda: "shows it whole" in t.search("ab", "head/long1.txt"), False)
     os.remove(os.path.join(trees, "head/long1.txt"))
@@ -1093,7 +1093,7 @@ try:
     os.remove(os.path.join(trees, "head/bad1.txt"))
     # A6 (Terra): a lone CR that ends the file is shown; the CR of a CRLF line end is not.
     open(os.path.join(trees, "head/cr2.txt"), "wb").write(b"a\r\nneedle\r")
-    checkf("read_file shows a lone CR at the end of the file", lambda: t.read_file("head/cr2.txt").split("\n")[1:3], ["1\ta", "2\tneedle\r"])
+    checkf("read_file shows a lone CR at the end of the file", lambda: t.read_file("head/cr2.txt").split("\n")[1:3], ["1\ta\r", "2\tneedle\r"])
     os.remove(os.path.join(trees, "head/cr2.txt"))
     # A9 (Gemini): a reply ended abnormally with text and tool calls, after an answer asked again for its form, puts
     # its text, which is the answer, into the conversation.
@@ -1114,8 +1114,7 @@ try:
     for i in range(3): os.remove(os.path.join(trees, f"head/u{i}.txt"))
     # A6, search (Terra): a lone CR that ends the file is shown; the CR of a CRLF line end is not.
     open(os.path.join(trees, "head/cr3.txt"), "wb").write(b"needle\r\nneedle\r")
-    checkf("search shows a lone CR that ends the file, and not the CR of a CRLF line", lambda: t.search("needle", "head/cr3.txt").split("\n"),
-           ["head/cr3.txt:1:needle", "head/cr3.txt:2:needle\r"])
+    checkf("search shows a lone CR that ends the file", lambda: t.search("needle", "head/cr3.txt").split("\n")[1], "head/cr3.txt:2:needle\r")
     os.remove(os.path.join(trees, "head/cr3.txt"))
     # A10 (Terra): the tool's description gives the real size of a part.
     checkf("read_file's description says a part holds at most 50,003 bytes", lambda: "at most 50,003 bytes" in json.dumps(t.declarations()), True)
@@ -1127,6 +1126,17 @@ try:
            "head/e1.txt line 1 has 50001 bytes, all shown before part 2")
     checkf("an empty line read in parts says it is empty", lambda: t.read_file("head/e1.txt", 2, None, 1), "head/e1.txt line 2 is empty (0 bytes)")
     os.remove(os.path.join(trees, "head/e1.txt"))
+
+    print("corrections of the second conferences of #5524 (each check failed on the code before it)")
+    # A6, search (Terra) and N10 (Terra): search never reads a file itself, so it holds to its time limit, and shows the
+    # CR before the LF whatever happens to the file after git grep read it.
+    open(os.path.join(trees, "head/cr4.txt"), "wb").write(b"needle\r")
+    real_open = builtins.open
+    builtins.open = lambda f, *k, **kw: (_ for _ in ()).throw(OSError(5, "read error")) if str(f).endswith("cr4.txt") else real_open(f, *k, **kw)
+    try: got = try_(lambda: t.search("needle", "head/cr4.txt"))
+    finally: builtins.open = real_open
+    checkf("search shows the CR that ends a file it cannot read again", lambda: got, "head/cr4.txt:1:needle\r")
+    os.remove(os.path.join(trees, "head/cr4.txt"))
 
     print("the arguments")
     err = io.StringIO()

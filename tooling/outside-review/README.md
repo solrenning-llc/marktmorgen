@@ -15,15 +15,16 @@ commits named. In the copies, a submodule is an empty folder: its change is seen
 The tool `search` returns every matching line, as `<file>:<line number>:<text>`, up to the size limit, and then says it
 was cut. It reads the output of `git grep` as bytes, a piece at a time, and stops `git grep` at the size limit or after
 120 seconds, so a search takes no more memory than the result it shows. A file name is read whole, even with `:` or a
-line break in it; a name that is not UTF-8 is read as `list_dir` reads it, so it opens that very file; a lone CR stays
-in its line, a lone CR that ends the file is shown, and the CR of a CRLF line end is not (`git grep` ends every line it
-prints with LF, so the file itself tells the two apart). A matching line is cut at 1,500 characters. No setting
-outside the call shapes its output: no system or user configuration, and no repository above the trees. `read_file`
-also reads a file a piece at a time and keeps only the lines asked for, with the same line ends, except that it shows a
-lone CR at the end of the file; a line longer than its 60,000 characters is read whole with `line_part`, in parts of
-50,000 bytes, each moved to whole characters (so at most 50,003 bytes), and every character is shown once. In both tools, a byte that is not
-UTF-8 is shown as U+FFFD, and the result says where, right after its first line, so it is never mistaken for a U+FFFD
-written in the file, and a cut at the turn's limit never takes that note without the rows it is about. The results of the tools called in one turn, refusals included, are kept within that
+line break in it; a name that is not UTF-8 is read as `list_dir` reads it, so it opens that very file. A matching line
+is cut at 1,500 characters. No setting outside the call shapes its output: no system or user configuration, and no
+repository above the trees. `read_file` also reads a file a piece at a time and keeps only the lines asked for; a line
+longer than its 60,000 characters is read whole with `line_part`, in parts of 50,000 bytes, each moved to whole
+characters (so at most 50,003 bytes), and every character is shown once. Both tools end a line at LF alone, as the diff
+does, and show every byte before it: a CR is shown wherever it is, the CR of a CRLF line end included. In both, a byte
+that is not UTF-8 is shown as U+FFFD, and the result says where, so it is never mistaken for a U+FFFD written in the
+file: `read_file` says it right after the result's first line, and `search` at the end of each matching line that has
+one; so a cut at the turn's limit, which takes whole lines from the end, never takes the note and leaves the lines it is
+about. The results of the tools called in one turn, refusals included, are kept within that
 turn's limit: room is kept for a short refusal of each call after the one being answered; a result that would pass what
 is left is cut on a line boundary and says so; and every call after a cut one, or with no room left, is refused without
 running its tool. In a turn with so many calls that their refusals alone would pass the limit (more than about 1,785),

@@ -756,10 +756,12 @@ try:
     open(os.path.join(repo8.encode(), b"x\xff.txt"), "w").write("x\n"); g8("add", "-A"); g8("commit", "-qm", "1"); c8 = g8("rev-parse", "HEAD").decode()
     s = try_(lambda: run(["full", "--git", repo8, "--pr", "5600", "--head", c8, "--base", b8] + common[6:],
                          [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01}, {"text": final_full, "cost": 0.01}], "full81"))
-    checkf("a file name that is not UTF-8 is listed escaped, and the run is recorded", lambda: (s["ended"], "x\\udcff.txt" in json.load(open(os.path.join(tmp, "out/full81-messages.json")))[2]["content"]), ("natural", True))
+    # Since the conferences of #5522 (N9, Terra), the name stays a lone surrogate, escaped by the JSON only.
+    checkf("a file name that is not UTF-8 is listed, and the run is recorded", lambda: (s["ended"], "x\udcff.txt" in json.load(open(os.path.join(tmp, "out/full81-messages.json")))[2]["content"]), ("natural", True))
     # A3 (Terra): a file with more than 50 matching lines says so, and where to go on.
     open(os.path.join(trees, "head/lib/many.ts"), "w").write("hit\n" * 60)
-    checkf("a file with more than 50 matches says so, with the line of the 50th", lambda: ("head/lib/many.ts: more than 50 matching lines; the 50th is at line 50" in t.search("hit", "head/lib/many.ts")), True)
+    # Since the conferences of #5522 (A3, N7 and N8, Terra; N1, Gemini), there is no count per file: every match is returned.
+    checkf("a file with more than 50 matches returns all of them", lambda: len(t.search("hit", "head/lib/many.ts").split("\n")), 60)
     os.remove(os.path.join(trees, "head/lib/many.ts"))
     # A4 (Terra): an interrupted reply keeps its partial text in the log, marked as dropped.
     r_, got = over_network([[paid[0], KeyboardInterrupt()]], lambda r: r.call(1))
@@ -807,6 +809,49 @@ try:
     checkf("the concluding reply's text is kept when its cost is unknown", lambda: (s["ended"], open(os.path.join(tmp, "out/full84-answer.md")).read()), ("failed", "the concluding words"))
     # A12 (Gemini): a path with no wildcard that does not exist is an error, not "no matches".
     checkf("a search in a file that does not exist says so", lambda: t.search("x", "head/lib/nonexistent.ts"), "error: nothing exists at head/lib/nonexistent.ts (check the path with list_dir)")
+
+    print("corrections of the first conferences of #5522 (each check failed before its correction)")
+    # A3 and N7 (Terra): a file name holding ":" is read whole, in the rows and in the list of matches not shown.
+    os.makedirs(os.path.join(trees, "head/colon"))
+    open(os.path.join(trees, "head/colon/a:one"), "w").write("hit\n" * 3); open(os.path.join(trees, "head/colon/a:two"), "w").write("hit\n" * 3)
+    got = try_(lambda: t.search("hit", "head/colon/"))
+    checkf("a name holding a colon is read whole", lambda: sorted(got.split("\n")), sorted(f"head/colon/a:{w}:{i}:hit" for w in ("one", "two") for i in (1, 2, 3)))
+    open(os.path.join(trees, "head/colon/x:y"), "w").write(("hit " + "z" * 1400 + "\n") * 60)
+    checkf("the matches not shown are listed by the whole name", lambda: "head/colon/x:y (" in t.search("hit", "head/colon/x:y"), True)
+    shutil.rmtree(os.path.join(trees, "head/colon"))
+    # N8 (Terra) and N1 (Gemini): a search result is never above the size limit.
+    os.makedirs(os.path.join(trees, "head/many"))
+    for i in range(300): open(os.path.join(trees, f"head/many/f{i:03}.ts"), "w").write("hit\n" * 60)
+    checkf("a search over many files stays under the size limit", lambda: len(t.search("hit", "head/many/")) <= review.MAX_TOOL_CHARS, True)
+    shutil.rmtree(os.path.join(trees, "head/many"))
+    # A4 (Terra): a dropped tool call keeps its id.
+    tcall = line_({"id": "gen-tc", "model": "m", "provider": "p", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_abc", "function": {"name": "list_dir", "arguments": "{"}}]}}]})
+    r_, got = over_network([[tcall, KeyboardInterrupt()]], lambda r: r.call(1))
+    checkf("a dropped tool call keeps its id in the log", lambda: '"call_abc"' in r_.log.getvalue(), True)
+    # N9 (Terra): a name that is not UTF-8 and the name written with its escape are two files, each read as itself.
+    root9 = os.path.join(tmp, "trees9"); os.makedirs(os.path.join(root9, "head")); os.makedirs(os.path.join(root9, "base"))
+    open(os.path.join(root9.encode(), b"head/x\xff.txt"), "w").write("bytes\n"); open(os.path.join(root9, "head/x\\udcff.txt"), "w").write("literal\n")
+    r9 = review.Run(types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=3), "q", review.Tools(root9, "x"), io.StringIO())
+    def via_run(name, args):
+        # Through the run, as the reviewer sees it: the tool result and the reviewer's arguments both cross JSON.
+        r9.answer_calls({"text": "", "reasoning": [], "calls": [{"id": "c", "name": name, "args": json.dumps(args)}]})
+        return json.loads(json.dumps(r9.messages[-1]["content"]))
+    names9 = try_(lambda: via_run("list_dir", {"path": "head"}).split("\n")[1:])
+    checkf("the two names are listed apart, and each, sent back, opens its own file",
+           lambda: (len(set(names9)), sorted(via_run("read_file", {"path": "head/" + n}).split("\n")[1] for n in names9)), (2, ["1\tbytes", "1\tliteral"]))
+    # N10 (Terra) and N2 (Gemini): a publication with a destination taken creates nothing.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full85"))
+    open(os.path.join(tmp, "out/full85-comment-2.md"), "w").write("mine")
+    err_ = try_(lambda: publish.build(os.path.join(tmp, "out"), "full85", "x (y)", "z"))
+    checkf("a publication whose second file is taken creates no first file", lambda: (os.path.exists(os.path.join(tmp, "out/full85-comment-1.md")), open(os.path.join(tmp, "out/full85-comment-2.md")).read()), (False, "mine"))
+    # N11 (Terra): an answer holding a lone surrogate is written, with the surrogate replaced.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": "x\udcff\n" + final_full, "cost": 0.01}], "full86"))
+    checkf("an answer with a lone surrogate is recorded and written", lambda: (s["ended"], open(os.path.join(tmp, "out/full86-answer.md"), encoding="utf-8").read().startswith("x\ufffd\n")), ("natural", True))
+    # N3 (Gemini): a cost counted before the log failed stays known.
+    def bad_log_cut(r):
+        r.log = BadLog(); return raises(lambda: r.call(1))
+    r_, got = over_network([paid + [ConnectionResetError("reset")]], bad_log_cut)
+    checkf("a cut reply whose cost was counted before the log failed keeps the cost complete", lambda: (round(r_.tot["cost"], 4), r_.cost_unknown), (0.05, False))
 
     print("the arguments")
     err = io.StringIO()

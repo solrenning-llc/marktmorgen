@@ -60,13 +60,21 @@ def build(out, label, who, publisher):
              f"Registro de uma {kind} do PR #{run['pr']} no head {run['head']}, pedida a {who}, por API, que não trouxe resposta")
     body2 = (f"{intro} (regra RA (c)). Publicado por {publisher}, que rodou o programa.\n\n"
              "| Campo | Valor |\n| --- | --- |\n" + "\n".join(f"| {k} | {cell(v)} |" for k, v in rows) + FOOT)
+    todo = [(os.path.join(out, f"{label}-comment-{n}.md"), body) for n, body in ((1, body1), (2, body2)) if body is not None]
+    # A comment file already there is never written over: it may be another publication's, or hold notes. Every
+    # destination is checked before any is written, and a failure removes only the files this call created.
+    taken = [p for p, _ in todo if os.path.lexists(p)]
+    if taken: raise FileExistsError(f"{taken[0]} already exists: a publication never writes over a comment file")
     paths = []
-    for n, body in ((1, body1), (2, body2)):
-        if body is None: continue
-        path = os.path.join(out, f"{label}-comment-{n}.md")
-        # A comment file already there is never written over: it may be another publication's, or hold notes.
-        with open(path, "x", encoding="utf-8", newline="") as f: f.write(body)
-        paths.append(path)
+    try:
+        for path, body in todo:
+            with open(path, "x", encoding="utf-8", newline="") as f:
+                paths.append(path); f.write(body)
+    except BaseException:
+        for p in paths:
+            try: os.remove(p)
+            except OSError: pass
+        raise
     return paths
 
 

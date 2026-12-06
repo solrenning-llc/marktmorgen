@@ -64,6 +64,9 @@ sha256 = lambda b: hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8
 # The program's SHA-256 is of the bytes that run (above); imported as a module, as the tests do, it is of the file read
 # at import. The file is read again at the end of a run: a file changed during the run is recorded as such.
 PROGRAM_SHA256 = sha256(globals()["_PROGRAM_BYTES"] if "_PROGRAM_BYTES" in globals() else open(os.path.abspath(__file__), "rb").read())
+# Text as the API may send it can hold a lone surrogate (half of a pair, escaped alone), which has no UTF-8 form. Pairs
+# are joined and a lone half becomes U+FFFD, so the answer can always be written, and its SHA-256 is of the bytes written.
+whole = lambda t: t.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 GIT = shutil.which("git") or "git"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree: no .gitattributes in it
 
@@ -223,38 +226,30 @@ class Tools:
         # A path with no wildcard must exist itself; with one, the folder before the wildcard must.
         probe = fixed if (fixed == glob or fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
-        r = subprocess.run(["git", "grep", "--no-index", "-n", "-I", "-P", "--max-count=51", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
+        # Every matching line is returned (no count per file), cut only at the size limit, which then lists, by file, the
+        # matches not shown. -z ends the file name and the line number with a NUL, so a name holding ":" is read whole.
+        r = subprocess.run(["git", "grep", "--no-index", "-n", "-z", "-I", "-P", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**"],
                            cwd=self.root, capture_output=True, text=True, encoding="utf-8", timeout=120, errors="replace")
         if r.returncode not in (0, 1) or (not r.stdout and r.stderr.strip()): return "error: " + r.stderr.strip()[:400]
-        if not r.stdout: return "(no matches)"
-        rows = r.stdout.rstrip("\n").split("\n")
-        # At most 50 matching lines of a file are shown: git grep is asked for 51, so a file with more is known, and
-        # its note says where the 50th is and how to reach the rest.
-        per, kept, over = {}, [], {}
-        for row in rows:
-            f = row.split(":", 1)[0]; per[f] = per.get(f, 0) + 1
-            if per[f] <= 50: kept.append(row)
-            else: over[f] = kept[-1].split(":", 2)[1]
-        rows = kept
-        more = "".join(f"\n[{f}: more than 50 matching lines; the 50th is at line {n}. Read on from there with read_file, or narrow the pattern]"
-                       for f, n in over.items())
+        hits = re.findall(r"([^\0]*)\0(\d+)\0([^\n]*)\n", r.stdout)
+        if not hits: return "(no matches)"
         out, used = [], 0
-        for row in rows:
+        for f, n, line in hits:
+            row = f"{f}:{n}:{line}"
             if len(row) > MAX_LINE_CHARS: row = row[:MAX_LINE_CHARS] + " [long line cut: read_file shows it whole]"
             if used + len(row) + 1 > MAX_TOOL_CHARS - 12_000: break
             out.append(row); used += len(row) + 1
         else:
-            return "\n".join(out) + more
+            return "\n".join(out)
         rest = {}
-        for row in rows[len(out):]:
-            f = row.split(":", 1)[0]; rest[f] = rest.get(f, 0) + 1
+        for f, _, _ in hits[len(out):]: rest[f] = rest.get(f, 0) + 1
         tail, used2 = [], 0
         for f, c in rest.items():
             item = f"{f} ({c})"
             if used2 + len(item) + 2 > 10_000: tail.append(f"... and {len(rest) - len(tail)} more files"); break
             tail.append(item); used2 += len(item) + 2
-        return ("\n".join(out) + f"\n[cut at the size limit: {len(out)} of {len(rows)} matching lines shown. Matching lines not shown, "
-                f"by file (count): " + ", ".join(tail) + ". Narrow the pattern or the path_glob to see them.]" + more)
+        return ("\n".join(out) + f"\n[cut at the size limit: {len(out)} of {len(hits)} matching lines shown. Matching lines not shown, "
+                f"by file (count): " + ", ".join(tail) + ". Narrow the pattern or the path_glob to see them.]")
 
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")
@@ -273,7 +268,7 @@ class Tools:
         return [{"type": "function", "function": d} for d in [
             {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + self.head_is + ") or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue.",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}},
-            {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. At most 50 matches per file are shown; a file with more says so, and where the 50th is. A long result is cut and then lists the files whose matches were not shown.",
+            {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. Every matching line is returned. A long result is cut and then lists the files whose matches were not shown.",
              "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},
             {"name": "list_dir", "description": "List a directory, 800 entries at a time. The path starts with head/ or base/. contains keeps only the names that contain that text (useful in large folders such as head/tests); start is the number of the first entry to return.",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]}},
@@ -584,7 +579,7 @@ class Run:
             unknown = not r.get("costed")
         elif self.has_data(r):
             try: self.cut(r, turn, tool_choice, why); unknown = False
-            except (SystemExit, Exception): unknown = True
+            except (SystemExit, Exception): unknown = not r.get("costed")   # a cost counted before the failure is known
         else:
             self.finish = None   # this call brought no end reason; the previous call's is not its
             unknown = empty_may_bill
@@ -600,7 +595,7 @@ class Run:
     def cut(self, r, turn, tool_choice, why):
         """A reply whose stream broke after generation data arrived: recorded, with its cost, as an empty reply. Its
         partial text and calls go to the log, marked as dropped, and are never taken for an answer."""
-        dropped = {"text": r["text"], "calls": [(c["name"], c["args"]) for c in r["calls"]]} if (r["text"] or r["calls"]) else None
+        dropped = {"text": r["text"], "calls": [(c["id"], c["name"], c["args"]) for c in r["calls"]]} if (r["text"] or r["calls"]) else None
         r["text"], r["calls"] = "", []
         r["finish"] = r["finish"] or "cut"
         self.account(r, turn, tool_choice, note=f"stream cut: {why}", dropped=dropped)
@@ -621,9 +616,9 @@ class Run:
                     if c["name"] not in self.table: raise ValueError(f"no tool named {c['name']!r}")
                     result = self.table[c["name"]](**json.loads(c["args"] or "{}"))
                 except Exception as e: result = f"error: {e}"
-            # A file name that is not UTF-8 comes from the copies as a lone surrogate: it is shown escaped (\udcff),
-            # so the conversation can always be sent and written.
-            result = result.encode("utf-8", "backslashreplace").decode("utf-8")
+            # A file name that is not UTF-8 comes from the copies as a lone surrogate. It stays one: the JSON of the
+            # request and of the run's files escapes it (\udcff), and the name the reviewer sends back is read into the
+            # same surrogate, so the tools open that very file; a name written with a backslash is escaped otherwise.
             used += len(result); sizes.append((c["name"], len(result), "[cut" in result[-400:] or result == OVER_ROUND))
             self.messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
         self.log.write(json.dumps({"results": sizes}) + "\n"); self.log.flush()
@@ -777,6 +772,7 @@ def main(argv=None):
         final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", run.finish, run.turn, run.forced, run.nudges, run.asked_again
     log.close()
     shutil.rmtree(trees, ignore_errors=True)
+    final = whole(final)
     # The final answer is added to the conversation unless this very answer is already in it (the loop adds the answer it
     # ends with, and an answer asked for again is in it); an earlier answer with the same words does not count.
     # The JSON files are written with every character outside ASCII escaped, so no text can stop their writing.

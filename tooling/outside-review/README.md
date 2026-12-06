@@ -107,9 +107,11 @@ call of unknown cost, and then the record says the cost may be incomplete (`cost
 shows the sum as a lower bound, with every decimal the cost has. A cut reply whose cost came is counted, and the cost stays complete. A failed run, or one interrupted after
 its first request, is recorded, with the end reason of its last call and, when it was interrupted during a call, what that
 call brought, its partial text and calls in the log as dropped; one interrupted before its first request leaves nothing
-behind. The JSON files of a run escape every character outside ASCII, and a file name that is not UTF-8 is shown to the
-reviewer escaped (`\udcff`), so no text can stop the record from being written. What a call brought is recorded before
-its log line, which is written last: a log that cannot be written loses none of it, and records nothing twice. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
+behind. The requests and the JSON files of a run escape every character outside ASCII: a file name that is not UTF-8
+reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as
+U+FFFD, so the answer can always be written. A call's identifier, its answer, if it brought one, and its cost are
+recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none
+of those, and the run stops there. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
 record is of the code that ran; a file that changed, before that read, to a version that would not record this is refused.
 The record also says if the file changed during the run, or was gone at its end.
 

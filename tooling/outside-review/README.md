@@ -139,9 +139,16 @@ is already there, the run is refused, and a new run takes a new `--label`.
   file, the record holds the answer in `answer_text`, which `publish.py` then publishes; a file already there is never
   written over.
 
-The record's room (4 MiB) is reserved when the label is taken, before anything is paid for, and the record is
-written into it at the end, so a disk that fills during the run still takes it; with no room, the run is refused at
-once. If the record still cannot be written, the whole record is printed, to be saved by hand as
+The record's room is reserved when the label is taken, before anything is paid for: 1 MiB, 4 KiB per turn of
+`--max-turns` and 2 MiB for an answer the record may have to hold. It is reserved with `posix_fallocate`, or, where the
+system has no such call or the filesystem does not take it, by writing zeros. The record's file stays open from then
+on, and the record is written into that room at the end, with no new opening of the file, so a disk that fills during
+the run, or a umask that gives the owner no read, still takes it. Every text from the API in the record (the model and
+provider that served, the end reason, the call identifiers) is cut at 300 characters, and the failure at 4,000, saying
+how many it left out, so the record fits in its room; an answer that the record would have to hold and that does not
+fit is left out of it, and the record says so in `answer_omitted`; `publish.py` then publishes the record alone, saying
+the answer could not be kept. With no room, the run is refused at once, and the label is given back. A Ctrl-C is held
+from before the record's file is made until the run can give its label back. If the record still cannot be written, the whole record is printed, to be saved by hand as
 `<label>-run.json`, and the run fails saying the file is incomplete. A log that cannot be closed (its last lines could not be written: a full disk) does not stop the record either: the
 trees are removed, the record is written, and `failure` says the log may lack its last lines.
 

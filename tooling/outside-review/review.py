@@ -73,7 +73,10 @@ PROGRAM_SHA256 = sha256(globals()["_PROGRAM_BYTES"] if "_PROGRAM_BYTES" in globa
 # are joined and a lone half becomes U+FFFD, so the answer can always be written, and its SHA-256 is of the bytes written.
 whole = lambda t: t.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 GIT = shutil.which("git") or "git"
-RECORD_ROOM = 4 << 20   # the room reserved for a run's record: far more than any record takes
+# The room reserved for a run's record when its label is taken: a fixed part, a part per turn and room for the answer
+# the record holds when the answer file cannot be made. Every text from the API in the record is cut to a length (cut), so
+# the record fits in this room; an answer kept in the record that would not fit is left out of it, and the record says so.
+RECORD_FIXED, RECORD_PER_TURN, ANSWER_ROOM = 1 << 20, 4 << 10, 2 << 20
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree: no .gitattributes in it
 # The context the costs are summed in: precise enough for every cost within its range (account), and any rounding is an error.
 EXACT = decimal.Context(prec=300, traps=[decimal.Inexact, decimal.Rounded, decimal.InvalidOperation, decimal.Overflow])
@@ -118,6 +121,33 @@ def diff(repo, a, b):
     except UnicodeDecodeError:
         return (raw.decode("utf-8", "replace").rstrip("\n") + "\n[nota do programa: este diff tem bytes que não são UTF-8, "
                 "mostrados como \ufffd; as linhas com esse caractere não são exatas]\n")
+
+
+def cut(v, n=300):
+    """A text from the API, as the record keeps it: at most n characters, and says how many it left out."""
+    return v[:n] + f" [... {len(v) - n} characters cut]" if isinstance(v, str) and len(v) > n else v
+
+
+def write_all(fd, data):
+    """Writes all of data to fd, however many writes it takes; a write that writes nothing is a full disk."""
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        if n <= 0: raise OSError(errno.ENOSPC, "no byte could be written")
+        view = view[n:]
+
+
+def reserve(fd, room):
+    """Reserves room bytes for the file fd: with posix_fallocate where the system has it, and otherwise (no such call, or a
+    filesystem that does not take it) by writing zeros, a part at a time."""
+    fallocate = getattr(os, "posix_fallocate", None)
+    if fallocate is not None:
+        try: fallocate(fd, 0, room); return
+        except OSError as e:
+            if e.errno not in (errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS): raise
+    zeros = bytes(1 << 20)
+    while room:
+        part = min(room, len(zeros)); write_all(fd, zeros[:part]); room -= part
 
 
 def make_trees(repo, head, base, dest, reviewed=None):
@@ -946,19 +976,26 @@ def main(argv=None):
     if taken: raise SystemExit(f"{taken[0]} already exists: a run never writes over another run's files; use another label or folder")
     # The label is taken at once, atomically: the record is created empty, and a second run with the same label, even
     # one started at the same moment, is refused before it writes anything.
-    try: fd = os.open(out + "-run.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    except FileExistsError: raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
-    # The record's room is reserved now, before anything is paid for: the record is written into it at the end, so a disk
-    # that fills during the run still takes it (#5529, Terra). With no room, the run is refused here.
+    # The record's room is reserved now, before anything is paid for, and the record stays open: it is written into that
+    # room at the end, with no new opening of the file, so a disk that fills during the run, or a umask that gives the
+    # owner no read, still takes it (#5529, Terra and Gemini). With no room, the run is refused here, and the label given
+    # back. A Ctrl-C is held from before the file is made until the run's own cleanup can give the label back.
+    room = RECORD_FIXED + RECORD_PER_TURN * a.max_turns + ANSWER_ROOM
+    mask = getattr(signal, "pthread_sigmask", None)
+    if mask: mask(signal.SIG_BLOCK, {signal.SIGINT})
+    fd = None
     try:
-        try: os.posix_fallocate(fd, 0, RECORD_ROOM)
-        except OSError as e:
-            if e.errno not in (errno.EOPNOTSUPP, errno.EINVAL): raise
-            for _ in range(RECORD_ROOM // (1 << 20)): os.write(fd, bytes(1 << 20))   # a filesystem with no fallocate
-    except OSError as e:
-        os.close(fd); os.remove(out + "-run.json")
-        raise SystemExit(f"no room for the run's record ({e}): the run was not started")
-    os.close(fd)
+        fd = os.open(out + "-run.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        reserve(fd, room)
+    except BaseException as e:
+        if fd is not None:
+            os.close(fd)
+            try: os.remove(out + "-run.json")
+            except OSError: pass
+        if mask: mask(signal.SIG_UNBLOCK, {signal.SIGINT})
+        if isinstance(e, FileExistsError): raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
+        if isinstance(e, OSError): raise SystemExit(f"no room for the run's record ({e}): the run was not started")
+        raise
     made, trees_made, run, interrupt = [out + "-run.json"], False, None, None
     # A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is raised
     # then: the record of a run that sent a request is never left empty by it (#5526, Terra). Before that, it interrupts
@@ -972,6 +1009,7 @@ def main(argv=None):
     try:
         start = time.time()
         try:
+            if mask: mask(signal.SIG_UNBLOCK, {signal.SIGINT})   # a Ctrl-C held until now comes here, where the label is given back
             make_trees(a.git, a.head, a.base, trees)
             trees_made = True
             with open(out + "-request.md", "x", encoding="utf-8", newline="") as f:   # newline="": written byte for byte
@@ -989,6 +1027,7 @@ def main(argv=None):
                     try: log.close()
                     except Exception: pass   # the original error is the one raised; what the run made is removed anyway
                 if trees_made: shutil.rmtree(trees, ignore_errors=True)
+                os.close(fd); fd = None
                 for p in made:
                     try: os.remove(p)
                     except OSError: pass
@@ -1042,27 +1081,36 @@ def main(argv=None):
         try: program_now = sha256(open(os.path.abspath(__file__), "rb").read())
         except OSError: program_now = None
         summary = {"mode": a.mode, "pr": a.pr, "head": a.head, "base": a.base, "reviewed": a.reviewed, "label": a.label,
-                   "model": a.model, "served": run.served, "provider": run.provider, "provider_request": a.provider,
+                   "model": a.model, "served": cut(run.served), "provider": cut(run.provider), "provider_request": a.provider,
                    "max_tokens": a.max_tokens, "budget": a.budget, "max_turns": a.max_turns, "effort": EFFORT,
                    "request_doc": FULL_REQUEST if a.mode == "full" else CONFERENCE_REQUEST, "conference": conference,
-                   "finish": finish, "asked_again": asked_again, "turns": turn, "ended": ended, "forced_conclusion": forced,
-                   "nudges": nudges, "failure": failure, "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
+                   "finish": cut(finish), "asked_again": asked_again, "turns": turn, "ended": ended, "forced_conclusion": forced,
+                   "nudges": nudges, "failure": cut(failure, 4000), "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
                    "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
                    "program_sha256": PROGRAM_SHA256, "program_changed_during_run": program_now != PROGRAM_SHA256, "fake": bool(a.fake),
-                   "generations": run.gens, **run.tot, "cost_exact": format(run.spent, "f"), "cost_complete": not run.cost_unknown,
+                   "generations": [cut(g) for g in run.gens], **run.tot, "cost_exact": format(run.spent, "f"), "cost_complete": not run.cost_unknown,
                    **({"answer_text": answer_kept} if answer_kept is not None else {})}
-        # The record is made whole before it is written. If the disk refuses it (a full disk), the whole record is
-        # printed, so it can be saved by hand as <label>-run.json and published (#5529, Terra).
-        # It is written into the room reserved when the label was taken, never opened as a new file, and then cut to its size.
-        record = json.dumps(summary, indent=1, allow_nan=False)
+        # The record is made whole before it is written, into the room reserved when the label was taken, through the file
+        # kept open since then, and the file is then cut to its size. An answer kept in the record that would not fit in the
+        # room is left out, and the record says so. If the disk still refuses it, the whole record is printed, so it can be
+        # saved by hand as <label>-run.json and published (#5529, Terra).
+        record = json.dumps(summary, indent=1, allow_nan=False).encode("utf-8")
+        if len(record) > room and "answer_text" in summary:
+            summary.pop("answer_text")
+            summary["answer_omitted"] = f"the answer file could not be made, and the answer ({len(final)} characters) did not fit in the record's room"
+            record = json.dumps(summary, indent=1, allow_nan=False).encode("utf-8")
         try:
-            with open(out + "-run.json", "r+b") as f: f.write(record.encode("utf-8")); f.truncate()
+            os.lseek(fd, 0, os.SEEK_SET); write_all(fd, record); os.ftruncate(fd, len(record))
         except OSError as e:
-            print("RECORD (save as " + os.path.basename(out) + "-run.json):\n" + record)
+            print("RECORD (save as " + os.path.basename(out) + "-run.json):\n" + record.decode("utf-8"))
             raise SystemExit(f"FAILED: {out}-run.json could not be written ({e}): it is incomplete; the whole record was printed above")
         print(json.dumps({k: summary[k] for k in ("label", "turns", "ended", "secs", "format", "verdict", "findings", "preexisting", "cost")}))
     finally:
+        if fd is not None:
+            try: os.close(fd)
+            except OSError: pass
         if old_sigint is not None: signal.signal(signal.SIGINT, old_sigint)
+        if mask: mask(signal.SIG_UNBLOCK, {signal.SIGINT})
     if held["came"] and interrupt is None: interrupt = KeyboardInterrupt()
     if interrupt is not None: raise interrupt
     return summary

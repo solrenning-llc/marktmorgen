@@ -26,7 +26,10 @@ def build(out, label, who, publisher):
     # Checked whatever the answer holds: a missing or emptied file of a run that had an answer is refused, never
     # published as a run with no answer.
     answer_sha = run.get("answer_sha256")
-    assert answer_sha == hashlib.sha256(answer.encode("utf-8")).hexdigest(), "the answer file is not the one the run recorded"
+    # A run whose answer could be kept neither in its file nor in its record is published as its record, which says so.
+    omitted = run.get("answer_omitted")
+    if omitted: answer = ""
+    else: assert answer_sha == hashlib.sha256(answer.encode("utf-8")).hexdigest(), "the answer file is not the one the run recorded"
     kind = KIND[run["mode"]]
     verdict = run.get("verdict") or "SEM VEREDITO"
     if answer.strip():
@@ -34,7 +37,8 @@ def build(out, label, who, publisher):
     else:
         # A run with no answer is published only as its record, which says there was no answer and why (RA (c)).
         body1 = None
-        answer_sha = f"não houve resposta: {run.get('failure') or 'a execução terminou sem texto'}"
+        answer_sha = (f"`{answer_sha}`; a resposta não foi gravada: {omitted}" if omitted
+                      else f"não houve resposta: {run.get('failure') or 'a execução terminou sem texto'}")
     cost = run.get("cost")
     rows = [
         ("Revisor", who + ", por API (OpenRouter)"),
@@ -64,6 +68,7 @@ def build(out, label, who, publisher):
     if run.get("fake"):
         rows.append(("Ensaio", "respostas gravadas, sem chamada à API: esta execução não é revisão"))
     intro = ("Registro da execução acima" if body1 else
+             f"Registro de uma {kind} do PR #{run['pr']} no head {run['head']}, pedida a {who}, por API, cuja resposta não pôde ser gravada" if omitted else
              f"Registro de uma {kind} do PR #{run['pr']} no head {run['head']}, pedida a {who}, por API, que não trouxe resposta")
     body2 = (f"{intro} (regra RA (c)). Publicado por {publisher}, que rodou o programa.\n\n"
              "| Campo | Valor |\n| --- | --- |\n" + "\n".join(f"| {k} | {cell(v)} |" for k, v in rows) + FOOT)

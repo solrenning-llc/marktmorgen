@@ -1,6 +1,6 @@
 # Tests of review.py and publish.py. They call no API: every run replays canned replies (--fake), on a throwaway git
 # repository. Run with `python3 tooling/outside-review/test_review.py`; tests/outside-review-tool.test.ts runs it in CI.
-import builtins, contextlib, hashlib, io, json, os, shutil, subprocess, sys, tempfile, threading, urllib.error, urllib.request
+import builtins, contextlib, errno, hashlib, io, json, os, shutil, subprocess, sys, tempfile, threading, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1232,11 +1232,15 @@ try:
         if str(path).endswith("n5529a-run.json") and ("w" in mode or "+" in mode): raise OSError(28, "No space left on device")
         return real_open(path, mode, *x, **k)
     fake = os.path.join(tmp, "n5529a-fake.json"); json.dump([{"text": final_full, "cost": 0.01}], open(fake, "w"))
-    printed = io.StringIO(); review.open = full_disk_record
+    def refused_write(*x, **k): raise OSError(28, "No space left on device")
+    printed = io.StringIO(); review.open = full_disk_record; real_write_all = getattr(review, "write_all", None); review.write_all = refused_write
     try:
         with contextlib.redirect_stdout(printed):
             err = try_(lambda: review.main(["full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", "n5529a", "--fake", fake]))
-    finally: del review.open
+    finally:
+        del review.open
+        if real_write_all: review.write_all = real_write_all
+        else: del review.write_all
     rec = printed.getvalue().split("-run.json):\n", 1)[-1]
     checkf("a record the disk refuses is printed whole, and the run says run.json is incomplete",
            lambda: ("is incomplete" in str(err), json.loads(rec[:rec.rindex("}") + 1])["label"]), (True, "n5529a"))
@@ -1279,14 +1283,7 @@ try:
 
     print("corrections of the first conferences of #5529 (each check failed on the code before it)")
     # Terra A1: the record's room is reserved when the label is taken, so a disk that fills during the run still takes it.
-    def full_disk_new(path, mode="r", *x, **k):
-        if str(path).endswith("n5529h-run.json") and "w" in mode: raise OSError(28, "No space left on device")
-        return real_open(path, mode, *x, **k)
-    review.open = full_disk_new
-    try: try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "n5529h"))
-    finally: del review.open
-    checkf("a disk full at the end still takes the record, written into the room reserved at the start",
-           lambda: (json.loads(real_open(os.path.join(tmp, "out", "n5529h-run.json"), encoding="utf-8").read())["ended"], os.path.getsize(os.path.join(tmp, "out", "n5529h-run.json")) < 100000), ("natural", True))
+    # (Made stronger in the corrections of the second conferences, below.)
     # Terra N8 and Gemini N2: a token count of 4,300 digits is not summed, so the record can always be written.
     huge = [line_({"id": "gen-h", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
             line_({"usage": {"prompt_tokens": 10 ** 4299 * 9, "cost": 0.01}}), b"data: [DONE]\n"]
@@ -1295,6 +1292,76 @@ try:
     # Terra N9 and Gemini N3: a zero with 500 decimal places is out of range too.
     s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": "0e-500"}, {"text": final_full, "cost": "0.01"}], "n5529i")
     checkf("a zero cost with 500 decimal places stops the run as out of range", lambda: (s["ended"], "real range" in (s["failure"] or ""), s["cost_complete"]), ("failed", True, False))
+
+    print("corrections of the second conferences of #5529 (each check failed on the code before it, but the one marked as kept behavior)")
+    room = lambda turns: getattr(review, "RECORD_FIXED", 0) + getattr(review, "RECORD_PER_TURN", 0) * turns + getattr(review, "ANSWER_ROOM", 0)
+    rjson = lambda label: os.path.join(tmp, "out", f"{label}-run.json")
+    def sized_run(label, replies):
+        """A run that notes the size of its record when its first call is made, with the record's file never opened by name."""
+        seen, real_call = [], review.Run._call
+        def noting(self, *x, **k):
+            seen.append(os.path.getsize(rjson(label)) if os.path.exists(rjson(label)) else None); return real_call(self, *x, **k)
+        def no_opening(path, mode="r", *x, **k):
+            if str(path).endswith(f"{label}-run.json"): raise OSError(28, "No space left on device")
+            return real_open(path, mode, *x, **k)
+        review.Run._call, review.open = noting, no_opening
+        try: got = try_(lambda: run(["full", "--head", head] + common, replies, label))
+        finally: review.Run._call = real_call; del review.open
+        return got, seen
+    # Terra A1, N23 and Gemini N5: the room is reserved before the first call, and the record goes into it with no new
+    # opening of its file (so a umask with no read for the owner does not stop it either: Terra N24).
+    got, seen = sized_run("n5529j", [{"text": final_full, "cost": 0.01}])
+    checkf("the record's room is reserved before the first call, and the record is written into it with no new opening",
+           lambda: (seen[0] >= room(4) > 0, json.loads(real_open(rjson("n5529j"), encoding="utf-8").read())["ended"], os.path.getsize(rjson("n5529j")) < 100000), (True, "natural", True))
+    # Gemini N4: a system with no posix_fallocate, or one that answers ENOSYS, reserves the room by writing zeros.
+    real_fallocate = os.posix_fallocate
+    del os.posix_fallocate
+    try: got, seen = sized_run("n5529k", [{"text": final_full, "cost": 0.01}])
+    finally: os.posix_fallocate = real_fallocate
+    checkf("with no posix_fallocate, the room is reserved by writing zeros", lambda: (seen[0] >= room(4) > 0, json.loads(real_open(rjson("n5529k"), encoding="utf-8").read())["ended"]), (True, "natural"))
+    def enosys(*x): raise OSError(errno.ENOSYS, "Function not implemented")
+    os.posix_fallocate = enosys
+    try: got, seen = sized_run("n5529l", [{"text": final_full, "cost": 0.01}])
+    finally: os.posix_fallocate = real_fallocate
+    checkf("a posix_fallocate that answers ENOSYS reserves the room by writing zeros", lambda: (seen[0] >= room(4) > 0, json.loads(real_open(rjson("n5529l"), encoding="utf-8").read())["ended"]), (True, "natural"))
+    # Terra N22 and Gemini N4: a Ctrl-C during the reservation gives the label back.
+    def interrupted(*x): raise KeyboardInterrupt()
+    os.posix_fallocate = interrupted
+    try: err = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "n5529m"))
+    finally: os.posix_fallocate = real_fallocate
+    checkf("a Ctrl-C during the reservation gives the label back", lambda: ("KeyboardInterrupt" in str(err), os.path.exists(rjson("n5529m"))), (True, False))
+    # Kept behavior: with no room for the record, the run is refused before any call, and the label is given back.
+    def no_room(*x): raise OSError(errno.ENOSPC, "No space left on device")
+    os.posix_fallocate = no_room
+    try: err = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "n5529n"))
+    finally: os.posix_fallocate = real_fallocate
+    checkf("(kept) with no room for the record, the run is refused before any call, and the label given back", lambda: ("no room" in str(err), os.path.exists(rjson("n5529n"))), (True, False))
+    # Gemini N4: a write that writes only part of its bytes is carried on until all are written.
+    rd, wr = os.pipe(); real_write = os.write
+    os.write = lambda fd, b: real_write(fd, bytes(b[:3]))
+    try: try_(lambda: review.write_all(wr, b"0123456789"))
+    finally: os.write = real_write
+    os.close(wr); got = os.read(rd, 100); os.close(rd)
+    check("a write that writes only part of its bytes is carried on until all are written", got, b"0123456789")
+    # An answer that can be kept neither in its file nor in the record's room is left out of the record, which says so,
+    # and the record is published alone.
+    saved = {k: getattr(review, k, None) for k in ("RECORD_FIXED", "RECORD_PER_TURN", "ANSWER_ROOM")}
+    for k in saved: setattr(review, k, 0)
+    def no_answer_file(path, mode="r", *x, **k):
+        if str(path).endswith("n5529o-answer.md"): raise OSError(28, "No space left on device")
+        return real_open(path, mode, *x, **k)
+    review.open = no_answer_file
+    try: try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "n5529o"))
+    finally:
+        del review.open
+        for k, v in saved.items():
+            if v is None: delattr(review, k)
+            else: setattr(review, k, v)
+    def published_o():
+        paths = publish.build(os.path.join(tmp, "out"), "n5529o", "GPT-6.1 Terra (OpenAI)", "Claude 2")
+        return (len(paths), "a resposta não foi gravada" in real_open(paths[0], encoding="utf-8").read())
+    checkf("an answer kept neither in its file nor in the record is left out, said so, and the record published alone",
+           lambda: ("answer_omitted" in json.loads(real_open(rjson("n5529o"), encoding="utf-8").read()), published_o()), (True, (1, True)))
 
     print("the arguments")
     err = io.StringIO()

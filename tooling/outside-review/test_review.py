@@ -376,6 +376,76 @@ try:
         check("a conference with no answer is refused", raises(lambda: review.parse(["conference", "--head", fixed, "--reviewed", head] + common + ["--out", "o", "--label", "l"])), "2")
         check("a run with no ceiling is refused", raises(lambda: review.parse(["full", "--head", head] + [a if a != "4" else "1" for a in common] + ["--out", "o", "--label", "l"])), "2")
         check("a label that could leave the folder is refused", raises(lambda: review.parse(["full", "--head", head] + common + ["--out", "o", "--label", "../x"])), "2")
+
+    print("the sandbox's rules, without running it")
+    import sandbox
+    check("a path relative to the tree is allowed", sandbox.rel("tests/a.test.ts"), "tests/a.test.ts")
+    for bad in ("/etc/passwd", "../x", "tests/../../x", ".git/config", "node_modules/x/i.js", "a b.ts", "a;rm.ts", ""):
+        check(f"the path {bad!r} is refused", raises(lambda: sandbox.rel(bad)) is not None, True)
+    check("a tests/*.test.ts file runs as CI runs one file", sandbox.command("tests/a.test.ts", ["x"], "esm"), [["node", ".ort-run-one.mjs", "a.test.ts", "x"]])
+    check("in a tree with no test config it is bundled like any .ts file", sandbox.command("tests/a.test.ts", [], "esm", False)[0][0], "node_modules/.bin/esbuild")
+    check("a .py file runs with python3, as CI runs it", sandbox.command("scripts/test_x.py", [], "esm"), [["python3", "scripts/test_x.py"]])
+    check("a .mjs file runs with node", sandbox.command("tooling/x.test.mjs", [], "esm"), [["node", "tooling/x.test.mjs"]])
+    check("any other kind of file is not run", sandbox.command("run.sh", [], "esm"), None)
+    out = io.BytesIO(b"  ok    the failing case is caught\n  FAIL  sums\nAssertionError: 1 != 2\nTraceback (most recent call last):\nall good\nnot ok 3 x")
+    check("failure lines come from the whole output, and a passing line named 'failing' is not one",
+          sandbox.fail_lines(out), (["  FAIL  sums", "AssertionError: 1 != 2", "Traceback (most recent call last):", "not ok 3 x"], 4))
+    check("a long output keeps its end and says what was cut", sandbox.tail("x" * (sandbox.MAX_OUT + 5)).split("\n")[0], "[first 5 characters cut; the last 20000 follow]")
+    t2 = review.Tools(trees, "the PR's code", max_runs=0)
+    check("with no test runs allowed there is no run_test tool", ("run_test" in t2.table(), [d["function"]["name"] for d in t2.declarations()]), (False, ["read_file", "search", "list_dir"]))
+
+    print("run_test, with a stand-in for the sandbox")
+    calls = []
+    def stand_in(tree, path, **k):
+        calls.append((os.path.basename(tree), path, k))
+        if k.get("report") is not None and k.get("write_files"): k["report"]["changed_tree_files"] = [w["path"] for w in k["write_files"] if w["path"] == "lib/a.ts"]
+        return "$ python3 x\nexit code 1\n[exit code 1]"
+    os.makedirs(os.path.join(trees, "revisado"), exist_ok=True)
+    t3 = review.Tools(trees, "the current head", ("head", "base", "revisado"), 2, "/nm", stand_in)
+    decl = {d["function"]["name"]: d["function"] for d in t3.declarations()}
+    check("the conference with tests offers run_test on the three trees", decl["run_test"]["parameters"]["properties"]["tree"]["enum"], ["head", "base", "revisado"])
+    check("its tools say paths start with head/, revisado/ or base/", "head/, revisado/ or base/" in decl["list_dir"]["description"], True)
+    r1 = t3.run_test("base", "tests/a.test.ts", copy_from_other_tree=["tests/a.test.ts"])
+    check("base/ copies from head/, and the node_modules folder is passed on", (calls[0][0], calls[0][2]["copy_from"].endswith("/head"), calls[0][2]["node_modules"]), ("base", True, "/nm"))
+    check("a run that copied a file says it did not run the tree as it is", "it did not run base/ as it is" in r1, True)
+    r2 = t3.run_test("head", "x.py", write_files=[{"path": "lib/a.ts", "content": "x"}, {"path": "probe.py", "content": "y"}])
+    rec = t3.test_runs[1]
+    check("the record keeps the files replaced, each file written with its SHA-256, and the exit code",
+          (rec["changed_tree_files"], [w["sha256"] for w in rec["written"]], rec["exit_codes"]), (["lib/a.ts"], [review.sha256("x"), review.sha256("y")], [1, 1]))
+    check("the record keeps the output the reviewer saw, with its SHA-256", rec["output_sha256"], review.sha256(rec["output"]))
+    check("past the limit of runs, no test runs", (t3.run_test("head", "x.py"), len(calls)), ("error: the limit of 2 test runs of this review was reached", 2))
+    check("a tree that is not one of the three is refused", review.Tools(trees, "h", ("head", "base"), 5, None, stand_in).run_test("revisado", "x.py"), "error: tree is head or base")
+
+    if os.path.isfile(os.path.join(review.ROOT_REPO, review.FULL_REQUEST_TESTS)):
+        print("a review with tests, replayed")
+        review.RUNNER = stand_in
+        s = run(["full", "--head", head, "--tests", "3"] + common, [{"calls": [{"name": "run_test", "args": {"tree": "head", "path": "lib/a.ts"}}], "cost": 0.01}, {"text": final_full, "cost": 0.01}], "tests1")
+        req = open(os.path.join(tmp, "out/tests1-request.md")).read()
+        check("the request is the one with tests, with the most runs filled in", (s["request_doc"], "no máximo 3 vezes" in req or "3 vezes" in req), (review.FULL_REQUEST_TESTS, True))
+        check("the record keeps the test runs and the sandbox's SHA-256", (len(s["test_runs"]), s["sandbox_sha256"]), (1, review.sha256(open(os.path.join(HERE, "sandbox.py"), "rb").read())))
+        paths = publish.build(os.path.join(tmp, "out"), "tests1", "GPT-6.1 Terra (OpenAI)", "Claude 2")
+        rec = open(paths[1]).read()
+        check("the record lists the run, and an annex holds the output the reviewer saw",
+              ("| 1 | head/ (como ela é) | `lib/a.ts` | nenhum |" in rec, len(paths), "exit code 1" in open(paths[2]).read()), (True, 3, True))
+        open(os.path.join(tmp, "answer.md"), "w").write(answer)
+        s = run(["conference", "--head", fixed, "--reviewed", head, "--answer", os.path.join(tmp, "answer.md"), "--review", f"completa:{head}={rv}", "--tests", "2"] + common,
+                [{"calls": [{"name": "read_file", "args": {"path": "revisado/lib/a.ts"}}], "cost": 0.01}, {"text": good, "cost": 0.01}], "tests2")
+        msgs = json.load(open(os.path.join(tmp, "out/tests2-messages.json")))
+        check("the conference with tests reads revisado/, the repository at the reviewed head", msgs[2]["content"].split("\n")[1], "1\texport const a = 2; // {{PR}} @@RESPOSTA@@")
+        check("and its request is the conference request with tests", s["request_doc"], review.CONFERENCE_REQUEST_TESTS)
+        review.RUNNER = None
+
+    if sandbox.ready() is None:
+        print("the sandbox itself (it runs only as root, on a machine set up for it)")
+        probe = "import os, urllib.request\ntry:\n    urllib.request.urlopen('https://example.com', timeout=5); print('NETWORK')\nexcept Exception: print('no network')\nprint(sorted(os.environ)); print(os.getuid() != 0)\n"
+        o = sandbox.run(os.path.join(trees, "head"), "probe.py", write_files=[{"path": "probe.py", "content": probe}])
+        check("a test has no network, an empty environment and no root", ("no network" in o, "['HOME', 'LANG', 'PATH', 'TMPDIR']" in o, "\nTrue\n" in o), (True, True, True))
+        rep = {}
+        o = sandbox.run(os.path.join(trees, "head"), "fail.py", write_files=[{"path": "fail.py", "content": "print('FAIL one')\nraise SystemExit(3)\n"}], report=rep)
+        check("its exit code and failure lines come back", ("exit code 3" in o, "FAIL one" in o.split("lines reporting a failure")[-1]), (True, True))
+        check("the run's copy is deleted after it", (rep["work"].startswith(sandbox.WORK_ROOT + "/"), os.path.exists(rep["work"])), (True, False))
+    else:
+        print(f"the sandbox itself: NOT RUN here ({sandbox.ready()}); these checks are not counted")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

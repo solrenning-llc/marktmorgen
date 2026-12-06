@@ -55,15 +55,51 @@ def build(out, label, who, publisher):
         rows.append(("Ensaio", "respostas gravadas, sem chamada à API: esta execução não é revisão"))
     intro = ("Registro da execução acima" if body1 else
              f"Registro de uma {kind} do PR #{run['pr']} no head {run['head']}, pedida a {who}, por API, que não trouxe resposta")
+    tests_table, annexes = tests_record(run) if run.get("tests") else ("", [])
     body2 = (f"{intro} (regra RA (c)). Publicado por {publisher}, que rodou o programa.\n\n"
-             "| Campo | Valor |\n| --- | --- |\n" + "\n".join(f"| {k} | {cell(v)} |" for k, v in rows) + FOOT)
+             "| Campo | Valor |\n| --- | --- |\n" + "\n".join(f"| {k} | {cell(v)} |" for k, v in rows)
+             + ("\n" + tests_table if tests_table else "") + FOOT)
+    bodies = [(1, body1), (2, body2)] + list(enumerate(annexes, 3))
     paths = []
-    for n, body in ((1, body1), (2, body2)):
+    for n, body in bodies:
         if body is None: continue
         path = os.path.join(out, f"{label}-comment-{n}.md")
         with open(path, "w", encoding="utf-8") as f: f.write(body)
         paths.append(path)
     return paths
+
+
+def tests_record(run):
+    """Rule RA (e): the table of the tests the reviewer ran, for the record, and the annex comments with what the reviewer
+    wrote in each run and the output it saw, so a reader can rebuild a probe and check the reviewer's result against the
+    output whose SHA-256 is in the record."""
+    runs = run.get("test_runs") or []
+    lines = ["", f"Testes rodados pelo revisor (regra RA (e)): {len(runs)} de no máximo {run.get('max_test_runs')}. SHA-256 do programa que roda os testes: `{run.get('sandbox_sha256')}`.", "",
+             "| # | Cópia | Arquivo | Arquivos da cópia trocados (escritos ou copiados por cima) | Arquivos novos escritos | Copiados de outra cópia | Códigos de saída | SHA-256 da saída |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for i, t in enumerate(runs, 1):
+        changed = t.get("changed_tree_files") or []
+        new_files = [w["path"] for w in t.get("written") or [] if w["path"] not in changed]
+        clean = not (t.get("written") or t.get("copied_from_other_tree"))
+        args = (" " + " ".join(t.get("args") or [])) if t.get("args") else ""
+        lines.append(f"| {i} | {t['tree']}/{' (como ela é)' if clean else ' (sonda: com arquivos escritos ou copiados)'} | `{cell(t['path'])}`{cell(args)} | "
+                     f"{', '.join('`' + cell(c) + '`' for c in changed) or 'nenhum'} | {', '.join('`' + cell(c) + '`' for c in new_files) or '-'} | "
+                     f"{', '.join('`' + cell(c) + '`' for c in t.get('copied_from_other_tree') or []) or '-'} | {', '.join(map(str, t.get('exit_codes') or [])) or '-'} | `{t.get('output_sha256')}` |")
+    LIMIT = 60_000
+    annex, cur = [], ""
+    for i, t in enumerate(runs, 1):
+        part = f"<details><summary>Execução {i}: {t['tree']}/{t['path']}</summary>\n\n"
+        for w in t.get("written") or []:
+            part += f"Arquivo escrito pelo revisor, `{w['path']}` (SHA-256 `{w['sha256']}`):\n\n````text\n{w.get('content', '')}\n````\n\n"
+        part += f"Saída que o revisor recebeu (SHA-256 `{t.get('output_sha256')}`):\n\n````text\n{t.get('output', '')}\n````\n\n</details>\n\n"
+        if len(part) > LIMIT - 2000:
+            part = part[:LIMIT - 2500] + "\n````\n\n[cortado aqui para caber num comentário; o SHA-256 acima é o do texto inteiro]\n\n</details>\n\n"
+        if cur and len(cur) + len(part) > LIMIT - 1000: annex.append(cur); cur = ""
+        cur += part
+    if cur: annex.append(cur)
+    annexes = [f"Anexo {k} de {len(annex)} do registro acima (regra RA (e)): o que o revisor escreveu em cada execução de teste e a saída que recebeu, como estão no registro.\n\n"
+               + a.rstrip("\n") + FOOT for k, a in enumerate(annex, 1)]
+    return "\n".join(lines), annexes
 
 
 if __name__ == "__main__":

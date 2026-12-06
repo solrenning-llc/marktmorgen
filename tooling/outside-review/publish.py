@@ -23,7 +23,7 @@ def build(out, label, who, publisher):
     kind = KIND[run["mode"]]
     verdict = run.get("verdict") or "SEM VEREDITO"
     if answer.strip():
-        body1 = f"**{verdict}** — {kind} do PR #{run['pr']} no head {run['head']}, feita por {who}, por API." + "\n\n" + answer.rstrip("\n") + FOOT
+        body1 = f"**{verdict}** — {kind} do PR #{run['pr']} no head {run['head']}, feita por {who}, por API." + "\n\n" + answer + FOOT   # the answer whole, as written
     else:
         # A run with no answer is published only as its record, which says there was no answer and why (RA (c)).
         body1 = None
@@ -41,12 +41,14 @@ def build(out, label, who, publisher):
         ("Texto do pedido", f"`{run.get('request_doc')}`"),
         ("SHA-256 do pedido enviado", f"`{run.get('request_sha256')}`"),
         ("SHA-256 da resposta", f"`{answer_sha}`" if answer.strip() else answer_sha),
-        ("SHA-256 do programa", f"`{run.get('program_sha256')}`"),
+        ("SHA-256 do programa", f"`{run.get('program_sha256')}`" + ("; o arquivo do programa mudou durante a execução" if run.get("program_changed_during_run") else "")),
         ("Como terminou", f"{run.get('ended')}; formato {run.get('format')}; {run.get('turns')} turnos; {run.get('secs')} s"),
         # A run that failed after an answer publishes that answer, and says here why it failed (RA (c)).
         *([("Falha", run["failure"])] if run.get("failure") and answer.strip() else []),
         ("Tetos da execução", f"US$ {run.get('budget')}; {run.get('max_turns')} turnos"),
-        ("Custo", f"US$ {cost:.4f}" if isinstance(cost, (int, float)) else str(cost)),
+        # A call whose cost was never read makes the sum a lower bound, never the total.
+        ("Custo", (f"US$ {cost:.4f}" if isinstance(cost, (int, float)) else str(cost))
+                  + ("" if run.get("cost_complete", True) else " conhecidos; o custo de pelo menos uma chamada é desconhecido")),
         ("Chamadas repetidas por falha de rede", str(run.get("retries"))),
         ("Novo pedido de formato", str(len(run.get("asked_again") or []))),
         ("Identificadores das chamadas na API", "<br>".join(f"`{g}`" for g in run.get("generations") or []) or "-"),
@@ -61,7 +63,7 @@ def build(out, label, who, publisher):
     for n, body in ((1, body1), (2, body2)):
         if body is None: continue
         path = os.path.join(out, f"{label}-comment-{n}.md")
-        with open(path, "w", encoding="utf-8") as f: f.write(body)
+        with open(path, "w", encoding="utf-8", newline="") as f: f.write(body)
         paths.append(path)
     return paths
 

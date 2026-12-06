@@ -12,7 +12,7 @@
 #   published (a run that did not count is marked with its reason), the author's answer, the diff from the base to the
 #   reviewed head and the diff from the reviewed head to the current head.
 #
-# The reviewer reads two copies of the repository, head/ and base/, made by `git archive` (no .git folder), through three
+# The reviewer reads two copies of the repository, head/ and base/, written from git's own tree (no .git folder), through three
 # read-only tools: read_file, search and list_dir. It has no internet and runs nothing. Every run has a cost ceiling
 # (--budget) and a turn ceiling (--max-turns): when one is reached, the limit notice of
 # docs/outside-review-api-limit-notices.md is sent for the model to conclude, and the run is recorded as cut. The hard
@@ -24,7 +24,7 @@
 # <label>-run.json is never overwritten: a new run takes a new label.
 # --fake <file> replays canned replies (a JSON list of {"text", "calls": [{"name", "args"}], "cost", "finish"}) with no
 # network call, for the tests and for a rehearsal.
-import argparse, hashlib, http.client, json, os, re, shutil, subprocess, sys, tarfile, io, time, urllib.error, urllib.request
+import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 EFFORT = "high"
@@ -69,15 +69,50 @@ def git(repo, *args):
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout
 
 
-def make_trees(repo, head, base, dest):
-    """head/ and base/ under dest, each the repository at that commit as `git archive` gives it (no .git folder)."""
-    for name, sha in (("head", head), ("base", base)):
-        target = os.path.join(dest, name)
-        if os.path.exists(target): shutil.rmtree(target)
-        os.makedirs(target)
-        data = subprocess.run(["git", "archive", "--format=tar", sha], cwd=repo, capture_output=True, check=True).stdout
-        with tarfile.open(fileobj=io.BytesIO(data)) as t:
-            t.extractall(target, filter="data")
+def make_trees(repo, head, base, dest, reviewed=None):
+    """head/ and base/ under dest, and revisado/ when reviewed is given, each the repository at that commit, every
+    tracked file as committed (no .git folder). A folder already there is refused, never removed."""
+    for name, sha in (("head", head), ("base", base)) + ((("revisado", reviewed),) if reviewed else ()):
+        write_tree(repo, sha, os.path.join(dest, name))
+
+
+def write_tree(repo, sha, target):
+    """The commit's tree, read from git's objects, so .gitattributes (export-ignore, export-subst, filters) changes
+    nothing: every tracked file, byte for byte, with its executable bit; a link stays a link if it stays inside the tree;
+    a submodule is an empty folder."""
+    if os.path.lexists(target): raise ValueError(f"{target} already exists: it is never removed or mixed into")
+    os.makedirs(target)
+    root = os.path.realpath(target)
+    listing = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", sha], cwd=repo, capture_output=True, check=True).stdout
+    entries = []
+    for item in listing.split(b"\0"):
+        if not item: continue
+        meta, path = item.split(b"\t", 1)
+        mode, kind, obj = meta.decode().split(" ")
+        path = path.decode("utf-8", "surrogateescape")
+        full = os.path.realpath(os.path.join(root, path))
+        if os.path.isabs(path) or not full.startswith(root + os.sep) or ".git" in path.split("/"): raise ValueError(f"unsafe path in the tree: {path!r}")
+        entries.append((mode, kind, obj, path))
+    blobs = [e for e in entries if e[1] == "blob"]
+    data = subprocess.run(["git", "cat-file", "--batch"], cwd=repo, input=b"".join(e[2].encode() + b"\n" for e in blobs),
+                          capture_output=True, check=True).stdout
+    pos = 0
+    for mode, kind, obj, path in entries:
+        full = os.path.join(root, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        if kind == "commit":
+            os.makedirs(full, exist_ok=True); continue
+        nl = data.index(b"\n", pos)
+        got, _, size = data[pos:nl].decode().split(" ")
+        assert got == obj, "git cat-file answered out of order"
+        body = data[nl + 1:nl + 1 + int(size)]; pos = nl + 1 + int(size) + 1
+        if mode == "120000":
+            link = body.decode("utf-8", "surrogateescape")
+            to = os.path.realpath(os.path.join(os.path.dirname(full), link))
+            if os.path.isabs(link) or not (to == root or to.startswith(root + os.sep)): raise ValueError(f"the link {path} leads out of the tree")
+            os.symlink(link, full); continue
+        with open(full, "wb") as f: f.write(body)
+        os.chmod(full, 0o755 if mode == "100755" else 0o644)
 
 
 class Tools:
@@ -110,7 +145,9 @@ class Tools:
         for i in range(s, e + 1):
             row = f"{i}\t{lines[i-1]}"
             if out and used + len(row) + 1 > MAX_TOOL_CHARS: break
-            out.append(row[:MAX_TOOL_CHARS]); used += len(row) + 1; last = i
+            if len(row) > MAX_TOOL_CHARS:
+                row = row[:MAX_TOOL_CHARS] + f" [line {i} cut at 60,000 characters: the rest of this line was not returned and this tool cannot show it; search can find text in it]"
+            out.append(row); used += len(row) + 1; last = i
         note = "" if last == e else f"\n[cut at the size limit: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]"
         if last == e and e < len(lines) and not end_line: note = f"\n[the file continues: {len(lines) - e} more lines, from start_line={e + 1}]"
         return f"{path} lines {s}-{last} of {len(lines)}\n" + "\n".join(out) + note
@@ -119,12 +156,12 @@ class Tools:
         glob = path_glob or "head/"
         if glob in TREE_NAMES: glob += "/"
         if not any(glob.startswith(t + "/") for t in TREE_NAMES): return "error: path_glob must start with head/ or base/"
-        if ".." in glob.split("/"): return "error: path not allowed"
+        if ".." in glob.split("/") or ".git" in glob.split("/") or "node_modules" in glob.split("/"): return "error: path not allowed"
         if not pattern: return "error: empty pattern"
         fixed = re.split(r"[*?\[]", glob)[0]
         probe = fixed if (fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
-        r = subprocess.run(["git", "grep", "--no-index", "-n", "-I", "-P", "--max-count=50", "-e", pattern, "--", glob],
+        r = subprocess.run(["git", "grep", "--no-index", "-n", "-I", "-P", "--max-count=50", "-e", pattern, "--", glob, ":(exclude,glob)**/.git/**", ":(exclude,glob)**/node_modules/**"],
                            cwd=self.root, capture_output=True, text=True, timeout=120, errors="replace")
         if r.returncode not in (0, 1) or (not r.stdout and r.stderr.strip()): return "error: " + r.stderr.strip()[:400]
         if not r.stdout: return "(no matches)"
@@ -183,12 +220,14 @@ def full_request(template, pr, head, base, rounds, diff):
 
 def review_block(spec, pr):
     """One entry of SUAS REVISÕES from "completa|conferencia[!why]:<sha>=<file>"."""
-    kind, rest = spec.split(":", 1)
-    kind, _, why = kind.partition("!")
-    sha, path = rest.split("=", 1)
+    m = re.fullmatch(r"(completa|conferencia)(?:!(.+?))?:([0-9a-f]{40})=(.+)", spec)
+    if not m: raise ValueError(f"a review is completa|conferencia[!why]:<40-character head>=<file>, not {spec!r}")
+    kind, why, sha, path = m.groups()
     name = {"completa": "Revisão completa", "conferencia": "Conferência"}[kind]
     review = open(path, encoding="utf-8").read().strip()
-    assert re.search(r"(?m)^VEREDITO: (READY|CHANGES|CONFERIR)$", review), f"{path} has no closing verdict"
+    # A run that did not count is pasted whole, as published, whatever its form (RA (c)); one that counted has its verdict.
+    assert review, f"{path} is empty"
+    assert why or re.search(r"(?m)^VEREDITO: (READY|CHANGES|CONFERIR)$", review), f"{path} has no closing verdict"
     mark = f" Esta execução não contou: {why}." if why else ""
     return f"{name} do PR #{pr}, feita por você no head {sha}.{mark} Como foi escrita:\n\n" + review
 
@@ -203,10 +242,11 @@ def conference_request(template, pr, head, reviewed, base, rounds, reviews, answ
         text = text.replace(k, v)
     blocks = {"@@REVISOES@@": "\n\n".join(reviews), "@@RESPOSTA@@": answer.strip(), "@@PRDIFF@@": prdiff.rstrip("\n"), "@@FIXDIFF@@": fixdiff.rstrip("\n")}
     for k in blocks: assert text.count(k) == 1, k
-    # One pass, so a pasted block that holds marker-like text (a PR that changes the request texts) stays as it is.
-    text = re.sub("|".join(map(re.escape, blocks)), lambda m: blocks[m.group(0)], text)
+    # The structure is checked on the template, before pasting: a pasted review, answer or diff may quote a header line.
     check_conference_request(text, pr, head, rounds)
-    return text
+    assert all(v.strip() for v in blocks.values()), "a block of the request is empty"
+    # One pass, so a pasted block that holds marker-like text (a PR that changes the request texts) stays as it is.
+    return re.sub("|".join(map(re.escape, blocks)), lambda m: blocks[m.group(0)], text)
 
 
 def first_line(pr, head):
@@ -217,20 +257,21 @@ def check_conference_request(request, pr, head, rounds):
     own = re.split(r"(?m)^===== SUAS REVISÕES =====$", request)   # a line of its own: a pasted diff may quote the header
     assert len(own) == 2, "the request needs exactly one SUAS REVISÕES block"
     assert own[0].count(first_line(pr, head)) == 1, "the request does not name this PR and head as the first line of the answer"
-    # Only the part before the pasted blocks can hold an unfilled marker: a pasted diff may hold marker-like text.
+    # Checked before the blocks are pasted, so only the part before them can hold an unfilled marker.
     assert not re.search(r"@@[A-Z_]+@@", own[0]) and "{{" not in own[0], "a marker was left in the request"
     assert f"no máximo {rounds} rodadas" in own[0], "the request names another reading limit"
     blocks = re.split(r"(?m)^===== (SUAS REVISÕES|RESPOSTA DO AUTOR|DIFF DO PR|DIFF DA CORREÇÃO) =====$", request)
     assert tuple(blocks[1::2]) == BLOCKS, "the request needs its four blocks, once each and in order"
-    assert all(b.strip() for b in blocks[2::2]), "a block of the request is empty"
+    assert [b.strip() for b in blocks[2::2]] == ["@@REVISOES@@", "@@RESPOSTA@@", "@@PRDIFF@@", "@@FIXDIFF@@"], "each block holds only its marker"
 
 
 def conf_check(text, first):
     """The form of a conference answer: its first line, its five closing lines and a verdict that matches the numbers."""
-    rows = [l for l in text.strip().split("\n") if l.strip()]
-    first_ok = bool(rows) and rows[0].strip() == first
+    # The lines are read as written: only line breaks before the first line and after the last are left out.
+    rows = text.strip("\n").split("\n")
+    first_ok = rows[0] == first
     tail = rows[-5:]
-    m = [re.fullmatch(p, l.strip()) for p, l in zip(PATS, tail)] if len(tail) == 5 else [None]
+    m = [re.fullmatch(p, l) for p, l in zip(PATS, tail)] if len(tail) == 5 else [None]
     if not all(m): return "bad", None, first_ok, [None]
     nums = [int(x.group(1)) for x in m[1:]]
     fmt = "ok" if (m[0].group(1) == "READY") == (sum(nums) == 0) else "incoherent"
@@ -240,8 +281,8 @@ def conf_check(text, first):
 
 def full_check(text):
     """The form of a complete review: its three closing lines, with CHANGES exactly when there is a finding."""
-    tail = [l for l in text.strip().split("\n") if l.strip()][-3:]
-    m = [re.fullmatch(p, l.strip()) for p, l in zip(FULL_PATS, tail)] if len(tail) == 3 else [None]
+    tail = text.strip("\n").split("\n")[-3:]   # read as written, like conf_check
+    m = [re.fullmatch(p, l) for p, l in zip(FULL_PATS, tail)] if len(tail) == 3 else [None]
     if not all(m): return "bad", [None]
     v, a = m[0].group(1), int(m[1].group(1))
     return ("ok" if (v == "CHANGES") == (a >= 1) else "incoherent"), m
@@ -259,6 +300,8 @@ class Run:
         self.decls, self.table = tools.declarations(), tools.table()
         self.tot = {"prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0}
         self.gens, self.retries = [], 0
+        self.served = self.provider = None
+        self.last_text = ""   # the last answer the reviewer wrote, kept if the run fails after it
         self.messages = [{"role": "user", "content": request}]
 
     def _call(self, tool_choice=None):
@@ -275,7 +318,7 @@ class Run:
         req = urllib.request.Request(URL, data=json.dumps(body).encode(),
                                      headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
         r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None}
-        slots, order, reasoning = {}, [], {}
+        slots, order, reasoning, active, by_id = {}, [], {}, {}, {}
         with urllib.request.urlopen(req, timeout=1800) as resp:
             for raw in resp:
                 line = raw.decode("utf-8", "replace").strip()
@@ -283,30 +326,37 @@ class Run:
                 if not line.startswith("data:"):
                     r["odd"] = r["odd"] or line[:300]; continue
                 d = json.loads(line[5:])
+                if not isinstance(d, dict): raise ValueError(f"unreadable stream line: {line[:200]}")
                 if "error" in d:
                     err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
                     msg = f"API error in stream: {json.dumps(err)[:400]}"
                     if isinstance(code, int) and 400 <= code < 500 and code not in (408, 429): raise Permanent(msg)
                     raise RuntimeError(msg)
-                r["served"] = d.get("model", r["served"]); r["provider"] = d.get("provider", r["provider"]); r["gen"] = d.get("id", r["gen"])
+                # A field sent as null keeps what was already read.
+                r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
                 r["usage"] = d.get("usage") or r["usage"]
-                for ch in d.get("choices", []):
+                for ch in d.get("choices") or []:
                     r["finish"] = ch.get("finish_reason") or r["finish"]
-                    delta = ch.get("delta", {})
+                    delta = ch.get("delta") or {}
                     r["text"] += delta.get("content") or ""
                     # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces.
                     for rd in delta.get("reasoning_details") or []:
-                        slot = reasoning.setdefault(rd.get("index", 0), {})
+                        slot = reasoning.setdefault(rd.get("index") or 0, {})
                         for k, v in rd.items():
                             if k in ("text", "summary", "data") and isinstance(v, str): slot[k] = slot.get(k, "") + v
                             else: slot[k] = v
-                    # A tool call arrives in pieces too. Pieces of one call share its index; a piece that brings another
-                    # id under the same index (or no index at all) starts a new call.
+                    # A tool call arrives in pieces too. A piece with a known id goes to that call; a piece with no id
+                    # goes to the call its index holds now (with no index, to the last call); a piece that brings a new
+                    # id starts a new call, which its index then holds, unless the call there has no id yet.
                     for tc in delta.get("tool_calls") or []:
-                        key = tc.get("index")
-                        if key is None: key = order[-1] if (order and not tc.get("id")) else ("noindex", len(order))
-                        elif key in slots and tc.get("id") and slots[key]["id"] and tc["id"] != slots[key]["id"]: key = (key, len(order))
+                        idx, tid = tc.get("index"), tc.get("id")
+                        if tid and tid in by_id: key = by_id[tid]
+                        elif idx is not None and idx in active and not (tid and slots[active[idx]]["id"]): key = active[idx]
+                        elif idx is None and not tid and order: key = order[-1]
+                        else: key = len(order)
                         if key not in slots: slots[key] = {"id": "", "name": "", "args": ""}; order.append(key)
+                        if idx is not None: active[idx] = key
+                        if tid: by_id[tid] = key
                         slot = slots[key]
                         slot["id"] = tc.get("id") or slot["id"]
                         fn = tc.get("function") or {}
@@ -316,15 +366,20 @@ class Run:
         return r
 
     def account(self, r, turn, tool_choice, note=None):
+        # The call is recorded first (its id, who served it, the log line), so a reply that stops the run below is still
+        # in the record.
         usage = r["usage"]
-        for k in ("prompt_tokens", "completion_tokens"): self.tot[k] += usage.get(k, 0) or 0
-        if (r["text"].strip() or r["calls"]) and "cost" not in usage: raise SystemExit("the reply's usage has no cost: the spending cap cannot be applied")
-        self.tot["cost"] += float(usage.get("cost", 0) or 0)
         if r["gen"]: self.gens.append(r["gen"])
+        self.served, self.provider = r["served"] or self.served, r["provider"] or self.provider
         self.log.write(json.dumps({"turn": turn, "gen": r["gen"], "served": r["served"], "provider": r["provider"], "usage": usage,
                                    "finish": r["finish"], "tool_choice": tool_choice, "note": note,
                                    "calls": [(c["name"], c["args"][:300]) for c in r["calls"]], "text_chars": len(r["text"]),
                                    "reasoning_blocks": [x.get("type") for x in r["reasoning"]]}) + "\n"); self.log.flush()
+        for k in ("prompt_tokens", "completion_tokens"): self.tot[k] += usage.get(k, 0) or 0
+        cost = usage.get("cost")
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
+            raise SystemExit("FAILED: the reply's usage has no cost: the spending cap cannot be applied")
+        self.tot["cost"] += float(cost)
 
     def call(self, turn, tool_choice=None):
         # A refused or dropped request (429, 5xx, a cut connection, an unreadable line) is tried again after a wait, keeping
@@ -341,6 +396,7 @@ class Run:
                 empties += 1; last = f"empty reply (finish={r['finish']}, first odd line={r['odd']})"
                 if r["finish"] == "length": raise SystemExit("FAILED: the reply ended for length with no text and no tool call")
                 if empties > 2: raise SystemExit(f"FAILED: three empty replies: {last}")
+                if self.tot["cost"] >= self.a.budget: raise SystemExit(f"FAILED: the cost ceiling was reached by empty replies: {last}")
             except Permanent as e:
                 raise SystemExit(f"FAILED: {e}")
             except urllib.error.HTTPError as e:
@@ -380,17 +436,21 @@ class Run:
         for turn in range(1, a.max_turns + 1):
             by_budget, by_turns = self.tot["cost"] >= 0.85 * a.budget, turn == a.max_turns
             last = by_budget or by_turns
-            if last: self.messages.append({"role": "user", "content": conclude})
+            if last:
+                # After a request for the form, the notice goes in the same message: two user messages never follow each other.
+                if self.messages[-1]["role"] == "user": self.messages[-1] = {"role": "user", "content": self.messages[-1]["content"] + "\n\n" + conclude}
+                else: self.messages.append({"role": "user", "content": conclude})
             # The concluding turn is sent exactly like the others (same tools, no tool_choice), so the provider's cached
             # prefix still matches. Only if the reviewer calls a tool anyway are its calls refused and one more turn sent
             # with tool_choice "none", which some providers serve without the cache.
             r = self.call(turn)
-            self.served, self.provider = r["served"], r["provider"]
             if last and r["calls"]:
                 forced = True
                 self.answer_calls(r, refuse=True)
-                r = self.call(turn + 1, "none")
+                turn += 1   # the turn with no tools is a turn, as the log counts it
+                r = self.call(turn, "none")
             finish = r["finish"]
+            if r["text"].strip(): self.last_text = r["text"]
             if last:
                 final = r["text"]; ended = "budget" if by_budget else "turns"; break
             if not r["calls"]:
@@ -431,7 +491,7 @@ def parse(argv):
         if not full_sha.fullmatch(getattr(a, name) or ""): p.error(f"--{name} must be a full 40-character commit")
     if a.mode == "conference" and not (a.answer and a.review): p.error("a conference needs --answer and at least one --review")
     if a.mode == "full" and (a.reviewed or a.answer or a.review): p.error("--reviewed, --answer and --review belong to a conference")
-    if a.budget <= 0 or a.max_turns < 2 or a.max_tokens <= 0: p.error("the ceilings must be positive, and --max-turns at least 2")
+    if not math.isfinite(a.budget) or a.budget <= 0 or a.max_turns < 2 or a.max_tokens <= 0: p.error("the ceilings must be finite and positive, and --max-turns at least 2")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", a.label): p.error("--label: letters, digits, _ . - only")
     return a
 
@@ -455,21 +515,22 @@ def main(argv=None):
         head_is = "the current head: the PR with the author's correction"
     conclude = notices()[a.mode]
     trees = out + "-trees"
+    if os.path.lexists(trees): raise SystemExit(f"{trees} already exists: it is never removed; use another label or folder")
     make_trees(a.git, a.head, a.base, trees)
     open(out + "-request.md", "w", encoding="utf-8").write(request)
     fake = json.load(open(a.fake, encoding="utf-8")) if a.fake else None
     start = time.time()
     with open(out + "-log.jsonl", "w", encoding="utf-8") as log:
         run = Run(a, request, Tools(trees, head_is), log, fake)
-        run.served = run.provider = None
         failure, final = None, ""
         try:
             final, ended, finish, turn, forced, nudges, asked_again = run.loop(conclude, first)
-        except SystemExit as e:
-            # A run that brought no answer (an API error, a refused key, empty replies) is still recorded and published,
-            # with the reason (RA (c)).
-            failure = str(e)
-            final, ended, finish, turn, forced, nudges, asked_again = "", "failed", None, None, False, 0, []
+        except (SystemExit, Exception) as e:
+            # A run that failed (an API error, a refused key, empty replies, an unexpected error) is still recorded and
+            # published, with the reason (RA (c)); the last answer the reviewer wrote before the failure, if any, is kept
+            # and published as its text.
+            failure = str(e) if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
+            final, ended, finish, turn, forced, nudges, asked_again = run.last_text, "failed", None, None, False, 0, []
         finally:
             json.dump(run.messages + ([{"role": "assistant", "content": final}] if final else []),
                       open(out + "-messages.json", "w", encoding="utf-8"), ensure_ascii=False)

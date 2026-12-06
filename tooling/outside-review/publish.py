@@ -16,12 +16,14 @@ def build(out, label, who, publisher):
     run = json.load(open(os.path.join(out, f"{label}-run.json"), encoding="utf-8"))
     answer_path = os.path.join(out, f"{label}-answer.md")
     answer = open(answer_path, encoding="utf-8").read() if os.path.exists(answer_path) else ""
+    # Checked whatever the answer holds: a missing or emptied file of a run that had an answer is refused, never
+    # published as a run with no answer.
+    answer_sha = run.get("answer_sha256")
+    assert answer_sha == hashlib.sha256(answer.encode("utf-8")).hexdigest(), "the answer file is not the one the run recorded"
     kind = KIND[run["mode"]]
     verdict = run.get("verdict") or "SEM VEREDITO"
     if answer.strip():
         body1 = f"**{verdict}** — {kind} do PR #{run['pr']} no head {run['head']}, feita por {who}, por API." + "\n\n" + answer.rstrip("\n") + FOOT
-        answer_sha = run.get("answer_sha256")
-        assert answer_sha == hashlib.sha256(answer.encode("utf-8")).hexdigest(), "the answer file is not the one the run recorded"
     else:
         # A run with no answer is published only as its record, which says there was no answer and why (RA (c)).
         body1 = None
@@ -41,6 +43,8 @@ def build(out, label, who, publisher):
         ("SHA-256 da resposta", f"`{answer_sha}`" if answer.strip() else answer_sha),
         ("SHA-256 do programa", f"`{run.get('program_sha256')}`"),
         ("Como terminou", f"{run.get('ended')}; formato {run.get('format')}; {run.get('turns')} turnos; {run.get('secs')} s"),
+        # A run that failed after an answer publishes that answer, and says here why it failed (RA (c)).
+        *([("Falha", run["failure"])] if run.get("failure") and answer.strip() else []),
         ("Tetos da execução", f"US$ {run.get('budget')}; {run.get('max_turns')} turnos"),
         ("Custo", f"US$ {cost:.4f}" if isinstance(cost, (int, float)) else str(cost)),
         ("Chamadas repetidas por falha de rede", str(run.get("retries"))),

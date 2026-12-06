@@ -2,7 +2,8 @@
 
 The program of AGENTS.md rule RA (c): one complete review, or one conference (rule DC (e)), of one PR by one outside
 model, called through the OpenRouter API. The reviewer reads two copies of the repository, the PR's head and its base,
-through three read-only tools. It has no internet, and it runs nothing.
+through three read-only tools. It has no internet, and it runs nothing. The copies are written from git's own tree, so
+every tracked file is there as committed, whatever `.gitattributes` says about exports.
 
 - `review.py` builds the request from the reviewed text, runs the review and writes the run record.
 - `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them.
@@ -49,13 +50,14 @@ counted (DC, "Quatro termos").
 
 ## The ceilings
 
-A run needs both ceilings, `--budget` (US dollars) and `--max-turns`. Before each call, the program sends the limit
+A run needs both ceilings, `--budget` (a finite number of US dollars) and `--max-turns`. Before each call, the program sends the limit
 notice of `docs/outside-review-api-limit-notices.md` if more than 85% of the budget is spent or if this is the last turn.
 The run is then recorded as cut by `budget` or by `turns`. If the model still calls a tool after the notice, the calls
-are refused, and one more call is sent with no tools. A final reply cut by the token limit is recorded as cut by `tokens`.
+are refused, and one more call is sent with no tools, which counts as one more turn. A final reply cut by the token limit is recorded as cut by `tokens`.
 
-The form of the answer is checked. A complete review ends with its three closing lines, and a conference starts with the
-line `Conferência do PR #N no head <sha>` and ends with its five closing lines. An answer out of form is asked for again,
+The form of the answer is checked, line by line as written. A complete review ends with its three closing lines, and a
+conference starts with the line `Conferência do PR #N no head <sha>` and ends with its five closing lines, with no blank
+line between them and no space around them. An answer out of form is asked for again,
 twice at most, and the last one is the answer. A READY counts only for a run that ended by itself and is in form.
 
 ## The output
@@ -68,8 +70,11 @@ Each run writes these files to `--out`. A run never overwrites another run's rec
 - `<label>-run.json`: the record, with the SHA-256 of the request, the answer and the program, the cost and how the run
   ended.
 
-A run that brought no answer (an API error, a refused key, empty replies) still writes its record, with `ended: failed`
-and the reason in `failure`. `publish.py` then writes only the record comment, which says there was no answer and why.
+A run that failed (an API error, a refused key, empty replies, an unexpected error) still writes its record, with
+`ended: failed` and the reason in `failure`. If the reviewer wrote an answer before the failure, the last one is kept as
+the answer and published, and the record says why the run failed. With no answer, `publish.py` writes only the record
+comment, which says there was no answer and why. Empty replies are tried again only while the cost ceiling is not
+reached. The run's trees folder, `<label>-trees`, must not exist: a folder already there is never removed.
 
 ```bash
 python3 -I tooling/outside-review/publish.py <folder> <label> "GPT-6.1 Terra (OpenAI)" "Claude 2, sessão \"revisores\""

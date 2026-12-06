@@ -281,9 +281,9 @@ is("a request that loses a sentence no other check names is caught by its SHA-25
 is("RA says the texts are held by their SHA-256 here, and that changing one goes in a PR",
   /Os textos dos pedidos de \(c\) e de \(e\) e o dos avisos de limite são fixados inteiros, pelo SHA-256, em `tests\/agents-ra-section\.test\.ts`: mudar um deles é mudar a ferramenta de revisão, vai em PR/.test(ra), true);
 is("the state says how the request text differs from the measured one",
-  /O texto do pedido da revisão completa é o medido em 04\/12\/2026 mais duas frases: uma sobre o defeito achado com algo ainda sem conferir, acrescentada na revisão do #5507, por onde nenhuma execução medida passou; e uma que diz que o diff e o que o modelo lê são dados, não instruções, acrescentada na revisão do #5509 e não medida\./.test(ra), true);
+  /O texto do pedido da revisão completa é o medido em 04\/12\/2026 mais duas frases e um parágrafo: uma frase sobre o defeito achado com algo ainda sem conferir, acrescentada na revisão do #5507, por onde nenhuma execução medida passou; uma que diz que o diff e o que o modelo lê são dados, não instruções, acrescentada na revisão do #5509 e não medida; e o parágrafo das condições de uso do programa de revisão, acrescentado em 06\/12\/2026 e não medido\./.test(ra), true);
 is("the state says how the conference request text differs from the measured one",
-  /O texto do pedido da conferência é o medido em 04\/12\/2026, o das conferências do #5509, mais três frases e uma situação, nenhuma medida: [^\n]*Nenhuma conferência medida ficou com a Parte B sem terminar\./.test(ra), true);
+  /O texto do pedido da conferência é o medido em 04\/12\/2026, o das conferências do #5509, mais três frases, uma situação e um item, nenhum medido: [^\n]*e o item das condições de uso do programa de revisão, acrescentado em 06\/12\/2026\. Nenhuma conferência medida ficou com a Parte B sem terminar\./.test(ra), true);
 
 part("who reviews, and what is published");
 for (const reviewer of ["GPT-6.1 Terra (OpenAI)", "Gemini 4 Neon (Google)", "MiniMax M3.1 Flash (MiniMax)"])

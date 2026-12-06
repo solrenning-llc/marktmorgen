@@ -287,7 +287,9 @@ class Tools:
             out.append(row); used += len(row) + 1; last = i
         note = "" if last == e else f"\n[cut at the size limit: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]"
         if last == e and e < count and not end_line: note = f"\n[the file continues: {count - e} more lines, from start_line={e + 1}]"
-        return f"{path} lines {s}-{last} of {count}\n" + "\n".join(out) + note + _lines_note(bad)
+        # The note on bytes that are not UTF-8 comes right after the first line, so a cut at the round's limit, which
+        # takes from the end, never takes it without the rows it is about.
+        return f"{path} lines {s}-{last} of {count}" + _lines_note(bad) + "\n" + "\n".join(out) + note
 
     def read_part(self, path, p, s, k):
         """Part k of line s: its bytes from (k - 1) * PART_BYTES, at most PART_BYTES of them, moved to whole characters."""
@@ -304,21 +306,20 @@ class Tools:
                 if not lf: return f"{path} has {count} lines; line {s} does not exist"
         # The CR of a CRLF line end is not part of the line, as read_file shows it; a lone CR at the end of the file is.
         size = rd.total - (1 if lf and rd.last == 0x0D else 0)
-        parts = max(1, -(-size // PART_BYTES))
-        if k > parts: return f"{path} line {s} has {size} bytes, in {parts} parts of at most {PART_BYTES:,} bytes; part {k} does not exist"
+        if size == 0: return f"{path} line {s} is empty (0 bytes)"
         data = got[0][:max(0, size - skip)]
         # A part starts after the UTF-8 continuation bytes at its start, which end the last character of the part before,
         # and ends after the continuation bytes that end its own last character: at most 3 each way, so every character
-        # is shown whole, in exactly one part.
+        # is shown whole, in exactly one part, and a part holds at most PART_BYTES + 3 bytes.
         cont = lambda b: 0x80 <= b <= 0xBF
         a = 0
         while k > 1 and a < 3 and a < len(data) and cont(data[a]): a += 1
+        if skip + a >= size: return f"{path} line {s} has {size} bytes, all shown before part {k}"
         end = min(PART_BYTES, len(data))
         while end < len(data) and end - PART_BYTES < 3 and cont(data[end]): end += 1
         text, odd = _shown(data[a:end].decode("utf-8", "surrogateescape"))
-        more = f"\n[line {s} continues: call again with line_part={k + 1}]" if k < parts else ""
-        return (f"{path} line {s}, part {k} of {parts}: bytes {skip + a + 1}-{skip + end} of {size}\n{text}{more}"
-                + (_lines_note([s]) if odd else ""))
+        more = f"\n[line {s} continues: call again with line_part={k + 1}]" if skip + end < size else ""
+        return f"{path} line {s}, part {k}: bytes {skip + a + 1}-{skip + end} of {size}" + (_lines_note([s]) if odd else "") + f"\n{text}{more}"
 
     def search(self, pattern, path_glob="head/"):
         glob = path_glob or "head/"
@@ -334,9 +335,9 @@ class Tools:
         # huge output takes no more memory or time than the result it shows; git grep is then stopped. -z ends the file
         # name and the line number with a NUL, so a name holding ":" or a line break is read whole, and no line break is
         # translated: a lone CR stays in its line. A name that is not UTF-8 is read as list_dir reads it (a lone
-        # surrogate), so the name, sent back, opens that very file. A CR that ends a matching line is not shown: git grep
-        # ends every line it prints with LF, so a CRLF line and a last line ending in a lone CR look the same; read_file
-        # tells them apart.
+        # surrogate), so the name, sent back, opens that very file. git grep ends every line it prints with LF, so a CRLF
+        # line and a last line ending in a lone CR look the same there: the file itself tells them apart (as read_file
+        # does), and only the second keeps its CR.
         with tempfile.TemporaryFile() as err:
             # No setting outside the call shapes the output: no system or user configuration (no HOME), no repository
             # above the trees (the ceiling stops the search for one), and no color or column whatever is set.
@@ -348,7 +349,7 @@ class Tools:
             late = []
             def stop(): late.append(True); p.kill()
             timer = threading.Timer(SEARCH_SECONDS, stop); timer.start()
-            out, used, more = [], 0, False
+            out, used, more, cr_end = [], 0, False, {}
             try:
                 rd = _Reader(p.stdout)
                 while True:
@@ -359,7 +360,12 @@ class Tools:
                         if (name is None and not rd.left) or late: break
                         raise ValueError("git grep ended in the middle of a matching line")
                     if not num[0].isdigit(): raise ValueError("git grep gave a matching line out of its form")
-                    text, cut = line[0].removesuffix(b"\r").decode("utf-8", "surrogateescape"), line[1]
+                    raw, cut = line
+                    # A CR before the LF git grep prints is shown only when it is a lone CR that ends the file.
+                    if raw.endswith(b"\r") and not cut:
+                        if name[0] not in cr_end: cr_end[name[0]] = self.last_line_after_cr(name[0])
+                        if cr_end[name[0]] != int(num[0]): raw = raw[:-1]
+                    text = raw.decode("utf-8", "surrogateescape")
                     if len(text) > MAX_LINE_CHARS: text, cut = text[:MAX_LINE_CHARS], True
                     text, odd = _shown(text)   # cut first, so the bytes of a character cut at the end never show
                     row = (f"{name[0].decode('utf-8', 'surrogateescape')}:{num[0].decode()}:{text}"
@@ -380,6 +386,19 @@ class Tools:
         if more: return "\n".join(out) + f"\n[cut at the size limit: {len(out)} matching lines shown, and there are more. Narrow the pattern or the path_glob to see them.]"
         return "\n".join(out)
 
+    def last_line_after_cr(self, name):
+        """For a file that ends with a lone CR (no LF after it), the number of its last line, which that CR ends; else
+        None. The file is read a piece at a time, and only when its last byte is a CR."""
+        try:
+            with open(self.inside(name.decode("utf-8", "surrogateescape")), "rb") as f:
+                if f.seek(0, 2) == 0: return None
+                f.seek(-1, 2)
+                if f.read(1) != b"\r": return None
+                f.seek(0); n = 1
+                while chunk := f.read(1 << 20): n += chunk.count(b"\n")
+                return n
+        except (OSError, ValueError): return None
+
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")
         if not os.path.isdir(p): return f"error: {path} is not a directory"
@@ -395,7 +414,7 @@ class Tools:
 
     def declarations(self):
         return [{"type": "function", "function": d} for d in [
-            {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + self.head_is + ") or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue. With line_part, only line start_line is read, in parts of at most 50,000 bytes: line_part=1 is the first part, 2 the next, and so on (for a line too long to show whole).",
+            {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + self.head_is + ") or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue. With line_part, only line start_line is read, in parts of 50,000 bytes, each moved to whole characters (so at most 50,003 bytes): line_part=1 is the first part, 2 the next, and so on (for a line too long to show whole).",
              "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "line_part": {"type": "integer"}}, "required": ["path"]}},
             {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. Every matching line is returned, as file:line:text. A long result is cut at the size limit and says so; narrow the pattern or the path_glob to see the rest.",
              "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},

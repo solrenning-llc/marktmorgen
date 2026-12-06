@@ -1086,7 +1086,7 @@ try:
     os.remove(os.path.join(trees, "head/long1.txt"))
     # A5 (Terra): bytes that are not UTF-8 are told apart from a U+FFFD written in the file.
     open(os.path.join(trees, "head/bad1.txt"), "wb").write(b"x \xff y\nx \xef\xbf\xbd y\n")
-    checkf("read_file says which lines hold bytes that are not UTF-8", lambda: t.read_file("head/bad1.txt").split("\n")[-1],
+    checkf("read_file says which lines hold bytes that are not UTF-8", lambda: t.read_file("head/bad1.txt").split("\n")[1],
            "[bytes that are not valid UTF-8 are shown as U+FFFD, one per byte, on lines 1]")
     checkf("search marks a row with bytes that are not UTF-8, and not one with U+FFFD written in it",
            lambda: [x.endswith("one per byte]") for x in t.search("x ", "head/bad1.txt").split("\n")], [True, False])
@@ -1102,6 +1102,31 @@ try:
     msgs = try_(lambda: json.load(open(os.path.join(tmp, "out/full96-messages.json"))))
     checkf("the text of an abnormal reply with tool calls is the answer and the conversation's last message",
            lambda: (s["ended"], open(os.path.join(tmp, "out/full96-answer.md"), encoding="utf-8").read(), msgs[-1]), ("stopped", "second partial", {"role": "assistant", "content": "second partial"}))
+
+    print("corrections of the first conferences of #5524 (each check failed on the code before it)")
+    # A5, reading (Terra): the note on bytes that are not UTF-8 survives a cut at the round's limit.
+    for i in range(3): open(os.path.join(trees, f"head/u{i}.txt"), "wb").write(b"\xff" + b"y" * 98 + b"\n" + (b"y" * 99 + b"\n") * 589)
+    r15 = review.Run(types.SimpleNamespace(model="m", provider={}, max_tokens=10, budget=1.0, mode="full", max_turns=3), "q", t, io.StringIO())
+    try_(lambda: r15.answer_calls({"text": "", "reasoning": [], "calls": [{"id": f"c{i}", "name": "read_file", "args": json.dumps({"path": f"head/u{i}.txt", "end_line": 590})} for i in range(3)]}))
+    res15 = [m["content"] for m in r15.messages if m["role"] == "tool"]
+    checkf("a read_file result cut at the round's limit keeps the note on bytes that are not UTF-8",
+           lambda: (res15[-1].endswith("ask for it again in the next round]"), "one per byte, on lines 1]" in res15[-1]), (True, True))
+    for i in range(3): os.remove(os.path.join(trees, f"head/u{i}.txt"))
+    # A6, search (Terra): a lone CR that ends the file is shown; the CR of a CRLF line end is not.
+    open(os.path.join(trees, "head/cr3.txt"), "wb").write(b"needle\r\nneedle\r")
+    checkf("search shows a lone CR that ends the file, and not the CR of a CRLF line", lambda: t.search("needle", "head/cr3.txt").split("\n"),
+           ["head/cr3.txt:1:needle", "head/cr3.txt:2:needle\r"])
+    os.remove(os.path.join(trees, "head/cr3.txt"))
+    # A10 (Terra): the tool's description gives the real size of a part.
+    checkf("read_file's description says a part holds at most 50,003 bytes", lambda: "at most 50,003 bytes" in json.dumps(t.declarations()), True)
+    # A12 (Gemini): a part that reaches the end of the line says it does not continue, the next part does not exist,
+    # and an empty line says it is empty.
+    open(os.path.join(trees, "head/e1.txt"), "wb").write(b"a" * 49_999 + "\u00e9".encode("utf-8") + b"\n\n")
+    checkf("a part that shows the end of the line does not say it continues", lambda: "continues" in t.read_file("head/e1.txt", 1, None, 1), False)
+    checkf("a part past the end of the line says so, with no inverted range", lambda: t.read_file("head/e1.txt", 1, None, 2),
+           "head/e1.txt line 1 has 50001 bytes, all shown before part 2")
+    checkf("an empty line read in parts says it is empty", lambda: t.read_file("head/e1.txt", 2, None, 1), "head/e1.txt line 2 is empty (0 bytes)")
+    os.remove(os.path.join(trees, "head/e1.txt"))
 
     print("the arguments")
     err = io.StringIO()

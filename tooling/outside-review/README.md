@@ -1,0 +1,80 @@
+# Outside review by API
+
+The program of AGENTS.md rule RA (c): one complete review, or one conference (rule DC (e)), of one PR by one outside
+model, called through the OpenRouter API. The reviewer reads two copies of the repository, the PR's head and its base,
+through three read-only tools. It has no internet, and it runs nothing.
+
+- `review.py` builds the request from the reviewed text, runs the review and writes the run record.
+- `publish.py` turns the record into the PR comments of RA (c) and DC (g). It writes the texts only; it does not post them.
+- `review.sha256` is the reviewed SHA-256 of `review.py`. Every record published on a PR gives the SHA-256 of the
+  program that ran, so a reader can compare the two. `tests/outside-review-tool.test.ts` fails when the program changes
+  without this file.
+- `test_review.py` holds the program's tests. They replay canned replies (`--fake`) on a throwaway git repository, so
+  no API is called. CI runs them through `tests/outside-review-tool.test.ts`.
+
+## The key
+
+The program never reads a key. It sends `Bearer placeholder`, and the session's network adds the key on the way out
+(RA (d): no agent reads, copies or writes the key's value). The key's own spending limit, set by the owner, is the hard
+limit; a refused call ends the run with no answer, and the run is still published.
+
+## A complete review
+
+```bash
+python3 -I tooling/outside-review/review.py full --git . --pr 5600 \
+  --head <40-character head> --base <40-character base> \
+  --model openai/gpt-6.1-terra \
+  --provider '{"order":["openai/flex","openai"],"allow_fallbacks":false,"data_collection":"deny"}' \
+  --max-tokens 64000 --budget 0.60 --max-turns 25 --out <folder> --label terra-5600-full
+```
+
+The request is `docs/outside-review-api-full-request.md`, with its markers filled. `{{ROUNDS}}` is `--max-turns` minus
+one, and the diff from the base to the head goes in last, so nothing inside the diff is ever taken for a marker.
+
+## A conference
+
+```bash
+python3 -I tooling/outside-review/review.py conference --git . --pr 5600 \
+  --head <current head> --reviewed <reviewed head> --base <base> \
+  --review completa:<head of the review>=<file> --review 'conferencia!<why it did not count>:<head>=<file>' \
+  --answer <file with the author's answer, as published> \
+  --model ... --provider ... --max-tokens ... --budget ... --max-turns ... --out <folder> --label <name>
+```
+
+The request is `docs/outside-review-api-conference-request.md`. Its markers are filled, and its four blocks are pasted
+as they are: every review and conference by this reviewer, oldest first, the author's answer, the diff from the base to
+the reviewed head and the diff from the reviewed head to the current head. A run that did not count is passed with
+`!<why>` and is marked in the request with its reason. The reviewed head is the head of this reviewer's last run that
+counted (DC, "Quatro termos").
+
+## The ceilings
+
+A run needs both ceilings, `--budget` (US dollars) and `--max-turns`. Before each call, the program sends the limit
+notice of `docs/outside-review-api-limit-notices.md` if more than 85% of the budget is spent or if this is the last turn.
+The run is then recorded as cut by `budget` or by `turns`. If the model still calls a tool after the notice, the calls
+are refused, and one more call is sent with no tools. A final reply cut by the token limit is recorded as cut by `tokens`.
+
+The form of the answer is checked. A complete review ends with its three closing lines, and a conference starts with the
+line `Conferência do PR #N no head <sha>` and ends with its five closing lines. An answer out of form is asked for again,
+twice at most, and the last one is the answer. A READY counts only for a run that ended by itself and is in form.
+
+## The output
+
+Each run writes these files to `--out`. A run never overwrites another run's record: a new run takes a new `--label`.
+- `<label>-request.md`: the request sent.
+- `<label>-answer.md`: the reviewer's final text.
+- `<label>-messages.json`: the whole conversation.
+- `<label>-log.jsonl`: one line per call, with the API's call identifiers, the usage and the retries.
+- `<label>-run.json`: the record, with the SHA-256 of the request, the answer and the program, the cost and how the run
+  ended.
+
+A run that brought no answer (an API error, a refused key, empty replies) still writes its record, with `ended: failed`
+and the reason in `failure`. `publish.py` then writes only the record comment, which says there was no answer and why.
+
+```bash
+python3 -I tooling/outside-review/publish.py <folder> <label> "GPT-6.1 Terra (OpenAI)" "Claude 2, sessão \"revisores\""
+```
+
+## Not here yet
+
+The `run_test` tool and the third copy, `revisado/`, used by the review with tests of RA (e), come in their own PR.

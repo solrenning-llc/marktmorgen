@@ -1145,8 +1145,9 @@ try:
     checkf("a negative cost stops the run, its cost marked incomplete", lambda: (s["ended"], "negative cost" in (s["failure"] or ""), s["cost_complete"]), ("failed", True, False))
     # Gemini, MÉDIO: a cost that makes the sum overflow is refused, and the record stays valid JSON.
     s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 1e308}, {"text": final_full, "cost": 1e308}], "n5526g")
-    checkf("a cost that makes the sum overflow stops the run, its cost marked incomplete and finite",
-           lambda: (s["ended"], "overflow" in (s["failure"] or ""), s["cost_complete"], json.loads(open(os.path.join(out, "n5526g-run.json")).read(), parse_constant=lambda c: c)["cost"] == 1e308), ("failed", True, False, True))
+    # Since #5529, such a cost is out of any real range, and stops the run at its first call.
+    checkf("a cost that would make the sum overflow stops the run, its cost marked incomplete and finite",
+           lambda: (s["ended"], "real range" in (s["failure"] or ""), s["cost_complete"], json.loads(open(os.path.join(out, "n5526g-run.json")).read(), parse_constant=lambda c: c)["cost"] == 0), ("failed", True, False, True))
     # Gemini, MÉDIO: the body of an HTTP error is read up to 600 bytes, never whole.
     class Big(io.BytesIO):
         asked = []
@@ -1223,6 +1224,58 @@ try:
     neg = [b'data: {"id":"gen-n","model":"m","provider":"p","choices":[{"delta":{"content":"' + final_full.encode().replace(b"\n", b"\\n") + b'"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"cost":-1e-400}}\n', b"data: [DONE]\n"]
     r_, got = over_network([neg], lambda r: r.call(1))
     checkf("a tiny negative cost in the stream is read as negative", lambda: (r_.cost_unknown, "negative cost" in (got or "")), (True, True))
+
+    print("corrections of the full reviews of #5529 (each check failed on the code before it)")
+    # Terra A1: a record the disk refuses is printed whole, and the run says run.json is incomplete.
+    real_open = builtins.open
+    def full_disk_record(path, mode="r", *x, **k):
+        if str(path).endswith("n5529a-run.json") and "w" in mode: raise OSError(28, "No space left on device")
+        return real_open(path, mode, *x, **k)
+    fake = os.path.join(tmp, "n5529a-fake.json"); json.dump([{"text": final_full, "cost": 0.01}], open(fake, "w"))
+    printed = io.StringIO(); review.open = full_disk_record
+    try:
+        with contextlib.redirect_stdout(printed):
+            err = try_(lambda: review.main(["full", "--head", head] + common + ["--out", os.path.join(tmp, "out"), "--label", "n5529a", "--fake", fake]))
+    finally: del review.open
+    rec = printed.getvalue().split("-run.json):\n", 1)[-1]
+    checkf("a record the disk refuses is printed whole, and the run says run.json is incomplete",
+           lambda: ("is incomplete" in str(err), json.loads(rec[:rec.rindex("}") + 1])["label"]), (True, "n5529a"))
+    # Terra A2: an error event that brings an id and a cost keeps them.
+    r_, got = over_network([[line_({"id": "gen-e", "model": "m", "provider": "p", "usage": {"cost": 0.05}, "error": {"code": 429, "message": "x"}})]], lambda r: raises(lambda: r.call(1)))
+    checkf("an error event that brings an id and a cost keeps them, the cost complete", lambda: ("gen-e" in r_.gens, r_.tot["cost"], r_.cost_unknown), (True, 0.05, False))
+    # Terra A3: a large file is copied in parts, never held whole in memory.
+    repo5529m = os.path.join(tmp, "repo5529m"); os.makedirs(repo5529m)
+    g9 = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a], cwd=repo5529m, check=True, capture_output=True, text=True).stdout.strip()
+    g9("init", "-q"); big = os.urandom(8 << 20); real_open(os.path.join(repo5529m, "big.bin"), "wb").write(big); real_open(os.path.join(repo5529m, "s.txt"), "w").write("x\n")
+    g9("add", "."); g9("commit", "-q", "-m", "c"); c9 = g9("rev-parse", "HEAD")
+    import tracemalloc
+    tracemalloc.start(); t9 = os.path.join(tmp, "trees5529"); review.make_trees(repo5529m, c9, c9, t9); peak = tracemalloc.get_traced_memory()[1]; tracemalloc.stop()
+    checkf("a large file is copied whole, in parts, never held in memory", lambda: (real_open(os.path.join(t9, "head/big.bin"), "rb").read() == big, real_open(os.path.join(t9, "base/s.txt")).read(), peak < (4 << 20)), (True, "x\n", True))
+    # Terra A4: a later usage with only token counts keeps the cost already read.
+    r_, got = over_network([[line_({"id": "gen-u", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
+                             line_({"usage": {"cost": 0.01}}), line_({"usage": {"prompt_tokens": 5}}), b"data: [DONE]\n"]], lambda r: r.call(1))
+    checkf("a later usage with only token counts keeps the cost already read", lambda: (r_.tot["cost"], r_.tot["prompt_tokens"], r_.cost_unknown), (0.01, 5, False))
+    # Terra A5: a cost past 85% by less than the default decimal precision still sends the notice.
+    s = run(["full", "--head", head] + [a if a != "1" else "0.29" for a in common], [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": "0.24650000000000000000000000001"}, {"text": final_full, "cost": 0.01}], "n5529e")
+    checkf("a cost past 85% by less than the default decimal precision sends the notice", lambda: s["ended"], "budget")
+    # Terra A6: token counts that are not whole numbers are not summed, so the record holds no infinity.
+    tok = [line_({"id": "gen-t", "model": "m", "provider": "p", "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}),
+           line_({"usage": {"prompt_tokens": 1e308, "cost": 0.01}}), b"data: [DONE]\n"]
+    r_, got = over_network([list(tok), list(tok)], lambda r: (r.call(1), r.call(2)))
+    checkf("token counts of 1e308 twice leave the totals finite, and the record valid JSON", lambda: json.dumps(r_.tot, allow_nan=False) and r_.tot["prompt_tokens"], 0)
+    # Terra A7: the published cost is the exact sum.
+    s = run(["full", "--head", head] + common, [{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": "0.1"}, {"text": final_full, "cost": "0.2"}], "n5529g")
+    paths = publish.build(os.path.join(tmp, "out"), "n5529g", "GPT-6.1 Terra (OpenAI)", "Claude 2")
+    checkf("the published cost is the exact sum, 0.1 + 0.2 = 0.3", lambda: "| Custo | US$ 0.3 |" in real_open(paths[-1], encoding="utf-8").read(), True)
+    # Gemini A8: a file named like the base commit does not make the diff ambiguous.
+    repo5529d = os.path.join(tmp, "repo5529d"); os.makedirs(repo5529d)
+    g8 = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a], cwd=repo5529d, check=True, capture_output=True, text=True).stdout.strip()
+    g8("init", "-q"); real_open(os.path.join(repo5529d, "a.txt"), "w").write("a\n"); g8("add", "."); g8("commit", "-q", "-m", "base"); b8 = g8("rev-parse", "HEAD")
+    real_open(os.path.join(repo5529d, b8), "w").write("named like the base\n"); g8("add", "."); g8("commit", "-q", "-m", "head"); h8 = g8("rev-parse", "HEAD")
+    checkf("a file named like the base commit does not make the diff ambiguous", lambda: f"b/{b8}" in review.diff(repo5529d, b8, h8), True)
+    # Gemini A9: a reply of only spaces before a refusal was generation data: its cost is unknown.
+    r_, got = over_network([[line_({"choices": [{"delta": {"content": " "}}]}), line_({"error": {"code": 429, "message": "x"}})]], lambda r: raises(lambda: r.call(1)))
+    checkf("a reply of only spaces before a refusal leaves the cost unknown", lambda: (r_.cost_unknown, "unknown" in (got or "")), (True, True))
 
     print("the arguments")
     err = io.StringIO()

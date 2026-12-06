@@ -74,6 +74,8 @@ PROGRAM_SHA256 = sha256(globals()["_PROGRAM_BYTES"] if "_PROGRAM_BYTES" in globa
 whole = lambda t: t.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 GIT = shutil.which("git") or "git"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree: no .gitattributes in it
+# The context the costs are summed in: precise enough for every cost within its range (account), and any rounding is an error.
+EXACT = decimal.Context(prec=300, traps=[decimal.Inexact, decimal.Rounded, decimal.InvalidOperation, decimal.Overflow])
 
 
 class Permanent(Exception): pass
@@ -108,7 +110,7 @@ def diff(repo, a, b):
     raw = subprocess.run([GIT, "--no-replace-objects", "-c", "core.attributesFile=/dev/null", "-c", f"core.bigFileThreshold={2**63 - 1}",
                           f"--attr-source={EMPTY_TREE}", "diff",
                           "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=none", "--submodule=short",
-                          "--src-prefix=a/", "--dst-prefix=b/", a, b],
+                          "--src-prefix=a/", "--dst-prefix=b/", a, b, "--"],
                          cwd=repo, capture_output=True, check=True,
                          env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}).stdout
     try: return raw.decode("utf-8")
@@ -161,22 +163,38 @@ def write_tree(repo, sha, target, created=None):
         if os.path.isabs(path) or not full.startswith(root + os.sep) or ".git" in path.split("/"): raise ValueError(f"unsafe path in the tree: {path!r}")
         entries.append((mode, kind, obj, path))
     blobs = [e for e in entries if e[1] == "blob"]
-    data = subprocess.run(["git", "--no-replace-objects", "cat-file", "--batch"], cwd=repo, input=b"".join(e[2].encode() + b"\n" for e in blobs),
-                          capture_output=True, check=True).stdout
-    pos, links = 0, []
-    for mode, kind, obj, path in entries:
-        full = os.path.join(root, path)
-        os.makedirs(os.path.dirname(full), exist_ok=True)
-        if kind == "commit":
-            os.makedirs(full, exist_ok=True); continue
-        nl = data.index(b"\n", pos)
-        got, _, size = data[pos:nl].decode().split(" ")
-        assert got == obj, "git cat-file answered out of order"
-        body = data[nl + 1:nl + 1 + int(size)]; pos = nl + 1 + int(size) + 1
-        if mode == "120000":
-            links.append((path, body.decode("utf-8", "surrogateescape"))); continue
-        with open(full, "wb") as f: f.write(body)
-        os.chmod(full, 0o755 if mode == "100755" else 0o644)
+    # Each blob is read from git and written in parts, so a large file takes no more memory than a part (#5529, Terra).
+    # The names go to git from a thread of their own, so neither side waits on a full pipe.
+    p = subprocess.Popen(["git", "--no-replace-objects", "cat-file", "--batch"], cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    def feed():
+        try:
+            for e in blobs: p.stdin.write(e[2].encode() + b"\n")
+            p.stdin.close()
+        except OSError: pass
+    feeder = threading.Thread(target=feed, daemon=True); feeder.start()
+    links = []
+    try:
+        for mode, kind, obj, path in entries:
+            full = os.path.join(root, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            if kind == "commit":
+                os.makedirs(full, exist_ok=True); continue
+            got, _, size = p.stdout.readline().decode().split(" ")
+            assert got == obj, "git cat-file answered out of order"
+            left = int(size)
+            if mode == "120000":
+                links.append((path, p.stdout.read(left).decode("utf-8", "surrogateescape"))); p.stdout.read(1); continue
+            with open(full, "wb") as f:
+                while left:
+                    part = p.stdout.read(min(left, 1 << 20))
+                    if not part: raise ValueError("git cat-file ended before the blob did")
+                    f.write(part); left -= len(part)
+            p.stdout.read(1)
+            os.chmod(full, 0o755 if mode == "100755" else 0o644)
+    except BaseException:
+        p.kill(); p.wait(); feeder.join(); p.stdout.close(); raise
+    p.wait(); feeder.join(); p.stdout.close()
+    if p.returncode: raise subprocess.CalledProcessError(p.returncode, "git cat-file --batch")
     # Links are made after every file, and checked once all of them exist, so neither a file written through a link nor
     # a chain of links can lead out of the tree.
     for path, link in links:
@@ -530,7 +548,7 @@ class Run:
     @staticmethod
     def has_data(r):
         """Whether a reply brought any generation data: then it was, or may have been, paid for."""
-        return bool(r["text"].strip() or r["calls"] or r["gen"] or r["usage"] or r["reasoning"] or r["served"] or r["provider"] or r["finish"])
+        return bool(r["text"] or r["calls"] or r["gen"] or r["usage"] or r["reasoning"] or r["served"] or r["provider"] or r["finish"])
 
     def _call(self, tool_choice=None, r=None):
         # The reply is filled in r as it arrives, so the caller keeps what came even when the stream breaks.
@@ -579,20 +597,24 @@ class Run:
                 try: d = json.loads(line[5:])
                 except ValueError: d = None
                 if not isinstance(d, dict): fill(); raise ValueError(f"unreadable stream line: {line[:200]}")
+                # A field sent as null keeps what was already read. It is read before an error in the same event is
+                # handled, so an error that comes with an id or a cost keeps them (#5529, Terra).
+                r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
+                if d.get("usage"):
+                    u = d["usage"]
+                    # A later usage adds to the earlier one: one with only token counts keeps the cost already read (#5529, Terra).
+                    r["usage"] = {**r["usage"], **u} if isinstance(u, dict) and isinstance(r["usage"], dict) else u
+                    if not isinstance(u, dict) or "cost" in u:
+                        # The cost as the API wrote it, read again in decimal: a float would round it, and a tiny negative
+                        # cost would become -0.0 (#5526, Terra A1, A7 and N19).
+                        c = (json.loads(line[5:], parse_float=decimal.Decimal).get("usage") or {}).get("cost")
+                        r["cost_exact"] = c if isinstance(c, (decimal.Decimal, int)) and not isinstance(c, bool) else None
                 if d.get("error") is not None:   # "error": null is no error
                     err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
                     msg = f"API error in stream: {json.dumps(err)[:400]}"
                     fill()
                     if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
                     raise RuntimeError(msg)
-                # A field sent as null keeps what was already read.
-                r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
-                if d.get("usage"):
-                    r["usage"] = d["usage"]
-                    # The cost as the API wrote it, read again in decimal: a float would round it, and a tiny negative
-                    # cost would become -0.0 (#5526, Terra A1, A7 and N19).
-                    c = (json.loads(line[5:], parse_float=decimal.Decimal).get("usage") or {}).get("cost")
-                    r["cost_exact"] = c if isinstance(c, (decimal.Decimal, int)) and not isinstance(c, bool) else None
                 for ch in d.get("choices") or []:
                     r["finish"] = ch.get("finish_reason") or r["finish"]
                     delta = ch.get("delta") or {}
@@ -642,7 +664,7 @@ class Run:
         if r["text"].strip() and (not r["calls"] or tool_choice == "none"): self.last_text, self.last_in_messages = r["text"], False
         for k in ("prompt_tokens", "completion_tokens"):
             v = usage.get(k)
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v): self.tot[k] += v
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 0: self.tot[k] += v   # never a float: 1e308 twice is infinity
         cost = usage.get("cost")
         try:
             # A reply accepted by the server that brought no generation data at all (no text, call, id, usage,
@@ -662,11 +684,14 @@ class Run:
             if cost < 0 or exact < 0:
                 self.cost_unknown = True
                 raise SystemExit("FAILED: the reply's usage has a negative cost: the spending cap cannot be applied")
-            # A sum that would pass the largest float is no sum either (#5526, Gemini).
-            if not math.isfinite(self.tot["cost"] + float(cost)):
+            # The sum is exact (EXACT traps any rounding), so a cost is kept within a range the API's costs never leave:
+            # at most 100 decimal places and below US$ 10**15, so no sum of them can overflow either (#5526, Gemini). Out of
+            # it, it is no cost (#5529, Terra).
+            exact = decimal.Decimal(exact)
+            if exact and (exact.as_tuple().exponent < -100 or exact.adjusted() >= 15):
                 self.cost_unknown = True
-                raise SystemExit("FAILED: the reply's cost makes the sum overflow: the spending cap cannot be applied")
-            self.tot["cost"] += float(cost); self.spent += decimal.Decimal(exact)
+                raise SystemExit("FAILED: the reply's cost is out of any real range: the spending cap cannot be applied")
+            self.tot["cost"] += float(cost); self.spent = EXACT.add(self.spent, exact)
             r["costed"] = True
         finally:
             # The partial text and calls of a cut reply are kept here, marked as dropped: never taken for an answer.
@@ -803,7 +828,7 @@ class Run:
         while True:
             turn = self.turn = self.turn + 1
             # "Passed 85%" (RA (c)), summed and compared in decimal, so no float rounding moves it (#5526, Terra A7).
-            by_budget = self.spent > decimal.Decimal("0.85") * decimal.Decimal(repr(float(a.budget)))
+            by_budget = self.spent > EXACT.multiply(decimal.Decimal("0.85"), decimal.Decimal(repr(float(a.budget))))
             by_turns = turn >= a.max_turns
             last = by_budget or by_turns
             if last:
@@ -1008,9 +1033,16 @@ def main(argv=None):
                    "nudges": nudges, "failure": failure, "secs": int(time.time() - start), "format": fmt, "verdict": verdict,
                    "findings": findings, "preexisting": preexisting, "answer_sha256": sha256(final), "request_sha256": sha256(request),
                    "program_sha256": PROGRAM_SHA256, "program_changed_during_run": program_now != PROGRAM_SHA256, "fake": bool(a.fake),
-                   "generations": run.gens, **run.tot, "cost_complete": not run.cost_unknown,
+                   "generations": run.gens, **run.tot, "cost_exact": format(run.spent, "f"), "cost_complete": not run.cost_unknown,
                    **({"answer_text": answer_kept} if answer_kept is not None else {})}
-        with open(out + "-run.json", "w", encoding="utf-8") as f: json.dump(summary, f, indent=1)
+        # The record is made whole before it is written. If the disk refuses it (a full disk), the whole record is
+        # printed, so it can be saved by hand as <label>-run.json and published (#5529, Terra).
+        record = json.dumps(summary, indent=1, allow_nan=False)
+        try:
+            with open(out + "-run.json", "w", encoding="utf-8") as f: f.write(record)
+        except OSError as e:
+            print("RECORD (save as " + os.path.basename(out) + "-run.json):\n" + record)
+            raise SystemExit(f"FAILED: {out}-run.json could not be written ({e}): it is incomplete; the whole record was printed above")
         print(json.dumps({k: summary[k] for k in ("label", "turns", "ended", "secs", "format", "verdict", "findings", "preexisting", "cost")}))
     finally:
         if old_sigint is not None: signal.signal(signal.SIGINT, old_sigint)

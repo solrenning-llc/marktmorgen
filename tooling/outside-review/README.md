@@ -10,7 +10,9 @@ so a file with a NUL byte is shown as `Binary files ... differ` and a text file 
 shown as U+FFFD, with a note at the end of the diff. A repository whose own `info/attributes` sets any attribute is
 refused; one with only blank lines and comments there is not. Every submodule change is shown, whatever the repository's
 settings say, and no replacement object (`git replace`) is ever followed, in the diffs or in the copies: both are of the
-commits named. In the copies, a submodule is an empty folder: its change is seen only in the diff.
+commits named. In the copies, a submodule is an empty folder: its change is seen only in the diff. A file named like
+a commit never makes the diff ambiguous. Each file is copied from git in parts, so a large file takes no more memory
+than a part.
 
 The tool `search` returns every matching line, as `<file>:<line number>:<text>`, up to the size limit, and then says it
 was cut. It reads the output of `git grep` as bytes, a piece at a time, and stops `git grep` at the size limit or after
@@ -100,10 +102,12 @@ The reviewed head is the head of this reviewer's last run that counted (DC, "Qua
 A run needs both ceilings, `--budget` (a finite number of US dollars) and `--max-turns`. A turn is a request sent, and no
 request is ever sent again (below). Before each call, the program sends the limit
 notice of `docs/outside-review-api-limit-notices.md` if more than 85% of the budget is spent (summed and compared in
-decimal, each cost read as the API wrote it, so no rounding moves it) or if this is the last turn.
+decimal, each cost read as the API wrote it, with no rounding at all, so none moves it) or if this is the last turn.
 The run is then recorded as cut by `budget` or by `turns`. A reply cut by its length that came with tool calls, on any
 turn, the concluding one included, ends the run there, recorded as cut by `tokens`: its calls, which may be cut too, are never run. A negative cost, however tiny, is no cost:
-the run stops, its cost marked possibly incomplete, as when a cost would make the sum overflow. The body of an HTTP
+the run stops, its cost marked possibly incomplete, as for a cost with more than 100 decimal places or of US$ 10^15
+or more, which no real cost has. A later usage with only token counts keeps the cost already read, and an error that
+comes with an id or a cost keeps them. Token counts are summed only as whole numbers. The body of an HTTP
 error is read up to 600 bytes, never whole. If the model still calls a tool after the notice, the calls
 are refused, and one more call is sent with no tools, which counts as one more turn.
 
@@ -130,12 +134,13 @@ is already there, the run is refused, and a new run takes a new `--label`.
 - `<label>-messages.json`: the whole conversation.
 - `<label>-log.jsonl`: one line per call, with the API's call identifiers, the usage and, for a cut reply, what it dropped.
 - `<label>-run.json`: the record, with the SHA-256 of the request, the answer and the program, the cost and how the run
-  ended. It is written whatever happens to the other files: if one of them cannot be created (another process put a
+  ended, and the exact sum of the costs in `cost_exact`, which `publish.py` publishes. It is written whatever happens to the other files: if one of them cannot be created (another process put a
   file there after the run's check, or the disk is full), the record names it in `failure`, and if it is the answer
   file, the record holds the answer in `answer_text`, which `publish.py` then publishes; a file already there is never
   written over.
 
-A log that cannot be closed (its last lines could not be written: a full disk) does not stop the record either: the
+If the record itself cannot be written (a full disk), the whole record is printed, to be saved by hand as
+`<label>-run.json`, and the run fails saying the file is incomplete. A log that cannot be closed (its last lines could not be written: a full disk) does not stop the record either: the
 trees are removed, the record is written, and `failure` says the log may lack its last lines.
 
 A run that failed (an API error, a refused key, empty replies, an unexpected error) still writes its record, with

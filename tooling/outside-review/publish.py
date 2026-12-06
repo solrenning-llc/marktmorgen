@@ -54,7 +54,9 @@ def build(out, label, who, publisher):
         *([("Falha", run["failure"])] if run.get("failure") and answer.strip() else []),
         ("Tetos da execução", f"US$ {run.get('budget')}; {run.get('max_turns')} turnos"),
         # A call whose cost was never read (a reply with no cost, a request that broke) makes the sum a lower bound.
-        ("Custo", (f"US$ {usd(cost)}" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else str(cost))
+        # The exact sum, as the program summed it in decimal (#5529, Terra: 0.1 + 0.2 is 0.3, not 0.30000000000000004).
+        ("Custo", (f"US$ {run['cost_exact']}" if isinstance(run.get("cost_exact"), str)
+                   else f"US$ {usd(cost)}" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else str(cost))
                   + ("" if run.get("cost_complete", True) else " conhecidos; a soma pode não ter o custo de pelo menos uma chamada, que não foi lido")),
         ("Novo pedido de formato", str(len(run.get("asked_again") or []))),
         ("Identificadores das chamadas na API", "<br>".join(f"`{g}`" for g in run.get("generations") or []) or "-"),

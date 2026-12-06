@@ -618,6 +618,10 @@ class Run:
             # Rehearsal: the next canned reply, with no network call and no cost beyond the canned one.
             if not self.fake: raise SystemExit("FAILED: the canned replies ran out")
             f = self.fake.pop(0)
+            # A canned end reason is held to the rule of the API's (#5533, Terra N17): a text of at most MAX_META_CHARS.
+            fin = f.get("finish", "stop")
+            if fin is not None and not (isinstance(fin, str) and len(fin) <= MAX_META_CHARS):
+                raise RuntimeError(f"the canned reply has a finish_reason that is not a text of at most {MAX_META_CHARS} characters")
             if f.get("raise"):
                 # A rehearsed broken stream: what arrived before the break, then the error.
                 r.update({k: v for k, v in f.get("partial", {}).items()})
@@ -686,19 +690,6 @@ class Run:
                 # different end reasons) fails the call, but only after the rest of its event is read: its text and calls
                 # then go to the log of the cut reply, as dropped, and are never taken for an answer (#5533, Terra N7).
                 fail = f"the API sent a {' and a '.join(odd)} that is not a text of at most {MAX_META_CHARS} characters" if odd else None
-                if not fail and d.get("error") is not None:   # "error": null is no error
-                    err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
-                    msg = f"API error in stream: {json.dumps(err)[:400]}"
-                    # An error that comes with generation data (text, a call, reasoning or an end reason in the same event)
-                    # came after a generation started, which may have been billed: the call counts as one that brought
-                    # data, so its cost is unknown unless it came (#5533, Terra).
-                    # Generation data is what a reply would keep: a non-empty text, a call, reasoning or an end reason; an
-                    # empty one brings nothing, as everywhere else (#5533, Gemini 4 Neon N2).
-                    if any(text_of(ch.get("finish_reason")) or (isinstance(ch.get("delta"), dict) and any(ch["delta"].get(k) for k in ("content", "tool_calls", "reasoning_details")))
-                           for ch in choices): r["meta"] = True
-                    fill()
-                    if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
-                    raise RuntimeError(msg)
                 for ch in d.get("choices") or []:
                     # One that is not a text failed the call above. A second end reason that differs from the first (a
                     # content filter, then "stop") is no end this program can trust: the call fails, so a reply cut short
@@ -708,6 +699,9 @@ class Run:
                     else: r["finish"] = f or r["finish"]
                     delta = ch.get("delta") or {}
                     r["text"] += delta.get("content") or ""
+                    # Any other non-empty field of the piece (reasoning sent as plain text, a refusal, a field this program
+                    # does not keep) is generation data too: the reply may have been paid for (#5533, Terra A2).
+                    if any(v for k, v in delta.items() if k not in ("role", "content")): r["meta"] = True
                     # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces, kept
                     # in the order they came. A piece joins the last block of its index only when its type and id do
                     # not differ from that block's; otherwise it starts a new block. A field sent as null is skipped.
@@ -740,6 +734,16 @@ class Run:
                         slot["args"] += fn.get("arguments") or ""
                     fill()
                 if fail: fill(); raise RuntimeError(fail)
+                # An error is handled only after the whole event was read, so what came with it (text, calls, reasoning,
+                # an end reason) is in the reply: a refusal that came with generation data counts as a reply that brought
+                # data, its cost unknown unless it came, and its text and calls reach the log as dropped (#5533, Terra
+                # A2 and A6). An empty text, call or end reason brings nothing (#5533, Gemini 4 Neon N2).
+                if d.get("error") is not None:   # "error": null is no error
+                    err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
+                    msg = f"API error in stream: {json.dumps(err)[:400]}"
+                    fill()
+                    if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
+                    raise RuntimeError(msg)
 
     def account(self, r, turn, tool_choice, note=None, dropped=None):
         # What the call brought is recorded first (its id, who served it, the answer, the cost), and the log line last,

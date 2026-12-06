@@ -190,9 +190,11 @@ NaN, or a text the record could keep only cut) is no reply the program can recor
 generation data, so its cost is unknown unless it was read. So a call identifier is never published cut short. An empty text brings nothing, as null.
 An end reason that differs from an earlier one in the same reply (a content filter, then `stop`) fails the call the same
 way: a reply cut short is never taken for a whole one. In both cases, the rest of that event (its text and calls) is read
-first, so it goes to the log as dropped, like the rest of a cut reply. An error in the stream that comes with generation data in the same
-event (text, a call, reasoning or an end reason) came after a generation started: the call counts as one that brought
-data, so its cost is unknown unless it came. A call's identifier, its answer, if it brought one, and its cost are
+first, so it goes to the log as dropped, like the rest of a cut reply. An error in the stream is handled only after its whole event is
+read: one that comes with generation data in the same event (text, a call, reasoning, an end reason, or any other
+non-empty field of the piece but its role) came after a generation started, so the call counts as one that brought data,
+its cost unknown unless it came, and its text and calls go to the log as dropped. A rehearsal's canned end reason is held
+to the same rule: one that is not a text of at most 300 characters fails the rehearsal. A call's identifier, its answer, if it brought one, and its cost are
 recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none
 of those, and the run stops there. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
 record is of the code that ran; a file that changed, before that read, to a version that would not record this is refused.

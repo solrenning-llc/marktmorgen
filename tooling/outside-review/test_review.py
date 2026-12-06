@@ -1500,6 +1500,21 @@ try:
         r_, got = over_network([[line_({"choices": [ev], "error": {"code": 429, "message": "x"}})]], lambda r: raises(lambda: r.call(1)))
         checkf(f"a refusal with only empty choices {json.dumps(ev)} leaves the cost complete", lambda: (r_.cost_unknown, "429" in (got or "")), (False, True))
 
+    print("corrections of the second conferences of #5533 (each check failed on the code before it)")
+    # Terra A2, still open: reasoning sent as plain text in the delta, with a 429 in the same event, is generation data.
+    r_, got = over_network([[line_({"choices": [{"delta": {"reasoning": "thinking"}}], "error": {"code": 429, "message": "x"}})]], lambda r: raises(lambda: r.call(1)))
+    checkf("a refusal that comes with plain-text reasoning leaves the cost unknown", lambda: (r_.cost_unknown, "unknown" in (got or "")), (True, True))
+    # Terra A6, still open: an event with a second end reason and an error is read whole before the call fails.
+    r_, got = over_network([[line_({"id": "gen-a6", "model": "m", "provider": "p", "choices": [{"delta": {"content": "first"}, "finish_reason": "content_filter"}]}),
+                             line_({"choices": [{"delta": {"content": " lost text"}, "finish_reason": "stop"}], "error": {"code": 429, "message": "x"}})]],
+                           lambda r: raises(lambda: r.call(1)))
+    checkf("an event with an error and a second end reason reaches the log as dropped, its cost unknown",
+           lambda: ("first lost text" in r_.log.getvalue() and '"dropped"' in r_.log.getvalue(), r_.cost_unknown), (True, True))
+    # Terra N17: a canned end reason longer than 300 characters is held to the API's rule: the rehearsal fails.
+    s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01, "finish": "x" * 301}], "n5533n17"))
+    checkf("a canned end reason longer than 300 characters fails the rehearsal, and is never recorded cut",
+           lambda: (s["ended"], "finish_reason that is not a text of at most 300 characters" in (s.get("failure") or ""), s["finish"]), ("failed", True, None))
+
     print("the arguments")
     err = io.StringIO()
     with contextlib.redirect_stderr(err):

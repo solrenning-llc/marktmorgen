@@ -63,6 +63,7 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 CUT_ROUND = "\n[cut at this round's reading limit: the rest was not returned; ask for it again in the next round]"
+INVALID_END = "(an end reason that is not a text)"   # never a normal end: the reply's end is not known
 NORMAL_ENDS = ("stop", "tool_calls", "length")   # the end reasons of a reply that ended normally, or was cut by its length;
 # a reply with no end reason (a stream that ended with its end mark but none) did not end normally either
 sha256 = lambda b: hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
@@ -332,7 +333,7 @@ class Tools:
                     kept[count] = got; held += len(got[0]) + len(str(count)) + 2
         e = min(count, want)
         if e < s: return f"{path} has {count} lines; lines {s}-{e} is an empty range"
-        out, used, last, bad = [], 0, s - 1, []
+        out, used, last, bad, bad_cut = [], 0, s - 1, [], False
         for i in range(s, e + 1):
             if i not in kept: break   # past the bytes kept: more than the size limit, so the note says where to go on
             raw, cut = kept[i]
@@ -343,12 +344,12 @@ class Tools:
             row, odd = _shown(row[:MAX_TOOL_CHARS])
             # The note names every such line: a read stops before the line that would make them more than it names, and
             # says where to go on (#5531, Terra).
-            if odd and len(bad) == NOTE_LINES: break
+            if odd and len(bad) == NOTE_LINES: bad_cut = True; break
             if odd: bad.append(i)
             if long: row += f" [line {i} cut at 60,000 characters: read it in parts with start_line={i} and line_part=1, 2, ...]"
             out.append(row); used += len(row) + 1; last = i
         note = "" if last == e else (f"\n[cut at the size limit: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]"
-                                     if len(bad) < NOTE_LINES else
+                                     if not bad_cut else
                                      f"\n[cut after {NOTE_LINES} lines with bytes that are not UTF-8: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]")
         if last == e and e < count and not end_line: note = f"\n[the file continues: {count - e} more lines, from start_line={e + 1}]"
         # The note on bytes that are not UTF-8 comes right after the first line, so a cut at the round's limit, which
@@ -591,12 +592,13 @@ class Run:
 
     @staticmethod
     def new_reply():
-        return {"text": "", "calls": [], "usage": {}, "cost_exact": None, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None}
+        return {"text": "", "calls": [], "usage": {}, "cost_exact": None, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None, "meta": False}
 
     @staticmethod
     def has_data(r):
         """Whether a reply brought any generation data: then it was, or may have been, paid for."""
-        return bool(r["text"] or r["calls"] or r["gen"] or r["usage"] or r["reasoning"] or r["served"] or r["provider"] or r["finish"])
+        # A model, provider or id that came but could not be kept (not a text) counts too (#5531, Terra N5).
+        return bool(r["text"] or r["calls"] or r["gen"] or r["usage"] or r["reasoning"] or r["served"] or r["provider"] or r["finish"] or r.get("meta"))
 
     def _call(self, tool_choice=None, r=None):
         # The reply is filled in r as it arrives, so the caller keeps what came even when the stream breaks.
@@ -650,6 +652,8 @@ class Run:
                 # Only a text is taken as the model, the provider or the id: a number (1e309 is infinity) would stop the record (#5531, Terra).
                 text_of = lambda v: v if isinstance(v, str) and v else None
                 r["served"] = text_of(d.get("model")) or r["served"]; r["provider"] = text_of(d.get("provider")) or r["provider"]; r["gen"] = text_of(d.get("id")) or r["gen"]
+                # One that came but is not a text is not kept, and still says the call brought data, so it may have been paid for (#5531, Terra N5).
+                if any(d.get(k) is not None for k in ("model", "provider", "id")): r["meta"] = True
                 if d.get("usage"):
                     u = d["usage"]
                     # A later usage adds to the earlier one: one with only token counts keeps the cost already read (#5529, Terra).
@@ -666,7 +670,9 @@ class Run:
                     if isinstance(code, int) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
                     raise RuntimeError(msg)
                 for ch in d.get("choices") or []:
-                    r["finish"] = text_of(ch.get("finish_reason")) or r["finish"]
+                    # An end reason that came but is not a text is no normal end, and the earlier one is not kept for it (#5531, Terra N6).
+                    fr = ch.get("finish_reason")
+                    if fr is not None and fr != "": r["finish"] = text_of(fr) or INVALID_END   # "" brings no reason, as null
                     delta = ch.get("delta") or {}
                     r["text"] += delta.get("content") or ""
                     # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces, kept

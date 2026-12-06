@@ -26,7 +26,7 @@ characters (so at most 50,003 bytes), and every character is shown once. Both to
 does, and show every byte before it: a CR is shown wherever it is, the CR of a CRLF line end included. In both, a byte
 that is not UTF-8 is shown as U+FFFD, and the result says where, so it is never mistaken for a U+FFFD written in the
 file: `read_file` says it right after the result's first line, naming every such line (a read stops before the 51st
-such line, and says where to go on), and `search` at the end of each matching line that has
+such line, and says where to go on; a read cut at the size limit says the size limit), and `search` at the end of each matching line that has
 one; so a cut at the turn's limit, which takes whole lines from the end, never takes the note and leaves the lines it is
 about. The results of the tools called in one turn, refusals included, are kept within that
 turn's limit: room is kept for a short refusal of each call after the one being answered; a result that would pass what
@@ -180,7 +180,9 @@ raised then. The requests and the JSON files of a run escape every character out
 reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as
 U+FFFD, so the answer can always be written. Only a text is taken from the API as the model, the provider, a call's
 identifier or an end reason, and any value in the record that JSON cannot hold is kept as its repr, so the record can
-always be written. A call's identifier, its answer, if it brought one, and its cost are
+always be written. A model, a provider or an identifier that came but is not a text is not kept, and still counts as
+generation data, so the call may have been paid for. An end reason that came but is not a text is recorded as `(an end
+reason that is not a text)`, never a normal end, and the end reason read before it is not kept. A call's identifier, its answer, if it brought one, and its cost are
 recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none
 of those, and the run stops there. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the
 record is of the code that ran; a file that changed, before that read, to a version that would not record this is refused.

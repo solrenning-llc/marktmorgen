@@ -1368,12 +1368,12 @@ try:
     inf = [b'data: {"id": 7, "model": 1e309, "provider": ["p"], "choices": [{"delta": {"content": "done"}, "finish_reason": 1e309}]}\n',
            line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
     r_, got = over_network([inf], lambda r: r.call(1))
-    checkf("a model, provider, id or end reason that is not a text is not taken", lambda: (r_.served, r_.provider, r_.gens, r_.finish), (None, None, [], None))
+    checkf("a model, provider, id or end reason that is not a text is not taken", lambda: (r_.served, r_.provider, r_.gens, r_.finish), (None, None, [], "(an end reason that is not a text)"))
     # Gemini 4 Neon: NaN, and a large list, from the API are not taken either, and the record still fits its room.
     nan = [b'data: {"id": NaN, "model": ' + json.dumps(["x" * 1000] * 40).encode() + b', "provider": Infinity, "choices": [{"delta": {"content": "done"}, "finish_reason": NaN}]}\n',
            line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
     r_, got = over_network([nan], lambda r: r.call(1))
-    checkf("NaN, Infinity and a large list from the API are not taken as the model, provider, id or end reason", lambda: (r_.served, r_.provider, r_.gens, r_.finish), (None, None, [], None))
+    checkf("NaN, Infinity and a large list from the API are not taken as the model, provider, id or end reason", lambda: (r_.served, r_.provider, r_.gens, r_.finish), (None, None, [], "(an end reason that is not a text)"))
     # Gemini 4 Neon: a run whose answer was left out is published even when a partial answer file is there, and its
     # failure is in the record.
     with real_open(os.path.join(tmp, "out", "n5529o-run.json"), encoding="utf-8") as f: rec = json.load(f)
@@ -1404,6 +1404,21 @@ try:
     checkf("read_file names every line with bytes that are not UTF-8, and stops before one it could not name",
            lambda: (" more]" in got.split("\n")[1], got.split("\n")[1].endswith("49, 50]"), "start_line=51" in got, "\n51\t" in got), (False, True, True, False))
     os.remove(os.path.join(trees, "head/bad52.txt"))
+
+    print("corrections of the first conferences of #5531 (each check failed on the code before it)")
+    # Terra N5: an id that is not a text, before a refusal, still says the call brought data: its cost is unknown.
+    r_, got = over_network([[line_({"id": 7}), line_({"error": {"code": 429, "message": "x"}})]], lambda r: raises(lambda: r.call(1)))
+    checkf("an id that is not a text, before a refusal, leaves the cost unknown", lambda: (r_.cost_unknown, "unknown" in (got or "")), (True, True))
+    # Terra N6: an end reason that is not a text, after "stop", is no normal end: the run does not end as natural.
+    s = live_run([[line_({"id": "gen-n6", "model": "m", "provider": "p", "choices": [{"delta": {"content": final_full}, "finish_reason": "stop"}]}),
+                   line_({"choices": [{"delta": {}, "finish_reason": 123}]}), line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]], "full5531n6")
+    checkf("an end reason that is not a text, after stop, never leaves the run ended as natural", lambda: (s["ended"] != "natural", s["finish"]), (True, "(an end reason that is not a text)"))
+    # Gemini 4 Neon N1: with 50 lines holding bytes that are not UTF-8 and a cut at the size limit, the note says the size limit.
+    real_open(os.path.join(trees, "head/bad50.txt"), "wb").write(b"\xff\n" * 50 + (b"y" * 400 + b"\n") * 300)
+    got = try_(lambda: t.read_file("head/bad50.txt"))
+    checkf("a read cut at the size limit after 50 lines with bytes that are not UTF-8 says the size limit",
+           lambda: ("[cut at the size limit:" in got, "[cut after 50 lines" in got), (True, False))
+    os.remove(os.path.join(trees, "head/bad50.txt"))
 
     print("the arguments")
     err = io.StringIO()

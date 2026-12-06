@@ -237,8 +237,10 @@ is("fourth to seventh rounds of #5518: a failing test is the reviewer's finding,
    ra.includes("sem que o revisor o atribua à correção ou ao que já existia"),
    ra.includes("a revisão completa, que não tem `revisado/`, faz a prova de RED só em base/;"),
    agents.includes("e, na conferência com testes de RA (e), cada item INDEFINIDO da Parte B, de um teste que falha);"),
-   agents.includes("a terceira acrescentou a essa contagem os itens INDEFINIDO dos testes que falham na conferência com testes.")],
-  [true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, false, true, true, true, true, false, true, true, true]);
+   agents.includes("a terceira acrescentou a essa contagem os itens INDEFINIDO dos testes que falham na conferência com testes."),
+   ra.includes("é achado do revisor, contado como segue (o ANTERIOR, como qualquer outro, segue DC (d) e não segura o PR)"),
+   ra.includes("vira issue e não segura o PR, DC (d)")],
+  [true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, false, true, true, true, true, false, true, true, true, true, false]);
 is("the full request: a test that could not run is also left unchecked in a CHANGES",
   fullTests.includes("um teste dos arquivos que o diff toca que você não conseguiu rodar em head/, ou o limite de leitura), o veredito também é CHANGES"), true);
 is("RA: where it counts, and for whom",

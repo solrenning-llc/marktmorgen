@@ -185,7 +185,7 @@ is("both requests with tests say that a run writing or copying any file in head/
    fullTests.includes("Ao rodar em base/ o teste do PR, não use write_files e copie para base/ só os arquivos de teste que o PR acrescenta ou muda"),
    conferenceTests.includes("Ao rodar em revisado/ ou em base/ um teste da correção, não use write_files e copie para lá só os arquivos de teste que a correção acrescenta ou muda")], [true, true, true, true]);
 is("the conference request: a failing test of the touched files holds the PR, with none of the cause analysis of #5517 (A7 to A9)",
-  [conferenceTests.includes("Um teste dos arquivos que a correção tocou que falha em head/ segura o PR. Rode o mesmo arquivo também em revisado/ e em base/, sem write_files nem copy_from_other_tree"),
+  [conferenceTests.includes("Um teste dos arquivos que a correção tocou que falha em head/ é achado seu, contado como abaixo (o ANTERIOR, como qualquer outro, não muda o veredito). Rode o mesmo arquivo também em revisado/ e em base/, sem write_files nem copy_from_other_tree"),
    conferenceTests.includes("na execução em head/, se um arquivo que a correção só acrescentou, e que fica na cópia, puder mudar esse resultado, a falha não prova o achado sem outra sonda."),
    conferenceTests.includes("(1) Se o teste existia no head revisado"),
    conferenceTests.includes("(2) A asserção sem correspondente no head revisado"),
@@ -193,7 +193,7 @@ is("the conference request: a failing test of the touched files holds the PR, wi
    conferenceTests.includes("Os arquivos que a correção só acrescentou ficam nas sondas"),
    conferenceTests.includes("ou a correção a criou ou a mudou")], [true, false, false, false, false, false, false]);
 is("first round of #5518: a failing test is compared with the reviewed head (A1), a test that does not run on the old code needs a probe (A2), an unrun test is not excused as missing access (A4), and RA (c) names the path of (e) (A6)",
-  [ra.includes("- na conferência com testes, um teste dos arquivos que a correção tocou que falha em head/ segura o PR: o revisor roda o mesmo arquivo também em `revisado/`"),
+  [ra.includes("- na conferência com testes, um teste dos arquivos que a correção tocou que falha em head/ é achado do revisor, contado como segue (o ANTERIOR, como qualquer outro, vira issue e não segura o PR, DC (d)): o revisor roda o mesmo arquivo também em `revisado/`"),
    fullTests.includes("Se o teste nem chega a rodar em base/ (por exemplo, porque importa o que o PR criou), esse erro não prova o defeito: mostre-o numa sonda à parte, escrita com write_files, ou diga que a prova ficou sem fazer; a prova de RED sem fazer deixa a revisão em CONFERIR, ou em CHANGES, se você achou defeito, com a prova que faltou nomeada."),
    conferenceTests.includes("Se o teste nem chega a rodar sem a correção (por exemplo, porque importa o que a correção criou), esse erro não prova o achado: mostre-o numa sonda à parte, escrita com write_files, ou diga que a prova ficou sem fazer; a prova sem fazer deixa a Parte B sem terminar."),
    fullTests.includes("Fora o teste que não rodou, dito acima, a falta de histórico do git e de acesso externo"),
@@ -211,10 +211,10 @@ is("third round of #5518: the conference has revisado/ for the comparison (A1), 
    ra.includes("que roda um arquivo de teste de head/ ou de base/ e, na conferência, também de `revisado/`, a cópia do head revisado:"),
    ra.includes("e do espaço da cópia (2 GiB), que inclui a saída do teste, da qual o revisor recebe o fim e, à parte, as linhas que indicam falha em toda a saída;"),
    ra.includes("os códigos de saída e o SHA-256 da saída que o revisor recebeu)"),
-   ra.includes("que na conferência segura o PR e só vai para a Parte B ou para \"FORA DA CORREÇÃO\" com prova, e, sem prova, é item INDEFINIDO da Parte B, contado em `INDEFINIDOS:` também na DC (g), sem a execução com arquivos escritos ou copiados, da sonda pedida quando o teste não chega a rodar no código antigo, da prova de RED sem fazer, que deixa a revisão em CONFERIR,"),
+   ra.includes("que na conferência é achado do revisor e só vai para a Parte B ou para \"FORA DA CORREÇÃO\" com prova, e, sem prova, é item INDEFINIDO da Parte B, contado em `INDEFINIDOS:` também na DC (g), sem a execução com arquivos escritos ou copiados, da sonda pedida quando o teste não chega a rodar no código antigo, da prova de RED sem fazer, que deixa a revisão em CONFERIR,"),
    ra.includes("o revisor passou a receber as linhas que indicam falha em toda a saída, a conferência ganhou a cópia `revisado/`,")], [true, true, false, true, true, true, true, true]);
 is("fourth to sixth rounds of #5518: a failing test holds the PR; the same name and result alone do not prove the scenario (A1, A14 of GPT-6.1 Terra); an unidentified check needs a probe or leaves Parte B unfinished (A9); a check already a finding keeps its situation (N13 of GPT-6.1 Terra, N15 of MiniMax M3.1 Flash); a proven new one is NOVOS and a proven old one is FORA (N14); ANTERIOR follows DC (c) (N15); a missing file is said (N16, N17); the INDEFINIDO item has its format and its count in DC (g) (N16, N18 of MiniMax M3.1 Flash); the RED run is not the comparison; revisado/ is named everywhere; the full review proves RED on base/ only",
-  [conferenceTests.includes("Um teste dos arquivos que a correção tocou que falha em head/ segura o PR. Rode o mesmo arquivo também em revisado/ e em base/, sem write_files nem copy_from_other_tree"),
+  [conferenceTests.includes("Um teste dos arquivos que a correção tocou que falha em head/ é achado seu, contado como abaixo (o ANTERIOR, como qualquer outro, não muda o veredito). Rode o mesmo arquivo também em revisado/ e em base/, sem write_files nem copy_from_other_tree"),
    conferenceTests.includes("se o arquivo não existe numa dessas cópias, diga isso, sem rodá-lo ali. O mesmo nome e o mesmo resultado não provam, sozinhos, o mesmo cenário."),
    conferenceTests.includes("mostre-a numa sonda; se nem assim conseguir identificá-la, a Parte B fica sem terminar."),
    conferenceTests.includes("Cada verificação que falha em head/ conta uma vez só: na Parte A, quando já é um achado seu, com a situação que ele tem agora;"),
@@ -228,7 +228,9 @@ is("fourth to sixth rounds of #5518: a failing test holds the PR; the same name 
    conferenceTests.includes("Ele não tem cópia na pasta de trabalho"),
    conferenceTests.includes("A cópia dele é revisado/: o repositório inteiro no head revisado, isto é, head/ com o DIFF DA CORREÇÃO desfeito."),
    conferenceTests.includes("com caminhos que começam por head/, revisado/ ou base/; para rodar código"),
-   ra.includes("- na conferência com testes, um teste dos arquivos que a correção tocou que falha em head/ segura o PR: o revisor roda o mesmo arquivo também em `revisado/` e em base/, quando existe ali,"),
+   ra.includes("o revisor roda o mesmo arquivo também em `revisado/` e em base/, quando existe ali,"),
+   ra.includes("que falha em head/ segura o PR"),
+   conferenceTests.includes("ele não é um defeito comprovadamente criado pela correção e não conta em NOVOS."),
    ra.includes("cada verificação que falha conta uma vez só: na Parte A, quando já é achado do revisor, com a situação que ele tem;"),
    ra.includes("e, quando não mostra nem uma coisa nem outra, como item INDEFINIDO da Parte B, contado em `INDEFINIDOS:` (DC (g));"),
    ra.includes("(a execução da prova de RED, com arquivos copiados, não vale)"),
@@ -236,7 +238,7 @@ is("fourth to sixth rounds of #5518: a failing test holds the PR; the same name 
    ra.includes("a revisão completa, que não tem `revisado/`, faz a prova de RED só em base/;"),
    agents.includes("e, na conferência com testes de RA (e), cada item INDEFINIDO da Parte B, de um teste que falha);"),
    agents.includes("a terceira acrescentou a essa contagem os itens INDEFINIDO dos testes que falham na conferência com testes.")],
-  [true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, true, true, true, false, true, true, true]);
+  [true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, false, true, true, true, true, false, true, true, true]);
 is("the full request: a test that could not run is also left unchecked in a CHANGES",
   fullTests.includes("um teste dos arquivos que o diff toca que você não conseguiu rodar em head/, ou o limite de leitura), o veredito também é CHANGES"), true);
 is("RA: where it counts, and for whom",
@@ -262,7 +264,7 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
   [FULL_TESTS, fullTests, "a2f9f9a2934fa8433383210300a690092ae0d10e76b8503049ec484a5a5b584f"],
-  [CONFERENCE_TESTS, conferenceTests, "a5c55e945363603f10017980d1179662bd7b394fc880e31d63497e70146e901a"],
+  [CONFERENCE_TESTS, conferenceTests, "38b25f52175eaba7a7a6e87f695d10ca1d96a49b06ee6f67ea18f9bf63d69cd6"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";

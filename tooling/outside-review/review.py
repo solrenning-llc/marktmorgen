@@ -66,7 +66,7 @@ REFUSED = "error: the reading limit of this review was reached; write the final 
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 CUT_ROUND = "\n[cut at this round's reading limit: the rest was not returned; ask for it again in the next round]"
 NORMAL_ENDS = ("stop", "tool_calls", "length")   # the end reasons of a reply that ended normally, or was cut by its length;
-# a reply with no end reason (a stream that ended with its end mark but none) did not end normally either
+# a reply with no end reason fails the call (_take_reply)
 sha256 = lambda b: hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
 # The program's SHA-256 is of the bytes that run (above); imported as a module, as the tests do, it is of the file read
 # at import. The file is read again at the end of a run: a file changed during the run is recorded as such.
@@ -636,19 +636,22 @@ OPENER = urllib.request.build_opener(NoRedirect)
 urllib.request.install_opener(OPENER)   # the program's requests go through urlopen, with this opener
 
 
-# The shape of the API's stream, as it was sent for both reviewers (GPT-6.1 Terra and Gemini 4 Neon, through OpenRouter) on
-# 06/12/2026, in replies with text, reasoning and one or three tool calls (#5536). Every key outside these sets, and every
-# value of another type, fails the call: a change in the API stops the reviews, visibly, until this program is changed to
-# read it, and never makes a reply be read wrong.
-EVENT_KEYS = {"id", "object", "created", "model", "provider", "choices", "service_tier", "system_fingerprint", "usage", "error"}
-EVENT_NEEDS = {"id", "object", "created", "model", "provider", "choices"}
-CHOICE_KEYS, CHOICE_NEEDS = {"index", "delta", "finish_reason", "native_finish_reason", "logprobs"}, {"index", "delta"}
-DELTA_KEYS = {"role", "content", "reasoning", "reasoning_details", "tool_calls", "refusal"}
+# The shape of the API's reply, as it was sent for both reviewers (GPT-6.1 Terra and Gemini 4 Neon, through OpenRouter) on
+# 06/12/2026, in replies with text, reasoning and tool calls, asked with "stream": false (#5536). The reply comes whole, as one
+# JSON object, after the blank lines the API sends to keep the connection open while the model works. Every key outside
+# these sets, and every value of another type, fails the call: a change in the API stops the reviews, visibly, until this
+# program is changed to read it, and never makes a reply be read wrong. A whole reply, read at once, has no pieces to join
+# and no order to keep, which a stream had.
+REPLY_KEYS = {"id", "object", "created", "model", "provider", "choices", "service_tier", "system_fingerprint", "usage"}
+REPLY_NEEDS = {"id", "object", "created", "model", "provider", "choices", "usage"}
+CHOICE_KEYS, CHOICE_NEEDS = {"index", "message", "finish_reason", "native_finish_reason", "logprobs"}, {"index", "message", "finish_reason"}
+MESSAGE_KEYS = {"role", "content", "reasoning", "reasoning_details", "tool_calls", "refusal"}
 DETAIL_KEYS = {"type", "text", "summary", "data", "signature", "format", "id", "index"}
 DETAIL_TYPES = {"reasoning.text", "reasoning.summary", "reasoning.encrypted"}
 CALL_KEYS, FUNCTION_KEYS = {"index", "id", "type", "function"}, {"name", "arguments"}
 USAGE_KEYS = {"prompt_tokens", "completion_tokens", "total_tokens", "cost", "is_byok", "prompt_tokens_details",
               "completion_tokens_details", "cost_details"}
+MAX_REPLY_BYTES = 50_000_000   # a whole reply: far above the largest one a call of at most max_tokens can bring
 
 
 def _no_constant(name):
@@ -664,8 +667,9 @@ def _one_each(pairs):
     return d
 
 
-# What a check of the stream's shape may raise, on any value the API may send: each is a reply this program does not read.
-SHAPE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, RecursionError)
+# What a check of the reply's shape may raise, on any value the API may send: each is a reply this program does not read.
+# decimal.Decimal raises an ArithmeticError (InvalidOperation) on a number like 1e99999999999999999999 (#5536, Gemini N8).
+SHAPE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, RecursionError, ArithmeticError)
 
 
 def _keys(where, d, allowed, needed=frozenset()):
@@ -688,141 +692,92 @@ def _whole(where, v, low=0):
     return v
 
 
-def _take_event(d, r, state):
-    """Checks one event of the stream whole, then takes it into the reply r; an event that is not in the stream's shape
-    fails before any of it is taken. An error event is checked and taken the same way, then fails the call with the API's
-    error, which a problem of shape in the same event never hides (#5536, Gemini 4 Neon)."""
-    if not isinstance(d, dict): raise ValueError("an event is not an object")
-    err = d.get("error")
-    if err is None: return _check_and_take(d, r, state)
-    try: _check_and_take(d, r, state); problem = ""
-    except SHAPE_ERRORS as e:
-        r["meta"] = r["incomplete"] = True; problem = f"; the same event is not in the stream's shape: {type(e).__name__}: {cut(str(e), 600)}"
+def _api_error(d, r):
+    """A reply that is the API's error. A refusal (a 429, or an error that will not change: 4xx other than 408) that comes
+    alone was given before any generation, so nothing was billed; any other error, or one that comes with anything else,
+    may come after a generation was started and billed, so its cost is unknown."""
+    err = d["error"]
     code = err.get("code") if isinstance(err, dict) else None
     try: shown = cut(json.dumps(err, default=str), 400)
     except SHAPE_ERRORS: shown = "(an error this program cannot show)"
-    msg = f"API error in stream: {shown}{problem}"
-    if isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 500 and code != 408: raise Permanent(msg)   # a refusal, 429 included
+    others = sorted(map(str, set(d) - {"error"}))
+    msg = f"API error: {shown}" + (f"; the reply also brought: {cut(', '.join(others), 200)}" if others else "")
+    if isinstance(code, int) and not isinstance(code, bool) and 400 <= code < 500 and code != 408 and not others: raise Permanent(msg)
+    r["meta"] = r["incomplete"] = True
     raise RuntimeError(msg)
 
 
-def _check_and_take(d, r, state):
-    err = d.get("error")
-    _keys("an event", d, EVENT_KEYS, set() if err is not None else EVENT_NEEDS)   # an error event may come bare
-    # The call's id, model and provider are the same in every event: another one is a reply of something else.
-    meta = {k: _text(f"the event's {k}", d.get(k), empty=False) for k in ("id", "model", "provider")}
-    if err is None and None in meta.values(): raise ValueError("an event lacks its id, model or provider")
-    first = state["first"] or {}
-    for k, v in meta.items():
-        if v is not None and first.get(k) is not None and v != first[k]: raise ValueError(f"the {k} changed within the reply: {first[k]} and {v}")
-    if "object" in d and d["object"] != "chat.completion.chunk": raise ValueError(f"the event's object is {cut(str(d['object']), 100)}")
-    if "created" in d: _whole("the event's created", d["created"])
-    for k in ("service_tier", "system_fingerprint"): _text(f"the event's {k}", d.get(k))
-    choices = d.get("choices", [])   # only an error event may come without them (EVENT_NEEDS)
-    if not isinstance(choices, list) or len(choices) > 1: raise ValueError("the event's choices are not a list of at most one choice")
-    pieces = []   # what this event adds, taken only once all of it is checked
-    finish = None
-    for ch in choices:
-        _keys("a choice", ch, CHOICE_KEYS, CHOICE_NEEDS)
-        if type(ch["index"]) is not int or ch["index"] != 0: raise ValueError("a choice's index is not 0")
-        if ch.get("logprobs") is not None: raise ValueError("a choice has logprobs")
-        finish = _text("the end reason", ch.get("finish_reason"), empty=False)
-        _text("the provider's end reason", ch.get("native_finish_reason"))
-        delta = ch["delta"]
-        _keys("a delta", delta, DELTA_KEYS)
-        if delta.get("role") not in (None, "assistant"): raise ValueError("a delta's role is not assistant")
-        if delta.get("refusal") is not None: raise ValueError("the model sent a refusal")
-        content = _text("a delta's content", delta.get("content"), short=False) or ""
-        said = _text("a delta's reasoning", delta.get("reasoning"), short=False) or ""
-        # A null list is no list; any other value that is not a list (false, 0, {} or "") is not in the shape.
-        details = [] if delta.get("reasoning_details") is None else delta["reasoning_details"]
-        calls = [] if delta.get("tool_calls") is None else delta["tool_calls"]
-        if not isinstance(details, list) or not isinstance(calls, list): raise ValueError("a delta's reasoning details or tool calls are not a list")
-        for x in details:
-            _keys("a reasoning detail", x, DETAIL_KEYS, {"type", "index"})
-            if not isinstance(x["type"], str) or x["type"] not in DETAIL_TYPES: raise ValueError(f"a reasoning detail of type {cut(str(x['type']), 100)}")
-            _whole("a reasoning detail's index", x["index"])
-            _text("a reasoning detail's id", x.get("id"), empty=False); _text("a reasoning detail's format", x.get("format"), empty=False)
-            for k in ("text", "summary", "data", "signature"): _text(f"a reasoning detail's {k}", x.get(k), short=False)
-        for c in calls:
-            _keys("a tool call", c, CALL_KEYS, {"index"})
-            _whole("a tool call's index", c["index"])
-            if c.get("type") not in (None, "function"): raise ValueError("a tool call's type is not function")
-            fn = {} if c.get("function") is None else c["function"]
-            _keys("a tool call's function", fn, FUNCTION_KEYS)
-            _text("a tool call's id", c.get("id"), empty=False); _text("a tool call's name", fn.get("name"), empty=False)
-            _text("a tool call's arguments", fn.get("arguments"), short=False)
-        pieces.append((content, said, details, calls))
-    usage = d.get("usage")
-    cost = None
-    if usage is not None:
-        # One usage per reply: a second one, even with the same figures, is no reply this program can price (#5536, Terra).
-        if state["usage"]: raise ValueError("a second usage in the reply")
-        _keys("the usage", usage, USAGE_KEYS)
-        for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
-            if k in usage: _whole(f"the usage's {k}", usage[k])
-        if "is_byok" in usage and not isinstance(usage["is_byok"], bool): raise ValueError("the usage's is_byok is not true or false")
-        for k in ("prompt_tokens_details", "completion_tokens_details", "cost_details"):
-            if usage.get(k) is not None and not isinstance(usage[k], dict): raise ValueError(f"the usage's {k} is not an object")
-        cost = usage.get("cost")
-        # The cost as the API wrote it, in decimal (parse_float), within a range the API's costs never leave (#5526, #5529).
-        if isinstance(cost, bool) or not isinstance(cost, (decimal.Decimal, int)) or cost < 0 or \
-                (isinstance(cost, decimal.Decimal) and (cost.as_tuple().exponent < -100 or cost.adjusted() >= 15)) or \
-                (isinstance(cost, int) and cost >= 10**15):
-            raise ValueError("the usage's cost is not a number of dollars in range")
-    # The order of the pieces: after the end reason, nothing more is said; a second end reason is the same one.
-    for content, said, details, calls in pieces:
-        if r["finish"] and (content or said or details or calls): raise ValueError("the reply went on after its end reason")
-    if finish and r["finish"] and finish != r["finish"]: raise ValueError(f"two different end reasons: {r['finish']} and {finish}")
-    # Reasoning blocks: a piece joins the last block when it has its index, type and format (and no other id); otherwise it
-    # starts a new one, which may not be one already closed. A tool call: a new one comes at the next index, whole in its
-    # id and name; its arguments may follow in later pieces of the same index, with no other id and no name.
-    blocks, calls_now = [dict(b) for b in r["reasoning"]], [dict(c) for c in r["calls"]]
-    for _, _, details, calls in pieces:
-        for x in details:
-            key = (x["index"], x["type"], x.get("format"))
-            last = blocks[-1] if blocks else None
-            if last is not None and (last["index"], last["type"], last.get("format")) == key and (x.get("id") is None or last.get("id") in (None, x["id"])):
-                block = last
-            # A block with another id is another block, even at the same index, type and format (#5536, Gemini).
-            elif any((b["index"], b["type"], b.get("format")) == key and (x.get("id") is None or b.get("id") in (None, x["id"])) for b in blocks):
-                raise ValueError("a reasoning block went on after another one started")
-            else:
-                block = {k: x[k] for k in ("type", "index", "format") if x.get(k) is not None}; blocks.append(block)
-            if x.get("id") is not None: block["id"] = x["id"]
-            # Text and summary stream in pieces; opaque data and a signature come once in a block, whole (as both reviewers
-            # sent them), so a second one is not joined to the first (#5536, Terra).
-            for k in ("text", "summary"):
-                if x.get(k): block[k] = block.get(k, "") + x[k]
-            for k in ("data", "signature"):
-                if x.get(k) is not None:
-                    if k in block: raise ValueError(f"a reasoning block brings its {k} twice")
-                    block[k] = x[k]
-        for c in calls:
-            fn = c.get("function") or {}   # checked above: an object, or null
-            if c["index"] == len(calls_now):
-                if not c.get("id") or not fn.get("name") or c.get("type") != "function":
-                    raise ValueError("a new tool call does not come with its id, its type and its name")
-                if any(o["id"] == c["id"] for o in calls_now): raise ValueError("two tool calls with the same id")
-                calls_now.append({"id": c["id"], "name": fn["name"], "args": fn.get("arguments") or ""})
-            elif c["index"] == len(calls_now) - 1:
-                if c.get("id") not in (None, calls_now[-1]["id"]) or fn.get("name") is not None:
-                    raise ValueError("a later piece of a tool call brings another id or a name")
-                calls_now[-1]["args"] += fn.get("arguments") or ""
-            else:
-                raise ValueError("a tool call's piece is out of order")
+def _take_reply(d, r):
+    """Checks the API's reply whole, then takes it into r: a reply out of shape fails before any of it is taken."""
+    if not isinstance(d, dict): raise ValueError("the reply is not an object")
+    if d.get("error") is not None: _api_error(d, r)   # "error": null is no error, and a key out of the shape below
+    _keys("the reply", d, REPLY_KEYS, REPLY_NEEDS)
+    meta = {k: _text(f"the reply's {k}", d[k], empty=False) for k in ("id", "model", "provider")}
+    if None in meta.values(): raise ValueError("the reply lacks its id, model or provider")
+    if d["object"] != "chat.completion": raise ValueError(f"the reply's object is {cut(str(d['object']), 100)}")
+    _whole("the reply's created", d["created"])
+    for k in ("service_tier", "system_fingerprint"): _text(f"the reply's {k}", d.get(k))
+    choices = d["choices"]
+    if not isinstance(choices, list) or len(choices) != 1: raise ValueError("the reply's choices are not a list of one choice")
+    ch = choices[0]
+    _keys("the choice", ch, CHOICE_KEYS, CHOICE_NEEDS)
+    if type(ch["index"]) is not int or ch["index"] != 0: raise ValueError("the choice's index is not 0")
+    if ch.get("logprobs") is not None: raise ValueError("the choice has logprobs")
+    finish = _text("the end reason", ch["finish_reason"], empty=False)
+    if finish is None: raise ValueError("the reply has no end reason")
+    _text("the provider's end reason", ch.get("native_finish_reason"))
+    m = ch["message"]
+    _keys("the message", m, MESSAGE_KEYS, {"role"})
+    if m["role"] != "assistant": raise ValueError("the message's role is not assistant")
+    if m.get("refusal") is not None: raise ValueError("the model sent a refusal")
+    content = _text("the message's content", m.get("content"), short=False) or ""
+    said = _text("the message's reasoning", m.get("reasoning"), short=False)
+    # A null list is no list; any other value that is not a list (false, 0, {} or "") is not in the shape.
+    details = [] if m.get("reasoning_details") is None else m["reasoning_details"]
+    calls = [] if m.get("tool_calls") is None else m["tool_calls"]
+    if not isinstance(details, list) or not isinstance(calls, list): raise ValueError("the message's reasoning details or tool calls are not a list")
+    blocks = []
+    for x in details:
+        _keys("a reasoning detail", x, DETAIL_KEYS, {"type", "index"})
+        if not isinstance(x["type"], str) or x["type"] not in DETAIL_TYPES: raise ValueError(f"a reasoning detail of type {cut(str(x['type']), 100)}")
+        _whole("a reasoning detail's index", x["index"])
+        _text("a reasoning detail's id", x.get("id"), empty=False); _text("a reasoning detail's format", x.get("format"), empty=False)
+        for k in ("text", "summary", "data", "signature"): _text(f"a reasoning detail's {k}", x.get(k), short=False)
+        # Each block goes back to the API with the tool calls as it came, with no null value.
+        blocks.append({k: v for k, v in x.items() if v is not None})
+    got = []
+    for c in calls:
+        _keys("a tool call", c, CALL_KEYS, {"id", "type", "function"})
+        if "index" in c: _whole("a tool call's index", c["index"])
+        if c["type"] != "function": raise ValueError("a tool call's type is not function")
+        cid = _text("a tool call's id", c["id"], empty=False)
+        fn = c["function"]
+        _keys("a tool call's function", fn, FUNCTION_KEYS, FUNCTION_KEYS)
+        name = _text("a tool call's name", fn["name"], empty=False)
+        args = _text("a tool call's arguments", fn["arguments"], short=False)
+        if cid is None or name is None or args is None: raise ValueError("a tool call lacks its id, its name or its arguments")
+        # Each call is answered by its id: two calls with one id could not be told apart.
+        if any(g["id"] == cid for g in got): raise ValueError("two tool calls with the same id")
+        got.append({"id": cid, "name": name, "args": args})
+    usage = d["usage"]
+    _keys("the usage", usage, USAGE_KEYS, {"cost"})
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        if k in usage: _whole(f"the usage's {k}", usage[k])
+    if "is_byok" in usage and not isinstance(usage["is_byok"], bool): raise ValueError("the usage's is_byok is not true or false")
+    for k in ("prompt_tokens_details", "completion_tokens_details", "cost_details"):
+        if usage.get(k) is not None and not isinstance(usage[k], dict): raise ValueError(f"the usage's {k} is not an object")
+    cost = usage["cost"]
+    # The cost as the API wrote it, in decimal (parse_float), within a range the API's costs never leave (#5526, #5529).
+    if isinstance(cost, bool) or not isinstance(cost, (decimal.Decimal, int)) or cost < 0 or \
+            (isinstance(cost, decimal.Decimal) and (cost.as_tuple().exponent < -100 or cost.adjusted() >= 15)) or \
+            (isinstance(cost, int) and cost >= 10**15):
+        raise ValueError("the usage's cost is not a number of dollars in range")
     # All of it is checked: it is taken.
-    state["first"] = {k: first.get(k) or meta[k] for k in meta}
-    r["gen"], r["served"], r["provider"] = state["first"]["id"], state["first"]["model"], state["first"]["provider"]
-    r["reasoning"], r["calls"] = blocks, calls_now
-    for content, said, _, _ in pieces:
-        r["text"] += content
-        if said: r["meta"] = True   # reasoning sent as plain text too: generation data, which the blocks already hold
-    r["finish"] = finish or r["finish"]
-    if usage is not None:
-        state["usage"] = True
-        r["usage"] = {**{k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens") if k in usage}, "cost": float(cost) if cost is not None else None}
-        r["cost_exact"] = cost
+    r["gen"], r["served"], r["provider"] = meta["id"], meta["model"], meta["provider"]
+    r["text"], r["reasoning"], r["calls"], r["finish"] = content, blocks, got, finish
+    if said: r["meta"] = True   # reasoning sent as plain text too: generation data, which the blocks already hold
+    r["usage"] = {**{k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens") if k in usage}, "cost": float(cost)}
+    r["cost_exact"] = cost
 
 
 class Run:
@@ -852,7 +807,7 @@ class Run:
         return bool(r["text"] or r["calls"] or r["gen"] or r["usage"] or r["reasoning"] or r["served"] or r["provider"] or r["finish"] or r.get("meta"))
 
     def _call(self, tool_choice=None, r=None):
-        # The reply is filled in r as it arrives, so the caller keeps what came even when the stream breaks.
+        # The reply is filled in r once it is read whole and checked; r is the caller's, so it sees what came on a failure.
         r = self.new_reply() if r is None else r
         if self.fake is not None:
             # Rehearsal: the next canned reply, with no network call and no cost beyond the canned one.
@@ -863,7 +818,7 @@ class Run:
             if fin is not None and not (isinstance(fin, str) and len(fin) <= MAX_META_CHARS):
                 raise RuntimeError(f"the canned reply has a finish_reason that is not a text of at most {MAX_META_CHARS} characters")
             if f.get("raise"):
-                # A rehearsed broken stream: what arrived before the break, then the error.
+                # A rehearsed broken reply: what was taken before the break, then the error.
                 r.update({k: v for k, v in f.get("partial", {}).items()})
                 raise RuntimeError(f["raise"])
             # A canned cost written as a string is the exact text the API would send (for the costs a float cannot hold).
@@ -873,45 +828,46 @@ class Run:
                     "calls": [{"id": f"call_{len(self.messages)}_{i}", "name": c["name"], "args": json.dumps(c.get("args", {}))} for i, c in enumerate(f.get("calls", []))],
                     "served": "fake", "provider": "fake", "gen": None, "reasoning": [], "finish": f.get("finish", "stop")})
             return r
-        body = {"model": self.a.model, "messages": self.messages, "stream": True, "provider": self.a.provider, "usage": {"include": True},
+        body = {"model": self.a.model, "messages": self.messages, "stream": False, "provider": self.a.provider, "usage": {"include": True},
                 "reasoning": {"effort": EFFORT}, "max_tokens": self.a.max_tokens, "tools": self.decls}
         if tool_choice: body["tool_choice"] = tool_choice
         req = urllib.request.Request(URL, data=json.dumps(body).encode(),
                                      headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
-        state = {"done": False, "first": None, "usage": False}
-        # Whatever stops the reading, what came is already in r, so the caller sees every generation datum.
-        self._read(urllib.request.urlopen(req, timeout=1800), r, state)
-        # A stream that stopped before its end mark, or with no end reason, was cut on the way, not finished.
-        if not state["done"]: raise RuntimeError("the stream ended before its end mark")
-        if not r["finish"]: raise RuntimeError("the stream ended with no end reason")
+        # The whole reply, read at once and never past MAX_REPLY_BYTES; a break while reading fails the call with nothing
+        # taken, and the caller then says its cost is unknown.
+        with urllib.request.urlopen(req, timeout=1800) as resp:
+            raw = resp.read(MAX_REPLY_BYTES + 1)
+        self._take(raw, r)
         return r
 
     @staticmethod
-    def _read(opened, r, state):
-        """Reads the API's stream strictly: only the shape the API sent for both reviewers when it was checked (STREAM_SHAPE),
-        and any other line, key, type or order fails the call (#5536). What a bad event brought is not taken, the reply
-        counts as one that may have been paid for, and its cost, if it was read before, is a lower bound."""
-        with opened as resp:
-            for raw in resp:
-                line = raw.decode("utf-8", "replace")   # as the failure shows it, if the line is not read
-                try:
-                    try: line = raw.decode("utf-8")
-                    except UnicodeDecodeError: raise ValueError("a stream line that is not UTF-8") from None
-                    line = line.rstrip("\r\n")
-                    if not line or line.startswith(":"): continue   # an empty line ends an event; a comment keeps it alive
-                    if not line.startswith("data:"): raise ValueError("a stream line that is not data")
-                    if state["done"]: raise ValueError("data after the stream's end mark")
-                    payload = line[5:][1:] if line[5:].startswith(" ") else line[5:]
-                    if payload == "[DONE]": state["done"] = True; continue
-                    try: d = json.loads(payload, parse_float=decimal.Decimal, parse_constant=_no_constant, object_pairs_hook=_one_each)
-                    except (ValueError, RecursionError) as e: raise ValueError(f"a stream line that is not JSON ({e})") from None
-                    _take_event(d, r, state)
-                except SHAPE_ERRORS as e:
-                    # Something arrived that this program cannot read: it may have been paid for, and whatever came after
-                    # it, a cost included, is never read, so the reply's cost is at best a lower bound.
-                    # The line goes into the failure as it came (cut), so what the reply said there is not lost.
-                    r["meta"] = r["incomplete"] = True
-                    raise RuntimeError(f"the API sent a stream this program does not read: {e}; the line: {cut(line.rstrip(), 300)}") from None
+    def _take(raw, r):
+        """Reads the API's reply strictly: the blank lines that keep the connection open, one JSON object in the shape both
+        reviewers' replies had when it was checked (REPLY_KEYS and the sets after it), with each key once, and nothing
+        after it but blank space. Anything else fails the call with nothing of it taken, and the reply counts as one that
+        may have been paid for, so its cost is unknown (#5536)."""
+        try:
+            if len(raw) > MAX_REPLY_BYTES: raise ValueError(f"the reply is larger than {MAX_REPLY_BYTES:,} bytes")
+            try: text = raw.decode("utf-8")
+            except UnicodeDecodeError: raise ValueError("the reply is not UTF-8") from None
+            try: d = json.loads(text, parse_float=decimal.Decimal, parse_constant=_no_constant, object_pairs_hook=_one_each)
+            # A number decimal cannot hold raises an ArithmeticError, not a ValueError (#5536, Gemini N8).
+            except (ValueError, RecursionError, ArithmeticError) as e: raise ValueError(f"the reply is not one JSON object ({type(e).__name__}: {cut(str(e), 300)})") from None
+            _take_reply(d, r)
+        except SHAPE_ERRORS as e:
+            r["meta"] = r["incomplete"] = True
+            # The API's error, if the reply has one, is shown too, wherever it is in the reply, even when the reply failed
+            # the check before its error was read (a key twice, say): only to say what happened; the call still fails as a
+            # reply not read, its cost unknown, never as a refusal (#5536, Terra N26). The whole failure stays within the
+            # 1,500 characters call() keeps: 600 + 300 + 350, each with its cut note, and the words around them.
+            said = ""
+            try:
+                plain_ = json.loads(raw.decode("utf-8"), parse_float=decimal.Decimal, parse_constant=_no_constant)
+                if isinstance(plain_, dict) and plain_.get("error") is not None:
+                    said = "; the API's error in it: " + cut(json.dumps(plain_["error"], default=str), 350)
+            except SHAPE_ERRORS: pass
+            raise RuntimeError(f"the API sent a reply this program does not read: {cut(str(e), 600)}; the reply starts: "
+                               f"{cut(raw[:2000].decode('utf-8', 'replace').strip(), 300)}{said}") from None
 
     def account(self, r, turn, tool_choice, note=None, dropped=None):
         # What the call brought is recorded first (its id, who served it, the answer, the cost), and the log line last,
@@ -932,8 +888,7 @@ class Run:
         cost = usage.get("cost")
         try:
             # A reply accepted by the server that brought no generation data at all (no text, call, id, usage,
-            # reasoning, model, provider or end reason: a page of a proxy, a stream with only keep-alive lines and its
-            # end mark) may still have been billed, and nothing says what it cost: it is never sent again, and the run stops.
+            # reasoning, model, provider or end reason) may still have been billed, and nothing says what it cost: it is never sent again, and the run stops.
             if not self.has_data(r):
                 self.cost_unknown = True
                 raise SystemExit("FAILED: the reply brought no generation data: whether it was billed, and what it cost, is unknown, so it is not sent again")
@@ -959,7 +914,7 @@ class Run:
             spent = EXACT.add(self.spent, exact)   # summed first: a failure here changes neither total
             self.tot["cost"] += float(cost); self.spent = spent
             r["costed"] = True
-            # A stream that broke on something this program does not read may have billed more than the cost it read.
+            # A reply this program could not read may have billed more than the cost it read.
             if r.get("incomplete"): self.cost_unknown = True
         finally:
             # The partial text and calls of a cut reply are kept here, marked as dropped: never taken for an answer.
@@ -974,10 +929,9 @@ class Run:
         # and a new run may be made (RA (c)). So every request sent is a turn, the turn ceiling bounds the requests, and a
         # run makes at most one call of unknown cost. A failure that may come after the provider started, and billed, a
         # generation leaves the cost possibly incomplete: any failure but a 429 or an error that will not change (4xx other
-        # than 408), which refuse the request before any generation, and a refusal in the stream before any data.
-        # A stream that broke after generation data arrived was, or may have been, paid for: it is recorded as a cut
-        # reply, with its text and calls dropped to the log (they are incomplete) and its cost, if it came, counted; with
-        # no cost, the cost is said to be unknown. Then the run stops. An interruption records what came, then goes on.
+        # than 408), which refuse the request before any generation, also when the API gives them in its reply alone.
+        # A reply that came but could not be read was, or may have been, paid for: it is recorded as a cut reply, with
+        # its cost said to be unknown. Then the run stops. An interruption records what came, then goes on.
         r = self.new_reply()
         self.called = True
         try:
@@ -985,7 +939,7 @@ class Run:
             self.account(r, turn, tool_choice, note=None if (r["text"].strip() or r["calls"]) else "empty reply")
             return r
         except Permanent as e:
-            # The server refused the request in its stream: before any data, nothing was generated or billed.
+            # The API refused the request in its reply, with nothing else: nothing was generated or billed.
             self.stop(r, turn, tool_choice, f"FAILED: {e}", empty_may_bill=False)
         except urllib.error.HTTPError as e:
             # A redirect (3xx) is never followed (NoRedirect): it is the answer of the server the request reached.
@@ -998,10 +952,10 @@ class Run:
             self.stop(r, turn, tool_choice, f"FAILED: HTTP {e.code}: {detail}" + ("" if refused else
                       ": the provider may have started, and billed, a generation whose cost was never read"), empty_may_bill=not refused)
         except (OSError, RuntimeError, http.client.HTTPException, ValueError) as e:
-            # Long enough for a failure of the stream's shape whole: its reason, both values that differ (at most
-            # MAX_META_CHARS each) and the line, cut (#5536, Terra).
+            # Long enough for a failure of the reply's shape whole: its reason (at most 600 characters) and the start of
+            # the reply (at most 300) (#5536, Terra).
             why = f"{type(e).__name__}: {str(e)[:1500]}"
-            # Whatever broke (the stream, or writing the log), what came is recorded once (settle), and the run stops:
+            # Whatever broke (reading the reply, or writing the log), what came is recorded once (settle), and the run stops:
             # the request is never sent again, even when the cost of what came was read.
             if r.get("accounted") or self.has_data(r): self.stop(r, turn, tool_choice, f"FAILED: {why}: the reply broke, so the request is not sent again")
             self.stop(r, turn, tool_choice, f"FAILED: {why}: the request may have been started, and billed, with its cost never read")
@@ -1037,12 +991,13 @@ class Run:
         raise SystemExit(why)
 
     def cut(self, r, turn, tool_choice, why):
-        """A reply whose stream broke after generation data arrived: recorded, with its cost, as an empty reply. Its
-        partial text and calls go to the log, marked as dropped, and are never taken for an answer."""
+        """A reply that broke after generation data arrived (it came but could not be read, or recording it failed):
+        recorded, with its cost if it was read, as an empty reply. Its text and calls go to the log, marked as dropped, and
+        are never taken for an answer."""
         dropped = {"text": r["text"], "calls": [(c["id"], c["name"], c["args"]) for c in r["calls"]]} if (r["text"] or r["calls"]) else None
         r["text"], r["calls"] = "", []
         r["finish"] = r["finish"] or "cut"
-        self.account(r, turn, tool_choice, note=f"stream cut: {why}", dropped=dropped)
+        self.account(r, turn, tool_choice, note=f"reply cut: {why}", dropped=dropped)
         return r
 
     def answer_calls(self, r, refuse=False):

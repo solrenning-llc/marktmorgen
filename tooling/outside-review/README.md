@@ -115,8 +115,8 @@ decimal, each cost read as the API wrote it, with no rounding at all, so none mo
 The run is then recorded as cut by `budget` or by `turns`. A reply cut by its length that came with tool calls, on any
 turn, the concluding one included, ends the run there, recorded as cut by `tokens`: its calls, which may be cut too, are never run. A negative cost, however tiny, is no cost:
 the run stops, its cost marked possibly incomplete, as for a cost with more than 100 decimal places or of US$ 10^15
-or more, which no real cost has, a zero included. A second usage in one reply, even with token counts only, fails the call (the
-stream's shape, below), and an error event in that shape that comes with an id or a cost keeps them. Token counts are summed only as whole numbers below 10^15. The body of an HTTP
+or more, which no real cost has, a zero included. A reply with a key twice (two costs, say) fails the call (the reply's
+shape, below), its cost unknown. Token counts are summed only as whole numbers below 10^15. The body of an HTTP
 error is read up to 600 bytes, never whole. If the model still calls a tool after the notice, the calls
 are refused, and one more call is sent with no tools, which counts as one more turn. Not when the API ended the reply that
 called them for an abnormal reason (a content filter, an error, no end reason) or cut it by its length: its calls may be
@@ -174,38 +174,38 @@ the run's check, is refused, never written into and never removed.
 The label is taken when the run starts: `<label>-run.json` is created at once, so a second run with the same label is
 refused before it writes anything; a failure before the first call removes what the run made and gives the label back.
 A request is sent once. Whatever fails, the run stops there, and is recorded and published, and a new run may be made
-(RA (c)). A stream that breaks, or ends before its end mark or with no end reason, after some generation data came was,
-or may have been, paid for: it is recorded as a cut reply, with its cost if it came, and its partial text and calls go to
-the log, marked as dropped, never taken for an answer. A redirect is never followed: the request is answered by the server it was sent to.
-A 429, an error that will not change (4xx other than 408) and such a refusal in the stream before any data (a 429
-included) refuse the request before any generation, so the cost stays complete. Any other failure may come after the provider started, and billed, a
+(RA (c)). The reply is asked for whole (`"stream": false`) and read at once, never past 50,000,000 bytes: a connection
+that breaks while it is read, or a reply that cannot be read, takes nothing of it, and as it was, or may have been, paid
+for, it is recorded as a cut reply, its cost unknown. A redirect is never followed: the request is answered by the server it was sent to.
+A 429, an error that will not change (4xx other than 408) and such a refusal given as the whole reply, with nothing
+else in it, refuse the request before any generation, so the cost stays complete. Any other failure may come after the provider started, and billed, a
 generation whose cost the program never read: a request that broke before any data came, a timeout (408), a server error
 (5xx), a redirect (3xx), a reply accepted with no generation data at all, an unexpected error. So a run makes at most one
 call of unknown cost, and then the record says the cost may be incomplete (`cost_complete: false`); the published record
-shows the sum as a lower bound, with every decimal the cost has. A cut reply whose cost came is counted, and the cost stays complete. A failed run, or one interrupted after
+shows the sum as a lower bound, with every decimal the cost has. A failed run, or one interrupted after
 its first request, is recorded, with the end reason of its last call and, when it was interrupted during a call, what that
-call brought, its partial text and calls in the log as dropped; one interrupted before its first request leaves nothing
+call brought; one interrupted before its first request leaves nothing
 behind. A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is
 raised then. The requests and the JSON files of a run escape every character outside ASCII: a file name that is not UTF-8
 reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as
 U+FFFD, so the answer can always be written. Any value in the record that JSON cannot hold is kept as its repr, so the
 record can always be written.
 
-The stream is read strictly: only the shape both reviewers' streams had when they were checked, on 06/12/2026 (empty
-lines, comment lines, `data:` lines with one JSON event each, and `data: [DONE]` once, at the end). Each event carries its
-id, model and provider (the same in every event of the reply, each a text of at most 300 characters), `object`
-(`chat.completion.chunk`) and `created`; at most one choice, at index 0, whose delta holds only the role (`assistant`),
-the text, the reasoning as plain text and in blocks (`reasoning.text`, `reasoning.summary` and `reasoning.encrypted`) and
-the tool calls; a new tool call comes at the next index, whole in its id, its type and its name, and its arguments may
-follow in later pieces of that index; after the end reason, only that same end reason; and one usage, with its cost a
-number of dollars. A key the program does not read, a value of another type, a line that is not UTF-8 or JSON, NaN, or any
-other order fails the call there: nothing of that event is taken, the line goes into the failure (cut), what came before
-goes to the log as dropped, and the call counts as one that brought generation data, so its cost is unknown or, if a cost
-was read before, a lower bound. So a call identifier is never published cut short, a reply cut by a content filter is
-never taken for a whole one, and two costs never replace each other. A change in the API stops the reviews, visibly,
-until the program reads it; it never makes a reply be read wrong. An error in the stream fails the call with the API's
-error, which a problem in the shape of the same event never hides; a bare 429 or other refusal (4xx other than 408)
-before any data leaves the cost complete. A rehearsal's canned end reason is held
+The reply is read strictly: only the shape both reviewers' replies had when they were checked, on 06/12/2026, asked
+for whole: the blank lines the API sends to keep the connection open while the model works, then one JSON object, with
+each key once, and nothing after it but blank space. The object carries its id, model and provider (each a text of at
+most 300 characters), `object` (`chat.completion`), `created`, one choice, at index 0, with no logprobs, an end reason
+and a message whose role is `assistant`, with no refusal, holding only the text, the reasoning as plain text and in
+blocks (`reasoning.text`, `reasoning.summary` and `reasoning.encrypted`, each kept as it came, with no null value) and
+the tool calls, each whole in its id, its type (`function`), its name and its arguments, with no two of one id; and its
+usage, with its cost a number of dollars. A key the program does not read, a value of another type, a reply that is not
+UTF-8 or one JSON object, NaN, Infinity or a number decimal cannot hold fails the call: nothing of the reply is taken,
+the reason and the start of the reply go into the failure (cut), with the API's error, if the reply has one, and the
+call counts as one that brought generation data, so its cost is unknown. So a call identifier is never published cut
+short, and two costs never replace each other. A change in the API stops the reviews, visibly, until the program reads
+it; it never makes a reply be read wrong. A reply that is the API's error fails the call with that error; a bare 429 or
+other refusal (4xx other than 408), alone in the reply, leaves the cost complete, and one that comes with anything else
+leaves it unknown. A rehearsal's canned end reason is held
 to the same rule: one that is not a text of at most 300 characters fails the rehearsal. A call's identifier, its answer, if it brought one, and its cost are
 recorded before its log line, which is written last: a log that cannot be written records nothing twice and loses none
 of those, and the run stops there. Run as a script, the program reads its own file once and runs those bytes, so the SHA-256 in the

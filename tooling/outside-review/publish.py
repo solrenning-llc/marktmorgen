@@ -20,16 +20,17 @@ cell = lambda v: (str(v).encode("utf-8", "backslashreplace").decode("utf-8")
 def build(out, label, who, publisher):
     run = json.load(open(os.path.join(out, f"{label}-run.json"), encoding="utf-8"))
     answer_path = os.path.join(out, f"{label}-answer.md")
+    # A run whose answer could be kept neither in its file nor in its record is published as its record, which says so;
+    # the answer file there, if any, is a partial write and is not read (#5531, Gemini 4 Neon).
+    omitted = run.get("answer_omitted")
     # A run that could not create its answer file holds the answer in its record, and the file there, if any, is not its.
-    if "answer_text" in run: answer = run["answer_text"]
+    if omitted: answer = ""
+    elif "answer_text" in run: answer = run["answer_text"]
     else: answer = open(answer_path, encoding="utf-8", newline="").read() if os.path.exists(answer_path) else ""   # as written: CRLF kept
     # Checked whatever the answer holds: a missing or emptied file of a run that had an answer is refused, never
     # published as a run with no answer.
     answer_sha = run.get("answer_sha256")
-    # A run whose answer could be kept neither in its file nor in its record is published as its record, which says so.
-    omitted = run.get("answer_omitted")
-    if omitted: answer = ""
-    else: assert answer_sha == hashlib.sha256(answer.encode("utf-8")).hexdigest(), "the answer file is not the one the run recorded"
+    if not omitted: assert answer_sha == hashlib.sha256(answer.encode("utf-8")).hexdigest(), "the answer file is not the one the run recorded"
     kind = KIND[run["mode"]]
     verdict = run.get("verdict") or "SEM VEREDITO"
     if answer.strip():
@@ -54,8 +55,9 @@ def build(out, label, who, publisher):
         ("SHA-256 da resposta", f"`{answer_sha}`" if answer.strip() else answer_sha),
         ("SHA-256 do programa", f"`{run.get('program_sha256')}`" + ("; o arquivo do programa mudou durante a execução" if run.get("program_changed_during_run") else "")),
         ("Como terminou", f"{run.get('ended')}; formato {run.get('format')}; {run.get('turns')} turnos; {run.get('secs')} s"),
-        # A run that failed after an answer publishes that answer, and says here why it failed (RA (c)).
-        *([("Falha", run["failure"])] if run.get("failure") and answer.strip() else []),
+        # A run that failed after an answer publishes that answer, and says here why it failed (RA (c)); so does a run
+        # whose answer could not be kept, whose failure is never left out (#5531, Gemini 4 Neon).
+        *([("Falha", run["failure"])] if run.get("failure") and (answer.strip() or omitted) else []),
         ("Tetos da execução", f"US$ {run.get('budget')}; {run.get('max_turns')} turnos"),
         # A call whose cost was never read (a reply with no cost, a request that broke) makes the sum a lower bound.
         # The exact sum, as the program summed it in decimal (#5529, Terra: 0.1 + 0.2 is 0.3, not 0.30000000000000004).

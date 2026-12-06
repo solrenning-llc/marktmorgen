@@ -149,7 +149,7 @@ the run, or a umask that gives the owner no read, still takes it. Every text fro
 provider that served, the end reason, the call identifiers) is cut at 300 characters, and the failure at 4,000, saying
 how many it left out, so the record fits in its room; an answer that the record would have to hold and that does not
 fit is left out of it, and the record says so in `answer_omitted`; `publish.py` then publishes the record alone, saying
-the answer could not be kept. With no room, the run is refused at once, and the label is given back. A Ctrl-C is held
+the answer could not be kept and why the run failed, and never reads a partial answer file left there. With no room, the run is refused at once, and the label is given back. A Ctrl-C is held
 from before the record's file is made until the run can give its label back. If the record still cannot be written, the whole record is printed, to be saved by hand as
 `<label>-run.json`, and the run fails saying the file is incomplete. A log that cannot be closed (its last lines could not be written: a full disk) does not stop the record either: the
 trees are removed, the record is written, and `failure` says the log may lack its last lines.

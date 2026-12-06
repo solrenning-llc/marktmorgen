@@ -1369,6 +1369,27 @@ try:
            line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
     r_, got = over_network([inf], lambda r: r.call(1))
     checkf("a model, provider, id or end reason that is not a text is not taken", lambda: (r_.served, r_.provider, r_.gens, r_.finish), (None, None, [], None))
+    # Gemini 4 Neon: NaN, and a large list, from the API are not taken either, and the record still fits its room.
+    nan = [b'data: {"id": NaN, "model": ' + json.dumps(["x" * 1000] * 40).encode() + b', "provider": Infinity, "choices": [{"delta": {"content": "done"}, "finish_reason": NaN}]}\n',
+           line_({"usage": {"cost": 0.01}}), b"data: [DONE]\n"]
+    r_, got = over_network([nan], lambda r: r.call(1))
+    checkf("NaN, Infinity and a large list from the API are not taken as the model, provider, id or end reason", lambda: (r_.served, r_.provider, r_.gens, r_.finish), (None, None, [], None))
+    # Gemini 4 Neon: a run whose answer was left out is published even when a partial answer file is there, and its
+    # failure is in the record.
+    with real_open(os.path.join(tmp, "out", "n5529o-run.json"), encoding="utf-8") as f: rec = json.load(f)
+    rec["failure"] = "FAILED: the canned replies ran out; files not written: x-answer.md: OSError"
+    with real_open(os.path.join(tmp, "out", "n5531g-run.json"), "w", encoding="utf-8") as f: json.dump(rec, f)
+    with real_open(os.path.join(tmp, "out", "n5531g-answer.md"), "wb") as f: f.write("não".encode("utf-8")[:2])
+    def published_g():
+        paths = publish.build(os.path.join(tmp, "out"), "n5531g", "GPT-6.1 Terra (OpenAI)", "Claude 2")
+        body = real_open(paths[0], encoding="utf-8").read()
+        return (len(paths), "| Falha |" in body, "canned replies ran out" in body)
+    checkf("a run whose answer was left out is published past a partial answer file, with its failure", lambda: try_(published_g), (1, True, True))
+    with real_open(os.path.join(tmp, "out", "n5531h-run.json"), "w", encoding="utf-8") as f: json.dump(rec, f)
+    def published_h():
+        body = real_open(publish.build(os.path.join(tmp, "out"), "n5531h", "GPT-6.1 Terra (OpenAI)", "Claude 2")[0], encoding="utf-8").read()
+        return ("| Falha |" in body, "canned replies ran out" in body)
+    checkf("a run whose answer was left out, with no answer file, still says why it failed", lambda: try_(published_h), (True, True))
     checkf("a record with a value JSON cannot hold is still written, the value as its repr",
            lambda: json.loads(json.dumps(review.plain({"x": float("inf"), "y": [1, {"z": object}]}), allow_nan=False))["x"], "inf")
     # Terra: a file name holding ":" never makes a search result ambiguous.

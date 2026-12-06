@@ -1372,6 +1372,33 @@ console.log("own queue: the named Claude 2 session enqueues the requests it wrot
   r = run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
   is("an explicit --exclude of the author's family holds on an own-queue request", Boolean(id74) && !/pegou/.test(r.out) && /excluído/.test(r.out), r.out);
   run(["cancel-enqueue", "--as", "Claude 2", id74 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // request-enqueue checks the automatic exclusions too before saying the own-queue session can take it (#5525, Terra N4),
+  // and says "no other family", not "NO family", when only that session can (Terra A5).
+  const v70 = JSON.stringify([`Claude 2 Y review #70 @${H70.slice(0, 10)}: READY\n\nbody`, "COLLABORATOR"]) + "\n";
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own, FAKE_COMMENTS: v70 });
+  const id77 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("request-enqueue says the own-queue session cannot take it when the family has a verdict on the head in the PR",
+     Boolean(id77) && /não: a família tem veredito neste head no PR/.test(r.out) && !/e esta sessão, pela fila própria/.test(r.out), r.out);
+  run(["cancel-enqueue", "--as", "Claude 2", id77 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--exclude", "Claude 1, Claude 3, Claude 4, Claude 5, Claude 6, Claude 7, Codex", "--text", "fila #70"], { ...m70, ...own });
+  const id78 = /registrado: (\S+)/.exec(r.out)?.[1];
+  is("with no other family able, request-enqueue says only the own-queue session can, not that no family can",
+     Boolean(id78) && /podem enfileirar[^\n]*: nenhuma outra família/.test(r.out) && !/NENHUMA família/.test(r.out), r.out);
+  // A sister session's watch, which cannot take the own-queue request, still warns when the queue stalls on it (Terra N3).
+  const fAviso = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada("Claude 2 Y", new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`],
+    { env: { ...base, ...m70, ...as("c2") }, encoding: "utf8" });
+  is("a sister session's watch warns when the queue stalls on an own-queue request", fAviso.stdout.trim().split("\n").pop() !== '"nenhum"' && fAviso.status === 0, fAviso.stdout + fAviso.stderr);
+  run(["cancel-enqueue", "--as", "Claude 2", id78 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
+  // After the own-queue session released its own request, it can no longer take it, so its watch warns (Gemini N4).
+  r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });
+  const id79 = /registrado: (\S+)/.exec(r.out)?.[1];
+  run(["claim-enqueue", "--as", "Claude 2"], { ...m70, ...own });
+  r = run(["release-enqueue", "--as", "Claude 2", id79 ?? "x", "--reason", "teste"], { ...m70, ...own });
+  const fAviso2 = spawnSync("node", ["--input-type=module", "-e", `const mod = await import(${JSON.stringify(TOOL)}); console.log(JSON.stringify(mod.avisarFilaParada("Claude 2", new Date(Date.now() + 31 * 60000)) ?? "nenhum"));`],
+    { env: { ...base, ...m70, ...own }, encoding: "utf8" });
+  is("after the own-queue session released its request, its own watch warns that the queue stalls on it",
+     r.ok && fAviso2.stdout.trim().split("\n").pop() !== '"nenhum"' && fAviso2.status === 0, r.out + fAviso2.stdout + fAviso2.stderr);
+  run(["cancel-enqueue", "--as", "Claude 2", id79 ?? "x", "--reason", "fim do caso"], { ...m70, ...own });
   // A CLAIMED of another Claude 2 session on the PR holds an own-queue request; the own-queue session's own CLAIMED does
   // not (#5525, Gemini 4 Neon).
   r = run(["request-enqueue", "--from", "Claude 2", "--pr", "70", "--sha", H70, "--text", "fila #70"], { ...m70, ...own });

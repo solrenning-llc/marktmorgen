@@ -533,7 +533,8 @@ export function pendentes(de, agora = new Date(), commit = buscar()) {
 // <tipo>/feitas/<id>.md       o resultado (veredito ou enfileirado/recusado), que também vai para a caixa do autor.
 //
 // Dois agentes nunca pegam o mesmo pedido: a tomada é um arquivo novo, e o envio recusa um que já exista; quem chega
-// depois recebe "já tomado" e pega o seguinte. Revisão e fila são sempre de uma família diferente da do autor (FQ (1) e (2)).
+// depois recebe "já tomado" e pega o seguinte. Revisão e fila são sempre de uma família diferente da do autor (FQ (1) e (2)),
+// salvo a fila própria (CO (f)): a sessão SESSAO_FILA_PROPRIA pega os pedidos de fila que ela mesma gravou.
 // Fila: só se pega o pedido MAIS ANTIGO ainda aberto, e só um de cada vez, então os enfileiramentos respeitam a ordem.
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -1434,7 +1435,8 @@ export function filaVedadaPara(alvo, eu) {
 /**
  * Pega o próximo pedido que `eu` pode atender. Revisão: o mais antigo aberto de outra família. Fila: só o mais antigo
  * ainda aberto, de qualquer família, e nenhum enquanto outro estiver tomado; se ele for da família de `eu`, ninguém
- * dessa família o pega e espera outra família, sem que nenhum mais novo passe na frente.
+ * dessa família o pega e espera outra família, sem que nenhum mais novo passe na frente, salvo a fila própria (CO (f)):
+ * o pedido que a sessão SESSAO_FILA_PROPRIA gravou, ela mesma o pega.
  */
 export function pegar({ tipo, eu, agora = new Date() }) {
   const lista = pedidos(tipo, agora);
@@ -1941,9 +1943,15 @@ export function avisarFilaParada(eu, agora = new Date()) {
   const marca = estadoPr(alvo.pr, agora);
   if (marca.ativo && marca.acao === "HOLD") return null;
   const c = cotas(agora);
-  // O pedido da fila própria pode ser pego também pela família do autor (pela sessão dele), que então conta entre as que podem.
-  const fora = new Set([...(alvo.sessao === SESSAO_FILA_PROPRIA ? [] : [alvo.familia]), ...campo(alvo.texto, "Exclui").split(", ").filter(Boolean), ...alvo.devolveram, ...revisoresDoHead(alvo.pr, alvo.sha)]);
+  const outras = [...campo(alvo.texto, "Exclui").split(", ").filter(Boolean), ...alvo.devolveram, ...revisoresDoHead(alvo.pr, alvo.sha)];
+  const fora = new Set([alvo.familia, ...outras]);
   const podem = FAMILIAS.filter((f) => !fora.has(f) && !c[f]?.sem);
+  // O pedido da fila própria pode ser pego também pela sessão que o gravou, e só por ela (CO (f)): é ela, e não a família,
+  // que conta como quem pode; a vigia dela a acorda para pegá-lo, e a de uma sessão irmã avisa as outras famílias.
+  // Uma devolução feita por uma sessão da família (a da fila própria, sem --family) também a tira (#5525, Gemini N4).
+  const propriaPode = alvo.sessao === SESSAO_FILA_PROPRIA && !outras.includes(alvo.familia) && !c[alvo.familia]?.sem
+    && ![...(alvo.devolveramSessoes ?? [])].some((x) => familia(x) === alvo.familia);
+  if (propriaPode && filaPropria(alvo)) return null;
   if (podem.includes(familia(eu))) return null; // quem pode pegar recebe o aviso da própria vigia
   try {
     acrescentar({ [`fila/avisos/${alvo.id}/${Math.floor(minutos / 30)}`]: `${eu}\n${agora.toISOString()}\n` }, `Fila parada em #${alvo.pr}: aviso de ${eu}`);
@@ -1955,8 +1963,10 @@ export function avisarFilaParada(eu, agora = new Date()) {
   const para = podem.length ? podem.map(nome) : [alvo.autor];
   const texto = podem.length
     ? `A fila do correio está parada há ${minutos} minutos no primeiro pedido, fila #${alvo.pr} @${alvo.sha} (autor ${alvo.autor}, pedido ${alvo.id}). Só a sua família, entre as com cota, pode enfileirá-lo (as outras são o autor, revisaram o head, foram excluídas ou o devolveram). Rode claim-enqueue e confira a FQ (1); se não puder, release-enqueue com o motivo. Nenhum pedido passa na frente dele.`
-    : `A fila do correio está parada há ${minutos} minutos no seu pedido fila #${alvo.pr} @${alvo.sha} (${alvo.id}): nenhuma família com cota pode enfileirá-lo agora (autor, revisores do head, exclusões, devoluções ou sem cota). Se ele vai esperar, retire com cancel-enqueue e peça de novo quando alguém puder; a fila inteira espera atrás dele.`;
-  enviar({ de: eu, para, assunto: `Fila parada em #${alvo.pr}: ${podem.length ? "você pode enfileirá-lo" : "ninguém disponível pode enfileirá-lo"}`, texto, agora });
+    : propriaPode
+      ? `A fila do correio está parada há ${minutos} minutos no seu pedido fila #${alvo.pr} @${alvo.sha} (${alvo.id}): nenhuma outra família com cota pode enfileirá-lo agora, e só a sessão que o gravou, pela fila própria (CO (f)), pode pegá-lo. Rode claim-enqueue nessa sessão; se ele vai esperar, retire com cancel-enqueue; a fila inteira espera atrás dele.`
+      : `A fila do correio está parada há ${minutos} minutos no seu pedido fila #${alvo.pr} @${alvo.sha} (${alvo.id}): nenhuma família com cota pode enfileirá-lo agora (autor, revisores do head, exclusões, devoluções ou sem cota). Se ele vai esperar, retire com cancel-enqueue e peça de novo quando alguém puder; a fila inteira espera atrás dele.`;
+  enviar({ de: eu, para, assunto: `Fila parada em #${alvo.pr}: ${podem.length ? "você pode enfileirá-lo" : propriaPode ? "só a sessão da fila própria pode enfileirá-lo" : "ninguém disponível pode enfileirá-lo"}`, texto, agora });
   return { pr: alvo.pr, para };
 }
 
@@ -2432,9 +2442,19 @@ async function main(argv) {
         if (outrasAutoras.length) console.log(`${doRamoLido ? `a família do ramo do PR (${doRamoLido})` : `a família com mais commits no PR, num ramo sem prefixo de família (${outrasAutoras.join(", ")})`} também fica de fora, como autora`);
         if (jaRevisaram.length) console.log(`famílias com READY neste head (ficam de fora, c944): ${[...new Set(jaRevisaram)].sort().join(", ")}`);
         const podem = [...FAMILIAS].filter((f) => !fora.has(f));
-        console.log(`${tipo === "fila" ? "podem enfileirar (sem o autor, quem revisou este head pelo correio e os excluídos; confira revisões feitas fora do correio)" : "podem revisar"}: ${podem.join(", ") || "NENHUMA família; peça ao coordenador"}`);
-        // Fila própria (CO (f)): o pedido desta sessão pode ser pego também por ela, salvo se ela mesma excluiu a família.
-        if (tipo === "fila" && sessaoAtual()?.id === SESSAO_FILA_PROPRIA && familia(o.de) === "claude-2" && !excluidas.includes("claude-2")) console.log("e esta sessão, pela fila própria (CO (f)): ela pode pegar este pedido com claim-enqueue; nenhuma outra sessão da família pode");
+        // Fila própria (CO (f)): o pedido desta sessão pode ser pego também por ela, salvo o que a tira dele como tira
+        // qualquer família: a exclusão escrita no pedido, a revisão deste head pelo correio ou o veredito no PR.
+        let propria = "";
+        if (tipo === "fila" && sessaoAtual()?.id === SESSAO_FILA_PROPRIA && familia(o.de) === "claude-2") {
+          const noPr = excluidas.includes("claude-2") || revisoresFila.includes("claude-2") ? new Set() : revisoresNoPr(o.pr, o.sha);
+          propria = excluidas.includes("claude-2") ? "não: a família foi excluída neste pedido"
+            : revisoresFila.includes("claude-2") ? "não: a família revisou este head pelo correio"
+            : noPr === null ? "NÃO CONFERIDO agora (as revisões escritas no PR não puderam ser lidas); o claim-enqueue confere"
+            : noPr.has("claude-2") ? "não: a família tem veredito neste head no PR" : "sim";
+        }
+        console.log(`${tipo === "fila" ? "podem enfileirar (sem o autor, quem revisou este head pelo correio e os excluídos; confira revisões feitas fora do correio)" : "podem revisar"}: ${podem.join(", ") || (propria === "sim" ? "nenhuma outra família" : "NENHUMA família; peça ao coordenador")}`);
+        if (propria === "sim") console.log("e esta sessão, pela fila própria (CO (f)): ela pode pegar este pedido com claim-enqueue; nenhuma outra sessão da família pode");
+        else if (propria) console.log(`esta sessão pode pegar este pedido pela fila própria (CO (f))? ${propria}`);
         if (commits.desconhecidas.size) console.log(`sem família conhecida (confira à mão e use --exclude): ${[...commits.desconhecidas].join(", ")}`);
       }
     }

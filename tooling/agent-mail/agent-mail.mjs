@@ -42,9 +42,10 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 export const REPO = process.env.CORREIO_REPO || "https://github.com/solrenning-llc/repo-id-transfer-test";
 export const RAMO = process.env.CORREIO_RAMO || "correio";
@@ -75,19 +76,26 @@ export function git(args, input, prazoMs = GIT_PRAZO_MS, dir = null, envExtra = 
     const env = dir ? { ...process.env, ...envExtra, GIT_DIR: dir } : { ...process.env, ...envExtra };
     return execFileSync("git", args, { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: saidaMax, timeout: prazoMs, killSignal: "SIGKILL", env }).trim();
   } catch (erro) {
+    throw erroDoGitParado(args, erro, prazoMs, saidaMax);
+  }
+}
+
+/** O erro de um git que falhou ou foi parado por um limite, com o limite dito pelo nome. */
+function erroDoGitParado(args, erro, prazoMs, saidaMax) {
+  {
     // Uma saída maior que o limite também para o git com SIGKILL: ela é dita como tal, e não como tempo esgotado (#5537,
     // GPT-6.1 Terra).
     if (erro?.code === "ENOBUFS") {
       const e = new Error(`git ${SUBCOMANDOS_GIT.find((c) => c === args?.[0]) ?? "comando"} deu uma saída maior que ${Math.round(saidaMax / 2 ** 20)} MiB e foi parado; nada foi feito com o resultado`);
       e.status = null; e.stderr = e.message;
-      throw e;
+      return e;
     }
     if (erro?.code === "ETIMEDOUT" || (erro?.signal === "SIGKILL" && !erro?.status)) {
       const e = new Error(`git ${SUBCOMANDOS_GIT.find((c) => c === args?.[0]) ?? "comando"} passou do limite de tempo (${prazoMs / 1000} s) e foi parado; nada foi feito com o resultado`);
       e.status = null; e.stderr = e.message;
-      throw e;
+      return e;
     }
-    throw erroDoGit(args, erro);
+    return erroDoGit(args, erro);
   }
 }
 
@@ -135,6 +143,43 @@ export function gitC(args, input, saidaMax = GIT_SAIDA_MAX) {
     dirPronto = true;
   }
   return git(args, input, GIT_PRAZO_MS, DIR_CORREIO, {}, saidaMax);
+}
+
+/**
+ * O git no repositório do correio com a saída lida em partes, linha a linha, sem limite de tamanho: ela vai para um
+ * arquivo temporário só do usuário, lido em blocos de 1 MiB e apagado em seguida. É a leitura da ordem de todo o
+ * histórico, que cresce com o correio; um limite qualquer cortaria um dia um histórico que cabia antes (#5537,
+ * GPT-6.1 Terra N1). O prazo do comando continua o de todo git.
+ */
+export function gitCEmPartes(args, porLinha) {
+  gitC(["rev-parse", "--git-dir"]); // cria o repositório do correio na primeira vez, como gitC
+  const pasta = mkdtempSync(join(tmpdir(), "agent-mail-saida-"));
+  try {
+    const arquivo = join(pasta, "saida");
+    const fd = openSync(arquivo, "wx", 0o600);
+    try {
+      execFileSync("git", args, { stdio: ["ignore", fd, "pipe"], timeout: GIT_PRAZO_MS, killSignal: "SIGKILL", env: { ...process.env, GIT_DIR: DIR_CORREIO } });
+    } catch (erro) {
+      throw erroDoGitParado(args, erro, GIT_PRAZO_MS, GIT_SAIDA_MAX);
+    } finally {
+      closeSync(fd);
+    }
+    const leitor = openSync(arquivo, "r"), bloco = Buffer.alloc(1 << 20), decodificador = new StringDecoder("utf8");
+    try {
+      let resto = "";
+      for (let n; (n = readSync(leitor, bloco, 0, bloco.length, null)) > 0;) {
+        const linhas = (resto + decodificador.write(bloco.subarray(0, n))).split("\n");
+        resto = linhas.pop();
+        for (const linha of linhas) porLinha(linha);
+      }
+      resto += decodificador.end();
+      if (resto.trim()) porLinha(resto.trim());
+    } finally {
+      closeSync(leitor);
+    }
+  } finally {
+    rmSync(pasta, { recursive: true, force: true });
+  }
 }
 
 /** O nome de um agente como pasta: "Claude 5 ibqho" -> "claude-5-ibqho"; "todos" é reservado. */
@@ -196,10 +241,6 @@ export const FUTURO_MIN = 5;
 /** Prazo máximo de uma tomada, somando as renovações da mesma sessão em seguida (passo 3): fila 30 min, revisão 2 h. */
 export const TOMADA_MAX_MIN = { fila: 30, revisao: 120 };
 const ordens = new Map();
-/** A maior saída da leitura da ordem: cada commit traz também os pais e a sessão, perto do dobro do que trazia antes do
- * #5525, então o limite é quatro vezes o de um comando, para todo histórico que cabia antes continuar cabendo (#5537,
- * GPT-6.1 Terra). */
-export const ORDEM_SAIDA_MAX = 4 * GIT_SAIDA_MAX;
 
 /**
  * A posição de cada arquivo na sequência dos commits (a do commit que o criou), a hora desse commit e a sessão que ele
@@ -213,13 +254,14 @@ export function ordem(commit) {
   const mapa = new Map();
   let i = -1, t = 0, s = null;
   const raso = gitC(["rev-parse", "--is-shallow-repository"]) === "true";
-  for (const linha of gitC(["log", "--reverse", "--topo-order", "--format=%x01%ct%x02%P%x02%(trailers:key=Mail-Session,valueonly,separator=%x20)", "--name-only", "--diff-filter=A", "--no-renames", commit], undefined, ORDEM_SAIDA_MAX).split("\n")) {
+  // A ordem de todo o histórico é lida em partes, sem limite de tamanho (#5537, GPT-6.1 Terra N1).
+  gitCEmPartes(["log", "--reverse", "--topo-order", "--format=%x01%ct%x02%P%x02%(trailers:key=Mail-Session,valueonly,separator=%x20)", "--name-only", "--diff-filter=A", "--no-renames", commit], (linha) => {
     if (linha.startsWith("\x01")) {
       const [quando, pais = "", ses = ""] = linha.slice(1).split("\x02");
       i += 1; t = Number(quando) * 1000;
       s = raso && !pais.trim() ? null : /^(session_[0-9A-Za-z]{20,40}) \(/.exec(ses.trim())?.[1] ?? null;
     } else if (linha && !mapa.has(linha)) mapa.set(linha, { i, t, s });
-  }
+  });
   ordens.set(commit, mapa);
   return mapa;
 }
@@ -1988,18 +2030,17 @@ export function avisarFilaParada(eu, agora = new Date()) {
   // prefixo e o veredito no PR (#5525, GPT-6.1 Terra N6 e N7). Uma leitura que não deu certo não vira "pode": o aviso
   // deste bloco não sai, e a vigia seguinte tenta de novo.
   // Os commits e as revisões do PR são lidos uma vez para todas as famílias, e essa leitura (a que deu certo e a que não
-  // deu) vale VEDADA_MIN minutos nesta vigia: no máximo uma busca e uma leitura do PR por pedido e head nesse prazo, em vez
-  // de uma por família a cada 30 s (#5530, GPT-6.1 Terra). As revisões lidas com sucesso ficam ainda guardadas por
-  // revisoresNoPr até o processo terminar, como antes (#5530, GPT-6.1 Terra N3). Uma leitura que não deu certo adia o
-  // aviso, não o manda errado.
+  // deu) vale VEDADA_MIN minutos para toda vigia, de qualquer sessão: ela fica gravada no correio com o resultado
+  // (leituraDoAviso), e no máximo uma busca e uma leitura do PR por pedido e head saem nesse prazo, em vez de uma por
+  // família a cada 30 s (#5530 e #5537, GPT-6.1 Terra). Uma leitura que não deu certo adia o aviso, não o manda errado.
   const leitura = leituraDoAviso(alvo, agora);
-  if (!leitura) return null;
-  const vedada = (f, propria) => filaVedadaPara(alvo, nome(f), propria, leitura);
+  const sai = (valor) => { guardarLeituraDoAviso(alvo, leitura, eu, agora); return valor; };
+  const vedada = (f, propria) => filaVedadaPara(alvo, nome(f), propria, leitura.dados);
   // Um CLAIMED ativo de outra família segura cada candidata como seguraria o claim-enqueue dela (marcaSeguraFila): o aviso
   // não manda rodar um claim-enqueue que só esperaria (#5537, GPT-6.1 Terra; issue #5532).
   const candidatas = FAMILIAS.filter((f) => !fora.has(f) && !c[f]?.sem && !(marca.ativo && marca.acao === "CLAIMED" && familia(marca.por) !== f));
   const motivos = candidatas.map((f) => vedada(f, false));
-  if (motivos.some((m) => m && /NÃO CONFERIDO/.test(m))) return null;
+  if (motivos.some((m) => m && /NÃO CONFERIDO/.test(m))) return sai(null);
   const podem = candidatas.filter((_, i) => !motivos[i]);
   // O pedido da fila própria pode ser pego também pela sessão que o gravou, e só por ela (CO (f)): é ela, e não a família,
   // que conta como quem pode; a vigia dela a acorda para pegá-lo, e a de uma sessão irmã avisa as outras famílias.
@@ -2011,9 +2052,10 @@ export function avisarFilaParada(eu, agora = new Date()) {
     && !(marca.ativo && marca.acao === "CLAIMED" && (familia(marca.por) !== alvo.familia || marca.sessao !== SESSAO_FILA_PROPRIA));
   if (propriaPode) {
     const m = vedada(alvo.familia, true);
-    if (m && /NÃO CONFERIDO/.test(m)) return null;
+    if (m && /NÃO CONFERIDO/.test(m)) return sai(null);
     propriaPode = !m;
   }
+  sai(null);
   if (propriaPode && filaPropria(alvo)) return null;
   if (podem.includes(familia(eu))) return null; // quem pode pegar recebe o aviso da própria vigia
   try {
@@ -2024,44 +2066,75 @@ export function avisarFilaParada(eu, agora = new Date()) {
   }
   const para = podem.length ? podem.map(nome) : [alvo.autor];
   const texto = podem.length
-    ? `A fila do correio está parada há ${minutos} minutos no primeiro pedido, fila #${alvo.pr} @${alvo.sha} (autor ${alvo.autor}, pedido ${alvo.id}). Só a sua família, entre as com cota, pode enfileirá-lo (as outras são o autor ou a família do ramo, revisaram o head, foram excluídas ou o devolveram). Rode claim-enqueue e confira a FQ (1); se não puder, release-enqueue com o motivo. Nenhum pedido passa na frente dele.`
+    ? `A fila do correio está parada há ${minutos} minutos no primeiro pedido, fila #${alvo.pr} @${alvo.sha} (autor ${alvo.autor}, pedido ${alvo.id}). Só a sua família, entre as com cota, pode enfileirá-lo (as outras são o autor ou a família do ramo, revisaram o head, foram excluídas, o devolveram, estão sem cota ou esperam o CLAIMED de outra família no PR). Rode claim-enqueue e confira a FQ (1); se não puder, release-enqueue com o motivo. Nenhum pedido passa na frente dele.`
     : propriaPode
       ? `A fila do correio está parada há ${minutos} minutos no seu pedido fila #${alvo.pr} @${alvo.sha} (${alvo.id}): nenhuma outra família com cota pode enfileirá-lo agora, e só a sessão que o gravou, pela fila própria (CO (f)), pode pegá-lo. Rode claim-enqueue nessa sessão; se ele vai esperar, retire com cancel-enqueue; a fila inteira espera atrás dele.`
-      : `A fila do correio está parada há ${minutos} minutos no seu pedido fila #${alvo.pr} @${alvo.sha} (${alvo.id}): nenhuma família com cota pode enfileirá-lo agora (autor, revisores do head, exclusões, devoluções ou sem cota). Se ele vai esperar, retire com cancel-enqueue e peça de novo quando alguém puder; a fila inteira espera atrás dele.`;
+      : `A fila do correio está parada há ${minutos} minutos no seu pedido fila #${alvo.pr} @${alvo.sha} (${alvo.id}): nenhuma família com cota pode enfileirá-lo agora (autor, revisores do head, exclusões, devoluções, sem cota ou o CLAIMED de outra família no PR). Se ele vai esperar, retire com cancel-enqueue e peça de novo quando alguém puder; a fila inteira espera atrás dele.`;
   const assunto = `Fila parada em #${alvo.pr}: ${podem.length ? "você pode enfileirá-lo" : propriaPode ? "só a sessão da fila própria pode enfileirá-lo" : "ninguém disponível pode enfileirá-lo"}`;
   enviar({ de: eu, para, assunto, texto, agora });
   return { pr: alvo.pr, para, assunto };
 }
 
 /**
- * A leitura do PR que o aviso de fila parada usa, guardada VEDADA_MIN minutos por pedido e head nesta vigia. A hora de
- * cada leitura fica também num arquivo do repositório do correio, para uma vigia religada não ler de novo dentro do
- * prazo: sem a leitura na memória, ela devolve null, e o aviso espera o fim do prazo (#5537, GPT-6.1 Terra). Um arquivo
- * que não se lê vale como vazio, e um que não se grava deixa só a guarda da memória.
+ * A leitura do PR que o aviso de fila parada usa (os commits do PR e as revisões escritas nele), por pedido e head, vale
+ * VEDADA_MIN minutos para toda vigia. Ela fica gravada no próprio correio, com o resultado e não só a hora, em
+ * fila/leituras/<id>/<head>/<instante>: uma vigia de outra sessão, de outro clone ou religada usa o resultado gravado e
+ * decide o aviso como a que leu, sem ler o PR de novo nesse prazo (#5537, GPT-6.1 Terra A2 e N3). Vale, campo a campo, a
+ * leitura gravada mais nova que tenha menos de VEDADA_MIN minutos e não esteja mais de FUTURO_MIN minutos à frente; uma
+ * leitura que não deu certo também fica gravada e adia o aviso pelo mesmo prazo. Ela só escolhe a quem o aviso vai: o
+ * claim-enqueue lê o PR por conta própria. Uma gravação que não deu certo deixa a leitura só na memória desta vigia.
  */
 const leiturasAviso = new Map();
-const ARQUIVO_LEITURAS_AVISO = () => join(DIR_CORREIO, "agent-mail-leituras-do-aviso.json");
+const NOME_FAMILIA = /^(?:claude-\d+|codex)$/;
+function pastaLeiturasAviso(alvo) { return `fila/leituras/${alvo.id}/${alvo.sha}`; }
+/** Um campo de uma leitura gravada: "-" não lido, "NÃO CONFERIDO" (null), "nenhuma" ou as famílias; undefined se inválido. */
+function campoLeitura(texto) {
+  if (!texto || texto === "-") return undefined;
+  if (texto === "NÃO CONFERIDO") return null;
+  const fs = texto === "nenhuma" ? [] : texto.split(", ");
+  return fs.every((f) => NOME_FAMILIA.test(f)) ? fs : undefined;
+}
 function leituraDoAviso(alvo, agora) {
   const chave = `${alvo.id}@${alvo.sha}`;
   const prazo = VEDADA_MIN * 60000;
   const guardada = leiturasAviso.get(chave);
-  if (guardada && agora - guardada.em < prazo) return guardada.leitura;
-  let horas = {};
-  try {
-    const lidas = JSON.parse(readFileSync(ARQUIVO_LEITURAS_AVISO(), "utf8"));
-    if (lidas && typeof lidas === "object" && !Array.isArray(lidas)) horas = lidas;
-  } catch { /* sem arquivo, ou ilegível: vale como vazio */ }
-  const antes = Number(horas[chave]);
-  if (!guardada && Number.isFinite(antes) && agora - antes >= 0 && agora - antes < prazo) return null;
-  const leitura = {};
-  leiturasAviso.set(chave, { leitura, em: agora });
-  const novas = Object.fromEntries(Object.entries(horas).filter(([, em]) => Number.isFinite(Number(em)) && agora - Number(em) < prazo));
-  novas[chave] = agora.getTime();
-  try {
-    const tmp = `${ARQUIVO_LEITURAS_AVISO()}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(novas)); renameSync(tmp, ARQUIVO_LEITURAS_AVISO());
-  } catch { /* fica só a guarda da memória */ }
+  if (guardada && agora - guardada.em >= 0 && agora - guardada.em < prazo) return guardada;
+  const dados = {};
+  let em = agora;
+  if (/^[0-9a-f]{40}$/.test(String(alvo.sha))) {
+    const commit = buscar();
+    const lidas = [];
+    for (const c of arquivos(commit, pastaLeiturasAviso(alvo))) {
+      const texto = conteudo(commit, c), quando = new Date(campo(texto, "Em"));
+      if (Number.isNaN(quando.getTime()) || noFuturo(quando, agora) || agora - quando >= prazo) continue;
+      lidas.push({ texto, quando });
+    }
+    for (const { texto, quando } of lidas.sort((a, b) => b.quando - a.quando)) {
+      const cm = campoLeitura(campo(texto, "Commits")), noPr = campoLeitura(campo(texto, "Revisões"));
+      if (!("cm" in dados) && cm !== undefined) { dados.cm = cm && { dominantes: cm }; em = quando < em ? quando : em; }
+      if (!("noPr" in dados) && noPr !== undefined) { dados.noPr = noPr && new Set(noPr); em = quando < em ? quando : em; }
+    }
+  }
+  const leitura = { dados, em, gravadas: new Set(Object.keys(dados)) };
+  leiturasAviso.set(chave, leitura);
   return leitura;
+}
+/** Grava no correio o que esta vigia leu do PR e ainda não estava gravado, para as outras vigias usarem. */
+function guardarLeituraDoAviso(alvo, leitura, eu, agora) {
+  const novas = Object.keys(leitura.dados).filter((k) => !leitura.gravadas.has(k));
+  if (!novas.length) return;
+  for (const k of novas) leitura.gravadas.add(k);
+  if (!/^[0-9a-f]{40}$/.test(String(alvo.sha))) return;
+  const { cm, noPr } = leitura.dados;
+  const lista = (fs) => (fs.length ? [...fs].sort().join(", ") : "nenhuma");
+  const linha = (k, v, fs) => (!novas.includes(k) ? "-" : v === null ? "NÃO CONFERIDO" : lista(fs()));
+  const carimbo = agora.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const texto = [`Commits: ${linha("cm", cm, () => cm.dominantes)}`, `Revisões: ${linha("noPr", noPr, () => noPr)}`,
+    `Em: ${agora.toISOString()}`, `Por: ${eu}`, ""].join("\n");
+  try {
+    acrescentar({ [`${pastaLeiturasAviso(alvo)}/${carimbo}-${slug(eu)}-${randomBytes(2).toString("hex")}`]: texto },
+      `Fila parada em #${alvo.pr}: leitura do PR para o aviso, por ${eu}`);
+  } catch { /* fica só na memória desta vigia; a próxima vigia lê o PR */ }
 }
 
 /** As famílias que existem hoje (dono: Claude 1 a 7 e o Codex); um aviso a todos espera a confirmação de cada uma. */

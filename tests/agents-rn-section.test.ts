@@ -32,24 +32,40 @@ const lines = ["- **o que é**;", "- **a proposta**, dita pelo nome, ou que não
   "- **o custo** e **se precisa colocar dinheiro a mais**, sim ou não;", "- **onde há perigo e qual é**, e **onde não há**;",
   "- **se é, concretamente, na realidade, o tecnicamente mais correto**, sim ou não;",
   "- **se é o mais barato que mantém a qualidade igual ou maior**, sim ou não."];
-// The rule in force is the reach sentence followed at once by the list: a quote of the sentence elsewhere (history)
-// is not followed by the list, so it neither passes for the rule nor breaks the check.
-const block = [reachText, ...lines].join("\n");
-const hasRule = (text: string) => text.includes(block);
+// The rule in force is the reach sentence followed by the list (blank lines between them allowed). Every line of the
+// list found in the section must belong to such a whole block: a quote of the sentence kept elsewhere as history, or
+// a whole copy of the block, neither stands for the rule nor breaks the check, and a weakened rule beside a whole
+// copy fails, because its own lines are then left outside a whole block.
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const blockRe = new RegExp([reachText, ...lines].map(esc).join("\\s*"), "g");
+const count = (text: string, piece: string) => text.split(piece).length - 1;
+const hasRule = (text: string) => {
+  const blocks = (text.match(blockRe) ?? []).length;
+  return blocks > 0 && lines.every((line) => count(text, line) === blocks);
+};
 is("it reaches every question, proposal and statement, the report of what the agent is doing included, with every line he asked for",
   hasRule(rn), true);
+const block = [reachText, ...lines].join("\n");
 const cut = (piece: string) => block.replace(piece, "");
+const history = (text: string) => `Histórico: "${block}"\n\n` + text;
 const variants: [string, string][] = [
   ['the sentence without "cada uma escrita por extenso"', cut(", cada uma escrita por extenso")],
   ['the sentence without "além das duas do começo desta seção"', cut(", além das duas do começo desta seção")],
   ["the sentence without the reach", cut("inclusive o relato do que o agente está fazendo, ")],
   ["the list without the extra money", cut(" e **se precisa colocar dinheiro a mais**")],
   ["the list without its last line", cut("\n" + lines[lines.length - 1])],
-  ['a weakened rule kept beside a whole historical quote of the sentence', `Histórico: "${reachText}"\n\n` + cut(", cada uma escrita por extenso")],
+  ['a rule without "cada uma escrita por extenso" beside a whole copy of the block kept as history', history(cut(", cada uma escrita por extenso"))],
+  ["a rule without its last line beside a whole copy of the block kept as history", history(cut("\n" + lines[lines.length - 1]))],
   ["an empty text", ""],
 ];
 is("a control: the same check fails on " + variants.map(([name]) => name).join("; on "),
   variants.map(([, text]) => hasRule(text)), variants.map(() => false));
+const kept: [string, string][] = [
+  ["a blank line between the sentence and the list", block.replace(reachText + "\n", reachText + "\n\n")],
+  ["a quote of the shorter sentence kept as history", `Histórico: "${reachText.replace(", cada uma escrita por extenso", "")}"\n\n` + block],
+  ["a whole copy of the block kept as history beside the rule", history(block)],
+];
+is("and passes on " + kept.map(([name]) => name).join("; on "), kept.map(([, text]) => hasRule(text)), kept.map(() => true));
 is("it prevails over the narrower list before it",
   rn.includes("Onde divergir da lista, vale este pedido, que é posterior (Pedidos repetidos, passo 3 (b))."), true);
 is("it ends with the standard sentence", rn.trim().endsWith("Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo."), true);

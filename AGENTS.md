@@ -66,14 +66,13 @@ Toda pergunta, proposta ou afirmação feita ao dono traz, escritas claramente e
 
 As duas linhas aparecem mesmo quando dizem a mesma coisa, e mesmo numa pergunta de sim ou não; quando divergem, o agente diz por quê. A recomendação continua uma só, como já pedia a regra DONO-20261120-2251-REGRA-CABECALHO (seção CP: "perguntas ao dono só sobre o que só ele decide, já com a recomendação única"), que esta seção amplia: a linha empresarial não é uma alternativa oferecida ao dono, é o motivo de negócio. Onde as duas divergirem, vale esta seção, que é posterior (Pedidos repetidos, passo 3 (b)); o resto daquela regra continua.
 
-Nas propostas e nas perguntas ao dono, as duas linhas se somam a outras que ele já pediu ao Claude 2, sessão "revisores", e que até aqui estavam só na memória dessa sessão; ficam registradas aqui, com as palavras dele:
-- **para que serve e objetivo** (04/12/2026, por volta das 16h50): "sempre diga para que serve e qual o objetivo";
-- **custo** (01/12/2026): "sempre ao me dizer uma coisa a fazer, me diga o custo", e, no mesmo dia, "regra: sempre que me propor fazer uma coisa, diga o custo";
-- **tempo** (05/12/2026): "regra: para cada proposta sua ou pergunta, sempre diga a estimativa de quanto tempo demora";
-- **perigo** (26/11/2026; as palavras exatas não foram guardadas): ao dizer onde não há perigo, dizer também onde há;
-- **se é o mais tecnicamente correto** (05/12/2026, por volta das 21h55): "vc tem q dizer sempre se é o mais tecnicamente correto";
-- **se é o mais barato que mantém a qualidade** (04/12/2026, por volta das 22h40): "regra: sempre que vc me propor , me perguntar algo, me confirma que a sua recomendação é verdadeiramente, concretamente na realidade a tecnicamente mais correta e a mais barata que mantém a qualidade";
-- **a recomendação** (05/12/2026, lida por volta da 01h09): "regra: sempre que propor algo a mim ou perguntar, diga claramente qual é a sua recomendação", o pedido que o dono lembra no "eu já disse isso" acima.
+As duas linhas se somam a outras que o dono já pediu ao Claude 2, sessão "revisores", e que até aqui estavam só na memória dessa sessão. Ficam registradas aqui, cada uma com o alcance que ele deu e, salvo onde se diz o contrário, com as palavras dele:
+- **para que serve, objetivo e tempo**, em toda proposta, pergunta, relato do que o agente está fazendo e menção a uma tarefa: "sempre diga para que serve e qual o objetivo" (04/12/2026, por volta das 16h50); "regra: para cada proposta sua ou pergunta, sempre diga a estimativa de quanto tempo demora" (05/12/2026); e "regra: sempre ao dizer o que está fazendo e ao dizer sobre uma coisa, diga a estimativa de quanto tempo demora, para que serve e qual o objetivo" (05/12/2026, por volta das 23h25);
+- **custo**, em toda coisa que o agente diz ao dono para fazer e em toda proposta: "sempre ao me dizer uma coisa a fazer, me diga o custo" e "regra: sempre que me propor fazer uma coisa, diga o custo" (01/12/2026);
+- **perigo**, sempre que o agente diz onde não há perigo: dizer também onde há (26/11/2026; as palavras exatas não foram guardadas, e esta linha é um resumo);
+- **se é o mais tecnicamente correto**, em toda proposta e pergunta: "vc tem q dizer sempre se é o mais tecnicamente correto" (05/12/2026, por volta das 21h55);
+- **se é o mais barato que mantém a qualidade**, em toda proposta e pergunta: "regra: sempre que vc me propor , me perguntar algo, me confirma que a sua recomendação é verdadeiramente, concretamente na realidade a tecnicamente mais correta e a mais barata que mantém a qualidade" (04/12/2026, por volta das 22h40);
+- **a recomendação**, em toda proposta e pergunta, e, por esta seção, também nas afirmações: "regra: sempre que propor algo a mim ou perguntar, diga claramente qual é a sua recomendação" (05/12/2026, lida por volta da 01h09), o pedido que o dono lembra no "eu já disse isso" acima.
 
 Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo.
 

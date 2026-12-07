@@ -27,13 +27,16 @@ is("it quotes the owner's words, with the extra money and the danger",
   [rn.includes("por volta das 12h40 (Fortaleza)"), rn.includes("O custo e SE PRECISA COLOCAR DINHEIRO A MAIS.."),
    rn.includes("Onde tem perigo (e qual é o perigo) e onde não tem perigo.")], [true, true, true]);
 is("it reaches every question, proposal and statement, the report of what the agent is doing included",
-  rn.includes("toda pergunta, proposta e afirmação feita ao dono, inclusive o relato do que o agente está fazendo, traz todas estas linhas"), true);
+  rn.includes("toda pergunta, proposta e afirmação feita ao dono, inclusive o relato do que o agente está fazendo, traz todas estas linhas, cada uma escrita por extenso, além das duas do começo desta seção:"), true);
 const lines = ["- **o que é**;", "- **a proposta**, dita pelo nome, ou que não há proposta;", "- **a pergunta**, ou que não há pergunta;",
   "- **para que serve** e **o objetivo**;", "- **o tempo:** quanto demora;",
   "- **o custo** e **se precisa colocar dinheiro a mais**, sim ou não;", "- **onde há perigo e qual é**, e **onde não há**;",
   "- **se é, concretamente, na realidade, o tecnicamente mais correto**, sim ou não;",
   "- **se é o mais barato que mantém a qualidade igual ou maior**, sim ou não."];
 is("every line he asked for is there", lines.map((l) => rn.includes(l)), lines.map(() => true));
+is("a control: the same sentence without \"por extenso\" or without the two lines would not pass",
+  ["traz todas estas linhas:", "traz todas estas linhas, cada uma escrita por extenso:", "traz todas estas linhas, além das duas do começo desta seção:"]
+    .map((s) => rn.includes("inclusive o relato do que o agente está fazendo, " + s)), [false, false, false]);
 is("it prevails over the narrower list before it",
   rn.includes("Onde divergir da lista, vale este pedido, que é posterior (Pedidos repetidos, passo 3 (b))."), true);
 is("it ends with the standard sentence", rn.trim().endsWith("Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo."), true);

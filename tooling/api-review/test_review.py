@@ -1,6 +1,6 @@
 """Tests of review.py's read-only copies and diff, on throwaway git repositories: nothing real is touched.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
-import os, shutil, subprocess, sys, tempfile
+import io, os, shutil, subprocess, sys, tempfile
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -143,7 +143,7 @@ hhead = commit(huge, {})
 check("a diff bigger than the bound is refused, within 256 MiB, never held whole (#5554 A20, GPT-6.1 Terra N8)",
       limited(f"""
 try: review.make_diff({huge!r}, {hbase!r}, {hhead!r}); print("done")
-except SystemExit as e: print(e)"""), f"the diff is larger than {review.MAX_DIFF_BYTES} bytes")
+except SystemExit as e: print(e)"""), f"the diff is larger than {review.MAX_DIFF_BYTES} bytes as the reviewer reads it")
 with open(os.path.join(huge, "b.bin"), "wb") as f:
     for _ in range(100): f.write(b"B" * (1 << 20))
 hbig = commit(huge, {})
@@ -163,6 +163,10 @@ long_path = commit(many, {"x" * 60: "5"})
 check("an entry of the tree longer than its bound is refused before it is held", refused(lambda: review.make_trees(many, long_path, long_path, os.path.join(TMP, "longtrees"))),
       "an entry of the tree of " + long_path + " is longer than 80 bytes")
 review.MAX_ENTRY_BYTES = real_entry
+real_tree, review.MAX_TREE_BYTES = review.MAX_TREE_BYTES, 100
+check("a tree whose listing passes its bound is refused", refused(lambda: review.make_trees(many, mtree, mtree, os.path.join(TMP, "bigtree"))),
+      f"the tree of {mtree} is larger than 100 bytes")
+review.MAX_TREE_BYTES = real_tree
 
 
 class Endless:
@@ -175,6 +179,10 @@ class Endless:
         return b"x" * n
 
 
+Endless.reads = 0
+check("a diff line that never ends is refused once it passes the bound, never held as it grows",
+      (refused(lambda: review.lines_bounded(Endless(), review.shown_line, 3 << 20, "the diff")), Endless.reads), ("the diff is larger than 3145728 bytes as the reviewer reads it", 4))
+Endless.reads = 0
 real_output, review.git_output = review.git_output, lambda repo, args, read: read(Endless())
 check("an entry that never ends is refused once it passes the bound, never held as it grows",
       (refused(lambda: review.tree_entries(REPO, HEAD)), Endless.reads), ("an entry of the tree of " + HEAD + " is longer than 8192 bytes", 1))
@@ -203,11 +211,13 @@ bdiff = review.make_diff(big, bbase, bhead)
 check("a big text file's change is in the diff whatever core.bigFileThreshold says, and paths are quoted as git's default (#5554 A2)",
       (os.path.getsize(os.path.join(big, "big.ts")) > 1 << 20, "+const changed = 2;" in bdiff, "Binary files" in bdiff, 'diff --git "a/\\303\\251.ts"' in bdiff),
       (True, True, False, True))
-seen = []
+seen, real_git_output = [], review.git_output
 review.git_output = (lambda real: lambda repo, args, read: seen.append(args) or real(repo, args, read))(review.git_output)
 review.make_diff(REPO, BASE, HEAD)
-check("make_diff sets core.bigFileThreshold to the largest value git takes (#5554 A2)", seen[0][:2], ["-c", "core.bigFileThreshold=9223372036854775807"])
-check("a failing git is an error, never an empty diff", refused(lambda: review.make_diff(REPO, BASE, "0" * 40)).startswith("git -c core.bigFileThreshold"), True)
+diff_args = [a for a in seen if "diff" in a][0]
+check("make_diff sets core.bigFileThreshold to the largest value git takes (#5554 A2)", "core.bigFileThreshold=9223372036854775807" in diff_args, True)
+review.git_output = real_git_output
+check("a failing git is an error, never an empty diff", refused(lambda: review.make_diff(REPO, BASE, "0" * 40)).startswith("git --attr-source="), True)
 
 # 5. A line that is not UTF-8 never looks like another line (#5554 A3, GPT-6.1 Terra 3).
 NU = review.NOT_UTF8
@@ -221,6 +231,162 @@ check("a line that is not UTF-8 is shown with ! before it, its backslashes doubl
 check("and a UTF-8 line holding the same text is shown as it is, never with ! before it, so the two never look alike (#5554 A3)",
       ("+v = '\\\\xe9' + '\\xe8'" + NU in ldiff, [l for l in ldiff if l.startswith("!")]), (True, ["!-v = '\\xe9'" + NU, "!+v = '\\\\xe9' + '\\xe8'" + NU]))
 check("no other line of git's diff begins with !", all(not l.startswith("!") for l in settings_diff.split("\n") + sdiff.split("\n") + bdiff.split("\n")), True)
+
+# 6. The findings of #5555's full reviews.
+# Replace objects never change what a commit ID means (GPT-6.1 Terra 1).
+rep = new_repo("replrepo")
+rbase = commit(rep, {"guard.ts": "export const on = true;\n"})
+rhead = commit(rep, {"guard.ts": "export const on = false;\n"})
+sh("git", "replace", sh("git", "rev-parse", f"{rhead}^{{tree}}", cwd=rep), sh("git", "rev-parse", f"{rbase}^{{tree}}", cwd=rep), cwd=rep)
+check("git replace makes plain git show the base's tree for the head", sh("git", "diff", rbase, rhead, cwd=rep), "")
+review.make_trees(rep, rhead, rbase, os.path.join(TMP, "repltrees"))
+check("make_diff and make_trees never read replace objects, so the head's change is seen (#5555, GPT-6.1 Terra 1)",
+      ("+export const on = false;" in review.make_diff(rep, rbase, rhead), open(os.path.join(TMP, "repltrees/head/guard.ts")).read()),
+      (True, "export const on = false;\n"))
+# No attribute hides a text change: the commit's, the working tree's, the user's (GPT-6.1 Terra 2, Gemini 4 Neon 5).
+att = new_repo("attrrepo", **{"diff.bin.binary": "true", "core.attributesFile": os.path.join(TMP, "user-attributes")})
+open(os.path.join(TMP, "user-attributes"), "w").write("*.js diff=bin\n")
+abase = commit(att, {"s.ts": "export const on = true;\n", "u.js": "1\n", "w.py": "1\n", "img.bin": b"\0\1\2"})
+ahead = commit(att, {".gitattributes": "s.ts -diff\n", "s.ts": "export const on = false;\n", "u.js": "2\n", "w.py": "2\n", "img.bin": b"\0\1\3"})
+open(os.path.join(att, ".gitattributes"), "w").write("s.ts -diff\nw.py binary\n")
+adiff = review.make_diff(att, abase, ahead)
+check("no .gitattributes of the commit or of the working tree, and no attributes file or binary driver of the user, hides a text change (#5555, GPT-6.1 Terra 2)",
+      ("+export const on = false;" in adiff, "+2" in adiff.split("diff --git a/u.js")[1].split("diff --git")[0], "diff --git a/w.py" in adiff and "Binary files a/w.py" not in adiff, "Binary files a/img.bin and b/img.bin differ" in adiff),
+      (True, True, True, True))
+os.makedirs(os.path.join(att, ".git/info"), exist_ok=True); open(os.path.join(att, ".git/info/attributes"), "w").write("s.ts -diff\n")
+check("a repository with an info/attributes file, which git would still read, is refused", refused(lambda: review.make_diff(att, abase, ahead)),
+      "the repository has an info/attributes file, which would change the diff")
+os.remove(os.path.join(att, ".git/info/attributes"))
+# No diff setting changes the diff, and a commit ID is never read as anything else (Gemini 4 Neon 5).
+cfg = new_repo("cfgrepo")
+cbase = commit(cfg, {"a.ts": "".join(f"line {i}\n" for i in range(40)), "b.ts": "x\n\ny\n", "old.ts": "".join(f"keep {i}\n" for i in range(30))})
+os.rename(os.path.join(cfg, "old.ts"), os.path.join(cfg, "new.ts"))
+chead = commit(cfg, {"a.ts": "".join(f"line {i}\n" for i in range(40)).replace("line 5\n", "five\n").replace("line 15\n", "fifteen\n"), "b.ts": "x\n\nz\n"})
+clean_diff = review.make_diff(cfg, cbase, chead)
+for k, v in (("diff.context", "0"), ("diff.interHunkContext", "20"), ("diff.algorithm", "patience"), ("diff.suppressBlankEmpty", "true"),
+             ("diff.renames", "false"), ("diff.orderFile", "missing-order-file"), ("core.abbrev", "4"), ("diff.indentHeuristic", "false")):
+    sh("git", "config", k, v, cwd=cfg)
+open(os.path.join(cfg, chead), "w").write("a file named as the head\n")
+check("no diff setting changes the diff, and a file named as a commit ID does not confuse it (#5555, Gemini 4 Neon 5)", review.make_diff(cfg, cbase, chead), clean_diff)
+check("the renamed file is shown as a rename", "rename from old.ts" in clean_diff, True)
+pinned = [a for a in seen if "diff" in a][0]
+check("make_diff pins each option a setting could change", [o in pinned for o in ("--unified=3", "--inter-hunk-context=0", "--diff-algorithm=myers",
+      "--indent-heuristic", "--find-renames", "-O/dev/null", "--full-index", "diff.suppressBlankEmpty=false", "core.attributesFile=/dev/null")], [True] * 9)
+check("a commit given other than as its full ID is refused", [refused(lambda: review.make_diff(cfg, v, chead)) for v in ("HEAD", "--output=x", chead[:12])],
+      ["not a full commit ID", "not a full commit ID", "not a full commit ID"])
+# The bound counts the diff as the reviewer reads it, and nothing past it is held (GPT-6.1 Terra 3, Gemini 4 Neon 1).
+exp = new_repo("exprepo")
+ebase = commit(exp, {"l.txt": "0\n"})
+with open(os.path.join(exp, "l.txt"), "wb") as f: f.write(b"\xe9\n" * 1_200_000)
+ehead = commit(exp, {})
+check("a diff under the bound in git's bytes but over it as shown is refused, within 256 MiB (#5555, GPT-6.1 Terra 3, Gemini 4 Neon 1)",
+      limited(f"""
+try: review.make_diff({exp!r}, {ebase!r}, {ehead!r}); print("done")
+except SystemExit as e: print(e)"""), f"the diff is larger than {review.MAX_DIFF_BYTES} bytes as the reviewer reads it")
+# The copies' total size is checked before any file is written (GPT-6.1 Terra 4).
+same = new_repo("samerepo")
+one = blob(same, b"S" * 5_000)
+scommit = tree_commit(same, [f"100644 blob {one}\tf{i}" for i in range(10)])
+real_copy, review.MAX_COPY_BYTES = review.MAX_COPY_BYTES, 40_000
+check("files that pass the copies' bound together are refused before a file is written (#5555, GPT-6.1 Terra 4)",
+      (refused(lambda: review.make_trees(same, scommit, scommit, os.path.join(TMP, "sametrees"))), os.path.exists(os.path.join(TMP, "sametrees"))),
+      (f"the files of {scommit} are larger than 40000 bytes", False))
+review.MAX_COPY_BYTES = real_copy
+# A link and an empty folder of one name are refused (GPT-6.1 Terra 5).
+ecommit = tree_commit(mal, [f"120000 blob {blob(mal, b'target')}\ta", f"040000 tree {review.EMPTY_TREE}\ta"])
+check("a tree with a link and an empty folder of one name is refused (#5555, GPT-6.1 Terra 5)",
+      refused(lambda: review.make_trees(mal, ecommit, ecommit, os.path.join(TMP, "emptytrees"))), "two entries of one path")
+# A deep path is checked in time and memory in proportion to its length (Gemini 4 Neon 2).
+import hashlib, zlib
+deep = new_repo("deeprepo")
+def loose(kind, body):
+    data = f"{kind} {len(body)}\0".encode() + body
+    oid = hashlib.sha1(data).hexdigest()
+    os.makedirs(os.path.join(deep, ".git/objects", oid[:2]), exist_ok=True)
+    open(os.path.join(deep, ".git/objects", oid[:2], oid[2:]), "wb").write(zlib.compress(data))
+    return oid
+leaf = loose("blob", b"1")
+level = loose("tree", b"".join(b"100644 f%03d\0" % i + bytes.fromhex(leaf) for i in range(120)))
+for _ in range(1_890): level = loose("tree", b"40000 d\0" + bytes.fromhex(level))
+dcommit = tree_commit(deep, [f"040000 tree {level}\ttop"])
+check("a tree of 120 files under 1,890 folders is checked within 256 MiB (#5555, Gemini 4 Neon 2)",
+      limited(f"print(len(review.checked_items({dcommit!r}, review.tree_entries({deep!r}, {dcommit!r}))))"), "120")
+# A link's target is read a piece at a time and is never empty, holds no NUL byte and is never cut (Gemini 4 Neon 3).
+bad_links = [tree_commit(mal, [f"120000 blob {blob(mal, t)}\tl"]) for t in (b"", b"a\0b")]
+check("a link whose target is empty or holds a NUL byte is refused (#5555, Gemini 4 Neon 3)",
+      [refused(lambda: review.make_trees(mal, c, c, os.path.join(TMP, "badlink" + c[:6]))) for c in bad_links],
+      ["a link's target empty or holding a NUL byte"] * 2)
+
+
+class Short:
+    """A git cat-file whose output stops after 2 of 20 bytes."""
+    stdout = io.BytesIO(b"ab")
+
+
+short_out = []
+check("a link whose target stops early is refused before it is written", (refused(lambda: review.copy_blob(Short, "0" * 40, 20, "l", "c", short_out)), short_out),
+      ("git cat-file stopped while copying 'l' of c", [b"ab"]))
+long_link = tree_commit(mal, [f"120000 blob {blob(mal, b'k/' * 1_000)}\tl"])
+real_chunk, review.CHUNK, review.subprocess.Popen, Spy.biggest = review.CHUNK, 1_000, SpyPopen, 0
+review.make_trees(mal, long_link, long_link, os.path.join(TMP, "longlink"))
+review.subprocess.Popen, review.CHUNK = real_popen, real_chunk
+check("and a link's target is read at most one piece at a time", (Spy.biggest, os.readlink(os.path.join(TMP, "longlink/head/l"))), (1_000, "k/" * 1_000))
+
+
+# git cat-file is always closed and waited for, and its failure is an error with its message (Gemini 4 Neon 4).
+class Broken:
+    """A git cat-file that stopped: writing to it and closing its input fail."""
+    made = []
+    def __init__(self, *a, **k):
+        self.returncode, self.killed, self.waited = 1, False, False
+        self.stdin, self.stdout = self.Input(), io.BytesIO()
+        Broken.made.append(self)
+    class Input:
+        def write(self, data): pass
+        def flush(self): raise BrokenPipeError("flush")
+        def close(self): raise BrokenPipeError("close")
+    def kill(self): self.killed = True
+    def wait(self): self.waited = True
+
+
+real_popen_for_cat = review.subprocess.Popen
+review.subprocess.Popen = lambda args, **k: Broken() if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "brokencat")); broke = "done"
+except BrokenPipeError as e: broke = str(e)
+review.subprocess.Popen = real_popen_for_cat
+check("a git cat-file that stopped is killed, its output closed and waited for, even when closing its input fails (#5555, Gemini 4 Neon 4)",
+      (broke, Broken.made[-1].killed, Broken.made[-1].stdout.closed, Broken.made[-1].waited), ("flush", True, True, True))
+class Failing(Broken):
+    """A git cat-file that is asked for nothing and ends with an error."""
+    class Input:
+        def write(self, data): pass
+        def flush(self): pass
+        def close(self): pass
+
+
+nofiles = tree_commit(mal, [f"040000 tree {review.EMPTY_TREE}\tdir"])
+review.subprocess.Popen = lambda args, **k: Failing() if "cat-file" in args else real_popen_for_cat(args, **k)
+failed_cat = refused(lambda: review.make_trees(mal, nofiles, nofiles, os.path.join(TMP, "failcat")))
+review.subprocess.Popen = real_popen_for_cat
+check("and a git cat-file that ends with an error is an error", failed_cat, f"git cat-file failed for {nofiles}")
+class Lying(Failing):
+    """A git cat-file that gives each object with a size other than the tree's."""
+    def __init__(self, *a, **k):
+        super().__init__()
+        self.returncode, self.stdout = 0, io.BytesIO(f"{first_oid} blob 999\n".encode())
+
+
+first_oid = review.checked_items(HEAD, review.tree_entries(REPO, HEAD))[0][1]
+review.subprocess.Popen = lambda args, **k: Lying() if "cat-file" in args else real_popen_for_cat(args, **k)
+lied = refused(lambda: review.make_trees(REPO, HEAD, HEAD, os.path.join(TMP, "lyingcat")))
+review.subprocess.Popen = real_popen_for_cat
+check("a size from git cat-file other than the tree's is an error", lied.startswith(f"git cat-file returned ['{first_oid}', 'blob', '999']"), True)
+gone = new_repo("gonerepo")
+gcommit = commit(gone, {"a.txt": "a\n"})
+gblob = sh("git", "rev-parse", f"{gcommit}:a.txt", cwd=gone)
+os.remove(os.path.join(gone, ".git/objects", gblob[:2], gblob[2:]))
+check("a file git cannot give is an error, never a missing file", refused(lambda: review.make_trees(gone, gcommit, gcommit, os.path.join(TMP, "gonetrees"))),
+      "git cannot read 'a.txt' of " + gcommit + " (size 'BAD')")
 
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

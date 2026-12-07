@@ -1,6 +1,6 @@
 """Tests of review.py's read-only copies and read tools, on a throwaway git repository: nothing real is touched.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
-import json, os, shutil, subprocess, sys, tempfile
+import io, json, os, shutil, subprocess, sys, tempfile
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -79,7 +79,7 @@ check("search refuses a filter outside the trees", t.search("x", "lib/"), "error
 check("search finds in head/", t.search("const a = 2", "head/lib/*.ts"), "head/lib/a.ts:1:export const a = 2; // {{PR}} {{DIFF}}")
 page = t.read_file("head/lib/big.txt")
 check("read_file returns 400 lines and says where the file continues", (page.split("\n")[0], page.split("\n")[-1]),
-      ("head/lib/big.txt lines 1-400 of 1001", "[the file continues: 601 more lines, from start_line=401]"))
+      ("head/lib/big.txt lines 1-400 of 1000", "[the file continues: 600 more lines, from start_line=401]"))
 cut = t.read_file("head/lib/big.txt", 1, 1000)
 check("a cut by size says from which line to continue", "call again with start_line=" in cut.split("\n")[-1], True)
 check("and is within the size limit", len(cut) < review.MAX_TOOL_CHARS + 200, True)
@@ -94,12 +94,12 @@ check("the copies keep the executable bit and the links", (os.access(os.path.joi
       (True, "../../../../outside.txt"))
 first = t.read_file("head/long.txt", 2, 2)
 check("a line longer than one result comes in pieces", (first.split("\n")[0], first.split("\n")[-1]),
-      (f"head/long.txt line 2 of 4, characters 0-{review.BODY_CHARS} of 150000", f"[line 2 continues: call again with start_line=2, end_line=2, from_char={review.BODY_CHARS}]"))
+      (f"head/long.txt line 2 of 3, characters 0-{review.BODY_CHARS} of 150000", f"[line 2 continues: call again with start_line=2, end_line=2, from_char={review.BODY_CHARS}]"))
 lastpiece = t.read_file("head/long.txt", 2, 2, from_char=120000)
 check("and its last piece reaches the end of the line", (lastpiece.split("\n")[0], lastpiece.split("\n")[1].endswith("L" * 10), lastpiece.count("\n")),
-      ("head/long.txt line 2 of 4, characters 120000-150000 of 150000", True, 1))
+      ("head/long.txt line 2 of 3, characters 120000-150000 of 150000", True, 1))
 mixed = t.read_file("head/long.txt", 1, 4)
-check("a long line after short ones starts the next call", mixed.split("\n")[-1], "[cut at the size limit: lines 2-4 were not returned; call again with start_line=2]")
+check("a long line after short ones starts the next call", mixed.split("\n")[-1], "[cut at the size limit: lines 2-3 were not returned; call again with start_line=2]")
 MARK = " [match 50 of this file, the most a search returns per file: it may have more]"
 open(os.path.join(root, "head/many.txt"), "w").write("hit\n" * 70)
 many = t.search("hit", "head/many.txt").split("\n")
@@ -114,10 +114,28 @@ open(os.path.join(root, "head/new\nline.txt"), "w").write("hit\n" * 70)
 nl = t.search("hit", "head/new*").split("\n")
 check("a file name holding a line break is shown quoted and never splits the result (#5551 A18)",
       (len(nl), nl[0], nl[-1].endswith(MARK)), (50, '"head/new\\nline.txt":1:hit', True))
-real_run = review.subprocess.run
-review.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, b"head/x.txt\x001\x00hit\nhead/y.txt:2:hit\n", b"")
+class Counted(io.BytesIO):
+    """A stream that keeps how many bytes were read from it, also after it is closed."""
+    read_bytes = 0
+    def read(self, n=-1):
+        piece = super().read(n); Counted.read_bytes += len(piece); return piece
+
+
+class FakeGrep:
+    """Stands for git grep, giving the output it is made with."""
+    out = b""
+    def __init__(self, *a, **k): self.stdout, self.returncode = Counted(FakeGrep.out), None
+    def kill(self): self.returncode = -9
+    def wait(self):
+        if self.returncode is None: self.returncode = 0
+        return self.returncode
+
+
+real_popen = review.subprocess.Popen
+FakeGrep.out = b"head/x.txt\x001\x00hit\nhead/y.txt:2:hit\n"
+review.subprocess.Popen = FakeGrep
 odd_out = t.search("hit", "head/")
-review.subprocess.run = real_run
+review.subprocess.Popen = real_popen
 check("search output that does not read whole is an error, never a partial result", odd_out, "error: the search output could not be read")
 os.makedirs(os.path.join(root, "head/cap"))
 for i in range(600): open(os.path.join(root, f"head/cap/file_{i:04}_abcdefghij.txt"), "w").write("hit " + "z" * 20 + "\n" * 0 + "\n" + ("hit\n" * 49))
@@ -287,6 +305,107 @@ open(os.path.join(root, "head/longline.txt"), "w").write(long_line + "\n")
 check("a long line with a short path is cut at 1,500 characters of its text, with the mark (#5553 A18)",
       t.search("NEEDLE_LONGLINE", "head/longline.txt"), "head/longline.txt:1:" + long_line[:review.MAX_LINE_CHARS] + " [long line cut: read_file shows it whole]")
 os.remove(os.path.join(root, "head/longline.txt"))
+
+# 8. The findings of #5554's full reviews.
+# A malformed tree with a link and a folder of one name never writes outside the copies (GPT-6.1 Terra 1).
+mal = os.path.join(TMP, "malrepo"); os.makedirs(mal)
+sh("git", "init", "-q", cwd=mal)
+for k, v in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")): sh("git", "config", k, v, cwd=mal)
+victim = os.path.join(TMP, "victim"); os.makedirs(victim)
+def hashed(data): return subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=mal, input=data, capture_output=True, check=True).stdout.decode().strip()
+inner = subprocess.run(["git", "mktree"], cwd=mal, input=f"100644 blob {hashed(b'PWNED')}\tx\n".encode(), capture_output=True, check=True).stdout.decode().strip()
+tree = subprocess.run(["git", "mktree"], cwd=mal, input=f"120000 blob {hashed(victim.encode())}\ta\n040000 tree {inner}\ta\n".encode(),
+                      capture_output=True, check=True).stdout.decode().strip()
+mcommit = sh("git", "commit-tree", tree, "-m", "m", cwd=mal)
+try:
+    review.make_trees(mal, mcommit, mcommit, os.path.join(TMP, "maltrees")); mal_result = "written"
+except SystemExit as e: mal_result = str(e).split(":")[0]
+check("a tree with a link and a folder of one name is refused, and nothing is written outside the copies (#5554, GPT-6.1 Terra 1)",
+      (mal_result, os.listdir(victim)), (f"two entries of one path in {mcommit}", []))
+# A git setting never turns a big text file into "Binary files differ" (GPT-6.1 Terra 2).
+big = os.path.join(TMP, "bigrepo"); os.makedirs(big)
+sh("git", "init", "-q", cwd=big)
+for k, v in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false"), ("core.bigFileThreshold", "1m"), ("core.quotePath", "false")):
+    sh("git", "config", k, v, cwd=big)
+filler = "".join(f"const v{i} = {i};\n" for i in range(80_000))
+open(os.path.join(big, "big.ts"), "w").write(filler + "const changed = 1;\n"); open(os.path.join(big, "é.ts"), "w").write("1\n")
+sh("git", "add", "-A", cwd=big); sh("git", "commit", "-qm", "b", cwd=big); bbase = sh("git", "rev-parse", "HEAD", cwd=big)
+open(os.path.join(big, "big.ts"), "w").write(filler + "const changed = 2;\n"); open(os.path.join(big, "é.ts"), "w").write("2\n")
+sh("git", "add", "-A", cwd=big); sh("git", "commit", "-qm", "h", cwd=big); bhead = sh("git", "rev-parse", "HEAD", cwd=big)
+bdiff = review.make_diff(big, bbase, bhead)
+check("a big text file's change is in the diff whatever core.bigFileThreshold says, and paths are quoted as git's default (#5554, GPT-6.1 Terra 2)",
+      (os.path.getsize(os.path.join(big, "big.ts")) > 1 << 20, "+const changed = 2;" in bdiff, "Binary files" in bdiff, 'diff --git "a/\\303\\251.ts"' in bdiff),
+      (True, True, False, True))
+# Bytes that are not UTF-8 are shown as \xNN, never as one same replacement character (GPT-6.1 Terra 3).
+open(os.path.join(root, "head/l1.py"), "wb").write(b"# -*- coding: latin-1 -*-\nv = '\xe9'\n")
+open(os.path.join(root, "head/l2.py"), "wb").write(b"# -*- coding: latin-1 -*-\nv = '\xe8'\n")
+r1, r2 = t.read_file("head/l1.py").split("\n"), t.read_file("head/l2.py").split("\n")
+check("read_file shows a byte that is not UTF-8 as \\xNN and says so in its first line (#5554, GPT-6.1 Terra 3)",
+      (r1[0], r1[2], r2[2]), ("head/l1.py lines 1-2 of 2 [not UTF-8: each byte that is not UTF-8 is shown as \\xNN]", "2\tv = '\\xe9'", "2\tv = '\\xe8'"))
+check("and search shows it the same way", t.search("v = ", "head/l1.py"), "head/l1.py:2:v = '\\xe9'")
+os.remove(os.path.join(root, "head/l1.py")); os.remove(os.path.join(root, "head/l2.py"))
+lat = os.path.join(TMP, "latrepo"); os.makedirs(lat)
+sh("git", "init", "-q", cwd=lat)
+for k, v in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")): sh("git", "config", k, v, cwd=lat)
+open(os.path.join(lat, "a.py"), "wb").write(b"v = '\xe9'\n"); sh("git", "add", "-A", cwd=lat); sh("git", "commit", "-qm", "b", cwd=lat); lbase = sh("git", "rev-parse", "HEAD", cwd=lat)
+open(os.path.join(lat, "a.py"), "wb").write(b"v = '\xe8'\n"); sh("git", "add", "-A", cwd=lat); sh("git", "commit", "-qm", "h", cwd=lat); lhead = sh("git", "rev-parse", "HEAD", cwd=lat)
+ldiff = review.make_diff(lat, lbase, lhead)
+check("and the diff shows the two bytes apart", ("-v = '\\xe9'" in ldiff, "+v = '\\xe8'" in ldiff), (True, True))
+# A search whose output passes the bound stops with an error; a file is copied a piece at a time (GPT-6.1 Terra 4).
+real_bound, review.MAX_SEARCH_BYTES = review.MAX_SEARCH_BYTES, 4_096
+check("a search whose output passes the bound stops and asks for a narrower one (#5554, GPT-6.1 Terra 4)",
+      t.search("line", "head/lib/"), "error: the search output passed 0 MiB; narrow the pattern or the path_glob")
+FakeGrep.out = b"head/x.txt\x001\x00" + b"y" * 100_000 + b"\n"
+real_chunk, review.CHUNK, review.subprocess.Popen, Counted.read_bytes = review.CHUNK, 1_000, FakeGrep, 0
+streamed = t.search("y", "head/")
+review.subprocess.Popen, review.CHUNK = real_popen, real_chunk
+check("and it stops reading there, never reading the whole output", (streamed.startswith("error: the search output passed"), Counted.read_bytes <= 4_096 + 1_000),
+      (True, True))
+review.MAX_SEARCH_BYTES = real_bound
+real_chunk, review.CHUNK = review.CHUNK, 1_000
+review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "chunked"))
+review.CHUNK = real_chunk
+check("and a file bigger than one piece is copied whole", open(os.path.join(TMP, "chunked/head/lib/big.txt"), "rb").read(),
+      sh("git", "show", f"{HEAD}:lib/big.txt", cwd=REPO).encode() + b"\n")
+# The line break that ends the last line starts no line of its own (GPT-6.1 Terra 5).
+open(os.path.join(root, "head/one.txt"), "w").write("line1\n"); open(os.path.join(root, "head/empty.txt"), "w").write("")
+check("a file ending in a line break has as many lines as search counts, and an empty file none (#5554, GPT-6.1 Terra 5)",
+      (t.read_file("head/one.txt"), t.read_file("head/empty.txt"), t.search("^$", "head/one.txt")),
+      ("head/one.txt lines 1-1 of 1\n1\tline1", "head/empty.txt has 0 lines; lines 1-0 is an empty range", "(no matches)"))
+os.remove(os.path.join(root, "head/one.txt")); os.remove(os.path.join(root, "head/empty.txt"))
+# A folder of long quoted names is paged, never with an empty page (Gemini 4 Neon 1).
+os.makedirs(os.path.join(root, "head/esc"))
+for i in range(200): open(os.path.join(os.fsencode(root), b"head/esc", b"%03d_" % i + b"\x80" * 196), "w").write("x")
+first = t.list_dir("head/esc").split("\n")
+starts, pages = [1], 0
+while True:
+    pg = t.list_dir("head/esc", start=starts[-1]); pages += 1
+    if len(pg) > review.MAX_TOOL_CHARS: break
+    m = __import__("re").search(r"call again with start=(\d+)", pg)
+    if not m or pages > 50: break
+    starts.append(int(m.group(1)))
+check("a folder of long quoted names is paged with entries on every page, each within one result (#5554, Gemini 4 Neon 1)",
+      (first[0].startswith("head/esc: entries 1-") and not first[0].startswith("head/esc: entries 1-0 "), all(b > a for a, b in zip(starts, starts[1:])), pages < 50),
+      (True, True, True))
+shutil.rmtree(os.path.join(root, "head/esc"))
+# The path a tool is given is shown as results show names (Gemini 4 Neon 2).
+os.makedirs(os.path.join(os.fsencode(root), b"head/dir_\x80"))
+open(os.path.join(os.fsencode(root), b"head/dir_\x80/f.txt"), "w").write("x\n")
+open(os.path.join(root, "head/a\nb.txt"), "w").write("x\n")
+outs = (t.read_file("head/dir_\udc80/f.txt"), t.list_dir("head/dir_\udc80"), t.search("x", "head/dir_\udc80/missing.ts"), t.read_file("head/a\nb.txt"))
+check("a path with a byte that is not UTF-8 or a line break is shown quoted in a tool's result, which is always valid UTF-8 (#5554, Gemini 4 Neon 2)",
+      ([o.split("\n")[0] for o in outs], [o.encode("utf-8", "strict") is not None for o in outs]),
+      (['"head/dir_\\udc80/f.txt" lines 1-1 of 1', '"head/dir_\\udc80": entries 1-1 of 1', 'error: nothing exists at "head/dir_\\udc80/missing.ts" (check the path with list_dir)',
+        '"head/a\\nb.txt" lines 1-1 of 1'], [True] * 4))
+shutil.rmtree(os.path.join(os.fsencode(root), b"head/dir_\x80")); os.remove(os.path.join(root, "head/a\nb.txt"))
+# path_glob is bounded like any path, and a path without a wildcard must exist (Gemini 4 Neon 3 and 4).
+check("a path_glob longer than a path is refused (#5554, Gemini 4 Neon 3)", t.search("hello", "head/*" + "a" * 200_000),
+      f"error: a path is at most {review.MAX_PATH_CHARS} characters, as results show it")
+check("a search in a file that does not exist is an error, not 'no matches' (#5554, Gemini 4 Neon 4)", t.search("a", "head/lib/does_not_exist.ts"),
+      "error: nothing exists at head/lib/does_not_exist.ts (check the path with list_dir)")
+# An empty path lists head/ and says so; end_line=0 is an empty range (Gemini 4 Neon 5 and 6).
+check("list_dir with an empty path says it lists head (#5554, Gemini 4 Neon 5)", t.list_dir("").split("\n")[0].startswith("head: entries 1-"), True)
+check("read_file with end_line=0 gives an empty range (#5554, Gemini 4 Neon 6)", t.read_file("head/lib/a.ts", 1, 0), "head/lib/a.ts has 1 lines; lines 1-0 is an empty range")
 
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

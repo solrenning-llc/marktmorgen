@@ -38,7 +38,7 @@ REVIEWERS = {
 EFFORT, MAX_TOKENS, DEFAULT_TURNS = "high", 64_000, 45
 TREES = ("head", "base")
 MAX_TOOL_CHARS = 60_000      # one tool result
-MAX_PATH_CHARS = 1_000       # a path or filter a tool is given, so the first and last lines of a result stay small
+MAX_PATH_CHARS = 4_096       # a path or filter a tool is given (no path of the copies is longer), so the first and last lines of a result stay small
 BODY_CHARS = MAX_TOOL_CHARS - 2 * MAX_PATH_CHARS   # what a result holds besides those lines
 MAX_ROUND_CHARS = 150_000    # all the results of one round
 MAX_LINE_CHARS = 1_500       # one matching line of a search
@@ -54,9 +54,10 @@ GREP_ROW = re.compile(r"([^\0]*)\0(\d+)\0([^\n]*)\n")
 
 
 def shown(name):
-    """A file name as a result shows it: as it is, or quoted as JSON when it holds a line break or another control
-    character, so it never splits a line of the result."""
-    return json.dumps(name) if any(ord(c) < 32 or ord(c) == 127 for c in name) else name
+    """A file name as a result shows it: as it is, or quoted as JSON when it holds a line break, another control
+    character or a byte that is not UTF-8 (read as a lone surrogate), so it never splits a line of the result and is
+    always written out the same way."""
+    return json.dumps(name) if any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in name) else name
 
 
 class Failed(Exception):
@@ -109,7 +110,8 @@ def cost_of(usage):
 
 
 def sha256(data):
-    return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
+    # A lone surrogate (from a file name that is not UTF-8, or from the API) is hashed as answer.md writes it.
+    return hashlib.sha256(data if isinstance(data, bytes) else data.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 # The SHA-256 of the code that runs. Run as a program, the code is compiled from exactly these bytes (see the end of this
@@ -196,13 +198,15 @@ class Tools:
         # The copy asked for is the path's first part as written, before ".." is resolved.
         if rel.split("/")[0] != str(path).split("/")[0]:
             raise ValueError("this path leads by a link into the other copy; read that copy's path instead")
-        if ".git" in rel.split("/") or "node_modules" in rel.split("/"): raise ValueError("path not allowed")
+        if ".git" in rel.split("/"): raise ValueError("path not allowed")
         return p
 
     def read_file(self, path, start_line=1, end_line=None, from_char=0):
         p = self.inside(path)
         if os.path.isdir(p): return f"error: {path} is a directory; use list_dir"
-        lines = open(p, encoding="utf-8", errors="replace").read().split("\n")
+        # Lines are split only at a line break, as git and search count them; a carriage return inside a line stays in it,
+        # and the one that ends a line of a file with Windows line breaks is left out.
+        lines = [l.removesuffix("\r") for l in open(p, encoding="utf-8", errors="replace", newline="").read().split("\n")]
         s = max(1, int(start_line or 1))
         e = min(len(lines), int(end_line) if end_line else s + 399)
         if e < s: return f"{path} has {len(lines)} lines; lines {s}-{e} is an empty range"
@@ -278,8 +282,8 @@ class Tools:
         p = self.inside(path or "head")
         if not os.path.isdir(p): return f"error: {path} is not a directory"
         # A link is never followed here, so a listing never tells what exists where a link points, outside the copies.
-        names = sorted(n + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
-                       for n in os.listdir(p) if n not in (".git", "node_modules"))
+        names = sorted(shown(n) + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
+                       for n in os.listdir(p))
         if len(str(contains)) > MAX_PATH_CHARS: return f"error: contains is at most {MAX_PATH_CHARS} characters"
         if contains: names = [n for n in names if str(contains).lower() in n.lower()]
         s = max(1, int(start or 1))
@@ -336,7 +340,7 @@ def api_call(reviewer, messages, tool_choice=None):
             for raw in resp:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line or line.startswith(":"): continue
-                if line == "data: [DONE]": done = True; continue
+                if line.startswith("data:") and line[5:].strip() == "[DONE]": done = True; continue
                 # Besides data, a server-sent event may hold only the fields event, id and retry; any other line means the
                 # stream is not what it should be, so the reply is cut and does not count.
                 if re.match(r"(event|id|retry)(:|$)", line): continue
@@ -350,10 +354,6 @@ def api_call(reviewer, messages, tool_choice=None):
                 bad = []
                 r["served"] = field(d, "model", str, bad) or r["served"]; r["provider"] = field(d, "provider", str, bad) or r["provider"]
                 r["gen"] = field(d, "id", str, bad) or r["gen"]; r["usage"] = field(d, "usage", dict, bad) or r["usage"]
-                if "error" in d:
-                    # Once the stream began, the call may have been billed: an error in it is a cut stream, recorded with
-                    # the identifier and the cost that came with it.
-                    raise StreamCut(finish_reply(), f"API error in stream: {json.dumps(d['error'])[:400]}")
                 for ch in field(d, "choices", list, bad) or []:
                     if ch is None: continue
                     if not isinstance(ch, dict): bad.append(f"a choice of unexpected shape: {json.dumps(ch)[:100]}"); continue
@@ -393,6 +393,10 @@ def api_call(reviewer, messages, tool_choice=None):
                         fn = field(tc, "function", dict, bad) or {}
                         slot["name"] = field(fn, "name", str, bad) or slot["name"]
                         slot["args"] += field(fn, "arguments", str, bad) or ""
+                if d.get("error") is not None:
+                    # Once the stream began, the call may have been billed: an error in it is a cut stream, recorded with
+                    # the identifier, the cost and every part of the reply that came with it.
+                    raise StreamCut(finish_reply(), f"API error in stream: {json.dumps(d['error'])[:400]}")
                 if bad: raise ValueError(bad[0])
     except StreamCut:
         raise
@@ -537,8 +541,7 @@ class Run:
         self.write_log({"results": sizes})
 
     def conclude(self, r):
-        self.final, self.finish = r["text"], r["finish"]
-        self.messages.append({"role": "assistant", "content": r["text"]})
+        self.keep(r, final=True)
 
     def review(self, request, notice):
         """Runs the conversation and returns how it ended: "natural", "budget" or "turns". The answer, the turns and the
@@ -557,7 +560,9 @@ class Run:
             if empty(r):
                 # An empty reply brings nothing. Every call is a turn, so the same request goes again only as the next
                 # turn, inside both limits; never after a reply cut for length, which the same request would only repeat.
-                if r["finish"] == "length": raise Failed("the reply ended for length with no text and no tool call")
+                # An empty reply is asked again only when it ended as a whole reply (stop): one cut by the length, a filter
+                # or an error would only be repeated, and paid for again.
+                if r["finish"] != "stop": raise Failed(f"an empty reply that ended with {r['finish']}, never asked again")
                 empties += 1
                 if last or empties == 3: raise Failed(f"an empty reply ({empties} in a row, on turn {turn} of {self.turns}; finish={r['finish']})")
                 self.retries += 1
@@ -569,6 +574,10 @@ class Run:
                 self.answer_calls(r, refuse=True)
                 self.turn = turn + 1
                 r = self.call(turn + 1, "none")
+                if r["calls"]:
+                    # The provider did not keep to tool_choice "none": the reply is kept whole, and the run is a failed one.
+                    self.keep(r, final=True)
+                    raise Failed("the forced conclusion called a tool again")
                 if empty(r): raise Failed("the forced conclusion was empty")
             if last:
                 self.conclude(r); return "budget" if by_budget else "turns"
@@ -652,8 +661,10 @@ def main(argv=None):
             ended = "failed"
             if failure is None: failure = "the program file changed during the run"
         fmt, verdict, found, pre = closing(run.final) if run.final else ("none", None, None, None)
-        json.dump(run.messages, open(os.path.join(args.out, "messages.json"), "w", encoding="utf-8"), ensure_ascii=False)
-        open(os.path.join(args.out, "answer.md"), "w", encoding="utf-8").write(run.final)
+        # The JSON files escape every non-ASCII character, so a lone surrogate never stops them from being written, and
+        # answer.md keeps it as the bytes sha256 hashes.
+        json.dump(run.messages, open(os.path.join(args.out, "messages.json"), "w", encoding="utf-8"))
+        open(os.path.join(args.out, "answer.md"), "w", encoding="utf-8", errors="surrogatepass").write(run.final)
         record = {"pr": args.pr, "head": args.head, "base": args.base, "reviewer": reviewer["name"], "model": reviewer["model"],
                   "provider_request": reviewer["provider"], "served_models": sorted(run.served), "providers": sorted(run.providers),
                   "effort": EFFORT, "max_tokens": MAX_TOKENS, "budget": args.budget, "max_turns": args.turns, "turns": run.turn,
@@ -665,7 +676,7 @@ def main(argv=None):
                   "program_sha256": PROGRAM_SHA256, "program_changed": changed,
                   "rehearsal": rehearsal, "generations": run.generations, "cost_known": not run.cost_unknown,
                   "cut_replies": run.cut_replies, **run.total}
-        json.dump(record, open(os.path.join(args.out, "run.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1, allow_nan=False)
+        json.dump(record, open(os.path.join(args.out, "run.json"), "w", encoding="utf-8"), indent=1, allow_nan=False)
     print(json.dumps({k: record[k] for k in ("pr", "reviewer", "turns", "ended", "format", "verdict", "findings", "may_count", "cost")}, ensure_ascii=False))
     return 0 if failure is None else 1
 

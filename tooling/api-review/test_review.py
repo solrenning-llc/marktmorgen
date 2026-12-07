@@ -85,7 +85,7 @@ t = review.Tools(root)
 check("the trees have no .git", os.path.exists(os.path.join(root, "head/.git")), False)
 check("read_file reads head/", t.read_file("head/lib/a.ts").split("\n")[1], "1\texport const a = 2; // {{PR}} {{DIFF}}")
 check("read_file reads base/", t.read_file("base/lib/a.ts").split("\n")[1], "1\texport const a = 1;")
-for bad in ("head/../../outside.txt", "/etc/passwd", "head/lib/out-link", "lib/a.ts", "trees-check", "head/.git/config", "head/node_modules/x"):
+for bad in ("head/../../outside.txt", "/etc/passwd", "head/lib/out-link", "lib/a.ts", "trees-check", "head/.git/config"):
     try:
         t.read_file(bad); check(f"read_file refuses {bad}", "read", "refused")
     except ValueError:
@@ -95,6 +95,12 @@ try:
 except ValueError:
     check("list_dir refuses a path outside", "refused", "refused")
 check("search does not follow a link out of the trees", t.search("SECRET-OUTSIDE", "head/"), "(no matches)")
+os.makedirs(os.path.join(root, "head/node_modules/pkg"))
+open(os.path.join(root, "head/node_modules/pkg/i.js"), "w").write("COMMITTED_DEP\n")
+check("a node_modules committed in the PR is searched, read and listed alike (#5553 A4)",
+      (t.search("COMMITTED_DEP", "head/"), t.read_file("head/node_modules/pkg/i.js").split("\n")[1], "node_modules/" in t.list_dir("head").split("\n")),
+      ("head/node_modules/pkg/i.js:1:COMMITTED_DEP", "1\tCOMMITTED_DEP", True))
+shutil.rmtree(os.path.join(root, "head/node_modules"))
 check("search refuses .. in the filter", t.search("x", "head/../"), "error: path not allowed")
 check("search refuses a filter outside the trees", t.search("x", "lib/"), "error: path_glob must start with head/ or base/")
 check("search finds in head/", t.search("const a = 2", "head/lib/*.ts"), "head/lib/a.ts:1:export const a = 2; // {{PR}} {{DIFF}}")
@@ -197,7 +203,7 @@ check("the copies keep the executable bit and the links", (os.access(os.path.joi
       (True, "../../../../outside.txt"))
 first = t.read_file("head/long.txt", 2, 2)
 check("a line longer than one result comes in pieces", (first.split("\n")[0], first.split("\n")[-1]),
-      ("head/long.txt line 2 of 4, characters 0-58000 of 150000", "[line 2 continues: call again with start_line=2, end_line=2, from_char=58000]"))
+      (f"head/long.txt line 2 of 4, characters 0-{review.BODY_CHARS} of 150000", f"[line 2 continues: call again with start_line=2, end_line=2, from_char={review.BODY_CHARS}]"))
 lastpiece = t.read_file("head/long.txt", 2, 2, from_char=120000)
 check("and its last piece reaches the end of the line", (lastpiece.split("\n")[0], lastpiece.split("\n")[1].endswith("L" * 10), lastpiece.count("\n")),
       ("head/long.txt line 2 of 4, characters 120000-150000 of 150000", True, 1))
@@ -482,10 +488,10 @@ check("and with a filter as long as a name, a page holds entries and moves on (#
       (len(pg) <= review.MAX_TOOL_CHARS, pg.split("\n")[0].split(": entries ")[1].startswith("1-0")), (True, False))
 shutil.rmtree(os.path.join(root, "head/" + "d" * 160))
 for why, call in (("read_file", lambda: t.read_file("head/" + "./" * 31_000 + "lib/a.ts")), ("list_dir", lambda: t.list_dir("head/" + "./" * 31_000)),
-                  ("search", lambda: t.search("x", "head/" + "./" * 31_000 + "lib/")), ("list_dir's filter", lambda: t.list_dir("head", contains="x" * 1_001))):
+                  ("search", lambda: t.search("x", "head/" + "./" * 31_000 + "lib/")), ("list_dir's filter", lambda: t.list_dir("head", contains="x" * 4_097))):
     try: got = call()
     except ValueError as e: got = f"error: {e}"
-    check(f"{why} refuses a path or filter longer than 1,000 characters, so no result's first line passes the limit (#5552 A9, A14)", got.startswith("error:") and "at most 1000 characters" in got, True)
+    check(f"{why} refuses a path or filter longer than 4,096 characters, so no result's first line passes the limit (#5552 A9, A14)", got.startswith("error:") and "at most 4096 characters" in got, True)
 long_name = "head/" + "x" * 200 + ".txt"
 open(os.path.join(root, long_name), "w").write("first\n" + "L" * 150_000 + "\nlast\n" + "s\n" * 5_000)
 open(os.path.join(root, long_name.replace(".txt", "-rows.txt")), "w").write(("r" * 100 + "\n") * 2_000)
@@ -522,6 +528,47 @@ for k, v in (("diff.ignoreSubmodules", "all"), ("diff.submodule", "log")): sh("g
 sdiff = review.make_diff(sub, sbase, shead)
 check("a submodule's change is in the diff, whatever the git settings (#5552 A7)",
       ("diff --git a/vendor/mod b/vendor/mod" in sdiff, f"+Subproject commit {sbase}" in sdiff, "diff --git a/a.txt b/a.txt" in sdiff), (True, True, True))
+
+# 14. The findings of #5553's full reviews.
+bad_name = os.path.join(os.fsencode(root), b"head", b"bad_\x80.txt")
+open(bad_name, "w").write("x\n")
+open(os.path.join(root, "head", "name\nsecond.txt"), "w").write("x\n")
+listing = t.list_dir("head").split("\n")
+check("list_dir shows a name with a byte that is not UTF-8, or with a line break, quoted on one line (#5553 A1, A5, A8)",
+      ('"bad_\\udc80.txt"' in listing, '"name\\nsecond.txt"' in listing), (True, True))
+check("and the quoted name reads back to the file", t.read_file("head/" + json.loads('"bad_\\udc80.txt"')).split("\n")[1], "1\tx")
+os.remove(bad_name); os.remove(os.path.join(root, "head", "name\nsecond.txt"))
+lone = "1. Veredito: READY\n2. nenhum \ud83d\n\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
+code, rec, msgs, out = rehearse([{"calls": [{"name": "read_file", "args": {"path": "head/lib/a.ts"}}], "cost": 0.01}, {"text": lone, "cost": 0.01}])
+check("a lone surrogate in the reply never stops the record from being written, and answer.md is what was hashed (#5553 A1, A8)",
+      (code, rec["verdict"], rec["answer_sha256"] == review.sha256(open(os.path.join(out, "answer.md"), "rb").read()), msgs[-1]["content"] == lone),
+      (0, "READY", True, True))
+code, rec, msgs, out = rehearse([{"text": "parte \ud83d", "cost": 0.1, "cut": True, "gen": "g-lone"}])
+check("a lone surrogate in a cut reply never stops run.json from being written (#5553 A8)",
+      (code, rec["generations"], rec["cut_replies"][0]["text"]), (1, ["g-lone"], "parte \ud83d"))
+code, rec, msgs, out = rehearse([{"text": "", "cost": 0.2, "finish": "error"}, {"text": FINAL_READY, "cost": 0.3}])
+check("an empty reply that ended with an error is never asked again (#5553 A2)",
+      (code, rec["api_calls"], round(rec["cost"], 6), rec["failure"]), (1, 1, 0.2, "an empty reply that ended with error, never asked again"))
+code, rec, msgs, out = rehearse([{"text": "", "cost": 0.2, "finish": "content_filter"}, {"text": FINAL_READY, "cost": 0.3}])
+check("nor one that a content filter stopped (#5553 A2)", (code, rec["api_calls"]), (1, 1))
+long_path = "head/" + "/".join(["p" * 200] * 5) + "/f.txt"
+os.makedirs(os.path.dirname(os.path.join(root, long_path)))
+open(os.path.join(root, long_path), "w").write("FOUND_DEEP\n")
+check("a path of the copies longer than 1,000 characters is found, read and listed (#5553 A6)",
+      (len(long_path) > 1_000, t.search("FOUND_DEEP", "head/").startswith(long_path + ":1:"), t.read_file(long_path).split("\n")[1],
+       t.list_dir(os.path.dirname(long_path)).split("\n")[1]), (True, True, "1\tFOUND_DEEP", "f.txt"))
+shutil.rmtree(os.path.join(root, "head/" + "p" * 200))
+lsd = {"name": "list_dir", "args": {"path": "head"}}
+code, rec, msgs, out = rehearse([{"calls": [lsd], "cost": 0.01}, {"calls": [lsd], "cost": 0.01}, {"text": "parte", "calls": [lsd], "cost": 0.01}], extra=("--turns", "2"))
+check("a forced conclusion that calls a tool again fails the run and keeps the reply whole (#5553 A7, A9)",
+      (code, rec["ended"], rec["failure"], msgs[-1]["content"], msgs[-1]["tool_calls"][0]["id"].startswith("call_"), open(os.path.join(out, "answer.md")).read()),
+      (1, "failed", "the forced conclusion called a tool again", "parte", True, "parte"))
+code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01, "reasoning": [{"type": "reasoning.text", "text": "pensei"}]}])
+check("the answer is kept in the conversation with its reasoning (#5553 A7)", msgs[-1]["reasoning_details"], [{"type": "reasoning.text", "text": "pensei"}])
+open(os.path.join(root, "head/cr.txt"), "w", newline="").write("line1_a\rline1_b\nline2\r\nline3\n")
+check("read_file splits lines only at a line break, as search counts them (#5553 A10)",
+      (t.read_file("head/cr.txt").split("\n")[1:4], t.search("line2", "head/cr.txt")), (["1\tline1_a\rline1_b", "2\tline2", "3\tline3"], "head/cr.txt:2:line2"))
+os.remove(os.path.join(root, "head/cr.txt"))
 
 # 9. The API call: only the placeholder, never a key from the environment; the stream is read piece by piece.
 sent = []
@@ -676,6 +723,16 @@ try:
     urllib.request.urlopen = fake_urlopen(['data: {"choices":[{"delta":{"reasoning_details":[{"index":0,"type":"reasoning.encrypted","data":"QUJD","signature":null}]}}]}', *end])
     check("a null field of a reasoning block goes back as it came", review.api_call(review.REVIEWERS["terra"], [])["reasoning"][0],
           {"index": 0, "type": "reasoning.encrypted", "data": "QUJD", "signature": None})
+    urllib.request.urlopen = fake_urlopen(['data: {"id":"g-e","usage":{"cost":0.1},"error":{"code":500},"choices":[{"delta":{"content":"ACHADO IMPORTANTE"}}]}'])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("an error that comes with text keeps the text, the identifier and the cost (#5553 A3)", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("an error that comes with text keeps the text, the identifier and the cost (#5553 A3)",
+              (e.reply["text"], e.reply["gen"], review.cost_of(e.reply["usage"]), e.why.startswith("API error in stream")), ("ACHADO IMPORTANTE", "g-e", 0.1, True))
+    urllib.request.urlopen = fake_urlopen(['data: {"error":null,"choices":[{"delta":{"content":"z"}}]}', *end])
+    check("an error field that is null is no error (#5553 A11)", review.api_call(review.REVIEWERS["terra"], [])["text"], "z")
+    urllib.request.urlopen = fake_urlopen(['data:{"choices":[{"delta":{"content":"w"}}]}', 'data:{"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"cost":0.001}}', "data:[DONE]"])
+    check("data:[DONE] without a space ends the stream as data: [DONE] does (#5553 A11)", review.api_call(review.REVIEWERS["terra"], [])["text"], "w")
     for first, then in (("content_filter", "stop"), ("length", "stop"), ("error", "tool_calls")):
         urllib.request.urlopen = fake_urlopen([chunk({"content": "x"}), 'data: {"choices":[{"finish_reason":"' + first + '","delta":{}}]}',
                                                'data: {"choices":[{"finish_reason":"' + then + '","delta":{}}],"usage":{"cost":0.001}}', "data: [DONE]"])

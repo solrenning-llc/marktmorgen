@@ -570,6 +570,37 @@ check("read_file splits lines only at a line break, as search counts them (#5553
       (t.read_file("head/cr.txt").split("\n")[1:4], t.search("line2", "head/cr.txt")), (["1\tline1_a\rline1_b", "2\tline2", "3\tline3"], "head/cr.txt:2:line2"))
 os.remove(os.path.join(root, "head/cr.txt"))
 
+# 15. The findings of #5553's first conferences.
+code, rec, msgs, out = rehearse([{"text": lone, "cost": 0.01}])
+check("an answer with a lone surrogate is kept as it came but never counts (#5553 N2 of GPT-6.1 Terra)",
+      (code, rec["format"], rec["may_count"], rec["answer_sha256"] == review.sha256(open(os.path.join(out, "answer.md"), "rb").read())),
+      (0, "not-utf8", False, True))
+why = [{"type": "reasoning.text", "text": "pensei"}]
+code, rec, msgs, out = rehearse([{"text": "", "cost": 0.2, "finish": "error", "reasoning": why}])
+check("an empty reply that ended with an error keeps its reasoning in the conversation (#5553 A2)",
+      (code, msgs[-1]["role"], msgs[-1].get("reasoning_details")), (1, "assistant", why))
+code, rec, msgs, out = rehearse([{"text": "", "cost": 0.01}, {"text": "", "cost": 0.01}, {"text": "", "cost": 0.01, "reasoning": why}])
+check("so does the third empty reply in a row (#5553 A2)", (code, msgs[-1].get("reasoning_details")), (1, why))
+code, rec, msgs, out = rehearse([{"calls": [lsd], "cost": 0.01}, {"calls": [lsd], "cost": 0.01}, {"text": "", "cost": 0.01, "reasoning": why}], extra=("--turns", "2"))
+check("and an empty forced conclusion (#5553 A2)", (code, rec["failure"], msgs[-1].get("reasoning_details")), (1, "the forced conclusion was empty", why))
+open(os.path.join(root, "head", '"q.txt'), "w").write("x\n")
+open(os.path.join(root, "head", "caf\u00e9\nsec.txt"), "w").write("x\n")
+listing = t.list_dir("head").split("\n")
+check("a name that begins with a quotation mark is shown quoted, so it never looks like a quoted name (#5553 N3 of GPT-6.1 Terra)",
+      ('"\\"q.txt"' in listing, '"q.txt' in listing), (True, False))
+check("the list_dir filter reads the name itself, not its quoted form (#5553 N4 of GPT-6.1 Terra)",
+      t.list_dir("head", contains="caf\u00e9").split("\n")[1], '"caf\\u00e9\\nsec.txt"')
+os.remove(os.path.join(root, "head", '"q.txt')); os.remove(os.path.join(root, "head", "caf\u00e9\nsec.txt"))
+open(bad_name, "w").write("NEEDLE_BAD\n")
+found = t.search("NEEDLE_BAD", "head/")
+check("search shows a name with a byte that is not UTF-8 quoted, and it reads back (#5553 N5 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      (found, t.read_file(json.loads(found.rsplit(":", 2)[0])).split("\n")[1]), ('"head/bad_\\udc80.txt":1:NEEDLE_BAD', "1\tNEEDLE_BAD"))
+os.remove(bad_name)
+open(os.path.join(root, "head/cr.txt"), "w", newline="").write("abc\r")
+check("a carriage return at the end of a file is left out by read_file and by search alike (#5553 N6 of GPT-6.1 Terra)",
+      (t.read_file("head/cr.txt").split("\n")[1], t.search("abc", "head/cr.txt")), ("1\tabc", "head/cr.txt:1:abc"))
+os.remove(os.path.join(root, "head/cr.txt"))
+
 # 9. The API call: only the placeholder, never a key from the environment; the stream is read piece by piece.
 sent = []
 

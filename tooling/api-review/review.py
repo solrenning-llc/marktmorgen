@@ -50,14 +50,14 @@ OVER_ROUND = "error: this round's reading limit was reached; ask for this again 
 CLOSING = (r"VEREDITO: (READY|CHANGES|CONFERIR)", r"ACHADOS: (\d+)", r"PREEXISTENTES: (\d+)")
 SHA = re.compile(r"[0-9a-f]{40}")
 REASONING_TEXT = ("type", "id", "format", "signature", "text", "summary", "data")   # the string fields of a reasoning block
-GREP_ROW = re.compile(r"([^\0]*)\0(\d+)\0([^\n]*)\n")
+GREP_ROW = re.compile(rb"([^\0]*)\0(\d+)\0([^\n]*)\n")
 
 
 def shown(name):
     """A file name as a result shows it: as it is, or quoted as JSON when it holds a line break, another control
-    character or a byte that is not UTF-8 (read as a lone surrogate), so it never splits a line of the result and is
-    always written out the same way."""
-    return json.dumps(name) if any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in name) else name
+    character or a byte that is not UTF-8 (read as a lone surrogate), or begins with a quotation mark. So it never splits
+    a line of the result, is always written out the same way, and a name shown as it is never looks like a quoted one."""
+    return json.dumps(name) if name.startswith('"') or any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in name) else name
 
 
 class Failed(Exception):
@@ -205,7 +205,7 @@ class Tools:
         p = self.inside(path)
         if os.path.isdir(p): return f"error: {path} is a directory; use list_dir"
         # Lines are split only at a line break, as git and search count them; a carriage return inside a line stays in it,
-        # and the one that ends a line of a file with Windows line breaks is left out.
+        # and one that ends a line (before its line break, or at the end of the file) is left out, as search leaves it out.
         lines = [l.removesuffix("\r") for l in open(p, encoding="utf-8", errors="replace", newline="").read().split("\n")]
         s = max(1, int(start_line or 1))
         e = min(len(lines), int(end_line) if end_line else s + 399)
@@ -242,10 +242,11 @@ class Tools:
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
         # git grep --no-index does not follow symbolic links, so a link in the repository never leads the search outside.
         # --no-color and --no-column keep a git setting from changing the output's form. The output is read as bytes, so a
-        # carriage return in a name or a line stays as it is and never becomes a line break.
+        # carriage return in a name or a line stays as it is and never becomes a line break, and a name's byte that is not
+        # UTF-8 is kept (as a lone surrogate, as list_dir reads it), so the name shown can be read back.
         r = subprocess.run(["git", "grep", "--no-index", "--no-color", "--no-column", "-z", "-n", "-I", "-P", f"--max-count={MAX_PER_FILE}",
                             "-e", pattern, "--", glob], cwd=self.root, capture_output=True, timeout=120)
-        stdout, stderr = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+        stdout, stderr = r.stdout, r.stderr.decode("utf-8", "replace")
         if r.returncode not in (0, 1) or (not stdout and stderr.strip()): return "error: " + stderr.strip()[:400]
         if not stdout: return "(no matches)"
         # With -z each match is "name NUL line NUL text" and a line break: the name ends at the NUL byte, so a name holding
@@ -253,7 +254,8 @@ class Tools:
         found = list(GREP_ROW.finditer(stdout))
         if sum(len(m.group(0)) for m in found) != len(stdout): return "error: the search output could not be read"
         # The carriage return that ends a line of a file with Windows line breaks is left out of the line shown.
-        hits = [(shown(m.group(1)), m.group(2), m.group(3).removesuffix("\r")) for m in found]
+        hits = [(shown(m.group(1).decode("utf-8", "surrogateescape")), m.group(2).decode("ascii"),
+                 m.group(3).removesuffix(b"\r").decode("utf-8", "replace")) for m in found]
         # A file's 50th match is marked: that file may have more. The marks are part of the rows, so one budget holds all.
         rows, per = [], {}
         for f, n, x in hits:
@@ -282,10 +284,10 @@ class Tools:
         p = self.inside(path or "head")
         if not os.path.isdir(p): return f"error: {path} is not a directory"
         # A link is never followed here, so a listing never tells what exists where a link points, outside the copies.
-        names = sorted(shown(n) + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
-                       for n in os.listdir(p))
         if len(str(contains)) > MAX_PATH_CHARS: return f"error: contains is at most {MAX_PATH_CHARS} characters"
-        if contains: names = [n for n in names if str(contains).lower() in n.lower()]
+        # The filter reads the name itself, never the quoted form shown, so an escaped character is still found.
+        names = sorted(shown(n) + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
+                       for n in os.listdir(p) if not contains or str(contains).lower() in n.lower())
         s = max(1, int(start or 1))
 
         def page_of(page):
@@ -562,9 +564,12 @@ class Run:
                 # turn, inside both limits; never after a reply cut for length, which the same request would only repeat.
                 # An empty reply is asked again only when it ended as a whole reply (stop): one cut by the length, a filter
                 # or an error would only be repeated, and paid for again.
-                if r["finish"] != "stop": raise Failed(f"an empty reply that ended with {r['finish']}, never asked again")
+                # A reply that stops the run is kept in the record, so its reasoning, if it brought any, is never lost.
+                if r["finish"] != "stop":
+                    self.keep(r); raise Failed(f"an empty reply that ended with {r['finish']}, never asked again")
                 empties += 1
-                if last or empties == 3: raise Failed(f"an empty reply ({empties} in a row, on turn {turn} of {self.turns}; finish={r['finish']})")
+                if last or empties == 3:
+                    self.keep(r); raise Failed(f"an empty reply ({empties} in a row, on turn {turn} of {self.turns}; finish={r['finish']})")
                 self.retries += 1
                 self.write_log({"retry": self.retries, "why": "empty reply"})
                 continue
@@ -578,7 +583,8 @@ class Run:
                     # The provider did not keep to tool_choice "none": the reply is kept whole, and the run is a failed one.
                     self.keep(r, final=True)
                     raise Failed("the forced conclusion called a tool again")
-                if empty(r): raise Failed("the forced conclusion was empty")
+                if empty(r):
+                    self.keep(r); raise Failed("the forced conclusion was empty")
             if last:
                 self.conclude(r); return "budget" if by_budget else "turns"
             if not r["calls"]:
@@ -661,6 +667,8 @@ def main(argv=None):
             ended = "failed"
             if failure is None: failure = "the program file changed during the run"
         fmt, verdict, found, pre = closing(run.final) if run.final else ("none", None, None, None)
+        # An answer holding a lone surrogate is not valid UTF-8 as written: kept as it came, it never counts.
+        if any(0xD800 <= ord(c) <= 0xDFFF for c in run.final): fmt = "not-utf8"
         # The JSON files escape every non-ASCII character, so a lone surrogate never stops them from being written, and
         # answer.md keeps it as the bytes sha256 hashes.
         json.dump(run.messages, open(os.path.join(args.out, "messages.json"), "w", encoding="utf-8"))

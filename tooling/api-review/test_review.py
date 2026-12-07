@@ -197,7 +197,7 @@ check("the copies keep the executable bit and the links", (os.access(os.path.joi
       (True, "../../../../outside.txt"))
 first = t.read_file("head/long.txt", 2, 2)
 check("a line longer than one result comes in pieces", (first.split("\n")[0], first.split("\n")[-1]),
-      ("head/long.txt line 2 of 4, characters 0-60000 of 150000", "[line 2 continues: call again with start_line=2, end_line=2, from_char=60000]"))
+      ("head/long.txt line 2 of 4, characters 0-58000 of 150000", "[line 2 continues: call again with start_line=2, end_line=2, from_char=58000]"))
 lastpiece = t.read_file("head/long.txt", 2, 2, from_char=120000)
 check("and its last piece reaches the end of the line", (lastpiece.split("\n")[0], lastpiece.split("\n")[1].endswith("L" * 10), lastpiece.count("\n")),
       ("head/long.txt line 2 of 4, characters 120000-150000 of 150000", True, 1))
@@ -467,7 +467,7 @@ while start:
     start = int(pg.split("start=")[1].split(",")[0]) if "[more entries" in pg else None
 check("list_dir cuts a page by size too, says where to continue, and the pages hold every entry once (#5552 A9)",
       (len(pages) > 1, all(len(pg) <= review.MAX_TOOL_CHARS for pg in pages), len(seen), len(set(seen))), (True, True, 800, 800))
-deep = "head/" + "/".join(["d" * 250] * 6)
+deep = "head/" + "/".join(["d" * 160] * 6)
 os.makedirs(os.path.join(root, deep))
 for i in range(800): open(os.path.join(root, deep, f"{i:04}_" + "n" * 200), "w").close()
 pages, start, seen = [], 1, []
@@ -476,8 +476,25 @@ while start:
     seen += [l for l in pg.split("\n")[1:] if not l.startswith("[more entries")]
     start = int(pg.split("start=")[1].split(",")[0]) if "[more entries" in pg else None
 check("with a long path and a filter, every page, its first and last lines included, stays within one result (#5552 A9)",
-      (len(deep) > 1_500, max(len(pg) for pg in pages) <= review.MAX_TOOL_CHARS, len(set(seen))), (True, True, 800))
-shutil.rmtree(os.path.join(root, "head/" + "d" * 250))
+      (len(deep) > 960, max(len(pg) for pg in pages) <= review.MAX_TOOL_CHARS, len(set(seen))), (True, True, 800))
+pg = t.list_dir(deep, contains="n" * 200)
+check("and with a filter as long as a name, a page holds entries and moves on (#5552 A14)",
+      (len(pg) <= review.MAX_TOOL_CHARS, pg.split("\n")[0].split(": entries ")[1].startswith("1-0")), (True, False))
+shutil.rmtree(os.path.join(root, "head/" + "d" * 160))
+for why, call in (("read_file", lambda: t.read_file("head/" + "./" * 31_000 + "lib/a.ts")), ("list_dir", lambda: t.list_dir("head/" + "./" * 31_000)),
+                  ("search", lambda: t.search("x", "head/" + "./" * 31_000 + "lib/")), ("list_dir's filter", lambda: t.list_dir("head", contains="x" * 1_001))):
+    try: got = call()
+    except ValueError as e: got = f"error: {e}"
+    check(f"{why} refuses a path or filter longer than 1,000 characters, so no result's first line passes the limit (#5552 A9, A14)", got.startswith("error:") and "at most 1000 characters" in got, True)
+long_name = "head/" + "x" * 200 + ".txt"
+open(os.path.join(root, long_name), "w").write("first\n" + "L" * 150_000 + "\nlast\n" + "s\n" * 5_000)
+open(os.path.join(root, long_name.replace(".txt", "-rows.txt")), "w").write(("r" * 100 + "\n") * 2_000)
+check("read_file of many lines with a long path stays within one result, its first and last lines included",
+      len(t.read_file(long_name.replace(".txt", "-rows.txt"), 1, 2_000)) <= review.MAX_TOOL_CHARS, True)
+os.remove(os.path.join(root, long_name.replace(".txt", "-rows.txt")))
+for args in ((long_name, 2, 2), (long_name, 2, 2, 58_000), (long_name, 1, 5_003), (long_name, 3)):
+    check(f"read_file{args[1:]} with a long path stays within one result, its first and last lines included", len(t.read_file(*args)) <= review.MAX_TOOL_CHARS, True)
+os.remove(os.path.join(root, long_name))
 open(os.path.join(root, "head/a_cr.txt"), "w", newline="").write("before\rafter hit\n")
 open(os.path.join(root, "head/b_many.txt"), "w").write("hit\n" * 60)
 cr = t.search("hit", "head/").split("\n")
@@ -635,6 +652,37 @@ try:
             review.api_call(review.REVIEWERS["terra"], []); check(f"a field of unexpected shape ({bad}) cuts the stream, never skipped (#5552 A4)", "returned", "StreamCut")
         except review.StreamCut as e:
             check(f"a field of unexpected shape ({bad}) cuts the stream, never skipped (#5552 A4)", e.reply["text"], "ok")
+    urllib.request.urlopen = fake_urlopen(['data: {"id":"charged-2","model":42,"usage":{"cost":0.3},"choices":[{"delta":{"content":"o achado"}}]}', *end])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("a field of unexpected shape keeps the identifier, the cost and the text of its piece (#5552 A5, A13)", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("a field of unexpected shape keeps the identifier, the cost and the text of its piece (#5552 A5, A13)",
+              (e.reply["gen"], review.cost_of(e.reply["usage"]), e.reply["text"], "model" in e.why), ("charged-2", 0.3, "o achado", True))
+    for blk in ('{"index":0,"type":5,"text":"pensei"}', '{"index":0,"type":"reasoning.text","text":"pensei","signature":[]}', '{"index":0,"text":"pensei","id":{}}'):
+        urllib.request.urlopen = fake_urlopen(['data: {"id":"g-rd","choices":[{"delta":{"reasoning_details":[' + blk + ']}}]}', chunk({"content": FINAL_READY}), *end])
+        try:
+            review.api_call(review.REVIEWERS["terra"], []); check(f"a reasoning block with a field of unexpected shape ({blk}) cuts the stream (#5552 A4)", "returned", "StreamCut")
+        except review.StreamCut as e:
+            check(f"a reasoning block with a field of unexpected shape ({blk}) cuts the stream, keeping its text (#5552 A4)",
+                  (e.reply["gen"], e.reply["reasoning"][0]["text"]), ("g-rd", "pensei"))
+    for piece, kept, want in (('{"choices":[5,{"delta":{"content":"c"}}]}', lambda r: r["text"], "c"),
+                              ('{"choices":[{"delta":{"tool_calls":[5,{"index":0,"id":"c9","function":{"name":"read_file","arguments":"{}"}}]}}]}', lambda r: r["calls"][0]["id"], "c9"),
+                              ('{"choices":[{"delta":{"reasoning_details":[5,{"index":0,"text":"t"}]}}]}', lambda r: r["reasoning"][0]["text"], "t")):
+        urllib.request.urlopen = fake_urlopen(["data: " + piece, *end])
+        try:
+            review.api_call(review.REVIEWERS["terra"], []); check(f"an item of unexpected shape cuts the stream and the rest of its piece is kept ({piece})", "returned", "StreamCut")
+        except review.StreamCut as e:
+            check(f"an item of unexpected shape cuts the stream and the rest of its piece is kept ({piece})", kept(e.reply), want)
+    urllib.request.urlopen = fake_urlopen(['data: {"choices":[{"delta":{"reasoning_details":[{"index":0,"type":"reasoning.encrypted","data":"QUJD","signature":null}]}}]}', *end])
+    check("a null field of a reasoning block goes back as it came", review.api_call(review.REVIEWERS["terra"], [])["reasoning"][0],
+          {"index": 0, "type": "reasoning.encrypted", "data": "QUJD", "signature": None})
+    for first, then in (("content_filter", "stop"), ("length", "stop"), ("error", "tool_calls")):
+        urllib.request.urlopen = fake_urlopen([chunk({"content": "x"}), 'data: {"choices":[{"finish_reason":"' + first + '","delta":{}}]}',
+                                               'data: {"choices":[{"finish_reason":"' + then + '","delta":{}}],"usage":{"cost":0.001}}', "data: [DONE]"])
+        check(f"a {first} followed by {then} in one stream is kept as {first} (#5552 A4)", review.api_call(review.REVIEWERS["terra"], [])["finish"], first)
+    urllib.request.urlopen = fake_urlopen([chunk({"content": "x"}), 'data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}',
+                                           'data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"cost":0.001}}', "data: [DONE]"])
+    check("between stop and tool_calls the later one is kept", review.api_call(review.REVIEWERS["terra"], [])["finish"], "stop")
     urllib.request.urlopen = fake_urlopen(['data: {"id":"charged-1","usage":{"cost":0.2},"error":{"code":500,"message":"bad"}}'])
     try:
         review.api_call(review.REVIEWERS["terra"], []); check("an error that brings its identifier and cost keeps them (#5552 A5)", "returned", "StreamCut")

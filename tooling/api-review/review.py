@@ -38,6 +38,8 @@ REVIEWERS = {
 EFFORT, MAX_TOKENS, DEFAULT_TURNS = "high", 64_000, 45
 TREES = ("head", "base")
 MAX_TOOL_CHARS = 60_000      # one tool result
+MAX_PATH_CHARS = 1_000       # a path or filter a tool is given, so the first and last lines of a result stay small
+BODY_CHARS = MAX_TOOL_CHARS - 2 * MAX_PATH_CHARS   # what a result holds besides those lines
 MAX_ROUND_CHARS = 150_000    # all the results of one round
 MAX_LINE_CHARS = 1_500       # one matching line of a search
 MAX_PER_FILE = 50            # matching lines of one file in a search
@@ -47,6 +49,7 @@ REFUSED = "error: the reading limit of this review was reached; write the final 
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 CLOSING = (r"VEREDITO: (READY|CHANGES|CONFERIR)", r"ACHADOS: (\d+)", r"PREEXISTENTES: (\d+)")
 SHA = re.compile(r"[0-9a-f]{40}")
+REASONING_TEXT = ("type", "id", "format", "signature", "text", "summary", "data")   # the string fields of a reasoning block
 GREP_ROW = re.compile(r"([^\0]*)\0(\d+)\0([^\n]*)\n")
 
 
@@ -84,13 +87,13 @@ def received(r):
     return bool(r["text"].strip() or r["calls"] or r["reasoning"])
 
 
-def field(obj, key, *types):
-    """obj[key], which must be missing, null or of one of these types; any other shape is a reply that is not what it
-    should be, so the stream is cut and the reply does not count."""
+def field(obj, key, types, bad):
+    """obj[key] when it is missing, null or of one of these types. Any other shape is noted in bad and read as missing,
+    so the rest of the piece is still read and kept before the stream is cut (a reply of unexpected shape never counts)."""
     v = obj.get(key)
-    if v is not None and (not isinstance(v, types) or (isinstance(v, bool) and bool not in types)):
-        raise ValueError(f"the field {key} has an unexpected shape: {json.dumps(v)[:100]}")
-    return v
+    if v is None or (isinstance(v, types) and not isinstance(v, bool)): return v   # true and false are never a number here
+    bad.append(f"the field {key} has an unexpected shape: {json.dumps(v)[:100]}")
+    return None
 
 
 def empty(r):
@@ -184,6 +187,7 @@ class Tools:
         self.root = os.path.realpath(root)
 
     def inside(self, path):
+        if len(str(path)) > MAX_PATH_CHARS: raise ValueError(f"a path is at most {MAX_PATH_CHARS} characters")
         p = os.path.realpath(os.path.join(self.root, str(path)))
         rel = os.path.relpath(p, self.root).replace(os.sep, "/")
         # A path that leaves the folder (resolved links included) starts with "..", so it is refused here too.
@@ -205,11 +209,11 @@ class Tools:
         out, used, last = [], 0, s - 1
         for i in range(s, e + 1):
             row = f"{i}\t{lines[i - 1]}"
-            if out and used + len(row) + 1 > MAX_TOOL_CHARS: break
-            if len(row) > MAX_TOOL_CHARS:
+            if out and used + len(row) + 1 > BODY_CHARS: break
+            if len(row) > BODY_CHARS:
                 # A line longer than one result is returned alone, in pieces: from_char is its first character to return.
                 text, f0 = lines[i - 1], min(max(0, int(from_char or 0)), len(lines[i - 1]))
-                piece = text[f0:f0 + MAX_TOOL_CHARS]
+                piece = text[f0:f0 + BODY_CHARS]
                 end = f0 + len(piece)
                 note = "" if end >= len(text) else f"\n[line {i} continues: call again with start_line={i}, end_line={i}, from_char={end}]"
                 if i < e: note += f"\n[lines {i + 1}-{e} were not returned; call again with start_line={i + 1}]"
@@ -276,6 +280,7 @@ class Tools:
         # A link is never followed here, so a listing never tells what exists where a link points, outside the copies.
         names = sorted(n + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
                        for n in os.listdir(p) if n not in (".git", "node_modules"))
+        if len(str(contains)) > MAX_PATH_CHARS: return f"error: contains is at most {MAX_PATH_CHARS} characters"
         if contains: names = [n for n in names if str(contains).lower() in n.lower()]
         s = max(1, int(start or 1))
 
@@ -339,24 +344,33 @@ def api_call(reviewer, messages, tool_choice=None):
                 d = json.loads(line[5:])
                 if d is None: continue   # a null piece brings nothing
                 if not isinstance(d, dict): raise ValueError(f"a piece of unexpected shape: {line[:200]}")
-                # Every field the program reads is checked for its shape, so nothing of an unexpected shape is ever skipped.
-                r["served"] = field(d, "model", str) or r["served"]; r["provider"] = field(d, "provider", str) or r["provider"]
-                r["gen"] = field(d, "id", str) or r["gen"]; r["usage"] = field(d, "usage", dict) or r["usage"]
+                # Every field the program reads is checked for its shape. The whole piece is read first, keeping what has
+                # the right shape (the identifier, the cost, the text), and only then a field of unexpected shape cuts the
+                # stream, so nothing that arrived is lost and nothing of an unexpected shape is ever skipped.
+                bad = []
+                r["served"] = field(d, "model", str, bad) or r["served"]; r["provider"] = field(d, "provider", str, bad) or r["provider"]
+                r["gen"] = field(d, "id", str, bad) or r["gen"]; r["usage"] = field(d, "usage", dict, bad) or r["usage"]
                 if "error" in d:
                     # Once the stream began, the call may have been billed: an error in it is a cut stream, recorded with
                     # the identifier and the cost that came with it.
                     raise StreamCut(finish_reply(), f"API error in stream: {json.dumps(d['error'])[:400]}")
-                for ch in field(d, "choices", list) or []:
+                for ch in field(d, "choices", list, bad) or []:
                     if ch is None: continue
-                    if not isinstance(ch, dict): raise ValueError(f"a choice of unexpected shape: {line[:200]}")
-                    r["finish"] = field(ch, "finish_reason", str) or r["finish"]
-                    delta = field(ch, "delta", dict) or {}
-                    r["text"] += field(delta, "content", str) or ""
+                    if not isinstance(ch, dict): bad.append(f"a choice of unexpected shape: {json.dumps(ch)[:100]}"); continue
+                    # How the reply ended: a finish other than stop or tool_calls (a filter, an error, the length) is kept,
+                    # never replaced by a later one, so a reply that was cut once is never read as whole.
+                    f = field(ch, "finish_reason", str, bad)
+                    if f and r["finish"] in (None, "stop", "tool_calls"): r["finish"] = f
+                    delta = field(ch, "delta", dict, bad) or {}
+                    r["text"] += field(delta, "content", str, bad) or ""
                     # The turn's reasoning blocks arrive in pieces; they go back unchanged with the turn's tool calls.
                     # Pieces of one block share its index; a piece of another type or id under the same index starts a
                     # new block, so two blocks are never merged.
-                    for rd in field(delta, "reasoning_details", list) or []:
-                        idx = field(rd, "index", int) or 0
+                    for rd in field(delta, "reasoning_details", list, bad) or []:
+                        if not isinstance(rd, dict): bad.append(f"a reasoning block of unexpected shape: {json.dumps(rd)[:100]}"); continue
+                        idx = field(rd, "index", int, bad) or 0
+                        # The block's text fields and names are strings; one of another shape is left out.
+                        rd = {k: v for k, v in rd.items() if k not in REASONING_TEXT or v is None or field(rd, k, str, bad) is not None}
                         blk = blocks[current[idx]] if idx in current else None
                         if blk is None or any(rd.get(k) is not None and blk.get(k) is not None and rd[k] != blk[k] for k in ("type", "id")):
                             blocks.append({}); current[idx] = len(blocks) - 1; blk = blocks[-1]
@@ -365,8 +379,9 @@ def api_call(reviewer, messages, tool_choice=None):
                             elif v is not None or k not in blk: blk[k] = v
                     # A tool call arrives in pieces too. Pieces of one call share its index; a piece that brings another
                     # id under the same index starts a new call, which takes over that index for the pieces that follow.
-                    for tc in field(delta, "tool_calls", list) or []:
-                        idx, tid = field(tc, "index", int), field(tc, "id", str)
+                    for tc in field(delta, "tool_calls", list, bad) or []:
+                        if not isinstance(tc, dict): bad.append(f"a tool call of unexpected shape: {json.dumps(tc)[:100]}"); continue
+                        idx, tid = field(tc, "index", int, bad), field(tc, "id", str, bad)
                         if idx is None: key = order[-1] if (order and not tid) else ("noindex", len(order))
                         else:
                             key = active.get(idx)
@@ -375,9 +390,10 @@ def api_call(reviewer, messages, tool_choice=None):
                         if key not in slots: slots[key] = {"id": "", "name": "", "args": ""}; order.append(key)
                         slot = slots[key]
                         slot["id"] = tid or slot["id"]
-                        fn = field(tc, "function", dict) or {}
-                        slot["name"] = field(fn, "name", str) or slot["name"]
-                        slot["args"] += field(fn, "arguments", str) or ""
+                        fn = field(tc, "function", dict, bad) or {}
+                        slot["name"] = field(fn, "name", str, bad) or slot["name"]
+                        slot["args"] += field(fn, "arguments", str, bad) or ""
+                if bad: raise ValueError(bad[0])
     except StreamCut:
         raise
     except BaseException as e:

@@ -225,6 +225,24 @@ for bad in ("inf", "nan", "-1"):
     except SystemExit:
         check(f"refuses the budget {bad}", "refused", "refused")
 
+# 11. The fixes of the second round (conferences of #5550).
+code, rec, msgs, out = rehearse([{"text": FINAL_CHANGES, "cost": 0.3, "cut": True, "gen": "g-cut", "finish": None},
+                                 {"text": FINAL_READY, "cost": 0.01, "gen": "g-ok"}])
+check("a cut reply is kept in the record, marked as cut, also when the call is tried again",
+      (rec["verdict"], [(c["gen"], c["text"], c["cost"]) for c in rec["cut_replies"]]), ("READY", [("g-cut", FINAL_CHANGES, 0.3)]))
+code, rec, msgs, out = rehearse([{"text": "parte", "cost": 0.3, "cut": True, "permanent": True, "why": "API error in stream: 400"},
+                                 {"text": FINAL_READY, "cost": 0.01}])
+check("a permanent error after part of a reply stops the run without a retry, its cost counted",
+      (code, rec["retries"], rec["cost"], rec["failure"], rec["api_calls"]), (1, 0, 0.3, "API error in stream: 400", 1))
+code, rec, msgs, out = rehearse([{"text": "parte", "cost": 0.4, "cut": True, "gen": "g1", "served": "m-a", "provider": "P-a",
+                                  "prompt_tokens": 1000, "completion_tokens": 500},
+                                 {"text": FINAL_READY, "cost": 0.01, "gen": "g2", "served": "m-b", "provider": "P-b", "prompt_tokens": 10, "completion_tokens": 5}])
+check("a cut call counts as a call, with its tokens and who served it",
+      (rec["api_calls"], rec["served_models"], rec["providers"], rec["prompt_tokens"], rec["completion_tokens"]),
+      (2, ["m-a", "m-b"], ["P-a", "P-b"], 1010, 505))
+code, rec, msgs, out = rehearse([{"text": "parte", "cut": True, "no_cost": True, "gen": "g-x", "provider": "P-x"}])
+check("a fatal cut still records who served it", (rec["providers"], rec["api_calls"], rec["cost_known"]), (["P-x"], 1, False))
+
 # 9. The API call: only the placeholder, never a key from the environment; the stream is read piece by piece.
 sent = []
 
@@ -290,6 +308,18 @@ try:
         review.api_call(review.REVIEWERS["terra"], []); check("a stream that ends before [DONE] is a cut stream", "returned", "StreamCut")
     except review.StreamCut as e:
         check("a stream that ends before [DONE] is a cut stream", ("StreamCut", e.reply["text"], e.reply["gen"]), ("StreamCut", "metade da resposta", "g3"))
+    urllib.request.urlopen = fake_urlopen([chunk({"reasoning_details": [{"index": 0, "type": "reasoning.text", "text": "a"}]}, id="g-r"),
+                                           'data: {"error":{"code":500,"message":"upstream dropped"}}'])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("an error after only reasoning is a cut stream, with its identifier", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("an error after only reasoning is a cut stream, with its identifier", ("StreamCut", e.reply["gen"], e.permanent), ("StreamCut", "g-r", False))
+    urllib.request.urlopen = fake_urlopen([chunk({"content": "x"}, id="g-p"),
+                                           'data: {"id":"g-p","usage":{"cost":0.2},"choices":[]}', 'data: {"error":{"code":400,"message":"bad"}}'])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("an error 400 after part of a reply is a permanent cut stream", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("an error 400 after part of a reply is a permanent cut stream", ("StreamCut", e.permanent, review.cost_of(e.reply["usage"])), ("StreamCut", True, 0.2))
     urllib.request.urlopen = fake_urlopen([chunk({"content": "x"}), 'data: {"error":{"code":400,"message":"bad"}}'])
     try:
         review.api_call(review.REVIEWERS["terra"], []); check("an error after part of a reply is a cut stream", "returned", "StreamCut")

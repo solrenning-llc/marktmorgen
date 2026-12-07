@@ -7,7 +7,8 @@ Usage:
 
 <repo> is a git clone that holds both commits; <head> and <base> are full 40-character commit IDs (base = the merge base
 of the PR's head with its base branch). <out dir> must not exist: the program creates it and writes there
-  trees/head, trees/base   the two read-only copies the reviewer reads (from git archive: no .git, no history),
+  trees/head, trees/base   the two read-only copies the reviewer reads, written from each commit's tree (git ls-tree
+                           and git cat-file): no .git, no history, no export attributes,
   answer.md                the reviewer's final text,
   messages.json            the whole conversation, log.jsonl one line per API call,
   run.json                 the run record that RA (c) publishes (written for every run, also one that failed).
@@ -26,7 +27,7 @@ NOTICES_DOC = os.path.join(DOCS, "outside-review-api-limit-notices.md")
 URL = "https://openrouter.ai/api/v1/chat/completions"
 # The key is added by the network the program runs in: the program only ever sends this placeholder (RA (d)).
 AUTH = {"Authorization": "Bearer placeholder", "Content-Type": "application/json"}
-# The reviewers of RA (b) that are measured for this review, with the settings of the measurement. "flex" first and no
+# Two of the three reviewers of RA (b) (MiniMax M3.1 Flash is not in this program), with the settings of their measurement. "flex" first and no
 # fallback to another company's servers; data_collection "deny" keeps the PR off providers that train on prompts.
 REVIEWERS = {
     "terra": {"model": "openai/gpt-6.1-terra", "name": "GPT-6.1 Terra (OpenAI)", "budget": 1.50,
@@ -57,11 +58,12 @@ class Permanent(Exception):
 
 
 class StreamCut(Exception):
-    """A stream that stopped after it began: the reply received so far, and why."""
+    """A stream that stopped after it began: the reply received so far, why, and whether the error is one that the same
+    request would only repeat."""
 
-    def __init__(self, reply, why):
+    def __init__(self, reply, why, permanent=False):
         super().__init__(why)
-        self.reply, self.why = reply, why
+        self.reply, self.why, self.permanent = reply, why, permanent
 
 
 def received(r):
@@ -253,8 +255,11 @@ def api_call(reviewer, messages, tool_choice=None):
                 if "error" in d:
                     err = d["error"]; code = err.get("code") if isinstance(err, dict) else None
                     msg = f"API error in stream: {json.dumps(err)[:400]}"
-                    if received(r) or slots: raise StreamCut(finish_reply(), msg)
-                    if isinstance(code, int) and 400 <= code < 500 and code not in (408, 429): raise Permanent(msg)
+                    permanent = isinstance(code, int) and 400 <= code < 500 and code not in (408, 429)
+                    # Once part of the reply, its identifier or its cost arrived, the call may have been billed: it is a
+                    # cut stream, so what arrived is counted and kept.
+                    if received(finish_reply()) or r["gen"] or cost_of(r["usage"]) is not None: raise StreamCut(r, msg, permanent)
+                    if permanent: raise Permanent(msg)
                     raise RuntimeError(msg)
                 r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
                 r["usage"] = d.get("usage") or r["usage"]
@@ -303,10 +308,12 @@ def rehearsal_call(canned, messages):
     if not canned: raise Failed("the canned replies ran out")
     f = canned.pop(0)
     if "raise" in f: raise RuntimeError(f["raise"])
-    r = {"text": f.get("text", ""), "usage": {"prompt_tokens": 0, "completion_tokens": 0, **({} if f.get("no_cost") else {"cost": f.get("cost", 0)})},
+    r = {"text": f.get("text", ""), "usage": {"prompt_tokens": f.get("prompt_tokens", 0), "completion_tokens": f.get("completion_tokens", 0),
+                                               **({} if f.get("no_cost") else {"cost": f.get("cost", 0)})},
          "calls": [{"id": f"call_{len(messages)}_{i}", "name": c["name"], "args": json.dumps(c.get("args", {}))} for i, c in enumerate(f.get("calls", []))],
-         "served": "rehearsal", "provider": "rehearsal", "gen": f.get("gen"), "reasoning": [], "finish": f.get("finish", "stop"), "odd": None}
-    if f.get("cut"): raise StreamCut(r, "the stream ended before [DONE]")
+         "served": f.get("served", "rehearsal"), "provider": f.get("provider", "rehearsal"), "gen": f.get("gen"), "reasoning": [],
+         "finish": f.get("finish", "stop"), "odd": None}
+    if f.get("cut"): raise StreamCut(r, f.get("why", "the stream ended before [DONE]"), bool(f.get("permanent")))
     return r
 
 
@@ -318,16 +325,15 @@ class Run:
         self.total = {"prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0}
         self.generations, self.retries, self.messages, self.served, self.providers = [], 0, [], set(), set()
         self.turn, self.nudges, self.forced, self.api_calls = 0, 0, False, 0
-        self.final, self.finish, self.length_cut, self.cost_unknown = "", None, False, False
+        self.final, self.finish, self.length_cut, self.cost_unknown, self.cut_replies = "", None, False, False, []
         self.waits = [0] * len(WAITS) if canned is not None else WAITS
         self.log = open(os.path.join(out, "log.jsonl"), "w", encoding="utf-8")
 
     def write_log(self, entry):
         self.log.write(json.dumps(entry) + "\n"); self.log.flush()
 
-    def account(self, r, turn, tool_choice, note=None):
-        """Counts one reply that arrived whole. Without its cost the spending cap cannot be applied, so the run stops;
-        the reply is kept in the conversation and, if it has text, as the answer, so no finding it brought is lost."""
+    def count(self, r):
+        """Counts one call that was answered, whole or cut: its tokens, cost, identifier and who served it."""
         usage = r["usage"] if isinstance(r["usage"], dict) else {}
         cost = cost_of(usage)
         self.api_calls += 1
@@ -337,6 +343,12 @@ class Run:
         if r["gen"]: self.generations.append(r["gen"])
         if r["served"]: self.served.add(r["served"])
         if r["provider"]: self.providers.add(r["provider"])
+        return usage, cost
+
+    def account(self, r, turn, tool_choice, note=None):
+        """Counts one reply that arrived whole. Without its cost the spending cap cannot be applied, so the run stops;
+        the reply is kept in the conversation and, if it has text, as the answer, so no finding it brought is lost."""
+        usage, cost = self.count(r)
         if r["finish"] == "length": self.length_cut = True
         self.write_log({"turn": turn, "gen": r["gen"], "served": r["served"], "provider": r["provider"], "usage": usage,
                         "finish": r["finish"], "tool_choice": tool_choice, "note": note,
@@ -366,14 +378,19 @@ class Run:
                 if r["finish"] == "length": raise Failed("the reply ended for length with no text and no tool call")
                 if empties > 2: raise Failed(f"three empty replies: {last}")
             except StreamCut as e:
-                p, cost = e.reply, cost_of(e.reply["usage"])
-                if p["gen"]: self.generations.append(p["gen"])
-                self.write_log({"turn": turn, "gen": p["gen"], "cut": e.why, "usage": p["usage"], "text_chars": len(p["text"]), "calls": len(p["calls"])})
+                # What a cut call brought is counted and kept in the record (cut_replies), marked as incomplete, also
+                # when the call is tried again: a finding in it is never lost.
+                p = e.reply
+                usage, cost = self.count(p) if (received(p) or p["gen"] or cost_of(p["usage"]) is not None) else ({}, None)
+                self.cut_replies.append({"turn": turn, "gen": p["gen"], "why": e.why, "cost": cost, "finish": p["finish"],
+                                         "text": p["text"], "tool_calls": [{"name": c["name"], "args": c["args"]} for c in p["calls"]]})
+                self.write_log({"turn": turn, "gen": p["gen"], "served": p["served"], "provider": p["provider"], "cut": e.why,
+                                "usage": usage, "text_chars": len(p["text"]), "calls": len(p["calls"])})
                 if cost is None and received(p):
                     self.cost_unknown = True
                     raise Failed(f"the stream was cut after part of the reply arrived ({e.why}); its cost is unknown: generation "
                                  f"{p['gen'] or '(no identifier)'} is on the API account's activity page")
-                self.total["cost"] += cost or 0.0
+                if e.permanent: raise Failed(e.why)
                 last = f"stream cut: {e.why}"
             except Permanent as e:
                 raise Failed(str(e))
@@ -517,7 +534,8 @@ def main(argv=None):
                   "may_count": may_count(ended, fmt, verdict, canned is not None),
                   "answer_sha256": sha256(run.final) if run.final else None, "request_sha256": sha256(request),
                   "program_sha256": sha256(open(os.path.abspath(__file__), "rb").read()),
-                  "rehearsal": canned is not None, "generations": run.generations, "cost_known": not run.cost_unknown, **run.total}
+                  "rehearsal": canned is not None, "generations": run.generations, "cost_known": not run.cost_unknown,
+                  "cut_replies": run.cut_replies, **run.total}
         json.dump(record, open(os.path.join(args.out, "run.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1, allow_nan=False)
     print(json.dumps({k: record[k] for k in ("pr", "reviewer", "turns", "ended", "format", "verdict", "findings", "may_count", "cost")}, ensure_ascii=False))
     return 0 if failure is None else 1

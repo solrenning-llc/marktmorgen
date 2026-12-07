@@ -47,6 +47,7 @@ def make_repo():
 
 
 REPO, HEAD, BASE = make_repo()
+real_urlopen_top = urllib.request.urlopen
 open(os.path.join(TMP, "outside.txt"), "w").write("SECRET-OUTSIDE\n")
 FINAL_READY = "1. Veredito: READY\n2. nenhum\n\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
 FINAL_CHANGES = "1. Veredito: CHANGES\n2. MÉDIO lib/a.ts:1\n\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0"
@@ -115,7 +116,7 @@ check("its record", {k: rec[k] for k in ("pr", "head", "base", "reviewer", "ende
       {"pr": 77, "head": HEAD, "base": BASE, "reviewer": "GPT-6.1 Terra (OpenAI)", "ended": "natural", "format": "ok", "verdict": "CHANGES",
        "findings": 1, "preexisting": 0, "may_count": False, "turns": 2, "api_calls": 2, "generations": ["gen-1", "gen-2"], "failure": None,
        "cost_known": True, "served_models": ["rehearsal"], "providers": ["rehearsal"]})
-check("a rehearsal never counts, while the same real run would", review.may_count(rec["ended"], rec["format"], rec["verdict"], False), True)
+check("a rehearsal never counts, while the same real run would", review.may_count(rec["ended"], rec["format"], rec["verdict"], False, rec["finish"]), True)
 check("the cost is summed", round(rec["cost"], 6), 0.03)
 check("the request sent is the one recorded", review.sha256(msgs[0]["content"]), rec["request_sha256"])
 check("the answer is the one recorded", review.sha256(open(os.path.join(out, "answer.md")).read()), rec["answer_sha256"])
@@ -133,7 +134,7 @@ check("its record names it", (rec["reviewer"], rec["model"], rec["budget"]), ("G
 code, rec, msgs, _ = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 1.40},
                                {"text": FINAL_CHANGES, "cost": 0.05}])
 check("past 85% of the budget the notice is sent", msgs[-2]["content"], review.limit_notice())
-check("and the run is a cut run that does not count", (rec["ended"], review.may_count(rec["ended"], rec["format"], rec["verdict"], False), rec["verdict"]), ("budget", False, "CHANGES"))
+check("and the run is a cut run that does not count", (rec["ended"], review.may_count(rec["ended"], rec["format"], rec["verdict"], False, rec["finish"]), rec["verdict"]), ("budget", False, "CHANGES"))
 code, rec, msgs, _ = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01},
                                {"calls": [{"name": "list_dir", "args": {"path": "base"}}], "cost": 0.01},
                                {"text": FINAL_READY, "cost": 0.01}], extra=("--turns", "2"))
@@ -158,7 +159,7 @@ check("a space after a closing line, or a blank line after them, is a bad form (
       (review.closing(FINAL_READY + " ")[0], review.closing(FINAL_READY + "\n\n")[0], review.closing(FINAL_READY + "\n")[0]), ("bad", "bad", "ok"))
 check("item 1 in bold is read", review.closing("1. **Veredito: CHANGES**\n2. ALTO x\n\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0")[0], "ok")
 conferir = review.closing("1. Veredito: CONFERIR\n\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0")
-check("a CONFERIR in the asked form does not count (#5551 A16)", (conferir[:2], review.may_count("natural", *conferir[:2], False)), (("ok", "CONFERIR"), False))
+check("a CONFERIR in the asked form does not count (#5551 A16)", (conferir[:2], review.may_count("natural", *conferir[:2], False, "stop")), (("ok", "CONFERIR"), False))
 check("CHANGES with 0 findings is incoherent", review.closing("1. Veredito: CHANGES\nVEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0")[0], "incoherent")
 check("a line after the three is a bad form", review.closing(FINAL_READY + "\nObrigado.")[0], "bad")
 check("bold closing lines are a bad form", review.closing("**VEREDITO: READY**\nACHADOS: 0\nPREEXISTENTES: 0")[0], "bad")
@@ -173,7 +174,7 @@ code, rec, msgs, _ = rehearse([{"raise": "refused"}] * 9)
 check("nine requests that never reached the API stop the run, with 8 retries counted (#5551 A10)",
       (code, rec["retries"], rec["failure"]), (1, 8, "the request did not reach the API in 9 attempts: refused"))
 code, rec, msgs, _ = rehearse([{"text": "", "cost": 0.0}, {"text": "", "cost": 0.0}, {"text": "", "cost": 0.0}])
-check("three empty replies stop the run", (code, rec["failure"].startswith("three empty replies")), (1, True))
+check("three empty replies in a row stop the run", (code, rec["failure"].startswith("an empty reply (3 in a row"), rec["api_calls"]), (1, True, 3))
 code, rec, msgs, _ = rehearse([{"calls": [{"name": "read_file", "args": {"path": "head/lib/a.ts", "evil": 1}}, {"name": "rm", "args": {}}], "cost": 0.01},
                                {"text": FINAL_READY, "cost": 0.01}])
 check("bad tool arguments and unknown tools get an error, not a crash",
@@ -217,7 +218,7 @@ nl = t.search("hit", "head/new*").split("\n")
 check("a file name holding a line break is shown quoted and never splits the result (#5551 A18)",
       (len(nl), nl[0], nl[-1].endswith(MARK)), (50, '"head/new\\nline.txt":1:hit', True))
 real_run = review.subprocess.run
-review.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, "head/x.txt\x001\x00hit\nhead/y.txt:2:hit\n", "")
+review.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, b"head/x.txt\x001\x00hit\nhead/y.txt:2:hit\n", b"")
 odd_out = t.search("hit", "head/")
 review.subprocess.run = real_run
 check("search output that does not read whole is an error, never a partial result", odd_out, "error: the search output could not be read")
@@ -250,7 +251,8 @@ for bad in (None, "abc", -1, float("nan"), float("inf"), True):
           (1, 0, False, "a reply's usage has no valid cost: the spending cap cannot be applied"))
 check("the record stays valid JSON", json.loads(open(os.path.join(out, "run.json")).read(), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))["cost"], 0.0)
 code, rec, msgs, out = rehearse([{"text": "", "cost": 1.30}, {"text": FINAL_READY, "cost": 0.01}])
-check("no retry once the spending passed 85% of the cap", (code, rec["retries"], rec["failure"]), (1, 0, "the spending limit was reached before an empty reply could be asked again"))
+check("once the spending passed 85% of the cap, an empty reply is asked again only as the last turn, with the notice: a cut run",
+      (code, rec["retries"], rec["ended"], rec["may_count"], msgs[-2]["content"]), (0, 1, "budget", False, review.limit_notice()))
 code, rec, msgs, out = rehearse([{"text": "parte", "cost": 0.4, "cut": True, "gen": "g-cut"}, {"text": FINAL_READY, "cost": 0.01, "gen": "g-ok"}])
 check("a cut stream whose cost arrived stops the run, its cost counted, without a retry",
       (code, round(rec["cost"], 6), rec["generations"], rec["retries"], rec["cost_known"], "its cost was US$ 0.4" in rec["failure"]), (1, 0.4, ["g-cut"], 0, True, True))
@@ -312,6 +314,10 @@ check("100 calls in a reply, results and refusals together, stay within the roun
 code, rec, msgs, out = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}] * 101, "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}])
 check("a reply with more than 100 tool calls stops the run (#5551 A8)",
       (code, rec["ended"], rec["failure"]), (1, "failed", "a reply asked for 101 tool calls at once, more than the 100 a reply may hold"))
+code, rec, msgs, out = rehearse([{"text": FINAL_CHANGES, "calls": [{"name": "list_dir", "args": {"path": "head"}}] * 101, "cost": 0.01}])
+check("its text and its tool calls are kept, in the answer and in the conversation (#5552 A3)",
+      (code, open(os.path.join(out, "answer.md")).read(), msgs[-1]["content"], len(msgs[-1]["tool_calls"]), msgs[-1]["tool_calls"][0]["id"].startswith("call_")),
+      (1, FINAL_CHANGES, FINAL_CHANGES, 101, True))
 check("for Gemini the wrapped result is what is counted", (sum(len(c) for c in sent_results) <= review.MAX_ROUND_CHARS, json.loads(sent_results[-1])["output"]),
       (True, review.OVER_ROUND))
 code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01}])
@@ -392,6 +398,91 @@ check("a cut reply keeps its reasoning and its tool call ids in the record (#555
        rec["cut_replies"][0]["tool_calls"][0]["args"]), ("pensando", True, '{"pattern": "x"}'))
 code, rec, msgs, out = rehearse([{"text": "parte", "cut": True, "no_cost": True, "gen": "g-x", "provider": "P-x"}])
 check("a fatal cut still records who served it", (rec["providers"], rec["api_calls"], rec["cost_known"]), (["P-x"], 1, False))
+
+# 13. The findings of #5552's full reviews.
+null_file = os.path.join(TMP, "null.json"); open(null_file, "w").write("null")
+calls_made = []
+urllib.request.urlopen = lambda *a, **k: calls_made.append(1)
+for content, why in (("null", "JSON null"), ('{"text": "x"}', "an object")):
+    open(null_file, "w").write(content)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()): review.main([REPO, "77", HEAD, BASE, "terra", os.path.join(TMP, f"nullout{len(why)}"), "--rehearsal", null_file])
+        check(f"a rehearsal file holding {why} is refused before any call (#5552 A1)", "ran", "refused")
+    except SystemExit as e:
+        check(f"a rehearsal file holding {why} is refused before any call (#5552 A1)", (str(e), calls_made), ("the rehearsal file must hold a JSON list of replies", []))
+try:
+    with contextlib.redirect_stdout(io.StringIO()): review.main([REPO, "77", HEAD, BASE, "terra", os.path.join(TMP, "emptyname"), "--rehearsal", ""])
+    check("a rehearsal option with an empty file name never becomes a real call (#5552 A1)", "ran", "stopped")
+except (SystemExit, OSError):
+    check("a rehearsal option with an empty file name never becomes a real call (#5552 A1)", ("stopped", calls_made), ("stopped", []))
+urllib.request.urlopen = real_urlopen_top
+code, rec, msgs, out = rehearse([])
+check("an empty list is still a rehearsal, never a real call", (rec["rehearsal"], rec["failure"], calls_made), (True, "the canned replies ran out", []))
+code, rec, msgs, out = rehearse([{"text": "", "cost": 0.01}, {"text": "", "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}], extra=("--turns", "2"))
+check("every call is a turn: empty replies never pass the turn limit (#5552 A2)",
+      (code, rec["api_calls"], rec["turns"], rec["ended"], rec["may_count"]), (1, 2, 2, "failed", False))
+code, rec, msgs, out = rehearse([{"text": "", "cost": 0.01}, {"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01},
+                                 {"text": FINAL_READY, "cost": 0.01}], extra=("--turns", "3"))
+check("an empty reply is asked again as the next turn, and the last turn still gets the notice (#5552 A2)",
+      (code, rec["api_calls"], rec["ended"], rec["retries"], msgs[-2]["content"]), (0, 3, "turns", 1, review.limit_notice()))
+code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01, "finish": "content_filter"}])
+check("an answer stopped by a content filter is kept and does not count (#5552 A4)",
+      (rec["ended"], rec["format"], rec["finish"], rec["may_count"], open(os.path.join(out, "answer.md")).read()), ("natural", "ok", "content_filter", False, FINAL_READY))
+check("the same answer ended as a whole answer would count, in a real run", review.may_count("natural", "ok", "READY", False, "stop"), True)
+check("in a real run, an answer ended by a content filter or an error never counts (#5552 A4)",
+      [review.may_count("natural", "ok", "READY", False, f) for f in ("content_filter", "error", None)], [False, False, False])
+os.symlink("../base/lib/a.ts", os.path.join(root, "head/blink"))
+os.symlink("../base/lib", os.path.join(root, "head/bdir"))
+for why, call in (("read_file", lambda: t.read_file("head/blink")), ("list_dir", lambda: t.list_dir("head/bdir")),
+                  ("search", lambda: t.search("const", "head/bdir/"))):
+    try: got = call()
+    except ValueError as e: got = f"error: {e}"
+    check(f"{why} refuses a head/ path that a link leads into base/ (#5552 A6)", got, "error: this path leads by a link into the other copy; read that copy's path instead")
+check("an explicit base/ path is still read", t.read_file("base/lib/a.ts").split("\n")[1], "1\texport const a = 1;")
+os.remove(os.path.join(root, "head/blink")); os.remove(os.path.join(root, "head/bdir"))
+os.makedirs(os.path.join(TMP, "outside-dir"), exist_ok=True)
+os.symlink(os.path.join(TMP, "outside-dir"), os.path.join(root, "head/lib/link_exists"))
+os.symlink(os.path.join(TMP, "no-such-dir"), os.path.join(root, "head/lib/link_missing"))
+listing = t.list_dir("head/lib").split("\n")[1:]
+check("list_dir never follows a link: one to an outside folder looks like one to nothing (#5552 A8, A12)",
+      [n for n in listing if n.startswith("link_")], ["link_exists", "link_missing"])
+os.remove(os.path.join(root, "head/lib/link_exists")); os.remove(os.path.join(root, "head/lib/link_missing"))
+os.makedirs(os.path.join(root, "head/longnames"))
+for i in range(800): open(os.path.join(root, f"head/longnames/{i:04}_" + "n" * 200), "w").close()
+pages, start, seen = [], 1, []
+while start:
+    pg = t.list_dir("head/longnames", start=start); pages.append(pg)
+    seen += [l for l in pg.split("\n")[1:] if not l.startswith("[more entries")]
+    start = int(pg.split("start=")[1].split(",")[0]) if "[more entries" in pg else None
+check("list_dir cuts a page by size too, says where to continue, and the pages hold every entry once (#5552 A9)",
+      (len(pages) > 1, all(len(pg) <= review.MAX_TOOL_CHARS for pg in pages), len(seen), len(set(seen))), (True, True, 800, 800))
+open(os.path.join(root, "head/a_cr.txt"), "w", newline="").write("before\rafter hit\n")
+open(os.path.join(root, "head/b_many.txt"), "w").write("hit\n" * 60)
+cr = t.search("hit", "head/").split("\n")
+check("a carriage return inside a line never becomes a line break, and the next file keeps its name and its mark (#5552 A10)",
+      ("head/a_cr.txt:1:before\rafter hit" in cr, "head/b_many.txt:50:hit" + MARK in cr), (True, True))
+open(os.path.join(root, "head/has\rcr.txt"), "w").write("hit\n")
+check("a name holding a carriage return is shown quoted, as it is (#5552 A10)", t.search("hit", "head/has*"), '"head/has\\rcr.txt":1:hit')
+open(os.path.join(root, "head/crlf.txt"), "w", newline="").write("hit\r\n")
+check("a line of a file with Windows line breaks is shown without its carriage return (#5552 A10)", t.search("hit", "head/crlf.txt"), "head/crlf.txt:1:hit")
+for f in ("a_cr.txt", "b_many.txt", "has\rcr.txt", "crlf.txt"): os.remove(os.path.join(root, "head", f))
+gconf = os.path.join(TMP, "gitconfig"); open(gconf, "w").write("[color]\n\tui = always\n\tgrep = always\n[grep]\n\tcolumn = true\n")
+os.environ["GIT_CONFIG_GLOBAL"] = gconf
+colored = t.search("const a", "head/lib/a.ts")
+del os.environ["GIT_CONFIG_GLOBAL"]
+check("no git setting colors the search or adds columns (#5552 A11)", colored, "head/lib/a.ts:1:export const a = 2; // {{PR}} {{DIFF}}")
+sub = os.path.join(TMP, "subrepo"); os.makedirs(sub)
+sh("git", "init", "-q", cwd=sub)
+for k, v in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")): sh("git", "config", k, v, cwd=sub)
+open(os.path.join(sub, "a.txt"), "w").write("1\n"); sh("git", "add", "-A", cwd=sub); sh("git", "commit", "-qm", "b", cwd=sub)
+sbase = sh("git", "rev-parse", "HEAD", cwd=sub)
+open(os.path.join(sub, "a.txt"), "w").write("2\n"); sh("git", "add", "-A", cwd=sub)
+sh("git", "update-index", "--add", "--cacheinfo", f"160000,{sbase},vendor/mod", cwd=sub); sh("git", "commit", "-qm", "h", cwd=sub)
+shead = sh("git", "rev-parse", "HEAD", cwd=sub)
+for k, v in (("diff.ignoreSubmodules", "all"), ("diff.submodule", "log")): sh("git", "config", k, v, cwd=sub)
+sdiff = review.make_diff(sub, sbase, shead)
+check("a submodule's change is in the diff, whatever the git settings (#5552 A7)",
+      ("diff --git a/vendor/mod b/vendor/mod" in sdiff, f"+Subproject commit {sbase}" in sdiff, "diff --git a/a.txt b/a.txt" in sdiff), (True, True, True))
 
 # 9. The API call: only the placeholder, never a key from the environment; the stream is read piece by piece.
 sent = []
@@ -505,6 +596,18 @@ try:
         review.api_call(review.REVIEWERS["terra"], []); check("an error after part of a reply is a cut stream", "returned", "StreamCut")
     except review.StreamCut:
         check("an error after part of a reply is a cut stream", "StreamCut", "StreamCut")
+    urllib.request.urlopen = fake_urlopen(["event: message", "id: 7", "retry: 100", chunk({"content": "z"}), *end])
+    check("the fields event, id and retry of a server-sent event are read, not taken for the reply", review.api_call(review.REVIEWERS["terra"], [])["text"], "z")
+    urllib.request.urlopen = fake_urlopen([chunk({"content": FINAL_READY}, id="g-line"), "unexpected line", *end])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("a line that is no server-sent event field is a cut stream (#5552 A4)", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("a line that is no server-sent event field is a cut stream (#5552 A4)", (e.reply["text"], e.reply["gen"]), (FINAL_READY, "g-line"))
+    urllib.request.urlopen = fake_urlopen(['data: {"id":"charged-1","usage":{"cost":0.2},"error":{"code":500,"message":"bad"}}'])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("an error that brings its identifier and cost keeps them (#5552 A5)", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("an error that brings its identifier and cost keeps them (#5552 A5)", (e.reply["gen"], review.cost_of(e.reply["usage"])), ("charged-1", 0.2))
     urllib.request.urlopen = fake_urlopen(['data: {"error":{"code":400,"message":"bad"}}'])
     try:
         review.api_call(review.REVIEWERS["terra"], []); check("an error as the stream's first line is a cut stream too", "no", "StreamCut")

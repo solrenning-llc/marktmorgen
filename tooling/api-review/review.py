@@ -84,6 +84,11 @@ def received(r):
     return bool(r["text"].strip() or r["calls"] or r["reasoning"])
 
 
+def empty(r):
+    """Whether a reply that arrived whole brings neither text nor a tool call."""
+    return not (r["text"].strip() or r["calls"])
+
+
 def cost_of(usage):
     """The reply's cost in US dollars, or None when the usage gives no finite, non-negative number."""
     c = usage.get("cost") if isinstance(usage, dict) else None
@@ -122,6 +127,13 @@ def git(repo, *args, data=False):
     r = subprocess.run(["git", "-C", repo, *args], capture_output=True, check=False)
     if r.returncode != 0: raise SystemExit(f"git {' '.join(args)} failed: {r.stderr.decode('utf-8', 'replace')[:400]}")
     return r.stdout if data else r.stdout.decode("utf-8", "replace")
+
+
+def make_diff(repo, base, head):
+    """The PR's diff. The prefixes and the plain text are set here, so no git setting of the user or the repository
+    changes it, and a submodule's change is always in it, as its commit IDs."""
+    return git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
+               "--no-relative", "--ignore-submodules=none", "--submodule=short", base, head)
 
 
 def make_trees(repo, head, base, root):
@@ -167,6 +179,9 @@ class Tools:
         rel = os.path.relpath(p, self.root).replace(os.sep, "/")
         # A path that leaves the folder (resolved links included) starts with "..", so it is refused here too.
         if rel.split("/")[0] not in TREES: raise ValueError("paths start with head/ or base/, inside this folder")
+        # A link never leads from one copy into the other, so what a head/ path shows is always the PR's code.
+        if rel.split("/")[0] != os.path.normpath(str(path)).replace(os.sep, "/").split("/")[0]:
+            raise ValueError("this path leads by a link into the other copy; read that copy's path instead")
         if ".git" in rel.split("/") or "node_modules" in rel.split("/"): raise ValueError("path not allowed")
         return p
 
@@ -208,15 +223,19 @@ class Tools:
         probe = fixed if (fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
         # git grep --no-index does not follow symbolic links, so a link in the repository never leads the search outside.
-        r = subprocess.run(["git", "grep", "--no-index", "-z", "-n", "-I", "-P", f"--max-count={MAX_PER_FILE}", "-e", pattern, "--", glob],
-                           cwd=self.root, capture_output=True, text=True, timeout=120, errors="replace")
-        if r.returncode not in (0, 1) or (not r.stdout and r.stderr.strip()): return "error: " + r.stderr.strip()[:400]
-        if not r.stdout: return "(no matches)"
+        # --no-color and --no-column keep a git setting from changing the output's form. The output is read as bytes, so a
+        # carriage return in a name or a line stays as it is and never becomes a line break.
+        r = subprocess.run(["git", "grep", "--no-index", "--no-color", "--no-column", "-z", "-n", "-I", "-P", f"--max-count={MAX_PER_FILE}",
+                            "-e", pattern, "--", glob], cwd=self.root, capture_output=True, timeout=120)
+        stdout, stderr = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+        if r.returncode not in (0, 1) or (not stdout and stderr.strip()): return "error: " + stderr.strip()[:400]
+        if not stdout: return "(no matches)"
         # With -z each match is "name NUL line NUL text" and a line break: the name ends at the NUL byte, so a name holding
         # ":" or a line break is read whole. Output that does not read whole this way is an error, never a partial result.
-        found = list(GREP_ROW.finditer(r.stdout))
-        if sum(len(m.group(0)) for m in found) != len(r.stdout): return "error: the search output could not be read"
-        hits = [(shown(m.group(1)), m.group(2), m.group(3)) for m in found]
+        found = list(GREP_ROW.finditer(stdout))
+        if sum(len(m.group(0)) for m in found) != len(stdout): return "error: the search output could not be read"
+        # The carriage return that ends a line of a file with Windows line breaks is left out of the line shown.
+        hits = [(shown(m.group(1)), m.group(2), m.group(3).removesuffix("\r")) for m in found]
         # A file's 50th match is marked: that file may have more. The marks are part of the rows, so one budget holds all.
         rows, per = [], {}
         for f, n, x in hits:
@@ -244,9 +263,15 @@ class Tools:
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")
         if not os.path.isdir(p): return f"error: {path} is not a directory"
-        names = sorted(n + ("/" if os.path.isdir(os.path.join(p, n)) else "") for n in os.listdir(p) if n not in (".git", "node_modules"))
+        # A link is never followed here, so a listing never tells what exists where a link points, outside the copies.
+        names = sorted(n + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
+                       for n in os.listdir(p) if n not in (".git", "node_modules"))
         if contains: names = [n for n in names if str(contains).lower() in n.lower()]
-        s = max(1, int(start or 1)); page = names[s - 1:s - 1 + 800]
+        # A page holds 800 entries at most, and fewer when their names would pass one result's limit.
+        s, page, used = max(1, int(start or 1)), [], 0
+        for n in names[s - 1:s - 1 + 800]:
+            if used + len(n) + 1 > MAX_TOOL_CHARS - 1_000: break
+            page.append(n); used += len(n) + 1
         head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains '{contains}'" if contains else "")
         more = "" if s - 1 + len(page) >= len(names) else f"\n[more entries: call again with start={s + len(page)}, or pass contains to filter by name]"
         return head + "\n" + "\n".join(page) + more
@@ -257,7 +282,7 @@ DECLS = [
      "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "from_char": {"type": "integer"}}, "required": ["path"]}},
     {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. At most 50 matches per file; the 50th match of a file is marked, since that file may have more. A long result is cut and then lists the files whose matches were not shown.",
      "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},
-    {"name": "list_dir", "description": "List a directory, 800 entries at a time. The path starts with head/ or base/. contains keeps only the names that contain that text (useful in large folders such as head/tests); start is the number of the first entry to return.",
+    {"name": "list_dir", "description": "List a directory, 800 entries at a time (fewer when the names are long; the result then says where to continue). Links are listed without following them. The path starts with head/ or base/. contains keeps only the names that contain that text (useful in large folders such as head/tests); start is the number of the first entry to return.",
      "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]}},
 ]
 
@@ -269,7 +294,7 @@ def api_call(reviewer, messages, tool_choice=None):
             "tools": [{"type": "function", "function": d} for d in DECLS]}
     if tool_choice: body["tool_choice"] = tool_choice
     req = urllib.request.Request(URL, data=json.dumps(body).encode(), headers=AUTH)
-    r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None}
+    r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None}
     slots, order, active, blocks, current, done = {}, [], {}, [], {}, False
 
     def finish_reply():
@@ -294,16 +319,19 @@ def api_call(reviewer, messages, tool_choice=None):
                 line = raw.decode("utf-8", "replace").strip()
                 if not line or line.startswith(":"): continue
                 if line == "data: [DONE]": done = True; continue
-                if not line.startswith("data:"):
-                    r["odd"] = r["odd"] or line[:300]; continue
+                # Besides data, a server-sent event may hold only the fields event, id and retry; any other line means the
+                # stream is not what it should be, so the reply is cut and does not count.
+                if re.match(r"(event|id|retry)(:|$)", line): continue
+                if not line.startswith("data:"): raise ValueError(f"a line that is not a server-sent event field: {line[:200]}")
                 d = json.loads(line[5:])
                 if d is None: continue   # a null piece brings nothing
                 if not isinstance(d, dict): raise ValueError(f"a piece of unexpected shape: {line[:200]}")
-                if "error" in d:
-                    # Once the stream began, the call may have been billed: an error in it is a cut stream.
-                    raise StreamCut(finish_reply(), f"API error in stream: {json.dumps(d['error'])[:400]}")
                 r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
                 r["usage"] = d.get("usage") or r["usage"]
+                if "error" in d:
+                    # Once the stream began, the call may have been billed: an error in it is a cut stream, recorded with
+                    # the identifier and the cost that came with it.
+                    raise StreamCut(finish_reply(), f"API error in stream: {json.dumps(d['error'])[:400]}")
                 for ch in d.get("choices") or []:
                     if ch is None: continue
                     if not isinstance(ch, dict): raise ValueError(f"a choice of unexpected shape: {line[:200]}")
@@ -356,7 +384,7 @@ def rehearsal_call(canned, messages):
                                                **({} if f.get("no_cost") else {"cost": f.get("cost", 0)})},
          "calls": [{"id": f"call_{len(messages)}_{i}", "name": c["name"], "args": json.dumps(c.get("args", {}))} for i, c in enumerate(f.get("calls", []))],
          "served": f.get("served", "rehearsal"), "provider": f.get("provider", "rehearsal"), "gen": f.get("gen"), "reasoning": f.get("reasoning", []),
-         "finish": f.get("finish", "stop"), "odd": None}
+         "finish": f.get("finish", "stop")}
     if f.get("cut"): raise StreamCut(r, f.get("why", "the stream ended before [DONE]"))
     return r
 
@@ -399,19 +427,22 @@ class Run:
                         "calls": [(c["name"], c["args"][:300]) for c in r["calls"]], "text_chars": len(r["text"])})
         if cost is None:
             self.cost_unknown = True
-            if received(r):
-                self.messages.append({"role": "assistant", "content": r["text"] or None,
-                                      **({"tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in r["calls"]]} if r["calls"] else {})})
-                self.final, self.finish = r["text"], r["finish"]
+            if received(r): self.keep(r, final=True)
             raise Failed("a reply's usage has no valid cost: the spending cap cannot be applied")
+
+    def keep(self, r, final=False):
+        """Adds a reply to the conversation as it came (text, reasoning and tool calls with their ids); with final, its text
+        is also kept as the answer, so a run that stops on it never loses a finding it brought."""
+        self.messages.append({"role": "assistant", "content": r["text"] or None,
+                              **({"reasoning_details": r["reasoning"]} if r["reasoning"] else {}),
+                              **({"tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in r["calls"]]} if r["calls"] else {})})
+        if final: self.final, self.finish = r["text"], r["finish"]
 
     def call(self, turn, tool_choice=None):
         """A request that never reached the API (the connection was refused or the name did not resolve) is tried again
         after a wait, keeping the conversation. Once a request was sent, the call may have been billed, so it is never
-        sent again: any failure after that stops the run, and what arrived of it is counted and kept in the record. An
-        empty reply is counted and asked again twice at most, while the spending stays under 85% of the cap, never when it
-        ended for length, which the same request would only repeat."""
-        sent_fails, empties = 0, 0
+        sent again: any failure after that stops the run, and what arrived of it is counted and kept in the record."""
+        sent_fails = 0
         while True:
             try:
                 r = rehearsal_call(self.canned, self.messages) if self.canned is not None else api_call(self.reviewer, self.messages, tool_choice)
@@ -436,23 +467,15 @@ class Run:
                 raise Failed(f"the call failed after its request was sent ({e.why}); "
                              + (f"its cost was US$ {cost}" if cost is not None else
                                 f"its cost is unknown: generation {p['gen'] or '(no identifier)'} is on the API account's activity page"))
-            if r["text"].strip() or r["calls"]:
-                self.account(r, turn, tool_choice); return r
-            self.account(r, turn, tool_choice, note="empty reply")
-            empties += 1
-            if r["finish"] == "length": raise Failed("the reply ended for length with no text and no tool call")
-            if empties > 2: raise Failed(f"three empty replies (finish={r['finish']}, first odd line={r['odd']})")
-            if self.total["cost"] >= 0.85 * self.budget: raise Failed("the spending limit was reached before an empty reply could be asked again")
-            self.retries += 1
-            self.write_log({"retry": self.retries, "why": "empty reply"})
+            self.account(r, turn, tool_choice, note="empty reply" if empty(r) else None)
+            return r
 
     def answer_calls(self, r, refuse=False):
+        # The reply is kept before anything else, so a finding in its text is never lost, also when the run stops here.
+        self.keep(r, final=len(r["calls"]) > MAX_CALLS)
         if len(r["calls"]) > MAX_CALLS:
             # The answer to every call goes back to the provider; past this many, even short refusals would pass the round's limit.
             raise Failed(f"a reply asked for {len(r['calls'])} tool calls at once, more than the {MAX_CALLS} a reply may hold")
-        self.messages.append({"role": "assistant", "content": r["text"] or None,
-                              **({"reasoning_details": r["reasoning"]} if r["reasoning"] else {}),
-                              "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in r["calls"]]})
         wrap = (lambda x: json.dumps({"output": x}, ensure_ascii=False)) if self.reviewer["model"].startswith("google/") else (lambda x: x)
         # Room is kept for a refusal of each call still to come, so the round never passes its limit; at most MAX_CALLS
         # calls a reply, so those refusals always fit. Once a result did not fit, the round is full: the calls
@@ -489,6 +512,7 @@ class Run:
         """Runs the conversation and returns how it ended: "natural", "budget" or "turns". The answer, the turns and the
         forced conclusion stay on the Run, so the record has them also when the run fails."""
         self.messages.append({"role": "user", "content": request})
+        empties = 0
         for turn in range(1, self.turns + 1):
             self.turn = turn
             by_budget, by_turns = self.total["cost"] >= 0.85 * self.budget, turn == self.turns
@@ -498,11 +522,22 @@ class Run:
             # still matches. Only if the reviewer calls a tool anyway are its calls refused and one more turn sent with
             # tool_choice "none", which may pass both limits (RA (c)).
             r = self.call(turn)
+            if empty(r):
+                # An empty reply brings nothing. Every call is a turn, so the same request goes again only as the next
+                # turn, inside both limits; never after a reply cut for length, which the same request would only repeat.
+                if r["finish"] == "length": raise Failed("the reply ended for length with no text and no tool call")
+                empties += 1
+                if last or empties == 3: raise Failed(f"an empty reply ({empties} in a row, on turn {turn} of {self.turns}; finish={r['finish']})")
+                self.retries += 1
+                self.write_log({"retry": self.retries, "why": "empty reply"})
+                continue
+            empties = 0
             if last and r["calls"]:
                 self.forced = True
                 self.answer_calls(r, refuse=True)
                 self.turn = turn + 1
                 r = self.call(turn + 1, "none")
+                if empty(r): raise Failed("the forced conclusion was empty")
             if last:
                 self.conclude(r); return "budget" if by_budget else "turns"
             if not r["calls"]:
@@ -527,12 +562,13 @@ def closing(text):
     return ("ok" if agree else "incoherent"), verdict, found, int(m[2].group(1))
 
 
-def may_count(ended, fmt, verdict, rehearsal):
+def may_count(ended, fmt, verdict, rehearsal, finish):
     """Whether the run may count as the reviewer's complete review (RA (c)), as far as the program can tell: a real run
-    that ended by itself, with no reply cut by the token limit, its closing lines in the asked form and READY or CHANGES.
+    that ended by itself, with no reply cut by the token limit, an answer that ended as a whole answer does ("stop": not
+    cut by a content filter or an error), its closing lines in the asked form and READY or CHANGES.
     A CHANGES whose text says something the diff touches was left unchecked does not count either; that is read in the
     text by whoever enqueues, not decided here. A run that does not count still keeps its findings."""
-    return not rehearsal and ended == "natural" and fmt == "ok" and verdict in ("READY", "CHANGES")
+    return not rehearsal and ended == "natural" and finish == "stop" and fmt == "ok" and verdict in ("READY", "CHANGES")
 
 
 def main(argv=None):
@@ -550,14 +586,16 @@ def main(argv=None):
         if not SHA.fullmatch(getattr(args, name)): raise SystemExit(f"{name} must be a full 40-character commit ID")
         git(args.repo, "cat-file", "-e", getattr(args, name) + "^{commit}")
     if os.path.lexists(args.out): raise SystemExit(f"{args.out} already exists: every run gets a folder of its own")
-    canned = json.load(open(args.rehearsal, encoding="utf-8")) if args.rehearsal else None
+    # A rehearsal is decided by the option, never by the file's content: a file that is not a JSON list stops here,
+    # before anything is sent, so a rehearsal never becomes a real call.
+    rehearsal = args.rehearsal is not None
+    canned = json.load(open(args.rehearsal, encoding="utf-8")) if rehearsal else None
+    if rehearsal and not isinstance(canned, list): raise SystemExit("the rehearsal file must hold a JSON list of replies")
     urllib.request.install_opener(urllib.request.build_opener(NoRedirect))
     os.makedirs(args.out)
     root = os.path.join(args.out, "trees")
     make_trees(args.repo, args.head, args.base, root)
-    # The prefixes and the plain text are set here, so no git setting of the user or the repository changes the diff.
-    diff = git(args.repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
-               "--no-relative", args.base, args.head)
+    diff = make_diff(args.repo, args.base, args.head)
     if not diff.strip(): raise SystemExit("the diff is empty")
     request, notice = make_request(diff, args.pr, args.head, args.base, args.turns), limit_notice()
     run = Run(args, reviewer, root, args.out, canned)
@@ -588,10 +626,10 @@ def main(argv=None):
                   "api_calls": run.api_calls, "ended": ended, "failure": failure, "finish": run.finish, "length_cut": run.length_cut,
                   "forced_conclusion": run.forced, "retries": run.retries, "secs": int(time.time() - start),
                   "format": fmt, "verdict": verdict, "findings": found, "preexisting": pre,
-                  "may_count": may_count(ended, fmt, verdict, canned is not None),
+                  "may_count": may_count(ended, fmt, verdict, rehearsal, run.finish),
                   "answer_sha256": sha256(run.final) if run.final else None, "request_sha256": sha256(request),
                   "program_sha256": PROGRAM_SHA256, "program_changed": changed,
-                  "rehearsal": canned is not None, "generations": run.generations, "cost_known": not run.cost_unknown,
+                  "rehearsal": rehearsal, "generations": run.generations, "cost_known": not run.cost_unknown,
                   "cut_replies": run.cut_replies, **run.total}
         json.dump(record, open(os.path.join(args.out, "run.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1, allow_nan=False)
     print(json.dumps({k: record[k] for k in ("pr", "reviewer", "turns", "ended", "format", "verdict", "findings", "may_count", "cost")}, ensure_ascii=False))

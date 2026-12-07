@@ -30,7 +30,7 @@ Decisão do dono (03/11/2026, ao pedir este registro): **no ponto do endereço, 
 | Reembolso pela API da plataforma | Possível tecnicamente na cobrança direta, com o cabeçalho Stripe-Account; não autoriza nenhum fluxo novo de reembolso por este registro. |
 | Connect da conta americana | Nova configuração e nova análise esperadas; a aprovação de setembro da conta brasileira não vale como aprovação da americana. Os itens a preparar entram no roteiro 470 [SR4], em "Depende do dono". |
 
-Pendências e limites: nenhuma resposta ao Stripe foi enviada e nenhuma deve ser enviada por agente. Não muda PLANS_ON_SALE, OPENING_REQUESTED, stripePlatformEligibilityReady, tax gate, art. 9a, revisão comercial, preços, limites, comissão nem qualquer trava, e nenhum coeficiente de `lib/receiving-costs.ts`. Os textos de SR5 em AGENTS.md e CLAUDE.md ainda trazem a redação anterior sobre escritório virtual; neste ponto prevalece esta seção.
+Pendências e limites: nenhuma resposta ao Stripe foi enviada e nenhuma deve ser enviada por agente. Não muda PLANS_ON_SALE, OPENING_REQUESTED, stripePlatformEligibilityReady, tax gate, art. 9a, revisão comercial, preços, limites, comissão nem qualquer trava, e nenhum coeficiente de `lib/receiving-costs.ts`. O texto de SR5 em AGENTS.md ainda traz a redação anterior sobre escritório virtual (o CLAUDE.md não repete mais a SR5); neste ponto prevalece esta seção.
 
 VR: registro documental de resposta conferida no Gmail do dono; nada novo disponível ao cliente, nenhuma conta aprovada, nenhum lucro certificado.
 

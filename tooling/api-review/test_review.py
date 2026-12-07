@@ -127,9 +127,9 @@ check("and a file bigger than one piece is copied whole", open(os.path.join(TMP,
       sh("git", "show", f"{HEAD}:lib/big.txt", cwd=REPO).encode() + b"\n")
 
 
-def limited(code):
-    """Runs code with review imported under a 256 MiB address-space limit, as the reviewers' probes did."""
-    pre = ("import resource, sys; resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20)); "
+def limited(code, mib=256):
+    """Runs code with review imported under an address-space limit (256 MiB, as the reviewers' probes did)."""
+    pre = (f"import resource, sys; resource.setrlimit(resource.RLIMIT_AS, ({mib} << 20, {mib} << 20)); "
            f"sys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r}); import review; ")
     r = subprocess.run([sys.executable, "-I", "-c", pre + code], capture_output=True, text=True, timeout=600)
     return r.stdout.strip() if r.returncode == 0 else "failed: " + r.stderr.strip()[-300:]
@@ -259,19 +259,22 @@ check("a repository with an info/attributes file, which git would still read, is
 os.remove(os.path.join(att, ".git/info/attributes"))
 # No diff setting changes the diff, and a commit ID is never read as anything else (Gemini 4 Neon 5).
 cfg = new_repo("cfgrepo")
-cbase = commit(cfg, {"a.ts": "".join(f"line {i}\n" for i in range(40)), "b.ts": "x\n\ny\n", "old.ts": "".join(f"keep {i}\n" for i in range(30))})
+cbase = commit(cfg, {"a.ts": "".join(f"line {i}\n" for i in range(40)), "b.ts": "x\n\ny\n", "old.ts": "".join(f"keep {i}\n" for i in range(30)),
+                     **{f"r{n}.ts": "".join(f"row {n} {i}\n" for i in range(30)) for n in range(4)}})
 os.rename(os.path.join(cfg, "old.ts"), os.path.join(cfg, "new.ts"))
-chead = commit(cfg, {"a.ts": "".join(f"line {i}\n" for i in range(40)).replace("line 5\n", "five\n").replace("line 15\n", "fifteen\n"), "b.ts": "x\n\nz\n"})
+for n in range(4): os.remove(os.path.join(cfg, f"r{n}.ts"))
+chead = commit(cfg, {**{f"s{n}.ts": "".join(f"row {n} {i}\n" for i in range(30)).replace(f"row {n} 5\n", "changed\n") for n in range(4)},
+                     "a.ts": "".join(f"line {i}\n" for i in range(40)).replace("line 5\n", "five\n").replace("line 15\n", "fifteen\n"), "b.ts": "x\n\nz\n"})
 clean_diff = review.make_diff(cfg, cbase, chead)
 for k, v in (("diff.context", "0"), ("diff.interHunkContext", "20"), ("diff.algorithm", "patience"), ("diff.suppressBlankEmpty", "true"),
-             ("diff.renames", "false"), ("diff.orderFile", "missing-order-file"), ("core.abbrev", "4"), ("diff.indentHeuristic", "false")):
+             ("diff.renames", "false"), ("diff.renameLimit", "1"), ("diff.orderFile", "missing-order-file"), ("core.abbrev", "4"), ("diff.indentHeuristic", "false")):
     sh("git", "config", k, v, cwd=cfg)
 open(os.path.join(cfg, chead), "w").write("a file named as the head\n")
 check("no diff setting changes the diff, and a file named as a commit ID does not confuse it (#5555, Gemini 4 Neon 5)", review.make_diff(cfg, cbase, chead), clean_diff)
-check("the renamed file is shown as a rename", "rename from old.ts" in clean_diff, True)
+check("the renamed files, exact and changed, are shown as renames (#5555, Gemini 4 Neon N4)", ["rename from old.ts" in clean_diff] + [f"rename from r{n}.ts" in clean_diff for n in range(4)], [True] * 5)
 pinned = [a for a in seen if "diff" in a][0]
 check("make_diff pins each option a setting could change", [o in pinned for o in ("--unified=3", "--inter-hunk-context=0", "--diff-algorithm=myers",
-      "--indent-heuristic", "--find-renames", "-O/dev/null", "--full-index", "diff.suppressBlankEmpty=false", "core.attributesFile=/dev/null")], [True] * 9)
+      "--indent-heuristic", "--find-renames", "-l1000", "-O/dev/null", "--full-index", "diff.suppressBlankEmpty=false", "core.attributesFile=/dev/null")], [True] * 10)
 check("a commit given other than as its full ID is refused", [refused(lambda: review.make_diff(cfg, v, chead)) for v in ("HEAD", "--output=x", chead[:12])],
       ["not a full commit ID", "not a full commit ID", "not a full commit ID"])
 # The bound counts the diff as the reviewer reads it, and nothing past it is held (GPT-6.1 Terra 3, Gemini 4 Neon 1).
@@ -283,6 +286,22 @@ check("a diff under the bound in git's bytes but over it as shown is refused, wi
       limited(f"""
 try: review.make_diff({exp!r}, {ebase!r}, {ehead!r}); print("done")
 except SystemExit as e: print(e)"""), f"the diff is larger than {review.MAX_DIFF_BYTES} bytes as the reviewer reads it")
+import tracemalloc
+tracemalloc.start()
+exp_refused = refused(lambda: review.make_diff(exp, ebase, ehead))
+exp_peak = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+check("and the lines are shown one at a time, so the memory used stays near the bound, under 32 MiB (#5555 A3)",
+      (exp_refused, exp_peak < 32 << 20), ("the diff is larger than 4194304 bytes as the reviewer reads it", True))
+# A repository in SHA-256 has its own empty tree, and a commit ID of the other format is refused (#5555, GPT-6.1 Terra N5, Gemini 4 Neon N1).
+s256 = os.path.join(TMP, "sha256repo"); os.makedirs(s256)
+sh("git", "init", "-q", "--object-format=sha256", cwd=s256)
+for k, v in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")): sh("git", "config", k, v, cwd=s256)
+s256base = commit(s256, {"a.ts": "1\n"}); s256head = commit(s256, {"a.ts": "2\n"})
+review.make_trees(s256, s256head, s256base, os.path.join(TMP, "s256trees"))
+check("make_diff and make_trees work in a SHA-256 repository (#5555, GPT-6.1 Terra N5, Gemini 4 Neon N1)",
+      (len(s256head), "+2" in review.make_diff(s256, s256base, s256head), open(os.path.join(TMP, "s256trees/head/a.ts")).read()), (64, True, "2\n"))
+check("and a commit ID of the other format is refused", refused(lambda: review.make_diff(s256, BASE, HEAD)).startswith(f"commit IDs {BASE} and {HEAD} do not match"), True)
 # The copies' total size is checked before any file is written (GPT-6.1 Terra 4).
 same = new_repo("samerepo")
 one = blob(same, b"S" * 5_000)
@@ -293,7 +312,7 @@ check("files that pass the copies' bound together are refused before a file is w
       (f"the files of {scommit} are larger than 40000 bytes", False))
 review.MAX_COPY_BYTES = real_copy
 # A link and an empty folder of one name are refused (GPT-6.1 Terra 5).
-ecommit = tree_commit(mal, [f"120000 blob {blob(mal, b'target')}\ta", f"040000 tree {review.EMPTY_TREE}\ta"])
+ecommit = tree_commit(mal, [f"120000 blob {blob(mal, b'target')}\ta", f"040000 tree {review.EMPTY_TREES["sha1"]}\ta"])
 check("a tree with a link and an empty folder of one name is refused (#5555, GPT-6.1 Terra 5)",
       refused(lambda: review.make_trees(mal, ecommit, ecommit, os.path.join(TMP, "emptytrees"))), "two entries of one path")
 # A deep path is checked in time and memory in proportion to its length (Gemini 4 Neon 2).
@@ -311,6 +330,16 @@ for _ in range(1_890): level = loose("tree", b"40000 d\0" + bytes.fromhex(level)
 dcommit = tree_commit(deep, [f"040000 tree {level}\ttop"])
 check("a tree of 120 files under 1,890 folders is checked within 256 MiB (#5555, Gemini 4 Neon 2)",
       limited(f"print(len(review.checked_items({dcommit!r}, review.tree_entries({deep!r}, {dcommit!r}))))"), "120")
+check("and 120 branches of 1,890 folders each, which share no folder, are checked within 256 MiB (#5555, Gemini 4 Neon N2)", limited("""
+def entries():
+    for b in range(120):
+        path = f"b{b:03d}"
+        yield "040000", "tree", "0" * 40, None, path
+        for _ in range(1_890):
+            path += "/d"
+            yield "040000", "tree", "0" * 40, None, path
+        yield "100644", "blob", "0" * 40, 1, path + "/f"
+print(len(review.checked_items("c", entries())))"""), "120")
 # A link's target is read a piece at a time and is never empty, holds no NUL byte and is never cut (Gemini 4 Neon 3).
 bad_links = [tree_commit(mal, [f"120000 blob {blob(mal, t)}\tl"]) for t in (b"", b"a\0b")]
 check("a link whose target is empty or holds a NUL byte is refused (#5555, Gemini 4 Neon 3)",
@@ -356,6 +385,13 @@ except BrokenPipeError as e: broke = str(e)
 review.subprocess.Popen = real_popen_for_cat
 check("a git cat-file that stopped is killed, its output closed and waited for, even when closing its input fails (#5555, Gemini 4 Neon 4)",
       (broke, Broken.made[-1].killed, Broken.made[-1].stdout.closed, Broken.made[-1].waited), ("flush", True, True, True))
+check("and the copy it left half written is removed (#5555 A4)", os.listdir(os.path.join(TMP, "brokencat")), [])
+check("a failure on the base removes the head copy this call made too (#5555 A4)",
+      (refused(lambda: review.make_trees(REPO, HEAD, "0" * 40, os.path.join(TMP, "halfcopy"))).startswith("git ls-tree"), os.listdir(os.path.join(TMP, "halfcopy"))), (True, []))
+os.makedirs(os.path.join(TMP, "kept/head")); open(os.path.join(TMP, "kept/head/mine.txt"), "w").write("not this call's\n")
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "kept")); kept = "written"
+except FileExistsError: kept = "refused"
+check("and a copy that was already there is never removed", (kept, os.listdir(os.path.join(TMP, "kept/head"))), ("refused", ["mine.txt"]))
 class Failing(Broken):
     """A git cat-file that is asked for nothing and ends with an error."""
     class Input:
@@ -364,7 +400,7 @@ class Failing(Broken):
         def close(self): pass
 
 
-nofiles = tree_commit(mal, [f"040000 tree {review.EMPTY_TREE}\tdir"])
+nofiles = tree_commit(mal, [f"040000 tree {review.EMPTY_TREES["sha1"]}\tdir"])
 review.subprocess.Popen = lambda args, **k: Failing() if "cat-file" in args else real_popen_for_cat(args, **k)
 failed_cat = refused(lambda: review.make_trees(mal, nofiles, nofiles, os.path.join(TMP, "failcat")))
 review.subprocess.Popen = real_popen_for_cat

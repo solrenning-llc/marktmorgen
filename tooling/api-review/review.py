@@ -6,7 +6,7 @@ commit's tree (git ls-tree and git cat-file: no .git, no history, no export attr
 diff. The read tools, the API call and the run come in the next PRs, in this same file. README.md lists what these
 parts guarantee and what they do not.
 """
-import os, re, subprocess, tempfile
+import io, os, re, shutil, subprocess, tempfile
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 MAX_FILES = 100_000          # the entries of one commit's tree, folders included (this repository has under 9,000)
@@ -15,7 +15,8 @@ MAX_ENTRY_BYTES = 8_192      # one entry of git ls-tree: its mode, kind, ID, siz
 MAX_COPY_BYTES = 1 << 30     # the files of one copy, all together (this repository's are under 100 MiB)
 MAX_LINK_BYTES = 4_095       # the target of a link in the copies: the longest Linux takes (PATH_MAX less its end byte)
 MAX_DIFF_BYTES = 4 << 20     # the diff of one review, as the reviewer reads it: a bigger one does not fit a request whole
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's empty tree: attributes are read from it, so from nowhere
+EMPTY_TREES = {"sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",   # git's empty tree in each object format: the
+               "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}   # diff reads attributes from it
 
 NOT_UTF8 = " [not UTF-8 line, shown with ! before it: \\xNN is a byte that is not UTF-8 and \\\\ is one backslash]"
 
@@ -55,37 +56,47 @@ def git_output(repo, args, read):
 
 
 def lines_bounded(stream, show, limit, what):
-    """The lines of stream, each as show writes it, joined by line breaks. The stream is read a piece at a time and each
-    line written as it comes, and the bound counts the bytes written, so neither the output read nor the text made ever
-    passes limit: SystemExit past it."""
-    parts, size, rest = [], 0, b""
+    """The lines of stream, each as show writes it, joined by line breaks. The stream is read a piece at a time, each
+    line is written as it comes, and the bound is checked after each line on the bytes written, so neither the output
+    read nor the text made ever passes limit by more than one line: SystemExit past it."""
+    out, size, rest = io.StringIO(), 0, b""
+    def add(line, end):
+        nonlocal size
+        text = show(line) + end
+        size += len(text.encode("utf-8"))
+        if size > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
+        out.write(text)
     while True:
         piece = stream.read(CHUNK)
-        lines = (rest + piece).split(b"\n")
-        rest = lines.pop() if piece else b""
-        text = "\n".join(map(show, lines)) + ("\n" if piece and lines else "")
-        size += len(text.encode("utf-8", "surrogatepass"))
-        if size > limit or len(rest) > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
-        parts.append(text)
-        if not piece: return "".join(parts)
+        if not piece:
+            add(rest, "")
+            return out.getvalue()
+        buf, pos = rest + piece, 0
+        while (j := buf.find(b"\n", pos)) >= 0:
+            add(buf[pos:j], "\n"); pos = j + 1
+        rest = buf[pos:]
+        if len(rest) > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
 
 
 def make_diff(repo, base, head):
     """The PR's diff, each line as shown_line writes it. Every option that shapes it is set here, so no git setting of
     the user or the repository changes it: the prefixes, plain text, three lines of context, the default algorithm,
-    renames found, no order file, full IDs, and a submodule's change always in it, as its commit IDs. Attributes are read
+    renames found (with git's default limit of 1,000 files), no order file, full IDs, and a submodule's change always in it, as its commit IDs. Attributes are read
     from git's empty tree, so neither the commit's .gitattributes nor the working tree's nor the user's marks a text file
     as binary; the repository's own info/attributes would still be read, so a repository that has one is refused.
     core.bigFileThreshold is set to the largest value git takes, so a big text file is never "Binary files differ", and
     core.quotePath to git's default, so a path is always written in ASCII. A diff bigger than MAX_DIFF_BYTES, as the
     reviewer reads it, is refused: it would not fit a model's request whole."""
     base, head = commit_id(base), commit_id(head)
+    form = git_output(repo, ["rev-parse", "--show-object-format"], lambda s: s.read(64)).decode().strip()
+    if form not in EMPTY_TREES or {len(base), len(head)} != {len(EMPTY_TREES[form])}:
+        raise SystemExit(f"commit IDs {base} and {head} do not match the repository's object format {form!r}")
     info = os.path.join(repo, git_output(repo, ["rev-parse", "--git-path", "info/attributes"], lambda s: s.read(8_192)).decode().strip())
     if os.path.exists(info) and os.path.getsize(info): raise SystemExit(f"the repository has an info/attributes file, which would change the diff: {info}")
-    return git_output(repo, [f"--attr-source={EMPTY_TREE}", "-c", "core.attributesFile=/dev/null", "-c", "core.bigFileThreshold=9223372036854775807",
+    return git_output(repo, [f"--attr-source={EMPTY_TREES[form]}", "-c", "core.attributesFile=/dev/null", "-c", "core.bigFileThreshold=9223372036854775807",
                              "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false", "diff",
                              "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3",
-                             "--inter-hunk-context=0", "--diff-algorithm=myers", "--indent-heuristic", "--find-renames", "-O/dev/null",
+                             "--inter-hunk-context=0", "--diff-algorithm=myers", "--indent-heuristic", "--find-renames", "-l1000", "-O/dev/null",
                              "--full-index", "--no-relative", "--ignore-submodules=none", "--submodule=short", base, head, "--"],
                       lambda s: lines_bounded(s, shown_line, MAX_DIFF_BYTES, "the diff"))
 
@@ -155,38 +166,51 @@ def make_trees(repo, head, base, root):
     """head/ and base/ written blob by blob from each commit's tree (git ls-tree and git cat-file), so each copy holds
     exactly the committed files: no .git, no history, and no export attribute (export-ignore, export-subst) applied, as
     git archive would. A submodule has no files in this repository and is left out. The whole tree is checked before a
-    file is written."""
-    for name, commit in (("head", commit_id(head)), ("base", commit_id(base))):
-        items = checked_items(commit, tree_entries(repo, commit))
-        dest = os.path.join(root, name)
-        os.makedirs(dest)
-        # Each file is asked for and copied in turn, a piece at a time, so no file is ever held in memory whole.
-        with tempfile.TemporaryFile() as err:
-            cat = subprocess.Popen(git_command(repo, "cat-file", "--batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
-            try:
-                for mode, oid, size, path in items:
-                    cat.stdin.write(oid.encode() + b"\n"); cat.stdin.flush()
-                    answer = cat.stdout.readline(200).decode("utf-8", "backslashreplace").split()
-                    if answer != [oid, "blob", str(size)]: raise SystemExit(f"git cat-file returned {answer} for {oid} of {size} bytes")
-                    target = os.path.join(dest, path)
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    if mode == "120000":
-                        if size > MAX_LINK_BYTES: raise SystemExit(f"a link's target longer than {MAX_LINK_BYTES} bytes in {commit}: {path!r}")
-                        pieces = []
-                        copy_blob(cat, oid, size, path, commit, pieces)
-                        link = b"".join(pieces)
-                        if not link or b"\0" in link: raise SystemExit(f"a link's target empty or holding a NUL byte in {commit}: {path!r}")
-                        os.symlink(link, target)
-                    else:
-                        with open(target, "wb") as f: copy_blob(cat, oid, size, path, commit, f)
-                        if mode == "100755": os.chmod(target, 0o755)
-            except BaseException:
-                cat.kill(); raise
-            finally:
-                # Closing the input can fail if git already stopped; the output is still closed and git still waited for.
-                try: cat.stdin.close()
-                except OSError: pass
-                cat.stdout.close(); cat.wait()
-            if cat.returncode != 0:
-                err.seek(0)
-                raise SystemExit(f"git cat-file failed for {commit}: {err.read(400).decode('utf-8', 'replace')}")
+    file is written, and on any failure the copies this call made are removed, so none is ever left half written."""
+    made = []
+    try:
+        for name, commit in (("head", commit_id(head)), ("base", commit_id(base))):
+            items = checked_items(commit, tree_entries(repo, commit))
+            dest = os.path.join(root, name)
+            os.makedirs(dest)
+            made.append(dest)
+            copy_tree(repo, commit, items, dest)
+    except BaseException:
+        # Only the copies this call created are removed (makedirs refuses a folder that already exists), and rmtree
+        # removes a link, never what it points to.
+        for dest in made: shutil.rmtree(dest, ignore_errors=True)
+        raise
+
+
+def copy_tree(repo, commit, items, dest):
+    """Writes items (the files and links of commit) under dest, from one git cat-file."""
+    # Each file is asked for and copied in turn, a piece of at most CHUNK bytes at a time.
+    with tempfile.TemporaryFile() as err:
+        cat = subprocess.Popen(git_command(repo, "cat-file", "--batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+        try:
+            for mode, oid, size, path in items:
+                cat.stdin.write(oid.encode() + b"\n"); cat.stdin.flush()
+                answer = cat.stdout.readline(200).decode("utf-8", "backslashreplace").split()
+                if answer != [oid, "blob", str(size)]: raise SystemExit(f"git cat-file returned {answer} for {oid} of {size} bytes")
+                target = os.path.join(dest, path)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                if mode == "120000":
+                    if size > MAX_LINK_BYTES: raise SystemExit(f"a link's target longer than {MAX_LINK_BYTES} bytes in {commit}: {path!r}")
+                    pieces = []
+                    copy_blob(cat, oid, size, path, commit, pieces)
+                    link = b"".join(pieces)
+                    if not link or b"\0" in link: raise SystemExit(f"a link's target empty or holding a NUL byte in {commit}: {path!r}")
+                    os.symlink(link, target)
+                else:
+                    with open(target, "wb") as f: copy_blob(cat, oid, size, path, commit, f)
+                    if mode == "100755": os.chmod(target, 0o755)
+        except BaseException:
+            cat.kill(); raise
+        finally:
+            # Closing the input can fail if git already stopped; the output is still closed and git still waited for.
+            try: cat.stdin.close()
+            except OSError: pass
+            cat.stdout.close(); cat.wait()
+        if cat.returncode != 0:
+            err.seek(0)
+            raise SystemExit(f"git cat-file failed for {commit}: {err.read(400).decode('utf-8', 'replace')}")

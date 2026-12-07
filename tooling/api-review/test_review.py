@@ -1,6 +1,6 @@
 """Tests of review.py, with canned replies on a throwaway git repository: no API is called and nothing real is touched.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
-import contextlib, io, json, os, shutil, subprocess, sys, tempfile, urllib.error, urllib.request
+import contextlib, io, json, os, shutil, socket, subprocess, sys, tempfile, urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import review  # noqa: E402
@@ -144,9 +144,19 @@ check("a final reply cut by the token limit is a cut run", (rec["ended"], rec["l
 
 # 6. The form of the answer.
 code, rec, msgs, _ = rehearse([{"text": "Ainda estou lendo.", "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}])
-check("an answer with no tool call and no verdict is nudged once", ([m["content"] for m in msgs if m["role"] == "user"][1], rec["nudges"], rec["ended"], rec["format"]), (review.NUDGE, 1, "natural", "ok"))
+check("a reply with no tool call is the answer, never asked again (#5551 A1)",
+      ([m["role"] for m in msgs].count("user"), rec["api_calls"], rec["ended"], rec["format"]), (1, 1, "natural", "bad"))
+code, rec, msgs, out = rehearse([{"text": "1. Veredito: CHANGES\n2. ALTO lib/a.ts:1 o achado", "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}])
+check("a CHANGES without the closing lines is kept, not replaced by a later READY (#5551 A1)",
+      (open(os.path.join(out, "answer.md")).read().endswith("o achado"), rec["verdict"], rec["format"], rec["may_count"]), (True, None, "bad", False))
+check("closing lines with a blank line between them are a bad form (#5551 A6)",
+      review.closing("1. Veredito: READY\n\nVEREDITO: READY\n\nACHADOS: 0\nPREEXISTENTES: 0")[0], "bad")
+check("a closing READY that contradicts the CHANGES of item 1 is incoherent (#5551 A6)",
+      review.closing("1. Veredito: CHANGES\n2. ALTO x\n\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")[0], "incoherent")
+check("closing lines without item 1's verdict are incoherent", review.closing("2. nada\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")[0], "incoherent")
+check("item 1 in bold is read", review.closing("1. **Veredito: CHANGES**\n2. ALTO x\n\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0")[0], "ok")
 check("CONFERIR does not count", review.may_count("natural", *review.closing("VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0")[:2], False), False)
-check("CHANGES with 0 findings is incoherent", review.closing("VEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0")[0], "incoherent")
+check("CHANGES with 0 findings is incoherent", review.closing("1. Veredito: CHANGES\nVEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0")[0], "incoherent")
 check("a line after the three is a bad form", review.closing(FINAL_READY + "\nObrigado.")[0], "bad")
 check("bold closing lines are a bad form", review.closing("**VEREDITO: READY**\nACHADOS: 0\nPREEXISTENTES: 0")[0], "bad")
 
@@ -155,7 +165,10 @@ code, rec, msgs, _ = rehearse([{"text": FINAL_READY, "no_cost": True}])
 check("a reply without its cost stops the run, with a record", (code, rec["ended"], rec["cost_known"], rec["failure"]),
       (1, "failed", False, "a reply's usage has no valid cost: the spending cap cannot be applied"))
 code, rec, msgs, _ = rehearse([{"raise": "connection reset"}, {"text": FINAL_READY, "cost": 0.01}])
-check("a dropped call is tried again", (code, rec["retries"], rec["ended"]), (0, 1, "natural"))
+check("a request that never reached the API is tried again", (code, rec["retries"], rec["ended"], rec["cost_known"]), (0, 1, "natural", True))
+code, rec, msgs, _ = rehearse([{"raise": "refused"}] * 9)
+check("nine requests that never reached the API stop the run, with 8 retries counted (#5551 A10)",
+      (code, rec["retries"], rec["failure"]), (1, 8, "the request did not reach the API in 9 attempts: refused"))
 code, rec, msgs, _ = rehearse([{"text": "", "cost": 0.0}, {"text": "", "cost": 0.0}, {"text": "", "cost": 0.0}])
 check("three empty replies stop the run", (code, rec["failure"].startswith("three empty replies")), (1, True))
 code, rec, msgs, _ = rehearse([{"calls": [{"name": "read_file", "args": {"path": "head/lib/a.ts", "evil": 1}}, {"name": "rm", "args": {}}], "cost": 0.01},
@@ -186,6 +199,18 @@ check("and its last piece reaches the end of the line", (lastpiece.split("\n")[0
       ("head/long.txt line 2 of 4, characters 120000-150000 of 150000", True, 1))
 mixed = t.read_file("head/long.txt", 1, 4)
 check("a long line after short ones starts the next call", mixed.split("\n")[-1], "[cut at the size limit: lines 2-4 were not returned; call again with start_line=2]")
+open(os.path.join(root, "head/many.txt"), "w").write("hit\n" * 70)
+many = t.search("hit", "head/many.txt")
+check("a file that reaches 50 matches is named, never cut silently (#5551 A7)",
+      (many.count("\nhead/many.txt:") + 1, many.split("\n")[-1].startswith("[at most 50 matching lines per file are returned; these files reached it and may have more: head/many.txt.")), (50, True))
+check("a search under the per-file limit has no such note", "[at most" in t.search("hit", "head/lib/"), False)
+os.symlink(TMP, os.path.join(root, "head/lib/dir-link"))
+check("a search through a link that leaves the copies is refused, also for a path that does not exist (#5551 A9)",
+      (t.search("SECRET", "head/lib/dir-link/")[:6], t.search("x", "head/lib/dir-link/no_such_dir/")[:6], t.search("x", "head/lib/dir-link/outside.txt")[:6]),
+      ("error:", "error:", "error:"))
+check("the refusal does not tell whether the outside path exists",
+      t.search("x", "head/lib/dir-link/no_such_dir/") == t.search("x", "head/lib/dir-link/" + os.path.basename(REPO) + "/"), True)
+os.remove(os.path.join(root, "head/lib/dir-link"))
 
 code, rec, msgs, out = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01, "finish": "length"},
                                  {"text": FINAL_READY, "cost": 0.01}])
@@ -193,7 +218,7 @@ check("a tool-call reply cut by the token limit makes the run a cut run", (rec["
 code, rec, msgs, out = rehearse([{"text": "1. Veredito: CHANGES\n2. GRAVE lib/a.ts:1 o achado", "cost": 0.01, "finish": "length"},
                                  {"text": "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "cost": 0.01}])
 check("a final reply cut by the token limit before the closing lines is not nudged",
-      (rec["ended"], rec["nudges"], rec["api_calls"], open(os.path.join(out, "answer.md")).read().endswith("o achado")), ("tokens", 0, 1, True))
+      (rec["ended"], "nudges" in rec, rec["api_calls"], open(os.path.join(out, "answer.md")).read().endswith("o achado")), ("tokens", False, 1, True))
 code, rec, msgs, out = rehearse([{"text": FINAL_CHANGES, "no_cost": True}])
 check("a reply without its cost is kept as the answer", (open(os.path.join(out, "answer.md")).read(), msgs[-1]["content"], rec["answer_sha256"]),
       (FINAL_CHANGES, FINAL_CHANGES, review.sha256(FINAL_CHANGES)))
@@ -203,7 +228,7 @@ for bad in (None, "abc", -1, float("nan"), float("inf"), True):
           (1, 0, False, "a reply's usage has no valid cost: the spending cap cannot be applied"))
 check("the record stays valid JSON", json.loads(open(os.path.join(out, "run.json")).read(), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))["cost"], 0.0)
 code, rec, msgs, out = rehearse([{"text": "", "cost": 1.30}, {"text": FINAL_READY, "cost": 0.01}])
-check("no retry once the spending passed 85% of the cap", (code, rec["retries"], rec["failure"].startswith("the spending limit was reached before a call could be tried again")), (1, 0, True))
+check("no retry once the spending passed 85% of the cap", (code, rec["retries"], rec["failure"]), (1, 0, "the spending limit was reached before an empty reply could be asked again"))
 code, rec, msgs, out = rehearse([{"text": "parte", "cost": 0.4, "cut": True, "gen": "g-cut"}, {"text": FINAL_READY, "cost": 0.01, "gen": "g-ok"}])
 check("a cut stream whose cost arrived stops the run, its cost counted, without a retry",
       (code, round(rec["cost"], 6), rec["generations"], rec["retries"], rec["cost_known"], "its cost was US$ 0.4" in rec["failure"]), (1, 0.4, ["g-cut"], 0, True, True))
@@ -217,8 +242,7 @@ code, rec, msgs, out = rehearse([{"calls": [{"name": "list_dir", "args": {"path"
 check("a failed run records the turns it reached", (rec["turns"], rec["api_calls"]), (2, 2))
 code, rec, msgs, out = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01}, {"text": "Ainda lendo.", "cost": 0.01},
                                  {"text": FINAL_READY, "cost": 0.01}], extra=("--turns", "3"))
-roles = [m["role"] for m in msgs]
-check("no nudge before the last turn: the limit notice follows alone", (rec["nudges"], any(a == b == "user" for a, b in zip(roles, roles[1:]))), (0, False))
+check("a reply without tool calls before the last turn ends the run there", (rec["turns"], rec["ended"], [m["role"] for m in msgs].count("user")), (2, "natural", 1))
 check("the record names the reviewer: two of the three of RA (b)", sorted(review.REVIEWERS), ["gemini", "terra"])
 for bad in ("inf", "nan", "-1"):
     try:
@@ -226,6 +250,40 @@ for bad in ("inf", "nan", "-1"):
         check(f"refuses the budget {bad}", "ran", "refused")
     except SystemExit:
         check(f"refuses the budget {bad}", "refused", "refused")
+
+# 12. The findings of #5551's full reviews.
+read3 = [{"name": "read_file", "args": {"path": "head/long.txt", "start_line": 2, "end_line": 2}}] * 3
+code, rec, msgs, out = rehearse([{"calls": read3, "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}])
+sent_results = [m["content"] for m in msgs if m["role"] == "tool"]
+check("the round's limit is checked before a result is added, on what is sent (#5551 A8)",
+      (sum(len(c) for c in sent_results) <= review.MAX_ROUND_CHARS, sent_results[-1]), (True, review.OVER_ROUND))
+code, rec, msgs, out = rehearse([{"calls": read3, "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}], reviewer="gemini")
+sent_results = [m["content"] for m in msgs if m["role"] == "tool"]
+check("for Gemini the wrapped result is what is counted", (sum(len(c) for c in sent_results) <= review.MAX_ROUND_CHARS, json.loads(sent_results[-1])["output"]),
+      (True, review.OVER_ROUND))
+code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01}])
+check("the record gives the hash read when the program started", (rec["program_sha256"], rec["program_changed"]),
+      (review.sha256(open(review.__file__, "rb").read()), False))
+started = review.PROGRAM_SHA256
+review.PROGRAM_SHA256 = "0" * 64
+code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01}])
+review.PROGRAM_SHA256 = started
+check("a program file changed during the run makes the run not count (#5551 A4)",
+      (code, rec["program_changed"], rec["ended"], rec["failure"], rec["program_sha256"]), (1, True, "failed", "the program file changed during the run", "0" * 64))
+real_open = review.open if hasattr(review, "open") else open
+def no_program(f, *a, **k):
+    if os.path.abspath(str(f)) == os.path.abspath(review.__file__) and "b" in (a[0] if a else k.get("mode", "")): raise OSError("gone")
+    return real_open(f, *a, **k)
+review.open = no_program
+code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01}])
+del review.open
+check("a program file that can no longer be read at the end still leaves the record, as changed",
+      (code, rec["program_changed"], rec["ended"]), (1, True, "failed"))
+for k, v in (("diff.noprefix", "true"), ("color.diff", "always"), ("diff.mnemonicPrefix", "true")): sh("git", "config", k, v, cwd=REPO)
+code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01}])
+for k in ("diff.noprefix", "color.diff", "diff.mnemonicPrefix"): sh("git", "config", "--unset", k, cwd=REPO)
+check("no git setting changes the diff's prefixes or adds color (#5551 A11)",
+      ("diff --git a/lib/a.ts b/lib/a.ts" in msgs[0]["content"], "\x1b" in msgs[0]["content"]), (True, False))
 
 # 11. The fixes of the second round (conferences of #5550), and the closing simplification of #5550's last open findings.
 code, rec, msgs, out = rehearse([{"text": FINAL_CHANGES, "cost": 0.3, "cut": True, "gen": "g-cut", "finish": None},
@@ -264,7 +322,7 @@ class FakeResp:
 def fake_urlopen(lines):
     def f(req, timeout=None):
         sent.append(req)
-        if isinstance(lines, Exception): raise lines
+        if isinstance(lines, BaseException): raise lines
         return FakeResp(lines)
     return f
 
@@ -310,6 +368,30 @@ try:
     check("reasoning blocks of another type under one index are not merged, and a null index is read as 0",
           [(b.get("type"), b.get("text") or b.get("data") or b.get("summary")) for b in r["reasoning"]],
           [("reasoning.text", "pensei"), ("reasoning.encrypted", "QUJD"), ("reasoning.summary", "s")])
+    urllib.request.urlopen = fake_urlopen([chunk({"content": "x"}, id="g-nodone"), 'data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"cost":0.001}}'])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("a stream with its finish and usage but no [DONE] is a cut stream (#5551 A5)", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("a stream with its finish and usage but no [DONE] is a cut stream (#5551 A5)", ("StreamCut", e.reply["gen"]), ("StreamCut", "g-nodone"))
+    urllib.request.urlopen = fake_urlopen([chunk({"reasoning_details": [{"index": 0, "type": "reasoning.text", "text": None}]}),
+                                           chunk({"reasoning_details": [{"index": 0, "type": "reasoning.text", "text": "abc"}]}),
+                                           'data: {"choices":[{"delta":null}]}', 'data: {"choices":null}', 'data: null', chunk({"content": "y"}), *end])
+    r = review.api_call(review.REVIEWERS["terra"], [])
+    check("null pieces in a stream are read, not a crash (#5551 A3)", (r["reasoning"][0]["text"], r["text"]), ("abc", "y"))
+    urllib.request.urlopen = fake_urlopen([chunk({"content": "um achado"}, id="g-odd"), 'data: {"choices":[{"delta":{"tool_calls":5}}]}'])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("a reply of unexpected shape is a cut stream that keeps what arrived (#5551 A3)", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("a reply of unexpected shape is a cut stream that keeps what arrived (#5551 A3)", (e.reply["text"], e.reply["gen"]), ("um achado", "g-odd"))
+    class Interrupted(FakeResp):
+        def __iter__(self):
+            yield from self.lines
+            raise KeyboardInterrupt
+    urllib.request.urlopen = lambda req, timeout=None: Interrupted([chunk({"content": "achado grave"}, id="g-int")])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("an interruption mid-stream keeps what arrived (#5551 A3)", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("an interruption mid-stream keeps what arrived (#5551 A3)", (e.reply["text"], e.reply["gen"], e.why.startswith("KeyboardInterrupt")), ("achado grave", "g-int", True))
     urllib.request.urlopen = fake_urlopen([chunk({"content": "metade da resposta"}, id="g3")])
     try:
         review.api_call(review.REVIEWERS["terra"], []); check("a stream that ends before [DONE] is a cut stream", "returned", "StreamCut")
@@ -337,23 +419,31 @@ try:
         review.api_call(review.REVIEWERS["terra"], []); check("an error as the stream's first line is a cut stream too", "no", "StreamCut")
     except review.StreamCut:
         check("an error as the stream's first line is a cut stream too", "StreamCut", "StreamCut")
-    # Through Run.call: a 503 is tried again, a 401 stops the run.
+    # Through Run.call: a refused connection is tried again; anything after the request was sent stops the run.
     class A: budget, turns = 1.0, 5
     run = review.Run(A, review.REVIEWERS["terra"], root, tempfile.mkdtemp(dir=TMP), None)
     run.waits = [0] * len(review.WAITS)
-    answers = [urllib.error.HTTPError(review.URL, 503, "busy", {}, io.BytesIO(b"busy")), stream]
+    answers = [urllib.error.URLError(ConnectionRefusedError("refused")), urllib.error.URLError(socket.gaierror("no name")), stream]
     def seq(req, timeout=None):
         a = answers.pop(0)
-        if isinstance(a, Exception): raise a
+        if isinstance(a, BaseException): raise a
         return FakeResp(a)
     urllib.request.urlopen = seq
-    check("a 503 is tried again", (run.call(1)["calls"][0]["name"], run.retries), ("read_file", 1))
-    urllib.request.urlopen = fake_urlopen(urllib.error.HTTPError(review.URL, 401, "no", {}, io.BytesIO(b"no key")))
-    try:
-        run.call(2); check("a 401 stops the run", "no", "Failed")
-    except review.Failed as e:
-        check("a 401 stops the run", ("Failed", str(e).startswith("HTTP 401")), ("Failed", True))
-    run.log.close()
+    check("a refused connection and an unresolved name are tried again", (run.call(1)["calls"][0]["name"], run.retries, run.cost_unknown), ("read_file", 2, False))
+    for why, exc in (("a 503", urllib.error.HTTPError(review.URL, 503, "busy", {}, io.BytesIO(b"busy"))),
+                     ("a 401", urllib.error.HTTPError(review.URL, 401, "no", {}, io.BytesIO(b"no key"))),
+                     ("a timeout after the request was sent (#5551 A2)", TimeoutError("timed out")),
+                     ("an interruption while waiting for the reply (#5551 A3)", KeyboardInterrupt())):
+        run = review.Run(A, review.REVIEWERS["terra"], root, tempfile.mkdtemp(dir=TMP), None)
+        run.waits = [0] * len(review.WAITS)
+        urllib.request.urlopen = fake_urlopen(exc)
+        try:
+            run.call(1); check(f"{why} stops the run with its cost unknown", "no", "Failed")
+        except review.Failed as e:
+            check(f"{why} stops the run with its cost unknown, never sending again",
+                  ("Failed", str(e).startswith("the call failed after its request was sent"), run.retries, run.cost_unknown, run.api_calls, len(run.cut_replies)),
+                  ("Failed", True, 0, True, 1, 1))
+        run.log.close()
 finally:
     urllib.request.urlopen = real_urlopen
     del os.environ["OPENROUTER_API_KEY"]

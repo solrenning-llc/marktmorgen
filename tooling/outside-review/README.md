@@ -143,8 +143,9 @@ Each run writes these files to `--out`. A run never writes over an existing file
 is already there, the run is refused, and a new run takes a new `--label`.
 - `<label>-request.md`: the request sent.
 - `<label>-answer.md`: the reviewer's final text.
-- `<label>-messages.json`: the whole conversation.
-- `<label>-log.jsonl`: one line per call, with the API's call identifiers, the usage and, for a cut reply, what it dropped.
+- `<label>-messages.json`: the whole conversation, as it was sent to the API.
+- `<label>-log.jsonl`: one line per call, with the API's call identifiers, the usage, the reasoning the API also sent as
+  plain text (it is not sent back: the reasoning blocks are) and, for a cut reply, what it dropped.
 - `<label>-run.json`: the record, with the SHA-256 of the request, the answer and the program, the cost and how the run
   ended, and the exact sum of the costs in `cost_exact`, which `publish.py` publishes. It is written whatever happens to the other files: if one of them cannot be created (another process put a
   file there after the run's check, or the disk is full), the record names it in `failure`, and if it is the answer
@@ -177,14 +178,16 @@ A request is sent once. Whatever fails, the run stops there, and is recorded and
 (RA (c)). The reply is asked for whole (`"stream": false`) and read at once, never past 50,000,000 bytes: a connection
 that breaks while it is read, or a reply that cannot be read, takes nothing of it, and as it was, or may have been, paid
 for, it is recorded as a cut reply, its cost unknown. A redirect is never followed: the request is answered by the server it was sent to.
-A 429, an error that will not change (4xx other than 408) and such a refusal given as the whole reply, with nothing
-else in it, refuse the request before any generation, so the cost stays complete. Any other failure may come after the provider started, and billed, a
+A 429 or an error that will not change (4xx other than 408), with the API's error alone as its body (read up to 8,192
+bytes), and such a refusal given as the whole reply, with nothing else in it, refuse the request before any generation,
+so the cost stays complete. A refusal code whose body is anything else (empty, not JSON, too long, or with an id or a
+usage beside the error) proves no refusal, and its cost is unknown. Any other failure may come after the provider started, and billed, a
 generation whose cost the program never read: a request that broke before any data came, a timeout (408), a server error
 (5xx), a redirect (3xx), a reply accepted with no generation data at all, an unexpected error. So a run makes at most one
 call of unknown cost, and then the record says the cost may be incomplete (`cost_complete: false`); the published record
 shows the sum as a lower bound, with every decimal the cost has. A failed run, or one interrupted after
 its first request, is recorded, with the end reason of its last call and, when it was interrupted during a call, what that
-call brought; one interrupted before its first request leaves nothing
+call brought, a reply read and checked whole kept as the reply it is; one interrupted before its first request leaves nothing
 behind. A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is
 raised then. The requests and the JSON files of a run escape every character outside ASCII: a file name that is not UTF-8
 reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as

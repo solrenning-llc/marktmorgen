@@ -1,6 +1,6 @@
 # Tests of review.py and publish.py. They call no API: every run replays canned replies (--fake), on a throwaway git
 # repository. Run with `python3 tooling/outside-review/test_review.py`; tests/outside-review-tool.test.ts runs it in CI.
-import builtins, contextlib, errno, hashlib, io, json, os, shutil, subprocess, sys, tempfile, threading, urllib.error, urllib.request
+import builtins, contextlib, errno, hashlib, io, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -605,7 +605,7 @@ try:
     checkf("a reply with a malformed reasoning block is recorded, its cost unknown", lambda: (r_.cost_unknown, "cost of this call is unknown" in (got or "")), (True, True))
     # N8 (Terra): a timeout or a server error tried again may hide a billed generation; a 429 does not.
     e502 = lambda: urllib.error.HTTPError("u", 502, "bad gateway", {}, io.BytesIO(b"x"))
-    e429 = lambda: urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO(b"x"))
+    e429 = lambda: urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO(b'{"error": {"code": 429, "message": "slow down"}}'))
     # Since #5521 (A1, Terra), such a request is not sent again: the run stops, its cost incomplete.
     r_, got = over_network([e502(), list(good_stream)], lambda r: raises(lambda: r.call(1)))
     checkf("a server error makes the cost possibly incomplete, and stops the run", lambda: ("may have started" in got, r_.cost_unknown), (True, True))
@@ -961,8 +961,8 @@ try:
     checkf("make_trees refuses a folder already there, even with no head/ in it, and writes nothing in it",
            lambda: (err_ is not None, sorted(os.listdir(keep2))), (True, ["mine.txt"]))
     real_make = review.make_trees
-    def late_folder(repo_, h, b, dest, reviewed=None):
-        os.makedirs(dest); open(os.path.join(dest, "notes.txt"), "w").write("theirs"); return real_make(repo_, h, b, dest, reviewed)
+    def late_folder(repo_, h, b, dest, reviewed=None, **k):
+        os.makedirs(dest); open(os.path.join(dest, "notes.txt"), "w").write("theirs"); return real_make(repo_, h, b, dest, reviewed, **k)
     review.make_trees = late_folder
     try: err_ = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full89"))
     finally: review.make_trees = real_make
@@ -1090,7 +1090,9 @@ try:
         def close(self):
             if not getattr(self, "failed_once", False): self.failed_once = True; raise OSError(28, "No space left on device")
             super().close()
-    review.open = lambda f, *k, **kw: FailClose() if str(f).endswith("-log.jsonl") else builtins.open(f, *k, **kw)
+    # The log is opened on the descriptor _create made (#5538): it is told by the file the descriptor is open on.
+    is_log_ = lambda f: (os.readlink(f"/proc/self/fd/{f}") if isinstance(f, int) else str(f)).endswith("-log.jsonl")
+    review.open = lambda f, *k, **kw: FailClose() if is_log_(f) else builtins.open(f, *k, **kw)
     try: s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full95"))
     finally: del review.open
     rec = try_(lambda: json.load(open(os.path.join(tmp, "out/full95-run.json"))))
@@ -1650,6 +1652,67 @@ try:
     checkf("a search with many matches and many links stays within the size limit, naming how many links", lambda: (len(res_) <= review.MAX_TOOL_CHARS, "30 link(s)" in res_, "more (list_dir shows them)" in res_), (True, True, True))
     checkf("a search with no match and many links is short", lambda: len(tl.search("nothing-here", "head/big/")) < 1_200, True)
     shutil.rmtree(os.path.join(trees, "head/big"))
+
+    print("corrections of the full reviews of #5538 (each check failed before its correction, except the first, kept behavior)")
+    # Terra, ALTO: an HTTP 429 is a refusal only when its body is the API's error, alone.
+    e429_ = lambda b: urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO(b))
+    for name_, b_, want_ in [("the API's error alone", b'{"error": {"code": 429, "message": "slow down"}}', False),
+                             ("an id and a cost with the error", json.dumps({"id": "gen-x", "usage": {"cost": 0.12}, "error": {"code": 429, "message": "x"}}).encode(), True),
+                             ("no JSON", b"x", True), ("nothing", b"", True),
+                             ("an error too long to read whole", b'{"error": {"code": 429, "message": "' + b"m" * 9000 + b'"}}', True)]:
+        r_, got = over_network([e429_(b_)], lambda r: raises(lambda: r.call(1)))
+        checkf(f"a 429 whose body is {name_} leaves the cost {'unknown' if want_ else 'complete'}", lambda: ("HTTP 429" in (got or ""), r_.cost_unknown), (True, want_))
+    class Sized(io.BytesIO):
+        asked = []
+        def read(self, n=-1): Sized.asked.append(n); return super().read(n)
+    r_, got = over_network([urllib.error.HTTPError("u", 429, "slow down", {}, Sized(b"x" * 5_000_000))], lambda r: raises(lambda: r.call(1)))
+    checkf("the body of a 429 is read up to the refusal's limit, never whole", lambda: (bool(Sized.asked), all(0 <= n <= review.MAX_REFUSAL_BYTES + 1 for n in Sized.asked), r_.cost_unknown), (True, True, True))
+    class Breaks(io.BytesIO):
+        def read(self, *x): raise KeyboardInterrupt()
+    r_, got = over_network([urllib.error.HTTPError("u", 429, "slow down", {}, Breaks(b""))], lambda r: r.call(1))
+    checkf("an interruption while a 429's body is read leaves the cost unknown", lambda: (got.startswith("raised KeyboardInterrupt"), r_.cost_unknown), (True, True))
+    # Terra, MÉDIO: a reply read and checked whole, interrupted before it was recorded, is recorded as the reply it is.
+    def interrupted_record(r):
+        real_ = r.account
+        first_ = [True]
+        def account_(*x, **k):
+            if first_[0]: first_[0] = False; raise KeyboardInterrupt()
+            return real_(*x, **k)
+        r.account = account_
+        return r.call(1)
+    r_, got = over_network([[body_(reply_(text="a finding, paid for"))]], interrupted_record)
+    checkf("an interruption between reading a whole reply and recording it keeps its answer, with its cost",
+           lambda: (got.startswith("raised KeyboardInterrupt"), r_.last_text, r_.cost_unknown, r_.tot["cost"] > 0), (True, "a finding, paid for", False, True))
+    # Terra, MÉDIO: many tool calls are checked in linear time, not against every earlier call.
+    many_ = [(f"call_{i}", "read_file", '{"path": "head/a"}') for i in range(30_000)]
+    t0_ = time.time(); _, got = over_network([[body_(reply_(calls=many_))]], lambda r: len(r._call()["calls"]))
+    checkf("a reply with 30,000 tool calls is read in a few seconds", lambda: (got, time.time() - t0_ < 6), (30_000, True))
+    # Terra, LEVE: reasoning sent as plain text is kept in the log.
+    r_ = None
+    def logged(r):
+        r.call(1)
+        return [json.loads(l) for l in r.log.getvalue().splitlines()]
+    r_, got = over_network([[body_(reply_(message={"reasoning": "thinking, as plain text"}))]], logged)
+    checkf("reasoning sent as plain text is kept in the log", lambda: got[-1].get("reasoning_text"), "thinking, as plain text")
+    # Terra, MÉDIO, and Gemini, LEVE: a Ctrl-C right after each thing is made, before the first call, leaves nothing.
+    real_mt, real_cr = review.make_trees, getattr(review, "_create", None)
+    def mt_then_stop(*x, **k): real_mt(*x, **k); raise KeyboardInterrupt()
+    review.make_trees = mt_then_stop
+    try: got = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "sig1"))
+    finally: review.make_trees = real_mt
+    checkf("a Ctrl-C right after the trees are made leaves nothing, and gives the label back",
+           lambda: (got.startswith("raised KeyboardInterrupt"), sorted(p for p in os.listdir(os.path.join(tmp, "out")) if p.startswith("sig1-"))), (True, []))
+    for k_, label_ in ((1, "sig2"), (2, "sig3")):
+        n_ = [0]
+        def cr_then_stop(path, made, k_=k_, n_=n_):
+            fd = real_cr(path, made); n_[0] += 1
+            if n_[0] == k_: raise KeyboardInterrupt()
+            return fd
+        review._create = cr_then_stop
+        try: got = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], label_))
+        finally: review._create = real_cr
+        checkf(f"a Ctrl-C right after the {'request' if k_ == 1 else 'log'} file is made leaves nothing, and gives the label back",
+               lambda: (got.startswith("raised KeyboardInterrupt"), sorted(p for p in os.listdir(os.path.join(tmp, "out")) if p.startswith(label_ + "-"))), (True, []))
 
     print("the arguments")
     err = io.StringIO()

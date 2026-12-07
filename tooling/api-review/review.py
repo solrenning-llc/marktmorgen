@@ -41,11 +41,19 @@ MAX_TOOL_CHARS = 60_000      # one tool result
 MAX_ROUND_CHARS = 150_000    # all the results of one round
 MAX_LINE_CHARS = 1_500       # one matching line of a search
 MAX_PER_FILE = 50            # matching lines of one file in a search
+MAX_CALLS = 100              # tool calls in one reply
 WAITS = [15, 45, 90, 150, 240, 300, 300, 300]
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 CLOSING = (r"VEREDITO: (READY|CHANGES|CONFERIR)", r"ACHADOS: (\d+)", r"PREEXISTENTES: (\d+)")
 SHA = re.compile(r"[0-9a-f]{40}")
+GREP_ROW = re.compile(r"([^\0]*)\0(\d+)\0([^\n]*)\n")
+
+
+def shown(name):
+    """A file name as a result shows it: as it is, or quoted as JSON when it holds a line break or another control
+    character, so it never splits a line of the result."""
+    return json.dumps(name) if any(ord(c) < 32 or ord(c) == 127 for c in name) else name
 
 
 class Failed(Exception):
@@ -204,35 +212,34 @@ class Tools:
                            cwd=self.root, capture_output=True, text=True, timeout=120, errors="replace")
         if r.returncode not in (0, 1) or (not r.stdout and r.stderr.strip()): return "error: " + r.stderr.strip()[:400]
         if not r.stdout: return "(no matches)"
-        # With -z the file name ends at a NUL byte, so a name holding ":" is read whole.
-        hits = [row.split("\0", 2) for row in r.stdout.rstrip("\n").split("\n")]
-        rows, per = [":".join(h) for h in hits], {}
-        for h in hits: per[h[0]] = per.get(h[0], 0) + 1
-        full = [f for f, c in per.items() if c >= MAX_PER_FILE]
-        # A file that reached the per-file limit may have more matches: the result says how many files did and names them,
-        # as many as fit; it never cuts silently.
-        named, size = [], 0
-        for f in full:
-            if size + len(f) + 2 > 10_000: break
-            named.append(f); size += len(f) + 2
-        capped = "" if not full else (f"\n[at most {MAX_PER_FILE} matching lines per file are returned; files that reached it and may have more ({len(full)}): "
-                                      + ", ".join(named) + (f", and {len(full) - len(named)} more not named here (narrow the path_glob to see them)" if len(named) < len(full) else "")
-                                      + ". Search one of them with a narrower pattern, or read it with read_file.]")
+        # With -z each match is "name NUL line NUL text" and a line break: the name ends at the NUL byte, so a name holding
+        # ":" or a line break is read whole. Output that does not read whole this way is an error, never a partial result.
+        found = list(GREP_ROW.finditer(r.stdout))
+        if sum(len(m.group(0)) for m in found) != len(r.stdout): return "error: the search output could not be read"
+        hits = [(shown(m.group(1)), m.group(2), m.group(3)) for m in found]
+        # A file's 50th match is marked: that file may have more. The marks are part of the rows, so one budget holds all.
+        rows, per = [], {}
+        for f, n, x in hits:
+            per[f] = per.get(f, 0) + 1
+            row = f"{f}:{n}:{x}"
+            if len(row) > MAX_LINE_CHARS: row = row[:MAX_LINE_CHARS] + " [long line cut: read_file shows it whole]"
+            if per[f] == MAX_PER_FILE: row += f" [match {MAX_PER_FILE} of this file, the most a search returns per file: it may have more]"
+            rows.append(row)
         out, used = [], 0
         for row in rows:
-            if len(row) > MAX_LINE_CHARS: row = row[:MAX_LINE_CHARS] + " [long line cut: read_file shows it whole]"
             if used + len(row) + 1 > MAX_TOOL_CHARS - 12_000: break
             out.append(row); used += len(row) + 1
-        if len(out) == len(rows): return "\n".join(out) + capped
+        if len(out) == len(rows): return "\n".join(out)
         rest = {}
-        for h in hits[len(out):]: rest[h[0]] = rest.get(h[0], 0) + 1
+        for f, _, _ in hits[len(out):]: rest[f] = rest.get(f, 0) + 1
         tail, used2 = [], 0
         for f, c in rest.items():
-            item = f"{f} ({c})"
+            item = f"{f} ({c}{'+' if per[f] >= MAX_PER_FILE else ''})"
             if used2 + len(item) + 2 > 10_000: tail.append(f"... and {len(rest) - len(tail)} more files"); break
             tail.append(item); used2 += len(item) + 2
         return ("\n".join(out) + f"\n[cut at the size limit: {len(out)} of {len(rows)} matching lines shown. Matching lines not shown, "
-                "by file (count): " + ", ".join(tail) + ". Narrow the pattern or the path_glob to see them.]" + capped)
+                "by file (count; + means the file reached the 50 a search returns and may have more): " + ", ".join(tail)
+                + ". Narrow the pattern or the path_glob to see them.]")
 
     def list_dir(self, path="head", contains="", start=1):
         p = self.inside(path or "head")
@@ -248,7 +255,7 @@ class Tools:
 DECLS = [
     {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (the PR's code) or base/ (the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, on a line boundary, and then says from which line to continue. A single line longer than that is returned alone, in pieces: from_char is the first character of the line to return.",
      "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "from_char": {"type": "integer"}}, "required": ["path"]}},
-    {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. At most 50 matches per file; the result names the files that reached that limit. A long result is cut and then lists the files whose matches were not shown.",
+    {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'. At most 50 matches per file; the 50th match of a file is marked, since that file may have more. A long result is cut and then lists the files whose matches were not shown.",
      "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},
     {"name": "list_dir", "description": "List a directory, 800 entries at a time. The path starts with head/ or base/. contains keeps only the names that contain that text (useful in large folders such as head/tests); start is the number of the first entry to return.",
      "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]}},
@@ -440,15 +447,20 @@ class Run:
             self.write_log({"retry": self.retries, "why": "empty reply"})
 
     def answer_calls(self, r, refuse=False):
+        if len(r["calls"]) > MAX_CALLS:
+            # The answer to every call goes back to the provider; past this many, even short refusals would pass the round's limit.
+            raise Failed(f"a reply asked for {len(r['calls'])} tool calls at once, more than the {MAX_CALLS} a reply may hold")
         self.messages.append({"role": "assistant", "content": r["text"] or None,
                               **({"reasoning_details": r["reasoning"]} if r["reasoning"] else {}),
                               "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in r["calls"]]})
         wrap = (lambda x: json.dumps({"output": x}, ensure_ascii=False)) if self.reviewer["model"].startswith("google/") else (lambda x: x)
-        # Room is kept for a refusal of every call, so the round never passes its limit. Once a result did not fit, the
-        # round is full: the calls after it are refused before they run.
-        room = MAX_ROUND_CHARS - len(wrap(OVER_ROUND)) * len(r["calls"])
+        # Room is kept for a refusal of each call still to come, so the round never passes its limit; at most MAX_CALLS
+        # calls a reply, so those refusals always fit. Once a result did not fit, the round is full: the calls
+        # after it are refused before they run.
+        refusal = len(wrap(OVER_ROUND))
         used, sizes, over = 0, [], False
-        for c in r["calls"]:
+        for i, c in enumerate(r["calls"]):
+            room = MAX_ROUND_CHARS - refusal * (len(r["calls"]) - i - 1)
             if refuse: result = REFUSED
             elif over or used >= room: result = OVER_ROUND
             elif c["name"] not in ("read_file", "search", "list_dir"): result = f"error: unknown tool {c['name']}"

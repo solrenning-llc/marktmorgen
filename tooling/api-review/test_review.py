@@ -104,7 +104,7 @@ cut = t.read_file("head/lib/big.txt", 1, 1000)
 check("a cut by size says from which line to continue", "call again with start_line=" in cut.split("\n")[-1], True)
 check("and is within the size limit", len(cut) < review.MAX_TOOL_CHARS + 200, True)
 big_search = t.search("line", "head/")
-check("a long search is cut and lists what it left out", "[cut at the size limit:" in big_search and "Matching lines not shown, by file (count): head/lib/" in big_search, True)
+check("a long search is cut and lists what it left out", "[cut at the size limit:" in big_search and "Matching lines not shown, by file (count; + means the file reached the 50 a search returns and may have more): head/lib/" in big_search, True)
 check("list_dir lists a folder", t.list_dir("head/lib").split("\n")[1:], ["a.ts", "big.txt", "many/", "out-link"])
 
 # 3. A whole run that ends by itself.
@@ -202,21 +202,30 @@ check("and its last piece reaches the end of the line", (lastpiece.split("\n")[0
       ("head/long.txt line 2 of 4, characters 120000-150000 of 150000", True, 1))
 mixed = t.read_file("head/long.txt", 1, 4)
 check("a long line after short ones starts the next call", mixed.split("\n")[-1], "[cut at the size limit: lines 2-4 were not returned; call again with start_line=2]")
+MARK = " [match 50 of this file, the most a search returns per file: it may have more]"
 open(os.path.join(root, "head/many.txt"), "w").write("hit\n" * 70)
-many = t.search("hit", "head/many.txt")
-check("a file that reaches 50 matches is named, never cut silently (#5551 A7)",
-      (many.count("\nhead/many.txt:") + 1, many.split("\n")[-1].startswith("[at most 50 matching lines per file are returned; files that reached it and may have more (1): head/many.txt.")), (50, True))
+many = t.search("hit", "head/many.txt").split("\n")
+check("a file's 50th match is marked: it may have more, never cut silently (#5551 A7)", (len(many), many[-1]), (50, "head/many.txt:50:hit" + MARK))
 open(os.path.join(root, "head/few.txt"), "w").write("hit\n" * 49)
 few = t.search("hit", "head/few.txt")
-check("a file with 49 matches has them all and no such note (#5551 A17)", (few.count("head/few.txt:"), "[at most" in few), (49, False))
+check("a file with 49 matches has them all and no mark (#5551 A17)", (few.count("head/few.txt:"), "[match 50" in few), (49, False))
 open(os.path.join(root, "head/co:lon.txt"), "w").write("hit\n" * 70)
-colon = t.search("hit", "head/co*")
+colon = t.search("hit", "head/co*").split("\n")
+check("a file name holding ':' is read whole (#5551 A7)", (colon[0], colon[-1]), ("head/co:lon.txt:1:hit", "head/co:lon.txt:50:hit" + MARK))
+open(os.path.join(root, "head/new\nline.txt"), "w").write("hit\n" * 70)
+nl = t.search("hit", "head/new*").split("\n")
+check("a file name holding a line break is shown quoted and never splits the result (#5551 A18)",
+      (len(nl), nl[0], nl[-1].endswith(MARK)), (50, '"head/new\\nline.txt":1:hit', True))
+real_run = review.subprocess.run
+review.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, "head/x.txt\x001\x00hit\nhead/y.txt:2:hit\n", "")
+odd_out = t.search("hit", "head/")
+review.subprocess.run = real_run
+check("search output that does not read whole is an error, never a partial result", odd_out, "error: the search output could not be read")
 os.makedirs(os.path.join(root, "head/cap"))
-for i in range(60): open(os.path.join(root, f"head/cap/f{i:02}.txt"), "w").write("hit\n" * 50)
+for i in range(600): open(os.path.join(root, f"head/cap/file_{i:04}_abcdefghij.txt"), "w").write("hit " + "z" * 20 + "\n" * 0 + "\n" + ("hit\n" * 49))
 capped = t.search("hit", "head/cap/")
-check("every file that reached the per-file limit is named, not only the first 40 (#5551 A7)",
-      ("files that reached it and may have more (60): " in capped, all(f"head/cap/f{i:02}.txt" in capped.split("may have more (60): ")[1] for i in range(60))), (True, True))
-check("a file name holding ':' is read whole (#5551 A7)", (colon.split("\n")[0], "(1): head/co:lon.txt." in colon), ("head/co:lon.txt:1:hit", True))
+check("a search with many capped files stays within one result's limit, and counts what it left out (#5551 A20, A21)",
+      (len(capped) <= review.MAX_TOOL_CHARS, "(50+)" in capped.split("\n")[-1], capped.split("\n")[-1].startswith("[cut at the size limit:")), (True, True, True))
 os.symlink(TMP, os.path.join(root, "head/lib/dir-link"))
 check("a search through a link that leaves the copies is refused, also for a path that does not exist (#5551 A9)",
       (t.search("SECRET", "head/lib/dir-link/")[:6], t.search("x", "head/lib/dir-link/no_such_dir/")[:6], t.search("x", "head/lib/dir-link/outside.txt")[:6]),
@@ -288,6 +297,21 @@ fill.answer_calls({"text": "", "reasoning": [], "calls": [{"id": f"c{i}", "name"
 fill.log.close()
 check("room is kept for the refusals: a round that fills up still stays within its limit (#5551 A8)",
       sum(len(m["content"]) for m in fill.messages if m["role"] == "tool") <= review.MAX_ROUND_CHARS, True)
+fit = review.Run(Args, review.REVIEWERS["terra"], root, tempfile.mkdtemp(dir=TMP), None)
+fit.tools = type("Fit", (), {"read_file": lambda self, **k: "x" * 49_964})()
+fit.answer_calls({"text": "", "reasoning": [], "calls": [{"id": f"c{i}", "name": "read_file", "args": "{}"} for i in range(3)]})
+fit.log.close()
+check("three results that fit the round are all returned: room is kept only for the calls still to come (#5551 A19)",
+      [m["content"] == review.OVER_ROUND for m in fit.messages if m["role"] == "tool"], [False, False, False])
+many_calls = review.Run(Args, review.REVIEWERS["gemini"], root, tempfile.mkdtemp(dir=TMP), None)
+many_calls.tools = type("Short", (), {"read_file": lambda self, **k: "x" * 1_600})()
+many_calls.answer_calls({"text": "", "reasoning": [], "calls": [{"id": f"c{i}", "name": "read_file", "args": "{}"} for i in range(100)]})
+many_calls.log.close()
+check("100 calls in a reply, results and refusals together, stay within the round's limit (#5551 A8)",
+      sum(len(m["content"]) for m in many_calls.messages if m["role"] == "tool") <= review.MAX_ROUND_CHARS, True)
+code, rec, msgs, out = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}] * 101, "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}])
+check("a reply with more than 100 tool calls stops the run (#5551 A8)",
+      (code, rec["ended"], rec["failure"]), (1, "failed", "a reply asked for 101 tool calls at once, more than the 100 a reply may hold"))
 check("for Gemini the wrapped result is what is counted", (sum(len(c) for c in sent_results) <= review.MAX_ROUND_CHARS, json.loads(sent_results[-1])["output"]),
       (True, review.OVER_ROUND))
 code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01}])

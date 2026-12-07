@@ -178,15 +178,30 @@ def _make_dir(path, made):
         if mask: mask(signal.SIG_SETMASK, old)
 
 
-def _create(path, made):
-    """Creates the file, only if it is not there, and records it in made as one step, as _make_dir does for a folder:
-    returns its descriptor (#5538, Terra and Gemini)."""
+def _body_whole(e, body):
+    """True only when the body read is all the server meant to send: its Content-Length says that many bytes, or it came
+    in chunks, which http.client reads to the closing chunk or fails on. A body cut short that happens to end in valid
+    JSON is never taken for the whole refusal (#5538, Terra)."""
+    try:
+        h = getattr(e, "headers", None) or {}
+        te, cl = h.get("Transfer-Encoding"), h.get("Content-Length")
+    except Exception:
+        return False
+    if te is not None: return str(te).strip().lower() == "chunked" and len(body) <= MAX_REFUSAL_BYTES
+    return cl is not None and re.fullmatch(r"[0-9]{1,9}", str(cl).strip()) is not None and int(str(cl).strip()) == len(body)
+
+
+def _create(path, made, opened, **kw):
+    """Creates the file, only if it is not there, opens it for writing, and records it as one step, as _make_dir does
+    for a folder: made gets its path, removed at clean-up, and opened the open file, closed at clean-up. A Ctrl-C, held
+    during it, never leaves the file, or its descriptor, unrecorded (#5538, Terra and Gemini)."""
     mask = getattr(signal, "pthread_sigmask", None)
     old = mask(signal.SIG_BLOCK, {signal.SIGINT}) if mask else None
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        f = open(path, "x", **kw)
         made.append(path)
-        return fd
+        opened.append(f)
+        return f
     finally:
         if mask: mask(signal.SIG_SETMASK, old)
 
@@ -666,8 +681,8 @@ DETAIL_TYPES = {"reasoning.text", "reasoning.summary", "reasoning.encrypted"}
 CALL_KEYS, FUNCTION_KEYS = {"index", "id", "type", "function"}, {"name", "arguments"}
 USAGE_KEYS = {"prompt_tokens", "completion_tokens", "total_tokens", "cost", "is_byok", "prompt_tokens_details",
               "completion_tokens_details", "cost_details"}
-MAX_REPLY_BYTES = 50_000_000
-MAX_REFUSAL_BYTES = 8_192   # the body of an HTTP refusal (429, or a 4xx other than 408) read to prove it: never more (#5538, Terra)   # a whole reply: far above the largest one a call of at most max_tokens can bring
+MAX_REPLY_BYTES = 50_000_000   # a whole reply: far above the largest one a call of at most max_tokens can bring
+MAX_REFUSAL_BYTES = 8_192   # the largest body of an HTTP refusal (429, or a 4xx other than 408) that can prove it (#5538, Terra)
 
 
 def _no_constant(name):
@@ -798,15 +813,21 @@ def _take_reply(d, r):
             (isinstance(cost, decimal.Decimal) and (cost.as_tuple().exponent < -100 or cost.adjusted() >= 15)) or \
             (isinstance(cost, int) and cost >= 10**15):
         raise ValueError("the usage's cost is not a number of dollars in range")
-    # All of it is checked: it is taken.
-    r["gen"], r["served"], r["provider"] = meta["id"], meta["model"], meta["provider"]
-    r["text"], r["reasoning"], r["calls"], r["finish"] = content, blocks, got, finish
-    # Reasoning sent as plain text too is generation data: it is kept, and the log records it (#5538, Terra). It is not
-    # sent back: the blocks are what the API takes back with the tool calls.
-    if said: r["meta"], r["said"] = True, said
-    r["whole"] = True   # read and checked whole: an interruption from here on records it as the reply it is (#5538, Terra)
-    r["usage"] = {**{k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens") if k in usage}, "cost": float(cost)}
-    r["cost_exact"] = cost
+    # All of it is checked: it is taken, in one step, with Ctrl-C held, and marked whole last, so an interruption finds
+    # either none of it taken or all of it, its usage and exact cost included (#5538, Gemini).
+    taken_usage = {**{k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens") if k in usage}, "cost": float(cost)}
+    mask = getattr(signal, "pthread_sigmask", None)
+    old = mask(signal.SIG_BLOCK, {signal.SIGINT}) if mask else None
+    try:
+        r["gen"], r["served"], r["provider"] = meta["id"], meta["model"], meta["provider"]
+        r["text"], r["reasoning"], r["calls"], r["finish"] = content, blocks, got, finish
+        # Reasoning sent as plain text too is generation data: it is kept, and the log records it (#5538, Terra). It is
+        # not sent back: the blocks are what the API takes back with the tool calls.
+        if said: r["meta"], r["said"] = True, said
+        r["usage"], r["cost_exact"] = taken_usage, cost
+        r["whole"] = True   # read and checked whole: an interruption from here on records it as the reply it is (#5538, Terra)
+    finally:
+        if mask: mask(signal.SIG_SETMASK, old)
 
 
 class Run:
@@ -983,7 +1004,7 @@ class Run:
                 # Never more than this is read: an error body may be huge (#5526, Gemini).
                 body = e.read(MAX_REFUSAL_BYTES + 1 if refusal_code else 600)
                 detail = body[:600].decode("utf-8", "replace")
-                refused = refusal_code and _refusal_alone(body)
+                refused = refusal_code and _body_whole(e, body) and _refusal_alone(body)
             except Exception as x: detail = f"(its body could not be read: {type(x).__name__})"
             if refused: self.cost_unknown = was_unknown
             self.stop(r, turn, tool_choice, f"FAILED: HTTP {e.code}: {detail}" + ("" if refused else
@@ -1015,7 +1036,9 @@ class Run:
         elif r.get("whole"):
             # Read and checked whole before the failure (an interruption between reading and recording it): it is the reply
             # it is, its answer kept, never a cut one (#5538, Terra).
-            try: self.account(r, turn, tool_choice, note=why); unknown = not r.get("costed")
+            # Its tool calls are never run: they and its text go to the log, marked as dropped (#5538, Terra N12).
+            dropped = {"text": r["text"], "calls": [(c["id"], c["name"], c["args"]) for c in r["calls"]]} if r["calls"] else None
+            try: self.account(r, turn, tool_choice, note=why, dropped=dropped); unknown = not r.get("costed")
             except (SystemExit, Exception): unknown = not r.get("costed")
         elif self.has_data(r):
             try: self.cut(r, turn, tool_choice, why); unknown = False
@@ -1234,7 +1257,7 @@ def main(argv=None):
         if isinstance(e, FileExistsError): raise SystemExit(f"{out}-run.json already exists: use another label for a new run")
         if isinstance(e, OSError): raise SystemExit(f"no room for the run's record ({e}): the run was not started")
         raise
-    made, trees_made, run, interrupt, log = [out + "-run.json"], [], None, None, None
+    made, opened, trees_made, run, interrupt, log = [out + "-run.json"], [], [], None, None, None
     # A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is raised
     # then: the record of a run that sent a request is never left empty by it (#5526, Terra). Before that, it interrupts
     # the run as before, and the run is recorded as failed.
@@ -1250,9 +1273,9 @@ def main(argv=None):
             if mask: mask(signal.SIG_UNBLOCK, {signal.SIGINT})   # a Ctrl-C held until now comes here, where the label is given back
             # Each file and the trees folder are made and recorded in one step, so a Ctrl-C never leaves one unrecorded.
             make_trees(a.git, a.head, a.base, trees, owned=trees_made)
-            with open(_create(out + "-request.md", made), "w", encoding="utf-8", newline="") as f:   # newline="": written byte for byte
+            with _create(out + "-request.md", made, opened, encoding="utf-8", newline="") as f:   # newline="": written byte for byte
                 f.write(request)
-            log = open(_create(out + "-log.jsonl", made), "w", encoding="utf-8")
+            log = _create(out + "-log.jsonl", made, opened, encoding="utf-8")
             run = Run(a, request, Tools(trees, head_is), log, fake)
             final, ended, finish, turn, forced, nudges, asked_again = run.loop(conclude, first)
             failure = None
@@ -1261,8 +1284,8 @@ def main(argv=None):
             held["on"] = True
             if run is None or not run.called:
                 # Nothing was sent: what this run made is removed, and the label is given back.
-                if log is not None:
-                    try: log.close()
+                for f_ in opened:
+                    try: f_.close()
                     except Exception: pass   # the original error is the one raised; what the run made is removed anyway
                 if trees_made: shutil.rmtree(trees, ignore_errors=True)
                 os.close(fd); fd = None

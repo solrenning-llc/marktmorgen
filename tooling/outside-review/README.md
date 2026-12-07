@@ -117,7 +117,8 @@ turn, the concluding one included, ends the run there, recorded as cut by `token
 the run stops, its cost marked possibly incomplete, as for a cost with more than 100 decimal places or of US$ 10^15
 or more, which no real cost has, a zero included. A reply with a key twice (two costs, say) fails the call (the reply's
 shape, below), its cost unknown. Token counts are summed only as whole numbers below 10^15. The body of an HTTP
-error is read up to 600 bytes, never whole. If the model still calls a tool after the notice, the calls
+error is read up to 600 bytes, and that of a refusal code (429, or a 4xx other than 408) up to 8,192 bytes (one byte more
+is asked for, to tell a longer body), never whole; the record of the failure keeps at most 600 bytes of it. If the model still calls a tool after the notice, the calls
 are refused, and one more call is sent with no tools, which counts as one more turn. Not when the API ended the reply that
 called them for an abnormal reason (a content filter, an error, no end reason) or cut it by its length: its calls may be
 cut, so nothing more is sent past the ceiling; its text, if any, is the answer, which does not count, and the run is
@@ -143,7 +144,8 @@ Each run writes these files to `--out`. A run never writes over an existing file
 is already there, the run is refused, and a new run takes a new `--label`.
 - `<label>-request.md`: the request sent.
 - `<label>-answer.md`: the reviewer's final text.
-- `<label>-messages.json`: the whole conversation, as it was sent to the API.
+- `<label>-messages.json`: the whole conversation, as it was sent to the API, with the final answer added at its end when
+  it is not already the last message; the reasoning sent as plain text is not in it (it is in the log).
 - `<label>-log.jsonl`: one line per call, with the API's call identifiers, the usage, the reasoning the API also sent as
   plain text (it is not sent back: the reasoning blocks are) and, for a cut reply, what it dropped.
 - `<label>-run.json`: the record, with the SHA-256 of the request, the answer and the program, the cost and how the run
@@ -178,16 +180,16 @@ A request is sent once. Whatever fails, the run stops there, and is recorded and
 (RA (c)). The reply is asked for whole (`"stream": false`) and read at once, never past 50,000,000 bytes: a connection
 that breaks while it is read, or a reply that cannot be read, takes nothing of it, and as it was, or may have been, paid
 for, it is recorded as a cut reply, its cost unknown. A redirect is never followed: the request is answered by the server it was sent to.
-A 429 or an error that will not change (4xx other than 408), with the API's error alone as its body (read up to 8,192
-bytes), and such a refusal given as the whole reply, with nothing else in it, refuse the request before any generation,
-so the cost stays complete. A refusal code whose body is anything else (empty, not JSON, too long, or with an id or a
-usage beside the error) proves no refusal, and its cost is unknown. Any other failure may come after the provider started, and billed, a
+A 429 or an error that will not change (4xx other than 408), with the API's error alone as its body, whole (read up to 8,192
+bytes, with a Content-Length that says that many bytes, or sent in chunks read to the closing one), and such a refusal given as the whole reply, with nothing else in it, refuse the request before any generation,
+so the cost stays complete. A refusal code whose body is anything else (empty, not JSON, too long, cut short of its
+Content-Length, with neither a Content-Length nor chunks, or with an id or a usage beside the error) proves no refusal, and its cost is unknown. Any other failure may come after the provider started, and billed, a
 generation whose cost the program never read: a request that broke before any data came, a timeout (408), a server error
 (5xx), a redirect (3xx), a reply accepted with no generation data at all, an unexpected error. So a run makes at most one
 call of unknown cost, and then the record says the cost may be incomplete (`cost_complete: false`); the published record
 shows the sum as a lower bound, with every decimal the cost has. A failed run, or one interrupted after
 its first request, is recorded, with the end reason of its last call and, when it was interrupted during a call, what that
-call brought, a reply read and checked whole kept as the reply it is; one interrupted before its first request leaves nothing
+call brought, a reply read and checked whole kept as the reply it is (its tool calls never run, kept with its text in the log, marked as dropped); one interrupted before its first request leaves nothing
 behind. A Ctrl-C that comes while the run's files and record are written waits until the record is written, and is
 raised then. The requests and the JSON files of a run escape every character outside ASCII: a file name that is not UTF-8
 reaches the reviewer escaped (`\udcff`) and, sent back, opens that very file. A lone surrogate in the answer is written as

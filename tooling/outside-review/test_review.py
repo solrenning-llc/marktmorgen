@@ -605,7 +605,8 @@ try:
     checkf("a reply with a malformed reasoning block is recorded, its cost unknown", lambda: (r_.cost_unknown, "cost of this call is unknown" in (got or "")), (True, True))
     # N8 (Terra): a timeout or a server error tried again may hide a billed generation; a 429 does not.
     e502 = lambda: urllib.error.HTTPError("u", 502, "bad gateway", {}, io.BytesIO(b"x"))
-    e429 = lambda: urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO(b'{"error": {"code": 429, "message": "slow down"}}'))
+    E429 = b'{"error": {"code": 429, "message": "slow down"}}'
+    e429 = lambda: urllib.error.HTTPError("u", 429, "slow down", {"Content-Length": str(len(E429))}, io.BytesIO(E429))
     # Since #5521 (A1, Terra), such a request is not sent again: the run stops, its cost incomplete.
     r_, got = over_network([e502(), list(good_stream)], lambda r: raises(lambda: r.call(1)))
     checkf("a server error makes the cost possibly incomplete, and stops the run", lambda: ("may have started" in got, r_.cost_unknown), (True, True))
@@ -1090,9 +1091,8 @@ try:
         def close(self):
             if not getattr(self, "failed_once", False): self.failed_once = True; raise OSError(28, "No space left on device")
             super().close()
-    # The log is opened on the descriptor _create made (#5538): it is told by the file the descriptor is open on.
-    is_log_ = lambda f: (os.readlink(f"/proc/self/fd/{f}") if isinstance(f, int) else str(f)).endswith("-log.jsonl")
-    review.open = lambda f, *k, **kw: FailClose() if is_log_(f) else builtins.open(f, *k, **kw)
+    # The log is told by its path, on every system (#5538, Terra N13: /proc/self/fd is Linux's alone).
+    review.open = lambda f, *k, **kw: FailClose() if str(f).endswith("-log.jsonl") else builtins.open(f, *k, **kw)
     try: s = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], "full95"))
     finally: del review.open
     rec = try_(lambda: json.load(open(os.path.join(tmp, "out/full95-run.json"))))
@@ -1655,7 +1655,7 @@ try:
 
     print("corrections of the full reviews of #5538 (each check failed before its correction, except the first, kept behavior)")
     # Terra, ALTO: an HTTP 429 is a refusal only when its body is the API's error, alone.
-    e429_ = lambda b: urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO(b))
+    e429_ = lambda b: urllib.error.HTTPError("u", 429, "slow down", {"Content-Length": str(len(b))}, io.BytesIO(b))
     for name_, b_, want_ in [("the API's error alone", b'{"error": {"code": 429, "message": "slow down"}}', False),
                              ("an id and a cost with the error", json.dumps({"id": "gen-x", "usage": {"cost": 0.12}, "error": {"code": 429, "message": "x"}}).encode(), True),
                              ("no JSON", b"x", True), ("nothing", b"", True),
@@ -1704,16 +1704,81 @@ try:
            lambda: (got.startswith("raised KeyboardInterrupt"), sorted(p for p in os.listdir(os.path.join(tmp, "out")) if p.startswith("sig1-"))), (True, []))
     for k_, label_ in ((1, "sig2"), (2, "sig3")):
         n_ = [0]
-        def cr_then_stop(path, made, k_=k_, n_=n_):
-            fd = real_cr(path, made); n_[0] += 1
+        def cr_then_stop(path, *x, k_=k_, n_=n_, **kw):
+            f = real_cr(path, *x, **kw); n_[0] += 1
             if n_[0] == k_: raise KeyboardInterrupt()
-            return fd
+            return f
         review._create = cr_then_stop
         try: got = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], label_))
         finally: review._create = real_cr
         checkf(f"a Ctrl-C right after the {'request' if k_ == 1 else 'log'} file is made leaves nothing, and gives the label back",
                lambda: (got.startswith("raised KeyboardInterrupt"), sorted(p for p in os.listdir(os.path.join(tmp, "out")) if p.startswith(label_ + "-"))), (True, []))
 
+    print("corrections of the conferences of #5538 (each check failed before its correction, except the kept behavior)")
+    # Terra, A1 kept open: a body cut short that ends in valid JSON is no proof; nor is one with nothing to say it is whole.
+    for name_, h_, want_ in [("is cut short of its Content-Length", {"Content-Length": "1000"}, True),
+                             ("has neither a Content-Length nor chunks", {}, True),
+                             ("came in chunks, read to the closing one (kept behavior)", {"Transfer-Encoding": "chunked"}, False)]:
+        r_, got = over_network([urllib.error.HTTPError("u", 429, "slow down", h_, io.BytesIO(E429))], lambda r: raises(lambda: r.call(1)))
+        checkf(f"a 429 whose error body {name_} leaves the cost {'unknown' if want_ else 'complete'}", lambda: ("HTTP 429" in (got or ""), r_.cost_unknown), (True, want_))
+    # Terra, N12: a whole reply with text and tool calls, interrupted before it is recorded, keeps both in the log, dropped.
+    def interrupted_record2(r):
+        real_ = r.account
+        first_ = [True]
+        def account_(*x, **k):
+            if first_[0]: first_[0] = False; raise KeyboardInterrupt()
+            return real_(*x, **k)
+        r.account = account_
+        try: r.call(1)
+        except KeyboardInterrupt: pass
+        return [json.loads(l) for l in r.log.getvalue().splitlines()]
+    r_, got = over_network([[body_(reply_(text="a note", calls=[("call_1", "read_file", '{"path": "head/a"}')]))]], interrupted_record2)
+    checkf("an interrupted whole reply with tool calls keeps its text and calls in the log, dropped, and its cost",
+           lambda: (got[-1].get("dropped"), r_.tot["cost"] > 0), ({"text": "a note", "calls": [["call_1", "read_file", '{"path": "head/a"}']]}, True))
+    # Gemini, N2: a reply is taken whole or not at all, so an interruption while it is taken never records it with no usage.
+    def float_stops(x):
+        if isinstance(x, review.decimal.Decimal): raise KeyboardInterrupt()
+        return builtins.float(x)
+    review.float = float_stops
+    try: r_, got = over_network([[body_(reply_(text="a finding, paid for"))]], lambda r: raises(lambda: r.call(1)))
+    finally: del review.float
+    checkf("an interruption while a reply is taken never keeps its answer with no usage, and leaves the cost unknown",
+           lambda: (r_.last_text, r_.cost_unknown), ("", True))
+    # Gemini, N3: a Ctrl-C held while a file is made comes when it is released; the file is closed and removed.
+    real_mask = review.signal.pthread_sigmask
+    def stop_on_release(how, sigs):
+        old = real_mask(how, sigs)
+        if how == review.signal.SIG_SETMASK and stop_on_release.armed: stop_on_release.armed = False; raise KeyboardInterrupt()
+        return old
+    stop_on_release.armed = False
+    leaks = []
+    real_open = builtins.open
+    def tracked(*x, **k):
+        f = real_open(*x, **k)
+        if str(x[0]).startswith(os.path.join(tmp, "out", "fd")): leaks.append(f)
+        return f
+    review.open = tracked
+    for which_ in ("request", "log"):
+        leaks.clear()
+        real_cr2 = review._create
+        def cr_(path, *x, **k):
+            stop_on_release.armed = path.endswith("-request.md" if which_ == "request" else "-log.jsonl")
+            return real_cr2(path, *x, **k)
+        # The descriptors open before and after, each told by os.fstat (portable, no /proc).
+        def open_fds():
+            got_ = set()
+            for d in range(1024):
+                try: os.fstat(d); got_.add(d)
+                except OSError: pass
+            return got_
+        free_before = open_fds()
+        review._create, review.signal.pthread_sigmask = cr_, stop_on_release
+        try: got = try_(lambda: run(["full", "--head", head] + common, [{"text": final_full, "cost": 0.01}], f"fd{which_}"))
+        finally: review._create, review.signal.pthread_sigmask = real_cr2, real_mask
+        checkf(f"a Ctrl-C released right after the {which_} file is made leaves no descriptor open and nothing behind",
+               lambda: (got.startswith("raised KeyboardInterrupt"), sorted(open_fds() - free_before), all(f.closed for f in leaks),
+                        sorted(n for n in os.listdir(os.path.join(tmp, "out")) if n.startswith(f"fd{which_}"))), (True, [], True, []))
+    del review.open
     print("the arguments")
     err = io.StringIO()
     with contextlib.redirect_stderr(err):

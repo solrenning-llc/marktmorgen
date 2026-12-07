@@ -36,6 +36,12 @@ def make_repo():
     os.makedirs(os.path.join(repo, "lib/many"))
     for n in range(20): open(os.path.join(repo, f"lib/many/f{n}.txt"), "w").write("".join(f"line {i} " + "y" * 100 + "\n" for i in range(60)))
     os.symlink("../../../../outside.txt", os.path.join(repo, "lib/out-link"))
+    # Export attributes that git archive would apply, an executable file and a line longer than one tool result.
+    open(os.path.join(repo, ".gitattributes"), "w").write("hidden.txt export-ignore\nsubst.txt export-subst\n")
+    open(os.path.join(repo, "hidden.txt"), "w").write("in the commit\n")
+    open(os.path.join(repo, "subst.txt"), "w").write("$Format:%H$\n")
+    open(os.path.join(repo, "run.sh"), "w").write("#!/bin/sh\n"); os.chmod(os.path.join(repo, "run.sh"), 0o755)
+    open(os.path.join(repo, "long.txt"), "w").write("first\n" + "L" * 150_000 + "\nlast\n")
     sh("git", "add", "-A", cwd=repo); sh("git", "commit", "-qm", "head", cwd=repo)
     return repo, sh("git", "rev-parse", "HEAD", cwd=repo), base
 
@@ -105,9 +111,11 @@ check("list_dir lists a folder", t.list_dir("head/lib").split("\n")[1:], ["a.ts"
 code, rec, msgs, out = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head/lib"}}], "cost": 0.01, "gen": "gen-1"},
                                  {"text": FINAL_CHANGES, "cost": 0.02, "gen": "gen-2"}])
 check("a natural run exits 0", code, 0)
-check("its record", {k: rec[k] for k in ("pr", "head", "base", "reviewer", "ended", "format", "verdict", "findings", "preexisting", "counts", "turns", "generations", "failure")},
+check("its record", {k: rec[k] for k in ("pr", "head", "base", "reviewer", "ended", "format", "verdict", "findings", "preexisting", "may_count", "turns", "api_calls", "generations", "failure", "cost_known", "served_models", "providers")},
       {"pr": 77, "head": HEAD, "base": BASE, "reviewer": "GPT-6.1 Terra (OpenAI)", "ended": "natural", "format": "ok", "verdict": "CHANGES",
-       "findings": 1, "preexisting": 0, "counts": True, "turns": 2, "generations": ["gen-1", "gen-2"], "failure": None})
+       "findings": 1, "preexisting": 0, "may_count": False, "turns": 2, "api_calls": 2, "generations": ["gen-1", "gen-2"], "failure": None,
+       "cost_known": True, "served_models": ["rehearsal"], "providers": ["rehearsal"]})
+check("a rehearsal never counts, while the same real run would", review.may_count(rec["ended"], rec["format"], rec["verdict"], False), True)
 check("the cost is summed", round(rec["cost"], 6), 0.03)
 check("the request sent is the one recorded", review.sha256(msgs[0]["content"]), rec["request_sha256"])
 check("the answer is the one recorded", review.sha256(open(os.path.join(out, "answer.md")).read()), rec["answer_sha256"])
@@ -125,27 +133,27 @@ check("its record names it", (rec["reviewer"], rec["model"], rec["budget"]), ("G
 code, rec, msgs, _ = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 1.40},
                                {"text": FINAL_CHANGES, "cost": 0.05}])
 check("past 85% of the budget the notice is sent", msgs[-2]["content"], review.limit_notice())
-check("and the run is a cut run that does not count", (rec["ended"], rec["counts"], rec["verdict"]), ("budget", False, "CHANGES"))
+check("and the run is a cut run that does not count", (rec["ended"], review.may_count(rec["ended"], rec["format"], rec["verdict"], False), rec["verdict"]), ("budget", False, "CHANGES"))
 code, rec, msgs, _ = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01},
                                {"calls": [{"name": "list_dir", "args": {"path": "base"}}], "cost": 0.01},
                                {"text": FINAL_READY, "cost": 0.01}], extra=("--turns", "2"))
 check("on the last turn a tool call is refused", [m["content"] for m in msgs if m["role"] == "tool"][-1], review.REFUSED)
-check("and one more call is made: a forced conclusion cut by turns", (rec["ended"], rec["forced_conclusion"], rec["counts"]), ("turns", True, False))
+check("and one more call is made: a forced conclusion cut by turns", (rec["ended"], rec["forced_conclusion"], rec["turns"], rec["api_calls"]), ("turns", True, 3, 3))
 code, rec, msgs, _ = rehearse([{"text": FINAL_READY, "cost": 0.01, "finish": "length"}])
-check("a final reply cut by the token limit is a cut run", (rec["ended"], rec["counts"]), ("tokens", False))
+check("a final reply cut by the token limit is a cut run", (rec["ended"], rec["length_cut"]), ("tokens", True))
 
 # 6. The form of the answer.
 code, rec, msgs, _ = rehearse([{"text": "Ainda estou lendo.", "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}])
-check("an answer with no tool call and no verdict is nudged once", ([m["content"] for m in msgs if m["role"] == "user"][1], rec["nudges"], rec["counts"]), (review.NUDGE, 1, True))
-check("CONFERIR does not count", review.counts("natural", *review.closing("VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0")[:2]), False)
+check("an answer with no tool call and no verdict is nudged once", ([m["content"] for m in msgs if m["role"] == "user"][1], rec["nudges"], rec["ended"], rec["format"]), (review.NUDGE, 1, "natural", "ok"))
+check("CONFERIR does not count", review.may_count("natural", *review.closing("VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0")[:2], False), False)
 check("CHANGES with 0 findings is incoherent", review.closing("VEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0")[0], "incoherent")
 check("a line after the three is a bad form", review.closing(FINAL_READY + "\nObrigado.")[0], "bad")
 check("bold closing lines are a bad form", review.closing("**VEREDITO: READY**\nACHADOS: 0\nPREEXISTENTES: 0")[0], "bad")
 
 # 7. Failures still leave the record.
 code, rec, msgs, _ = rehearse([{"text": FINAL_READY, "no_cost": True}])
-check("a reply without its cost stops the run, with a record", (code, rec["ended"], rec["counts"], rec["failure"]),
-      (1, "failed", False, "a reply's usage has no cost: the spending cap cannot be applied"))
+check("a reply without its cost stops the run, with a record", (code, rec["ended"], rec["cost_known"], rec["failure"]),
+      (1, "failed", False, "a reply's usage has no valid cost: the spending cap cannot be applied"))
 code, rec, msgs, _ = rehearse([{"raise": "connection reset"}, {"text": FINAL_READY, "cost": 0.01}])
 check("a dropped call is tried again", (code, rec["retries"], rec["ended"]), (0, 1, "natural"))
 code, rec, msgs, _ = rehearse([{"text": "", "cost": 0.0}, {"text": "", "cost": 0.0}, {"text": "", "cost": 0.0}])
@@ -164,6 +172,58 @@ for argv, why in (([REPO, "77", HEAD[:10], BASE, "terra", os.path.join(TMP, "x1"
         check(f"refuses {why}", "ran", "refused")
     except SystemExit:
         check(f"refuses {why}", "refused", "refused")
+
+# 10. The fixes of the first review round (findings of #5550).
+check("the copies keep a file marked export-ignore", open(os.path.join(root, "head/hidden.txt")).read(), "in the commit\n")
+check("the copies do not apply export-subst", open(os.path.join(root, "head/subst.txt")).read(), "$Format:%H$\n")
+check("the copies keep the executable bit and the links", (os.access(os.path.join(root, "head/run.sh"), os.X_OK), os.readlink(os.path.join(root, "head/lib/out-link"))),
+      (True, "../../../../outside.txt"))
+first = t.read_file("head/long.txt", 2, 2)
+check("a line longer than one result comes in pieces", (first.split("\n")[0], first.split("\n")[-1]),
+      ("head/long.txt line 2 of 4, characters 0-60000 of 150000", "[line 2 continues: call again with start_line=2, end_line=2, from_char=60000]"))
+lastpiece = t.read_file("head/long.txt", 2, 2, from_char=120000)
+check("and its last piece reaches the end of the line", (lastpiece.split("\n")[0], lastpiece.split("\n")[1].endswith("L" * 10), lastpiece.count("\n")),
+      ("head/long.txt line 2 of 4, characters 120000-150000 of 150000", True, 1))
+mixed = t.read_file("head/long.txt", 1, 4)
+check("a long line after short ones starts the next call", mixed.split("\n")[-1], "[cut at the size limit: lines 2-4 were not returned; call again with start_line=2]")
+
+code, rec, msgs, out = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01, "finish": "length"},
+                                 {"text": FINAL_READY, "cost": 0.01}])
+check("a tool-call reply cut by the token limit makes the run a cut run", (rec["ended"], rec["length_cut"]), ("tokens", True))
+code, rec, msgs, out = rehearse([{"text": "1. Veredito: CHANGES\n2. GRAVE lib/a.ts:1 o achado", "cost": 0.01, "finish": "length"},
+                                 {"text": "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "cost": 0.01}])
+check("a final reply cut by the token limit before the closing lines is not nudged",
+      (rec["ended"], rec["nudges"], rec["api_calls"], open(os.path.join(out, "answer.md")).read().endswith("o achado")), ("tokens", 0, 1, True))
+code, rec, msgs, out = rehearse([{"text": FINAL_CHANGES, "no_cost": True}])
+check("a reply without its cost is kept as the answer", (open(os.path.join(out, "answer.md")).read(), msgs[-1]["content"], rec["answer_sha256"]),
+      (FINAL_CHANGES, FINAL_CHANGES, review.sha256(FINAL_CHANGES)))
+for bad in (None, "abc", -1, float("nan"), float("inf"), True):
+    code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": bad}])
+    check(f"a cost of {bad!r} stops the run at once, without a retry", (code, rec["retries"], rec["cost_known"], rec["failure"]),
+          (1, 0, False, "a reply's usage has no valid cost: the spending cap cannot be applied"))
+check("the record stays valid JSON", json.loads(open(os.path.join(out, "run.json")).read(), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))["cost"], 0.0)
+code, rec, msgs, out = rehearse([{"text": "", "cost": 1.30}, {"text": FINAL_READY, "cost": 0.01}])
+check("no retry once the spending passed 85% of the cap", (code, rec["retries"], rec["failure"].startswith("the spending limit was reached before a call could be tried again")), (1, 0, True))
+code, rec, msgs, out = rehearse([{"text": "parte", "cost": 0.4, "cut": True, "gen": "g-cut"}, {"text": FINAL_READY, "cost": 0.01, "gen": "g-ok"}])
+check("a cut stream whose cost arrived is counted and tried again", (code, round(rec["cost"], 6), rec["generations"], rec["retries"]), (0, 0.41, ["g-cut", "g-ok"], 1))
+code, rec, msgs, out = rehearse([{"text": "parte", "cut": True, "no_cost": True, "gen": "g-cut"}, {"text": FINAL_READY, "cost": 0.01}])
+check("a cut stream with part of a reply and no cost stops the run: its cost is unknown",
+      (code, rec["cost_known"], rec["generations"], "generation g-cut" in rec["failure"]), (1, False, ["g-cut"], True))
+code, rec, msgs, out = rehearse([{"text": "", "cut": True, "no_cost": True}, {"text": FINAL_READY, "cost": 0.01}])
+check("a stream cut before anything arrived is tried again", (code, rec["retries"], rec["cost_known"]), (0, 1, True))
+code, rec, msgs, out = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01}, {"text": "ok", "no_cost": True}])
+check("a failed run records the turns it reached", (rec["turns"], rec["api_calls"]), (2, 2))
+code, rec, msgs, out = rehearse([{"calls": [{"name": "list_dir", "args": {"path": "head"}}], "cost": 0.01}, {"text": "Ainda lendo.", "cost": 0.01},
+                                 {"text": FINAL_READY, "cost": 0.01}], extra=("--turns", "3"))
+roles = [m["role"] for m in msgs]
+check("no nudge before the last turn: the limit notice follows alone", (rec["nudges"], any(a == b == "user" for a, b in zip(roles, roles[1:]))), (0, False))
+check("the record names the reviewer: two of the three of RA (b)", sorted(review.REVIEWERS), ["gemini", "terra"])
+for bad in ("inf", "nan", "-1"):
+    try:
+        with contextlib.redirect_stderr(io.StringIO()): review.main([REPO, "77", HEAD, BASE, "terra", os.path.join(TMP, "y" + bad), "--budget", bad])
+        check(f"refuses the budget {bad}", "ran", "refused")
+    except SystemExit:
+        check(f"refuses the budget {bad}", "refused", "refused")
 
 # 9. The API call: only the placeholder, never a key from the environment; the stream is read piece by piece.
 sent = []
@@ -203,6 +263,38 @@ try:
     check("the request names the model, the provider order, the effort and the tokens",
           (body["model"], body["provider"], body["reasoning"], body["max_tokens"], body["stream"]),
           ("openai/gpt-6.1-terra", review.REVIEWERS["terra"]["provider"], {"effort": "high"}, 64000, True))
+    def chunk(delta=None, **top):
+        return "data: " + json.dumps({**top, "choices": [{"delta": delta or {}}]} if delta is not None else top)
+    end = ['data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"cost":0.001}}', "data: [DONE]"]
+    urllib.request.urlopen = fake_urlopen([
+        chunk({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": "{\"path\":"}}]}, id="g2", model="m1", provider="P1"),
+        chunk({"tool_calls": [{"index": 0, "function": {"arguments": "\"a\"}"}}]}, model=None, provider=None),
+        chunk({"tool_calls": [{"index": 0, "id": "c2", "function": {"name": "list_dir", "arguments": "{\"path\":"}}]}),
+        chunk({"tool_calls": [{"index": 0, "function": {"arguments": "\"b\"}"}}]}), *end])
+    r = review.api_call(review.REVIEWERS["terra"], [])
+    check("two calls under one index, the second in pieces, are kept apart",
+          [(c["id"], c["name"], c["args"]) for c in r["calls"]], [("c1", "read_file", '{"path":"a"}'), ("c2", "list_dir", '{"path":"b"}')])
+    check("a later null model or provider does not erase who served", (r["served"], r["provider"], r["gen"]), ("m1", "P1", "g2"))
+    urllib.request.urlopen = fake_urlopen([
+        chunk({"reasoning_details": [{"index": 0, "type": "reasoning.text", "text": "pen"}]}),
+        chunk({"reasoning_details": [{"index": 0, "type": "reasoning.text", "text": "sei"}]}),
+        chunk({"reasoning_details": [{"index": 0, "type": "reasoning.encrypted", "data": "QUJD"}]}),
+        chunk({"reasoning_details": [{"index": None, "type": "reasoning.summary", "summary": "s"}]}),
+        chunk({"content": "x"}), *end])
+    r = review.api_call(review.REVIEWERS["terra"], [])
+    check("reasoning blocks of another type under one index are not merged, and a null index is read as 0",
+          [(b.get("type"), b.get("text") or b.get("data") or b.get("summary")) for b in r["reasoning"]],
+          [("reasoning.text", "pensei"), ("reasoning.encrypted", "QUJD"), ("reasoning.summary", "s")])
+    urllib.request.urlopen = fake_urlopen([chunk({"content": "metade da resposta"}, id="g3")])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("a stream that ends before [DONE] is a cut stream", "returned", "StreamCut")
+    except review.StreamCut as e:
+        check("a stream that ends before [DONE] is a cut stream", ("StreamCut", e.reply["text"], e.reply["gen"]), ("StreamCut", "metade da resposta", "g3"))
+    urllib.request.urlopen = fake_urlopen([chunk({"content": "x"}), 'data: {"error":{"code":400,"message":"bad"}}'])
+    try:
+        review.api_call(review.REVIEWERS["terra"], []); check("an error after part of a reply is a cut stream", "returned", "StreamCut")
+    except review.StreamCut:
+        check("an error after part of a reply is a cut stream", "StreamCut", "StreamCut")
     urllib.request.urlopen = fake_urlopen(['data: {"error":{"code":400,"message":"bad"}}'])
     try:
         review.api_call(review.REVIEWERS["terra"], []); check("an error 400 in the stream is permanent", "no", "Permanent")

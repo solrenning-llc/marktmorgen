@@ -76,6 +76,19 @@ As duas linhas se somam a outras que o dono já pediu ao Claude 2, sessão "revi
 - **se é o mais barato que mantém a qualidade**, em toda proposta e pergunta: "regra: sempre que vc me propor , me perguntar algo, me confirma que a sua recomendação é verdadeiramente, concretamente na realidade a tecnicamente mais correta e a mais barata que mantém a qualidade" (04/12/2026, por volta das 22h40);
 - **a recomendação**, em toda proposta e pergunta, e, por esta seção, também nas afirmações: "regra: sempre que propor algo a mim ou perguntar, diga claramente qual é a sua recomendação" (05/12/2026, lida por volta da 01h09), o pedido que o dono lembra no "eu já disse isso" acima.
 
+Pedido do dono, posterior, de 07/12/2026, por volta das 12h40 (Fortaleza), recebido pelo Claude 2, sessão "revisores", enviado duas vezes seguidas, nas palavras dele: "Sempre diga se concretamente, na realidade ,se é o tecnicamente mais correto. eu já disse isso antes. Por favor, não tenha o hábito de frequentemente deixar de fazer as confirmações que peço. Também dizer se é o mais barato que mantém a qualidade igual ou maior. A duração, quanto tempo demora. O custo e SE PRECISA COLOCAR DINHEIRO A MAIS.. Onde tem perigo (e qual é o perigo) e onde não tem perigo. Dizer o que é, dizer qual é a proposta, qual é a pergunta, para que serve, qual é o objetivo". Por isso, desde esse pedido, toda pergunta, proposta e afirmação feita ao dono, inclusive o relato do que o agente está fazendo, traz todas estas linhas, cada uma escrita por extenso, além das duas do começo desta seção:
+- **o que é**;
+- **a proposta**, dita pelo nome, ou que não há proposta;
+- **a pergunta**, ou que não há pergunta;
+- **para que serve** e **o objetivo**;
+- **o tempo:** quanto demora;
+- **o custo** e **se precisa colocar dinheiro a mais**, sim ou não;
+- **onde há perigo e qual é**, e **onde não há**;
+- **se é, concretamente, na realidade, o tecnicamente mais correto**, sim ou não;
+- **se é o mais barato que mantém a qualidade igual ou maior**, sim ou não.
+
+Este pedido estende a todas as mensagens ao dono as linhas da lista acima que tinham alcance menor (o custo, o perigo e o mais barato) e acrescenta o dinheiro a mais, o que é, a proposta e a pergunta. Onde divergir da lista, vale este pedido, que é posterior (Pedidos repetidos, passo 3 (b)).
+
 Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo.
 
 ## CP — Texto para o dono copiar vai num bloco com botão de copiar (dono, 19/11/2026, por volta das 22h Fortaleza)

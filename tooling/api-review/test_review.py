@@ -154,8 +154,11 @@ check("closing lines with a blank line between them are a bad form (#5551 A6)",
 check("a closing READY that contradicts the CHANGES of item 1 is incoherent (#5551 A6)",
       review.closing("1. Veredito: CHANGES\n2. ALTO x\n\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")[0], "incoherent")
 check("closing lines without item 1's verdict are incoherent", review.closing("2. nada\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")[0], "incoherent")
+check("a space after a closing line, or a blank line after them, is a bad form (#5551 A6)",
+      (review.closing(FINAL_READY + " ")[0], review.closing(FINAL_READY + "\n\n")[0], review.closing(FINAL_READY + "\n")[0]), ("bad", "bad", "ok"))
 check("item 1 in bold is read", review.closing("1. **Veredito: CHANGES**\n2. ALTO x\n\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0")[0], "ok")
-check("CONFERIR does not count", review.may_count("natural", *review.closing("VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0")[:2], False), False)
+conferir = review.closing("1. Veredito: CONFERIR\n\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0")
+check("a CONFERIR in the asked form does not count (#5551 A16)", (conferir[:2], review.may_count("natural", *conferir[:2], False)), (("ok", "CONFERIR"), False))
 check("CHANGES with 0 findings is incoherent", review.closing("1. Veredito: CHANGES\nVEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0")[0], "incoherent")
 check("a line after the three is a bad form", review.closing(FINAL_READY + "\nObrigado.")[0], "bad")
 check("bold closing lines are a bad form", review.closing("**VEREDITO: READY**\nACHADOS: 0\nPREEXISTENTES: 0")[0], "bad")
@@ -202,8 +205,18 @@ check("a long line after short ones starts the next call", mixed.split("\n")[-1]
 open(os.path.join(root, "head/many.txt"), "w").write("hit\n" * 70)
 many = t.search("hit", "head/many.txt")
 check("a file that reaches 50 matches is named, never cut silently (#5551 A7)",
-      (many.count("\nhead/many.txt:") + 1, many.split("\n")[-1].startswith("[at most 50 matching lines per file are returned; these files reached it and may have more: head/many.txt.")), (50, True))
-check("a search under the per-file limit has no such note", "[at most" in t.search("hit", "head/lib/"), False)
+      (many.count("\nhead/many.txt:") + 1, many.split("\n")[-1].startswith("[at most 50 matching lines per file are returned; files that reached it and may have more (1): head/many.txt.")), (50, True))
+open(os.path.join(root, "head/few.txt"), "w").write("hit\n" * 49)
+few = t.search("hit", "head/few.txt")
+check("a file with 49 matches has them all and no such note (#5551 A17)", (few.count("head/few.txt:"), "[at most" in few), (49, False))
+open(os.path.join(root, "head/co:lon.txt"), "w").write("hit\n" * 70)
+colon = t.search("hit", "head/co*")
+os.makedirs(os.path.join(root, "head/cap"))
+for i in range(60): open(os.path.join(root, f"head/cap/f{i:02}.txt"), "w").write("hit\n" * 50)
+capped = t.search("hit", "head/cap/")
+check("every file that reached the per-file limit is named, not only the first 40 (#5551 A7)",
+      ("files that reached it and may have more (60): " in capped, all(f"head/cap/f{i:02}.txt" in capped.split("may have more (60): ")[1] for i in range(60))), (True, True))
+check("a file name holding ':' is read whole (#5551 A7)", (colon.split("\n")[0], "(1): head/co:lon.txt." in colon), ("head/co:lon.txt:1:hit", True))
 os.symlink(TMP, os.path.join(root, "head/lib/dir-link"))
 check("a search through a link that leaves the copies is refused, also for a path that does not exist (#5551 A9)",
       (t.search("SECRET", "head/lib/dir-link/")[:6], t.search("x", "head/lib/dir-link/no_such_dir/")[:6], t.search("x", "head/lib/dir-link/outside.txt")[:6]),
@@ -257,8 +270,24 @@ code, rec, msgs, out = rehearse([{"calls": read3, "cost": 0.01}, {"text": FINAL_
 sent_results = [m["content"] for m in msgs if m["role"] == "tool"]
 check("the round's limit is checked before a result is added, on what is sent (#5551 A8)",
       (sum(len(c) for c in sent_results) <= review.MAX_ROUND_CHARS, sent_results[-1]), (True, review.OVER_ROUND))
+ran = []
+real_read = review.Tools.read_file
+review.Tools.read_file = lambda self, *a, **k: (ran.append(1), real_read(self, *a, **k))[1]
+read30 = [{"name": "read_file", "args": {"path": "head/long.txt", "start_line": 2, "end_line": 2}}] * 30
+code, rec, msgs, out = rehearse([{"calls": read30, "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}])
+review.Tools.read_file = real_read
+sent_results = [m["content"] for m in msgs if m["role"] == "tool"]
+check("with 30 calls the round, refusals included, stays within its limit, and the calls after a full round never run (#5551 A8, A15)",
+      (sum(len(c) for c in sent_results) <= review.MAX_ROUND_CHARS, len(ran), sent_results.count(review.OVER_ROUND)), (True, 3, 28))
 code, rec, msgs, out = rehearse([{"calls": read3, "cost": 0.01}, {"text": FINAL_READY, "cost": 0.01}], reviewer="gemini")
 sent_results = [m["content"] for m in msgs if m["role"] == "tool"]
+class Args: budget, turns = 1.0, 5
+fill = review.Run(Args, review.REVIEWERS["terra"], root, tempfile.mkdtemp(dir=TMP), None)
+fill.tools = type("Fill", (), {"read_file": lambda self, **k: "x" * 49_990})()
+fill.answer_calls({"text": "", "reasoning": [], "calls": [{"id": f"c{i}", "name": "read_file", "args": "{}"} for i in range(13)]})
+fill.log.close()
+check("room is kept for the refusals: a round that fills up still stays within its limit (#5551 A8)",
+      sum(len(m["content"]) for m in fill.messages if m["role"] == "tool") <= review.MAX_ROUND_CHARS, True)
 check("for Gemini the wrapped result is what is counted", (sum(len(c) for c in sent_results) <= review.MAX_ROUND_CHARS, json.loads(sent_results[-1])["output"]),
       (True, review.OVER_ROUND))
 code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01}])
@@ -279,6 +308,38 @@ code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01}])
 del review.open
 check("a program file that can no longer be read at the end still leaves the record, as changed",
       (code, rec["program_changed"], rec["ended"]), (1, True, "failed"))
+check("a redirect is never followed (#5551 A2)",
+      (review.NoRedirect().redirect_request(urllib.request.Request(review.URL), None, 307, "Temporary Redirect", {}, "http://elsewhere.invalid/"),
+       any(isinstance(h, review.NoRedirect) for h in urllib.request._opener.handlers)), (None, True))
+urllib.request.install_opener(None)
+# Run as a program: the code that runs is compiled from the bytes whose hash the record gives, also when the file changes
+# after Python loaded it (#5551 A4). The copy changes its own file right after loading, before main() runs.
+prog = os.path.join(TMP, "prog")
+os.makedirs(os.path.join(prog, "tooling/api-review")); os.makedirs(os.path.join(prog, "docs"))
+for d in ("outside-review-api-full-request.md", "outside-review-api-limit-notices.md"):
+    shutil.copy(os.path.join(review.DOCS, d), os.path.join(prog, "docs", d))
+src = open(review.__file__, encoding="utf-8").read()
+cut = src.index('if __name__ == "__main__":')
+copy_path = os.path.join(prog, "tooling/api-review/review.py")
+open(copy_path, "w", encoding="utf-8").write(src[:cut] + 'if __name__ == "__main__": open(__file__, "a").write("\\n# changed after load\\n")\n' + src[cut:])
+json.dump([{"text": FINAL_READY, "cost": 0.01}], open(os.path.join(TMP, "prog.json"), "w"))
+done = subprocess.run([sys.executable, "-I", copy_path, REPO, "77", HEAD, BASE, "terra", os.path.join(TMP, "progout"), "--rehearsal", os.path.join(TMP, "prog.json")],
+                      capture_output=True, text=True)
+prec = json.load(open(os.path.join(TMP, "progout/run.json")))
+check("run as a program, the record's hash is the one of the code that ran, even after the file changed on loading",
+      (done.returncode, prec["program_sha256"], prec["program_changed"], prec["ended"]),
+      (0, review.sha256(open(copy_path, "rb").read()), False, "natural"))
+# The copy also changes its file again from inside the code that runs: the record still gives the hash of the bytes that
+# ran, and the run fails because the file is no longer those bytes.
+cut2 = src.index("PROGRAM_SHA256 = ")
+open(copy_path, "w", encoding="utf-8").write(src[:cut2] + 'if __name__ == "review_program": open(__file__, "a").write("\\n# changed again\\n")\n'
+                                              + src[cut2:cut] + 'if __name__ == "__main__": open(__file__, "a").write("\\n# changed after load\\n")\n' + src[cut:])
+ran_bytes = open(copy_path, "rb").read() + b"\n# changed after load\n"
+done = subprocess.run([sys.executable, "-I", copy_path, REPO, "77", HEAD, BASE, "terra", os.path.join(TMP, "progout2"), "--rehearsal", os.path.join(TMP, "prog.json")],
+                      capture_output=True, text=True)
+prec = json.load(open(os.path.join(TMP, "progout2/run.json")))
+check("the record gives the hash of the bytes that ran, and a file changed while they run fails the run (#5551 A4)",
+      (done.returncode, prec["program_sha256"], prec["program_changed"], prec["ended"]), (1, review.sha256(ran_bytes), True, "failed"))
 for k, v in (("diff.noprefix", "true"), ("color.diff", "always"), ("diff.mnemonicPrefix", "true")): sh("git", "config", k, v, cwd=REPO)
 code, rec, msgs, out = rehearse([{"text": FINAL_READY, "cost": 0.01}])
 for k in ("diff.noprefix", "color.diff", "diff.mnemonicPrefix"): sh("git", "config", "--unset", k, cwd=REPO)
@@ -378,6 +439,12 @@ try:
                                            'data: {"choices":[{"delta":null}]}', 'data: {"choices":null}', 'data: null', chunk({"content": "y"}), *end])
     r = review.api_call(review.REVIEWERS["terra"], [])
     check("null pieces in a stream are read, not a crash (#5551 A3)", (r["reasoning"][0]["text"], r["text"]), ("abc", "y"))
+    for odd in ('data: {"choices":[123]}', 'data: "texto"', 'data: [1]'):
+        urllib.request.urlopen = fake_urlopen([chunk({"content": FINAL_READY}, id="g-shape"), odd, *end])
+        try:
+            review.api_call(review.REVIEWERS["terra"], []); check(f"a piece of unexpected shape ({odd}) is a cut stream, never ignored (#5551 A14)", "returned", "StreamCut")
+        except review.StreamCut as e:
+            check(f"a piece of unexpected shape ({odd}) is a cut stream, never ignored (#5551 A14)", (e.reply["text"], e.reply["gen"]), (FINAL_READY, "g-shape"))
     urllib.request.urlopen = fake_urlopen([chunk({"content": "um achado"}, id="g-odd"), 'data: {"choices":[{"delta":{"tool_calls":5}}]}'])
     try:
         review.api_call(review.REVIEWERS["terra"], []); check("a reply of unexpected shape is a cut stream that keeps what arrived (#5551 A3)", "returned", "StreamCut")

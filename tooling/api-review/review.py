@@ -56,6 +56,13 @@ class NotSent(Exception):
     """The request never reached the API (the connection was refused or the name did not resolve): nothing was billed."""
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed: the request went to the API, so its answer, whatever it is, stops the run. Followed,
+    a refused connection at the new address would be read as a request that never reached the API."""
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 class StreamCut(Exception):
     """A call that failed after its request was sent, so it may have been billed: what arrived of the reply, and why."""
 
@@ -80,8 +87,10 @@ def sha256(data):
     return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
 
 
-# The SHA-256 of this program, read once when it starts: the record gives the hash of the code that ran.
-PROGRAM_SHA256 = sha256(open(os.path.abspath(__file__), "rb").read())
+# The SHA-256 of the code that runs. Run as a program, the code is compiled from exactly these bytes (see the end of this
+# file), so a file changed after Python loaded it is never credited to the code that ran. Imported (as by the tests), it
+# is the file read when the module loads.
+PROGRAM_SHA256 = sha256(globals().get("PROGRAM_BYTES") or open(os.path.abspath(__file__), "rb").read())
 
 
 def limit_notice():
@@ -191,18 +200,23 @@ class Tools:
         probe = fixed if (fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
         if not os.path.exists(os.path.join(self.root, probe)): return f"error: nothing exists at {probe} (check the path with list_dir)"
         # git grep --no-index does not follow symbolic links, so a link in the repository never leads the search outside.
-        r = subprocess.run(["git", "grep", "--no-index", "-n", "-I", "-P", f"--max-count={MAX_PER_FILE}", "-e", pattern, "--", glob],
+        r = subprocess.run(["git", "grep", "--no-index", "-z", "-n", "-I", "-P", f"--max-count={MAX_PER_FILE}", "-e", pattern, "--", glob],
                            cwd=self.root, capture_output=True, text=True, timeout=120, errors="replace")
         if r.returncode not in (0, 1) or (not r.stdout and r.stderr.strip()): return "error: " + r.stderr.strip()[:400]
         if not r.stdout: return "(no matches)"
-        rows = r.stdout.rstrip("\n").split("\n")
-        per = {}
-        for row in rows:
-            f = row.split(":", 1)[0]; per[f] = per.get(f, 0) + 1
+        # With -z the file name ends at a NUL byte, so a name holding ":" is read whole.
+        hits = [row.split("\0", 2) for row in r.stdout.rstrip("\n").split("\n")]
+        rows, per = [":".join(h) for h in hits], {}
+        for h in hits: per[h[0]] = per.get(h[0], 0) + 1
         full = [f for f, c in per.items() if c >= MAX_PER_FILE]
-        # A file that reached the per-file limit may have more matches: the result says which files, never silently.
-        capped = "" if not full else (f"\n[at most {MAX_PER_FILE} matching lines per file are returned; these files reached it and may have more: "
-                                      + ", ".join(full[:40]) + (f" and {len(full) - 40} more" if len(full) > 40 else "")
+        # A file that reached the per-file limit may have more matches: the result says how many files did and names them,
+        # as many as fit; it never cuts silently.
+        named, size = [], 0
+        for f in full:
+            if size + len(f) + 2 > 10_000: break
+            named.append(f); size += len(f) + 2
+        capped = "" if not full else (f"\n[at most {MAX_PER_FILE} matching lines per file are returned; files that reached it and may have more ({len(full)}): "
+                                      + ", ".join(named) + (f", and {len(full) - len(named)} more not named here (narrow the path_glob to see them)" if len(named) < len(full) else "")
                                       + ". Search one of them with a narrower pattern, or read it with read_file.]")
         out, used = [], 0
         for row in rows:
@@ -211,8 +225,7 @@ class Tools:
             out.append(row); used += len(row) + 1
         if len(out) == len(rows): return "\n".join(out) + capped
         rest = {}
-        for row in rows[len(out):]:
-            f = row.split(":", 1)[0]; rest[f] = rest.get(f, 0) + 1
+        for h in hits[len(out):]: rest[h[0]] = rest.get(h[0], 0) + 1
         tail, used2 = [], 0
         for f, c in rest.items():
             item = f"{f} ({c})"
@@ -277,15 +290,16 @@ def api_call(reviewer, messages, tool_choice=None):
                 if not line.startswith("data:"):
                     r["odd"] = r["odd"] or line[:300]; continue
                 d = json.loads(line[5:])
-                if not isinstance(d, dict):
-                    r["odd"] = r["odd"] or line[:300]; continue
+                if d is None: continue   # a null piece brings nothing
+                if not isinstance(d, dict): raise ValueError(f"a piece of unexpected shape: {line[:200]}")
                 if "error" in d:
                     # Once the stream began, the call may have been billed: an error in it is a cut stream.
                     raise StreamCut(finish_reply(), f"API error in stream: {json.dumps(d['error'])[:400]}")
                 r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
                 r["usage"] = d.get("usage") or r["usage"]
                 for ch in d.get("choices") or []:
-                    if not isinstance(ch, dict): continue
+                    if ch is None: continue
+                    if not isinstance(ch, dict): raise ValueError(f"a choice of unexpected shape: {line[:200]}")
                     r["finish"] = ch.get("finish_reason") or r["finish"]
                     delta = ch.get("delta") or {}
                     r["text"] += delta.get("content") or ""
@@ -429,9 +443,14 @@ class Run:
         self.messages.append({"role": "assistant", "content": r["text"] or None,
                               **({"reasoning_details": r["reasoning"]} if r["reasoning"] else {}),
                               "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in r["calls"]]})
-        used, sizes = 0, []
+        wrap = (lambda x: json.dumps({"output": x}, ensure_ascii=False)) if self.reviewer["model"].startswith("google/") else (lambda x: x)
+        # Room is kept for a refusal of every call, so the round never passes its limit. Once a result did not fit, the
+        # round is full: the calls after it are refused before they run.
+        room = MAX_ROUND_CHARS - len(wrap(OVER_ROUND)) * len(r["calls"])
+        used, sizes, over = 0, [], False
         for c in r["calls"]:
             if refuse: result = REFUSED
+            elif over or used >= room: result = OVER_ROUND
             elif c["name"] not in ("read_file", "search", "list_dir"): result = f"error: unknown tool {c['name']}"
             else:
                 try:
@@ -443,10 +462,9 @@ class Run:
             # The Google route passes only the first JSON object found in a tool result's text (measured 07/12/2026: a test
             # output holding "{...}" reached Gemini 4 Neon as that object alone). Wrapped in an object of its own, the
             # whole text reaches it. The other route gets the text as it is, as measured.
-            wrap = (lambda x: json.dumps({"output": x}, ensure_ascii=False)) if self.reviewer["model"].startswith("google/") else (lambda x: x)
             content = wrap(result)
             # The round's limit counts what is sent, and is checked before a result is added, never after.
-            if used + len(content) > MAX_ROUND_CHARS: result = OVER_ROUND; content = wrap(result)
+            if result not in (REFUSED, OVER_ROUND) and used + len(content) > room: result = OVER_ROUND; content = wrap(result); over = True
             used += len(content); sizes.append((c["name"], len(content)))
             self.messages.append({"role": "tool", "tool_call_id": c["id"], "content": content})
         self.write_log({"results": sizes})
@@ -485,10 +503,10 @@ class Run:
 
 def closing(text):
     """The three closing lines: (format, verdict, findings, preexisting). They must be the text's last three lines, one
-    after the other, exactly as asked (only spaces at the end of a line are ignored), or the format is "bad". The format
+    after the other, exactly as asked, with nothing after them but one line break, or the format is "bad". The format
     is "ok" only when the verdict is the one of item 1 ("1. Veredito: ...") and agrees with the count of findings
     (CHANGES with at least 1, READY and CONFERIR with 0); otherwise it is "incoherent"."""
-    tail = [l.rstrip() for l in text.rstrip().split("\n")][-3:]
+    tail = (text[:-1] if text.endswith("\n") else text).split("\n")[-3:]
     m = [re.fullmatch(p, l) for p, l in zip(CLOSING, tail)] if len(tail) == 3 else [None]
     if not all(m): return "bad", None, None, None
     verdict, found = m[0].group(1), int(m[1].group(1))
@@ -521,6 +539,7 @@ def main(argv=None):
         git(args.repo, "cat-file", "-e", getattr(args, name) + "^{commit}")
     if os.path.lexists(args.out): raise SystemExit(f"{args.out} already exists: every run gets a folder of its own")
     canned = json.load(open(args.rehearsal, encoding="utf-8")) if args.rehearsal else None
+    urllib.request.install_opener(urllib.request.build_opener(NoRedirect))
     os.makedirs(args.out)
     root = os.path.join(args.out, "trees")
     make_trees(args.repo, args.head, args.base, root)
@@ -568,4 +587,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The bytes are read once, hashed and compiled from that same copy, and main() runs from it.
+    source = open(os.path.abspath(__file__), "rb").read()
+    space = {"__name__": "review_program", "__file__": __file__, "PROGRAM_BYTES": source}
+    exec(compile(source, os.path.abspath(__file__), "exec"), space)
+    sys.exit(space["main"]())

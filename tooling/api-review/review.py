@@ -84,6 +84,15 @@ def received(r):
     return bool(r["text"].strip() or r["calls"] or r["reasoning"])
 
 
+def field(obj, key, *types):
+    """obj[key], which must be missing, null or of one of these types; any other shape is a reply that is not what it
+    should be, so the stream is cut and the reply does not count."""
+    v = obj.get(key)
+    if v is not None and (not isinstance(v, types) or (isinstance(v, bool) and bool not in types)):
+        raise ValueError(f"the field {key} has an unexpected shape: {json.dumps(v)[:100]}")
+    return v
+
+
 def empty(r):
     """Whether a reply that arrived whole brings neither text nor a tool call."""
     return not (r["text"].strip() or r["calls"])
@@ -180,7 +189,8 @@ class Tools:
         # A path that leaves the folder (resolved links included) starts with "..", so it is refused here too.
         if rel.split("/")[0] not in TREES: raise ValueError("paths start with head/ or base/, inside this folder")
         # A link never leads from one copy into the other, so what a head/ path shows is always the PR's code.
-        if rel.split("/")[0] != os.path.normpath(str(path)).replace(os.sep, "/").split("/")[0]:
+        # The copy asked for is the path's first part as written, before ".." is resolved.
+        if rel.split("/")[0] != str(path).split("/")[0]:
             raise ValueError("this path leads by a link into the other copy; read that copy's path instead")
         if ".git" in rel.split("/") or "node_modules" in rel.split("/"): raise ValueError("path not allowed")
         return p
@@ -267,14 +277,17 @@ class Tools:
         names = sorted(n + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
                        for n in os.listdir(p) if n not in (".git", "node_modules"))
         if contains: names = [n for n in names if str(contains).lower() in n.lower()]
-        # A page holds 800 entries at most, and fewer when their names would pass one result's limit.
-        s, page, used = max(1, int(start or 1)), [], 0
-        for n in names[s - 1:s - 1 + 800]:
-            if used + len(n) + 1 > MAX_TOOL_CHARS - 1_000: break
-            page.append(n); used += len(n) + 1
-        head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains '{contains}'" if contains else "")
-        more = "" if s - 1 + len(page) >= len(names) else f"\n[more entries: call again with start={s + len(page)}, or pass contains to filter by name]"
-        return head + "\n" + "\n".join(page) + more
+        s = max(1, int(start or 1))
+
+        def page_of(page):
+            head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains '{contains}'" if contains else "")
+            more = "" if s - 1 + len(page) >= len(names) else f"\n[more entries: call again with start={s + len(page)}, or pass contains to filter by name]"
+            return head + "\n" + "\n".join(page) + more
+        # A page holds 800 entries at most, and fewer when the whole result, its first and last lines included, would
+        # pass one result's limit.
+        page = names[s - 1:s - 1 + 800]
+        while len(page) > 1 and len(page_of(page)) > MAX_TOOL_CHARS: page = page[:-max(1, (len(page_of(page)) - MAX_TOOL_CHARS) // 300)]
+        return page_of(page)
 
 
 DECLS = [
@@ -326,23 +339,24 @@ def api_call(reviewer, messages, tool_choice=None):
                 d = json.loads(line[5:])
                 if d is None: continue   # a null piece brings nothing
                 if not isinstance(d, dict): raise ValueError(f"a piece of unexpected shape: {line[:200]}")
-                r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
-                r["usage"] = d.get("usage") or r["usage"]
+                # Every field the program reads is checked for its shape, so nothing of an unexpected shape is ever skipped.
+                r["served"] = field(d, "model", str) or r["served"]; r["provider"] = field(d, "provider", str) or r["provider"]
+                r["gen"] = field(d, "id", str) or r["gen"]; r["usage"] = field(d, "usage", dict) or r["usage"]
                 if "error" in d:
                     # Once the stream began, the call may have been billed: an error in it is a cut stream, recorded with
                     # the identifier and the cost that came with it.
                     raise StreamCut(finish_reply(), f"API error in stream: {json.dumps(d['error'])[:400]}")
-                for ch in d.get("choices") or []:
+                for ch in field(d, "choices", list) or []:
                     if ch is None: continue
                     if not isinstance(ch, dict): raise ValueError(f"a choice of unexpected shape: {line[:200]}")
-                    r["finish"] = ch.get("finish_reason") or r["finish"]
-                    delta = ch.get("delta") or {}
-                    r["text"] += delta.get("content") or ""
+                    r["finish"] = field(ch, "finish_reason", str) or r["finish"]
+                    delta = field(ch, "delta", dict) or {}
+                    r["text"] += field(delta, "content", str) or ""
                     # The turn's reasoning blocks arrive in pieces; they go back unchanged with the turn's tool calls.
                     # Pieces of one block share its index; a piece of another type or id under the same index starts a
                     # new block, so two blocks are never merged.
-                    for rd in delta.get("reasoning_details") or []:
-                        idx = 0 if rd.get("index") is None else rd["index"]
+                    for rd in field(delta, "reasoning_details", list) or []:
+                        idx = field(rd, "index", int) or 0
                         blk = blocks[current[idx]] if idx in current else None
                         if blk is None or any(rd.get(k) is not None and blk.get(k) is not None and rd[k] != blk[k] for k in ("type", "id")):
                             blocks.append({}); current[idx] = len(blocks) - 1; blk = blocks[-1]
@@ -351,8 +365,8 @@ def api_call(reviewer, messages, tool_choice=None):
                             elif v is not None or k not in blk: blk[k] = v
                     # A tool call arrives in pieces too. Pieces of one call share its index; a piece that brings another
                     # id under the same index starts a new call, which takes over that index for the pieces that follow.
-                    for tc in delta.get("tool_calls") or []:
-                        idx, tid = tc.get("index"), tc.get("id")
+                    for tc in field(delta, "tool_calls", list) or []:
+                        idx, tid = field(tc, "index", int), field(tc, "id", str)
                         if idx is None: key = order[-1] if (order and not tid) else ("noindex", len(order))
                         else:
                             key = active.get(idx)
@@ -361,9 +375,9 @@ def api_call(reviewer, messages, tool_choice=None):
                         if key not in slots: slots[key] = {"id": "", "name": "", "args": ""}; order.append(key)
                         slot = slots[key]
                         slot["id"] = tid or slot["id"]
-                        fn = tc.get("function") or {}
-                        slot["name"] = fn.get("name") or slot["name"]
-                        slot["args"] += fn.get("arguments") or ""
+                        fn = field(tc, "function", dict) or {}
+                        slot["name"] = field(fn, "name", str) or slot["name"]
+                        slot["args"] += field(fn, "arguments", str) or ""
     except StreamCut:
         raise
     except BaseException as e:
@@ -398,6 +412,7 @@ class Run:
         self.generations, self.retries, self.messages, self.served, self.providers = [], 0, [], set(), set()
         self.turn, self.forced, self.api_calls = 0, False, 0
         self.final, self.finish, self.length_cut, self.cost_unknown, self.cut_replies = "", None, False, False, []
+        self.finishes = []   # how each reply that arrived whole ended
         self.waits = [0] * len(WAITS) if canned is not None else WAITS
         self.log = open(os.path.join(out, "log.jsonl"), "w", encoding="utf-8")
 
@@ -421,6 +436,7 @@ class Run:
         """Counts one reply that arrived whole. Without its cost the spending cap cannot be applied, so the run stops;
         the reply is kept in the conversation and, if it has text, as the answer, so no finding it brought is lost."""
         usage, cost = self.count(r)
+        self.finishes.append(r["finish"])
         if r["finish"] == "length": self.length_cut = True
         self.write_log({"turn": turn, "gen": r["gen"], "served": r["served"], "provider": r["provider"], "usage": usage,
                         "finish": r["finish"], "tool_choice": tool_choice, "note": note,
@@ -562,13 +578,15 @@ def closing(text):
     return ("ok" if agree else "incoherent"), verdict, found, int(m[2].group(1))
 
 
-def may_count(ended, fmt, verdict, rehearsal, finish):
+def may_count(ended, fmt, verdict, rehearsal, finishes):
     """Whether the run may count as the reviewer's complete review (RA (c)), as far as the program can tell: a real run
-    that ended by itself, with no reply cut by the token limit, an answer that ended as a whole answer does ("stop": not
-    cut by a content filter or an error), its closing lines in the asked form and READY or CHANGES.
+    that ended by itself, with no reply cut by the token limit, every reply ended as a whole reply does ("tool_calls", and
+    "stop" for the answer: none cut by a content filter or an error, the answer's included), its closing lines in the
+    asked form and READY or CHANGES.
     A CHANGES whose text says something the diff touches was left unchecked does not count either; that is read in the
     text by whoever enqueues, not decided here. A run that does not count still keeps its findings."""
-    return not rehearsal and ended == "natural" and finish == "stop" and fmt == "ok" and verdict in ("READY", "CHANGES")
+    whole = bool(finishes) and finishes[-1] == "stop" and all(f in ("stop", "tool_calls") for f in finishes)
+    return not rehearsal and ended == "natural" and whole and fmt == "ok" and verdict in ("READY", "CHANGES")
 
 
 def main(argv=None):
@@ -626,7 +644,7 @@ def main(argv=None):
                   "api_calls": run.api_calls, "ended": ended, "failure": failure, "finish": run.finish, "length_cut": run.length_cut,
                   "forced_conclusion": run.forced, "retries": run.retries, "secs": int(time.time() - start),
                   "format": fmt, "verdict": verdict, "findings": found, "preexisting": pre,
-                  "may_count": may_count(ended, fmt, verdict, rehearsal, run.finish),
+                  "may_count": may_count(ended, fmt, verdict, rehearsal, run.finishes), "finishes": run.finishes,
                   "answer_sha256": sha256(run.final) if run.final else None, "request_sha256": sha256(request),
                   "program_sha256": PROGRAM_SHA256, "program_changed": changed,
                   "rehearsal": rehearsal, "generations": run.generations, "cost_known": not run.cost_unknown,

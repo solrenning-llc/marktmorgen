@@ -1593,9 +1593,9 @@ class Chunks:
     def close(self): self.closed = True
 # The lines are split by "\r\n", "\n" and "\r" as they arrive, so lines that end with "\r" alone, many of them, are read
 # with their ID and cost, and the reading never waits past the [DONE] (#5575 A3, GPT-6.1 Terra 3, kept open).
-many = [ev(id="g", usage={"cost": 0.25}).replace(b"\n", b"\r")] + [b": " + b"k" * 100 + b"\r"] * 45_000 + [b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\r\rdata: [DONE]\r\r']
+cr_lines = [ev(id="g", usage={"cost": 0.25}).replace(b"\n", b"\r")] + [b": " + b"k" * 100 + b"\r"] * 45_000 + [b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\r\rdata: [DONE]\r\r']
 check("more than 4 MiB of lines that end with \\r alone are read whole, with the ID and the cost, by readline and by read1",
-      [(lambda r: (r["text"], r["gen"], r["usage"]))(parse(reply)) for reply in (Lines(many), Chunks([b"".join(many)]))], [("ok", "g", {"cost": 0.25})] * 2)
+      [(lambda r: (r["text"], r["gen"], r["usage"]))(parse(reply)) for reply in (Lines(cr_lines), Chunks([b"".join(cr_lines)]))], [("ok", "g", {"cost": 0.25})] * 2)
 waits = Chunks(sse(text="ok") [:-1] + [b"data: [DONE]\r\r", AssertionError("read after the [DONE]")])
 check("read1 is asked for at most READ_BYTES, and the reading stops at a [DONE] whose lines end with \\r, without another read",
       (parse(waits)["text"], max(waits.asked), waits.closed), ("ok", review.READ_BYTES, True))

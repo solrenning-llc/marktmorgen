@@ -1391,6 +1391,52 @@ check("an error whose body cannot be read is still told apart, and each such err
       (["Transient: HTTP 503: (the body of the er", "Permanent: HTTP 400: (the body of the er"], [True, True]))
 # Every code that is not a 4xx other than 408 and 429 may pass later, as in the stream (#5572 A7, Gemini 4 Neon 4).
 check("an HTTP 302 or 304 is Transient", [http_outcome(http_error(c)) for c in (302, 304)], ["Transient: HTTP 302: detail", "Transient: HTTP 304: detail"])
+# The findings of #5572's conferences (0107783cdd).
+# What is kept is counted before it is kept, so what goes with an error never passes the cap, also on an error line
+# (#5572 A5, GPT-6.1 Terra 4, kept open in the conference).
+def error_with(lines):
+    try: review.parse_stream(lines); return None
+    except (review.Permanent, review.Transient) as e: return e
+e1 = error_with([ev(id="g", usage={"cost": 0.3}, choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}"} for i in range(25_000)]}}], error={"code": 402, "message": "credit"})])
+e2 = error_with([ev(choices=[{"delta": {"content": "x" * 1_500_000}}])] * 2 + [DONE])
+check("what goes with an error stays within the cap: the calls of a 402 line, and a text piece that would pass it, are not all kept",
+      (type(e1).__name__, e1.partial["usage"].get("cost"), len(e1.partial["calls"]) <= review.MAX_REPLY_CHARS // review.NEW_PART, type(e2).__name__, len(e2.partial["text"])),
+      ("Permanent", 0.3, True, "Transient", 1_500_000))
+# Each field of a line is read on its own: one that cannot be read never stops the cost of its line from being kept
+# (#5572 A11, GPT-6.1 Terra N5).
+check("a model sent as a list keeps the cost of its line: on a 402 line the 402 decides, on another line the line is refused",
+      (partial_of([ev(id="g", model=["bad"], usage={"cost": 0.3}, error={"code": 402, "message": "credit"})]), partial_of([ev(id="g", model=["bad"], usage={"cost": 0.3}), DONE])),
+      (("Permanent", "g", 0.3, None, True), ("Transient", "g", 0.3, None, True)))
+# A failure to close the reply changes neither what was read nor the error the reading ended with (#5572 A12, GPT-6.1
+# Terra N6 and Gemini 4 Neon N2).
+class BadClose(FakeResponse):
+    def __init__(self, data, fail): super().__init__(data); self.fail = fail
+    def close(self):
+        super().close()
+        if self.fail: fail, self.fail = self.fail, None; raise fail
+def through_http(data, fail):
+    real = review.urllib.request.urlopen
+    review.urllib.request.urlopen = lambda req, timeout: BadClose(data, fail)
+    try: return (review.parse_stream(review.http_lines({"model": "m"}))["text"],)
+    except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["usage"].get("cost"))
+    finally: review.urllib.request.urlopen = real
+check("a reply whose connection fails to close is still read, and a 402 stays permanent with its cost",
+      [through_http(data, fail) for data in (b"".join(sse(text="ok")), ev(id="g", usage={"cost": 0.3}, error={"code": 402, "message": "credit"}))
+       for fail in (ConnectionResetError("reset while closing"), review.http.client.IncompleteRead(b""))],
+      [("ok",), ("ok",), ("Permanent", 0.3), ("Permanent", 0.3)])
+# A field sent again in each piece replaces itself, so it is counted once, at its latest size (#5572 A13, GPT-6.1 Terra
+# N7 and Gemini 4 Neon N3).
+r1 = review.parse_stream([ev(id="g", usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01})] * 60_000 + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}]), DONE])
+r2 = review.parse_stream([ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "format": "f", "id": "rid", "text": "abcd"}]}}])] * 25_000
+                         + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
+check("a usage repeated in 60,000 pieces, and a reasoning block whose fields repeat in 25,000 pieces, are read",
+      (r1["usage"], len(r2["reasoning"]), len(r2["reasoning"][0]["text"])), ({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}, 1, 100_000))
+# Each reasoning block begun is counted, so many small blocks are bounded too (#5572 A14, GPT-6.1 Terra N8): 25,000
+# blocks of one character keep about 275,000 characters of fields, under the cap, and pass it only by what each block
+# begun is counted.
+check("25,000 small reasoning blocks, each on its own line, are refused",
+      stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": i, "text": "a"}]}}]) for i in range(25_000)] + [DONE]),
+      f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters")
 check("the request goes to the API with \"Bearer placeholder\": no key is ever in the program (RA (d))",
       (seen[0][0], seen[0][1]["Authorization"], seen[0][2], seen[0][3]), ("https://openrouter.ai/api/v1/chat/completions", "Bearer placeholder", {"model": "m"}, 1800))
 check("a line of the reply longer than the cap reaches parse_stream cut at the cap plus one, and parse_stream refuses it",

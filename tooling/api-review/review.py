@@ -11,7 +11,8 @@ its streamed reply. The run of one reviewer (its turns, its caps and its record)
 file. README.md lists what these parts guarantee and what
 they do not.
 """
-import codecs, decimal, hashlib, http.client, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, decimal, hashlib, http.client, io, itertools, json, math, os, re, resource, shutil, socket, subprocess, tempfile
+import threading, time
 import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
@@ -956,16 +957,83 @@ def permanent(code):
 
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
-CALL_SECONDS = 1800              # the longest wait for the reply of one call, and for each read of it
+CALL_SECONDS = 1800              # the longest one call may take, from its connection to the last read of its reply
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     """A redirect is never followed: it would send the call, as a GET without its body, to another address. Its 3xx is
-    raised as the HTTPError it is, and open_reply makes it Transient."""
+    raised as the HTTPError it is, and open_reply makes it Transient. Its Location is never read, so one that cannot be
+    parsed raises nothing of its own (#5579 A2, Gemini 4 Neon 1)."""
     def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+    def http_error_302(self, req, fp, code, msg, headers): return None
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
-OPENER = urllib.request.build_opener(NoRedirect)   # the network's proxy settings, with no redirect followed
+def time_left(end):
+    """The seconds left before end (a time.monotonic), or a TimeoutError once it has passed."""
+    left = end - time.monotonic()
+    if left <= 0: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
+    return left
+
+
+class EndSocket(socket.socket):
+    """The socket of a connection while it is made: the connect, each read of a proxy's tunnel and the TLS handshake,
+    which takes its timeout from gettimeout, each wait only the time left before the call's end."""
+    end = None
+    def gettimeout(self): return super().gettimeout() if self.end is None else time_left(self.end)
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        self.settimeout(time_left(self.end)); return super().recv_into(buffer, nbytes, flags)
+    def recv(self, bufsize, flags=0):
+        self.settimeout(time_left(self.end)); return super().recv(bufsize, flags)
+
+
+class EndReads:
+    """The socket of a connection once it is made, whose every read waits only the time left before the call's end, so
+    the headers, an error's body and the stream all end by then however slowly they arrive (#5579 A1, GPT-6.1 Terra 1).
+    Everything else is the socket's own."""
+    def __init__(self, sock, end): self._sock, self._end = sock, end
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        self._sock.settimeout(time_left(self._end)); return self._sock.recv_into(buffer, nbytes, flags)
+    def recv(self, bufsize, flags=0):
+        self._sock.settimeout(time_left(self._end)); return self._sock.recv(bufsize, flags)
+    def makefile(self, mode="r", buffering=None, **kw):
+        if mode not in ("r", "rb"): return self._sock.makefile(mode, buffering, **kw)
+        self._sock._io_refs += 1
+        return io.BufferedReader(socket.SocketIO(self, "r"), io.DEFAULT_BUFFER_SIZE if buffering in (None, -1) else buffering)
+    def _decref_socketios(self): self._sock._decref_socketios()
+    def __getattr__(self, name): return getattr(self._sock, name)
+
+
+class Ends:
+    """A connection that ends by end (a time.monotonic): made on an EndSocket, then read through EndReads. Mixed into
+    HTTPSConnection for the API, and into HTTPConnection by the tests."""
+    def __init__(self, host, *args, end, **kw):
+        super().__init__(host, *args, **kw)
+        self.end, self._create_connection = end, self.end_socket
+    def end_socket(self, address, timeout=None, source_address=None):
+        made = socket.create_connection(address, time_left(self.end), source_address)
+        sock = EndSocket(made.family, made.type, made.proto, made.detach())
+        sock.end = self.end
+        return sock
+    def connect(self):
+        super().connect()
+        self.sock = EndReads(self.sock, self.end)
+
+
+class EndConnection(Ends, http.client.HTTPSConnection):
+    """The HTTPS connection of one call, which ends by its end."""
+
+
+class EndHTTPS(urllib.request.HTTPSHandler):
+    """HTTPS connections that end by the call's end (req.end, set by open_reply; CALL_SECONDS from now without it)."""
+    def https_open(self, req):
+        end = getattr(req, "end", None) or time.monotonic() + CALL_SECONDS
+        kw = {"context": self._context}
+        if hasattr(self, "_check_hostname"): kw["check_hostname"] = self._check_hostname
+        return self.do_open(lambda host, **a: EndConnection(host, end=end, **a), req, **kw)
+
+
+OPENER = urllib.request.build_opener(NoRedirect, EndHTTPS)   # the network's proxy settings, no redirect followed
 
 
 def open_reply(body):
@@ -973,9 +1041,11 @@ def open_reply(body):
     here: the request says "Bearer placeholder", and the network of the machine that runs the review adds the key (RA
     (d)). An HTTP error that the same call would only repeat (a 4xx other than 408 and 429, permanent) is Permanent; any
     other code (a 3xx too: no redirect is followed), and a call that could not be sent or answered (a dropped
-    connection, a timeout), are Transient. The error's own body, of which at most 600 bytes are read, is closed however
-    its reading ends, and a failure to read it never hides the code."""
+    connection, a timeout), are Transient. The whole call ends CALL_SECONDS after it begins: the connection, the wait for
+    the headers, an error's body and every read of the stream (EndHTTPS). The error's own body, of which at most 600
+    bytes are read, is closed however its reading ends, and a failure to read it never hides the code."""
     req = urllib.request.Request(API_URL, data=json.dumps(body).encode(), headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
+    req.end = time.monotonic() + CALL_SECONDS
     try:
         return OPENER.open(req, timeout=CALL_SECONDS)
     except urllib.error.HTTPError as e:

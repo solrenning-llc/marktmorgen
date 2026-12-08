@@ -2037,6 +2037,82 @@ def cut_outcome():
     finally: review.OPENER = real
 check("a reply cut while it is read is Transient, and keeps the ID and the cost that had arrived", cut_outcome(),
       ("the reply could not be read: ConnectionResetError: reset while reading", "g", 0.2))
+# A 3xx whose Location or URI cannot be parsed is still a Transient, and its body is closed: no redirect handler reads
+# it (#5579 A2, Gemini 4 Neon 1).
+import email, socket as socket_, threading as threading_, time as time_, urllib.response
+class ClosedHere(io.BytesIO):
+    def close(self): self.closed_here = True; super().close()
+def moved(code, header):
+    body = ClosedHere(b"moved")
+    class Moved(review.urllib.request.BaseHandler):
+        def https_open(self, req):
+            r = urllib.response.addinfourl(body, email.message_from_string(header + ": http://[::1/\n"), req.full_url, code)
+            r.msg = "Moved"
+            return r
+    o = review.urllib.request.OpenerDirector()
+    for h in (review.NoRedirect(), Moved(), review.urllib.request.HTTPErrorProcessor(), review.urllib.request.HTTPDefaultErrorHandler()): o.add_handler(h)
+    real, review.OPENER = review.OPENER, o
+    try:
+        try: review.open_reply({}); out = "read"
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.OPENER = real
+    return out, getattr(body, "closed_here", False)
+check("a 301, 302, 303, 307 or 308 whose Location or URI cannot be parsed is Transient, and its body is closed",
+      [moved(c, h) for c in (301, 302, 303, 307, 308) for h in ("Location", "URI")],
+      [(f"Transient: HTTP {c}: moved", True) for c in (301, 302, 303, 307, 308) for h in ("Location", "URI")])
+# The whole call ends CALL_SECONDS after it begins, however slowly the reply arrives: the connection through a proxy's
+# tunnel, the wait for the headers, an error's body and the stream (#5579 A1, GPT-6.1 Terra 1). The tests run the same
+# connection over plain HTTP, against a local server that sends one byte every 20 ms for up to 4 seconds.
+class EndHTTP(review.urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(lambda host, **a: Plain(host, end=req.end, **a), req)
+class Plain(review.Ends, review.http.client.HTTPConnection): pass
+def drip(first, then=b"x"):
+    server = socket_.create_server(("127.0.0.1", 0))
+    def serve():
+        conn, _ = server.accept()
+        try:
+            conn.recv(65536); conn.sendall(first)
+            stop = time_.monotonic() + 4
+            while time_.monotonic() < stop: conn.sendall(then); time_.sleep(0.02)
+        except OSError: pass
+        finally: conn.close(); server.close()
+    threading_.Thread(target=serve, daemon=True).start()
+    return server.getsockname()[1]
+def timed_call(first, then=b"x", stream=False):
+    port = drip(first, then)
+    saved = review.OPENER, review.API_URL, review.CALL_SECONDS
+    review.OPENER, review.API_URL, review.CALL_SECONDS = review.urllib.request.build_opener(review.NoRedirect, EndHTTP), f"http://127.0.0.1:{port}/", 0.3
+    start = time_.monotonic()
+    try:
+        try: out = review.parse_stream(review.open_reply({})) if stream else review.open_reply({}); out = "read"
+        except Exception as e: out = type(e).__name__ + (": " + str(e) if "could not be read" in str(e) else "")
+    finally: review.OPENER, review.API_URL, review.CALL_SECONDS = saved
+    return out, 0.25 < time_.monotonic() - start < 2
+def tunnel_timed():
+    port = drip(b"HTTP/1.1 200 Connection established\r\nX-Slow: ", b"x")
+    conn = Plain("127.0.0.1", port, timeout=30, end=time_.monotonic() + 0.3)
+    conn.set_tunnel("api.example", 443)
+    start = time_.monotonic()
+    try: conn.connect(); out = "connected"
+    except Exception as e: out = type(e).__name__
+    finally: conn.close()
+    return out, 0.25 < time_.monotonic() - start < 2
+check("a call whose headers, error body, stream or proxy tunnel arrive one byte at a time ends after CALL_SECONDS",
+      (timed_call(b"HTTP/1.1 200 OK\r\nX-Slow: "),
+       timed_call(b"HTTP/1.1 503 Busy\r\nContent-Length: 100000\r\n\r\n"),
+       timed_call(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100000\r\n\r\n", b": slow\n", stream=True),
+       tunnel_timed()),
+      (("Transient", True), ("Transient: HTTP 503: (the body of the error could not be read)", True),
+       ("Transient: the reply could not be read: TimeoutError: timed out", True), ("TimeoutError", True)))
+def end_socket_timeouts():
+    with review.EndSocket() as plain, review.EndSocket() as ending:
+        ending.end = time_.monotonic() + 5
+        return 4 < ending.gettimeout() <= 5, plain.gettimeout()
+check("the API's connection is made and read within the time left, and an EndSocket gives the time left as its timeout",
+      ([type(h).__name__ for h in review.OPENER.handlers if isinstance(h, review.urllib.request.HTTPSHandler)], issubclass(review.EndConnection, review.Ends),
+       end_socket_timeouts()),
+      (["EndHTTPS"], True, (True, None)))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

@@ -7,11 +7,13 @@ writes trees/head and trees/base from each commit's tree (git ls-tree and git ca
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
 parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API.
-Sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in this same
+resolve looks up the address of the API within the deadline of a call (CALL_SECONDS). The connection of the call, its
+sending, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in this same
 file. README.md lists what these parts guarantee and what
 they do not.
 """
-import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, socket, subprocess, tempfile
+import threading, time
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -952,6 +954,40 @@ class Transient(Exception):
 def permanent(code):
     """An HTTP code that the same call would only repeat: a 4xx other than 408 and 429. Every other code may pass later."""
     return type(code) is int and 400 <= code < 500 and code not in (408, 429)
+
+
+CALL_SECONDS = 1800              # the longest one call may take, from the lookup of its address to the last read of its reply
+LOOKUPS = threading.BoundedSemaphore(8)   # address lookups that may still be running at once, a call's end passed or not
+
+
+def time_left(end):
+    """The seconds left before end (a time.monotonic), or a TimeoutError once it has passed."""
+    left = end - time.monotonic()
+    if left <= 0: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
+    return left
+
+
+def resolve(host, port, end):
+    """The addresses of host, looked up in a thread of its own so that the lookup too ends by end: the system's lookup
+    takes no timeout (#5579 A1, GPT-6.1 Terra 1). A lookup still running at end is left to finish on its own, and at
+    most LOOKUPS of them run at once: past that, or when its thread cannot start, the connection fails with an OSError,
+    as one that cannot be made, so no number of calls can exhaust the threads (#5579 A9, GPT-6.1 Terra N21)."""
+    time_left(end)   # a call already past its end takes no place (#5584 A9)
+    if not LOOKUPS.acquire(blocking=False): raise OSError("too many lookups of an address are still running")
+    found = {}
+    def look():
+        try: found["addresses"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except Exception as e: found["error"] = e
+        finally: LOOKUPS.release()
+    lookup = threading.Thread(target=look, daemon=True)
+    try: lookup.start()
+    except RuntimeError as e:
+        LOOKUPS.release()
+        raise OSError(f"the lookup of the address could not start: {e}") from None
+    lookup.join(time_left(end))
+    if lookup.is_alive(): raise TimeoutError(f"the address of {host} was not found within {CALL_SECONDS} seconds")
+    if "error" in found: raise found["error"]
+    return found["addresses"]
 
 
 def parse_stream(reply):

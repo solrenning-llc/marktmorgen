@@ -1952,6 +1952,87 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
                       ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 5}}]}}]),
                       ev(id="g", error={"code": 402, "message": "credit"}, choices=[{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "C"}}]}}]))),
       (["Transient: the text of a reasoning block is not text"] * 2, ([], [("c", "A")])))
+# The lookup of the address of a call ends by the call's end, a lookup still running after it is left to finish on its
+# own, and at most LOOKUPS of those run at once (#5579 A1, A9; #5584 A9). A call ends 0.3 s after it begins; a lookup
+# that times out is seen to end between 0.25 s and 6 s, while the slow lookup holds for 10 s, which the system's own
+# lookup, with no timeout, would wait for (#5584 A6).
+import socket as socket_, threading as threading_, time as time_
+def resolved(fail=None, slow=False):
+    """resolve for a call that ends in 0.3 s (5 s when the lookup is quick), with the system's lookup failing with fail,
+    or held 10 s when slow; gives what it returned or raised, and whether a slow one ended within the window."""
+    real, gate = socket_.getaddrinfo, threading_.Event()
+    def look(*a, **kw):
+        if slow: gate.wait(10)
+        if fail: raise fail
+        return real(*a, **kw)
+    socket_.getaddrinfo = look
+    start = time_.monotonic()
+    try:
+        try: out = [w[4][0] for w in review.resolve("127.0.0.1", 80, start + (0.3 if slow else 5))][:1]
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+        return out, 0.25 < time_.monotonic() - start < 6 if slow else None
+    finally: socket_.getaddrinfo = real; gate.set()
+check("a lookup gives the addresses, raises the system's error, and one that takes too long ends at the call's end",
+      (resolved(), resolved(fail=socket_.gaierror(-2, "Name or service not known")), resolved(slow=True)),
+      ((["127.0.0.1"], None), ("gaierror: [Errno -2] Name or service not known", None),
+       (f"TimeoutError: the address of 127.0.0.1 was not found within {review.CALL_SECONDS} seconds", True)))
+def lookups_free():
+    """Waits up to 10 s for every lookup to end, and gives how many may start."""
+    stop = time_.monotonic() + 10
+    while review.LOOKUPS._value < review.LOOKUPS._initial_value and time_.monotonic() < stop: time_.sleep(0.05)
+    return review.LOOKUPS._value
+def lookups_bounded():
+    """Waits for the lookups of the tests above to end, fills them with ones that never end, sees the next call, whose
+    end is 2 s away, refused at once, then lets them end."""
+    lookups_free()
+    gate, real_look = threading_.Event(), socket_.getaddrinfo
+    def stuck_look(*a, **kw): gate.wait(10); return real_look(*a, **kw)
+    socket_.getaddrinfo = stuck_look
+    outs = []
+    try:
+        for n in range(9):
+            start = time_.monotonic()
+            try: review.resolve("127.0.0.1", 80, time_.monotonic() + (2 if n == 8 else 0.05)); outs.append("found")
+            except Exception as e: outs.append((type(e).__name__, time_.monotonic() - start < 1))
+    finally:
+        socket_.getaddrinfo = real_look; gate.set()
+    stop = time_.monotonic() + 5
+    while time_.monotonic() < stop:
+        try: return outs, bool(review.resolve("127.0.0.1", 80, time_.monotonic() + 1)), lookups_free()
+        except OSError: time_.sleep(0.05)
+    return outs, False, lookups_free()
+check("lookups still running after their call's end are at most LOOKUPS, past which a call fails at once, and they free"
+      " their place when they end", lookups_bounded(),
+      ([("TimeoutError", True)] * 8 + [("OSError", True)], True, 8))
+def past_end_lookup():
+    """A lookup for a call already past its end, with a place free and with none: no lookup runs, no place is taken."""
+    lookups_free()
+    looked, real_look = [], socket_.getaddrinfo
+    socket_.getaddrinfo = lambda *a, **kw: looked.append(a) or real_look(*a, **kw)
+    outs = []
+    try:
+        for full in (False, True):
+            taken = review.LOOKUPS._initial_value if full else 0
+            for _ in range(taken): review.LOOKUPS.acquire()
+            try: review.resolve("127.0.0.1", 80, time_.monotonic() - 1); outs.append("found")
+            except Exception as e: outs.append(type(e).__name__)
+            finally:
+                for _ in range(taken): review.LOOKUPS.release()
+    finally: socket_.getaddrinfo = real_look
+    return outs, len(looked), lookups_free()
+check("a call already past its end fails with TimeoutError before it takes a place or starts a lookup (#5584 A9)",
+      past_end_lookup(), (["TimeoutError", "TimeoutError"], 0, 8))
+def thread_refused():
+    class NoThread(threading_.Thread):
+        def start(self): raise RuntimeError("can't start new thread")
+    real, review.threading.Thread = review.threading.Thread, NoThread
+    try:
+        try: review.resolve("127.0.0.1", 80, time_.monotonic() + 1); out = "found"
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.threading.Thread = real
+    return out, bool(review.resolve("127.0.0.1", 80, time_.monotonic() + 1))
+check("a lookup whose thread cannot start fails as an OSError and frees its place", thread_refused(),
+      ("OSError: the lookup of the address could not start: can't start new thread", True))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

@@ -11,6 +11,8 @@
  *     the goal, the time, the cost and whether more money is needed, where the danger is and where it is not, whether
  *     it is concretely the technically most correct, and whether it is the cheapest that keeps the quality;
  *   - its precedence over the narrower list before it, the two lines of the section's start and the closing sentence.
+ *   - the later requests of 06 and 07/12/2026: whether the agent waits on the owner, the business line said as
+ *     whether the recommendation is or is not the best, and dates and hours in Fortaleza time, said as such.
  * Reads the file as it is; no network.
  */
 import { createHash } from "node:crypto";
@@ -25,7 +27,7 @@ const rn = start < 0 ? "" : agents.slice(start, end < 0 ? undefined : end);
 part("RN: the section, pinned");
 is("it exists once", agents.split("\n## RN — ").length, 2);
 is("its SHA-256 is the one kept here (a change to the section changes this line in the same PR)",
-  createHash("sha256").update(rn).digest("hex"), "ce5a20949496d6a7069c45d3b597123764ae8416baba8d226e0e3d093737b5af");
+  createHash("sha256").update(rn).digest("hex"), "db6b545eaf341713e8806621320638ba45f263f9f22cf0caadb4b4e7efb24503");
 
 part("RN: what the pin holds, said one by one");
 is("the recommendation and the business view",
@@ -43,6 +45,11 @@ const block = [
 is("the reach, followed by every line he asked for", rn.includes(block), true);
 is("the precedence over the narrower list before it",
   rn.includes("Onde divergir da lista, vale este pedido, que é posterior (Pedidos repetidos, passo 3 (b))."), true);
+is("the later requests: waiting on the owner, the business line said as yes or no, and Fortaleza time",
+  [rn.includes("\"Sempre diga EXPRESSAMENTE se está esperando uma resposta ou autorização minha\""),
+   rn.includes("\"eu já disse antes. nao use 'o mesmo'. fala claramente se é ou nao o melhor\""),
+   rn.includes("\"Hoje é 07/12/2026. Sempre fale comigo no horário de fortaleza.\""),
+   rn.includes("cada hora dada ao dono traz ao lado \"(horário de Fortaleza)\"")], [true, true, true, true]);
 is("the closing sentence", rn.trim().endsWith("Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo."), true);
 
 done();

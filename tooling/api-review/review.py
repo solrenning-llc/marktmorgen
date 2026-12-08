@@ -985,8 +985,7 @@ class Watch:
     One mechanism for every path, instead of each method of the socket and of its files wrapped one by one, which always
     left one out (#5584 A2, A12 and A13). Bytes that had already arrived and wait in a buffer may still be read after the
     end: they hold the call no longer. Once the reply is open, the shutdown ends its reading as the end of the
-    connection would: telling that end from the server's (a reply read to the close of its connection would read as
-    whole) is the reading's, in the next PR; nothing reads a reply of this connection yet. It holds a duplicate of the
+    connection would, and the reading tells that end from the server's (stream_lines). It holds a duplicate of the
     socket, so the shutdown reaches the socket after TLS has taken it over, and lets it go when the reply is closed, when
     the call fails, or at the end, whichever comes first. A timer that cannot start fails the call with an OSError, as a
     connection that cannot be made."""
@@ -1084,7 +1083,8 @@ def ending_open(handler, req, connection, **kw):
     the watch, whatever it fails with, and one that ends by its deadline fails with TimeoutError, never with the URLError or the dropped
     connection that urllib would show (#5584 A3), and so does one that opened past the end or whose watch fired while
     it opened. A call whose end has already passed fails at once, with no watch and no lookup (#5586 A1 and A2). The
-    reply cancels the watch when it is closed."""
+    reply cancels the watch when it is closed, and carries it (reply.watch), so that its reading can tell an end of the
+    file made by the shutdown from the server's (stream_lines, #5586 A5)."""
     end = getattr(req, "end", None)
     if end is None: end = time.monotonic() + CALL_SECONDS
     time_left(end)
@@ -1105,7 +1105,7 @@ def ending_open(handler, req, connection, **kw):
     def closed():
         try: close()
         finally: watch.cancel()
-    reply.close = closed
+    reply.close, reply.watch = closed, watch
     return reply
 
 
@@ -1242,7 +1242,12 @@ def stream_lines(reply):
     their ends, are counted one at a time as they are given, so every line that fits in MAX_STREAM_BYTES is given before
     the cap is raised, and the bytes after the [DONE] are never counted. A failure of the reading is a Transient (a
     Permanent or Transient it raises is kept as it is), and it carries, as pending, what had arrived of the line it
-    cut."""
+    cut. After the call's watch fired (reply.watch), an end of the file may be the shutdown's, not the server's, so it
+    is a failure too, and a [DONE] it cut before its empty line never reads as the end of the reply (#5586 A5), unless
+    the reply has ended by its Content-Length, read whole: that reply is whole, and is read as it is, whenever it is
+    read (#5586 A8). A chunked reply is never taken as whole there: http.client takes an end of the file for the end of
+    a chunk's size and of the trailer, so a cut right after a size's first digit reads as its last chunk (#5586 A11).
+    A reply read to the close of its connection has nothing that tells the two ends apart."""
     read1 = getattr(reply, "read1", None)
     if read1 is None: raise Transient("the reply cannot be read: it has no read1")
     buf, total, after_cr = bytearray(), 0, False
@@ -1256,6 +1261,11 @@ def stream_lines(reply):
             cut.pending = bytes(buf)
             raise cut from None
         if not chunk:
+            watch = getattr(reply, "watch", None)
+            if watch is not None and watch.fired and getattr(reply, "length", None) != 0:
+                cut = Transient(f"the reply was cut at the call's end, after {CALL_SECONDS} seconds")
+                cut.pending = bytes(buf)
+                raise cut
             if buf: yield bytes(buf)
             return
         if after_cr and chunk[:1] == b"\n": chunk, total = chunk[1:], total + 1

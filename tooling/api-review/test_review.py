@@ -2401,6 +2401,53 @@ def interrupted_after_dup():
     return out
 check("a watch interrupted at the first line after duplicating the socket lets the duplicate go, even while its"
       " exception is kept (#5586 A4)", interrupted_after_dup(), ("KeyboardInterrupt", [-1]))
+def done_cut():
+    """A stream whose [DONE] arrives without its empty line, the server then silent: what parse_stream makes of the end
+    of the file the shutdown brings."""
+    port = drip(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: [DONE]", then=b"")
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=b"{}")
+    req.end = time_.monotonic() + 0.3
+    reply = opener(EndHTTP).open(req)
+    try: review.parse_stream(reply); out = "complete"
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: reply.close()
+    return out
+check("an end of the file brought by the shutdown is a cut, never the end of the reply: a [DONE] cut before its empty"
+      " line is not taken (#5586 A5)", done_cut(), f"Transient: the reply was cut at the call's end, after {review.CALL_SECONDS} seconds")
+def done_late(length):
+    """A stream that ends with a [DONE] without its empty line, sent whole with a Content-Length of length, the server
+    then silent, read only after the call's end: whole when length is the stream's own, cut when it is longer."""
+    body = b"data: [DONE]"
+    port = drip(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % length + body, then=b"")
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=b"{}")
+    req.end = time_.monotonic() + 0.3
+    reply = opener(EndHTTP).open(req)
+    stop = time_.monotonic() + 5
+    while not getattr(getattr(reply, "watch", None), "fired", True) and time_.monotonic() < stop: time_.sleep(0.01)
+    try: review.parse_stream(reply); out = "complete"
+    except Exception as e: out = type(e).__name__
+    finally: reply.close()
+    return out
+check("a reply that has ended by its Content-Length is whole, even read after the end; one cut short of it is not"
+      " (#5586 A8)", (done_late(12), done_late(100)), ("complete", "Transient"))
+def chunked_late(tail):
+    """A chunked stream whose one chunk holds a [DONE] without its empty line, followed by tail, the server then
+    silent, read only after the call's end."""
+    body = b"data: [DONE]"
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+    port = drip(head + b"%X\r\n" % len(body) + body + b"\r\n" + tail, then=b"")
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=b"{}")
+    req.end = time_.monotonic() + 0.3
+    reply = opener(EndHTTP).open(req)
+    stop = time_.monotonic() + 5
+    while not getattr(getattr(reply, "watch", None), "fired", True) and time_.monotonic() < stop: time_.sleep(0.01)
+    try: review.parse_stream(reply); out = "complete"
+    except Exception as e: out = type(e).__name__
+    finally: reply.close()
+    return out
+check("after the end, a chunked reply is never taken as whole: neither one cut right after the first digit of a size"
+      " nor one with its last chunk, since http.client reads the two alike (#5586 A11)",
+      (chunked_late(b"0"), chunked_late(b"0\r\n\r\n")), ("Transient", "Transient"))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

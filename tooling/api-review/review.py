@@ -1410,14 +1410,20 @@ def choices_read(d, r, st):
         # text (reasoning), kept apart for the record. Both are kept, and counted.
         thinking = piece(delta, "reasoning", str) or ""
         if thinking: count(st, len(thinking)); st["thinking"].append(thinking)
-        for rd in piece(delta, "reasoning_details", list) or []: reasoning_block(rd, st)
+        # A piece of the reasoning that is refused never stops the tool calls of its event from being read: its failure
+        # is raised once they are read (#5581 A2, GPT-6.1 Terra N2).
+        bad = None
+        try:
+            for rd in piece(delta, "reasoning_details", list) or []: reasoning_block(rd, st)
+        except Transient as e: bad = e
         for tc in piece(delta, "tool_calls", list) or []: tool_call(tc, st)
+        if bad: raise bad
 
 
 def reasoning_block(rd, st):
     """A piece of a reasoning block (its text, its summary or the provider's opaque data), joined to the block its index
     began: the pieces of one block share its index, and the blocks are kept in the order they began. A piece whose
-    fields are all null brings nothing and is skipped, with nothing counted. A piece is kept whole or not at all: it is
+    fields are all null brings nothing and is skipped, with nothing counted, also once the reasoning is shut. A piece is kept whole or not at all: it is
     checked whole, and counted whole against the cap, before anything of it is kept. A piece with no index, with a type
     or an id other than the one its block already has, or with a field that is not of its kind or that carries half of a
     character, is refused, never placed by a guess. Once a piece is refused, for any reason (the cap included), or
@@ -1428,6 +1434,7 @@ def reasoning_block(rd, st):
     index is a whole number, counted by its digits as it is kept; the type and the id are text; text, summary and data
     arrive in pieces, joined in order and checked at the end (whole_unicode); every other field replaces its earlier
     value, counted once at its latest size. A field sent as null is skipped."""
+    if isinstance(rd, dict) and all(v is None for v in rd.values()): return
     if st["reasoning_shut"]: raise Transient("a piece of a reasoning block comes after one that was refused")
     try: reasoning_piece(rd, st)
     except Transient: st["reasoning_shut"] = True; raise
@@ -1436,7 +1443,6 @@ def reasoning_block(rd, st):
 def reasoning_piece(rd, st):
     """One piece of the reasoning, for reasoning_block: checked whole and counted whole, then kept."""
     if not isinstance(rd, dict): raise Transient("a reasoning block of the reply is not a JSON object")
-    if all(v is None for v in rd.values()): return
     idx = rd.get("index")
     if type(idx) is not int: raise Transient("a piece of a reasoning block has no index, or one that is not a whole number")
     slot = st["by_block"].get(idx)

@@ -1925,6 +1925,19 @@ check("after anything that may leave a piece of the reasoning unread, no later p
 check("a field that fails beside choices read whole leaves the reasoning open, since no piece of it was left unread",
       reasoning_partial(first_piece, ev(model=["m"], choices=[{"delta": {"reasoning_details": piece_b}}]), later),
       ("Permanent", [{"index": 0, "type": "t", "text": "ABC"}, {"index": 1, "type": "t", "text": "b"}]))
+# A piece of the reasoning refused after it is shut never stops the tool calls of its event from being read, and a
+# piece with every field null is still skipped (#5581 A2, GPT-6.1 Terra N2).
+def calls_partial(*events):
+    try: parse(list(events)); return None
+    except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["reasoning"], [(c["id"], c["args"]) for c in e.partial["calls"]])
+call_start = ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "t", "text": "A"}],
+                                             "tool_calls": [{"index": 0, "id": "c", "type": "function", "function": {"name": "f", "arguments": '{"x":'}}]}}])
+call_end = {"index": 0, "function": {"arguments": "1}"}}
+check("after the reasoning is shut, the error event's tool calls are read whole, beside an empty piece or a refused one",
+      [calls_partial(call_start, ev(model=["m"]), ev(choices=[{"delta": {}}]),
+                     ev(id="g", error={"code": 402, "message": "credit"}, choices=[{"delta": {"reasoning_details": rds, "tool_calls": [call_end]}}]))
+       for rds in ([{}], [{"index": 0, "text": None}], [{"index": 0, "type": "t", "text": "C"}], [{"index": 0, "type": "t", "text": "C"}, {}])],
+      [("Permanent", [{"index": 0, "type": "t", "text": "A"}], [("c", '{"x":1}')])] * 4)
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

@@ -1030,7 +1030,7 @@ def put(st, store, k, v, meta=False):
     earlier value, so it is counted once, at its latest size, never once per piece."""
     n = len(k) + len(dumped(v))
     try: json.dumps({k: v}, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError: raise Transient(f"the reply's {dumped(k)} carries half of a character, which is not valid Unicode") from None
+    except UnicodeEncodeError: raise Transient(f"the reply's {dumped(k[:100])} carries half of a character, which is not valid Unicode") from None
     count(st, n - st["held"].get((id(store), k), 0), meta)
     store[k] = v; st["held"][(id(store), k)] = n
 
@@ -1114,14 +1114,30 @@ def field_of(line):
     return name, value
 
 
+def is_done(data):
+    """The data of the event that ends the reply: [DONE], with or without spaces around it. Data with another line, even
+    an empty one, is another event: it is not JSON, so it is refused, and the reading goes on to the real end."""
+    return data.strip(" ") == "[DONE]"
+
+
 def not_json(name):
     """NaN, Infinity and -Infinity, which Python's json reads and JSON does not have: an event that carries one is refused."""
     raise ValueError(f"{name} is not JSON")
 
 
+def exact_float(text):
+    """A JSON number with a fraction or an exponent, read as a float only when the float keeps it: one too large for a
+    float (it would be infinite) or too small (a number other than zero that would become zero, losing its sign too) is
+    refused, never read as another number."""
+    v = float(text)
+    if not math.isfinite(v): raise ValueError(f"the number {text[:40]} is too large to be read")
+    if v == 0 and re.search(r"[1-9]", re.split(r"[eE]", text)[0]): raise ValueError(f"the number {text[:40]} is too small to be read")
+    return v
+
+
 def event_of(data):
     """The data of one event, its lines joined: its JSON object. An event that cannot be read is a Transient."""
-    try: d = json.loads(data, parse_constant=not_json)
+    try: d = json.loads(data, parse_constant=not_json, parse_float=exact_float)
     except (ValueError, RecursionError) as e: raise Transient(f"an unreadable event in the reply: {str(e)[:200]}") from None
     if not isinstance(d, dict): raise Transient("an event of the reply is not a JSON object")
     return d
@@ -1178,7 +1194,7 @@ def read_stream(reply, r):
         failure decides); the rest of it, up to its empty line, [DONE] included, is never read, and the next event is."""
         nonlocal first, spoiled
         data = gathered()
-        if values and data.strip() != "[DONE]":
+        if values and not is_done(data):
             try: d = event_of(data)
             except Transient: d = None
             if d is not None:
@@ -1188,9 +1204,10 @@ def read_stream(reply, r):
         first, spoiled = first or e, True
 
     def cut_line(raw):
-        """What had arrived of the line a failure of the reading cut: a data line whose value can be read is added to
-        the event gathered, so ended reads the ID and the cost it carries; anything else of it is not read, and the
-        failure decides in any case."""
+        """What had arrived of the line a failure of the reading cut: a data line is added to the event gathered, and
+        ended reads that event as at its end. A line cut inside its JSON makes the event unreadable, so the failure
+        decides; a line whose JSON had all arrived is read whole, as any event at the end of the reading is, and an
+        error it sends decides. A line that is not UTF-8 or not a data line, or would pass the data cap, is not read."""
         nonlocal data_bytes
         if not raw or spoiled: return
         line = stream_text(raw, at_start)
@@ -1210,7 +1227,7 @@ def read_stream(reply, r):
         does."""
         if values and not spoiled:
             data = gathered()
-            if data.strip() == "[DONE]":
+            if is_done(data):
                 if eof: return finish()
             else:
                 try: d = event_of(data)
@@ -1241,7 +1258,7 @@ def read_stream(reply, r):
                 data = gathered()
                 reset()
                 if data == "": continue
-                if data.strip() == "[DONE]": return finish()
+                if is_done(data): return finish()
                 try: d = event_of(data)
                 except Transient as e:
                     first = first or e

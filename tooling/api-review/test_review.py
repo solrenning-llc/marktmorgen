@@ -1614,8 +1614,8 @@ def plain_error(reply):
     try: review.parse_stream(reply); return None
     except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"
 check("a reply without read1 is refused, never read with readline", plain_error(OnlyReadline()), "Transient: the reply cannot be read: it has no read1")
-# What had arrived of the line a failure cut is read for its ID and cost, and the failure decides (#5575 A11, GPT-6.1
-# Terra N5).
+# What had arrived of the line a failure cut joins its event, so the ID and the cost it carries are kept; a line cut
+# inside its JSON is unreadable, and the failure decides (#5575 A11, GPT-6.1 Terra N5).
 whole_line = b'data: {"id": "g", "usage": {"cost": 0.25}, "choices": [{"delta": {"content": "x"}}]}'
 check("a failure that cuts a line keeps the ID and the cost that had arrived of it; a cut that is not UTF-8, not data, or past the data cap is not read, and the failure decides",
       ([partial_of(Lines([whole_line, end])) for end in (ConnectionResetError("reset"), review.Permanent("gone"))],
@@ -1640,6 +1640,33 @@ check("the lines are counted one at a time: an event, or a [DONE], that fits in 
 e = error_with(Lines([OSError("bad \ud800 path")]))
 check("the message of a failure of the reading writes half of a character as its escape",
       (str(e), str(e).encode("utf-8") is not None), ("the reply could not be read: OSError: bad \\ud800 path", True))
+# The findings of #5576's full reviews (f3055eac73).
+# Only [DONE], with or without spaces around it, ends the reply: data with another line, even an empty one, is another
+# event, refused, and the reading goes on to the real end, keeping the cost (#5576 A1, GPT-6.1 Terra 1).
+ready = ev(id="g", choices=[{"delta": {"content": "VEREDITO: READY"}, "finish_reason": "stop"}])
+check("[DONE] joined with an empty data line, before or after it, does not end the reply: it is refused, and the cost sent after it is kept",
+      [partial_of([ready, x, ev(usage={"cost": 0.42}), DONE]) for x in (b"data: [DONE]\ndata:\n\n", b"data:\ndata: [DONE]\n\n")], [("Transient", "g", 0.42, "stop", True)] * 2)
+# A number with a fraction or an exponent is read only when the float keeps it (#5576 A2, GPT-6.1 Terra 2).
+def cost_of(text): return cost_after(b'data: {"usage": {"cost": ' + text + b'}}\n\n')
+check("a number too small (it would become zero, losing its sign) or too large (it would be infinite) is refused, in the cost and in any field",
+      ([stream_error_named([b'data: {"usage": {"cost": ' + c + b'}}\n\n', DONE]) for c in (b"-1e-400", b"1e-400", b"1e400")],
+       stream_error_named([b'data: {"usage": {"prompt_tokens": 1e400, "cost": 0.1}}\n\n', DONE])),
+      ([f"Transient: an unreadable event in the reply: the number {c} is too {w} to be read" for c, w in (("-1e-400", "small"), ("1e-400", "small"), ("1e400", "large"))],
+       "Transient: an unreadable event in the reply: the number 1e400 is too large to be read"))
+check("a number the float keeps is read: zero written in any way, a small one and a large one", [cost_of(c) for c in (b"0.0", b"0e5", b"-0.0", b"1e-300", b"1e300")], [0.0, 0.0, -0.0, 1e-300, 1e300])
+# The message of a name with half of a character stays short, whatever the name's length (#5576 A3, Gemini 4 Neon 1).
+e = error_with([b'data: {"id": "g", "usage": {"' + "\u00e9".encode() * 1_000_000 + b'\\ud800": 1, "cost": 0.1}}\n\n', DONE])
+check("the message of a usage field's name with half of a character holds at most its first 100 characters",
+      (type(e).__name__, len(str(e)) < 800, e.partial["usage"]), ("Transient", True, {"cost": 0.1}))
+# A line cut by a failure joins its event, which is read as at the end of the reading: a JSON cut inside is unreadable,
+# and the failure decides; a JSON that had all arrived is read whole, and an error it sends decides (#5576 A4, Gemini
+# 4 Neon 2).
+cut_whole = b'data: {"id": "g", "model": "m", "provider": "P", "usage": {"cost": 0.25, "prompt_tokens": 10}, "choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]'
+e = error_with(Lines([cut_whole + b"}", ConnectionResetError("reset")]))
+e2 = error_with(Lines([cut_whole + b', "error": {"code": 402, "message": "credit"}}', ConnectionResetError("reset")]))
+check("a cut line whose JSON had all arrived is read whole, and the failure decides; one that sends an error, the error decides",
+      ((str(e), e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), (type(e2).__name__, e2.partial["usage"])),
+      (("the reply could not be read: ConnectionResetError: reset", "hi", "m", "P", "stop", {"cost": 0.25, "prompt_tokens": 10}), ("Permanent", {"cost": 0.25, "prompt_tokens": 10})))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

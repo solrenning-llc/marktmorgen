@@ -957,7 +957,7 @@ def parse_stream(reply):
     line: a line longer than MAX_SSE_LINE is refused at those bytes, never read further. Returns the text, the usage, the
     model and provider that served it, the generation ID and how it finished; tool calls and reasoning (its blocks or its text) are read
     in the next PRs, and a reply that carries one is refused until then. The data lines of one event are joined, as the
-    event stream defines it, and read as one JSON object at the blank line that ends the event. An error in the stream is Permanent when the
+    event stream defines it, and read as one JSON object at the empty line that ends the event. An error in the stream is Permanent when the
     same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; a line that cannot be read, a
     failure of the reply itself (a dropped connection) and a stream that ends before its [DONE] are Transient too. The
     error carries what had arrived (partial), so the cost and the generation ID of a call that did reach the model are
@@ -1032,11 +1032,15 @@ END = object()
 
 
 def line_of(raw, r):
-    """One line of the stream: END at the blank line that ends an event, the data of a data line, or None for a line that
-    carries nothing (a comment, or another field of the event, the first of which is kept in r["odd"]). A line that is
-    not UTF-8 is a Transient."""
-    try: line = raw.decode("utf-8").strip()
+    """One line of the stream, without its end ("\n" or "\r\n"): END at the empty line that ends an event, the data of a
+    data line, or None for a line that carries nothing (a comment, or another field of the event, the first of which is
+    kept in r["odd"]; a line of spaces is such a field, never the end of the event). A line that is not UTF-8 is a
+    Transient. Lines end with "\n": a reply that ended its lines with "\r" alone would be read as one line, and refused
+    by the cap on a line."""
+    try: line = raw.decode("utf-8")
     except UnicodeDecodeError: raise Transient("a line of the reply is not UTF-8") from None
+    if line.endswith("\n"): line = line[:-1]
+    if line.endswith("\r"): line = line[:-1]
     if not line: return END
     if line.startswith(":"): return None
     if not line.startswith("data:"):
@@ -1067,12 +1071,14 @@ def read_stream(reply, r):
     or at the error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before
     it is kept (count and put)."""
     st = {"text": [], "size": 0, "meta": 0, "held": {}}
-    raw_bytes, first, event, event_bytes = 0, None, [], 0
+    raw_bytes, first, event, event_bytes, spoiled = 0, None, [], 0, False
 
     def dispatch():
         """The event whose data lines were gathered, read as one JSON object; its error, if it sends one, is raised."""
         nonlocal first, event, event_bytes
         data, event, event_bytes = "\n".join(event), [], 0
+        # An event whose data lines are all empty carries nothing, and is not read, as the event stream defines it.
+        if not data.strip(): return
         try: d = event_of(data)
         except Transient as e:
             first = first or e
@@ -1086,37 +1092,67 @@ def read_stream(reply, r):
             if err is None: first = first or e
         if err is not None: raise api_error(err)
 
+    def flush():
+        """When the reading ends before the event gathered was ended (a failure of the reply, a cap, the end of the
+        stream), that event is read for its ID and its cost alone, when it can be, so neither is lost; an error it sends
+        decides, as an error line always does. Nothing else of it is read, and what ended the reading is raised."""
+        if not event or spoiled or not "\n".join(event).strip(): return
+        try: d = event_of("\n".join(event))
+        except Transient: return
+        r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+        salvage(d, r, st)
+        if d.get("error") is not None: raise api_error(d["error"])
+
+    def spoil(e):
+        """An event that cannot be read (a line that is not UTF-8, data over the cap): what was gathered of it before is
+        read for its ID and its cost alone, as when the reading ends (flush), the rest of it, up to its empty line, is
+        never read, and the next event is."""
+        nonlocal first, event, event_bytes, spoiled
+        flush()
+        first, event, event_bytes, spoiled = first or e, [], 0, True
+
     try:
         while True:
             # The first failure of an event that can be read past (first) is raised at the end, after the events that
             # follow it were read for the ID and the cost alone; what ends the reading (a failure of the reply, the
-            # caps on a line, on an event and on all of them, the end of the stream) raises it too, if there is one.
+            # caps on a line and on all of them, the end of the stream) raises it too, if there is one.
             try: raw = reply.readline(MAX_SSE_LINE + 1)
-            except (Permanent, Transient) as e: raise first or e
-            except Exception as e: raise first or Transient(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}") from None
+            except (Permanent, Transient) as e:
+                flush()
+                raise first or e
+            except Exception as e:
+                flush()
+                raise first or Transient(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}") from None
             if not raw:
-                # An event the stream did not end with its blank line is still read, for what it carries (the cost).
-                if event: dispatch()
+                flush()
                 raise first or Transient("the reply ended before its [DONE]")
             raw_bytes += len(raw)
-            if len(raw) > MAX_SSE_LINE: raise first or Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
-            if raw_bytes > MAX_STREAM_BYTES: raise first or Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
+            if len(raw) > MAX_SSE_LINE:
+                flush()
+                raise first or Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
+            if raw_bytes > MAX_STREAM_BYTES:
+                flush()
+                raise first or Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
             try: line = line_of(raw, r)
             except Transient as e:
-                # A line that is not UTF-8 spoils its event, which is never read.
-                first, event, event_bytes = first or e, [], 0
+                spoil(e)
                 continue
             if line is None: continue
             if line is END:
-                if event: dispatch()
+                if event and not spoiled: dispatch()
+                event, event_bytes, spoiled = [], 0, False
                 continue
             # A data line of [DONE] ends the reply, after the event gathered before it, which it never joins.
             if line == "[DONE]":
-                if event: dispatch()
+                if event and not spoiled: dispatch()
                 if first: raise first
                 return
-            event_bytes += len(line) + 1
-            if event_bytes > MAX_SSE_LINE: raise first or Transient(f"an event of the reply passes {MAX_SSE_LINE} bytes")
+            if spoiled: continue
+            # The data of an event is counted in bytes, as it arrives, with the "\n" that joins its lines.
+            event_bytes += len(line.encode("utf-8")) + (1 if event else 0)
+            if event_bytes > MAX_SSE_LINE:
+                spoil(Transient(f"an event of the reply passes {MAX_SSE_LINE} bytes"))
+                continue
             event.append(line)
     finally:
         r["text"] = joined(st["text"])
@@ -1177,11 +1213,14 @@ def usage(d, r, st, cost_only=False):
 
 def choices(d, r, st):
     """The choices of a line: how the reply finished and its text."""
-    for ch in piece(d, "choices", list) or []:
+    chs = piece(d, "choices", list) or []
+    # One choice is asked: a reply with another, in the same line or by its index, would mix its text into the first's,
+    # so it is refused.
+    if len(chs) > 1: raise Transient("the reply carries more than one choice, and only one is asked")
+    for ch in chs:
         if not isinstance(ch, dict): raise Transient("a choice of the reply is not a JSON object")
-        # One choice is asked: a reply with another would mix its text into the first's, so it is refused.
         idx = ch.get("index")
-        if idx is not None and not (type(idx) is int and idx == 0): raise Transient("the reply carries a choice other than the first, which is never asked")
+        if idx is not None and not (type(idx) is int and idx == 0): raise Transient("a choice of the reply has an index other than 0, and only one choice is asked")
         finish = piece(ch, "finish_reason", str)
         if finish: put(st, r, "finish", finish, meta=True)
         delta = piece(ch, "delta", dict) or {}

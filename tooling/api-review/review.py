@@ -976,26 +976,49 @@ def time_left(end):
     return left
 
 
+def resolve(host, port, end):
+    """The addresses of host, looked up in a thread of its own so that the lookup too ends by end: the system's lookup
+    takes no timeout (#5579 A1, GPT-6.1 Terra 1). A lookup still running at end is left to finish on its own."""
+    found = {}
+    def look():
+        try: found["addresses"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except Exception as e: found["error"] = e
+    lookup = threading.Thread(target=look, daemon=True)
+    lookup.start(); lookup.join(time_left(end))
+    if lookup.is_alive(): raise TimeoutError(f"the address of {host} was not found within {CALL_SECONDS} seconds")
+    if "error" in found: raise found["error"]
+    return found["addresses"]
+
+
 class EndSocket(socket.socket):
-    """The socket of a connection while it is made: the connect, each read of a proxy's tunnel and the TLS handshake,
-    which takes its timeout from gettimeout, each wait only the time left before the call's end."""
-    end = None
+    """The socket of a connection while it is made, whose connect, every send and every read, a proxy tunnel's
+    included, waits only the time left before end (a time.monotonic); the TLS handshake takes that time from
+    gettimeout. It is made with its end, so it never runs without one (#5579 A3, GPT-6.1 Terra N9 and Gemini 4 Neon N1)."""
+    def __init__(self, *args, end=None, **kw):
+        super().__init__(*args, **kw)
+        self.end = end
+    def left(self):
+        if self.end is not None: self.settimeout(time_left(self.end))
     def gettimeout(self): return super().gettimeout() if self.end is None else time_left(self.end)
-    def recv_into(self, buffer, nbytes=0, flags=0):
-        self.settimeout(time_left(self.end)); return super().recv_into(buffer, nbytes, flags)
-    def recv(self, bufsize, flags=0):
-        self.settimeout(time_left(self.end)); return super().recv(bufsize, flags)
+    def connect(self, address): self.left(); return super().connect(address)
+    def send(self, data, flags=0): self.left(); return super().send(data, flags)
+    def sendall(self, data, flags=0): self.left(); return super().sendall(data, flags)   # one timeout for all of it
+    def recv_into(self, buffer, nbytes=0, flags=0): self.left(); return super().recv_into(buffer, nbytes, flags)
+    def recv(self, bufsize, flags=0): self.left(); return super().recv(bufsize, flags)
 
 
 class EndReads:
-    """The socket of a connection once it is made, whose every read waits only the time left before the call's end, so
-    the headers, an error's body and the stream all end by then however slowly they arrive (#5579 A1, GPT-6.1 Terra 1).
-    Everything else is the socket's own."""
+    """The socket of a connection once it is made (over TLS, for the API), whose every send and every read waits only
+    the time left before the call's end, so the request, the headers, an error's body and the stream all end by then
+    however slowly they go (#5579 A1, GPT-6.1 Terra 1; A4, Gemini 4 Neon N2). Everything else is the socket's own."""
     def __init__(self, sock, end): self._sock, self._end = sock, end
-    def recv_into(self, buffer, nbytes=0, flags=0):
-        self._sock.settimeout(time_left(self._end)); return self._sock.recv_into(buffer, nbytes, flags)
-    def recv(self, bufsize, flags=0):
-        self._sock.settimeout(time_left(self._end)); return self._sock.recv(bufsize, flags)
+    def left(self): self._sock.settimeout(time_left(self._end))
+    def send(self, data, flags=0): self.left(); return self._sock.send(data, flags)
+    def sendall(self, data, flags=0):
+        view = memoryview(data).cast("B")
+        while len(view): view = view[self.send(view, flags):]   # each part with the time then left, not a new timeout
+    def recv_into(self, buffer, nbytes=0, flags=0): self.left(); return self._sock.recv_into(buffer, nbytes, flags)
+    def recv(self, bufsize, flags=0): self.left(); return self._sock.recv(bufsize, flags)
     def makefile(self, mode="r", buffering=None, **kw):
         if mode not in ("r", "rb"): return self._sock.makefile(mode, buffering, **kw)
         self._sock._io_refs += 1
@@ -1005,16 +1028,26 @@ class EndReads:
 
 
 class Ends:
-    """A connection that ends by end (a time.monotonic): made on an EndSocket, then read through EndReads. Mixed into
-    HTTPSConnection for the API, and into HTTPConnection by the tests."""
+    """A connection that ends by end (a time.monotonic): made on an EndSocket, then sent and read through EndReads.
+    Mixed into HTTPSConnection for the API, and into HTTPConnection by the tests."""
     def __init__(self, host, *args, end, **kw):
         super().__init__(host, *args, **kw)
         self.end, self._create_connection = end, self.end_socket
     def end_socket(self, address, timeout=None, source_address=None):
-        made = socket.create_connection(address, time_left(self.end), source_address)
-        sock = EndSocket(made.family, made.type, made.proto, made.detach())
-        sock.end = self.end
-        return sock
+        """Each address of the host in turn, each only with the time then left, not the whole time each (#5579 A5,
+        Gemini 4 Neon N3)."""
+        host, port = address
+        error = None
+        for family, kind, proto, _, where in resolve(host, port, self.end):
+            sock = EndSocket(family, kind, proto, end=self.end)
+            try:
+                if source_address: sock.bind(source_address)
+                sock.connect(where)
+                return sock
+            except OSError as e:
+                sock.close()
+                error = e
+        raise error or OSError(f"no address was found for {host}")
     def connect(self):
         super().connect()
         self.sock = EndReads(self.sock, self.end)
@@ -1041,8 +1074,8 @@ def open_reply(body):
     here: the request says "Bearer placeholder", and the network of the machine that runs the review adds the key (RA
     (d)). An HTTP error that the same call would only repeat (a 4xx other than 408 and 429, permanent) is Permanent; any
     other code (a 3xx too: no redirect is followed), and a call that could not be sent or answered (a dropped
-    connection, a timeout), are Transient. The whole call ends CALL_SECONDS after it begins: the connection, the wait for
-    the headers, an error's body and every read of the stream (EndHTTPS). The error's own body, of which at most 600
+    connection, a timeout), are Transient. The whole call ends CALL_SECONDS after it begins: the lookup of the address,
+    the connection, the sending, the wait for the headers, an error's body and every read of the stream (EndHTTPS). The error's own body, of which at most 600
     bytes are read, is closed however its reading ends, and a failure to read it never hides the code."""
     req = urllib.request.Request(API_URL, data=json.dumps(body).encode(), headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
     req.end = time.monotonic() + CALL_SECONDS

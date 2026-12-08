@@ -825,25 +825,29 @@ def full_request(template, pr, head, base, rounds, runs, diff):
     return text.replace("{{DIFF}}", diff)
 
 
-def review_block(kind, head, text, pr, why=None):
+def review_block(kind, head, text, pr, why=None, by_api=True):
     """One entry of SUAS REVISÕES: a review this reviewer wrote, pasted as published. kind is completa, conferencia or
-    focal; why, when given, is why that run did not count (RA (c))."""
+    focal; why, when given, is why that run did not count (RA (c)); by_api is False for a review of the same reviewer
+    written outside the API (the Codex with the same model, RA (b), or the owner's computer, DC (e)), which has no fixed
+    closing lines: it is pasted as published, and the entry says so (#5569 A6)."""
     names = {"completa": "Revisão completa", "conferencia": "Conferência", "focal": "Revisão focal"}
     need(kind in names, f"a review is completa, conferencia or focal, not {kind!r}")
     need_ids(head, pr=pr)
     need(text.strip(), "an empty review")
+    need(type(by_api) is bool, "by_api is True or False")
     # The reason a run did not count is one line of text, so the entry's first line stays one line (#5569 A2).
     need(why is None or (isinstance(why, str) and why.strip() and not re.search(r"[\r\n]", why)), "why a run did not count is one line of text")
     # A run that did not count is pasted whole, whatever its form (RA (c)), and so is a focal review (DC (e)), which may
     # have no closing lines. A complete review or a conference that counted is read by its closing lines, never by a
     # verdict quoted above them, and ends in READY or CHANGES: one that ends in CONFERIR did not count (#5569 A2).
-    if why is None and kind == "completa":
+    if why is None and by_api and kind == "completa":
         form, verdict, _ = full_check(text)
         need(form == "ok" and verdict in ("READY", "CHANGES"), "a complete review that counted ends in READY or CHANGES, in form")
-    if why is None and kind == "conferencia":
+    if why is None and by_api and kind == "conferencia":
         need(conf_check(text, first_line(pr, head))[0] == "ok", "a conference that counted is in the form of DC (g), for this PR and head")
     mark = f" Esta execução não contou: {why}." if why else ""
-    return f"{names[kind]} do PR #{pr}, feita por você no head {head}.{mark} Como foi escrita:\n\n" + text
+    where = "" if by_api else ", fora da API"
+    return f"{names[kind]} do PR #{pr}, feita por você no head {head}{where}.{mark} Como foi escrita:\n\n" + text
 
 
 def first_line(pr, head):

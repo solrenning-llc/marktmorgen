@@ -1149,6 +1149,13 @@ check("the earlier reviews are a list of entries: one text, or an empty entry, i
       (bad(lambda: review.conference_request(ctpl, 1, F40, H40, B40, 44, 40, blocks[0], "A1.", DIFF, "")),
        bad(lambda: review.conference_request(ctpl, 1, F40, H40, B40, 44, 40, ["", blocks[0]], "A1.", DIFF, ""))),
       ("a conference needs this reviewer's earlier reviews, as a list of entries",) * 2)
+codex = "Revisão do PR #5600 no head aaaa\n1. MÉDIO lib/a.ts:1 ...\nO que não foi conferido: nada.\nVEREDITO: CHANGES\n"
+outside = review.review_block("completa", H40, codex, 5600, by_api=False)
+check("a review of the same reviewer written outside the API is pasted as published and says so; one by API keeps its closing lines (#5569 A6, GPT-6.1 Terra N2)",
+      (outside.startswith(f"Revisão completa do PR #5600, feita por você no head {H40}, fora da API. Como foi escrita:\n\n"), outside.endswith(codex),
+       bad(lambda: review.review_block("completa", H40, codex, 5600)), bad(lambda: review.review_block("completa", H40, codex, 5600, by_api="no")),
+       bad(lambda: review.review_block("completa", H40, "  ", 5600, by_api=False))),
+      (True, True, "a complete review that counted ends in READY or CHANGES, in form", "by_api is True or False", "an empty review"))
 first = review.first_line(5600, F40)
 ok_conf = f"{first}\nParte A ...\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
 check("the form of a conference answer",

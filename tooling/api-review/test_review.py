@@ -1,4 +1,4 @@
-"""Tests of review.py's diff, on throwaway git repositories: nothing real is touched.
+"""Tests of review.py's read-only copies and diff, on throwaway git repositories: nothing real is touched.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
 import io, os, shutil, subprocess, sys, tempfile
 
@@ -39,6 +39,13 @@ def commit(repo, files, message="c"):
     sh("git", "add", "-A", cwd=repo); sh("git", "commit", "-qm", message, cwd=repo)
     return sh("git", "rev-parse", "HEAD", cwd=repo)
 
+
+def tree_commit(repo, lines):
+    """A commit of a tree written by hand with git mktree (lines: "mode kind oid\\tname"), which git add never makes."""
+    return sh("git", "commit-tree", sh("git", "mktree", cwd=repo, data="".join(l + "\n" for l in lines).encode()), "-m", "m", cwd=repo)
+
+
+def blob(repo, data): return sh("git", "hash-object", "-w", "--stdin", cwd=repo, data=data)
 
 def refused(call):
     """The message of the SystemExit call raises, without what follows its first " in " or ":"; "done" if none."""
@@ -331,8 +338,251 @@ check("the ID of a file, a folder or a tag is refused as a commit (#5556 A3, GPT
       [refused(lambda: review.make_diff(ctx, xbase, o)).split(" (")[0] for o in (xblob, xtree, xtag)],
       [f"git rev-parse --verify --end-of-options {xblob}^{{commit}} failed", f"git rev-parse --verify --end-of-options {xtree}^{{commit}} failed", f"{xtag} is not a commit"])
 
+# 7. The copies hold exactly the committed files.
+REPO = new_repo("copyrepo")
+BASE = commit(REPO, {"lib/a.ts": "export const a = 1;\n"})
+open(os.path.join(TMP, "outside.txt"), "w").write("SECRET-OUTSIDE\n")
+os.makedirs(os.path.join(REPO, "lib"), exist_ok=True)
+os.symlink("../../../../outside.txt", os.path.join(REPO, "lib/out-link"))
+open(os.path.join(REPO, "run.sh"), "w").write("#!/bin/sh\n"); os.chmod(os.path.join(REPO, "run.sh"), 0o755)
+HEAD = commit(REPO, {"lib/a.ts": "export const a = 2;\n", ".gitattributes": "hidden.txt export-ignore\nsubst.txt export-subst\n",
+                     "hidden.txt": "in the commit\n", "subst.txt": "$Format:%H$\n",
+                     "lib/big.txt": "".join(f"line {i} " + "x" * 100 + "\n" for i in range(1, 1001))})
+open(os.path.join(REPO, "untracked.txt"), "w").write("not committed\n")
+root = os.path.join(TMP, "trees")
+review.make_trees(REPO, HEAD, BASE, root)
+check("the copies have no .git", (os.path.exists(os.path.join(root, "head/.git")), os.path.exists(os.path.join(root, "base/.git"))), (False, False))
+check("each copy holds its commit's files", (open(os.path.join(root, "head/lib/a.ts")).read(), open(os.path.join(root, "base/lib/a.ts")).read()),
+      ("export const a = 2;\n", "export const a = 1;\n"))
+check("and only them", (sorted(os.listdir(os.path.join(root, "base"))), os.path.exists(os.path.join(root, "head/untracked.txt"))), (["lib"], False))
+check("the copies keep a file marked export-ignore", open(os.path.join(root, "head/hidden.txt")).read(), "in the commit\n")
+check("the copies do not apply export-subst", open(os.path.join(root, "head/subst.txt")).read(), "$Format:%H$\n")
+check("the copies keep the executable bit and the links, as links",
+      (os.access(os.path.join(root, "head/run.sh"), os.X_OK), os.readlink(os.path.join(root, "head/lib/out-link"))), (True, "../../../../outside.txt"))
+try: review.make_trees(REPO, HEAD, BASE, root); again = "written"
+except FileExistsError: again = "refused"
+check("a copy that already exists is never written over", again, "refused")
 
-# 7. The findings of #5557's full reviews.
+# 8. A malformed tree never writes outside the copies (#5554 A1, GPT-6.1 Terra 1).
+mal = new_repo("malrepo")
+victim = os.path.join(TMP, "victim"); os.makedirs(victim)
+inner = sh("git", "mktree", cwd=mal, data=f"100644 blob {blob(mal, b'PWNED')}\tx\n".encode())
+mcommit = tree_commit(mal, [f"120000 blob {blob(mal, victim.encode())}\ta", f"040000 tree {inner}\ta"])
+check("a tree with a link and a folder of one name is refused, and nothing is written outside the copies (#5554 A1)",
+      (refused(lambda: review.make_trees(mal, mcommit, mcommit, os.path.join(TMP, "maltrees"))), os.listdir(victim)), ("two entries of one path", []))
+for bad in ("..", ".", ".git"):
+    inner_bad = sh("git", "mktree", cwd=mal, data=f"100644 blob {blob(mal, b'PWNED')}\tx\n".encode())
+    bad_commit = tree_commit(mal, [f"040000 tree {inner_bad}\t{bad}"])
+    check(f"a tree with a folder named {bad} is refused, and nothing is written", (refused(lambda: review.make_trees(mal, bad_commit, bad_commit, os.path.join(TMP, "badtrees" + str(len(bad))))),
+          os.path.exists(os.path.join(TMP, "x")), os.path.exists(os.path.join(TMP, "badtrees" + str(len(bad)), "head", bad, "x"))), ("a path not allowed", False, False))
+lcommit = tree_commit(mal, [f"120000 blob {blob(mal, b'x' * 5_000)}\tl"])
+check("a link whose target passes 4,095 bytes is refused (#5554 A19, Gemini 4 Neon N3)",
+      refused(lambda: review.make_trees(mal, lcommit, lcommit, os.path.join(TMP, "linktrees"))), f"a link's target longer than {review.MAX_LINK_BYTES} bytes")
+ok_link = tree_commit(mal, [f"120000 blob {blob(mal, b'y/' * (review.MAX_LINK_BYTES // 2) + b'y')}\tl"])
+check("and one of exactly 4,095 bytes is copied", (refused(lambda: review.make_trees(mal, ok_link, ok_link, os.path.join(TMP, "linktrees2"))),
+      os.readlink(os.path.join(TMP, "linktrees2/head/l"))), ("done", "y/" * (review.MAX_LINK_BYTES // 2) + "y"))
+
+# 9. Bounds of the copies: no output and no file is held whole (#5554 A4, A21; GPT-6.1 Terra 4, N5 and N9).
+real_chunk, review.CHUNK, review.subprocess.Popen, Spy.biggest = review.CHUNK, 1_000, SpyPopen, 0
+review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "chunked"))
+review.subprocess.Popen, review.CHUNK = real_popen, real_chunk
+check("make_trees reads git's output at most one piece at a time (#5554 A15)", Spy.biggest, 1_000)
+check("and a file bigger than one piece is copied whole", open(os.path.join(TMP, "chunked/head/lib/big.txt"), "rb").read(),
+      sh("git", "show", f"{HEAD}:lib/big.txt", cwd=REPO).encode() + b"\n")
+with open(os.path.join(huge, "b.bin"), "wb") as f:
+    for _ in range(100): f.write(b"B" * (1 << 20))
+hbig = commit(huge, {})
+check("a 100 MiB file is copied within 256 MiB", limited(f"""
+import os
+review.make_trees({huge!r}, {hbig!r}, {hbig!r}, {os.path.join(TMP, "hugetrees")!r}); print(os.path.getsize({os.path.join(TMP, "hugetrees/head/b.bin")!r}))"""), str(100 << 20))
+many = new_repo("manyrepo")
+real_files, review.MAX_FILES = review.MAX_FILES, 3
+mtree = commit(many, {"a": "1", "b": "2", "c": "3"})
+check("a tree of as many entries as the bound is copied", refused(lambda: review.make_trees(many, mtree, mtree, os.path.join(TMP, "manytrees"))), "done")
+mtree2 = commit(many, {"d": "4"})
+check("and a tree of more entries than the bound is refused (#5554 A21)",
+      refused(lambda: review.make_trees(many, mtree2, mtree2, os.path.join(TMP, "manytrees2"))), "the tree of " + mtree2 + " has more than 3 entries")
+review.MAX_FILES = real_files
+real_entry, review.MAX_ENTRY_BYTES = review.MAX_ENTRY_BYTES, 80
+long_path = commit(many, {"x" * 60: "5"})
+check("an entry of the tree longer than its bound is refused before it is held", refused(lambda: review.make_trees(many, long_path, long_path, os.path.join(TMP, "longtrees"))),
+      "an entry of the tree of " + long_path + " is longer than 80 bytes")
+review.MAX_ENTRY_BYTES = real_entry
+real_tree, review.MAX_TREE_BYTES = review.MAX_TREE_BYTES, 100
+check("a tree whose listing passes its bound is refused", refused(lambda: review.make_trees(many, mtree, mtree, os.path.join(TMP, "bigtree"))),
+      f"the tree of {mtree} is larger than 100 bytes")
+review.MAX_TREE_BYTES = real_tree
+Endless.reads = 0
+real_output, review.git_output = review.git_output, lambda repo, args, read: read(Endless())
+check("an entry that never ends is refused once it passes the bound, never held as it grows",
+      (refused(lambda: review.tree_entries(REPO, HEAD)), Endless.reads), ("an entry of the tree of " + HEAD + " is longer than 8192 bytes", 1))
+review.git_output = real_output
+check("and the submodule has no files in the copies", (review.make_trees(sub, shead, sbase, os.path.join(TMP, "subtrees")),
+      os.listdir(os.path.join(TMP, "subtrees/head"))), (None, ["a.txt"]))
+
+# 10. The findings of #5555's full reviews and conferences, on the copies.
+review.make_trees(rep, rhead, rbase, os.path.join(TMP, "repltrees"))
+check("make_trees never reads replace objects, so the head's file is copied (#5555, GPT-6.1 Terra 1)", open(os.path.join(TMP, "repltrees/head/guard.ts")).read(), "export const on = false;\n")
+review.make_trees(s256, s256head, s256base, os.path.join(TMP, "s256trees"))
+check("make_trees works in a SHA-256 repository (#5555, GPT-6.1 Terra N5, Gemini 4 Neon N1)", open(os.path.join(TMP, "s256trees/head/a.ts")).read(), "2\n")
+check("and checks each commit against the repository's object format, as make_diff does, before any copy is made (#5555 A18, Gemini 4 Neon N5)",
+      ([refused(lambda: review.make_trees(s256, h, s256base, os.path.join(TMP, "fmt" + str(n)))) for n, h in enumerate((s256head[:40], "a" * 40))]
+       + [refused(lambda: review.make_trees(REPO, "b" * 64, BASE, os.path.join(TMP, "fmt2")))], [os.path.exists(os.path.join(TMP, f"fmt{n}")) for n in range(3)]),
+      ([f"commit IDs {s256head[:40]} and {s256base} do not match the repository's object format 'sha256'",
+        "commit IDs " + "a" * 40 + f" and {s256base} do not match the repository's object format 'sha256'",
+        "commit IDs " + "b" * 64 + f" and {BASE} do not match the repository's object format 'sha1'"], [False] * 3))
+# The copies' total size is checked before any file is written (GPT-6.1 Terra 4).
+same = new_repo("samerepo")
+one = blob(same, b"S" * 5_000)
+scommit = tree_commit(same, [f"100644 blob {one}\tf{i}" for i in range(10)])
+real_copy, review.MAX_COPY_BYTES = review.MAX_COPY_BYTES, 40_000
+check("files that pass the copies' bound together are refused before a file is written (#5555, GPT-6.1 Terra 4)",
+      (refused(lambda: review.make_trees(same, scommit, scommit, os.path.join(TMP, "sametrees"))), os.path.exists(os.path.join(TMP, "sametrees"))),
+      (f"the files of {scommit} are larger than 40000 bytes", False))
+review.MAX_COPY_BYTES = real_copy
+# A link and an empty folder of one name are refused (GPT-6.1 Terra 5).
+ecommit = tree_commit(mal, [f"120000 blob {blob(mal, b'target')}\ta", f"040000 tree {review.EMPTY_TREES['sha1']}\ta"])
+check("a tree with a link and an empty folder of one name is refused (#5555, GPT-6.1 Terra 5)",
+      refused(lambda: review.make_trees(mal, ecommit, ecommit, os.path.join(TMP, "emptytrees"))), "two entries of one path")
+# A deep path is checked in time and memory in proportion to its length (Gemini 4 Neon 2).
+import hashlib, zlib
+deep = new_repo("deeprepo")
+def loose(kind, body):
+    data = f"{kind} {len(body)}\0".encode() + body
+    oid = hashlib.sha1(data).hexdigest()
+    os.makedirs(os.path.join(deep, ".git/objects", oid[:2]), exist_ok=True)
+    open(os.path.join(deep, ".git/objects", oid[:2], oid[2:]), "wb").write(zlib.compress(data))
+    return oid
+leaf = loose("blob", b"1")
+level = loose("tree", b"".join(b"100644 f%03d\0" % i + bytes.fromhex(leaf) for i in range(120)))
+for _ in range(1_890): level = loose("tree", b"40000 d\0" + bytes.fromhex(level))
+dcommit = tree_commit(deep, [f"040000 tree {level}\ttop"])
+check("a tree of 120 files under 1,890 folders is checked within 256 MiB (#5555, Gemini 4 Neon 2)",
+      limited(f"print(len(review.checked_items({dcommit!r}, review.tree_entries({deep!r}, {dcommit!r}))))"), "120")
+check("and 120 branches of 1,890 folders each, which share no folder, are checked within 256 MiB (#5555, Gemini 4 Neon N2)", limited("""
+def entries():
+    for b in range(120):
+        path = f"b{b:03d}"
+        yield "040000", "tree", "0" * 40, None, path
+        for _ in range(1_890):
+            path += "/d"
+            yield "040000", "tree", "0" * 40, None, path
+        yield "100644", "blob", "0" * 40, 1, path + "/f"
+print(len(review.checked_items("c", entries())))"""), "120")
+# A link's target is read a piece at a time and is never empty, holds no NUL byte and is never cut (Gemini 4 Neon 3).
+bad_links = [tree_commit(mal, [f"120000 blob {blob(mal, t)}\tl"]) for t in (b"", b"a\0b")]
+check("a link whose target is empty or holds a NUL byte is refused (#5555, Gemini 4 Neon 3)",
+      [refused(lambda: review.make_trees(mal, c, c, os.path.join(TMP, "badlink" + c[:6]))) for c in bad_links],
+      ["a link's target empty or holding a NUL byte"] * 2)
+
+
+class Short:
+    """A git cat-file whose output stops after 2 of 20 bytes."""
+    stdout = io.BytesIO(b"ab")
+
+
+short_out = []
+check("a link whose target stops early is refused before it is written", (refused(lambda: review.copy_blob(Short, "0" * 40, 20, "l", "c", short_out)), short_out),
+      ("git cat-file stopped while copying 'l' of c", [b"ab"]))
+long_link = tree_commit(mal, [f"120000 blob {blob(mal, b'k/' * 1_000)}\tl"])
+real_chunk, review.CHUNK, review.subprocess.Popen, Spy.biggest = review.CHUNK, 1_000, SpyPopen, 0
+review.make_trees(mal, long_link, long_link, os.path.join(TMP, "longlink"))
+review.subprocess.Popen, review.CHUNK = real_popen, real_chunk
+check("and a link's target is read at most one piece at a time", (Spy.biggest, os.readlink(os.path.join(TMP, "longlink/head/l"))), (1_000, "k/" * 1_000))
+
+
+# git cat-file is always closed and waited for, and its failure is an error with its message (Gemini 4 Neon 4).
+class Broken:
+    """A git cat-file that stopped: writing to it and closing its input fail."""
+    made = []
+    def __init__(self, *a, **k):
+        self.returncode, self.killed, self.waited = 1, False, False
+        self.stdin, self.stdout = self.Input(), io.BytesIO()
+        Broken.made.append(self)
+    class Input:
+        def write(self, data): pass
+        def flush(self): raise BrokenPipeError("flush")
+        def close(self): raise BrokenPipeError("close")
+    def kill(self): self.killed = True
+    def wait(self): self.waited = True
+
+
+real_popen_for_cat = review.subprocess.Popen
+review.subprocess.Popen = lambda args, **k: Broken() if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "brokencat")); broke = "done"
+except BrokenPipeError as e: broke = str(e)
+review.subprocess.Popen = real_popen_for_cat
+check("a git cat-file that stopped is killed, its output closed and waited for, even when closing its input fails (#5555, Gemini 4 Neon 4)",
+      (broke, Broken.made[-1].killed, Broken.made[-1].stdout.closed, Broken.made[-1].waited), ("flush", True, True, True))
+check("and the copy it left half written is removed (#5555 A4)", os.listdir(os.path.join(TMP, "brokencat")), [])
+check("a failure on the base removes the head copy this call made too (#5555 A4)",
+      (refused(lambda: review.make_trees(mal, ok_link, mcommit, os.path.join(TMP, "halfcopy"))), os.listdir(os.path.join(TMP, "halfcopy"))), ("two entries of one path", []))
+os.makedirs(os.path.join(TMP, "kept/head")); open(os.path.join(TMP, "kept/head/mine.txt"), "w").write("not this call's\n")
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "kept")); kept = "written"
+except FileExistsError: kept = "refused"
+check("and a copy that was already there is never removed", (kept, os.listdir(os.path.join(TMP, "kept/head"))), ("refused", ["mine.txt"]))
+class Failing(Broken):
+    """A git cat-file that is asked for nothing and ends with an error."""
+    class Input:
+        def write(self, data): pass
+        def flush(self): pass
+        def close(self): pass
+
+
+nofiles = tree_commit(mal, [f"040000 tree {review.EMPTY_TREES['sha1']}\tdir"])
+review.subprocess.Popen = lambda args, **k: Failing() if "cat-file" in args else real_popen_for_cat(args, **k)
+failed_cat = refused(lambda: review.make_trees(mal, nofiles, nofiles, os.path.join(TMP, "failcat")))
+review.subprocess.Popen = real_popen_for_cat
+check("and a git cat-file that ends with an error is an error", failed_cat, f"git cat-file failed for {nofiles}")
+class Lying(Failing):
+    """A git cat-file that gives each object with a size other than the tree's."""
+    def __init__(self, *a, **k):
+        super().__init__()
+        self.returncode, self.stdout = 0, io.BytesIO(f"{first_oid} blob 999\n".encode())
+
+
+first_oid = review.checked_items(HEAD, review.tree_entries(REPO, HEAD))[0][1]
+review.subprocess.Popen = lambda args, **k: Lying() if "cat-file" in args else real_popen_for_cat(args, **k)
+lied = refused(lambda: review.make_trees(REPO, HEAD, HEAD, os.path.join(TMP, "lyingcat")))
+review.subprocess.Popen = real_popen_for_cat
+check("a size from git cat-file other than the tree's is an error", lied.startswith(f"git cat-file returned ['{first_oid}', 'blob', '999']"), True)
+class Partial(Failing):
+    """A git cat-file that gives the first file's header and part of it, then stops."""
+    def __init__(self, *a, **k):
+        super().__init__()
+        self.stdout = io.BytesIO(f"{first_file[1]} blob {first_file[2]}\n".encode() + b"part")
+
+
+first_file = [i for i in review.checked_items(HEAD, review.tree_entries(REPO, HEAD)) if i[0] == "100644" and i[2] > 4][0]
+seen_at_removal, real_rmtree = [], review.shutil.rmtree
+review.shutil.rmtree = lambda p, *a, **k: seen_at_removal.append(open(os.path.join(p, first_file[3]), "rb").read()) or real_rmtree(p, *a, **k)
+review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
+partial = refused(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "partialcat")))
+review.subprocess.Popen, review.shutil.rmtree = real_popen_for_cat, real_rmtree
+check("a file git cat-file stopped in the middle of is removed with its copy (#5555 A20, GPT-6.1 Terra N10)",
+      (partial, seen_at_removal, os.listdir(os.path.join(TMP, "partialcat"))), (f"git cat-file stopped while copying {first_file[3]!r} of {HEAD}", [b"part"], []))
+old_umask = os.umask(0o444)
+review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
+masked = refused(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "maskedcat")))
+review.subprocess.Popen = real_popen_for_cat
+os.umask(old_umask)
+check("and a copy whose folders the umask left unreadable is removed too (#5555 A4, GPT-6.1 Terra)",
+      (masked.startswith("git cat-file stopped while copying"), os.listdir(os.path.join(TMP, "maskedcat"))), (True, []))
+review.shutil.rmtree = lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied"))
+review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "stuckcat")); stuck = ("done", None)
+except SystemExit as e: stuck = (str(e).split(" (")[0], type(e.__cause__).__name__)
+review.subprocess.Popen, review.shutil.rmtree = real_popen_for_cat, real_rmtree
+check("and a copy that cannot be removed is an error that names it, with the first failure as its cause (#5555 A4, GPT-6.1 Terra)",
+      stuck, (f"a half-written copy could not be removed: {os.path.join(TMP, 'stuckcat', 'head')}", "SystemExit"))
+gone = new_repo("gonerepo")
+gcommit = commit(gone, {"a.txt": "a\n"})
+gblob = sh("git", "rev-parse", f"{gcommit}:a.txt", cwd=gone)
+os.remove(os.path.join(gone, ".git/objects", gblob[:2], gblob[2:]))
+check("a file git cannot give is an error, never a missing file", refused(lambda: review.make_trees(gone, gcommit, gcommit, os.path.join(TMP, "gonetrees"))),
+      "git cannot read 'a.txt' of " + gcommit + " (size 'BAD')")
+
+# 11. The findings of #5557's full reviews and conferences, on the diff.
 # git's own memory is bounded: a big file is an error from git, never the machine's memory used up (A1, GPT-6.1 Terra 1).
 bigfile = new_repo("bigfilerepo")
 filler48 = b"".join(b"line %07d " % i + b"z" * 37 + b"\n" for i in range(1_000_000))
@@ -391,6 +641,16 @@ slashes = "".join(review.shown_line(b"\\" * 65_535 + b"\xff"))
 review.codecs.getincrementaldecoder = real_decoder
 check("a line of 65,535 backslashes that is not UTF-8 is decoded at most DECODE_BYTES at a time, and reads back (#5558, GPT-6.1 Terra 2)",
       (max(fed), slashes == "!" + "\\\\" * 65_535 + "\\xff" + review.NOT_UTF8), (review.DECODE_BYTES, True))
+check("make_trees refuses a partial clone too, before git reads any object, with no pack fetched",
+      (refused(lambda: review.make_trees(part, phead, pbase, os.path.join(TMP, "parttrees"))),
+       refused(lambda: review.make_trees(part, plater, pbase, os.path.join(TMP, "parttrees2"))), packs(), os.path.exists(os.path.join(TMP, "parttrees"))),
+      ("the repository is a partial clone (remote.origin.promisor)",) * 2 + (packs_before, False))
+# git cat-file, in make_trees, runs with the same fixed environment and memory limit as every other git here.
+cat_kwargs, real_popen_kw = [], review.subprocess.Popen
+review.subprocess.Popen = lambda args, **k: (cat_kwargs.append(k) if "cat-file" in args else None) or real_popen_kw(args, **k)
+review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "envtrees"))
+review.subprocess.Popen = real_popen_kw
+check("git cat-file runs with GIT_ENV and git_limits", [(k.get("env") is review.GIT_ENV, k.get("preexec_fn") is review.git_limits) for k in cat_kwargs], [(True, True)] * 2)
 # The system's attributes file is not read (A4, Gemini 4 Neon 1).
 check("git reads no system attributes file (#5557 A4, Gemini 4 Neon 1)",
       subprocess.run([review.GIT, "var", "GIT_ATTR_SYSTEM"], capture_output=True, text=True, env=review.GIT_ENV).stdout.strip(), "")

@@ -11,7 +11,7 @@ reasoning, sending the call, and the run of one reviewer (its turns, its caps an
 this same file. README.md lists what these parts guarantee and what
 they do not.
 """
-import codecs, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -1045,7 +1045,7 @@ def put(st, store, k, v, meta=False):
 
 def dumped(v):
     """v written as JSON, or a Transient when it is nested too deeply to be written."""
-    try: return json.dumps(v)
+    try: return json.dumps(v, default=inexact)
     except (RecursionError, ValueError): raise Transient("a field of the reply is nested too deeply") from None
 
 
@@ -1133,14 +1133,30 @@ def not_json(name):
     raise ValueError(f"{name} is not JSON")
 
 
+class Inexact:
+    """A JSON number with a fraction or an exponent that no float holds exactly (exact_float), kept as its text. The
+    event is still read, so its other fields (the ID, the cost, an error) are kept; only the field that carries it is
+    refused, when it is read (inexact): it is never read as another number."""
+    __slots__ = ("text",)
+    def __init__(self, text): self.text = text
+
+
 def exact_float(text):
-    """A JSON number with a fraction or an exponent, read as a float only when the float keeps it: one too large for a
-    float (it would be infinite) or too small (a number other than zero that would become zero, losing its sign too) is
-    refused, never read as another number."""
+    """A JSON number with a fraction or an exponent, read as a float only when the float holds it exactly, that is, when
+    the float, written in its shortest form, is the same number: one too large (it would be infinite), too small (a
+    number other than zero that would become zero, losing its sign too, or another, rounder number below the normal
+    range) or with more digits than a float keeps is an Inexact, never read as another number. A server that writes
+    each float in its shortest form, as JSON.stringify does, only sends numbers that are read."""
     v = float(text)
-    if not math.isfinite(v): raise ValueError(f"the number {text[:40]} is too large to be read")
-    if v == 0 and re.search(r"[1-9]", re.split(r"[eE]", text)[0]): raise ValueError(f"the number {text[:40]} is too small to be read")
-    return v
+    try: same = decimal.Decimal(repr(v)) == decimal.Decimal(text)
+    except decimal.DecimalException: same = False
+    return v if same else Inexact(text)
+
+
+def inexact(o):
+    """json.dumps's default: an Inexact found in a field being kept refuses that field."""
+    if isinstance(o, Inexact): raise Transient(f"the reply carries the number {o.text[:40]}, which no float holds exactly")
+    raise TypeError(f"{type(o).__name__} is not JSON")
 
 
 def event_of(data):
@@ -1154,8 +1170,9 @@ def event_of(data):
 def api_error(err):
     """The error an error line of the stream sends: Permanent when the same call would only repeat it, else Transient."""
     code = err.get("code") if isinstance(err, dict) else None
-    try: said = dumped(err)[:400]
-    except Transient: said = "(nested too deeply to be written)"
+    # A number no float holds exactly is written as its text, in quotes: this is the message, not the reply.
+    try: said = json.dumps(err, default=lambda o: o.text if isinstance(o, Inexact) else str(o))[:400]
+    except (RecursionError, ValueError): said = "(nested too deeply to be written)"
     return (Permanent if permanent(code) else Transient)(f"API error in the stream: {said}")
 
 
@@ -1327,16 +1344,18 @@ def meta(d, r, st, name, key):
 def usage(d, r, st, cost_only=False):
     """The usage of an event, merged into what earlier events gave. The cost is read first and is never counted against a
     cap, so no other field, of this event or an earlier one, ever leaves it out; it must be a number of dollars: finite,
-    zero or more (true is not a number here). A cost that is not is never kept. Each other field is kept if it fits
+    zero or more (true is not a number here), held exactly by a float (exact_float). A cost that is not is never kept. Each other field is kept if it fits
     its cap, whatever failed before it, and the first failure (the cost's, or a field's that did not fit) is raised only
     once every field was tried, so the fields that fit still go with the error."""
     u = piece(d, "usage", dict) or {}
     cost, bad = u.get("cost"), None
     if cost is not None:
-        try: ok = type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0
-        except OverflowError: ok = False
-        if ok: r["usage"]["cost"] = cost
-        else: bad = Transient("the reply's cost is not a number of dollars, zero or more")
+        if isinstance(cost, Inexact): bad = Transient(f"the reply's cost {cost.text[:40]} is a number no float holds exactly")
+        else:
+            try: ok = type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0
+            except OverflowError: ok = False
+            if ok: r["usage"]["cost"] = cost
+            else: bad = Transient("the reply's cost is not a number of dollars, zero or more")
     if not cost_only:
         for k, v in u.items():
             if k == "cost" or v is None: continue

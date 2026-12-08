@@ -1908,6 +1908,23 @@ check("1,060 reasoning blocks at indexes of 4,300 digits pass the cap, and 400 t
       (stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": big_index + i, "text": "a"} for i in range(k, k + 265)]}}]) for k in range(0, 1060, 265)] + [DONE]),
        len(json.dumps(reasoning_of(*[{"index": big_index + i, "text": "a"} for i in range(400)]))) <= review.MAX_REPLY_CHARS),
       (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", True))
+# Whatever may leave a piece of the reasoning unread shuts it too, as a refused piece does, so no later piece joins a
+# block across the piece left unread: choices that fail (reasoning_details not a list, a reasoning text that is not
+# text), an event that cannot be read (not JSON, a line that is not UTF-8) and an event read for its ID and cost alone
+# (#5581 A1: GPT-6.1 Terra N1 = Gemini 4 Neon N1).
+first_piece = ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "t", "text": "A"}]}}])
+later = err402({"index": 0, "type": "t", "text": "C"}, {"index": 1, "type": "t", "text": "b"})
+piece_b = [{"index": 0, "type": "t", "text": "B"}]
+check("after anything that may leave a piece of the reasoning unread, no later piece is kept, in its block or another",
+      [reasoning_partial(first_piece, *middle, later)
+       for middle in ([ev(model=["m"]), ev(choices=[{"delta": {"reasoning_details": piece_b}}])],
+                      [ev(choices=[{"delta": {"reasoning_details": piece_b[0]}}])],
+                      [ev(choices=[{"delta": {"reasoning": 5, "reasoning_details": piece_b}}])],
+                      [b"data: {not json\n\n"], [b"data: \xff\n\n"])],
+      [("Permanent", [{"index": 0, "type": "t", "text": "A"}])] * 5)
+check("a field that fails beside choices read whole leaves the reasoning open, since no piece of it was left unread",
+      reasoning_partial(first_piece, ev(model=["m"], choices=[{"delta": {"reasoning_details": piece_b}}]), later),
+      ("Permanent", [{"index": 0, "type": "t", "text": "ABC"}, {"index": 1, "type": "t", "text": "b"}]))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

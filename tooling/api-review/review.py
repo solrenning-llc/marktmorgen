@@ -1243,6 +1243,7 @@ def read_stream(reply, r):
                 salvage(d, r, st)
         reset()
         first, spoiled = first or e, True
+        st["reasoning_shut"] = True
 
     def cut_line(raw):
         """What had arrived of the line a failure of the reading cut: a data line is added to the event gathered, and
@@ -1302,7 +1303,7 @@ def read_stream(reply, r):
                 if is_done(data): return finish()
                 try: d = event_of(data)
                 except Transient as e:
-                    first = first or e
+                    first, st["reasoning_shut"] = first or e, True
                     continue
                 take(d)
                 continue
@@ -1327,7 +1328,8 @@ def read_stream(reply, r):
 
 def salvage(d, r, st):
     """An event after the first failure or an error event: only its ID and its cost are read, so the cost of the call is
-    not lost."""
+    not lost. Its choices are not read, so the reasoning is shut (reasoning_block): a piece of it may be in them."""
+    st["reasoning_shut"] = True
     for read in (lambda: meta(d, r, st, "id", "gen"), lambda: usage(d, r, st, cost_only=True)):
         try: read()
         except Transient: pass
@@ -1383,7 +1385,14 @@ def usage(d, r, st, cost_only=False):
 
 
 def choices(d, r, st):
-    """The choices of an event: how the reply finished, its text, its reasoning and its tool calls."""
+    """The choices of an event: how the reply finished, its text, its reasoning and its tool calls. Choices that fail
+    shut the reasoning (reasoning_block), as a refused piece does: what failed may have left a piece of it unread."""
+    try: choices_read(d, r, st)
+    except Transient: st["reasoning_shut"] = True; raise
+
+
+def choices_read(d, r, st):
+    """The choices of an event, for choices."""
     chs = piece(d, "choices", list) or []
     # One choice is asked: a reply with another, in the same event or by its index, would mix its text into the first's,
     # so it is refused.
@@ -1411,9 +1420,11 @@ def reasoning_block(rd, st):
     fields are all null brings nothing and is skipped, with nothing counted. A piece is kept whole or not at all: it is
     checked whole, and counted whole against the cap, before anything of it is kept. A piece with no index, with a type
     or an id other than the one its block already has, or with a field that is not of its kind or that carries half of a
-    character, is refused, never placed by a guess. Once a piece is refused, for any reason (the cap included), every
-    later piece of a reasoning block is refused too (the reasoning's text is still read): what goes with the error is
-    the blocks read before it, and no later piece can begin a block out of order or join one it does not belong to. The
+    character, is refused, never placed by a guess. Once a piece is refused, for any reason (the cap included), or
+    anything else may have left a piece unread (choices that fail, an event that cannot be read, an event read for its
+    ID and cost alone), every later piece of a reasoning block is refused too (the reasoning's text is still read): what
+    goes with the error is the blocks read before it, and no later piece can begin a block out of order, join one it does
+    not belong to or join a block across a piece left unread. The
     index is a whole number, counted by its digits as it is kept; the type and the id are text; text, summary and data
     arrive in pieces, joined in order and checked at the end (whole_unicode); every other field replaces its earlier
     value, counted once at its latest size. A field sent as null is skipped."""

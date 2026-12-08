@@ -1239,7 +1239,7 @@ check("a streamed reply is read whole: its text, its calls, its reasoning, the c
        [{"type": "reasoning.text", "index": 0, "text": "thinking"}], "thinking", 0.02, "m-served", "P", "g1", "stop", True, None))
 check("a line that is not a data line is skipped, and the first one is kept",
       parse([b"event: odd\n", b"event: other\n"] + sse(text="ok"))["odd"], "event: odd")
-# Reasoning blocks are read in the next PR; until then a reply that carries one is refused, never read without it.
+# Calls and reasoning sent empty, or as null, are read as none (#5578 A2, GPT-6.1 Terra 2 = Gemini 4 Neon 2).
 check("a reply that sends its calls and its reasoning empty is read",
       parse([ev(choices=[{"delta": {"content": "ok", "tool_calls": [], "reasoning_details": None, "reasoning": None}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["text"], "ok")
 # A reasoning field sent as null is skipped; blocks of different types under one index stay apart; a piece with no type
@@ -1854,6 +1854,48 @@ check("1,100 reasoning blocks begun at indexes of 4,300 digits pass the cap by t
       (stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": big_index + i, "text": "a"} for i in range(k, k + 275)]}}]) for k in range(0, 1100, 275)] + [DONE]),
        len(reasoning_of(*[{"index": i, "text": "a"} for i in range(1100)]))),
       (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", 1100))
+# The findings of #5578's full reviews (8e5f41a53a).
+# Blocks with different ids are never joined: a piece with an id goes to the block that id began, also when pieces of
+# two blocks with no index alternate; an id names one block, under one index and one type (#5578 A1, GPT-6.1 Terra 1).
+check("two blocks with no index and different ids stay apart, also when their pieces alternate, and a piece with no id joins the last block begun",
+      (reasoning_of({"type": "reasoning.text", "id": "a", "text": "first"}, {"type": "reasoning.text", "id": "b", "text": "second"}),
+       reasoning_of({"type": "reasoning.text", "id": "a", "text": "a1"}, {"type": "reasoning.text", "id": "b", "text": "b1"},
+                    {"type": "reasoning.text", "id": "a", "text": "a2"}, {"type": "reasoning.text", "text": "b2"})),
+      ([{"type": "reasoning.text", "id": "a", "text": "first"}, {"type": "reasoning.text", "id": "b", "text": "second"}],
+       [{"type": "reasoning.text", "id": "a", "text": "a1a2"}, {"type": "reasoning.text", "id": "b", "text": "b1b2"}]))
+check("a piece of a block, by its id, under another index or with another type is refused; an id that is not text is refused",
+      [stream_error_named([ev(choices=[{"delta": {"reasoning_details": [first, then]}}]), DONE]) for first, then in (
+          ({"type": "t", "id": "a", "index": 0, "text": "x"}, {"id": "a", "index": 1, "text": "y"}),
+          ({"type": "t", "id": "a", "index": 0, "text": "x"}, {"type": "u", "id": "a", "index": 0, "text": "y"}),
+          ({"type": "t", "id": 7, "text": "x"}, {"text": "y"}))],
+      ['Transient: a piece of the reasoning block "a" comes under an index other than the one it began with',
+       'Transient: a piece of the reasoning block "a" comes with a type other than the one it began with',
+       "Transient: the reply's id is not a str"])
+# The type and the id are counted and kept in the block before the block is found by them, and a block begun is kept
+# only once something of it was: what goes with an error is never a block of two types, nor an empty one, and nothing
+# uncounted is held (#5578 A3, Gemini 4 Neon 1).
+seen_types = []
+real_block = review.reasoning_block
+def watched(rd, st):
+    try: real_block(rd, st)
+    finally: seen_types.append(sum(len(k[1]) for k in st["by_type"]))
+review.reasoning_block = watched
+try: giant = stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "t" * 2_000_000}]}}]), DONE])
+finally: review.reasoning_block = real_block
+check("a type that would pass the cap is refused before anything is found by it", (giant, seen_types), (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", [0]))
+def reasoning_partial(*events):
+    try: parse(list(events)); return None
+    except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["reasoning"])
+check("a block takes its type before it is found by it, so two types never meet in one block, also when a field fails after the type",
+      (reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "text": "hello"}]}}]),
+                         ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "bad": "\ud800", "type": "reasoning.text"}]}}]),
+                         ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
+                            choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.encrypted", "data": "enc"}, {"index": 0, "type": "reasoning.text", "text": " world"}]}}])),
+       reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "index": 0, "type": "reasoning.text"}]}}]), DONE)),
+      (("Permanent", [{"index": 0, "text": "hello world", "type": "reasoning.text"}, {"type": "reasoning.encrypted", "index": 0, "data": "enc"}]),
+       ("Transient", [{"type": "reasoning.text"}])))
+check("a block begun whose first field fails, with nothing of it kept, is not kept as an empty block",
+      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "index": 0}]}}]), DONE), ("Transient", []))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

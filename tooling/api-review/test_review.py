@@ -562,12 +562,55 @@ review.subprocess.Popen, review.shutil.rmtree = real_popen_for_cat, real_rmtree
 check("a file git cat-file stopped in the middle of is removed with its copy (#5555 A20, GPT-6.1 Terra N10)",
       (partial, seen_at_removal, os.listdir(os.path.join(TMP, "partialcat"))), (f"git cat-file stopped while copying {first_file[3]!r} of {HEAD}", [b"part"], []))
 old_umask = os.umask(0o444)
-review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
-masked = refused(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "maskedcat")))
-review.subprocess.Popen = real_popen_for_cat
-os.umask(old_umask)
-check("and a copy whose folders the umask left unreadable is removed too (#5555 A4, GPT-6.1 Terra)",
+try:
+    review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
+    masked = refused(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "maskedcat")))
+finally:
+    review.subprocess.Popen = real_popen_for_cat
+    os.umask(old_umask)
+check("and a copy made under a umask that leaves folders unreadable is removed too, with its folder readable, also for a user who is not root (#5555 A4; #5560 A1)",
       (masked.startswith("git cat-file stopped while copying"), os.listdir(os.path.join(TMP, "maskedcat"))), (True, []))
+# A copy whose folders cannot be listed, at any depth, is removed: each is made readable before it is read (#5560 A5).
+locked = os.path.join(TMP, "locked")
+os.makedirs(os.path.join(locked, "a/b/c")); open(os.path.join(locked, "a/b/c/f"), "w").close()
+for d in ("a/b/c", "a/b", "a", ""): os.chmod(os.path.join(locked, d), 0o333)
+review.remove_copy(locked)
+check("remove_copy removes a copy whose folders, nested three deep, cannot be listed (#5560 A5, Gemini 4 Neon 2)", os.path.lexists(locked), False)
+# Under a umask that leaves nothing readable, a copy is still readable by everyone, its modes from the tree (#5560 A2).
+exe = new_repo("exerepo")
+ebase = commit(exe, {"x.txt": "x\n"})
+os.chmod(os.path.join(exe, "x.txt"), 0o755)
+ehead = commit(exe, {"d/e/f.txt": "f\n", "lib.txt": "l\n"})
+old_umask = os.umask(0o777)
+try: review.make_trees(exe, ehead, ebase, os.path.join(TMP, "umasked/copies"))
+finally: os.umask(old_umask)
+modes = {p: oct(os.stat(os.path.join(TMP, "umasked/copies/head", p)).st_mode & 0o777) for p in ("", "d", "d/e", "d/e/f.txt", "x.txt", "lib.txt")}
+check("under a umask of 0777, the copy's folders are 0755 and its files 0644, or 0755 when executable, as the tree says (#5560 A2, GPT-6.1 Terra 2)",
+      (oct(os.stat(os.path.join(TMP, "umasked/copies")).st_mode & 0o777), modes),
+      ("0o755", {"": "0o755", "d": "0o755", "d/e": "0o755", "d/e/f.txt": "0o644", "x.txt": "0o755", "lib.txt": "0o644"}))
+# A tree as deep as a path allows is copied and removed: folders are made one level at a time, never by recursion (#5560 A3).
+deep = new_repo("nested1100")
+dblob = blob(deep, b"deep\n")
+dtree = sh("git", "mktree", cwd=deep, data=f"100644 blob {dblob}\tf\n".encode())
+for _ in range(1_100): dtree = sh("git", "mktree", cwd=deep, data=f"040000 tree {dtree}\ta\n".encode())
+dcommit = sh("git", "commit-tree", dtree, "-m", "deep", cwd=deep)
+review.make_trees(deep, dcommit, dcommit, os.path.join(TMP, "deeptrees"))
+dpath = os.path.join(TMP, "deeptrees/head", "a/" * 1_100 + "f")
+check("a tree of 1,100 nested folders, a path of 2,201 bytes, is copied (#5560 A3, GPT-6.1 Terra 3)", open(dpath).read(), "deep\n")
+review.remove_copy(os.path.join(TMP, "deeptrees/head"))
+check("and removed", os.path.lexists(os.path.join(TMP, "deeptrees/head")), False)
+# What git cat-file wrote on its error output goes with the error, also when the error was first seen in its output (#5560 A4).
+class Saying(Failing):
+    """A git cat-file that says why on its error output and gives nothing."""
+    def __init__(self, *a, **k):
+        super().__init__()
+        k["stderr"].write(b"fatal: object damaged\n"); k["stderr"].flush()
+        self.stdout = io.BytesIO(b"")
+review.subprocess.Popen = lambda args, **k: Saying(**k) if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "sayingcat")); said = "done"
+except SystemExit as e: said = str(e)
+review.subprocess.Popen = real_popen_for_cat
+check("an error seen in git cat-file's output carries what git said (#5560 A4, GPT-6.1 Terra 4)", said.endswith("(git cat-file said: fatal: object damaged)"), True)
 review.shutil.rmtree = lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied"))
 review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
 try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "stuckcat")); stuck = ("done", None)

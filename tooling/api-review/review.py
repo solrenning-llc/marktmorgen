@@ -267,11 +267,17 @@ def make_trees(repo, head, base, root):
         for name, commit in (("head", head), ("base", base)):
             items = checked_items(commit, tree_entries(repo, commit))
             dest = os.path.join(root, name)
-            os.makedirs(dest)
+            # The folder of the copies, and each folder above it this call makes, is readable too, whatever the umask
+            # (#5560 A1 and A2): each is made one level at a time and given its mode at once.
+            missing, up = [], os.path.abspath(root)
+            while not os.path.isdir(up): missing.append(up); up = os.path.dirname(up)
+            for folder in reversed(missing): os.mkdir(folder); os.chmod(folder, 0o755)
+            os.mkdir(dest)
             made.append(dest)
+            os.chmod(dest, 0o755)   # a umask never leaves a copy unreadable (#5560 A2)
             copy_tree(repo, commit, items, dest)
     except BaseException as failure:
-        # Only the copies this call created are removed (makedirs refuses a folder that already exists), and a link is
+        # Only the copies this call created are removed (mkdir refuses a folder that already exists), and a link is
         # removed, never what it points to. A copy that cannot be removed is an error that names it, never silence.
         left = []
         for dest in made:
@@ -291,9 +297,24 @@ def remove_copy(dest):
     shutil.rmtree(dest)
 
 
+def make_folders(dest, path, made):
+    """The folders of path under dest, made one level at a time (never by recursion, so a tree as deep as a path of 4,096
+    bytes allows is copied), each readable by everyone whatever the umask; made holds the folders already there."""
+    parts = path.split("/")[:-1]
+    for i in range(len(parts)):
+        folder = "/".join(parts[:i + 1])
+        if folder in made: continue
+        full = os.path.join(dest, folder)
+        os.mkdir(full)
+        os.chmod(full, 0o755)
+        made.add(folder)
+
+
 def copy_tree(repo, commit, items, dest):
-    """Writes items (the files and links of commit) under dest, from one git cat-file."""
+    """Writes items (the files and links of commit) under dest, from one git cat-file. Every folder and file gets its
+    mode from the tree (0o755 for a folder and an executable file, 0o644 for any other file), never from the umask."""
     # Each file is asked for and copied in turn, a piece of at most CHUNK bytes at a time.
+    folders = set()
     with tempfile.TemporaryFile() as err:
         cat = subprocess.Popen(git_command(repo, "cat-file", "--batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                env=GIT_ENV, preexec_fn=git_limits)
@@ -303,7 +324,7 @@ def copy_tree(repo, commit, items, dest):
                 answer = cat.stdout.readline(200).decode("utf-8", "backslashreplace").split()
                 if answer != [oid, "blob", str(size)]: raise SystemExit(f"git cat-file returned {answer} for {oid} of {size} bytes")
                 target = os.path.join(dest, path)
-                os.makedirs(os.path.dirname(target), exist_ok=True)
+                make_folders(dest, path, folders)
                 if mode == "120000":
                     if size > MAX_LINK_BYTES: raise SystemExit(f"a link's target longer than {MAX_LINK_BYTES} bytes in {commit}: {path!r}")
                     pieces = []
@@ -313,14 +334,17 @@ def copy_tree(repo, commit, items, dest):
                     os.symlink(link, target)
                 else:
                     with open(target, "wb") as f: copy_blob(cat, oid, size, path, commit, f)
-                    if mode == "100755": os.chmod(target, 0o755)
-        except BaseException:
-            cat.kill(); raise
-        finally:
-            # Closing the input can fail if git already stopped; the output is still closed and git still waited for.
-            try: cat.stdin.close()
-            except OSError: pass
-            cat.stdout.close(); cat.wait()
-        if cat.returncode != 0:
-            err.seek(0)
-            raise SystemExit(f"git cat-file failed for {commit}: {err.read(400).decode('utf-8', 'replace')}")
+                    os.chmod(target, 0o755 if mode == "100755" else 0o644)
+            failure = None
+        except BaseException as e:
+            cat.kill(); failure = e
+        # Closing the input can fail if git already stopped; the output is still closed and git still waited for.
+        try: cat.stdin.close()
+        except OSError: pass
+        cat.stdout.close(); cat.wait()
+        err.seek(0)
+        said = err.read(400).decode("utf-8", "replace").strip()
+        # What git said goes with the error, also when the error was seen first in its output (#5560 A4).
+        if isinstance(failure, SystemExit) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
+        if failure is not None: raise failure
+        if cat.returncode != 0: raise SystemExit(f"git cat-file failed for {commit}: {said}")

@@ -776,7 +776,7 @@ os.symlink("../base/a.txt", os.path.join(TROOT, "head/cross"))
 os.symlink("/etc", os.path.join(TROOT, "head/out"))
 T = review.Tools(TROOT)
 check("read_file numbers the lines, split only at a line break, a carriage return kept",
-      T.read_file("head/a.txt"), "head/a.txt lines 1-3 of 3\n1\tone\r\n2\ttwo\n3\tthree")
+      T.read_file("head/a.txt"), "head/a.txt lines 1-3 of 3\n1\tone\r\n2\ttwo\n3\tthree\n[line 3 ends the file without a line break]")
 check("a line that is not UTF-8 is marked ! after its number and reads back exactly",
       T.read_file("head/bad.txt"), "head/bad.txt lines 1-2 of 2\n1\tok\n2!\t\\xff\\\\x" + review.NOT_UTF8_LINE)
 check("an empty file has no line, and a start past the end or an empty range says so",
@@ -865,7 +865,18 @@ put("head/cr.txt", b"alpha\r")
 put("head/crlf.txt", b"alpha\r\nbeta\r\n")
 check("read_file and search keep a carriage return, at the end of the file or before a line break (#5561 A4, A10)",
       (T.read_file("head/cr.txt"), T.read_file("head/crlf.txt"), T.search("alpha", "head/cr.txt"), T.search("alpha", "head/crlf.txt")),
-      ("head/cr.txt lines 1-1 of 1\n1\talpha\r", "head/crlf.txt lines 1-2 of 2\n1\talpha\r\n2\tbeta\r", "head/cr.txt:1:alpha\r", "head/crlf.txt:1:alpha\r"))
+      ("head/cr.txt lines 1-1 of 1\n1\talpha\r\n[line 1 ends the file without a line break]", "head/crlf.txt lines 1-2 of 2\n1\talpha\r\n2\tbeta\r", "head/cr.txt:1:alpha\r", "head/crlf.txt:1:alpha\r"))
+# The last line without a line break is told apart from one with it, also when it comes alone in pieces (#5561 A12,
+# GPT-6.1 Terra N9); a last line that ends with a line break gets no note, and neither does a page before the last line.
+put("head/crend.txt", b"beta\nalpha\r\n")
+put("head/longend.txt", b"x" * 70_000)
+long_first = T.read_file("head/longend.txt")
+long_rest = T.read_file("head/longend.txt", 1, 1, long_first.split("from_char=")[1].rstrip("]"))
+check("read_file says when the file's last line has no line break, and only then (#5561 A12, GPT-6.1 Terra N9)",
+      (T.read_file("head/crend.txt"), T.read_file("head/cr.txt", 1, 1), T.read_file("head/a.txt", 1, 2).endswith("2\ttwo"),
+       "without a line break" in long_first, long_rest.endswith("x\n[line 1 ends the file without a line break]")),
+      ("head/crend.txt lines 1-2 of 2\n1\tbeta\n2\talpha\r", "head/cr.txt lines 1-1 of 1\n1\talpha\r\n[line 1 ends the file without a line break]",
+       True, False, True))
 put("head/latenul.txt", b"\n" * 9_000 + b"\0secret\n")
 check("a NUL byte after git's first 8,000 bytes: the line is found, as the docstring and README say (#5561 A5)",
       (T.search("secret", "head/latenul.txt"), "first 8,000 bytes" in review.Tools.search.__doc__), ("head/latenul.txt:9001:\0secret", True))

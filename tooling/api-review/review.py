@@ -488,7 +488,9 @@ class Tools:
 
     def read_file(self, path, start_line=1, end_line=None, from_char=0):
         """Lines start_line to end_line (400 lines when end_line is left out) of a file, each as "number<TAB>text", or
-        "number!<TAB>text" when the line is not UTF-8. A line longer than one result comes alone, from_char on."""
+        "number!<TAB>text" when the line is not UTF-8. A line longer than one result comes alone, from_char on. When the
+        file's last line is returned and has no line break at its end, a note says so, so "alpha\r" at the end of a file
+        never reads as a line "alpha\r\n" (#5561 A12)."""
         p = self.inside(path)
         path = shown(str(path))
         if os.path.isdir(p): return f"error: {path} is a directory; use list_dir"
@@ -498,6 +500,8 @@ class Tools:
         with open(p, "rb") as f:
             # Only the lines that can fit one result are kept, as offsets: each takes at least two characters.
             spans, total = file_lines(f, s, e, BODY_CHARS // 2 + 1)
+            if total: f.seek(-1, os.SEEK_END)
+            unended = f"\n[line {total} ends the file without a line break]" if total and f.read(1) != b"\n" else ""
             if s > total: return f"{path} has {total} lines; start_line={s} is past its end"
             e = min(e, total)
             if e < s: return f"{path} has {total} lines; lines {s}-{e} is an empty range"
@@ -526,9 +530,11 @@ class Tools:
                 end = f0 + len(piece)
                 note = "" if end >= size else f"\n[line {n} continues: call again with start_line={n}, end_line={n}, from_char={end}]"
                 if n < e: note += f"\n[lines {n + 1}-{e} were not returned; call again with start_line={n + 1}]"
+                if n == total and end >= size: note += unended
                 return f"{path} line {n} of {total}, characters {f0}-{end} of {size}\n{label}{piece}" + note
         note = "" if last == e else f"\n[cut at the size limit: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]"
         if last == e and e < total and end_line is None: note = f"\n[the file continues: {total - e} more lines, from start_line={e + 1}]"
+        if last == total: note += unended
         return f"{path} lines {s}-{last} of {total}\n" + "\n".join(out) + note
 
     def search(self, pattern, path_glob="head/"):

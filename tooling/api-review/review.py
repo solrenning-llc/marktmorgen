@@ -546,7 +546,7 @@ class Tools:
         file, each as "path:number:text", or "path:number!:text" when the line is not UTF-8. A path holding ":" is quoted,
         and a carriage return stays as it is in the file. A file git takes for
         binary (a NUL byte in its first 8,000 bytes) is not searched; read_file reads it. In path_glob, only * and ? are
-        wildcards; [, ] and \ are part of a name."""
+        wildcards; [, ] and \\ are part of a name."""
         glob = str(path_glob or "head/")
         if len(shown(glob)) > MAX_PATH_CHARS: return f"error: a path is at most {MAX_PATH_CHARS} characters, as results show it"
         if glob in TREES: glob += "/"

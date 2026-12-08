@@ -965,6 +965,11 @@ try: only_others = T.search("x", "head/")
 finally: review.read_grep, review.subprocess.Popen = real_read_grep_tail, real_popen_grep
 check("a cut whose files are all too long to name says only how many, without a loose comma (#5563 A7, Gemini 4 Neon 7)",
       "may have more): 1 more file. Narrow" in only_others, True)
+# review.py compiles with every warning taken as an error, so no escape in a docstring breaks its import (#5563 A8,
+# GPT-6.1 Terra N3 and Gemini 4 Neon N1).
+compiled = subprocess.run([sys.executable, "-I", "-W", "error", "-c", "import sys\nwith open(sys.argv[1], encoding='utf-8') as f: compile(f.read(), sys.argv[1], 'exec')",
+                           review.__file__], capture_output=True, text=True)
+check("review.py compiles with warnings taken as errors (#5563 A8, GPT-6.1 Terra N3, Gemini 4 Neon N1)", (compiled.returncode, compiled.stderr), (0, ""))
 # Reading a few lines of a large file does not look for each line break of it (#5561 A3), counted, not timed (#5561 A11).
 class Finds(bytes):
     calls = 0

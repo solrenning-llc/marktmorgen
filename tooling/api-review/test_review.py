@@ -1,5 +1,6 @@
-"""Tests of review.py's read-only copies, diff, read tools, requests and the reading of the API's reply, on throwaway
-git repositories and folders and fake replies: nothing real is touched and no network is used.
+"""Tests of review.py's read-only copies, diff, read tools, requests, the reading of the API's reply and the sending of
+one call, on throwaway git repositories and folders, fake replies and local servers on the loopback: nothing real is
+touched and no network outside this machine is used.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
 import io, os, shutil, subprocess, sys, tempfile
 
@@ -1952,6 +1953,193 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
                       ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 5}}]}}]),
                       ev(id="g", error={"code": 402, "message": "credit"}, choices=[{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "C"}}]}}]))),
       (["Transient: the text of a reasoning block is not text"] * 2, ([], [("c", "A")])))
+# Sending one call (open_call): a child process sends it, and the call's deadline ends the child (RA (c)). Local
+# servers on the loopback only.
+import re as re_, socket as socket_, subprocess as subprocess_, threading as threading_, time as time_
+SOON, LATE, HOLD = 0.25, 6.0, 10
+def ended(start): return SOON < time_.monotonic() - start < LATE
+def serve(answer):
+    """A local server for one connection: it reads the request whole (its headers and its Content-Length), keeps it,
+    and runs answer(conn)."""
+    srv, got = socket_.create_server(("127.0.0.1", 0)), []
+    def run():
+        conn = None
+        try:
+            conn, _ = srv.accept()
+            data = b""
+            while b"\r\n\r\n" not in data:
+                more = conn.recv(65536)
+                if not more: return
+                data += more
+            head, _, rest = data.partition(b"\r\n\r\n")
+            m = re_.search(rb"(?i)\r\ncontent-length: *([0-9]+)", head)
+            while len(rest) < (int(m.group(1)) if m else 0):
+                more = conn.recv(65536)
+                if not more: return
+                rest += more
+            got.append((head, rest))
+            answer(conn)
+        except OSError: pass
+        finally:
+            if conn: conn.close()
+            srv.close()
+    threading_.Thread(target=run, daemon=True).start()
+    return f"http://127.0.0.1:{srv.getsockname()[1]}/", got
+def sends(data): return lambda conn: conn.sendall(data)
+def drips(first, then=b"x"):
+    """Sends first, then one byte of then every 20 ms (or nothing, with no then) for HOLD seconds."""
+    def answer(conn):
+        conn.sendall(first)
+        stop = time_.monotonic() + HOLD
+        while time_.monotonic() < stop:
+            if then: conn.sendall(then)
+            time_.sleep(0.02)
+    return answer
+FIRST = b'data: {"id":"g1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+SSE = FIRST + b"data: [DONE]\n\n"
+OK = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(SSE) + SSE
+children, real_popen = [], review.subprocess.Popen
+class Kept(real_popen):
+    """Every child is kept, to check that it has ended."""
+    def __init__(self, *a, **k): super().__init__(*a, **k); children.append(self)
+review.subprocess.Popen = Kept
+def call(url, end=5.0, body=b"{}"):
+    return review.open_call(url, {"Content-Type": "application/json"}, body, end=time_.monotonic() + end, proxies={})
+def whole(body):
+    url, got = serve(sends(OK))
+    reply = call(url, body=body)
+    r = review.parse_stream(reply)
+    return (reply.status, r["text"], r["gen"], got[0][0].split(b"\r\n")[0], b"\r\nContent-Type: application/json" in got[0][0],
+            got[0][1] == body, children[-1].returncode is not None)
+check("a call is sent by its child as a POST with its headers and its whole body, 3 MB too, and its reply is read whole;"
+      " the child has ended", (whole(b'{"a": 1}'), whole(b"x" * 3_000_000)),
+      ((200, "hi", "g1", b"POST / HTTP/1.1", True, True, True),) * 2)
+def timed(first, then=b"x", body=False):
+    """A call that ends in 0.3 s on a server that drips: how it fails, when, and whether its child has ended."""
+    url, _ = serve(drips(first, then))
+    start, gen = time_.monotonic(), None
+    try:
+        reply = call(url, end=0.3)
+        out = "opened"
+        if body: review.parse_stream(reply); out = "complete"
+    except review.Transient as e: out, gen = str(e), e.partial["gen"] if hasattr(e, "partial") else None
+    except Exception as e: out = type(e).__name__
+    return out, gen, ended(start), children[-1].returncode is not None
+check("a call whose headers arrive one byte at a time, or whose body stops after its first event, ends after its end:"
+      " as a TimeoutError while it opens, as a cut reply that keeps what had arrived once it is read; its child has ended",
+      (timed(b"HTTP/1.1 200 OK\r\nX-Slow: "),
+       timed(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + FIRST, then=b"", body=True)),
+      (("TimeoutError", None, True, True),
+       ("the reply could not be read: TimeoutError: the call passed its deadline", "g1", True, True)))
+def moved():
+    url2, got2 = serve(sends(OK))
+    url, _ = serve(sends(b"HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n" % url2.encode()))
+    reply = call(url)
+    status = reply.status
+    reply.close()
+    time_.sleep(0.3)
+    return status, got2
+check("a 302 comes back as the reply it is, and no other server is reached", moved(), (302, []))
+def refused_status():
+    body = b'{"error": {"code": 429}}'
+    url, _ = serve(sends(b"HTTP/1.1 429 Too Many\r\nContent-Length: %d\r\n\r\n" % len(body) + body))
+    reply = call(url)
+    out = reply.status, reply.reason, b"".join(iter(lambda: reply.read1(7), b""))
+    reply.close()
+    return out
+check("an error status comes back with its reason and its body", refused_status(), (429, "Too Many", b'{"error": {"code": 429}}'))
+def no_server():
+    s = socket_.create_server(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    try: call(f"http://127.0.0.1:{port}/"); out = "opened"
+    except review.Transient as e: out = str(e).startswith("the call could not be sent: URLError: ")
+    return out, children[-1].returncode is not None
+check("a call that reaches no server is Transient, and its child has ended", no_server(),
+      (True, True))
+def past(end):
+    url, got = serve(sends(OK))
+    before = len(children)
+    try: review.open_call(url, {}, b"{}", end=end, proxies={}); out = "opened"
+    except Exception as e: out = type(e).__name__
+    time_.sleep(0.3)
+    return out, len(children) - before, got
+check("a call whose end has already passed, 0 included, fails at once as a TimeoutError, with no child and no request",
+      (past(time_.monotonic() - 1), past(0.0)), (("TimeoutError", 0, []),) * 2)
+def interrupted():
+    """A call interrupted (KeyboardInterrupt) while it waits for its reply."""
+    url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
+    real = review.select.poll
+    class Stop:
+        """A poll that is interrupted when it waits to read: the reply."""
+        def __init__(self): self.inner, self.reading = real(), False
+        def register(self, fd, events): self.reading = events == review.select.POLLIN; self.inner.register(fd, events)
+        def poll(self, ms):
+            if self.reading: raise KeyboardInterrupt
+            return self.inner.poll(ms)
+    review.select.poll = Stop
+    try:
+        try: call(url); out = "opened"
+        except KeyboardInterrupt: out = "KeyboardInterrupt"
+    finally: review.select.poll = real
+    return out, children[-1].returncode is not None
+check("an interrupted call raises its interruption and its child has ended", interrupted(), ("KeyboardInterrupt", True))
+def broken():
+    """The server breaks off a chunked reply: the child fails, and its end is no end of the reply."""
+    url, _ = serve(sends(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%X\r\n" % len(FIRST) + FIRST + b"\r\n40\r\nabc"))
+    reply = call(url)
+    try: review.parse_stream(reply); out, gen = "complete", None
+    except review.Transient as e: out, gen = str(e), e.partial["gen"]
+    return out, gen
+check("a reply the server breaks off is a cut that keeps what had arrived, never an end of the reply", broken(),
+      ("the call's child ended with code 1, before its reply ended", "g1"))
+def short():
+    """The server closes the connection before the whole Content-Length has come, after a [DONE] with no line end."""
+    cut = FIRST + b"data: [DONE]"
+    url, _ = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % (len(cut) + 30) + cut))
+    reply = call(url)
+    try: review.parse_stream(reply); out, gen = "complete", None
+    except review.Transient as e: out, gen = str(e), e.partial["gen"]
+    return out, gen
+check("a reply that ends short of its Content-Length, after a [DONE] with no line end, is a cut, never an end of the"
+      " reply (#5588, PREEXISTENTE)", short(), ("the call's child ended with code 3, before its reply ended", "g1"))
+def truncated():
+    """The child given a call cut short of its length: it sends nothing."""
+    url, got = serve(sends(OK))
+    call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 10}).encode() + b"\nabc"
+    p = subprocess_.run(review.CHILD, input=call_, capture_output=True, timeout=60)
+    time_.sleep(0.3)
+    return p.returncode, p.stdout, got
+check("a call cut short of its length is never sent", truncated(), (2, b"", []))
+def odd_child(code):
+    """A child that writes code's output as its first line, in place of fetch."""
+    real = review.CHILD
+    review.CHILD = [sys.executable, "-I", "-c", "import sys; sys.stdin.buffer.read(); " + code]
+    try:
+        try: review.open_call("http://127.0.0.1:9/", {}, b"{}", end=time_.monotonic() + 5, proxies={}); out = "opened"
+        except review.Transient as e: out = str(e)
+    finally: review.CHILD = real
+    return out
+check("a first line that is not JSON, not an object, too long or without a status, a reason and headers is Transient",
+      [odd_child("sys.stdout.write('{bad\\n')"), odd_child("sys.stdout.write('[1]\\n')"),
+       odd_child("sys.stdout.write('x' * (2 << 20))"),
+       odd_child("sys.stdout.write('{\"status\": 200, \"reason\": \"OK\", \"headers\": [[1, 2]]}\\n')"),
+       odd_child("pass")],
+      ["the child's first line is not JSON", "the child's first line is not an object",
+       f"the child's first line passes {review.MAX_HEAD_BYTES} bytes",
+       "the child's first line is not a status, a reason and headers", "the call's child ended before any reply"])
+def fds(before=None):
+    """How many files this process has open, or, given before, how many more than before once the local test servers,
+    which close in their own threads, have closed theirs (up to 2 s)."""
+    count = lambda: len(os.listdir("/proc/self/fd"))
+    if before is None: return count()
+    stop = time_.monotonic() + 2
+    while count() > before and time_.monotonic() < stop: time_.sleep(0.01)
+    return count() - before
+def nothing_left():
+    before = fds()
+    whole(b"{}"); timed(b"HTTP/1.1 200 OK\r\nX-Slow: "); refused_status(); no_server()
+    return fds(before), [c.returncode is None for c in children].count(True)
+check("no call leaves a file open or a child running", nothing_left(), (0, 0))
+review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

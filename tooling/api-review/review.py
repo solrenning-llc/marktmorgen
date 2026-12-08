@@ -5,7 +5,7 @@ For now this file holds only make_diff, which gives the PR's diff as the reviewe
 read tools, the API call and the run come in the next PRs, in this same file. README.md lists what this part guarantees
 and what it does not.
 """
-import codecs, io, itertools, os, re, subprocess, tempfile
+import codecs, io, itertools, os, re, shutil, subprocess, tempfile
 
 CHUNK = 1 << 20              # git's output is read this many bytes at a time
 DECODE_BYTES = 64 << 10      # a line that is not UTF-8 is decoded this many bytes at a time (at most 1 MiB as text)
@@ -16,30 +16,44 @@ EMPTY_TREES = {"sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",   # git's emp
 NOT_UTF8 = " [not UTF-8 line, shown with ! before it: \\xNN is a byte that is not UTF-8 and \\\\ is one backslash]"
 
 
+def decoded(raw, errors, doubled=False):
+    """raw decoded as UTF-8, DECODE_BYTES at a time (with each backslash doubled first, if doubled): a character split
+    between two pieces is decoded whole, and a backslash is one byte, never part of a longer UTF-8 sequence."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors)
+    for i in range(0, len(raw), DECODE_BYTES):
+        part = raw[i:i + DECODE_BYTES]
+        yield decoder.decode(part.replace(b"\\", b"\\\\") if doubled else part)
+    yield decoder.decode(b"", final=True)
+
+
 def shown_line(raw):
     """One line of git's output as the reviewer reads it, in pieces. A UTF-8 line is shown as it is. A line that is not
     UTF-8 is shown with "!" before it, each backslash doubled and each byte that is not UTF-8 written \\xNN, then
     NOT_UTF8: no line of git's diff begins with "!", so such a line never looks like a UTF-8 one, whatever text it holds,
-    and it reads back exactly. That line is decoded DECODE_BYTES at a time, so its shown text is never made whole at once."""
+    and it reads back exactly. The line is checked and decoded DECODE_BYTES at a time, so its text is never made whole
+    at once."""
     try:
-        yield raw.decode("utf-8"); return
-    except UnicodeDecodeError: pass
-    yield "!"
-    decoder = codecs.getincrementaldecoder("utf-8")("backslashreplace")
-    for i in range(0, len(raw), DECODE_BYTES):   # a backslash is one byte, never part of a longer UTF-8 sequence
-        yield decoder.decode(raw[i:i + DECODE_BYTES].replace(b"\\", b"\\\\"))
-    yield decoder.decode(b"", final=True) + NOT_UTF8
+        for _ in decoded(raw, "strict"): pass
+    except UnicodeDecodeError:
+        yield "!"
+        yield from decoded(raw, "backslashreplace", doubled=True)
+        yield NOT_UTF8
+        return
+    yield from decoded(raw, "strict")
 
 
 # git runs with only this environment, so no variable of the user's (GIT_DIFF_OPTS, GIT_EXTERNAL_DIFF, GIT_DIR,
 # GIT_CONFIG_PARAMETERS and the rest) changes what it reads or writes, and it reads neither the system's nor the user's
 # configuration: only the repository's own, which make_diff checks.
 GIT_ENV = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+# The git program is the one the caller's PATH finds, by its full path, so git outside /bin and /usr/bin still runs.
+GIT = shutil.which("git")
 
 
 def git_command(repo, *args):
     """git for repo, never reading replace objects (refs/replace), so a commit ID always means that commit's content."""
-    return ["git", "--no-replace-objects", "-C", repo, *args]
+    if not GIT: raise SystemExit("git is not on the PATH")
+    return [GIT, "--no-replace-objects", "-C", repo, *args]
 
 
 def commit_id(value):
@@ -83,20 +97,21 @@ def lines_bounded(stream, show, limit, what):
     time, each piece of a line is written as it comes, and the bound is checked before a line is decoded (on its bytes)
     and after each piece (on the bytes written), so neither the output read nor the text made ever passes limit by more
     than one piece: SystemExit past it."""
-    out, size, rest = io.StringIO(), 0, b""
+    out, size, rest = io.BytesIO(), 0, b""   # kept as UTF-8, so a character outside the basic plane never widens it
     def add(line, end):
         nonlocal size
         # A line is never shown shorter than its bytes, so a line that cannot fit is refused before it is decoded.
         if size + len(line) + len(end) > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
         for text in itertools.chain(show(line), (end,)):   # one piece at a time, never all of them at once
-            size += len(text.encode("utf-8"))
+            data = text.encode("utf-8")
+            size += len(data)
             if size > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
-            out.write(text)
+            out.write(data)
     while True:
         piece = stream.read(CHUNK)
         if not piece:
             add(rest, "")
-            return out.getvalue()
+            return out.getvalue().decode("utf-8")
         buf, pos = rest + piece, 0
         while (j := buf.find(b"\n", pos)) >= 0:
             add(buf[pos:j], "\n"); pos = j + 1
@@ -135,7 +150,7 @@ def make_diff(repo, base, head):
     form, (base, head) = commit_ids(repo, base, head)
     info = os.path.join(repo, git_output(repo, ["rev-parse", "--git-path", "info/attributes"], lambda s: s.read(8_192)).decode().strip())
     if os.path.exists(info) and os.path.getsize(info): raise SystemExit(f"the repository has an info/attributes file, which would change the diff: {info}")
-    default = config_names(repo, r"^diff\.default\.")
+    default = config_names(repo, r"^diff\.default\.[^.]+$")   # the default driver's own settings, never a driver "default.x"
     if default: raise SystemExit(f"the repository sets {', '.join(default)}, which would change the diff")
     return git_output(repo, [f"--attr-source={EMPTY_TREES[form]}", "-c", "core.attributesFile=/dev/null", "-c", "core.bigFileThreshold=9223372036854775807",
                              "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false", "diff",

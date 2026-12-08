@@ -224,11 +224,12 @@ tracemalloc.stop()
 check("a 3 MiB line that is not UTF-8 and holds a character outside the basic plane is refused, under 32 MiB (#5555 A3)",
       (one_refused, one_peak < 32 << 20), ("the diff is larger than 4194304 bytes as the reviewer reads it", True))
 mixed = b"a\\b \xe9 \xf0\x9f\x98\x80 \xff" * 50
-real_chunk, review.CHUNK = review.CHUNK, 3
-pieces = "".join(review.shown_line(mixed))
-review.CHUNK = real_chunk
-check("and a line decoded a few bytes at a time is shown exactly as decoded at once, a character split between pieces included",
-      pieces, "!" + mixed.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace") + review.NOT_UTF8)
+real_decode, review.DECODE_BYTES = review.DECODE_BYTES, 3
+pieces = list(review.shown_line(mixed)); utf8_pieces = list(review.shown_line("é😀".encode() * 100))
+review.DECODE_BYTES = real_decode
+check("and a line decoded a few bytes at a time is shown exactly as decoded at once, a character split between pieces included (#5556 A7 and A9)",
+      ("".join(pieces), len(pieces) > 100, "".join(utf8_pieces), len(utf8_pieces) > 100),
+      ("!" + mixed.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace") + review.NOT_UTF8, True, "é😀" * 100, True))
 # A repository in SHA-256 has its own empty tree, and a commit ID of the other format is refused (#5555, GPT-6.1 Terra N5, Gemini 4 Neon N1 and N5).
 s256 = os.path.join(TMP, "sha256repo"); os.makedirs(s256)
 sh("git", "init", "-q", "--object-format=sha256", cwd=s256)
@@ -258,6 +259,9 @@ check("a 3 MiB line that is not UTF-8, with a character outside the basic plane 
 pulled = []
 def counted(raw):
     for piece in review.shown_line(raw): pulled.append(1); yield piece
+check("and under a 64 MiB address-space limit it is refused, never a MemoryError (#5556 A1, kept open by GPT-6.1 Terra)", limited(f"""
+try: review.make_diff({many_wide!r}, {wbase!r}, {whead!r}); print("done")
+except SystemExit as e: print(e)""", mib=64), "the diff is larger than 4194304 bytes as the reviewer reads it")
 check("and the pieces of a line stop being made once the bound is passed (#5556 A1 and A4)",
       (refused(lambda: review.lines_bounded(io.BytesIO(b"\xe9" * 90_000 + b"\n"), counted, 100_000, "the diff")), len(pulled)),
       ("the diff is larger than 100000 bytes as the reviewer reads it", 2))
@@ -295,7 +299,21 @@ for k, v in (("diff.default.binary", "true"), ("diff.default.xfuncname", "^x")):
     sh("git", "config", k, v, cwd=ctx)
     check(f"a repository that sets {k} is refused (#5556 A5, Gemini 4 Neon 2)", refused(lambda: review.make_diff(ctx, xbase, xhead)), f"the repository sets {k.lower()}, which would change the diff")
     sh("git", "config", "--unset", k, cwd=ctx)
-check("and without it the diff is made", "+    x = 2" in review.make_diff(ctx, xbase, xhead), True)
+sh("git", "config", "diff.default.extra.binary", "true", cwd=ctx)
+extra_diff = []
+check("and without it the diff is made, even with a driver named default.extra, which no file uses (#5556 A10, Gemini 4 Neon N2)",
+      (refused(lambda: extra_diff.append(review.make_diff(ctx, xbase, xhead))), "+    x = 2" in "".join(extra_diff)), ("done", True))
+# git is run by its full path, as the caller's PATH finds it, wherever it is installed (#5556 A8, GPT-6.1 Terra N5).
+elsewhere = os.path.join(TMP, "elsewhere-bin"); os.makedirs(elsewhere)
+mark = os.path.join(TMP, "elsewhere-git-ran")
+open(os.path.join(elsewhere, "git"), "w").write(f"#!/bin/sh\necho ran >> '{mark}'\nexec '{shutil.which('git')}' \"$@\"\n")
+os.chmod(os.path.join(elsewhere, "git"), 0o755)
+ran_elsewhere = subprocess.run(
+      [sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r}); import review; "
+       f"print('+    x = 2' in review.make_diff({ctx!r}, {xbase!r}, {xhead!r}))"],
+      capture_output=True, text=True, env={"PATH": elsewhere + os.pathsep + os.defpath}).stdout.strip()
+check("the git the caller's PATH finds first runs, even outside /bin and /usr/bin (#5556 A8, GPT-6.1 Terra N5)",
+      (ran_elsewhere, os.path.exists(mark)), ("True", True))
 # Only a commit is taken as a commit (A3, GPT-6.1 Terra 3).
 xblob = sh("git", "rev-parse", f"{xhead}:s.py", cwd=ctx); xtree = sh("git", "rev-parse", f"{xhead}^{{tree}}", cwd=ctx)
 sh("git", "tag", "-a", "-m", "t", "v1", xhead, cwd=ctx); xtag = sh("git", "rev-parse", "v1", cwd=ctx)

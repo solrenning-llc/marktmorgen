@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""The diff of the outside review by API (AGENTS.md, rule RA (c)).
+
+For now this file holds only make_diff, which gives the PR's diff as the reviewer reads it. The read-only copies, the
+read tools, the API call and the run come in the next PRs, in this same file. README.md lists what this part guarantees
+and what it does not.
+"""
+import codecs, io, os, re, subprocess, tempfile
+
+CHUNK = 1 << 20              # git's output is read this many bytes at a time
+MAX_DIFF_BYTES = 4 << 20     # the diff of one review, as the reviewer reads it: a bigger one does not fit a request whole
+EMPTY_TREES = {"sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",   # git's empty tree in each object format: the
+               "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}   # diff reads attributes from it
+
+NOT_UTF8 = " [not UTF-8 line, shown with ! before it: \\xNN is a byte that is not UTF-8 and \\\\ is one backslash]"
+
+
+def shown_line(raw):
+    """One line of git's output as the reviewer reads it, in pieces. A UTF-8 line is shown as it is. A line that is not
+    UTF-8 is shown with "!" before it, each backslash doubled and each byte that is not UTF-8 written \\xNN, then
+    NOT_UTF8: no line of git's diff begins with "!", so such a line never looks like a UTF-8 one, whatever text it holds,
+    and it reads back exactly. That line is decoded CHUNK bytes at a time, so its shown text is never made whole at once."""
+    try:
+        yield raw.decode("utf-8"); return
+    except UnicodeDecodeError: pass
+    yield "!"
+    decoder = codecs.getincrementaldecoder("utf-8")("backslashreplace")
+    for i in range(0, len(raw), CHUNK):   # a backslash is one byte, never part of a longer UTF-8 sequence
+        yield decoder.decode(raw[i:i + CHUNK].replace(b"\\", b"\\\\"))
+    yield decoder.decode(b"", final=True) + NOT_UTF8
+
+
+def git_command(repo, *args):
+    """git for repo, never reading replace objects (refs/replace), so a commit ID always means that commit's content."""
+    return ["git", "--no-replace-objects", "-C", repo, *args]
+
+
+def commit_id(value):
+    """A commit given as its full ID only, so it is never read as a branch, a path or an option."""
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value or ""): raise SystemExit(f"not a full commit ID: {value!r}")
+    return value
+
+
+def commit_ids(repo, *commits):
+    """The repository's object format and each commit as its full ID in that format (SHA-1 or SHA-256). A full ID is
+    always read by git as an object, never as a branch or a file, but only in the repository's own format: a 40-digit
+    ID in a SHA-256 repository would be a short prefix or a branch's name, and a 64-digit one in a SHA-1 repository a
+    branch's name. So an ID of the other format is refused."""
+    ids = [commit_id(c) for c in commits]
+    form = git_output(repo, ["rev-parse", "--show-object-format"], lambda s: s.read(64)).decode().strip()
+    if form not in EMPTY_TREES or any(len(c) != len(EMPTY_TREES[form]) for c in ids):
+        raise SystemExit(f"commit IDs {' and '.join(ids)} do not match the repository's object format {form!r}")
+    return form, ids
+
+
+def git_output(repo, args, read):
+    """read(git's output stream) for args; SystemExit if git fails. git's errors go to a file, so a long error never
+    stops git while its output is read."""
+    with tempfile.TemporaryFile() as err:
+        g = subprocess.Popen(git_command(repo, *args), stdout=subprocess.PIPE, stderr=err)
+        try: out = read(g.stdout)
+        except BaseException: g.kill(); raise
+        finally: g.stdout.close(); g.wait()
+        if g.returncode != 0:
+            err.seek(0)
+            raise SystemExit(f"git {' '.join(args)} failed: {err.read(400).decode('utf-8', 'replace')}")
+    return out
+
+
+def lines_bounded(stream, show, limit, what):
+    """The lines of stream, each as show writes it in pieces, joined by line breaks. The stream is read a piece at a
+    time, each piece of a line is written as it comes, and the bound is checked before a line is decoded (on its bytes)
+    and after each piece (on the bytes written), so neither the output read nor the text made ever passes limit by more
+    than one piece: SystemExit past it."""
+    out, size, rest = io.StringIO(), 0, b""
+    def add(line, end):
+        nonlocal size
+        # A line is never shown shorter than its bytes, so a line that cannot fit is refused before it is decoded.
+        if size + len(line) + len(end) > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
+        for text in (*show(line), end):
+            size += len(text.encode("utf-8"))
+            if size > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
+            out.write(text)
+    while True:
+        piece = stream.read(CHUNK)
+        if not piece:
+            add(rest, "")
+            return out.getvalue()
+        buf, pos = rest + piece, 0
+        while (j := buf.find(b"\n", pos)) >= 0:
+            add(buf[pos:j], "\n"); pos = j + 1
+        rest = buf[pos:]
+        if len(rest) > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
+
+
+def make_diff(repo, base, head):
+    """The PR's diff, each line as shown_line writes it. Every option that shapes it is set here, so no git setting of
+    the user or the repository changes it: the prefixes, plain text, three lines of context, the default algorithm,
+    renames found (with git's default limit of 1,000 files), no order file, full IDs, and a submodule's change always in it, as its commit IDs. Attributes are read
+    from git's empty tree, so neither the commit's .gitattributes nor the working tree's nor the user's marks a text file
+    as binary; the repository's own info/attributes would still be read, so a repository that has one is refused.
+    core.bigFileThreshold is set to the largest value git takes, so a big text file is never "Binary files differ", and
+    core.quotePath to git's default, so a path is always written in ASCII. A diff bigger than MAX_DIFF_BYTES, as the
+    reviewer reads it, is refused: it would not fit a model's request whole."""
+    form, (base, head) = commit_ids(repo, base, head)
+    info = os.path.join(repo, git_output(repo, ["rev-parse", "--git-path", "info/attributes"], lambda s: s.read(8_192)).decode().strip())
+    if os.path.exists(info) and os.path.getsize(info): raise SystemExit(f"the repository has an info/attributes file, which would change the diff: {info}")
+    return git_output(repo, [f"--attr-source={EMPTY_TREES[form]}", "-c", "core.attributesFile=/dev/null", "-c", "core.bigFileThreshold=9223372036854775807",
+                             "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false", "diff",
+                             "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3",
+                             "--inter-hunk-context=0", "--diff-algorithm=myers", "--indent-heuristic", "--find-renames", "-l1000", "-O/dev/null",
+                             "--full-index", "--no-relative", "--ignore-submodules=none", "--submodule=short", base, head, "--"],
+                      lambda s: lines_bounded(s, shown_line, MAX_DIFF_BYTES, "the diff"))

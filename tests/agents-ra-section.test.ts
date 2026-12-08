@@ -325,8 +325,8 @@ part("what it does not change, and what it does not prove");
 is("where a read-only review counts stays with DC", /Não muda em que PR a revisão só em leitura conta nem como os testes ficam provados/.test(ra), true);
 is("run by the author, the program is not an independent check", /não é verificação independente de quem o roda/.test(ra), true);
 is("no agent touches the key", /Nenhum agente lê, copia ou escreve o valor da chave da API/.test(ra), true);
-is("the state says only the copies and the diff are in the repository, and the server does not exist",
-  [/As cópias só para leitura e o diff do programa estão em `tooling\/api-review\/`; as ferramentas de leitura, a chamada da API, a conferência, a revisão com testes e a publicação no PR ainda estão na pasta de trabalho/.test(ra), /O programa ainda não está no repositório/.test(ra), /O servidor não existe/.test(ra)], [true, false, true]);
+is("the state says only the copies, the diff and the read tools are in the repository, and the server does not exist",
+  [/As cópias só para leitura, o diff e as ferramentas de leitura do programa estão em `tooling\/api-review\/`; a chamada da API, a conferência, a revisão com testes e a publicação no PR ainda estão na pasta de trabalho/.test(ra), /O programa ainda não está no repositório/.test(ra), /O servidor não existe/.test(ra)], [true, false, true]);
 is("the state says A6 and A7 of #5507 were resolved, and leaves the focal review to the next slices",
   [/Os achados A6 e A7 do #5507 foram resolvidos na segunda fatia/.test(ra), /Ficam para as fatias seguintes: a revisão focal por API;/.test(ra), ra.includes("Ficam para as fatias seguintes: a conferência por API")], [true, true, false]);
 is("it ends with the standard sentence", ra.trim().endsWith("Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo."), true);

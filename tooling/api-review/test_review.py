@@ -2107,7 +2107,8 @@ check("a reply that ends short of its Content-Length, after a [DONE] with no lin
       " reply (#5588, PREEXISTENTE)", short(), ("the call's child ended with code 3, before its reply ended", "g1"))
 def complete_done():
     """A [DONE] whole, its empty line included, then the connection closed short of its Content-Length: the reading
-    stops at the [DONE], the end of the reply by the stream's contract, and never reads what comes after it."""
+    stops at the [DONE], the end of the reply by the stream's contract, and what comes after it is neither processed nor
+    counted."""
     url, _ = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % (len(SSE) + 30) + SSE))
     reply = call(url)
     try: r = review.parse_stream(reply); out = ("complete", r["text"])
@@ -2127,28 +2128,47 @@ def kept_past_end():
     return out, proc.returncode is not None
 check("a reply read after its call's end fails, even what had already arrived, and its child has ended (#5589 A1)",
       kept_past_end(), ("the reply could not be read: TimeoutError: the call passed its deadline", True))
-def child_alone():
-    """The child given 0.3 seconds, its call to a server that sends its headers one byte at a time, with no parent
-    that ends it: it ends itself, by SIGALRM, at its deadline."""
+def child_alone(ignored=False):
+    """The child given a deadline 0.3 seconds away, its call to a server that sends its headers one byte at a time,
+    with no parent that ends it: it ends itself, by SIGALRM, at its deadline; ignored, it is started with SIGALRM
+    ignored and blocked, as a parent may leave it."""
+    def ignore():
+        signal.signal(signal.SIGALRM, signal.SIG_IGN)
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
     url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
-    call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 2, "seconds": 0.3}).encode() + b"\n{}"
     start = time_.monotonic()
-    p = subprocess_.run(review.CHILD, input=call_, capture_output=True, timeout=60)
+    call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 2, "deadline": start + 0.3}).encode() + b"\n{}"
+    p = subprocess_.run(review.CHILD, input=call_, capture_output=True, timeout=60, preexec_fn=ignore if ignored else None)
     return p.returncode, ended(start)
-check("a child ends itself at its call's end, with no parent to end it (#5589 A2)", child_alone(), (-signal.SIGALRM, True))
-def bad_seconds():
+check("a child ends itself at its call's end, with no parent to end it, even started with SIGALRM ignored and blocked"
+      " (#5589 A2)", (child_alone(), child_alone(ignored=True)), ((-signal.SIGALRM, True),) * 2)
+def bad_deadline():
     url, got = serve(sends(OK))
-    codes = []
-    for s in (0, -1, True, "5", review.CALL_SECONDS + 1, None):
-        call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 2, "seconds": s}).encode() + b"\n{}"
+    codes, now = [], time_.monotonic()
+    for d in (now - 1, now + review.CALL_SECONDS + 100, True, "5", None, float("nan")):
+        call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 2, "deadline": d}).encode() + b"\n{}"
         codes.append(subprocess_.run(review.CHILD, input=call_, capture_output=True, timeout=60).returncode)
     time_.sleep(0.3)
     return codes, got
-check("a child given no seconds, or seconds out of range, sends nothing", bad_seconds(), ([2] * 6, []))
+check("a child whose deadline has passed, as when it starts late, is more than CALL_SECONDS away or is no number, sends"
+      " nothing (#5589 A1)", bad_deadline(), ([2] * 6, []))
+def beyond_cap():
+    """A call whose end is past CALL_SECONDS (set to 0.3 s here): it ends at CALL_SECONDS, in the parent as in the
+    child, as a TimeoutError."""
+    url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
+    real, review.CALL_SECONDS = review.CALL_SECONDS, 0.3
+    start = time_.monotonic()
+    try:
+        try: call(url, end=30.0); out = "opened"
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.CALL_SECONDS = real
+    return out, SOON < time_.monotonic() - start < 3, children[-1].returncode is not None
+check("a call's end is never past CALL_SECONDS, and it ends there as a TimeoutError, in the parent as in the child"
+      " (#5589 N8)", beyond_cap(), ("TimeoutError: the call passed its deadline", True, True))
 def truncated():
     """The child given a call cut short of its length: it sends nothing."""
     url, got = serve(sends(OK))
-    call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 10, "seconds": 5}).encode() + b"\nabc"
+    call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 10, "deadline": time_.monotonic() + 5}).encode() + b"\nabc"
     p = subprocess_.run(review.CHILD, input=call_, capture_output=True, timeout=60)
     time_.sleep(0.3)
     return p.returncode, p.stdout, got

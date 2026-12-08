@@ -1571,21 +1571,26 @@ def time_left(end):
 
 def fetch(stdin, stdout):
     """The child's side of one call (python3 -I review.py fetch): reads the call from stdin, a line of JSON with the URL,
-    the headers, the proxies (null: the environment's), the body's length and the seconds left to the call, then the
-    body, and sends it as a POST
-    that follows no redirect. It writes to stdout a line of JSON with the reply's status, reason and headers (an error
-    status included), or with the error that kept the call from any reply, and then the reply's body as it arrives,
-    flushed at each read. A call cut short of its length is never sent, and a reply read to its end short of its
+    the headers, the proxies (null: the environment's), the body's length and the call's deadline (a time.monotonic,
+    the system's clock that every process reads alike), then the body, and sends it as a POST that follows no redirect.
+    It writes to stdout a line of JSON with the reply's status, reason and headers (an error status included), or with
+    the error that kept the call from any reply, and then the reply's body as it arrives, flushed at each read. A call cut short of its length is never sent, and a reply read to its end short of its
     Content-Length ends the child with code 3 (#5588, GPT-6.1 Terra and Gemini 4 Neon, PREEXISTENTE). The call's
-    deadline is open_call's, which ends the child; the child also ends itself at the same deadline, by the system's
-    timer (SIGALRM, whose default ends the process), whatever it is waiting on, the lookup of the address included,
-    so it never outlives the call, even with its parent gone or not reading (#5589 A1 and A2)."""
+    deadline is open_call's, which ends the child; the child also ends itself at that same instant, by the system's
+    timer (SIGALRM, its default action restored and the signal unblocked first, whatever its parent left), armed
+    before anything is sent, so whatever it waits on, the lookup of the address included, it never outlives the call,
+    even with its parent gone or not reading (#5589 A1, A2 and N2). A deadline already past when the timer would be
+    armed, or more than CALL_SECONDS away, or no number, sends nothing."""
     raw = stdin.read(MAX_CALL_BYTES + 1)
     line, _, body = raw.partition(b"\n")
     meta = json.loads(line)
-    seconds = meta["seconds"]
-    if type(seconds) not in (int, float) or not 0 < seconds <= CALL_SECONDS: raise SystemExit(2)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
+    deadline = meta["deadline"]
+    if type(deadline) not in (int, float) or not math.isfinite(deadline): raise SystemExit(2)
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+    left = deadline - time.monotonic()
+    if not 0 < left <= CALL_SECONDS: raise SystemExit(2)
+    signal.setitimer(signal.ITIMER_REAL, left)
     if len(raw) > MAX_CALL_BYTES or len(body) != meta["length"]: raise SystemExit(2)
     handlers = [NoRedirect]
     if meta["proxies"] is not None: handlers.append(urllib.request.ProxyHandler(meta["proxies"]))
@@ -1666,17 +1671,19 @@ class Call:
 
 def open_call(url, headers, body, end=None, proxies=None):
     """Sends one call (a POST of body, bytes, to url, with headers, a dict) in a child (fetch), and returns its reply, a
-    Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, or
-    CALL_SECONDS from now without it; an end of 0 is an end. An end already past fails it at once, with no child. Each
-    wait (to give the child the call, and for the reply) waits only until the end, which ends the child, and the call
-    fails with TimeoutError; a read of the reply past the end fails so too, even of what had already arrived. The child
-    is given the seconds left, and ends itself then. A call that could not reach any reply (no address, a refused connection, a TLS error) is
-    Transient, as a reply the child broke off. proxies is None for the environment's, or a dict as ProxyHandler takes
-    it. Whatever ends the call before its reply is returned, an interruption too, ends the child."""
-    if end is None: end = time.monotonic() + CALL_SECONDS
-    seconds = min(time_left(end), CALL_SECONDS)
+    Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, but
+    never later than CALL_SECONDS from now, the most one call may take, which is also its end without one; an end of 0
+    is an end. An end already past fails it at once, with no child. Each wait (to give the child the call, and for the
+    reply) waits only until the end, which ends the child, and the call fails with TimeoutError; a read of the reply
+    past the end fails so too, even of what had already arrived. The child is given the same end, and ends itself
+    then. A call that could not reach any reply (no address, a refused connection, a TLS error) is Transient, as a
+    reply the child broke off. proxies is None for the environment's, or a dict as ProxyHandler takes it. Whatever
+    ends the call before its reply is returned, an interruption too, ends the child."""
+    cap = time.monotonic() + CALL_SECONDS
+    end = cap if end is None else min(end, cap)   # the parent and the child end at the same instant (#5589 N8)
+    time_left(end)
     call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "length": len(body),
-                       "seconds": seconds}).encode()
+                       "deadline": end}).encode()
     call += b"\n" + body
     if len(call) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
     proc = None

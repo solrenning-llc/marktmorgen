@@ -380,6 +380,17 @@ check("a partial clone is refused before git reads any object, with no pack fetc
       (refused(lambda: review.make_diff(part, pbase, phead)), refused(lambda: review.make_diff(part, pbase, plater)), packs()),
       ("the repository is a partial clone (remote.origin.promisor)",) * 2 + (packs_before,))
 check("and git runs with GIT_NO_LAZY_FETCH", review.GIT_ENV.get("GIT_NO_LAZY_FETCH"), "1")
+# The decoder is never given more than DECODE_BYTES at once, also when a line's backslashes are doubled (#5558, GPT-6.1
+# Terra 2).
+fed, real_decoder = [], review.codecs.getincrementaldecoder
+class Measured:
+    def __init__(self, errors): self.inner = real_decoder("utf-8")(errors)
+    def decode(self, data, final=False): fed.append(len(data)); return self.inner.decode(data, final)
+review.codecs.getincrementaldecoder = lambda name: Measured
+slashes = "".join(review.shown_line(b"\\" * 65_535 + b"\xff"))
+review.codecs.getincrementaldecoder = real_decoder
+check("a line of 65,535 backslashes that is not UTF-8 is decoded at most DECODE_BYTES at a time, and reads back (#5558, GPT-6.1 Terra 2)",
+      (max(fed), slashes == "!" + "\\\\" * 65_535 + "\\xff" + review.NOT_UTF8), (review.DECODE_BYTES, True))
 # The system's attributes file is not read (A4, Gemini 4 Neon 1).
 check("git reads no system attributes file (#5557 A4, Gemini 4 Neon 1)",
       subprocess.run([review.GIT, "var", "GIT_ATTR_SYSTEM"], capture_output=True, text=True, env=review.GIT_ENV).stdout.strip(), "")

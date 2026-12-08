@@ -17,11 +17,12 @@ NOT_UTF8 = " [not UTF-8 line, shown with ! before it: \\xNN is a byte that is no
 
 
 def decoded(raw, errors, doubled=False):
-    """raw decoded as UTF-8, DECODE_BYTES at a time (with each backslash doubled first, if doubled): a character split
-    between two pieces is decoded whole, and a backslash is one byte, never part of a longer UTF-8 sequence."""
-    decoder = codecs.getincrementaldecoder("utf-8")(errors)
-    for i in range(0, len(raw), DECODE_BYTES):
-        part = raw[i:i + DECODE_BYTES]
+    """raw decoded as UTF-8, at most DECODE_BYTES at a time (with each backslash doubled first, if doubled: then half as
+    many bytes of raw at a time, so a doubled piece is never longer either): a character split between two pieces is
+    decoded whole, and a backslash is one byte, never part of a longer UTF-8 sequence."""
+    decoder, step = codecs.getincrementaldecoder("utf-8")(errors), max(1, DECODE_BYTES // 2) if doubled else DECODE_BYTES
+    for i in range(0, len(raw), step):
+        part = raw[i:i + step]
         yield decoder.decode(part.replace(b"\\", b"\\\\") if doubled else part)
     yield decoder.decode(b"", final=True)
 
@@ -48,9 +49,9 @@ def shown_line(raw):
 GIT_ENV = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_ATTR_NOSYSTEM": "1",   # nor the system's attributes file (/etc/gitattributes)
            "GIT_NO_LAZY_FETCH": "1"}   # nor fetches a missing object, in a git that knows this variable (make_diff refuses a partial clone in any case)
-# The most memory git may take: a diff of the largest copy (MAX_COPY_BYTES in the next PR, 1 GiB) fits, and a bigger file
-# is an error from git, never more than this (or the caller's lower limit). It bounds git, not the machine: on a machine
-# with less memory free than this, the caller sets a lower limit first, which git_limits keeps.
+# The most memory git may take (or the caller's lower limit). A diff that needs more, as one of a file near 1 GiB does,
+# is an error from git, and that review does not run. It bounds git, not the machine: on a machine with less memory free
+# than this, the caller sets a lower limit first, which git_limits keeps.
 GIT_MEMORY_BYTES = 3 << 30
 # The git program is the one the caller's PATH finds, by its full path, so git outside /bin and /usr/bin still runs.
 # shutil.which can answer with a relative path (a relative or empty part of PATH): it is made absolute here, once, so

@@ -7,7 +7,7 @@ Tools gives the three read tools over the copies (read_file, search and list_dir
 conference_request make the requests, whose answers full_check and conf_check read. The API call and the run come in the
 next PR, in this same file. README.md lists what these parts guarantee and what they do not.
 """
-import codecs, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, hashlib, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -218,6 +218,28 @@ def tree_entries(repo, commit):
     return git_output(repo, ["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", commit, "--"], read)
 
 
+def listed_as_stored(commit, root, entries):
+    """Checks that entries (git ls-tree -r -t, in its order) are the commit's trees as stored: each folder's object ID is
+    worked out again from the entries listed in it, and must be the ID git keeps for it, up to the root tree. A malformed
+    tree can hold an entry whose name has "/" (git fsck refuses it): flattened, root's "a/f" next to an empty folder "a"
+    reads like a file f in a, which the copy would then show. Here such a listing no longer matches the stored IDs, so it
+    is refused (#5564 A1, GPT-6.1 Terra). Each listed entry is hashed once, so the check takes time in proportion to the
+    tree's listing, and only the folders on the current path are held, one at a time."""
+    algo = "sha1" if len(root) == 40 else "sha256"
+    open_trees = [("", root, bytearray())]   # (prefix of its entries' paths, its ID, its contents as stored)
+    def close():
+        prefix, oid, raw = open_trees.pop()
+        h = hashlib.new(algo, b"tree %d\0" % len(raw)); h.update(raw)
+        if h.hexdigest() != oid: raise SystemExit(f"the tree of {commit} is not what git lists at {prefix or '/'!r}")
+    for mode, kind, oid, _, path in entries:
+        while not path.startswith(open_trees[-1][0]): close()
+        name = path[len(open_trees[-1][0]):]
+        if "/" in name: raise SystemExit(f"a path without an entry for its folder in {commit}: {path!r}")
+        open_trees[-1][2].extend(mode.lstrip("0").encode() + b" " + name.encode("utf-8", "surrogateescape") + b"\0" + bytes.fromhex(oid))
+        if kind == "tree": open_trees.append((path + "/", oid, bytearray()))
+    while open_trees: close()
+
+
 def checked_items(commit, entries):
     """The files and links of entries, after checking the whole tree: no path with "", ".", ".." or ".git" as a part, no
     two entries of one path (a link and a folder, even an empty one, or two files), and at most MAX_COPY_BYTES in all.
@@ -229,9 +251,13 @@ def checked_items(commit, entries):
         if any(part in ("", ".", "..", ".git") for part in parts): raise SystemExit(f"a path not allowed in {commit}: {path!r}")
         # A malformed tree can hold two entries of one name (a link and a folder): a file is never written through a
         # link or over another entry, so nothing is ever written outside the copies (git fsck refuses such trees).
+        # Each folder of a path must be an entry of its own, listed before it (git ls-tree -r -t lists each folder
+        # before what it holds): a malformed tree with "/" in an entry's name can no longer make folders that are not
+        # entries, so every folder made is counted within MAX_FILES and MAX_TREE_BYTES (#5562 A3, Gemini 4 Neon 1).
         node = folders
         for part in parts[:-1]:
-            node = node.setdefault(part, {})
+            if part not in node: raise SystemExit(f"a path without an entry for its folder in {commit}: {path!r}")
+            node = node[part]
             if node is None: raise SystemExit(f"two entries of one path in {commit}: {path!r}")
         if parts[-1] in node: raise SystemExit(f"two entries of one path in {commit}: {path!r}")
         node[parts[-1]] = {} if kind == "tree" else None
@@ -268,11 +294,15 @@ def make_trees(repo, head, base, root):
     # one: "missing/../b" is never made at b while missing does not exist, and "file/../b" is never taken for b (#5560
     # A7 and A10). Without a "..", abspath only puts the current folder before a relative name and takes out "." and
     # doubled slashes, which name the same folder; and the folders above it then end at "/", which always exists.
+    # An empty name is no folder: it is refused, never taken for the current folder (#5562 A1, GPT-6.1 Terra 1).
+    if not root: raise SystemExit("the copies' folder has no name")
     if ".." in root.split(os.sep): raise SystemExit(f"the copies' folder is named with '..': {root!r}")
     root = os.path.abspath(root)
     try:
         for name, commit in (("head", head), ("base", base)):
-            items = checked_items(commit, tree_entries(repo, commit))
+            entries = tree_entries(repo, commit)
+            listed_as_stored(commit, git_output(repo, ["rev-parse", "--verify", "--end-of-options", commit + "^{tree}"], lambda o: o.read(200).decode().strip()), entries)
+            items = checked_items(commit, entries)
             dest = os.path.join(root, name)
             # The folder of the copies, and each folder above it this call makes, is readable too, whatever the umask
             # (#5560 A1 and A2): each is made one level at a time and given its mode at once.
@@ -339,9 +369,11 @@ def copy_tree(repo, commit, items, dest):
     with tempfile.TemporaryFile() as err:
         cat = subprocess.Popen(git_command(repo, "cat-file", "--batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                env=GIT_ENV, preexec_fn=git_limits)
+        piped = None   # the error writing to git's input, kept where it happens: the only error that means git stopped
         try:
             for mode, oid, size, path in items:
-                cat.stdin.write(oid.encode() + b"\n"); cat.stdin.flush()
+                try: cat.stdin.write(oid.encode() + b"\n"); cat.stdin.flush()
+                except OSError as e: piped = e; raise
                 answer = cat.stdout.readline(200).decode("utf-8", "backslashreplace").split()
                 if answer != [oid, "blob", str(size)]: raise SystemExit(f"git cat-file returned {answer} for {oid} of {size} bytes")
                 target = os.path.join(dest, path)
@@ -365,8 +397,11 @@ def copy_tree(repo, commit, items, dest):
         cat.stdout.close(); cat.wait()
         err.seek(0)
         said = err.read(400).decode("utf-8", "replace").strip()
-        # What git said goes with the error, also when the error was seen first in its output (#5560 A4).
-        if isinstance(failure, SystemExit) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
+        # What git said goes with the error, also when the error was seen first in its output (#5560 A4) or when
+        # writing to git's input failed (#5562 A2): only then. Any other error, a full disk or a broken pipe from the
+        # file being written (a FUSE file system can give one), stays as it is, so its caller still catches it (#5562
+        # A4 and A5, GPT-6.1 Terra N10 and N20).
+        if (isinstance(failure, SystemExit) or failure is piped) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
         if failure is not None: raise failure
         if cat.returncode != 0: raise SystemExit(f"git cat-file failed for {commit}: {said}")
 
@@ -479,6 +514,9 @@ class Tools:
         """The real path of path, which must start with head/ or base/ and stay inside that copy."""
         # The bound is on the path as a result shows it, so the first and last lines of a result always fit.
         if len(shown(str(path))) > MAX_PATH_CHARS: raise ValueError(f"a path is at most {MAX_PATH_CHARS} characters, as results show it")
+        # The path given must itself start with head/ or base/ ("./head/a" or an absolute path does not), so the error
+        # says what is wrong with it, never that a link led elsewhere (#5563 A5, Gemini 4 Neon 4).
+        if str(path).split("/")[0] not in TREES: raise ValueError("paths start with head/ or base/, inside this folder")
         p = os.path.realpath(os.path.join(self.root, str(path)))
         rel = os.path.relpath(p, self.root).replace(os.sep, "/")
         # A path that leaves the folder (resolved links included) starts with "..", so it is refused here too.
@@ -498,6 +536,7 @@ class Tools:
         if not os.path.isfile(p): return f"error: {path} is not a file"
         s = max(1, int(start_line or 1))
         e = int(end_line) if end_line is not None else s + 399
+        first_char = max(0, int(from_char or 0))   # checked here, whatever line is read, so a bad one is always an error (#5563 A6)
         with open(p, "rb") as f:
             # Only the lines that can fit one result are kept, as offsets: each takes at least two characters.
             spans, total = file_lines(f, s, e, BODY_CHARS // 2 + 1)
@@ -521,7 +560,7 @@ class Tools:
                     continue
                 if out: break
                 # A line longer than one result is returned alone, in pieces: from_char is its first character to return.
-                f0 = min(max(0, int(from_char or 0)), size)
+                f0 = min(first_char, size)
                 got, seen = [], 0
                 for piece in line_text(file_reader(f, a, b))[1]:
                     lo, hi = max(f0, seen), min(f0 + BODY_CHARS, seen + len(piece))
@@ -542,14 +581,18 @@ class Tools:
         """The lines that match pattern (a Perl regular expression) in the files under path_glob, at most MAX_PER_FILE a
         file, each as "path:number:text", or "path:number!:text" when the line is not UTF-8. A path holding ":" is quoted,
         and a carriage return stays as it is in the file. A file git takes for
-        binary (a NUL byte in its first 8,000 bytes) is not searched; read_file reads it."""
+        binary (a NUL byte in its first 8,000 bytes) is not searched; read_file reads it. In path_glob, only * and ? are
+        wildcards; [, ] and \\ are part of a name."""
         glob = str(path_glob or "head/")
         if len(shown(glob)) > MAX_PATH_CHARS: return f"error: a path is at most {MAX_PATH_CHARS} characters, as results show it"
         if glob in TREES: glob += "/"
         if not any(glob.startswith(t + "/") for t in TREES): return "error: path_glob must start with head/ or base/"
         if ".." in glob.split("/"): return "error: path not allowed"
         if not pattern: return "error: empty pattern"
-        fixed = re.split(r"[*?\[]", glob)[0]
+        # Only * and ? are wildcards: [ ] and \ are part of a name, as in app/[handle]/page.tsx, so a folder named with
+        # brackets is searched, never taken for a set of characters (#5563 A1, GPT-6.1 Terra 1).
+        fixed = re.split(r"[*?]", glob)[0]
+        spec = re.sub(r"([\\\[\]])", r"\\\1", glob) if fixed != glob else ":(literal)" + glob
         # The path is checked before anything is looked at, so a link never lets a search tell what exists outside the copies.
         try: self.inside(fixed)
         except ValueError as e: return f"error: {e}"
@@ -561,9 +604,10 @@ class Tools:
         # with the machine's processors, and stops after SEARCH_SECONDS. GIT_DIR is no repository, so neither a repository
         # the copies sit in (its configuration, its attributes) nor a .gitattributes in the copies changes what is found
         # or how it is named (#5561 A1).
+        if not GIT: raise SystemExit("git is not on the PATH")   # as git_command says it (#5563 A3, Gemini 4 Neon 3)
         with tempfile.TemporaryFile() as err:
             g = subprocess.Popen([GIT, "grep", "--no-index", "--no-exclude-standard", "--no-color", "--no-column", "-z", "-n", "-I", "-P", "--threads=1",
-                                  f"--max-count={MAX_PER_FILE}", "-e", str(pattern), "--", glob],
+                                  f"--max-count={MAX_PER_FILE}", "-e", str(pattern), "--", spec],
                                  cwd=self.root, stdout=subprocess.PIPE, stderr=err, env={**GIT_ENV, "GIT_DIR": os.devnull}, preexec_fn=git_limits)
             timer = threading.Timer(SEARCH_SECONDS, g.kill); timer.start()
             # git is stopped as soon as its output is not read to the end (unreadable, or a failure here), so it never runs
@@ -587,7 +631,8 @@ class Tools:
         if not tail and not others: return "\n".join(rows)
         return ("\n".join(rows) + f"\n[cut at the size limit: {len(rows)} of {total} matching lines shown. Matching lines not shown, "
                 "by file (count; + means the file reached the 50 a search returns and may have more): " + ", ".join(tail)
-                + (f", and {others} more files" if others else "") + ". Narrow the pattern or the path_glob to see them.]")
+                # A file name too long for the list is only counted, and the count reads right alone (#5563 A7).
+                + ((", and " if tail else "") + f"{others} more file{'s' if others != 1 else ''}" if others else "") + ". Narrow the pattern or the path_glob to see them.]")
 
     def list_dir(self, path="head", contains="", start=1):
         """The entries of a folder, a folder's name ending in /, MAX_LIST a page, those whose name holds contains."""
@@ -602,7 +647,9 @@ class Tools:
         names = sorted(shown(n) + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
                        for n in os.listdir(p) if not contains or contains.lower() in n.lower())
         s = max(1, int(start or 1))
-        if s > len(names) and names: return f"{path} has {len(names)} entries" + (f" whose name contains {json.dumps(contains)}" if contains else "") + f"; start={s} is past the last"
+        # An empty folder, or no name that holds contains, is said so, never as an empty range (#5563 A4).
+        if not names: return f"{path} has no entries" + (f" whose name contains {json.dumps(contains)}" if contains else "")
+        if s > len(names): return f"{path} has {len(names)} entries" + (f" whose name contains {json.dumps(contains)}" if contains else "") + f"; start={s} is past the last"
 
         def page_of(page):
             head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains {json.dumps(contains)}" if contains else "")

@@ -431,6 +431,11 @@ check("and checks each commit against the repository's object format, as make_di
       ([f"commit IDs {s256head[:40]} and {s256base} do not match the repository's object format 'sha256'",
         "commit IDs " + "a" * 40 + f" and {s256base} do not match the repository's object format 'sha256'",
         "commit IDs " + "b" * 64 + f" and {BASE} do not match the repository's object format 'sha1'"], [False] * 3))
+# The copies of a SHA-256 repository are made, the listing checked against its folders' SHA-256 IDs (#5564 A1).
+s256deep = commit(s256, {"d/e/f.txt": "deep\n", "x.ts": "3\n"})
+review.make_trees(s256, s256deep, s256base, os.path.join(TMP, "s256copies"))
+check("the copies of a SHA-256 repository are made, with each folder's listing checked against its ID (#5564 A1)",
+      (open(os.path.join(TMP, "s256copies/head/d/e/f.txt")).read(), sorted(os.listdir(os.path.join(TMP, "s256copies/base")))), ("deep\n", ["a.ts"]))
 # The copies' total size is checked before any file is written (GPT-6.1 Terra 4).
 same = new_repo("samerepo")
 one = blob(same, b"S" * 5_000)
@@ -457,6 +462,19 @@ leaf = loose("blob", b"1")
 level = loose("tree", b"".join(b"100644 f%03d\0" % i + bytes.fromhex(leaf) for i in range(120)))
 for _ in range(1_890): level = loose("tree", b"40000 d\0" + bytes.fromhex(level))
 dcommit = tree_commit(deep, [f"040000 tree {level}\ttop"])
+# An entry with "/" in its name, which git fsck refuses, makes no folder that is not an entry (#5562 A3, Gemini 4 Neon 1).
+slashed = loose("tree", b"100644 d/e/f\0" + bytes.fromhex(leaf))
+scommit_deep = tree_commit(deep, [f"040000 tree {slashed}\ttop"])
+check("an entry with / in its name, whose folders are no entries, is refused before anything is made (#5562 A3, Gemini 4 Neon 1)",
+      (refused(lambda: review.make_trees(deep, scommit_deep, scommit_deep, os.path.join(TMP, "slashed"))), os.path.exists(os.path.join(TMP, "slashed"))),
+      ("a path without an entry for its folder", False))
+# Root's entry "a/f", next to an empty folder "a", reads like a file f in a when the listing is flattened: the listing no
+# longer matches the IDs git keeps for the folders, so it is refused before anything is made (#5564 A1, GPT-6.1 Terra).
+fake_root = loose("tree", b"40000 a\0" + bytes.fromhex(loose("tree", b"")) + b"100644 a/f\0" + bytes.fromhex(leaf))
+fcommit = sh("git", "commit-tree", fake_root, "-m", "fake", cwd=deep)
+check("an empty folder a next to root's entry a/f, which looks like a file f in a, is refused before anything is made (#5564 A1, GPT-6.1 Terra)",
+      (refused(lambda: review.make_trees(deep, fcommit, fcommit, os.path.join(TMP, "fakeslash"))), os.path.exists(os.path.join(TMP, "fakeslash"))),
+      ("the tree of " + fcommit + " is not what git lists at 'a/'", False))
 check("a tree of 120 files under 1,890 folders is checked within 256 MiB (#5555, Gemini 4 Neon 2)",
       limited(f"print(len(review.checked_items({dcommit!r}, review.tree_entries({deep!r}, {dcommit!r}))))"), "120")
 check("and 120 branches of 1,890 folders each, which share no folder, are checked within 256 MiB (#5555, Gemini 4 Neon N2)", limited("""
@@ -642,6 +660,13 @@ check("a folder named file/../copies is refused, and nothing is made at copies (
 check("a folder named file/copies is refused as not a folder, and nothing is made (#5560 A10)",
       (said(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "afile/copies"))), os.path.isfile(os.path.join(TMP, "afile"))),
       (f"{os.path.join(TMP, 'afile')!r}, in the name of the copies' folder, is not a folder", True))
+# An empty name is refused, and nothing is made in the current folder (#5562 A1, GPT-6.1 Terra 1).
+empty_cwd = os.path.join(TMP, "emptycwd"); os.mkdir(empty_cwd)
+old_cwd = os.getcwd(); os.chdir(empty_cwd)
+try: empty_said = said(lambda: review.make_trees(REPO, HEAD, BASE, ""))
+finally: os.chdir(old_cwd)
+check("an empty name for the copies' folder is refused, and nothing is made in the current folder (#5562 A1, GPT-6.1 Terra 1)",
+      (empty_said, os.listdir(empty_cwd)), ("the copies' folder has no name", []))
 # A relative name, and one with "." or doubled slashes, name the folder the caller reads.
 old_cwd = os.getcwd(); os.chdir(TMP)
 try: review.make_trees(REPO, HEAD, BASE, "rel/./copies//")
@@ -673,6 +698,46 @@ try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "sayingcat")); said =
 except SystemExit as e: said = str(e)
 review.subprocess.Popen = real_popen_for_cat
 check("an error seen in git cat-file's output carries what git said (#5560 A4, GPT-6.1 Terra 4)", said.endswith("(git cat-file said: fatal: object damaged)"), True)
+class SayingBroken(Broken):
+    """A git cat-file that says why on its error output and stops: writing to it fails with a broken pipe."""
+    def __init__(self, *a, **k):
+        super().__init__()
+        k["stderr"].write(b"fatal: packfile corrupted\n"); k["stderr"].flush()
+review.subprocess.Popen = lambda args, **k: SayingBroken(**k) if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "sayingbroken")); said_broken = ("done", None)
+except SystemExit as e: said_broken = (str(e), type(e.__cause__).__name__)
+review.subprocess.Popen = real_popen_for_cat
+check("a broken pipe to git cat-file carries what git said, with the broken pipe as its cause (#5562 A2, GPT-6.1 Terra 2, Gemini 4 Neon 2)",
+      said_broken, ("flush (git cat-file said: fatal: packfile corrupted)", "BrokenPipeError"))
+class SayingFull(SayingBroken):
+    """A git cat-file that says something on its error output and gives a file, while the disk is full."""
+    def __init__(self, *a, **k):
+        super().__init__(**k)
+        self.stdin, self.returncode = Failing.Input(), 0
+        self.stdout = io.BytesIO("".join(f"{oid} blob {size}\n" for _, oid, size, _ in review.checked_items(HEAD, review.tree_entries(REPO, HEAD))).encode())
+def full_open(path, mode="r", *a, **k):
+    if "w" in mode and "fullcat" in str(path): raise OSError(28, "No space left on device")
+    if "w" in mode and "pipedfile" in str(path): raise BrokenPipeError(32, "Broken pipe from the file system")
+    return open(path, mode, *a, **k)
+review.open = full_open
+review.subprocess.Popen = lambda args, **k: SayingFull(**k) if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "fullcat")); full_disk = "done"
+except OSError as e: full_disk = e.errno
+except SystemExit as e: full_disk = "SystemExit: " + str(e)
+finally:
+    review.subprocess.Popen = real_popen_for_cat
+    del review.open
+check("a full disk while copying stays an OSError, even when git cat-file said something (#5562 A4, GPT-6.1 Terra N10)", full_disk, 28)
+review.open = full_open
+review.subprocess.Popen = lambda args, **k: SayingFull(**k) if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "pipedfile")); piped_file = "done"
+except BrokenPipeError as e: piped_file = ("BrokenPipeError", e.errno)
+except SystemExit as e: piped_file = "SystemExit: " + str(e)
+finally:
+    review.subprocess.Popen = real_popen_for_cat
+    del review.open
+check("and so does a broken pipe from the file being written, which is not git's input (#5562 A4 and A5, GPT-6.1 Terra N10 and N20)",
+      piped_file, ("BrokenPipeError", 32))
 review.remove_copy = lambda p: (_ for _ in ()).throw(PermissionError("denied"))
 review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
 try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "stuckcat")); stuck = ("done", None)
@@ -830,7 +895,28 @@ check("many files: the result stays within one tool result, the first rows in or
        "head/wide/f010.txt (50+)" in wide, "more files" in wide, " of 30000 matching lines shown" in wide),
       (True, True, True, True, True, True))
 check("and the 50th match of a file says it may have more", "[match 50 of this file, the most a search returns per file: it may have more]" in wide, True)
-check("a search that runs too long is stopped and is an error", (lambda s: (setattr(review, "SEARCH_SECONDS", 0.001), T.search("(a|aa)*$", "head/"), setattr(review, "SEARCH_SECONDS", s))[1])(review.SEARCH_SECONDS).startswith("error: "), True)
+# A search that runs too long is stopped by the timer: a fake git grep whose output never ends until it is killed, so
+# the check fails if the timer does not kill it, and passes only on the stop's own message (#5563 A2, Gemini 4 Neon 1).
+import threading
+class Endless:
+    """A git grep that writes nothing and never ends until it is killed."""
+    def __init__(self, *a, **k):
+        self.done, self.returncode, self.killed = threading.Event(), None, False
+        endless = self
+        class Out:
+            closed = False
+            def read(self, n): endless.done.wait(30); return b""
+            def close(self): self.closed = True
+        self.stdout = Out()
+    def kill(self): self.killed = True; self.returncode = -9; self.done.set()
+    def wait(self): self.done.wait(30); return self.returncode
+real_popen_timer, real_seconds = review.subprocess.Popen, review.SEARCH_SECONDS
+review.subprocess.Popen, review.SEARCH_SECONDS = (lambda args, **k: Endless.made.append(Endless()) or Endless.made[-1]), 0.2
+Endless.made = []
+try: timed_out = T.search("x", "head/")
+finally: review.subprocess.Popen, review.SEARCH_SECONDS = real_popen_timer, real_seconds
+check("a search that runs too long is stopped by its timer, and the error says so (#5563 A2, Gemini 4 Neon 1)",
+      (Endless.made[-1].killed, timed_out), (True, "error: the search stopped (code -9; it stops after 0.2 seconds)"))
 for i in range(2000): put(f"head/lots/n{i:04}" + "q" * 60, "")
 pages, s = [], 1
 while True:
@@ -912,6 +998,43 @@ try: T.search("x"); stopped = "returned"
 except KeyboardInterrupt: stopped = greps[-1].killed
 finally: review.read_grep, review.subprocess.Popen = real_read_grep, real_popen_grep
 check("and a failure while its output is read stops git too", stopped, True)
+# The findings of #5563's full reviews.
+put("head/app/[handle]/page.tsx", "withinStore\n"); put("head/app/h/page.tsx", "withinStore\n")
+put("head/app/a\\b/page.tsx", "withinStore\n")
+check("a folder named with brackets is searched by its name, with or without a wildcard, never as a set of characters (#5563 A1, GPT-6.1 Terra 1)",
+      (T.search("withinStore", "head/app/[handle]/*.tsx"), T.search("withinStore", "head/app/[handle]"), T.search("withinStore", "head/app/[handle]/page.tsx"),
+       T.search("withinStore", "head/app/a\\b/*.tsx")),
+      ("head/app/[handle]/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore",
+       "head/app/a\\b/page.tsx:1:withinStore"))
+real_git = review.GIT; review.GIT = None
+try: T.search("x", "head/"); no_git = "searched"
+except SystemExit as e: no_git = str(e)
+finally: review.GIT = real_git
+check("a search without git on the PATH says so, as every other git here (#5563 A3, Gemini 4 Neon 3)", no_git, "git is not on the PATH")
+os.makedirs(os.path.join(TROOT, "head/emptydir"))
+check("an empty folder, or no name that holds contains, is said so, never as an empty range (#5563 A4, Gemini 4 Neon 4)",
+      (T.list_dir("head/emptydir"), T.list_dir("head/emptydir", start=5), T.list_dir("head/app", contains="zzz")),
+      ("head/emptydir has no entries", "head/emptydir has no entries", 'head/app has no entries whose name contains "zzz"'))
+def raised(call):
+    try: call(); return "done"
+    except ValueError as e: return str(e)
+check("a path given as ./head/... or as an absolute path is refused for what it is, never as a link into the other copy (#5563 A5, Gemini 4 Neon 5)",
+      (raised(lambda: T.read_file("./head/a.txt")), raised(lambda: T.read_file(os.path.join(TROOT, "head/a.txt")))),
+      ("paths start with head/ or base/, inside this folder", "paths start with head/ or base/, inside this folder"))
+check("from_char that is not a number is an error on a short line too, as the docstring says (#5563 A6, Gemini 4 Neon 6)",
+      raised(lambda: T.read_file("head/a.txt", 1, 1, "abc")).startswith("invalid literal for int()"), True)
+real_read_grep_tail = review.read_grep
+review.read_grep = lambda stream: (["head/x:1:a"], 5, [], 1, False)
+review.subprocess.Popen = lambda args, **k: greps.append(Grep(args, b"", b"", 0, **k)) or greps[-1]
+try: only_others = T.search("x", "head/")
+finally: review.read_grep, review.subprocess.Popen = real_read_grep_tail, real_popen_grep
+check("a cut whose files are all too long to name says only how many, without a loose comma (#5563 A7, Gemini 4 Neon 7)",
+      "may have more): 1 more file. Narrow" in only_others, True)
+# review.py compiles with every warning taken as an error, so no escape in a docstring breaks its import (#5563 A8,
+# GPT-6.1 Terra N3 and Gemini 4 Neon N1).
+compiled = subprocess.run([sys.executable, "-I", "-W", "error", "-c", "import sys\nwith open(sys.argv[1], encoding='utf-8') as f: compile(f.read(), sys.argv[1], 'exec')",
+                           review.__file__], capture_output=True, text=True)
+check("review.py compiles with warnings taken as errors (#5563 A8, GPT-6.1 Terra N3, Gemini 4 Neon N1)", (compiled.returncode, compiled.stderr), (0, ""))
 # Reading a few lines of a large file does not look for each line break of it (#5561 A3), counted, not timed (#5561 A11).
 class Finds(bytes):
     calls = 0

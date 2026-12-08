@@ -1745,18 +1745,36 @@ check("a cut line whose JSON had all arrived is read whole, and the failure deci
       ((str(e), e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), (type(e2).__name__, e2.partial["usage"])),
       (("the reply could not be read: ConnectionResetError: reset", "hi", "m", "P", "stop", {"cost": 0.25, "prompt_tokens": 10}), ("Permanent", {"cost": 0.25, "prompt_tokens": 10})))
 # The findings of #5577's full reviews (ad98d40f55).
-# A piece of an earlier call, by its id, with an index not yet used never binds that index to it: a call that begins
-# later at that index, with no id, is a call of its own (#5577 A1, GPT-6.1 Terra 1).
-check("a piece of an earlier call by its id under a new index does not bind the index: a later call there, with no id, stays apart",
-      calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":'}}, {"index": 1, "id": "a", "function": {"arguments": '"x"}'}},
-               {"index": 1, "function": {"name": "read_file", "arguments": '{"path":"head/a"}'}}),
-      [("a", "search", '{"pattern":"x"}'), ("", "read_file", '{"path":"head/a"}')])
-# The index of each call begun is counted with it, and only a call that begins keeps an index, so many indexes under one
-# id keep nothing more, and a huge index is counted by its size (#5577 A2, GPT-6.1 Terra 2).
-r = parse([ev(id="g", choices=[{"delta": {"tool_calls": [{"index": i, "id": "a", "function": {"arguments": "x"}} for i in range(20_000)]}}]),
-           ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0.2}), DONE])
-check("pieces of one call under 20,000 indexes keep one call and one index",
-      (len(r["calls"]), len(r["calls"][0]["args"]), r["usage"]["cost"]), (1, 20_000, 0.2))
+# A piece of an earlier call, by its id, under an index other than the one the call began with is refused: the pieces
+# that follow under that index could belong to it or to a new call, and neither is read by a guess (#5577 A1, GPT-6.1
+# Terra 1; A5, GPT-6.1 Terra N2). The cost sent after it is kept.
+e = error_with([ev(id="g", choices=[{"delta": {"tool_calls": [tc]}}]) for tc in
+                ({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":'}}, {"index": 1, "id": "a", "function": {"arguments": '"x"}'}},
+                 {"index": 1, "function": {"name": "read_file", "arguments": '{"path":"head/a"}'}})] + [ev(id="g", usage={"cost": 0.2}), DONE])
+check("a piece of an earlier call by its id under another index is refused, and the pieces after it are not read as a guess; the cost is kept",
+      (f"{type(e).__name__}: {e}", [(c["id"], c["name"], c["args"]) for c in e.partial["calls"]], e.partial["usage"].get("cost")),
+      ('Transient: a piece of the tool call "a" comes under an index other than the one it began with', [("a", "search", '{"pattern":')], 0.2))
+check("a call begun with no index, then a piece of it by its id with an index, is refused too; its pieces with no index, or under its own, are read",
+      (stream_error_named([ev(choices=[{"delta": {"tool_calls": [tc]}}]) for tc in ({"id": "a", "function": {"name": "n"}}, {"index": 0, "id": "a", "function": {"arguments": "{}"}})] + [DONE]),
+       calls_of({"index": 0, "id": "a", "function": {"name": "n"}}, {"id": "a", "function": {"arguments": "{"}}, {"index": 0, "id": "a", "function": {"arguments": "}"}})),
+      ('Transient: a piece of the tool call "a" comes under an index other than the one it began with', [("a", "n", "{}")]))
+# The index of each call begun is counted with it, and only a call that begins keeps an index: a piece of one call under
+# another index is refused, so many indexes under one id never reach the map of the indexes, and a huge index is
+# counted by its size (#5577 A2, GPT-6.1 Terra 2; A6, GPT-6.1 Terra N3: the map is checked, not only the calls).
+seen_indexes = []
+real_tool_call = review.tool_call
+def watched_tool_call(tc, st):
+    try: return real_tool_call(tc, st)
+    finally: seen_indexes.append(len(st["by_index"]))
+review.tool_call = watched_tool_call
+try:
+    e = error_with([ev(id="g", choices=[{"delta": {"tool_calls": [{"index": i, "id": "a", "function": {"arguments": "x"}} for i in range(20_000)]}}]),
+                    ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0.2}), DONE])
+finally:
+    review.tool_call = real_tool_call
+check("pieces of one call under 20,000 indexes are refused at the second index; the map keeps one index, and the call and the cost are kept",
+      (f"{type(e).__name__}: {e}", max(seen_indexes), len(e.partial["calls"]), e.partial["usage"].get("cost")),
+      ('Transient: a piece of the tool call "a" comes under an index other than the one it began with', 1, 1, 0.2))
 big_index = 10 ** 4299   # the largest number JSON is read with here: 4,300 digits
 check("1,100 calls begun at indexes of 4,300 digits pass the cap by their indexes, and 1,100 at small indexes do not",
       (stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": big_index + i, "function": {"name": "n"}} for i in range(k, k + 275)]}}]) for k in range(0, 1100, 275)] + [DONE]),

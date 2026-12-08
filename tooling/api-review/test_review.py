@@ -457,6 +457,12 @@ leaf = loose("blob", b"1")
 level = loose("tree", b"".join(b"100644 f%03d\0" % i + bytes.fromhex(leaf) for i in range(120)))
 for _ in range(1_890): level = loose("tree", b"40000 d\0" + bytes.fromhex(level))
 dcommit = tree_commit(deep, [f"040000 tree {level}\ttop"])
+# An entry with "/" in its name, which git fsck refuses, makes no folder that is not an entry (#5562 A3, Gemini 4 Neon 1).
+slashed = loose("tree", b"100644 d/e/f\0" + bytes.fromhex(leaf))
+scommit_deep = tree_commit(deep, [f"040000 tree {slashed}\ttop"])
+check("an entry with / in its name, whose folders are no entries, is refused before anything is made (#5562 A3, Gemini 4 Neon 1)",
+      (refused(lambda: review.make_trees(deep, scommit_deep, scommit_deep, os.path.join(TMP, "slashed"))), os.path.exists(os.path.join(TMP, "slashed"))),
+      ("a path without an entry for its folder", False))
 check("a tree of 120 files under 1,890 folders is checked within 256 MiB (#5555, Gemini 4 Neon 2)",
       limited(f"print(len(review.checked_items({dcommit!r}, review.tree_entries({deep!r}, {dcommit!r}))))"), "120")
 check("and 120 branches of 1,890 folders each, which share no folder, are checked within 256 MiB (#5555, Gemini 4 Neon N2)", limited("""
@@ -642,6 +648,13 @@ check("a folder named file/../copies is refused, and nothing is made at copies (
 check("a folder named file/copies is refused as not a folder, and nothing is made (#5560 A10)",
       (said(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "afile/copies"))), os.path.isfile(os.path.join(TMP, "afile"))),
       (f"{os.path.join(TMP, 'afile')!r}, in the name of the copies' folder, is not a folder", True))
+# An empty name is refused, and nothing is made in the current folder (#5562 A1, GPT-6.1 Terra 1).
+empty_cwd = os.path.join(TMP, "emptycwd"); os.mkdir(empty_cwd)
+old_cwd = os.getcwd(); os.chdir(empty_cwd)
+try: empty_said = said(lambda: review.make_trees(REPO, HEAD, BASE, ""))
+finally: os.chdir(old_cwd)
+check("an empty name for the copies' folder is refused, and nothing is made in the current folder (#5562 A1, GPT-6.1 Terra 1)",
+      (empty_said, os.listdir(empty_cwd)), ("the copies' folder has no name", []))
 # A relative name, and one with "." or doubled slashes, name the folder the caller reads.
 old_cwd = os.getcwd(); os.chdir(TMP)
 try: review.make_trees(REPO, HEAD, BASE, "rel/./copies//")
@@ -673,6 +686,17 @@ try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "sayingcat")); said =
 except SystemExit as e: said = str(e)
 review.subprocess.Popen = real_popen_for_cat
 check("an error seen in git cat-file's output carries what git said (#5560 A4, GPT-6.1 Terra 4)", said.endswith("(git cat-file said: fatal: object damaged)"), True)
+class SayingBroken(Broken):
+    """A git cat-file that says why on its error output and stops: writing to it fails with a broken pipe."""
+    def __init__(self, *a, **k):
+        super().__init__()
+        k["stderr"].write(b"fatal: packfile corrupted\n"); k["stderr"].flush()
+review.subprocess.Popen = lambda args, **k: SayingBroken(**k) if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "sayingbroken")); said_broken = ("done", None)
+except SystemExit as e: said_broken = (str(e), type(e.__cause__).__name__)
+review.subprocess.Popen = real_popen_for_cat
+check("a broken pipe to git cat-file carries what git said, with the broken pipe as its cause (#5562 A2, GPT-6.1 Terra 2, Gemini 4 Neon 2)",
+      said_broken, ("flush (git cat-file said: fatal: packfile corrupted)", "BrokenPipeError"))
 review.remove_copy = lambda p: (_ for _ in ()).throw(PermissionError("denied"))
 review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
 try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "stuckcat")); stuck = ("done", None)

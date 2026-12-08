@@ -228,9 +228,13 @@ def checked_items(commit, entries):
         if any(part in ("", ".", "..", ".git") for part in parts): raise SystemExit(f"a path not allowed in {commit}: {path!r}")
         # A malformed tree can hold two entries of one name (a link and a folder): a file is never written through a
         # link or over another entry, so nothing is ever written outside the copies (git fsck refuses such trees).
+        # Each folder of a path must be an entry of its own, listed before it (git ls-tree -r -t lists each folder
+        # before what it holds): a malformed tree with "/" in an entry's name can no longer make folders that are not
+        # entries, so every folder made is counted within MAX_FILES and MAX_TREE_BYTES (#5562 A3, Gemini 4 Neon 1).
         node = folders
         for part in parts[:-1]:
-            node = node.setdefault(part, {})
+            if part not in node: raise SystemExit(f"a path without an entry for its folder in {commit}: {path!r}")
+            node = node[part]
             if node is None: raise SystemExit(f"two entries of one path in {commit}: {path!r}")
         if parts[-1] in node: raise SystemExit(f"two entries of one path in {commit}: {path!r}")
         node[parts[-1]] = {} if kind == "tree" else None
@@ -267,6 +271,8 @@ def make_trees(repo, head, base, root):
     # one: "missing/../b" is never made at b while missing does not exist, and "file/../b" is never taken for b (#5560
     # A7 and A10). Without a "..", abspath only puts the current folder before a relative name and takes out "." and
     # doubled slashes, which name the same folder; and the folders above it then end at "/", which always exists.
+    # An empty name is no folder: it is refused, never taken for the current folder (#5562 A1, GPT-6.1 Terra 1).
+    if not root: raise SystemExit("the copies' folder has no name")
     if ".." in root.split(os.sep): raise SystemExit(f"the copies' folder is named with '..': {root!r}")
     root = os.path.abspath(root)
     try:
@@ -364,7 +370,8 @@ def copy_tree(repo, commit, items, dest):
         cat.stdout.close(); cat.wait()
         err.seek(0)
         said = err.read(400).decode("utf-8", "replace").strip()
-        # What git said goes with the error, also when the error was seen first in its output (#5560 A4).
-        if isinstance(failure, SystemExit) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
+        # What git said goes with the error, also when the error was seen first in its output (#5560 A4) or as a
+        # broken pipe when writing to it (#5562 A2); an interruption (KeyboardInterrupt) stays as it is.
+        if isinstance(failure, (SystemExit, OSError)) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
         if failure is not None: raise failure
         if cat.returncode != 0: raise SystemExit(f"git cat-file failed for {commit}: {said}")

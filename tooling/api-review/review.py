@@ -1161,7 +1161,7 @@ class Run:
         self.cost += cost
         self.prompt_tokens += whole(usage.get("prompt_tokens")); self.completion_tokens += whole(usage.get("completion_tokens"))
 
-    def again(self, attempt, why):
+    def retry(self, attempt, why):
         """A call sent again: counted, recorded and sent after its wait."""
         self.retries += 1
         self.log.append({"retry": self.retries, "why": why})
@@ -1185,7 +1185,7 @@ class Run:
                     return {**partial, "failed": str(e)}
                 if isinstance(e, Permanent): raise NoAnswer(str(e)) from None
                 if attempt == len(WAITS): raise NoAnswer(f"no reply after {len(WAITS) + 1} tries: {e}") from None
-                self.again(attempt, str(e))
+                self.retry(attempt, str(e))
 
     def say(self, text):
         """A message from the program to the reviewer; next to another of its own, the two go as one, so the roles of the
@@ -1248,7 +1248,7 @@ class Run:
                     if last: raise NoAnswer(f"the reply to the limit notice did not serve: {reason}")
                     idle += 1
                     if idle > MAX_EMPTY: raise NoAnswer(f"{idle} replies in a row did not serve: {reason}")
-                    if r.get("failed"): self.again(idle - 1, reason)
+                    if r.get("failed"): self.retry(idle - 1, reason)
                     continue
                 idle, finish = 0, r["finish"]
                 if finish == "length": cut = True

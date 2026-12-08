@@ -974,8 +974,9 @@ def parse_stream(reply):
         read_stream(reply, r)
         whole_unicode(r)
     except (Permanent, Transient) as e:
-        # What goes with an error is always valid Unicode: half of a character left in its text or in a tool call's
-        # name or arguments (it could not be written) is shown as U+FFFD there. That text is never an answer.
+        # What goes with an error is always valid Unicode: half of a character left in its text, in a tool call's name
+        # or arguments, or in the reasoning (it could not be written) is shown as U+FFFD there. That text is never an
+        # answer.
         r["text"] = mended(r["text"])
         for c in r["calls"]: c["name"], c["args"] = mended(c["name"]), mended(c["args"])
         r["thinking"] = mended(r["thinking"])
@@ -1006,8 +1007,9 @@ def mended(text):
 
 
 def whole_unicode(r):
-    """A reply whose text, or a tool call's name or arguments, keeps half of a character (a lone surrogate, which JSON
-    can carry and UTF-8 cannot), once its pieces are joined, is refused: it could not be written, published or hashed."""
+    """A reply whose text, a tool call's name or arguments, the reasoning's text, or a reasoning block's text, summary
+    or data, keeps half of a character (a lone surrogate, which JSON can carry and UTF-8 cannot), once its pieces are
+    joined, is refused: it could not be written, published or hashed."""
     for what, v in ([("text", r["text"]), ("reasoning", r["thinking"])] + [(f"tool call's {k}", c[k]) for c in r["calls"] for k in ("name", "args")]
                     + [(f"reasoning block's {k}", b[k]) for b in r["reasoning"] for k in TEXT_FIELDS if k in b]):
         try: v.encode("utf-8")

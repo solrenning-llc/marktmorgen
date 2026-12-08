@@ -1187,27 +1187,22 @@ import json
 def ev(**d): return b"data: " + json.dumps(d).encode() + b"\n\n"
 DONE = b"data: [DONE]\n\n"
 class Lines:
-    """A reply read as the HTTP reply is: readline(limit) gives at most limit bytes, up to and with the end of the line.
-    An exception among the items is raised when the reading reaches it. The limits asked are kept."""
-    def __init__(self, items):
-        self.segs, self.closed, self.limits, buf = [], False, [], []
-        for item in list(items) + [None]:
-            if (item is None or isinstance(item, BaseException)) and buf: self.segs.append(io.BytesIO(b"".join(buf))); buf = []
-            if isinstance(item, BaseException): self.segs.append(item)
-            elif item is not None: buf.append(item)
-    def readline(self, limit):
-        self.limits.append(limit)
-        while self.segs:
-            seg = self.segs[0]
-            if isinstance(seg, BaseException): self.segs.pop(0); raise seg
-            line = seg.readline(limit)
-            if line: return line
-            self.segs.pop(0)
-        return b""
+    """A reply read as the HTTP reply is, with read1(n): at most n bytes of what has already arrived, each item arriving on
+    its own. An exception among the items is raised when the reading reaches it. The sizes asked are kept."""
+    def __init__(self, items): self.items, self.asked, self.closed = list(items), [], False
+    def read1(self, n):
+        self.asked.append(n)
+        if not self.items: return b""
+        item = self.items[0]
+        if isinstance(item, BaseException): self.items.pop(0); raise item
+        out, rest = item[:n], item[n:]
+        if rest: self.items[0] = rest
+        else: self.items.pop(0)
+        return out
     def close(self): self.closed = True
 def parse(reply):
     """parse_stream over a reply, or over a list of lines and exceptions read as one."""
-    return review.parse_stream(reply if hasattr(reply, "readline") else Lines(reply))
+    return review.parse_stream(reply if hasattr(reply, "read1") else Lines(reply))
 def sse(text="", cost=0.01, finish="stop", gen="gen-1"):
     """A streamed reply in pieces, as the API sends it: the text split in two, then how it finished and the usage."""
     out = [b": OPENROUTER PROCESSING\n\n"]
@@ -1409,9 +1404,9 @@ check("a cost of zero, a whole number and a fraction are kept", [cost_after(ev(u
 # parse_stream reads the reply itself, each line with a limit, so a line longer than the cap is never held whole, and a
 # reply that fails on its first read is Transient too (#5573 A5, GPT-6.1 Terra 5, kept open; A1, GPT-6.1 Terra N1).
 huge = Lines([b"data: " + b"x" * (16 << 20)])
-check("a line of 16 MiB with no end is refused at its first 4 MiB and one byte, and no read asks for more; a reply that fails on its first read is Transient",
-      (stream_error_named(huge), max(huge.limits), partial_of(Lines([ConnectionResetError("reset")])), stream_error_named(Lines([ConnectionResetError("reset")]))),
-      (f"Transient: a line of the reply passes {review.MAX_SSE_LINE} bytes", review.MAX_SSE_LINE + 1, ("Transient", None, None, None, False),
+check("a line of 16 MiB with no end is refused within its first 4 MiB and one read, and no read asks for more than READ_BYTES; a reply that fails on its first read is Transient",
+      (stream_error_named(huge), max(huge.asked), partial_of(Lines([ConnectionResetError("reset")])), stream_error_named(Lines([ConnectionResetError("reset")]))),
+      (f"Transient: a line of the reply passes {review.MAX_SSE_LINE} bytes", review.READ_BYTES, ("Transient", None, None, None, False),
        "Transient: the reply could not be read: ConnectionResetError: reset"))
 # A cost that is not a number of dollars is never kept, and the other fields of its usage still go with the error
 # (#5573 A7, GPT-6.1 Terra N10).
@@ -1576,36 +1571,21 @@ check("NaN and Infinity are refused in any field, the usage's tokens included",
       [stream_error_named([b'data: {"id": "g", "usage": {"prompt_tokens": ' + c + b', "cost": 0.1}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\n', DONE]) for c in (b"NaN", b"Infinity")],
       [f"Transient: an unreadable event in the reply: {c} is not JSON" for c in ("NaN", "Infinity")])
 # The findings of #5575's first conferences (530d9876a8).
-class Chunks:
-    """A reply read as the HTTP reply is with read1(n): at most n bytes of what has already arrived, each item arriving on
-    its own. An exception among the items is raised when the reading reaches it. The sizes asked are kept."""
-    def __init__(self, items): self.items, self.asked, self.closed = list(items), [], False
-    def read1(self, n):
-        self.asked.append(n)
-        if not self.items: return b""
-        item = self.items[0]
-        if isinstance(item, BaseException): self.items.pop(0); raise item
-        out, rest = item[:n], item[n:]
-        if rest: self.items[0] = rest
-        else: self.items.pop(0)
-        return out
-    def readline(self, limit): raise AssertionError("readline is not used when read1 is there")
-    def close(self): self.closed = True
 # The lines are split by "\r\n", "\n" and "\r" as they arrive, so lines that end with "\r" alone, many of them, are read
 # with their ID and cost, and the reading never waits past the [DONE] (#5575 A3, GPT-6.1 Terra 3, kept open).
 cr_lines = [ev(id="g", usage={"cost": 0.25}).replace(b"\n", b"\r")] + [b": " + b"k" * 100 + b"\r"] * 45_000 + [b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\r\rdata: [DONE]\r\r']
-check("more than 4 MiB of lines that end with \\r alone are read whole, with the ID and the cost, by readline and by read1",
-      [(lambda r: (r["text"], r["gen"], r["usage"]))(parse(reply)) for reply in (Lines(cr_lines), Chunks([b"".join(cr_lines)]))], [("ok", "g", {"cost": 0.25})] * 2)
-waits = Chunks(sse(text="ok") [:-1] + [b"data: [DONE]\r\r", AssertionError("read after the [DONE]")])
+check("more than 4 MiB of lines that end with \\r alone are read whole, with the ID and the cost, arriving line by line or all at once",
+      [(lambda r: (r["text"], r["gen"], r["usage"]))(parse(reply)) for reply in (Lines(cr_lines), Lines([b"".join(cr_lines)]))], [("ok", "g", {"cost": 0.25})] * 2)
+waits = Lines(sse(text="ok") [:-1] + [b"data: [DONE]\r\r", AssertionError("read after the [DONE]")])
 check("read1 is asked for at most READ_BYTES, and the reading stops at a [DONE] whose lines end with \\r, without another read",
       (parse(waits)["text"], max(waits.asked), waits.closed), ("ok", review.READ_BYTES, True))
 check("a \\r that ends one read and a \\n that begins the next are one line end, not an empty line between them",
-      (lambda r: (r["text"], r["usage"]))(parse(Chunks([b'data: {"id": "g", "usage":\r', b'\ndata: {"cost": 0.2}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\r', b"\n\r", b"\ndata: [DONE]\r", b"\n\r\n"]))),
+      (lambda r: (r["text"], r["usage"]))(parse(Lines([b'data: {"id": "g", "usage":\r', b'\ndata: {"cost": 0.2}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\r', b"\n\r", b"\ndata: [DONE]\r", b"\n\r\n"]))),
       ("ok", {"cost": 0.2}))
-huge1 = Chunks([b"data: " + b"x" * (16 << 20)])
+huge1 = Lines([b"data: " + b"x" * (16 << 20)])
 check("by read1, a line of 16 MiB with no end is refused within its first 4 MiB and one read, as is all that passes 32 MiB",
       (stream_error_named(huge1), len(huge1.items[0]) >= (16 << 20) - review.MAX_SSE_LINE - review.READ_BYTES,
-       stream_error_named(Chunks([b": " + b"p" * 1000 + b"\n"] * (review.MAX_STREAM_BYTES // 1003 + 1) + [DONE]))),
+       stream_error_named(Lines([b": " + b"p" * 1000 + b"\n"] * (review.MAX_STREAM_BYTES // 1003 + 1) + [DONE]))),
       (f"Transient: a line of the reply passes {review.MAX_SSE_LINE} bytes", True, f"Transient: the lines of the reply pass {review.MAX_STREAM_BYTES} bytes"))
 # A "\r" that ends the reply ends its last line, as the event stream defines it (#5575 N1 of Gemini 4 Neon's
 # conference, given as created by the correction).
@@ -1625,6 +1605,41 @@ bad_keys = [b'"bad\\ud800": 1', b'"bad\\ud800": "v\\ud800"', b'"prompt_tokens_de
 check("a usage field whose name, or the name of a field inside it, carries half of a character is refused; the message and what goes with the error are UTF-8",
       [(lambda e: (type(e).__name__, e.partial["usage"], utf8(e)))(error_with([b'data: {"id": "g", "usage": {' + k + b', "cost": 0.1}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\n', DONE])) for k in bad_keys],
       [("Transient", {"cost": 0.1}, True)] * 3)
+# The findings of #5575's second conferences (4d33f35cba).
+# Only read1 is used, so the reading never waits past the [DONE] (#5575 A3, GPT-6.1 Terra 3, kept open).
+class OnlyReadline:
+    def readline(self, limit): raise AssertionError("readline is never used")
+    def close(self): pass
+def plain_error(reply):
+    try: review.parse_stream(reply); return None
+    except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"
+check("a reply without read1 is refused, never read with readline", plain_error(OnlyReadline()), "Transient: the reply cannot be read: it has no read1")
+# What had arrived of the line a failure cut is read for its ID and cost, and the failure decides (#5575 A11, GPT-6.1
+# Terra N5).
+whole_line = b'data: {"id": "g", "usage": {"cost": 0.25}, "choices": [{"delta": {"content": "x"}}]}'
+check("a failure that cuts a line keeps the ID and the cost that had arrived of it; a cut that is not UTF-8, not data, or past the data cap is not read, and the failure decides",
+      ([partial_of(Lines([whole_line, end])) for end in (ConnectionResetError("reset"), review.Permanent("gone"))],
+       stream_error_named(Lines([whole_line, ConnectionResetError("reset")])),
+       partial_of(Lines([b'data: {"id": "g", "usage": {"cost": 0.25}, "x": "\xff"}', ConnectionResetError("reset")])),
+       partial_of(Lines([b'event: {"id": "g", "usage": {"cost": 0.25}}', ConnectionResetError("reset")])),
+       partial_of(Lines([b"data: " + b"y" * (review.MAX_SSE_LINE - 100) + b"\n", b'data: {"id": "g", "usage": {"cost": 0.25}}', ConnectionResetError("reset")])),
+       partial_of(Lines([b'data: {"id": "g", "usage": {"cost": 0.2', ConnectionResetError("reset")]))),
+      ([("Transient", "g", 0.25, None, True), ("Permanent", "g", 0.25, None, True)], "Transient: the reply could not be read: ConnectionResetError: reset",
+       ("Transient", None, None, None, False), ("Transient", None, None, None, False), ("Transient", None, None, None, False), ("Transient", None, None, None, False)))
+# All the lines are counted one at a time, so what fits in the cap is read, and the bytes after the [DONE] are never
+# counted (#5575 A12, GPT-6.1 Terra N6 = Gemini 4 Neon N4).
+fill = review.MAX_STREAM_BYTES - 300
+pad = [b": " + b"p" * (review.MAX_SSE_LINE - 3) + b"\n"] * (fill // review.MAX_SSE_LINE) + [b": " + b"p" * (fill % review.MAX_SSE_LINE - 3) + b"\n"]
+paid402 = ev(id="g", usage={"cost": 0.25}, error={"code": 402, "message": "credit"})
+small = ev(id="g", usage={"cost": 0.25}, choices=[{"delta": {"content": "ok"}, "finish_reason": "stop"}])
+check("the lines are counted one at a time: an event, or a [DONE], that fits in the cap is read although the bytes after it in the same read pass it",
+      (sum(map(len, pad)), partial_of(pad + [paid402 + b": " + b"z" * 1000 + b"\n"]), parse(pad[:-1] + [pad[-1][:-120] + b"\n", small + DONE + b"x" * 1000])["text"],
+       stream_error_named(pad + [b": " + b"z" * 400 + b"\n", DONE])),
+      (fill, ("Permanent", "g", 0.25, None, True), "ok", f"Transient: the lines of the reply pass {review.MAX_STREAM_BYTES} bytes"))
+# The message of a failure of the reading is always valid Unicode (#5575 A13, GPT-6.1 Terra N7).
+e = error_with(Lines([OSError("bad \ud800 path")]))
+check("the message of a failure of the reading writes half of a character as its escape",
+      (str(e), str(e).encode("utf-8") is not None), ("the reply could not be read: OSError: bad \\ud800 path", True))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

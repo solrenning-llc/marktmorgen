@@ -828,8 +828,10 @@ def full_request(template, pr, head, base, rounds, runs, diff):
 def review_block(kind, head, text, pr, why=None, by_api=True):
     """One entry of SUAS REVISÕES: a review this reviewer wrote, pasted as published. kind is completa, conferencia or
     focal; why, when given, is why that run did not count (RA (c)); by_api is False for a review of the same reviewer
-    written outside the API (the Codex with the same model, RA (b), or the owner's computer, DC (e)), which has no fixed
-    closing lines: it is pasted as published, and the entry says so (#5569 A6)."""
+    written outside the API (the Codex with the same model, RA (b), or the owner's computer, DC (e)). A complete review
+    written outside the API has no fixed closing lines: it is pasted as published, and the entry says so (#5569 A6). A
+    conference has the form of DC (g) on either path, so it is always checked against its first line and its closing
+    lines (#5569 A8)."""
     names = {"completa": "Revisão completa", "conferencia": "Conferência", "focal": "Revisão focal"}
     need(kind in names, f"a review is completa, conferencia or focal, not {kind!r}")
     need_ids(head, pr=pr)
@@ -843,7 +845,7 @@ def review_block(kind, head, text, pr, why=None, by_api=True):
     if why is None and by_api and kind == "completa":
         form, verdict, _ = full_check(text)
         need(form == "ok" and verdict in ("READY", "CHANGES"), "a complete review that counted ends in READY or CHANGES, in form")
-    if why is None and by_api and kind == "conferencia":
+    if why is None and kind == "conferencia":
         need(conf_check(text, first_line(pr, head))[0] == "ok", "a conference that counted is in the form of DC (g), for this PR and head")
     mark = f" Esta execução não contou: {why}." if why else ""
     where = "" if by_api else ", fora da API"

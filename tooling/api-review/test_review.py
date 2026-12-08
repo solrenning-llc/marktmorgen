@@ -1156,6 +1156,12 @@ check("a review of the same reviewer written outside the API is pasted as publis
        bad(lambda: review.review_block("completa", H40, codex, 5600)), bad(lambda: review.review_block("completa", H40, codex, 5600, by_api="no")),
        bad(lambda: review.review_block("completa", H40, "  ", 5600, by_api=False))),
       (True, True, "a complete review that counted ends in READY or CHANGES, in form", "by_api is True or False", "an empty review"))
+check("a conference written outside the API is still checked against its first line, its head and its closing lines (#5569 A8, GPT-6.1 Terra N4)",
+      (bad(lambda: review.review_block("conferencia", H40, conf_ok.replace(H40, F40), 5600, by_api=False)),
+       bad(lambda: review.review_block("conferencia", H40, "Conferência sem fecho\n", 5600, by_api=False)),
+       review.review_block("conferencia", H40, conf_ok, 5600, by_api=False).startswith(f"Conferência do PR #5600, feita por você no head {H40}, fora da API."),
+       review.review_block("conferencia", H40, "sem fecho\n", 5600, why="cortada", by_api=False).count("Esta execução não contou: cortada.")),
+      ("a conference that counted is in the form of DC (g), for this PR and head",) * 2 + (True, 1))
 first = review.first_line(5600, F40)
 ok_conf = f"{first}\nParte A ...\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
 check("the form of a conference answer",

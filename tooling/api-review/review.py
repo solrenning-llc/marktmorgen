@@ -3,8 +3,9 @@
 
 For now this file holds only what the reviewer is given to read: make_trees writes trees/head and trees/base from each
 commit's tree (git ls-tree and git cat-file: no .git, no history, no export attributes), make_diff gives the PR's diff,
-and Tools gives the three read tools over the copies (read_file, search and list_dir). The API call and the run come in
-the next PRs, in this same file. README.md lists what these parts guarantee and what they do not.
+Tools gives the three read tools over the copies (read_file, search and list_dir), and full_request and
+conference_request make the requests, whose answers full_check and conf_check read. The API call and the run come in the
+next PR, in this same file. README.md lists what these parts guarantee and what they do not.
 """
 import codecs, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
 
@@ -694,3 +695,131 @@ def read_grep(stream):
             name, num, text, size, field, i = bytearray(), bytearray(), bytearray(), 0, 0, j + 1
     close_file()
     return rows, total, tail, others, bool(field or name or num)
+
+
+# The requests sent to the reviewer, from the texts of RA (c) and (e), and the form its answer must have.
+FULL_REQUEST = "docs/outside-review-api-full-request-tests.md"
+CONFERENCE_REQUEST = "docs/outside-review-api-conference-request-tests.md"
+BLOCKS = ("SUAS REVISÕES", "RESPOSTA DO AUTOR", "DIFF DO PR", "DIFF DA CORREÇÃO")
+# A count has at most six ASCII digits: a longer one, or a digit of another script (U+0660, a full-width 0), is out of form,
+# never read as a number.
+PATS = (r"VEREDITO: (READY|CHANGES)", r"ABERTOS: ([0-9]{1,6})", r"INDEFINIDOS: ([0-9]{1,6})", r"NOVOS: ([0-9]{1,6})", r"FORA: ([0-9]{1,6})")
+FULL_PATS = (r"VEREDITO: (READY|CHANGES|CONFERIR)", r"ACHADOS: ([0-9]{1,6})", r"PREEXISTENTES: ([0-9]{1,6})")
+WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO, ABERTOS, INDEFINIDOS, NOVOS e FORA, nesta ordem, cada "
+                "linha só com a palavra, os dois-pontos e o valor, e nada depois delas)",
+         "first-line": "a primeira linha não é exatamente a linha pedida",
+         "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)"}
+
+
+class RequestError(ValueError):
+    """A request that cannot be made as RA (c) and (e) ask: it is never sent."""
+
+
+def need(ok, message):
+    if not ok: raise RequestError(message)
+
+
+def need_ids(*shas, **numbers):
+    """Each commit is a full ID and each number a whole number above zero, so nothing else is ever written in a request."""
+    for s in shas: need(isinstance(s, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", s), f"a commit is its full ID, not {s!r}")
+    for k, n in numbers.items(): need(type(n) is int and n > 0, f"{k} is a whole number above zero, not {n!r}")
+
+
+def fill(text, pairs):
+    """text with each marker of pairs replaced by its value, everywhere it stands; a marker missing is an error."""
+    for k, v in pairs:
+        need(k in text, f"the request text needs the marker {k}")
+        text = text.replace(k, v)
+    return text
+
+
+def full_request(template, pr, head, base, rounds, runs, diff):
+    """The complete review's request: the text of RA (e) with its markers filled, the diff last, so nothing inside the diff
+    is ever taken for a marker."""
+    need_ids(head, base, pr=pr, rounds=rounds, runs=runs)
+    need(diff.strip(), "empty diff")
+    text = fill(template, (("{{PR}}", str(pr)), ("{{COMMIT}}", head), ("{{BASE}}", base), ("{{ROUNDS}}", str(rounds)), ("{{RUNS}}", str(runs))))
+    need(text.count("{{DIFF}}") == 1 and "{{" not in text.replace("{{DIFF}}", ""), "a marker was left in the request")
+    return text.replace("{{DIFF}}", diff)
+
+
+def review_block(kind, head, text, pr, why=None):
+    """One entry of SUAS REVISÕES: a review this reviewer wrote, pasted as published. kind is completa, conferencia or
+    focal; why, when given, is why that run did not count (RA (c))."""
+    names = {"completa": "Revisão completa", "conferencia": "Conferência", "focal": "Revisão focal"}
+    need(kind in names, f"a review is completa, conferencia or focal, not {kind!r}")
+    need_ids(head, pr=pr)
+    need(text.strip(), "an empty review")
+    # A run that did not count is pasted whole, whatever its form (RA (c)), and so is a focal review (DC (e)), which may
+    # have no closing lines; a review or conference that counted has its verdict.
+    need(why or kind == "focal" or re.search(r"(?m)^VEREDITO: (READY|CHANGES|CONFERIR)\r?$", text), "a review that counted has its closing verdict")
+    mark = f" Esta execução não contou: {why}." if why else ""
+    return f"{names[kind]} do PR #{pr}, feita por você no head {head}.{mark} Como foi escrita:\n\n" + text
+
+
+def first_line(pr, head):
+    return f"Conferência do PR #{pr} no head {head}"
+
+
+def check_conference_template(text, pr, head, rounds):
+    """The structure of a conference request, checked before the blocks are pasted, since a pasted review, answer or diff
+    may quote a header line or a marker."""
+    own = re.split(r"(?m)^===== SUAS REVISÕES =====$", text)
+    need(len(own) == 2, "the request needs exactly one SUAS REVISÕES block")
+    need(own[0].count(first_line(pr, head)) == 1, "the request does not name this PR and head as the first line of the answer")
+    need(not re.search(r"@@[A-Z_]+@@", own[0]) and "{{" not in own[0], "a marker was left in the request")
+    need(f"no máximo {rounds} rodadas" in own[0], "the request names another reading limit")
+    blocks = re.split(r"(?m)^===== (SUAS REVISÕES|RESPOSTA DO AUTOR|DIFF DO PR|DIFF DA CORREÇÃO) =====$", text)
+    need(tuple(blocks[1::2]) == BLOCKS, "the request needs its four blocks, once each and in order")
+    need([b.strip() for b in blocks[2::2]] == ["@@REVISOES@@", "@@RESPOSTA@@", "@@PRDIFF@@", "@@FIXDIFF@@"], "each block holds only its marker")
+
+
+def conference_request(template, pr, head, reviewed, base, rounds, runs, reviews, answer, prdiff, fixdiff):
+    """The conference's request: the text of RA (e) with its markers filled and its four blocks pasted as written."""
+    need_ids(head, reviewed, base, pr=pr, rounds=rounds, runs=runs)
+    need(reviews, "a conference needs this reviewer's earlier reviews")
+    need(prdiff.strip(), "empty diff from the base to the reviewed head")
+    if not fixdiff.strip(): fixdiff = "vazio: o autor não mudou nenhum arquivo"
+    text = fill(template, (("@@PR@@", str(pr)), ("@@HEAD_REVISADO@@", reviewed), ("@@HEAD@@", head), ("@@BASE@@", base),
+                           ("@@ROUNDS@@", str(rounds)), ("@@RUNS@@", str(runs))))
+    check_conference_template(text, pr, head, rounds)
+    # Only the line break that ends a diff is left out, so the block ends cleanly; the rest is kept as written.
+    blocks = {"@@REVISOES@@": "\n\n".join(reviews), "@@RESPOSTA@@": answer, "@@PRDIFF@@": prdiff.rstrip("\n"), "@@FIXDIFF@@": fixdiff.rstrip("\n")}
+    need(all(v.strip() for v in blocks.values()), "a block of the request is empty")
+    # One pass, so a pasted block that holds marker-like text (a PR that changes the request texts) stays as it is.
+    return re.sub("|".join(map(re.escape, blocks)), lambda m: blocks[m.group(0)], text)
+
+
+def lines_of(text):
+    """The answer's lines as written: a CRLF line end is a line end, and one final line break is left out."""
+    t = text.replace("\r\n", "\n")
+    return (t[:-1] if t.endswith("\n") else t).split("\n")
+
+
+def conf_check(text, first):
+    """The form of a conference answer: (form, numbers). form is ok, bad (the five closing lines are not as asked),
+    incoherent (the verdict does not match the numbers) or first-line (the first line is not the one asked for)."""
+    rows = lines_of(text)
+    tail = rows[-5:]
+    m = [re.fullmatch(p, l) for p, l in zip(PATS, tail)] if len(tail) == 5 else [None]
+    if not all(m): return "bad", None
+    nums = [int(x.group(1)) for x in m[1:]]
+    if (m[0].group(1) == "READY") != (sum(nums) == 0): return "incoherent", nums
+    return ("ok" if rows[0] == first else "first-line"), nums
+
+
+def full_check(text):
+    """The form of a complete review: (form, verdict, findings). Its three closing lines, with at least one finding in
+    CHANGES and none in READY or CONFERIR, as the request asks."""
+    tail = lines_of(text)[-3:]
+    m = [re.fullmatch(p, l) for p, l in zip(FULL_PATS, tail)] if len(tail) == 3 else [None]
+    if not all(m): return "bad", None, None
+    v, a = m[0].group(1), int(m[1].group(1))
+    return ("ok" if (v == "CHANGES") == (a >= 1) else "incoherent"), v, a
+
+
+def again(fmt, first):
+    """What is sent to the reviewer when a conference answer is out of form: it sends the whole answer again."""
+    return (f"Sua resposta não está no formato pedido: {WRONG[fmt]}. Envie a resposta inteira de novo (os itens 1 a 4 e o "
+            f"fecho), começando exatamente pela linha \"{first}\" e terminando pelas cinco linhas do fecho. Só a resposta que "
+            "você enviar agora será lida.")

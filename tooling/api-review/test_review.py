@@ -554,11 +554,11 @@ class Partial(Failing):
 
 
 first_file = [i for i in review.checked_items(HEAD, review.tree_entries(REPO, HEAD)) if i[0] == "100644" and i[2] > 4][0]
-seen_at_removal, real_rmtree = [], review.shutil.rmtree
-review.shutil.rmtree = lambda p, *a, **k: seen_at_removal.append(open(os.path.join(p, first_file[3]), "rb").read()) or real_rmtree(p, *a, **k)
+seen_at_removal, real_remove = [], review.remove_copy
+review.remove_copy = lambda p: seen_at_removal.append(open(os.path.join(p, first_file[3]), "rb").read()) or real_remove(p)
 review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
 partial = refused(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "partialcat")))
-review.subprocess.Popen, review.shutil.rmtree = real_popen_for_cat, real_rmtree
+review.subprocess.Popen, review.remove_copy = real_popen_for_cat, real_remove
 check("a file git cat-file stopped in the middle of is removed with its copy (#5555 A20, GPT-6.1 Terra N10)",
       (partial, seen_at_removal, os.listdir(os.path.join(TMP, "partialcat"))), (f"git cat-file stopped while copying {first_file[3]!r} of {HEAD}", [b"part"], []))
 old_umask = os.umask(0o444)
@@ -597,8 +597,37 @@ dcommit = sh("git", "commit-tree", dtree, "-m", "deep", cwd=deep)
 review.make_trees(deep, dcommit, dcommit, os.path.join(TMP, "deeptrees"))
 dpath = os.path.join(TMP, "deeptrees/head", "a/" * 1_100 + "f")
 check("a tree of 1,100 nested folders, a path of 2,201 bytes, is copied (#5560 A3, GPT-6.1 Terra 3)", open(dpath).read(), "deep\n")
-review.remove_copy(os.path.join(TMP, "deeptrees/head"))
-check("and removed", os.path.lexists(os.path.join(TMP, "deeptrees/head")), False)
+# Removed with at most 256 file descriptors open, where shutil.rmtree needs one for each level (#5560 A6).
+import resource
+soft_nofile, hard_nofile = resource.getrlimit(resource.RLIMIT_NOFILE)
+real_copy_tree = review.copy_tree
+resource.setrlimit(resource.RLIMIT_NOFILE, (256, hard_nofile))
+try:
+    review.remove_copy(os.path.join(TMP, "deeptrees/head")); review.remove_copy(os.path.join(TMP, "deeptrees/base"))
+    gone_deep = os.listdir(os.path.join(TMP, "deeptrees"))
+    # A copy of 1,100 nested folders made before the base fails is removed too, within the same limit.
+    def copy_then_fail(repo, commit, items, dest):
+        if dest.endswith("base"): raise SystemExit("base failed")
+        real_copy_tree(repo, commit, items, dest)
+    review.copy_tree = copy_then_fail
+    deep_failed = refused(lambda: review.make_trees(deep, dcommit, dcommit, os.path.join(TMP, "deepfail")))
+finally:
+    review.copy_tree = real_copy_tree
+    resource.setrlimit(resource.RLIMIT_NOFILE, (soft_nofile, hard_nofile))
+check("and removed, head and base, with at most 256 file descriptors open (#5560 A6, GPT-6.1 Terra N7, Gemini 4 Neon N1)", gone_deep, [])
+check("and a deep copy made before the base fails is removed too, within that limit", (deep_failed, os.listdir(os.path.join(TMP, "deepfail"))), ("base failed", []))
+# A folder named with "..", after a folder that does not exist, is the one the system finds (#5560 A7).
+review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "nothere/../dotted"))
+check("a folder named missing/../copies gets the copies, and nothing is made at missing (#5560 A7, GPT-6.1 Terra N8)",
+      (sorted(os.listdir(os.path.join(TMP, "dotted"))), os.path.exists(os.path.join(TMP, "nothere"))), (["base", "head"], False))
+# Folders are made in time in proportion to the paths, never once per file and level (#5560 A9).
+fast = os.path.join(TMP, "fastfolders"); os.mkdir(fast)
+import time
+t0, made_folders = time.monotonic(), set()
+for i in range(4_000): review.make_folders(fast, "a/" * 1_500 + f"f{i}", made_folders)
+check("4,000 files under 1,500 nested folders get their folders in under 3 seconds (#5560 A9, Gemini 4 Neon N2)",
+      (len(made_folders), time.monotonic() - t0 < 3), (1_500, True))
+review.remove_copy(fast)
 # What git cat-file wrote on its error output goes with the error, also when the error was first seen in its output (#5560 A4).
 class Saying(Failing):
     """A git cat-file that says why on its error output and gives nothing."""
@@ -611,11 +640,11 @@ try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "sayingcat")); said =
 except SystemExit as e: said = str(e)
 review.subprocess.Popen = real_popen_for_cat
 check("an error seen in git cat-file's output carries what git said (#5560 A4, GPT-6.1 Terra 4)", said.endswith("(git cat-file said: fatal: object damaged)"), True)
-review.shutil.rmtree = lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied"))
+review.remove_copy = lambda p: (_ for _ in ()).throw(PermissionError("denied"))
 review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
 try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "stuckcat")); stuck = ("done", None)
 except SystemExit as e: stuck = (str(e).split(" (")[0], type(e.__cause__).__name__)
-review.subprocess.Popen, review.shutil.rmtree = real_popen_for_cat, real_rmtree
+review.subprocess.Popen, review.remove_copy = real_popen_for_cat, real_remove
 check("and a copy that cannot be removed is an error that names it, with the first failure as its cause (#5555 A4, GPT-6.1 Terra)",
       stuck, (f"a half-written copy could not be removed: {os.path.join(TMP, 'stuckcat', 'head')}", "SystemExit"))
 gone = new_repo("gonerepo")

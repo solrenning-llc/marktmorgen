@@ -263,13 +263,16 @@ def make_trees(repo, head, base, root):
     refuse_partial_clone(repo)
     _, (head, base) = commit_ids(repo, head, base)
     made = []
+    # The folder named as the system finds it ("a/link/../b" is where the link leads, then up), so each folder made
+    # below is the one the copies go in (#5560 A7).
+    root = os.path.realpath(root)
     try:
         for name, commit in (("head", head), ("base", base)):
             items = checked_items(commit, tree_entries(repo, commit))
             dest = os.path.join(root, name)
             # The folder of the copies, and each folder above it this call makes, is readable too, whatever the umask
             # (#5560 A1 and A2): each is made one level at a time and given its mode at once.
-            missing, up = [], os.path.abspath(root)
+            missing, up = [], root
             while not os.path.isdir(up): missing.append(up); up = os.path.dirname(up)
             for folder in reversed(missing): os.mkdir(folder); os.chmod(folder, 0o755)
             os.mkdir(dest)
@@ -289,21 +292,32 @@ def make_trees(repo, head, base, root):
 
 def remove_copy(dest):
     """Removes a copy this call made, even one whose folders cannot be listed (a umask can leave them so): each folder
-    is made readable by its owner before it is read, a link is never followed, and any failure is raised."""
+    is made readable by its owner before it is read, a link is never followed, and any failure is raised. os.walk keeps
+    no folder open while it goes down, so a copy as deep as a path allows is removed with a few file descriptors, where
+    shutil.rmtree keeps one open for each level (#5560 A6)."""
     os.chmod(dest, 0o700)
-    for top, dirs, _ in os.walk(dest, onerror=lambda e: None):   # walk never follows a link; rmtree reports the rest
+    for top, dirs, _ in os.walk(dest, onerror=lambda e: None):   # walk never follows a link
         for d in dirs:
             if not os.path.islink(os.path.join(top, d)): os.chmod(os.path.join(top, d), 0o700)
-    shutil.rmtree(dest)
+    def failed(e): raise e
+    for top, dirs, files in os.walk(dest, topdown=False, onerror=failed):
+        for name in files: os.unlink(os.path.join(top, name))
+        for name in dirs:
+            path = os.path.join(top, name)
+            os.unlink(path) if os.path.islink(path) else os.rmdir(path)
+    os.rmdir(dest)
 
 
 def make_folders(dest, path, made):
     """The folders of path under dest, made one level at a time (never by recursion, so a tree as deep as a path of 4,096
-    bytes allows is copied), each readable by everyone whatever the umask; made holds the folders already there."""
-    parts = path.split("/")[:-1]
-    for i in range(len(parts)):
-        folder = "/".join(parts[:i + 1])
-        if folder in made: continue
+    bytes allows is copied), each readable by everyone whatever the umask; made holds the folders already there. A file
+    whose folder is made costs one look-up, and each folder is made once, so a deep tree is copied in time in proportion
+    to its paths (#5560 A9)."""
+    missing, folder = [], path.rpartition("/")[0]
+    while folder and folder not in made:
+        missing.append(folder)
+        folder = folder.rpartition("/")[0]
+    for folder in reversed(missing):
         full = os.path.join(dest, folder)
         os.mkdir(full)
         os.chmod(full, 0o755)

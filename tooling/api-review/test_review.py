@@ -1893,9 +1893,37 @@ check("a block takes its type before it is found by it, so two types never meet 
                             choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.encrypted", "data": "enc"}, {"index": 0, "type": "reasoning.text", "text": " world"}]}}])),
        reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "index": 0, "type": "reasoning.text"}]}}]), DONE)),
       (("Permanent", [{"index": 0, "text": "hello world", "type": "reasoning.text"}, {"type": "reasoning.encrypted", "index": 0, "data": "enc"}]),
-       ("Transient", [{"type": "reasoning.text"}])))
+       ("Transient", [{"index": 0, "type": "reasoning.text"}])))
 check("a block begun whose first field fails, with nothing of it kept, is not kept as an empty block",
-      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "index": 0}]}}]), DONE), ("Transient", []))
+      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "text": "x"}]}}]), DONE), ("Transient", []))
+# A block with no id yet takes the id of the first piece that brings one, as the docstring and the README say; a block
+# that has an id is never joined by a piece with another (#5578 A4 and A5, MiniMax M3.1 Flash N10 and N11, in #5579).
+check("a block with no id takes the id that comes after its first piece, and a piece with another id then begins a block",
+      reasoning_of({"type": "reasoning.text", "index": 0, "text": "A"}, {"type": "reasoning.text", "index": 0, "id": "b", "text": "B"},
+                   {"type": "reasoning.text", "index": 0, "id": "c", "text": "C"}),
+      [{"type": "reasoning.text", "index": 0, "text": "AB", "id": "b"}, {"type": "reasoning.text", "id": "c", "index": 0, "text": "C"}])
+# The findings of #5578's first conferences (84b9ec6b7f).
+# A type a block takes by its id is found under the block's own index, never under the piece's, and never takes the
+# place of a block begun after it (#5578 A6: GPT-6.1 Terra N3 = Gemini 4 Neon N1).
+check("a type taken by id goes under the block's index: a later piece with that index and type joins it, and a piece with no index does not",
+      (reasoning_of({"id": "a", "index": 0, "text": "first"}, {"id": "a", "type": "reasoning.text"}, {"index": 0, "type": "reasoning.text", "text": " second"}),
+       reasoning_of({"id": "a", "index": 0, "text": "hello"}, {"id": "a", "type": "reasoning.text", "text": " world"}, {"type": "reasoning.text", "text": "other"})),
+      ([{"id": "a", "index": 0, "text": "first second", "type": "reasoning.text"}],
+       [{"id": "a", "index": 0, "text": "hello world", "type": "reasoning.text"}, {"type": "reasoning.text", "text": "other"}]))
+check("a type an earlier block takes late does not move its index and type back from a block begun after it",
+      reasoning_of({"id": "a", "index": 0, "text": "A"}, {"index": 0, "type": "reasoning.text", "id": "b", "text": "B"},
+                   {"id": "a", "type": "reasoning.text", "text": "a"}, {"index": 0, "type": "reasoning.text", "text": "b"}),
+      [{"id": "a", "index": 0, "text": "Aa", "type": "reasoning.text"}, {"index": 0, "type": "reasoning.text", "id": "b", "text": "Bb"}])
+# A block's index is kept before it can be found by its id or its type, so the continuation of the block, with its own
+# index, is never refused as another index (#5578 A7: GPT-6.1 Terra N4 = Gemini 4 Neon N2).
+check("after a field fails before the index in a block's first piece, its continuation in the error event, with the same id and index, is kept",
+      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "index": 0, "type": "reasoning.text", "id": "a"}]}}]),
+                        ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
+                           choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.text", "id": "a", "text": " world"}, {"index": 1, "type": "t", "text": "next"}]}}])),
+      ("Permanent", [{"index": 0, "type": "reasoning.text", "id": "a", "text": " world"}, {"index": 1, "type": "t", "text": "next"}]))
+# A block begun of which nothing is kept gives back what it reserved of the cap (#5578 A8, GPT-6.1 Terra N5).
+check("20,001 empty reasoning blocks keep nothing and do not pass the cap",
+      reasoning_of(*[{}] * 20_001), [])
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

@@ -1224,7 +1224,7 @@ check("a piece with another id under the same index, or with a new id and no ind
       ([(c["id"], c["name"], c["args"]) for c in r["calls"]], r["odd"], r["finish"]),
       ([("a", "search", "{}"), ("b", "list_dir", "{}"), ("c", "read_file", "{\"path\": \"head/x\"}")], "event: odd", "tool_calls"))
 # Each case ends with its [DONE], and each refusal is told by its message, so none passes only because the stream
-# ended early (#5573 A8, Gemini 4 Neon 3).
+# ended early (#5573 A6, Gemini 4 Neon 3).
 check("an error in the stream: a 4xx other than 408 and 429 is permanent; the rest, and an unreadable or overlong line, may pass later",
       [stream_error_named(x + [DONE]) for x in ([ev(error={"code": 402, "message": "credit"})], [ev(error={"code": 408})], [ev(error={"code": 429})], [ev(error={"code": 502})], [ev(error="boom")],
                                                 [b"data: {not json\n"], [b": " + b"x" * (review.MAX_SSE_LINE - 1)], [b"data: [1]\n"])],
@@ -1420,7 +1420,7 @@ check("after a reply that filled its cap, and after a large usage field, a 402 l
 
 # The findings of #5573's full reviews (398d8f48b9).
 # A failure of the lines themselves, and a line nested too deeply to be read, are Transient with what had arrived
-# (#5573 A1, GPT-6.1 Terra 1; A7, Gemini 4 Neon 2).
+# (#5573 A1, GPT-6.1 Terra 1 and Gemini 4 Neon 2).
 paid = ev(id="g", usage={"cost": 0.3})
 deep = b'data: {"a":' + b"[" * 100_000 + b"]" * 100_000 + b"}\n"
 check("a dropped connection, a reader out of memory and a line nested too deeply keep the ID and the cost already read",

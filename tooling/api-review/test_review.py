@@ -1,4 +1,5 @@
-"""Tests of review.py's read-only copies and diff, on throwaway git repositories: nothing real is touched.
+"""Tests of review.py's read-only copies, diff and read tools, on throwaway git repositories and folders: nothing real is
+touched.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
 import io, os, shutil, subprocess, sys, tempfile
 
@@ -1030,6 +1031,9 @@ os.makedirs(os.path.join(TROOT, "head/emptydir"))
 check("an empty folder, or no name that holds contains, is said so, never as an empty range (#5563 A4, Gemini 4 Neon 4)",
       (T.list_dir("head/emptydir"), T.list_dir("head/emptydir", start=5), T.list_dir("head/app", contains="zzz")),
       ("head/emptydir has no entries", "head/emptydir has no entries", 'head/app has no entries whose name contains "zzz"'))
+def raised_kind(call):
+    try: call(); return "done"
+    except Exception as e: return type(e).__name__
 def raised(call):
     try: call(); return "done"
     except ValueError as e: return str(e)
@@ -1038,6 +1042,19 @@ check("a path given as ./head/... or as an absolute path is refused for what it 
       ("paths start with head/ or base/, inside this folder", "paths start with head/ or base/, inside this folder"))
 check("from_char that is not a number is an error on a short line too, as the docstring says (#5563 A6, Gemini 4 Neon 6)",
       raised(lambda: T.read_file("head/a.txt", 1, 1, "abc")).startswith("invalid literal for int()"), True)
+bad = ([1], {"a": 1}, True, 1.5, float("inf"), float("nan"), "", [], {})
+check("a number argument that is a list, an object, true, a fraction, infinity or empty is a ValueError in every read tool, never a TypeError nor a silent default (#5566 A1, Gemini 4 Neon 1)",
+      [raised_kind(lambda v=v, k=k: T.read_file("head/a.txt", **{k: v})) for k in ("start_line", "end_line", "from_char") for v in bad] +
+      [raised_kind(lambda v=v: T.list_dir("head", start=v)) for v in bad],
+      ["ValueError"] * (4 * len(bad)))
+check("a whole number sent as 2, 2.0 or \"2\" reads the same, and start=\"1\" lists as no start",
+      (T.read_file("head/a.txt", 2, 2), T.read_file("head/a.txt", 2.0, 2.0), T.read_file("head/a.txt", "2", "2"), T.list_dir("head", start="1") == T.list_dir("head")),
+      (T.read_file("head/a.txt", 2, 2),) * 3 + (True,))
+class Huge(list):
+    def __repr__(self): raise MemoryError("the whole value was shown")
+check("a refused number argument is named by its type alone, never by building the whole value (#5566 A3, GPT-6.1 Terra N8)",
+      (raised(lambda: T.read_file("head/a.txt", Huge(["x"]))), raised(lambda: T.list_dir("head", start=[1.5]))),
+      ("start_line is a whole number, not a Huge", "start is a whole number, not a list"))
 real_read_grep_tail = review.read_grep
 review.read_grep = lambda stream: (["head/x:1:a"], 5, [], 1, False)
 review.subprocess.Popen = lambda args, **k: greps.append(Grep(args, b"", b"", 0, **k)) or greps[-1]

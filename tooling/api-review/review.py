@@ -5,10 +5,10 @@ For now this file holds only make_diff, which gives the PR's diff as the reviewe
 read tools, the API call and the run come in the next PRs, in this same file. README.md lists what this part guarantees
 and what it does not.
 """
-import codecs, io, itertools, os, re, shutil, subprocess, tempfile
+import codecs, io, itertools, os, re, resource, shutil, subprocess, tempfile
 
 CHUNK = 1 << 20              # git's output is read this many bytes at a time
-DECODE_BYTES = 64 << 10      # a line that is not UTF-8 is decoded this many bytes at a time (at most 1 MiB as text)
+DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
 MAX_DIFF_BYTES = 4 << 20     # the diff of one review, as the reviewer reads it: a bigger one does not fit a request whole
 EMPTY_TREES = {"sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",   # git's empty tree in each object format: the
                "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}   # diff reads attributes from it
@@ -45,7 +45,12 @@ def shown_line(raw):
 # git runs with only this environment, so no variable of the user's (GIT_DIFF_OPTS, GIT_EXTERNAL_DIFF, GIT_DIR,
 # GIT_CONFIG_PARAMETERS and the rest) changes what it reads or writes, and it reads neither the system's nor the user's
 # configuration: only the repository's own, which make_diff checks.
-GIT_ENV = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+GIT_ENV = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_ATTR_NOSYSTEM": "1",   # nor the system's attributes file (/etc/gitattributes)
+           "GIT_NO_LAZY_FETCH": "1"}   # and never fetches a missing object (git 2.45 and later; make_diff refuses a partial clone)
+# The memory git may take: a diff of the largest copy (MAX_COPY_BYTES in the next PR, 1 GiB) fits, and a bigger file is
+# an error from git, never the machine's memory used up.
+GIT_MEMORY_BYTES = 3 << 30
 # The git program is the one the caller's PATH finds, by its full path, so git outside /bin and /usr/bin still runs.
 # shutil.which can answer with a relative path (a relative or empty part of PATH): it is made absolute here, once, so
 # neither a later change of folder nor GIT_ENV's PATH ever picks another git.
@@ -80,11 +85,19 @@ def commit_ids(repo, *commits):
     return form, ids
 
 
+def git_limits():
+    """Run in git's process before it starts: the most memory it may take (GIT_MEMORY_BYTES of address space, or less
+    if a lower limit was already set)."""
+    _, hard = resource.getrlimit(resource.RLIMIT_AS)
+    limit = GIT_MEMORY_BYTES if hard == resource.RLIM_INFINITY else min(GIT_MEMORY_BYTES, hard)
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
 def git_output(repo, args, read):
     """read(git's output stream) for args; SystemExit if git fails. git's errors go to a file, so a long error never
     stops git while its output is read."""
     with tempfile.TemporaryFile() as err:
-        g = subprocess.Popen(git_command(repo, *args), stdout=subprocess.PIPE, stderr=err, env=GIT_ENV)
+        g = subprocess.Popen(git_command(repo, *args), stdout=subprocess.PIPE, stderr=err, env=GIT_ENV, preexec_fn=git_limits)
         try: out = read(g.stdout)
         except BaseException: g.kill(); raise
         finally: g.stdout.close(); g.wait()
@@ -113,7 +126,7 @@ def lines_bounded(stream, show, limit, what):
         piece = stream.read(CHUNK)
         if not piece:
             add(rest, "")
-            return out.getvalue().decode("utf-8")
+            return str(out.getbuffer(), "utf-8")   # the text returned is made once, from the bytes held, never copied first
         buf, pos = rest + piece, 0
         while (j := buf.find(b"\n", pos)) >= 0:
             add(buf[pos:j], "\n"); pos = j + 1
@@ -126,7 +139,8 @@ def config_names(repo, pattern):
     the system's and the user's), at most 8 KiB of them. git config exits with 1 when none matches; any other failure
     is an error."""
     with tempfile.TemporaryFile() as err:
-        g = subprocess.Popen(git_command(repo, "config", "--name-only", "--get-regexp", pattern), stdout=subprocess.PIPE, stderr=err, env=GIT_ENV)
+        g = subprocess.Popen(git_command(repo, "config", "--name-only", "--get-regexp", pattern), stdout=subprocess.PIPE, stderr=err, env=GIT_ENV,
+                             preexec_fn=git_limits)
         try:
             out = g.stdout.read(8_193)
             if len(out) > 8_192: raise SystemExit(f"the repository's settings matching {pattern} are longer than 8192 bytes")
@@ -152,6 +166,8 @@ def make_diff(repo, base, head):
     form, (base, head) = commit_ids(repo, base, head)
     info = os.path.join(repo, git_output(repo, ["rev-parse", "--git-path", "info/attributes"], lambda s: s.read(8_192)).decode().strip())
     if os.path.exists(info) and os.path.getsize(info): raise SystemExit(f"the repository has an info/attributes file, which would change the diff: {info}")
+    partial = config_names(repo, r"^(extensions\.partialclone|remote\..+\.promisor)$")
+    if partial: raise SystemExit(f"the repository is a partial clone ({', '.join(partial)}): git could fetch a missing object while making the diff")
     default = config_names(repo, r"^diff\.default\.[^.]+$")   # the default driver's own settings, never a driver "default.x"
     if default: raise SystemExit(f"the repository sets {', '.join(default)}, which would change the diff")
     return git_output(repo, [f"--attr-source={EMPTY_TREES[form]}", "-c", "core.attributesFile=/dev/null", "-c", "core.bigFileThreshold=9223372036854775807",

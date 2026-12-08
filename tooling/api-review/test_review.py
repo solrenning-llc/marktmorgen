@@ -331,6 +331,43 @@ check("the ID of a file, a folder or a tag is refused as a commit (#5556 A3, GPT
       [refused(lambda: review.make_diff(ctx, xbase, o)).split(" (")[0] for o in (xblob, xtree, xtag)],
       [f"git rev-parse --verify --end-of-options {xblob}^{{commit}} failed", f"git rev-parse --verify --end-of-options {xtree}^{{commit}} failed", f"{xtag} is not a commit"])
 
+
+# 7. The findings of #5557's full reviews.
+# git's own memory is bounded: a big file is an error from git, never the machine's memory used up (A1, GPT-6.1 Terra 1).
+bigfile = new_repo("bigfilerepo")
+filler48 = b"".join(b"line %07d " % i + b"z" * 37 + b"\n" for i in range(1_000_000))
+fbase = commit(bigfile, {"big.txt": filler48 + b"end 1\n"})
+fhead = commit(bigfile, {"big.txt": filler48 + b"end 2\n"})
+real_memory, review.GIT_MEMORY_BYTES = getattr(review, "GIT_MEMORY_BYTES", None), 64 << 20
+small_ok = "+    x = 2" in review.make_diff(ctx, xbase, xhead)
+big_refused = refused(lambda: review.make_diff(bigfile, fbase, fhead))
+review.GIT_MEMORY_BYTES = real_memory
+check("with git's memory bounded at 64 MiB, a small diff is made and a 48 MB file's diff is an error from git (#5557 A1, GPT-6.1 Terra 1)",
+      (small_ok, big_refused.startswith("git --attr-source="), "+end 2" in review.make_diff(bigfile, fbase, fhead)), (True, True, True))
+# The diff returned is made once from the bytes held: a diff near the bound, with a character outside the basic plane,
+# stays under 32 MiB (A2, GPT-6.1 Terra 2).
+nearly = new_repo("nearlyrepo")
+nbase = commit(nearly, {"n.txt": "0\n"})
+nhead = commit(nearly, {"n.txt": "\U0001F600" + "a" * ((4 << 20) - 1_000) + "\n"})
+tracemalloc.start()
+near_diff = review.make_diff(nearly, nbase, nhead)
+near_peak = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+check("a diff near the bound with a character outside the basic plane is returned, under 32 MiB (#5557 A2, GPT-6.1 Terra 2)",
+      (len(near_diff.encode()) > (4 << 20) - 2_000, near_peak < 32 << 20), (True, True))
+# A partial clone is refused, so git never fetches a missing object (A3, GPT-6.1 Terra 3).
+src = new_repo("partialsrc", **{"uploadpack.allowFilter": "true"})
+pbase = commit(src, {"p.txt": "1\n"}); phead = commit(src, {"p.txt": "2\n"})
+part = os.path.join(TMP, "partialclone")
+sh("git", "clone", "-q", "--no-checkout", "--filter=blob:none", "file://" + src, part, cwd=TMP)
+check("a partial clone is refused before git runs the diff (#5557 A3, GPT-6.1 Terra 3)",
+      (refused(lambda: review.make_diff(part, pbase, phead)), sorted(os.listdir(os.path.join(part, ".git/objects/pack")))),
+      ("the repository is a partial clone (remote.origin.promisor)", sorted(os.listdir(os.path.join(part, ".git/objects/pack")))))
+check("and git runs with GIT_NO_LAZY_FETCH", review.GIT_ENV.get("GIT_NO_LAZY_FETCH"), "1")
+# The system's attributes file is not read (A4, Gemini 4 Neon 1).
+check("git reads no system attributes file (#5557 A4, Gemini 4 Neon 1)",
+      subprocess.run([review.GIT, "var", "GIT_ATTR_SYSTEM"], capture_output=True, text=True, env=review.GIT_ENV).stdout.strip(), "")
+
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

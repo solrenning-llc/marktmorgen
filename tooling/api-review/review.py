@@ -889,26 +889,30 @@ NUDGE = {"full": "Sua resposta não trouxe chamada de ferramenta nem a resposta 
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 
-# What the model is told about each read tool: the methods of Tools, by name, with these arguments only.
-DECLS = (
-    {"name": "read_file", "description": "Read lines of a file of head/ (the PR's code) or base/ (the code before the PR). "
-     "Each line comes as number<TAB>text. 400 lines at most per call; the result says what it left out and how to ask "
-     "for the rest. A line longer than one result comes alone, in pieces, from from_char on.",
-     "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "starts with head/ or base/"},
-                    "start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1},
-                    "from_char": {"type": "integer", "minimum": 0}}, "required": ["path"], "additionalProperties": False}},
-    {"name": "search", "description": "Search the files of head/ or base/ for a regular expression (git grep, extended "
-     "syntax). path_glob limits the search to the paths it matches; only * and ? are wildcards in it. At most 50 lines "
-     "per file; the result counts what did not fit.",
-     "parameters": {"type": "object", "properties": {"pattern": {"type": "string"},
-                    "path_glob": {"type": "string", "description": "starts with head/ or base/; head/ when left out"}},
-                    "required": ["pattern"], "additionalProperties": False}},
-    {"name": "list_dir", "description": "List a folder of head/ or base/, 800 entries per page; folders end with /. "
-     "contains keeps only names that hold it; start is the first entry of the page.",
-     "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "head or base, or a folder in them"},
-                    "contains": {"type": "string"}, "start": {"type": "integer", "minimum": 1}},
-                    "required": [], "additionalProperties": False}},
-)
+# What the model is told about each read tool: the texts measured with the pilot program on 04/12/2026, with only what
+# this version does differently added (from_char, and [, ] and \\ as part of a name in path_glob). Each declared argument
+# is a parameter of the Tools method of that name.
+HEAD_IS = {"full": "the PR's code", "conference": "the current head: the PR with the author's correction"}
+
+
+def declarations(mode):
+    return (
+        {"name": "read_file", "description": "Read lines of a file (numbered). The path starts with head/ (" + HEAD_IS[mode] + ") or base/ "
+         "(the code before the PR). Without end_line, 400 lines from start_line are returned. A result is cut at 60,000 characters, "
+         "on a line boundary, and then says from which line to continue. A line longer than one result comes alone, in pieces, "
+         "from from_char on.",
+         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
+                        "from_char": {"type": "integer"}}, "required": ["path"]}},
+        {"name": "search", "description": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive "
+         "unless the pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must start with "
+         "head/ or base/, e.g. 'head/lib/*.ts' or 'base/'; only * and ? are wildcards in it, and [, ] and \\ are part of a name. "
+         "At most 50 matches per file. A long result is cut and then lists the files whose matches were not shown.",
+         "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}},
+        {"name": "list_dir", "description": "List a directory, 800 entries at a time. The path starts with head/ or base/. contains keeps "
+         "only the names that contain that text (useful in large folders such as head/tests); start is the number of the first "
+         "entry to return.",
+         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]}},
+    )
 
 
 class Permanent(Exception):
@@ -1017,12 +1021,13 @@ class Run:
     max_tokens of output, and the record keeps the real cost."""
 
     def __init__(self, request, mode, tools, model, provider, max_tokens, budget_usd, max_turns, notices, first=None,
-                 transport=http_lines, wait=None, decls=DECLS):
+                 transport=http_lines, wait=None, decls=None):
         need(mode in ("full", "conference"), f"mode is full or conference, not {mode!r}")
         need(mode == "full" or first, "a conference needs its first line")
         need(type(max_turns) is int and max_turns >= 2, "max_turns is a whole number of at least 2")
         need(type(max_tokens) is int and max_tokens > 0, "max_tokens is a whole number above zero")
         need(isinstance(budget_usd, (int, float)) and budget_usd > 0, "the budget is a number of dollars above zero")
+        decls = declarations(mode) if decls is None and mode in HEAD_IS else (decls or ())
         need(set(tools) == {d["name"] for d in decls}, "each tool has its declaration, and nothing else")
         self.request, self.mode, self.tools, self.model, self.provider = request, mode, tools, model, provider
         self.max_tokens, self.budget, self.max_turns, self.notice, self.first = max_tokens, float(budget_usd), max_turns, notices[mode], first

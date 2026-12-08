@@ -1247,7 +1247,11 @@ check("a run needs a known mode, at least two turns, a budget, a token cap and a
        "a conference needs its first line", "each tool has its declaration, and nothing else"))
 tools = review.Tools(os.path.join(TMP, "decl-check"))
 check("each declared tool is a method of Tools, and each declared argument one of its parameters",
-      all(set(d["parameters"]["properties"]) <= set(inspect.signature(getattr(tools, d["name"])).parameters) for d in review.DECLS), True)
+      all(set(d["parameters"]["properties"]) <= set(inspect.signature(getattr(tools, d["name"])).parameters) for m in review.HEAD_IS for d in review.declarations(m)), True)
+check("the tools are described as the search runs: a Perl regular expression, and head/ as the PR's code or the corrected head",
+      ("git grep -P" in review.declarations("full")[1]["description"], "-P" in open(review.__file__).read().split("def search(self")[1].split("def list_dir")[0],
+       "(the PR's code)" in review.declarations("full")[0]["description"], "(the current head: the PR with the author's correction)" in review.declarations("conference")[0]["description"]),
+      (True, True, True, True))
 
 class FakeResponse(io.BytesIO):
     def __enter__(self): return self

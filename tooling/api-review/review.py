@@ -508,7 +508,8 @@ def as_int(value, name, default):
     if isinstance(value, str): return int(value)
     if isinstance(value, float) and value.is_integer(): return int(value)
     if isinstance(value, int) and not isinstance(value, bool): return value
-    raise ValueError(f"{name} is a whole number, not a {type(value).__name__} ({value!r:.40})")
+    # Only the type is named: the value itself may be huge, and showing it would build all of it (#5566 A3, GPT-6.1 Terra N8).
+    raise ValueError(f"{name} is a whole number, not a {type(value).__name__}")
 
 
 class Tools:

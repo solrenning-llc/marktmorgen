@@ -1050,6 +1050,11 @@ check("a number argument that is a list, an object, true, a fraction, infinity o
 check("a whole number sent as 2, 2.0 or \"2\" reads the same, and start=\"1\" lists as no start",
       (T.read_file("head/a.txt", 2, 2), T.read_file("head/a.txt", 2.0, 2.0), T.read_file("head/a.txt", "2", "2"), T.list_dir("head", start="1") == T.list_dir("head")),
       (T.read_file("head/a.txt", 2, 2),) * 3 + (True,))
+class Huge(list):
+    def __repr__(self): raise MemoryError("the whole value was shown")
+check("a refused number argument is named by its type alone, never by building the whole value (#5566 A3, GPT-6.1 Terra N8)",
+      (raised(lambda: T.read_file("head/a.txt", Huge(["x"]))), raised(lambda: T.list_dir("head", start=[1.5]))),
+      ("start_line is a whole number, not a Huge", "start is a whole number, not a list"))
 real_read_grep_tail = review.read_grep
 review.read_grep = lambda stream: (["head/x:1:a"], 5, [], 1, False)
 review.subprocess.Popen = lambda args, **k: greps.append(Grep(args, b"", b"", 0, **k)) or greps[-1]

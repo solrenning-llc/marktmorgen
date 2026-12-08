@@ -500,6 +500,17 @@ def file_reader(f, start, end):
     return read
 
 
+def as_int(value, name, default):
+    """A number argument of a read tool, as the model sent it in JSON: None takes the default; a whole number, or text
+    that is one, is read. Anything else (a list, an object, true or false, 1.5, an empty text) raises ValueError, never
+    a TypeError nor a silent default, so the caller always returns it to the model as an error (#5566 A1, Gemini 4 Neon 1)."""
+    if value is None: return default
+    if isinstance(value, str): return int(value)
+    if isinstance(value, float) and value.is_integer(): return int(value)
+    if isinstance(value, int) and not isinstance(value, bool): return value
+    raise ValueError(f"{name} is a whole number, not a {type(value).__name__} ({value!r:.40})")
+
+
 class Tools:
     """read_file, search and list_dir over <root>/head and <root>/base. Each result is cut at a line and says what it
     left out, so a cut is never read as the end of a file, of a folder or of the matches; no file, line or output is
@@ -537,9 +548,9 @@ class Tools:
         path = shown(str(path))
         if os.path.isdir(p): return f"error: {path} is a directory; use list_dir"
         if not os.path.isfile(p): return f"error: {path} is not a file"
-        s = max(1, int(start_line or 1))
-        e = int(end_line) if end_line is not None else s + 399
-        first_char = max(0, int(from_char or 0))   # checked here, whatever line is read, so a bad one is always an error (#5563 A6)
+        s = max(1, as_int(start_line, "start_line", 1))
+        e = as_int(end_line, "end_line", s + 399)
+        first_char = max(0, as_int(from_char, "from_char", 0))   # checked here, whatever line is read, so a bad one is always an error (#5563 A6)
         with open(p, "rb") as f:
             # Only the lines that can fit one result are kept, as offsets: each takes at least two characters.
             spans, total = file_lines(f, s, e, BODY_CHARS // 2 + 1)
@@ -656,7 +667,7 @@ class Tools:
         # name itself, never the quoted form shown. A copy holds at most MAX_FILES entries, so a folder's names fit.
         names = sorted(shown(n) + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
                        for n in os.listdir(p) if not contains or contains.lower() in n.lower())
-        s = max(1, int(start or 1))
+        s = max(1, as_int(start, "start", 1))
         # An empty folder, or no name that holds contains, is said so, never as an empty range (#5563 A4).
         if not names: return f"{path} has no entries" + (f" whose name contains {json.dumps(contains)}" if contains else "")
         if s > len(names): return f"{path} has {len(names)} entries" + (f" whose name contains {json.dumps(contains)}" if contains else "") + f"; start={s} is past the last"

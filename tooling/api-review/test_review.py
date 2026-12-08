@@ -1255,7 +1255,7 @@ check("a null text in a reasoning block neither breaks the reading nor erases th
        [{"type": "reasoning.summary", "index": 1, "summary": "st"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}]))
 check("a reasoning block that is not an object, a text that is not text, an index that is not a whole number and a type that is not text are refused",
       [stream_error_named([ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]), DONE])
-       for rd in ("text", {"type": "reasoning.text", "index": 0, "text": 5}, {"type": "reasoning.encrypted", "index": 0, "data": ["d"]}, {"index": True, "text": "a"}, {"index": [0], "text": "a"}, {"type": 1, "text": "a"})]
+       for rd in ("text", {"type": "reasoning.text", "index": 0, "text": 5}, {"type": "reasoning.encrypted", "index": 0, "data": ["d"]}, {"index": True, "text": "a"}, {"index": [0], "text": "a"}, {"type": 1, "index": 0, "text": "a"})]
       + [stream_error_named([ev(id="g", choices=[{"delta": {"reasoning": 5}}]), DONE])],
       ["Transient: a reasoning block of the reply is not a JSON object", "Transient: the text of a reasoning block is not text", "Transient: the data of a reasoning block is not text",
        "Transient: a piece of a reasoning block has no index, or one that is not a whole number", "Transient: a piece of a reasoning block has no index, or one that is not a whole number",
@@ -1878,6 +1878,27 @@ check("after a field fails in a block's first piece, its continuation in the err
                         ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
                            choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.text", "id": "a", "text": " world"}, {"index": 1, "type": "t", "text": "next"}]}}])),
       ("Permanent", [{"index": 0, "type": "reasoning.text", "id": "a", "text": " world"}, {"index": 1, "type": "t", "text": "next"}]))
+# The findings of #5580's full reviews (a45b6d3aff).
+# A block begins with its index before anything else of its first piece is checked, so the blocks keep the order they
+# began in also when that piece fails (#5580 A1, GPT-6.1 Terra 1).
+check("a block whose first piece fails still comes before a block begun after it, with what the error event adds",
+      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "t", "text": 5}]}}]),
+                        ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
+                           choices=[{"delta": {"reasoning_details": [{"index": 1, "type": "t", "text": "b"}, {"index": 0, "type": "t", "text": "a"}]}}])),
+      ("Permanent", [{"index": 0, "type": "t", "text": "a"}, {"index": 1, "type": "t", "text": "b"}]))
+# The index kept in a block is counted by its digits, as it is written back, so the blocks kept fit the cap also when
+# written as JSON (#5580 A2, Gemini 4 Neon 1).
+check("1,060 reasoning blocks at indexes of 4,300 digits pass the cap, and the blocks of a reply that fits are no longer than the cap as JSON",
+      (stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": big_index + i, "text": "a"} for i in range(k, k + 265)]}}]) for k in range(0, 1060, 265)] + [DONE]),
+       len(json.dumps(reasoning_of(*[{"index": big_index + i, "text": "a"} for i in range(400)]))) <= review.MAX_REPLY_CHARS),
+      (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", True))
+# A block takes its type and its id before any other field, so a field that fails after its text never leaves it open
+# to a piece of another type or id (#5580 A3, Gemini 4 Neon 2).
+check("after a field fails in a block's first piece, a piece of another type or id under its index is refused, never mixed into it",
+      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "text": "from-text-block", "bad": "\ud800", "type": "reasoning.text", "id": "a"}]}}]),
+                        ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
+                           choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.encrypted", "id": "b", "data": "from-encrypted-block"}]}}])),
+      ("Permanent", [{"index": 0, "type": "reasoning.text", "id": "a", "text": "from-text-block"}]))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

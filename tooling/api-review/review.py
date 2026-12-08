@@ -1453,10 +1453,11 @@ def shut_pieces(read, p, st):
     and cost alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
     call is skipped, with nothing kept or counted and no error of its own, so the first failure, already raised or kept,
     is the one the reply ends with. What goes with the error is what was kept before it: a refused piece of the
-    reasoning keeps nothing, and a piece of a tool call that passes the cap keeps the call it began and the fields of it
-    counted before the one that passed (its id, then its name), as tool_call_piece reads them. No later piece can begin
-    a block or a call out of order, join one it does not belong to, or join one across a piece left unread (the
-    reasoning's text and the reply's text are still read)."""
+    reasoning keeps nothing, and a piece of a tool call that passes the cap keeps what of it was counted before the
+    count that passed, and nothing after it: in tool_call_piece's order, the call it begins, its id, then its name, each
+    only if its own count fit (a piece whose call does not fit keeps nothing). No later piece can begin a block or a
+    call out of order, join one it does not belong to, or join one across a piece left unread (the reasoning's text and
+    the reply's text are still read)."""
     if st["shut"]: return
     try: read(p, st)
     except Transient: st["shut"] = True; raise

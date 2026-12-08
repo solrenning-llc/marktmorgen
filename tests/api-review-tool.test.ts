@@ -2,8 +2,8 @@
  * The outside-review program by API (tooling/api-review/, AGENTS.md rule RA (c)): its own tests run here, in CI, and the
  * reviewed SHA-256 of review.py is kept in tooling/api-review/review.sha256. Changing the program without updating the
  * hash file fails this test, so every change goes through a reviewed PR.
- * For now review.py holds only the read-only copies and the diff; the read tools come in the next PR. The program's
- * tests run them on throwaway git repositories: nothing real is touched.
+ * For now review.py holds the read-only copies, the diff and the read tools; the API call and the run come in the next
+ * PRs. The program's tests run them on throwaway git repositories and folders: nothing real is touched.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,6 +27,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000));
-is("and runs at least 112 checks", Number(total ?? 0) >= 112, true);
+is("and runs at least 123 checks", Number(total ?? 0) >= 123, true);
 
 done();

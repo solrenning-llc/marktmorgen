@@ -743,6 +743,69 @@ check("list_dir marks folders, does not follow links, and filters by name",
       (T.list_dir("head", contains="DIR"), [l for l in T.list_dir("head").split("\n") if l in ("cross", "out", "dir/")]),
       ('head: entries 1-1 of 1 whose name contains "DIR"\ndir/', ["cross", "dir/", "out"]))
 
+# The findings of #5561's full reviews.
+IROOT = os.path.join(TMP, "outer")
+sh("git", "init", "-q", IROOT, cwd=TMP); sh("git", "config", "grep.fullName", "true", cwd=IROOT)
+os.makedirs(os.path.join(IROOT, "info"), exist_ok=True)
+open(os.path.join(IROOT, ".git/info/attributes"), "w").write("*.ts binary\n")
+open(os.path.join(IROOT, ".gitattributes"), "w").write("*.js -diff\n")
+for path, data in {"copies/head/a.ts": "secret\n", "copies/head/b.js": "secret\n", "copies/head/c.txt": "secret\n",
+                   "copies/head/.gitattributes": "*.txt -diff\n", "copies/base/a.ts": "x\n"}.items():
+    os.makedirs(os.path.dirname(os.path.join(IROOT, path)), exist_ok=True); open(os.path.join(IROOT, path), "w").write(data)
+check("a search inside a repository, or with a .gitattributes in the copies, finds every text file, named from the copies (#5561 A1)",
+      review.Tools(os.path.join(IROOT, "copies")).search("secret"), "head/a.ts:1:secret\nhead/b.js:1:secret\nhead/c.txt:1:secret")
+open(os.path.join(IROOT, ".git/config"), "a").write("[broken\n")
+check("and a broken configuration of that repository does not stop it", review.Tools(os.path.join(IROOT, "copies")).search("secret").count("secret"), 3)
+put("head/cr.txt", b"alpha\r")
+put("head/crlf.txt", b"alpha\r\nbeta\r\n")
+check("read_file keeps a carriage return that ends the file, and leaves out the one before a line break (#5561 A4)",
+      (T.read_file("head/cr.txt"), T.read_file("head/crlf.txt")), ("head/cr.txt lines 1-1 of 1\n1\talpha\r", "head/crlf.txt lines 1-2 of 2\n1\talpha\n2\tbeta"))
+put("head/latenul.txt", b"\n" * 9_000 + b"\0secret\n")
+check("a NUL byte after git's first 8,000 bytes: the line is found, as the docstring and README say (#5561 A5)",
+      (T.search("secret", "head/latenul.txt"), "first 8,000 bytes" in review.Tools.search.__doc__), ("head/latenul.txt:9001:\0secret", True))
+put("head/cutesc.txt", b"a" * 1_499 + b"\xff\n")
+put("head/cutslash.txt", b"a" * 1_499 + b"\\\xff\n")
+check("a line that is not UTF-8 is cut between two of its units, never inside a \\xNN or a \\\\ (#5561 A8)",
+      (T.search("^a", "head/cutesc.txt"), T.search("^a", "head/cutslash.txt")),
+      ("head/cutesc.txt:1!:" + "a" * 1_499 + review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]",
+       "head/cutslash.txt:1!:" + "a" * 1_499 + review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]"))
+check("a doubled piece is at most DECODE_BYTES characters, also when every byte becomes \\xNN (#5561 A9)",
+      max(len(p) for p in review.line_text(lambda size: iter([b"\xff" * size] * 3))[1] if p != review.NOT_UTF8_LINE), review.DECODE_BYTES)
+# git grep that writes to its error output, with matches found, is an error; one whose output cannot be read is stopped.
+class Grep:
+    def __init__(self, args, out, said, code, **k):
+        k["stderr"].write(said); k["stderr"].flush()
+        self.stdout, self.returncode, self.killed = io.BytesIO(out), code, False
+    def kill(self): self.killed = True
+    def wait(self): return self.returncode
+greps, real_popen_grep = [], review.subprocess.Popen
+def fake_grep(out, said, code):
+    review.subprocess.Popen = lambda args, **k: greps.append(Grep(args, out, said, code, **k)) or greps[-1]
+    try: return T.search("x")
+    finally: review.subprocess.Popen = real_popen_grep
+check("a search that found matches but could not read a file is an error, never a complete result (#5561 A2)",
+      fake_grep(b"head/a\0" + b"1\0x\n", b"warning: unable to read head/b: Permission denied\n", 0),
+      "error: warning: unable to read head/b: Permission denied")
+check("output that cannot be read is said so, and git is stopped (#5561 A7, Gemini 4 Neon 2)",
+      (fake_grep(b"head/a\0" + b"one\0x\n", b"", -13), greps[-1].killed), ("error: the search output could not be read", True))
+def interrupted(stream): raise KeyboardInterrupt
+real_read_grep = review.read_grep; review.read_grep = interrupted
+review.subprocess.Popen = lambda args, **k: greps.append(Grep(args, b"", b"", 0, **k)) or greps[-1]
+try: T.search("x"); stopped = "returned"
+except KeyboardInterrupt: stopped = greps[-1].killed
+finally: review.read_grep, review.subprocess.Popen = real_read_grep, real_popen_grep
+check("and a failure while its output is read stops git too", stopped, True)
+# Reading a few lines of a large file does not read it line by line (#5561 A3).
+big = os.path.join(TROOT, "head/big.txt")
+with open(big, "wb") as f:
+    for _ in range(64): f.write(b"\n" * (1 << 20))
+    f.write(b"last\n")
+import time
+t0 = time.monotonic(); r = T.read_file("head/big.txt", 1, 2); r2 = T.read_file("head/big.txt", 67_108_865); spent = time.monotonic() - t0
+check("two reads of a file of 64 Mi lines, its first lines and its last one, take under 5 seconds (#5561 A3, GPT-6.1 Terra 3)",
+      (r, r2, spent < 5), ("head/big.txt lines 1-2 of 67108865\n1\t\n2\t", "head/big.txt lines 67108865-67108865 of 67108865\n67108865\tlast", True))
+os.remove(big)
+
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

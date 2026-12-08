@@ -263,9 +263,12 @@ def make_trees(repo, head, base, root):
     refuse_partial_clone(repo)
     _, (head, base) = commit_ids(repo, head, base)
     made = []
-    # The folder named as the system finds it ("a/link/../b" is where the link leads, then up), so each folder made
-    # below is the one the copies go in (#5560 A7).
-    root = os.path.realpath(root)
+    # A ".." in the folder's name is refused, so the folder made and the folder the caller reads are always the same
+    # one: "missing/../b" is never made at b while missing does not exist, and "file/../b" is never taken for b (#5560
+    # A7 and A10). Without a "..", abspath only puts the current folder before a relative name and takes out "." and
+    # doubled slashes, which name the same folder; and the folders above it then end at "/", which always exists.
+    if ".." in root.split(os.sep): raise SystemExit(f"the copies' folder is named with '..': {root!r}")
+    root = os.path.abspath(root)
     try:
         for name, commit in (("head", head), ("base", base)):
             items = checked_items(commit, tree_entries(repo, commit))
@@ -273,7 +276,10 @@ def make_trees(repo, head, base, root):
             # The folder of the copies, and each folder above it this call makes, is readable too, whatever the umask
             # (#5560 A1 and A2): each is made one level at a time and given its mode at once.
             missing, up = [], root
-            while not os.path.isdir(up): missing.append(up); up = os.path.dirname(up)
+            while not os.path.isdir(up):
+                # A file (or a link that leads to no folder) in the way is refused before anything is made (#5560 A10).
+                if os.path.lexists(up): raise SystemExit(f"{up!r}, in the name of the copies' folder, is not a folder")
+                missing.append(up); up = os.path.dirname(up)
             for folder in reversed(missing): os.mkdir(folder); os.chmod(folder, 0o755)
             os.mkdir(dest)
             made.append(dest)
@@ -292,20 +298,20 @@ def make_trees(repo, head, base, root):
 
 def remove_copy(dest):
     """Removes a copy this call made, even one whose folders cannot be listed (a umask can leave them so): each folder
-    is made readable by its owner before it is read, a link is never followed, and any failure is raised. os.walk keeps
-    no folder open while it goes down, so a copy as deep as a path allows is removed with a few file descriptors, where
-    shutil.rmtree keeps one open for each level (#5560 A6)."""
+    is made readable by its owner before it is read, a link is never followed, and any failure is raised. The folders
+    are listed one at a time from a list of its own, never by recursion (os.walk recurses before Python 3.12), and each
+    is closed before the next is read, so a copy as deep as a path allows is removed with one file descriptor and in
+    any Python, where shutil.rmtree keeps one open for each level (#5560 A6)."""
     os.chmod(dest, 0o700)
-    for top, dirs, _ in os.walk(dest, onerror=lambda e: None):   # walk never follows a link
-        for d in dirs:
-            if not os.path.islink(os.path.join(top, d)): os.chmod(os.path.join(top, d), 0o700)
-    def failed(e): raise e
-    for top, dirs, files in os.walk(dest, topdown=False, onerror=failed):
-        for name in files: os.unlink(os.path.join(top, name))
-        for name in dirs:
-            path = os.path.join(top, name)
-            os.unlink(path) if os.path.islink(path) else os.rmdir(path)
-    os.rmdir(dest)
+    todo, folders = [dest], []
+    while todo:
+        folder = todo.pop()
+        folders.append(folder)
+        with os.scandir(folder) as entries: listed = [(e.path, e.is_dir(follow_symlinks=False)) for e in entries]
+        for path, is_folder in listed:
+            if is_folder: os.chmod(path, 0o700); todo.append(path)
+            else: os.unlink(path)   # a file or a link, never what the link points to
+    for folder in reversed(folders): os.rmdir(folder)   # each folder after every folder under it
 
 
 def make_folders(dest, path, made):

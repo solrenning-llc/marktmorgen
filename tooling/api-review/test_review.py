@@ -616,17 +616,50 @@ finally:
     resource.setrlimit(resource.RLIMIT_NOFILE, (soft_nofile, hard_nofile))
 check("and removed, head and base, with at most 256 file descriptors open (#5560 A6, GPT-6.1 Terra N7, Gemini 4 Neon N1)", gone_deep, [])
 check("and a deep copy made before the base fails is removed too, within that limit", (deep_failed, os.listdir(os.path.join(TMP, "deepfail"))), ("base failed", []))
-# A folder named with "..", after a folder that does not exist, is the one the system finds (#5560 A7).
-review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "nothere/../dotted"))
-check("a folder named missing/../copies gets the copies, and nothing is made at missing (#5560 A7, GPT-6.1 Terra N8)",
-      (sorted(os.listdir(os.path.join(TMP, "dotted"))), os.path.exists(os.path.join(TMP, "nothere"))), (["base", "head"], False))
-# Folders are made in time in proportion to the paths, never once per file and level (#5560 A9).
+# Removed without recursion, so a deep copy is removed in any Python: os.walk recursed before Python 3.12 (#5560 A6,
+# GPT-6.1 Terra, second conference). With a recursion limit of 100, a walk that recursed would stop at the 100th level.
+review.make_trees(deep, dcommit, dcommit, os.path.join(TMP, "deeprecursion"))
+old_recursion = sys.getrecursionlimit()
+sys.setrecursionlimit(100)
+try: review.remove_copy(os.path.join(TMP, "deeprecursion/head")); review.remove_copy(os.path.join(TMP, "deeprecursion/base"))
+finally: sys.setrecursionlimit(old_recursion)
+check("and removed without recursion, so in any Python: with a recursion limit of 100 (#5560 A6, GPT-6.1 Terra, second conference)",
+      os.listdir(os.path.join(TMP, "deeprecursion")), [])
+# A folder named with "..", and a name with a file in the way, are refused before anything is made, so the folder the
+# copies go in is always the one the caller named (#5560 A7, GPT-6.1 Terra N8; #5560 A10, GPT-6.1 Terra N11).
+open(os.path.join(TMP, "afile"), "w").close()
+def said(call):
+    """The whole message of the SystemExit call raises; "done" if none."""
+    try: call(); return "done"
+    except SystemExit as e: return str(e)
+check("a folder named missing/../copies is refused, and nothing is made at missing or at copies (#5560 A7)",
+      (said(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "nothere/../dotted"))),
+       os.path.exists(os.path.join(TMP, "nothere")), os.path.exists(os.path.join(TMP, "dotted"))),
+      (f"the copies' folder is named with '..': {os.path.join(TMP, 'nothere/../dotted')!r}", False, False))
+check("a folder named file/../copies is refused, and nothing is made at copies (#5560 A10)",
+      (said(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "afile/../filecopies"))).startswith("the copies' folder is named with '..'"),
+       os.path.exists(os.path.join(TMP, "filecopies"))), (True, False))
+check("a folder named file/copies is refused as not a folder, and nothing is made (#5560 A10)",
+      (said(lambda: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "afile/copies"))), os.path.isfile(os.path.join(TMP, "afile"))),
+      (f"{os.path.join(TMP, 'afile')!r}, in the name of the copies' folder, is not a folder", True))
+# A relative name, and one with "." or doubled slashes, name the folder the caller reads.
+old_cwd = os.getcwd(); os.chdir(TMP)
+try: review.make_trees(REPO, HEAD, BASE, "rel/./copies//")
+finally: os.chdir(old_cwd)
+check("a relative name with . and doubled slashes gets the copies where the caller reads them",
+      sorted(os.listdir(os.path.join(TMP, "rel/copies"))), ["base", "head"])
+# Each folder is made once, never once per file and level (#5560 A9, Gemini 4 Neon N2): the folders made are counted,
+# not timed, so a slow disk never fails the check (#5560 A11, GPT-6.1 Terra N12).
 fast = os.path.join(TMP, "fastfolders"); os.mkdir(fast)
-import time
-t0, made_folders = time.monotonic(), set()
-for i in range(4_000): review.make_folders(fast, "a/" * 1_500 + f"f{i}", made_folders)
-check("4,000 files under 1,500 nested folders get their folders in under 3 seconds (#5560 A9, Gemini 4 Neon N2)",
-      (len(made_folders), time.monotonic() - t0 < 3), (1_500, True))
+real_mkdir, mkdirs, made_folders = os.mkdir, [], set()
+def counting_mkdir(path, *a, **k):
+    mkdirs.append(path); real_mkdir(path, *a, **k)
+os.mkdir = counting_mkdir
+try:
+    for i in range(4_000): review.make_folders(fast, "a/" * 1_500 + f"f{i}", made_folders)
+finally: os.mkdir = real_mkdir
+check("4,000 files under 1,500 nested folders make each folder once: 1,500 folders made (#5560 A9 and A11)",
+      (len(made_folders), len(mkdirs), len(set(mkdirs))), (1_500, 1_500, 1_500))
 review.remove_copy(fast)
 # What git cat-file wrote on its error output goes with the error, also when the error was first seen in its output (#5560 A4).
 class Saying(Failing):

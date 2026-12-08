@@ -1198,7 +1198,7 @@ def read_stream(reply, r):
     is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
-    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "reasoning_shut": False,
+    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
           "size": 0, "meta": 0, "held": {}}
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
@@ -1243,7 +1243,7 @@ def read_stream(reply, r):
                 salvage(d, r, st)
         reset()
         first, spoiled = first or e, True
-        st["reasoning_shut"] = True
+        st["shut"] = True
 
     def cut_line(raw):
         """What had arrived of the line a failure of the reading cut: a data line is added to the event gathered, and
@@ -1303,7 +1303,7 @@ def read_stream(reply, r):
                 if is_done(data): return finish()
                 try: d = event_of(data)
                 except Transient as e:
-                    first, st["reasoning_shut"] = first or e, True
+                    first, st["shut"] = first or e, True
                     continue
                 take(d)
                 continue
@@ -1328,11 +1328,28 @@ def read_stream(reply, r):
 
 def salvage(d, r, st):
     """An event after the first failure or an error event: only its ID and its cost are read, so the cost of the call is
-    not lost. Its choices are not read, so the reasoning is shut (reasoning_block): a piece of it may be in them."""
-    st["reasoning_shut"] = True
+    not lost. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
+    pieces are shut."""
+    if pieces_in(d): st["shut"] = True
     for read in (lambda: meta(d, r, st, "id", "gen"), lambda: usage(d, r, st, cost_only=True)):
         try: read()
         except Transient: pass
+
+
+def pieces_in(d):
+    """Whether the choices of an event may carry a piece of the reasoning or of a tool call: any reasoning_details or
+    tool_calls that is not null, or choices, a choice or a delta that is not of its kind, which cannot be looked
+    into."""
+    chs = d.get("choices")
+    if chs is None: return False
+    if not isinstance(chs, list): return True
+    for ch in chs:
+        if not isinstance(ch, dict): return True
+        delta = ch.get("delta")
+        if delta is None: continue
+        if not isinstance(delta, dict): return True
+        if delta.get("reasoning_details") is not None or delta.get("tool_calls") is not None: return True
+    return False
 
 
 def read_line(d, r, st):
@@ -1386,9 +1403,9 @@ def usage(d, r, st, cost_only=False):
 
 def choices(d, r, st):
     """The choices of an event: how the reply finished, its text, its reasoning and its tool calls. Choices that fail
-    shut the reasoning (reasoning_block), as a refused piece does: what failed may have left a piece of it unread."""
+    shut the pieces of the reasoning and of the tool calls (pieces): what failed may have left one unread."""
     try: choices_read(d, r, st)
-    except Transient: st["reasoning_shut"] = True; raise
+    except Transient: st["shut"] = True; raise
 
 
 def choices_read(d, r, st):
@@ -1410,39 +1427,40 @@ def choices_read(d, r, st):
         # text (reasoning), kept apart for the record. Both are kept, and counted.
         thinking = piece(delta, "reasoning", str) or ""
         if thinking: count(st, len(thinking)); st["thinking"].append(thinking)
-        # A piece of the reasoning that is refused never stops the tool calls of its event from being read: its failure
-        # is raised once they are read (#5581 A2, GPT-6.1 Terra N2).
-        bad = None
-        try:
-            for rd in piece(delta, "reasoning_details", list) or []: reasoning_block(rd, st)
-        except Transient as e: bad = e
+        for rd in piece(delta, "reasoning_details", list) or []: reasoning_block(rd, st)
         for tc in piece(delta, "tool_calls", list) or []: tool_call(tc, st)
-        if bad: raise bad
 
 
 def reasoning_block(rd, st):
     """A piece of a reasoning block (its text, its summary or the provider's opaque data), joined to the block its index
     began: the pieces of one block share its index, and the blocks are kept in the order they began. A piece whose
-    fields are all null brings nothing and is skipped, with nothing counted, also once the reasoning is shut. A piece is kept whole or not at all: it is
+    fields are all null brings nothing and is skipped, with nothing counted. A piece is kept whole or not at all: it is
     checked whole, and counted whole against the cap, before anything of it is kept. A piece with no index, with a type
     or an id other than the one its block already has, or with a field that is not of its kind or that carries half of a
-    character, is refused, never placed by a guess. Once a piece is refused, for any reason (the cap included), or
-    anything else may have left a piece unread (choices that fail, an event that cannot be read, an event read for its
-    ID and cost alone), every later piece of a reasoning block is refused too (the reasoning's text is still read): what
-    goes with the error is the blocks read before it, and no later piece can begin a block out of order, join one it does
-    not belong to or join a block across a piece left unread. The
-    index is a whole number, counted by its digits as it is kept; the type and the id are text; text, summary and data
-    arrive in pieces, joined in order and checked at the end (whole_unicode); every other field replaces its earlier
-    value, counted once at its latest size. A field sent as null is skipped."""
-    if isinstance(rd, dict) and all(v is None for v in rd.values()): return
-    if st["reasoning_shut"]: raise Transient("a piece of a reasoning block comes after one that was refused")
-    try: reasoning_piece(rd, st)
-    except Transient: st["reasoning_shut"] = True; raise
+    character, is refused, never placed by a guess, and the refusal shuts the pieces (shut_pieces). The index is a whole
+    number, counted by its digits as it is kept; the type and the id are text; text, summary and data arrive in pieces,
+    joined in order and checked at the end (whole_unicode); every other field replaces its earlier value, counted once
+    at its latest size. A field sent as null is skipped."""
+    shut_pieces(reasoning_piece, rd, st)
+
+
+def shut_pieces(read, p, st):
+    """One piece of the reasoning or of a tool call, read by read, while the pieces are open. Once a piece is refused,
+    or anything else may have left one unread (choices that fail, an event that cannot be read, an event read for its ID
+    and cost alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
+    call is skipped, with nothing kept or counted and no error of its own, so the first failure, already raised or kept,
+    is the one the reply ends with. What goes with the error is the pieces read before it, and no later piece can begin
+    a block or a call out of order, join one it does not belong to, or join one across a piece left unread (the
+    reasoning's text and the reply's text are still read)."""
+    if st["shut"]: return
+    try: read(p, st)
+    except Transient: st["shut"] = True; raise
 
 
 def reasoning_piece(rd, st):
     """One piece of the reasoning, for reasoning_block: checked whole and counted whole, then kept."""
     if not isinstance(rd, dict): raise Transient("a reasoning block of the reply is not a JSON object")
+    if all(v is None for v in rd.values()): return
     idx = rd.get("index")
     if type(idx) is not int: raise Transient("a piece of a reasoning block has no index, or one that is not a whole number")
     slot = st["by_block"].get(idx)
@@ -1472,6 +1490,11 @@ def reasoning_piece(rd, st):
 
 
 def tool_call(tc, st):
+    """A piece of a tool call, read while the pieces are open (shut_pieces)."""
+    shut_pieces(tool_call_piece, tc, st)
+
+
+def tool_call_piece(tc, st):
     """A piece of a tool call, joined to the call it belongs to. A piece with an id seen before goes to that call; one
     with a new id starts a call, or names the call its index began without an id; one with no id goes to the call its
     index last started, or, with no index either, to the last call. Only a call that starts sets what its index points

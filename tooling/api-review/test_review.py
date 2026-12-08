@@ -1646,14 +1646,23 @@ check("the message of a failure of the reading writes half of a character as its
 ready = ev(id="g", choices=[{"delta": {"content": "VEREDITO: READY"}, "finish_reason": "stop"}])
 check("[DONE] joined with an empty data line, before or after it, does not end the reply: it is refused, and the cost sent after it is kept",
       [partial_of([ready, x, ev(usage={"cost": 0.42}), DONE]) for x in (b"data: [DONE]\ndata:\n\n", b"data:\ndata: [DONE]\n\n")], [("Transient", "g", 0.42, "stop", True)] * 2)
-# A number with a fraction or an exponent is read only when the float keeps it (#5576 A2, GPT-6.1 Terra 2).
+# A number with a fraction or an exponent is read only when a float holds it exactly (#5576 A2, GPT-6.1 Terra 2, kept
+# open in the conference with 3e-324 and 9007199254740993.0), and only the field that carries one that is not is
+# refused: the event is still read, so its ID, its cost and its error are kept (#5576 A5, GPT-6.1 Terra N10).
 def cost_of(text): return cost_after(b'data: {"usage": {"cost": ' + text + b'}}\n\n')
-check("a number too small (it would become zero, losing its sign) or too large (it would be infinite) is refused, in the cost and in any field",
-      ([stream_error_named([b'data: {"usage": {"cost": ' + c + b'}}\n\n', DONE]) for c in (b"-1e-400", b"1e-400", b"1e400")],
-       stream_error_named([b'data: {"usage": {"prompt_tokens": 1e400, "cost": 0.1}}\n\n', DONE])),
-      ([f"Transient: an unreadable event in the reply: the number {c} is too {w} to be read" for c, w in (("-1e-400", "small"), ("1e-400", "small"), ("1e400", "large"))],
-       "Transient: an unreadable event in the reply: the number 1e400 is too large to be read"))
-check("a number the float keeps is read: zero written in any way, a small one and a large one", [cost_of(c) for c in (b"0.0", b"0e5", b"-0.0", b"1e-300", b"1e300")], [0.0, 0.0, -0.0, 1e-300, 1e300])
+check("a cost that no float holds exactly (too small, losing its sign; too large; below the normal range; or with more digits than a float keeps) is refused",
+      [stream_error_named([b'data: {"usage": {"cost": ' + c + b'}}\n\n', DONE]) for c in (b"-1e-400", b"1e-400", b"1e400", b"3e-324", b"0.10000000000000000555", b"1e-99999999999999999999")],
+      [f"Transient: the reply's cost {c} is a number no float holds exactly" for c in ("-1e-400", "1e-400", "1e400", "3e-324", "0.10000000000000000555", "1e-99999999999999999999")])
+check("a number that no float holds exactly in another field of the usage is refused, and the ID and the cost of its event are kept",
+      [partial_of([b'data: {"id": "g", "usage": {"prompt_tokens": ' + c + b', "cost": 0.42}}\n\n', DONE]) for c in (b"1e400", b"9007199254740993.0", b"[1e400]")]
+      + [stream_error_named([b'data: {"usage": {"prompt_tokens": 9007199254740993.0, "cost": 0.42}}\n\n', DONE])],
+      [("Transient", "g", 0.42, None, True)] * 3 + ["Transient: the reply carries the number 9007199254740993.0, which no float holds exactly"])
+check("an error event with such a number in another field keeps its error, which decides, and its ID and cost",
+      (partial_of([b'data: {"id": "g", "usage": {"prompt_tokens": 1e400, "cost": 0.42}, "error": {"code": 402, "message": "credit", "x": 1e400}}\n\n', DONE]),
+       stream_error_named([b'data: {"error": {"code": 402, "x": 1e400}}\n\n', DONE])),
+      (("Permanent", "g", 0.42, None, True), 'Permanent: API error in the stream: {"code": 402, "x": "1e400"}'))
+check("a number a float holds exactly is read: zero written in any way, a small one, a large one and one with seventeen digits",
+      [cost_of(c) for c in (b"0.0", b"0e5", b"-0.0", b"1e-300", b"1e300", b"0.29693797499999997", b"1.50")], [0.0, 0.0, -0.0, 1e-300, 1e300, 0.29693797499999997, 1.5])
 # The message of a name with half of a character stays short, whatever the name's length (#5576 A3, Gemini 4 Neon 1).
 e = error_with([b'data: {"id": "g", "usage": {"' + "\u00e9".encode() * 1_000_000 + b'\\ud800": 1, "cost": 0.1}}\n\n', DONE])
 check("the message of a usage field's name with half of a character holds at most its first 100 characters",

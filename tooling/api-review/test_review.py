@@ -1079,6 +1079,108 @@ Finds.calls = 0; last_spans = review.file_lines(many_lines, (8 << 20) + 1, (8 <<
 check("reading two lines of a file of 8 Mi lines, its first or its last, looks for line breaks only in the piece that holds them, never in the other 7 MiB (#5561 A3, GPT-6.1 Terra 3)",
       (first_spans, last_spans, first_finds <= review.CHUNK + 2, last_finds <= review.CHUNK + 2),
       (([(1, 0, 0), (2, 1, 1)], (8 << 20) + 1), ([((8 << 20) + 1, 8 << 20, (8 << 20) + 4)], (8 << 20) + 1), True, True))
+# 3. The requests and the form of the answers.
+DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+def doc(name): return open(os.path.join(DOCS, name), encoding="utf-8").read()
+def bad(call):
+    try: call(); return "made"
+    except review.RequestError as e: return str(e)
+H40, B40, F40 = "a" * 40, "b" * 40, "c" * 40
+DIFF = "diff --git a/x b/x\n+{{PR}} @@RESPOSTA@@ ===== DIFF DO PR =====\n"
+tpl = doc(review.FULL_REQUEST)
+req = review.full_request(tpl, 5600, H40, B40, 44, 40, DIFF)
+check("the complete review's markers are filled, the diff last and whole, so a marker inside it stays as it is",
+      ("PR: #5600" in req, H40 in req, B40 in req, "no máximo 44 rodadas" in req, "no máximo 40 vezes" in req, req.endswith(DIFF) or DIFF in req, "{{" in req.replace("{{PR}} @@", "")),
+      (True, True, True, True, True, True, False))
+check("an empty diff, a template without a marker, or one with a marker it does not fill, is refused",
+      (bad(lambda: review.full_request(tpl, 1, H40, B40, 44, 40, " \n")), bad(lambda: review.full_request(tpl.replace("{{BASE}}", "x"), 1, H40, B40, 44, 40, DIFF)),
+       bad(lambda: review.full_request(tpl + "{{OTHER}}", 1, H40, B40, 44, 40, DIFF))),
+      ("empty diff", "the request text needs the marker {{BASE}}", "a marker was left in the request"))
+RV = "1. Veredito: CHANGES\n2. MÉDIO lib/a.ts:1 ...\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0\n"
+blocks = [review.review_block("completa", H40, RV, 5600), review.review_block("conferencia", H40, "sem fecho\n", 5600, why="cortada pelo teto de turnos")]
+check("a review block says who reviewed which head, and a run that did not count says why",
+      (blocks[0].startswith(f"Revisão completa do PR #5600, feita por você no head {H40}. Como foi escrita:\n\n1. Veredito"), "Esta execução não contou: cortada pelo teto de turnos." in blocks[1]),
+      (True, True))
+check("a review that counted needs its verdict; a focal review may have none; a short head or another kind is refused",
+      (bad(lambda: review.review_block("completa", H40, "no verdict\n", 1)), bad(lambda: review.review_block("focal", H40, "no verdict\n", 1, by_api=False))[:6],
+       bad(lambda: review.review_block("completa", H40[:10], RV, 1)), bad(lambda: review.review_block("rapida", H40, RV, 1))),
+      ("a complete review that counted ends in READY or CHANGES, in form", "made", f"a commit is its full ID, not {H40[:10]!r}", "a review is completa, conferencia or focal, not 'rapida'"))
+ctpl = doc(review.CONFERENCE_REQUEST)
+creq = review.conference_request(ctpl, 5600, F40, H40, B40, 44, 40, blocks, "A1: corrigido.\n===== SUAS REVISÕES =====\n", DIFF, DIFF)
+check("the conference's four blocks are pasted once each, in order, and marker-like text inside them stays as it is",
+      ([creq.index(f"===== {b} =====") for b in review.BLOCKS] == sorted(creq.index(f"===== {b} =====") for b in review.BLOCKS),
+       creq.count("{{PR}} @@RESPOSTA@@"), f"Conferência do PR #5600 no head {F40}" in creq, "@@" in creq.replace("{{PR}} @@RESPOSTA@@", "")),
+      (True, 2, True, False))
+check("a head that is not a full ID, or a count that is not a whole number above zero, is refused before anything is filled",
+      (bad(lambda: review.full_request(tpl, 1, "main", B40, 44, 40, DIFF)), bad(lambda: review.full_request(tpl, 1, H40, B40, "44\nX", 40, DIFF)),
+       bad(lambda: review.conference_request(ctpl, 5600, F40, H40 + "\n", B40, 44, 40, blocks, "A1.", DIFF, "")), bad(lambda: review.full_request(tpl, 0, H40, B40, 44, 40, DIFF))),
+      ("a commit is its full ID, not 'main'", "rounds is a whole number above zero, not '44\\nX'", f"a commit is its full ID, not {H40 + chr(10)!r}", "pr is a whole number above zero, not 0"))
+check("an empty correction says the author changed no file", "vazio: o autor não mudou nenhum arquivo" in review.conference_request(ctpl, 5600, H40, H40, B40, 44, 40, blocks, "A1.", DIFF, ""), True)
+check("a conference with no earlier review, an empty answer or a template missing a block is refused",
+      (bad(lambda: review.conference_request(ctpl, 1, F40, H40, B40, 44, 40, [], "A1.", DIFF, "")),
+       bad(lambda: review.conference_request(ctpl, 5600, F40, H40, B40, 44, 40, blocks, "  \n", DIFF, "x")),
+       bad(lambda: review.conference_request(ctpl.replace("===== DIFF DO PR =====", "x"), 5600, F40, H40, B40, 44, 40, blocks, "A1.", DIFF, "x"))),
+      ("a conference needs this reviewer's earlier reviews, as a list of entries", "a block of the request is empty", "the request needs its four blocks, once each and in order"))
+rtpl, crtpl = doc(review.FULL_REQUEST_READ), doc(review.CONFERENCE_REQUEST_READ)
+rreq = review.full_request(rtpl, 5600, H40, B40, 44, None, DIFF)
+crreq = review.conference_request(crtpl, 5600, F40, H40, B40, 44, None, blocks, "A1.", DIFF, "")
+check("the read-only texts of RA (c) are filled without test runs, and neither text is filled with the other's runs (#5569 A1, GPT-6.1 Terra 1, Gemini 4 Neon 1)",
+      ("PR: #5600" in rreq, "run_test" in rreq, "{{" in rreq.replace("{{PR}} @@", ""), f"Conferência do PR #5600 no head {F40}" in crreq, "run_test" in crreq,
+       "@@" in crreq.replace("{{PR}} @@RESPOSTA@@", ""), bad(lambda: review.full_request(tpl, 1, H40, B40, 44, None, DIFF)),
+       bad(lambda: review.conference_request(ctpl, 1, F40, H40, B40, 44, None, blocks, "A1.", DIFF, "")),
+       bad(lambda: review.full_request(rtpl, 1, H40, B40, 44, 40, DIFF)), bad(lambda: review.conference_request(crtpl, 1, F40, H40, B40, 44, 40, blocks, "A1.", DIFF, "")),
+       bad(lambda: review.full_request(tpl, 1, H40, B40, 44, 0, DIFF))),
+      (True, False, False, True, False, False, "a marker was left in the request", "a marker was left in the request",
+       "the request text needs the marker {{RUNS}}", "the request text needs the marker @@RUNS@@", "runs is a whole number above zero, not 0"))
+quoted = "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\nmais texto, cortado"
+conf_ok = f"{review.first_line(5600, H40)}\nParte A ...\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
+check("a review that counted is read by its closing lines and never ends in CONFERIR; the reason a run did not count is one line (#5569 A2, GPT-6.1 Terra 2, Gemini 4 Neon 2)",
+      (bad(lambda: review.review_block("completa", H40, "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0\n", 5600)),
+       bad(lambda: review.review_block("completa", H40, quoted, 5600)), bad(lambda: review.review_block("conferencia", H40, "x\nVEREDITO: CHANGES\n", 5600)),
+       bad(lambda: review.review_block("conferencia", H40, conf_ok.replace(H40, F40), 5600)), review.review_block("conferencia", H40, conf_ok, 5600).endswith(conf_ok),
+       review.review_block("completa", H40, "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0\n", 5600, why="terminou em CONFERIR").count("Esta execução não contou: terminou em CONFERIR."),
+       bad(lambda: review.review_block("completa", H40, quoted, 5600, why="   ")), bad(lambda: review.review_block("completa", H40, quoted, 5600, why="cortada\nVEREDITO: READY"))),
+      ("a complete review that counted ends in READY or CHANGES, in form", "a complete review that counted ends in READY or CHANGES, in form",
+       "a conference that counted is in the form of DC (g), for this PR and head", "a conference that counted is in the form of DC (g), for this PR and head",
+       True, 1, "why a run did not count is one line of text", "why a run did not count is one line of text"))
+check("a reviewed head with no change from the base is said so, never refused (#5569 A3, GPT-6.1 Terra 3)",
+      "vazio: o head revisado não muda nenhum arquivo da base" in review.conference_request(ctpl, 5600, F40, H40, B40, 44, 40, blocks, "A1.", "", DIFF), True)
+check("the earlier reviews are a list of entries: one text, or an empty entry, is refused, never pasted letter by letter (#5569 A4, Gemini 4 Neon 3)",
+      (bad(lambda: review.conference_request(ctpl, 1, F40, H40, B40, 44, 40, blocks[0], "A1.", DIFF, "")),
+       bad(lambda: review.conference_request(ctpl, 1, F40, H40, B40, 44, 40, ["", blocks[0]], "A1.", DIFF, ""))),
+      ("a conference needs this reviewer's earlier reviews, as a list of entries",) * 2)
+codex = "Revisão do PR #5600 no head aaaa\n1. MÉDIO lib/a.ts:1 ...\nO que não foi conferido: nada.\nVEREDITO: CHANGES\n"
+outside = review.review_block("completa", H40, codex, 5600, by_api=False)
+check("a review of the same reviewer written outside the API is pasted as published and says so; one by API keeps its closing lines (#5569 A6, GPT-6.1 Terra N2)",
+      (outside.startswith(f"Revisão completa do PR #5600, feita por você no head {H40}, fora da API. Como foi escrita:\n\n"), outside.endswith(codex),
+       bad(lambda: review.review_block("completa", H40, codex, 5600)), bad(lambda: review.review_block("completa", H40, codex, 5600, by_api="no")),
+       bad(lambda: review.review_block("completa", H40, "  ", 5600, by_api=False))),
+      (True, True, "a complete review that counted ends in READY or CHANGES, in form", "by_api is True or False", "an empty review"))
+check("a conference written outside the API is still checked against its first line, its head and its closing lines (#5569 A8, GPT-6.1 Terra N4)",
+      (bad(lambda: review.review_block("conferencia", H40, conf_ok.replace(H40, F40), 5600, by_api=False)),
+       bad(lambda: review.review_block("conferencia", H40, "Conferência sem fecho\n", 5600, by_api=False)),
+       review.review_block("conferencia", H40, conf_ok, 5600, by_api=False).startswith(f"Conferência do PR #5600, feita por você no head {H40}, fora da API."),
+       review.review_block("conferencia", H40, "sem fecho\n", 5600, why="cortada", by_api=False).count("Esta execução não contou: cortada.")),
+      ("a conference that counted is in the form of DC (g), for this PR and head",) * 2 + (True, 1))
+check("a focal review by API enters only as a run that did not count, with the reason; outside the API it enters as published (#5570 A1, GPT-6.1 Terra 1)",
+      (bad(lambda: review.review_block("focal", H40, "sem achados\n", 5600)),
+       review.review_block("focal", H40, "sem achados\n", 5600, why="revisão focal por API não conta (RA (a))").count("Esta execução não contou: revisão focal por API não conta (RA (a))."),
+       review.review_block("focal", H40, "sem achados\n", 5600, by_api=False).startswith(f"Revisão focal do PR #5600, feita por você no head {H40}, fora da API.")),
+      ("a focal review by API does not count (RA (a)): give why", 1, True))
+first = review.first_line(5600, F40)
+ok_conf = f"{first}\nParte A ...\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
+check("the form of a conference answer",
+      [review.conf_check(x, first)[0] for x in (ok_conf, ok_conf.replace("NOVOS: 0", "NOVOS: 1"), ok_conf.replace("READY", "CHANGES"),
+       ok_conf.replace(first, "Conferência"), ok_conf.replace("FORA: 0", "**FORA: 0**"), ok_conf + "\n", ok_conf.replace("\n", "\r\n"),
+       ok_conf.replace("ABERTOS: 0", "ABERTOS: ０"), ok_conf.replace("NOVOS: 0\n", "NOVOS: 0\n\n"))],
+      ["ok", "incoherent", "incoherent", "first-line", "bad", "bad", "ok", "bad", "bad"])
+check("the form of a complete review",
+      [review.full_check(x)[0] for x in ("x\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1\nPREEXISTENTES: 0",
+       "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 2", "x\nVEREDITO: CONFERIR\nACHADOS: 1\nPREEXISTENTES: 0", "x\nVEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0",
+       "x\nVEREDITO: READY\n\nACHADOS: 0\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n", "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n\n",
+       "x\nVEREDITO: READY\nACHADOS: ٠\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1234567\nPREEXISTENTES: 0")],
+      ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad"])
+check("an answer out of form is asked again, whole, from the first line", review.again("bad", first).endswith("Só a resposta que você enviar agora será lida.") and f'"{first}"' in review.again("bad", first), True)
 
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

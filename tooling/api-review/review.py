@@ -952,27 +952,29 @@ def permanent(code):
     return type(code) is int and 400 <= code < 500 and code not in (408, 429)
 
 
-def parse_stream(lines):
-    """One streamed reply of the API, read from its event lines (bytes). Returns text, tool calls, usage, the model and
+def parse_stream(reply):
+    """One streamed reply of the API, read from reply (the HTTP reply, or any object whose readline(limit) gives bytes)
+    one line at a time, each read with a limit of MAX_SSE_LINE + 1 bytes, so no line longer than the cap is ever held
+    whole: a longer one is refused at its first MAX_SSE_LINE + 1 bytes. Returns text, tool calls, usage, the model and
     provider that served it, the generation ID, the reasoning blocks and how it finished. An error in the stream is
     Permanent when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; a line
-    that cannot be read, a failure of the lines themselves (a dropped connection) and a stream that ends before its
+    that cannot be read, a failure of the reply itself (a dropped connection) and a stream that ends before its
     [DONE] are Transient too. The error carries what had arrived (partial), so the cost and the generation ID of a call
     that did reach the model are never lost: after a line that cannot be read, the lines that follow are still read for
     the ID and the cost alone, up to the [DONE], and only then is the first failure raised (an error line that follows
     decides instead). reached says whether the model was reached: a line brought an ID, a usage or a choice (an error
-    line alone does not). Reading stops at the [DONE], and the lines are closed (when they can be) however the reading
-    ends. The lines come from a reader that bounds each one (a line longer than MAX_SSE_LINE is refused, never read)."""
+    line alone does not). Reading stops at the [DONE], and the reply is closed (when it can be) however the reading
+    ends."""
     r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None, "reached": False}
     try:
-        read_stream(lines, r)
+        read_stream(reply, r)
     except (Permanent, Transient) as e:
         e.partial = r
         raise
     finally:
         # Closing what is left of the reply cannot change what was read, nor the error the reading ended with: a failure
-        # to close it is not an error of the call, whatever error the lines raise for it.
-        close = getattr(lines, "close", None)
+        # to close it is not an error of the call, whatever error the reply raises for it.
+        close = getattr(reply, "close", None)
         try:
             if close: close()
         except Exception: pass
@@ -1039,21 +1041,21 @@ def api_error(err):
     return (Permanent if permanent(code) else Transient)(f"API error in the stream: {said}")
 
 
-def read_stream(lines, r):
+def read_stream(reply, r):
     """The lines of one reply, read into r. What arrives in pieces is kept as a list of pieces and joined once, at the end
     or at the error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before
     it is kept (count and put)."""
     st = {"text": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_type": {}, "last_block": {}, "size": 0, "meta": 0, "held": {}}
-    raw_bytes, first, it = 0, None, iter(lines)
+    raw_bytes, first = 0, None
     try:
         while True:
             # The first failure of a line that can be read past (first) is raised at the end, after the lines that
-            # follow it were read for the ID and the cost alone; what ends the reading (a failure of the lines, the
+            # follow it were read for the ID and the cost alone; what ends the reading (a failure of the reply, the
             # caps on a line and on all of them, the end of the stream) raises it too, if there is one.
-            try: raw = next(it, None)
+            try: raw = reply.readline(MAX_SSE_LINE + 1)
             except (Permanent, Transient) as e: raise first or e
             except Exception as e: raise first or Transient(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}") from None
-            if raw is None: raise first or Transient("the reply ended before its [DONE]")
+            if not raw: raise first or Transient("the reply ended before its [DONE]")
             raw_bytes += len(raw)
             if len(raw) > MAX_SSE_LINE: raise first or Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
             if raw_bytes > MAX_STREAM_BYTES: raise first or Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
@@ -1114,17 +1116,19 @@ def meta(d, r, st, name, key):
 def usage(d, r, st, cost_only=False):
     """The usage of a line, merged into what earlier lines gave. The cost is read first and is never counted against a
     cap, so no other field, of this line or an earlier one, ever leaves it out; it must be a number of dollars: finite,
-    zero or more (true is not a number here)."""
+    zero or more (true is not a number here). A cost that is not is never kept, and is raised only once the other
+    fields of the usage are kept, so they still go with the error."""
     u = piece(d, "usage", dict) or {}
-    cost = u.get("cost")
+    cost, bad = u.get("cost"), None
     if cost is not None:
         try: ok = type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0
         except OverflowError: ok = False
-        if not ok: raise Transient("the reply's cost is not a number of dollars, zero or more")
-        r["usage"]["cost"] = cost
-    if cost_only: return
-    for k, v in u.items():
-        if k != "cost" and v is not None: put(st, r["usage"], k, v, meta=True)
+        if ok: r["usage"]["cost"] = cost
+        else: bad = Transient("the reply's cost is not a number of dollars, zero or more")
+    if not cost_only:
+        for k, v in u.items():
+            if k != "cost" and v is not None: put(st, r["usage"], k, v, meta=True)
+    if bad: raise bad
 
 
 def choices(d, r, st):

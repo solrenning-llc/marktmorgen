@@ -1186,6 +1186,28 @@ check("an answer out of form is asked again, whole, from the first line", review
 import json
 def ev(**d): return b"data: " + json.dumps(d).encode() + b"\n\n"
 DONE = b"data: [DONE]\n\n"
+class Lines:
+    """A reply read as the HTTP reply is: readline(limit) gives at most limit bytes, up to and with the end of the line.
+    An exception among the items is raised when the reading reaches it. The limits asked are kept."""
+    def __init__(self, items):
+        self.segs, self.closed, self.limits, buf = [], False, [], []
+        for item in list(items) + [None]:
+            if (item is None or isinstance(item, BaseException)) and buf: self.segs.append(io.BytesIO(b"".join(buf))); buf = []
+            if isinstance(item, BaseException): self.segs.append(item)
+            elif item is not None: buf.append(item)
+    def readline(self, limit):
+        self.limits.append(limit)
+        while self.segs:
+            seg = self.segs[0]
+            if isinstance(seg, BaseException): self.segs.pop(0); raise seg
+            line = seg.readline(limit)
+            if line: return line
+            self.segs.pop(0)
+        return b""
+    def close(self): self.closed = True
+def parse(reply):
+    """parse_stream over a reply, or over a list of lines and exceptions read as one."""
+    return review.parse_stream(reply if hasattr(reply, "readline") else Lines(reply))
 def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None):
     """A streamed reply in pieces, as the API sends it: text split in two, each call's arguments split in two."""
     out = [b": OPENROUTER PROCESSING\n\n"]
@@ -1202,20 +1224,20 @@ def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None
     out.append(DONE)
     return out
 def stream_error(lines):
-    try: review.parse_stream(lines); return "read"
+    try: parse(lines); return "read"
     except (review.Permanent, review.Transient) as e: return type(e).__name__
 def stream_error_named(lines):
-    try: review.parse_stream(lines); return "read"
+    try: parse(lines); return "read"
     except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"
 def partial_of(lines):
-    try: review.parse_stream(lines); return None
+    try: parse(lines); return None
     except (review.Permanent, review.Transient) as e: p = e.partial; return (type(e).__name__, p["gen"], p["usage"].get("cost"), p["finish"], p["reached"])
-r = review.parse_stream(sse(text="VEREDITO: READY", calls=[("read_file", {"path": "head/a.ts"}), ("search", {"pattern": "x"})], reasoning="thinking", gen="g1", cost=0.02))
+r = parse(sse(text="VEREDITO: READY", calls=[("read_file", {"path": "head/a.ts"}), ("search", {"pattern": "x"})], reasoning="thinking", gen="g1", cost=0.02))
 check("a streamed reply is read whole: its text, its calls, its reasoning, the cost, the model and provider that served it and the ID",
       (r["text"], [(c["id"], c["name"], c["args"]) for c in r["calls"]], r["reasoning"], r["usage"]["cost"], r["served"], r["provider"], r["gen"], r["finish"], r["reached"]),
       ("VEREDITO: READY", [("c0", "read_file", json.dumps({"path": "head/a.ts"})), ("c1", "search", json.dumps({"pattern": "x"}))],
        [{"type": "reasoning.text", "index": 0, "text": "thinking"}], 0.02, "m-served", "P", "g1", "stop", True))
-r = review.parse_stream([ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "search", "arguments": "{}"}}]}}]),
+r = parse([ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "search", "arguments": "{}"}}]}}]),
                          ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "b", "function": {"name": "list_dir", "arguments": "{}"}}]}}]),
                          ev(id="g", choices=[{"delta": {"tool_calls": [{"id": "c", "function": {"name": "read_file", "arguments": "{\"pa"}}]}}]),
                          ev(id="g", choices=[{"delta": {"tool_calls": [{"function": {"arguments": "th\": \"head/x\"}"}}]}}]),
@@ -1232,7 +1254,7 @@ check("an error in the stream: a 4xx other than 408 and 429 is permanent; the re
        'Transient: API error in the stream: {"code": 502}', 'Transient: API error in the stream: "boom"', "Transient: an unreadable line in the reply: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
        f"Transient: a line of the reply passes {review.MAX_SSE_LINE} bytes", "Transient: a line of the reply is not a JSON object"])
 check("a comment line of the cap's length is read, and a reply larger than the cap is refused",
-      (review.parse_stream([b": " + b"x" * (review.MAX_SSE_LINE - 2)] + sse(text="ok"))["text"], stream_error_named([ev(choices=[{"delta": {"content": "x" * 1_000_000}}])] * 3 + [DONE])),
+      (parse([b": " + b"x" * (review.MAX_SSE_LINE - 3) + b"\n"] + sse(text="ok"))["text"], stream_error_named([ev(choices=[{"delta": {"content": "x" * 1_000_000}}])] * 3 + [DONE])),
       ("ok", f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters"))
 # A stream that ends before its [DONE], and a line that is not UTF-8, are refused, never read as an answer (#5571 A5,
 # GPT-6.1 Terra 5).
@@ -1242,7 +1264,7 @@ check("a line that is not UTF-8, and a stream with no [DONE], are refused while 
 # The pieces of a tool call go to the call they belong to: by its id, or by the call its index last started (#5571 A6,
 # GPT-6.1 Terra 6 and Gemini 4 Neon 2; A17, Gemini 4 Neon N1).
 def calls_of(*tcs):
-    r = review.parse_stream([ev(id="g", choices=[{"delta": {"tool_calls": [tc]}}]) for tc in tcs] + [ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0}), DONE])
+    r = parse([ev(id="g", choices=[{"delta": {"tool_calls": [tc]}}]) for tc in tcs] + [ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0}), DONE])
     return [(c["id"], c["name"], c["args"]) for c in r["calls"]]
 check("a second call under the same index takes the pieces that follow it, by index or by its id; pieces with no index go by their id",
       (calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
@@ -1262,7 +1284,7 @@ check("a piece of an earlier call by its id leaves the index on the later call; 
 # goes to the block its index last began (#5571 A7, Gemini 4 Neon 3; A15, GPT-6.1 Terra N8; A19, GPT-6.1 Terra N20 and
 # Gemini 4 Neon N3).
 def reasoning_of(*rds):
-    return review.parse_stream([ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]) for rd in rds] + [ev(id="g", choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["reasoning"]
+    return parse([ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]) for rd in rds] + [ev(id="g", choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["reasoning"]
 check("a null text in a reasoning block neither breaks the reading nor erases the text; two types under one index are two blocks, in arrival order",
       (reasoning_of({"type": "reasoning.text", "index": 0, "text": None}, {"type": "reasoning.text", "index": 0, "text": "hello"}),
        reasoning_of({"type": "reasoning.text", "index": 0, "text": "hello"}, {"type": "reasoning.text", "index": 0, "text": None}),
@@ -1282,7 +1304,7 @@ check("a later piece of an earlier block, by its type, does not move its index b
                    {"type": "reasoning.text", "index": 0, "text": "b"}, {"index": 0, "data": "e"}),
       [{"type": "reasoning.text", "index": 0, "text": "ab"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}])
 # A field sent as null never erases what an earlier line said, and "error": null is not an error (#5571 A10, Gemini 4 Neon 6).
-r = review.parse_stream([ev(id="g", model="m", provider="P", choices=[{"delta": {"content": "hi"}}]),
+r = parse([ev(id="g", model="m", provider="P", choices=[{"delta": {"content": "hi"}}]),
                          ev(id=None, model=None, provider=None, error=None, choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
 check("null id, model, provider and error in a later line change nothing", (r["gen"], r["served"], r["provider"], r["text"], r["finish"]), ("g", "m", "P", "hi", "stop"))
 # What had arrived goes with the error: the ID, the cost and how the reply finished, also when they come on the error
@@ -1301,7 +1323,7 @@ check("a choice that cannot be read never hides the error of its line: a 402 sta
 # The findings of #5572's full reviews (472913ac34).
 # A later usage keeps the fields an earlier one gave, and a usage, ID, model, provider or finish that is not of its
 # kind is refused, never kept, and never hides the error of its line (#5572 A1, GPT-6.1 Terra 1; A3, Gemini 4 Neon 2).
-r = review.parse_stream([ev(id="g", usage={"cost": 0.3, "prompt_tokens": 5}), ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": None, "completion_tokens": 2}), DONE])
+r = parse([ev(id="g", usage={"cost": 0.3, "prompt_tokens": 5}), ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": None, "completion_tokens": 2}), DONE])
 check("a later usage with a null cost keeps the cost an earlier one gave, and adds its own fields", r["usage"], {"cost": 0.3, "prompt_tokens": 5, "completion_tokens": 2})
 check("a usage, ID, model, provider or finish not of its kind is refused",
       [stream_error_named([ev(**{f: v}), DONE]) for f, v in (("usage", "bad"), ("id", 5), ("model", ["m"]), ("provider", {}))] + [stream_error_named([ev(choices=[{"delta": {}, "finish_reason": 1}]), DONE])],
@@ -1315,21 +1337,13 @@ check("a tool call's index that is a list, an object or true is refused; on a li
       (["Transient: the index of a tool call is not a whole number"] * 3, ("Permanent", "g402", None, None, True)))
 # Reading stops at the [DONE], with or without the space after "data:", and the lines are closed (#5572 A4, GPT-6.1
 # Terra 3; A8, Gemini 4 Neon 5).
-class Lines:
-    def __init__(self, items): self.items, self.closed = iter(items), False
-    def __iter__(self): return self
-    def __next__(self):
-        item = next(self.items)
-        if isinstance(item, Exception): raise item
-        return item
-    def close(self): self.closed = True
 after_done = Lines(sse(text="ok") + [review.Transient("the connection dropped after the [DONE]")])
-r = review.parse_stream(after_done)
+r = parse(after_done)
 cut = Lines([ev(id="g", choices=[{"delta": {"content": "o"}}]), review.Transient("dropped")])
 check("reading stops at the [DONE]: a drop after it changes nothing, and the lines are closed, also when the reading fails",
       (r["text"], after_done.closed, stream_error(cut), cut.closed), ("ok", True, "Transient", True))
 check("\"data:[DONE]\" and \"data:  [DONE]\" end the reply as \"data: [DONE]\" does",
-      [review.parse_stream(sse(text="ok")[:-1] + [x])["text"] for x in (b"data:[DONE]\n", b"data:  [DONE]\n")], ["ok", "ok"])
+      [parse(sse(text="ok")[:-1] + [x])["text"] for x in (b"data:[DONE]\n", b"data:  [DONE]\n")], ["ok", "ok"])
 # Everything kept is counted: the ids and names of the calls, every field of the reasoning, each call and block begun;
 # and the lines of a reply, as they arrive, are bounded too (#5572 A5, GPT-6.1 Terra 4 and Gemini 4 Neon 3).
 big = "x" * 900_000
@@ -1338,7 +1352,7 @@ check("ids, names and other reasoning fields count toward the cap, and so do the
        stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": big}}]}}])] * 3 + [DONE]),
        stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": i, "signature": big}]}}]) for i in range(3)] + [DONE]),
        stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}"} for i in range(25_000)]}}]), DONE]),
-       stream_error_named([b": " + b"x" * ((4 << 20) - 3)] * 9 + [DONE])),
+       stream_error_named([b": " + b"x" * ((4 << 20) - 3) + b"\n"] * 9 + [DONE])),
       tuple([f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters"] * 4 + [f"Transient: the lines of the reply pass {review.MAX_STREAM_BYTES} bytes"]))
 # The name of a tool call arrives in pieces too, joined in order (#5572 A6, GPT-6.1 Terra 5).
 check("a tool call's name in two pieces is joined", calls_of({"index": 0, "id": "a", "function": {"name": "read_"}}, {"index": 0, "function": {"name": "file", "arguments": "{}"}}), [("a", "read_file", "{}")])
@@ -1360,7 +1374,7 @@ class CountedJSON:
     def loads(text): return counted(real_json.loads(text))
 review.json = CountedJSON
 try:
-    r = review.parse_stream([ev(id="g", choices=[{"delta": {"content": "ab", "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "cd"}],
+    r = parse([ev(id="g", choices=[{"delta": {"content": "ab", "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "cd"}],
                                                           "tool_calls": [{"index": 0, "id": "a", "function": {"name": "re", "arguments": "{"}}]}}])] * 200
                             + [ev(choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
 finally:
@@ -1371,7 +1385,7 @@ check("the text, the reasoning and a call's name and arguments, in 200 pieces ea
 # What is kept is counted before it is kept, so what goes with an error never passes the cap, also on an error line
 # (#5572 A5, GPT-6.1 Terra 4, kept open in the conference).
 def error_with(lines):
-    try: review.parse_stream(lines); return None
+    try: parse(lines); return None
     except (review.Permanent, review.Transient) as e: return e
 e1 = error_with([ev(id="g", usage={"cost": 0.3}, choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}"} for i in range(25_000)]}}], error={"code": 402, "message": "credit"})])
 e2 = error_with([ev(choices=[{"delta": {"content": "x" * 1_500_000}}])] * 2 + [DONE])
@@ -1386,8 +1400,8 @@ check("a model sent as a list keeps the cost of its line: on a 402 line the 402 
 # A field sent again in each piece replaces itself, so it is counted once, at its latest size (#5572 A13, GPT-6.1 Terra
 # N7 and Gemini 4 Neon N3). The reasoning block's case passes the cap if its fields are counted once per piece: 50,000
 # pieces of 46 characters each (#5572 A17, Gemini 4 Neon N4).
-r1 = review.parse_stream([ev(id="g", usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01})] * 60_000 + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}]), DONE])
-r2 = review.parse_stream([ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "format": "f", "id": "rid", "text": "abcd"}]}}])] * 50_000
+r1 = parse([ev(id="g", usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01})] * 60_000 + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}]), DONE])
+r2 = parse([ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "format": "f", "id": "rid", "text": "abcd"}]}}])] * 50_000
                          + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
 check("a usage repeated in 60,000 pieces, and a reasoning block whose fields repeat in 50,000 pieces, are read",
       (r1["usage"], len(r2["reasoning"]), len(r2["reasoning"][0]["text"])), ({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}, 1, 200_000))
@@ -1403,7 +1417,7 @@ class BadClose(Lines):
     def __init__(self, items, fail): super().__init__(items); self.fail = fail
     def close(self): super().close(); raise self.fail
 def closing_fails(items, fail):
-    try: return (review.parse_stream(BadClose(items, fail))["text"],)
+    try: return (parse(BadClose(items, fail))["text"],)
     except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["usage"].get("cost"))
 check("a reply whose lines fail to close is still read, and a 402 stays permanent with its cost, whatever the failure",
       [closing_fails(items, fail) for items in (sse(text="ok"), [ev(id="g", usage={"cost": 0.3}, error={"code": 402, "message": "credit"})])
@@ -1441,7 +1455,7 @@ check("the cost sent after a line that cannot be read is kept; the first failure
 # out or keeps an earlier cost (#5573 A3, GPT-6.1 Terra 3 and Gemini 4 Neon 1).
 room = review.MAX_META_CHARS - 20
 def cost_after(*lines):
-    try: return review.parse_stream(list(lines) + [DONE])["usage"].get("cost")
+    try: return parse(list(lines) + [DONE])["usage"].get("cost")
     except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["gen"], e.partial["usage"].get("cost"))
 check("a model or a usage field that fills the cap never leaves out the cost, nor keeps an earlier one",
       (cost_after(ev(id="g", model="m" * room, usage={"cost": 0.3}, error={"code": 402, "message": "credit"})),
@@ -1456,6 +1470,18 @@ check("a cost that is negative, text, true, infinite, NaN or too large for a num
       ["Transient: the reply's cost is not a number of dollars, zero or more"] * 6)
 check("a cost of zero, a whole number and a fraction are kept", [cost_after(ev(usage={"cost": c})) for c in (0, 2, 0.25)], [0, 2, 0.25])
 
+# The findings of #5573's conferences (7e19715488).
+# parse_stream reads the reply itself, each line with a limit, so a line longer than the cap is never held whole, and a
+# reply that fails on its first read is Transient too (#5573 A5, GPT-6.1 Terra 5, kept open; A1, GPT-6.1 Terra N1).
+huge = Lines([b"data: " + b"x" * (16 << 20)])
+check("a line of 16 MiB with no end is refused at its first 4 MiB and one byte, and no read asks for more; a reply that fails on its first read is Transient",
+      (stream_error_named(huge), max(huge.limits), partial_of(Lines([ConnectionResetError("reset")])), stream_error_named(Lines([ConnectionResetError("reset")]))),
+      (f"Transient: a line of the reply passes {review.MAX_SSE_LINE} bytes", review.MAX_SSE_LINE + 1, ("Transient", None, None, None, False),
+       "Transient: the reply could not be read: ConnectionResetError: reset"))
+# A cost that is not a number of dollars is never kept, and the other fields of its usage still go with the error
+# (#5573 A7, GPT-6.1 Terra N10).
+e = error_with([ev(id="g", usage={"cost": -1, "prompt_tokens": 123, "completion_tokens": 45}, error={"code": 402, "message": "credit"})])
+check("a 402 line with a negative cost keeps its token counts, not the cost", (type(e).__name__, e.partial["usage"]), ("Permanent", {"prompt_tokens": 123, "completion_tokens": 45}))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

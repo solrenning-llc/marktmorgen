@@ -769,9 +769,13 @@ def read_grep(stream):
     return rows, total, tail, others, bool(field or name or num)
 
 
-# The requests sent to the reviewer, from the texts of RA (c) and (e), and the form its answer must have.
+# The requests sent to the reviewer, from the texts of RA (c) and (e), and the form its answer must have. The texts with
+# tests (RA (e)) take the most test runs; the read-only texts (RA (c)), also used when a run is repeated without run_test,
+# take none (#5569 A1).
 FULL_REQUEST = "docs/outside-review-api-full-request-tests.md"
 CONFERENCE_REQUEST = "docs/outside-review-api-conference-request-tests.md"
+FULL_REQUEST_READ = "docs/outside-review-api-full-request.md"
+CONFERENCE_REQUEST_READ = "docs/outside-review-api-conference-request.md"
 BLOCKS = ("SUAS REVISÕES", "RESPOSTA DO AUTOR", "DIFF DO PR", "DIFF DA CORREÇÃO")
 # A count has at most six ASCII digits: a longer one, or a digit of another script (U+0660, a full-width 0), is out of form,
 # never read as a number.
@@ -805,28 +809,52 @@ def fill(text, pairs):
     return text
 
 
+def with_runs(pairs, marker, runs):
+    """pairs, and the most test runs when the text is one with tests: runs is None for a read-only text, which has no
+    such marker, and a whole number above zero for a text with tests, which needs it."""
+    if runs is None: return pairs
+    need_ids(runs=runs)
+    return pairs + ((marker, str(runs)),)
+
+
 def full_request(template, pr, head, base, rounds, runs, diff):
-    """The complete review's request: the text of RA (e) with its markers filled, the diff last, so nothing inside the diff
-    is ever taken for a marker."""
-    need_ids(head, base, pr=pr, rounds=rounds, runs=runs)
+    """The complete review's request: the text of RA (c), or of RA (e) with runs, with its markers filled, the diff last,
+    so nothing inside the diff is ever taken for a marker."""
+    need_ids(head, base, pr=pr, rounds=rounds)
     need(diff.strip(), "empty diff")
-    text = fill(template, (("{{PR}}", str(pr)), ("{{COMMIT}}", head), ("{{BASE}}", base), ("{{ROUNDS}}", str(rounds)), ("{{RUNS}}", str(runs))))
+    text = fill(template, with_runs((("{{PR}}", str(pr)), ("{{COMMIT}}", head), ("{{BASE}}", base), ("{{ROUNDS}}", str(rounds))), "{{RUNS}}", runs))
     need(text.count("{{DIFF}}") == 1 and "{{" not in text.replace("{{DIFF}}", ""), "a marker was left in the request")
     return text.replace("{{DIFF}}", diff)
 
 
-def review_block(kind, head, text, pr, why=None):
+def review_block(kind, head, text, pr, why=None, by_api=True):
     """One entry of SUAS REVISÕES: a review this reviewer wrote, pasted as published. kind is completa, conferencia or
-    focal; why, when given, is why that run did not count (RA (c))."""
+    focal; why, when given, is why that run did not count (RA (c)); by_api is False for a review of the same reviewer
+    written outside the API (the Codex with the same model, RA (b), or the owner's computer, DC (e)). A complete review
+    written outside the API has no fixed closing lines: it is pasted as published, and the entry says so (#5569 A6). A
+    conference has the form of DC (g) on either path, so it is always checked against its first line and its closing
+    lines (#5569 A8)."""
     names = {"completa": "Revisão completa", "conferencia": "Conferência", "focal": "Revisão focal"}
     need(kind in names, f"a review is completa, conferencia or focal, not {kind!r}")
     need_ids(head, pr=pr)
     need(text.strip(), "an empty review")
+    need(type(by_api) is bool, "by_api is True or False")
+    # The reason a run did not count is one line of text, so the entry's first line stays one line (#5569 A2).
+    need(why is None or (isinstance(why, str) and why.strip() and not re.search(r"[\r\n]", why)), "why a run did not count is one line of text")
     # A run that did not count is pasted whole, whatever its form (RA (c)), and so is a focal review (DC (e)), which may
-    # have no closing lines; a review or conference that counted has its verdict.
-    need(why or kind == "focal" or re.search(r"(?m)^VEREDITO: (READY|CHANGES|CONFERIR)\r?$", text), "a review that counted has its closing verdict")
+    # have no closing lines. A complete review or a conference that counted is read by its closing lines, never by a
+    # verdict quoted above them, and ends in READY or CHANGES: one that ends in CONFERIR did not count (#5569 A2).
+    if why is None and by_api and kind == "completa":
+        form, verdict, _ = full_check(text)
+        need(form == "ok" and verdict in ("READY", "CHANGES"), "a complete review that counted ends in READY or CHANGES, in form")
+    # A focal review by API does not count yet (RA (a)), so it enters only as a run that did not count, with the reason,
+    # never as a later review that moves the reviewed head (#5570 A1).
+    need(not (kind == "focal" and by_api and why is None), "a focal review by API does not count (RA (a)): give why")
+    if why is None and kind == "conferencia":
+        need(conf_check(text, first_line(pr, head))[0] == "ok", "a conference that counted is in the form of DC (g), for this PR and head")
     mark = f" Esta execução não contou: {why}." if why else ""
-    return f"{names[kind]} do PR #{pr}, feita por você no head {head}.{mark} Como foi escrita:\n\n" + text
+    where = "" if by_api else ", fora da API"
+    return f"{names[kind]} do PR #{pr}, feita por você no head {head}{where}.{mark} Como foi escrita:\n\n" + text
 
 
 def first_line(pr, head):
@@ -847,13 +875,16 @@ def check_conference_template(text, pr, head, rounds):
 
 
 def conference_request(template, pr, head, reviewed, base, rounds, runs, reviews, answer, prdiff, fixdiff):
-    """The conference's request: the text of RA (e) with its markers filled and its four blocks pasted as written."""
-    need_ids(head, reviewed, base, pr=pr, rounds=rounds, runs=runs)
-    need(reviews, "a conference needs this reviewer's earlier reviews")
-    need(prdiff.strip(), "empty diff from the base to the reviewed head")
+    """The conference's request: the text of RA (c), or of RA (e) with runs, with its markers filled and its four blocks
+    pasted as written. reviews is a list of review_block entries, never one text (#5569 A4)."""
+    need_ids(head, reviewed, base, pr=pr, rounds=rounds)
+    need(isinstance(reviews, (list, tuple)) and reviews and all(isinstance(r, str) and r.strip() for r in reviews),
+         "a conference needs this reviewer's earlier reviews, as a list of entries")
+    # The reviewed head may hold no change from the base (a correction that undid the PR): it is said so (#5569 A3).
+    if not prdiff.strip(): prdiff = "vazio: o head revisado não muda nenhum arquivo da base"
     if not fixdiff.strip(): fixdiff = "vazio: o autor não mudou nenhum arquivo"
-    text = fill(template, (("@@PR@@", str(pr)), ("@@HEAD_REVISADO@@", reviewed), ("@@HEAD@@", head), ("@@BASE@@", base),
-                           ("@@ROUNDS@@", str(rounds)), ("@@RUNS@@", str(runs))))
+    text = fill(template, with_runs((("@@PR@@", str(pr)), ("@@HEAD_REVISADO@@", reviewed), ("@@HEAD@@", head), ("@@BASE@@", base),
+                                     ("@@ROUNDS@@", str(rounds))), "@@RUNS@@", runs))
     check_conference_template(text, pr, head, rounds)
     # Only the line break that ends a diff is left out, so the block ends cleanly; the rest is kept as written.
     blocks = {"@@REVISOES@@": "\n\n".join(reviews), "@@RESPOSTA@@": answer, "@@PRDIFF@@": prdiff.rstrip("\n"), "@@FIXDIFF@@": fixdiff.rstrip("\n")}

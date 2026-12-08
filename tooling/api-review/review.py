@@ -1191,7 +1191,7 @@ def read_stream(reply, r):
     is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
-    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_type": {}, "block_ids": {}, "last_block": {},
+    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {},
           "size": 0, "meta": 0, "held": {}}
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
@@ -1399,58 +1399,34 @@ def choices(d, r, st):
 
 
 def reasoning_block(rd, st):
-    """A piece of a reasoning block (its text, its summary or the provider's opaque data), joined to the block it
-    belongs to. A piece with an id goes to the block that id began; the id names one block, under one index and one
-    type, and a piece of it under another is refused. Otherwise the pieces of one block share its index and its type: a
-    piece with the index and no type goes to the block its index last began, and a piece with a type not seen at its
-    index names that block if it has no type yet, or begins a block. A block that already has an id is never joined by a
-    piece with another id, which begins a block; a block with no id yet takes the id of the first piece that brings one,
-    since a block's id may arrive after its first pieces. Only a block that begins sets the block its index last began,
-    so a later piece of an earlier block, by its id or its type, never moves the index back to it. The blocks are kept
-    in the order they began. The index is a whole number and the type and the id are text, or absent; text, summary and
-    data arrive in pieces, joined in order and checked at the end (whole_unicode); every other field replaces its
-    earlier value (put). A field sent as null is skipped. Every field is counted before it is kept, and each block
-    begun, with its index. A block begun keeps its index first, then its type and its id, before it is found by them,
-    and is found by them only from then on; a type a block takes late, by its id, is found under the block's own index,
-    and only if no block begun after it holds that index and type. A block begun of which nothing was kept is not kept,
-    and gives back what it reserved of the cap."""
+    """A piece of a reasoning block (its text, its summary or the provider's opaque data), joined to the block its index
+    began: the pieces of one block share its index, and the blocks are kept in the order they began. A piece whose
+    fields are all null brings nothing and is skipped, with nothing counted. A piece with no index, or with a type or an
+    id other than the one its block already has, is refused, never placed by a guess: each block comes under its own
+    index. The index is a whole number and the type and the id are text, checked for Unicode when they arrive; text,
+    summary and data arrive in pieces, joined in order and checked at the end (whole_unicode); every other field
+    replaces its earlier value (put). A field sent as null is skipped. Each block begun, with its index, and every
+    field are counted before they are kept."""
     if not isinstance(rd, dict): raise Transient("a reasoning block of the reply is not a JSON object")
+    if all(v is None for v in rd.values()): return
     idx, kind, rid = rd.get("index"), piece(rd, "type", str), piece(rd, "id", str)
-    if idx is not None and type(idx) is not int: raise Transient("the index of a reasoning block is not a whole number")
+    if type(idx) is not int: raise Transient("a piece of a reasoning block has no index, or one that is not a whole number")
     if kind is not None: whole(kind, "reasoning block's type")
     if rid is not None: whole(rid, "reasoning block's id")
     for k in TEXT_FIELDS:
         if rd.get(k) is not None and not isinstance(rd[k], str): raise Transient(f"the {k} of a reasoning block is not text")
-    slot = st["block_ids"].get(rid) if rid is not None else None
-    if slot is not None:
-        if idx is not None and slot.get("index") != idx:
-            raise Transient(f"a piece of the reasoning block {dumped(rid[:40])} comes under an index other than the one it began with")
-        if kind is not None and slot.get("type", kind) != kind:
-            raise Transient(f"a piece of the reasoning block {dumped(rid[:40])} comes with a type other than the one it began with")
+    slot = st["by_block"].get(idx)
+    if slot is None:
+        count(st, NEW_PART + idx.bit_length() // 8); slot = {"index": idx}
+        st["by_block"][idx] = slot; st["blocks"].append(slot)
     else:
-        last = st["last_block"].get(idx)
-        slot = last if kind is None else st["by_type"].get((idx, kind))
-        if slot is None and kind is not None and last is not None and "type" not in last: slot = last
-        if slot is not None and rid is not None and "id" in slot: slot = None
-    new, begun = slot is None, NEW_PART + (idx.bit_length() // 8 if idx is not None else 0)
-    if new: count(st, begun); slot = {}
-    try:
-        # The block's own index, kept first, so it is never found by its id or its type without it; its type is found
-        # under that index, and a type it takes late never takes the place of a block begun after it.
-        if new and idx is not None: put(st, slot, "index", idx)
-        if kind is not None and "type" not in slot:
-            put(st, slot, "type", kind)
-            if new: st["by_type"][(idx, kind)] = slot
-            else: st["by_type"].setdefault((slot.get("index"), kind), slot)
-        if rid is not None and "id" not in slot: put(st, slot, "id", rid); st["block_ids"][rid] = slot
-        for k, v in rd.items():
-            if v is None or k in ("index", "type", "id"): continue
-            if k in TEXT_FIELDS: count(st, len(v)); slot.setdefault(k, []).append(v)
-            else: put(st, slot, k, v)
-    finally:
-        # A block begun of which nothing was kept is not kept, and gives back what it reserved of the cap.
-        if new and slot: st["blocks"].append(slot); st["last_block"][idx] = slot
-        elif new: st["size"] -= begun
+        for k, v, name in (("type", kind, "a type"), ("id", rid, "an id")):
+            if v is not None and slot.get(k, v) != v:
+                raise Transient(f"a piece of the reasoning block at index {idx} comes with {name} other than its block's")
+    for k, v in rd.items():
+        if v is None or k == "index": continue
+        if k in TEXT_FIELDS: count(st, len(v)); slot.setdefault(k, []).append(v)
+        else: put(st, slot, k, v)
 
 
 def tool_call(tc, st):

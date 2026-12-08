@@ -1242,35 +1242,49 @@ check("a line that is not a data line is skipped, and the first one is kept",
 # Calls and reasoning sent empty, or as null, are read as none (#5578 A2, GPT-6.1 Terra 2 = Gemini 4 Neon 2).
 check("a reply that sends its calls and its reasoning empty is read",
       parse([ev(choices=[{"delta": {"content": "ok", "tool_calls": [], "reasoning_details": None, "reasoning": None}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["text"], "ok")
-# A reasoning field sent as null is skipped; blocks of different types under one index stay apart; a piece with no type
-# goes to the block its index last began (#5571 A7, Gemini 4 Neon 3; A15, GPT-6.1 Terra N8; A19, GPT-6.1 Terra N20 and
-# Gemini 4 Neon N3).
+# A reasoning field sent as null is skipped; the pieces of one block share its index, and the blocks are kept in the
+# order they began (#5571 A7, Gemini 4 Neon 3; A15, GPT-6.1 Terra N8; A19, GPT-6.1 Terra N20 and Gemini 4 Neon N3).
 def reasoning_of(*rds):
     return parse([ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]) for rd in rds] + [ev(id="g", choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["reasoning"]
-check("a null text in a reasoning block neither breaks the reading nor erases the text; two types under one index are two blocks, in arrival order",
+check("a null text in a reasoning block neither breaks the reading nor erases the text; the pieces of each index are one block, kept in the order the blocks began",
       (reasoning_of({"type": "reasoning.text", "index": 0, "text": None}, {"type": "reasoning.text", "index": 0, "text": "hello"}),
        reasoning_of({"type": "reasoning.text", "index": 0, "text": "hello"}, {"type": "reasoning.text", "index": 0, "text": None}),
-       reasoning_of({"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"})),
+       reasoning_of({"type": "reasoning.summary", "index": 1, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"},
+                    {"index": 1, "summary": "t"}, {"type": "reasoning.encrypted", "index": 0, "data": "e"})),
       ([{"type": "reasoning.text", "index": 0, "text": "hello"}], [{"type": "reasoning.text", "index": 0, "text": "hello"}],
-       [{"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}]))
+       [{"type": "reasoning.summary", "index": 1, "summary": "st"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}]))
 check("a reasoning block that is not an object, a text that is not text, an index that is not a whole number and a type that is not text are refused",
       [stream_error_named([ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]), DONE])
        for rd in ("text", {"type": "reasoning.text", "index": 0, "text": 5}, {"type": "reasoning.encrypted", "index": 0, "data": ["d"]}, {"index": True, "text": "a"}, {"index": [0], "text": "a"}, {"type": 1, "text": "a"})]
       + [stream_error_named([ev(id="g", choices=[{"delta": {"reasoning": 5}}]), DONE])],
       ["Transient: a reasoning block of the reply is not a JSON object", "Transient: the text of a reasoning block is not text", "Transient: the data of a reasoning block is not text",
-       "Transient: the index of a reasoning block is not a whole number", "Transient: the index of a reasoning block is not a whole number", "Transient: the reply's type is not a str",
-       "Transient: the reply's reasoning is not a str"])
-check("a reasoning piece with the index and no type joins the block its index last began",
-      reasoning_of({"type": "reasoning.text", "index": 0, "text": "hel"}, {"index": 0, "text": "lo"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}, {"index": 0, "data": "e"}),
-      [{"type": "reasoning.text", "index": 0, "text": "hello"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}])
-check("a block whose type comes after its first piece is one block, and a later piece of an earlier type goes back to that block",
-      reasoning_of({"index": 0, "text": "hel"}, {"type": "reasoning.text", "index": 0, "text": "lo"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"},
-                   {"type": "reasoning.text", "index": 0, "text": "!"}),
-      [{"index": 0, "text": "hello!", "type": "reasoning.text"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}])
-check("a later piece of an earlier block, by its type, does not move its index back: the next piece with no type goes to the block begun last",
-      reasoning_of({"type": "reasoning.text", "index": 0, "text": "a"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"},
-                   {"type": "reasoning.text", "index": 0, "text": "b"}, {"index": 0, "data": "e"}),
-      [{"type": "reasoning.text", "index": 0, "text": "ab"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}])
+       "Transient: a piece of a reasoning block has no index, or one that is not a whole number", "Transient: a piece of a reasoning block has no index, or one that is not a whole number",
+       "Transient: the reply's type is not a str", "Transient: the reply's reasoning is not a str"])
+check("a piece with no type and no id joins the block of its index, which keeps the type and the id that come later",
+      reasoning_of({"index": 0, "text": "hel"}, {"type": "reasoning.text", "index": 0, "id": "a", "text": "lo"}, {"index": 0, "text": "!"}),
+      [{"index": 0, "text": "hello!", "type": "reasoning.text", "id": "a"}])
+# A piece is never placed by a guess: with no index, or with a type or an id other than its block's, it is refused (the
+# design that replaces #5578's joining by type and by id: A1, A3, A6, A7 and A9 there).
+check("a piece with no index, or with a type or an id other than the one its block already has, is refused; an id that is not text is refused",
+      [stream_error_named([ev(choices=[{"delta": {"reasoning_details": list(rds)}}]), DONE]) for rds in (
+          ({"type": "reasoning.text", "text": "x"},),
+          ({"type": "reasoning.text", "id": "a", "index": 0, "text": "x"}, {"id": "a", "text": "y"}),
+          ({"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}),
+          ({"type": "t", "id": "a", "index": 0, "text": "x"}, {"id": "b", "index": 0, "text": "y"}),
+          ({"type": "t", "id": 7, "index": 0, "text": "x"},))],
+      ["Transient: a piece of a reasoning block has no index, or one that is not a whole number",
+       "Transient: a piece of a reasoning block has no index, or one that is not a whole number",
+       "Transient: a piece of the reasoning block at index 0 comes with a type other than its block's",
+       "Transient: a piece of the reasoning block at index 0 comes with an id other than its block's",
+       "Transient: the reply's id is not a str"])
+# A piece whose fields are all null brings nothing and reserves nothing of the cap, also near it (#5578 A8, GPT-6.1
+# Terra N5).
+check("pieces whose fields are all null are skipped: 20,001 of them keep nothing and do not pass the cap, and one still passes next to it",
+      (reasoning_of(*[{}] * 20_001), reasoning_of(*[{"index": None, "text": None}] * 3),
+       (lambda r: (len(r["text"]), r["reasoning"]))(parse([ev(id="g", choices=[{"delta": {"content": "x" * (review.MAX_REPLY_CHARS - 50)}}]),
+                                                           ev(id="g", choices=[{"delta": {"reasoning_details": [{}, {"index": None}]}}]),
+                                                           ev(id="g", choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE]))),
+      ([], [], (review.MAX_REPLY_CHARS - 50, [])))
 # The text, the summary and the data of a block, and the reasoning's text, are valid Unicode once their pieces are
 # joined, so a character escaped in two halves across two pieces is read whole; with an error, half of one goes as
 # U+FFFD. The type is checked when it arrives.
@@ -1854,76 +1868,16 @@ check("1,100 reasoning blocks begun at indexes of 4,300 digits pass the cap by t
       (stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": big_index + i, "text": "a"} for i in range(k, k + 275)]}}]) for k in range(0, 1100, 275)] + [DONE]),
        len(reasoning_of(*[{"index": i, "text": "a"} for i in range(1100)]))),
       (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", 1100))
-# The findings of #5578's full reviews (8e5f41a53a).
-# Blocks with different ids are never joined: a piece with an id goes to the block that id began, also when pieces of
-# two blocks with no index alternate; an id names one block, under one index and one type (#5578 A1, GPT-6.1 Terra 1).
-check("two blocks with no index and different ids stay apart, also when their pieces alternate, and a piece with no id joins the last block begun",
-      (reasoning_of({"type": "reasoning.text", "id": "a", "text": "first"}, {"type": "reasoning.text", "id": "b", "text": "second"}),
-       reasoning_of({"type": "reasoning.text", "id": "a", "text": "a1"}, {"type": "reasoning.text", "id": "b", "text": "b1"},
-                    {"type": "reasoning.text", "id": "a", "text": "a2"}, {"type": "reasoning.text", "text": "b2"})),
-      ([{"type": "reasoning.text", "id": "a", "text": "first"}, {"type": "reasoning.text", "id": "b", "text": "second"}],
-       [{"type": "reasoning.text", "id": "a", "text": "a1a2"}, {"type": "reasoning.text", "id": "b", "text": "b1b2"}]))
-check("a piece of a block, by its id, under another index or with another type is refused; an id that is not text is refused",
-      [stream_error_named([ev(choices=[{"delta": {"reasoning_details": [first, then]}}]), DONE]) for first, then in (
-          ({"type": "t", "id": "a", "index": 0, "text": "x"}, {"id": "a", "index": 1, "text": "y"}),
-          ({"type": "t", "id": "a", "index": 0, "text": "x"}, {"type": "u", "id": "a", "index": 0, "text": "y"}),
-          ({"type": "t", "id": 7, "text": "x"}, {"text": "y"}))],
-      ['Transient: a piece of the reasoning block "a" comes under an index other than the one it began with',
-       'Transient: a piece of the reasoning block "a" comes with a type other than the one it began with',
-       "Transient: the reply's id is not a str"])
-# The type and the id are counted and kept in the block before the block is found by them, and a block begun is kept
-# only once something of it was: what goes with an error is never a block of two types, nor an empty one, and nothing
-# uncounted is held (#5578 A3, Gemini 4 Neon 1).
-seen_types = []
-real_block = review.reasoning_block
-def watched(rd, st):
-    try: real_block(rd, st)
-    finally: seen_types.append(sum(len(k[1]) for k in st["by_type"]))
-review.reasoning_block = watched
-try: giant = stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "t" * 2_000_000}]}}]), DONE])
-finally: review.reasoning_block = real_block
-check("a type that would pass the cap is refused before anything is found by it", (giant, seen_types), (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", [0]))
 def reasoning_partial(*events):
     try: parse(list(events)); return None
     except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["reasoning"])
-check("a block takes its type before it is found by it, so two types never meet in one block, also when a field fails after the type",
-      (reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "text": "hello"}]}}]),
-                         ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "bad": "\ud800", "type": "reasoning.text"}]}}]),
-                         ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
-                            choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.encrypted", "data": "enc"}, {"index": 0, "type": "reasoning.text", "text": " world"}]}}])),
-       reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "index": 0, "type": "reasoning.text"}]}}]), DONE)),
-      (("Permanent", [{"index": 0, "text": "hello world", "type": "reasoning.text"}, {"type": "reasoning.encrypted", "index": 0, "data": "enc"}]),
-       ("Transient", [{"index": 0, "type": "reasoning.text"}])))
-check("a block begun whose first field fails, with nothing of it kept, is not kept as an empty block",
-      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "text": "x"}]}}]), DONE), ("Transient", []))
-# A block with no id yet takes the id of the first piece that brings one, as the docstring and the README say; a block
-# that has an id is never joined by a piece with another (#5578 A4 and A5, MiniMax M3.1 Flash N10 and N11, in #5579).
-check("a block with no id takes the id that comes after its first piece, and a piece with another id then begins a block",
-      reasoning_of({"type": "reasoning.text", "index": 0, "text": "A"}, {"type": "reasoning.text", "index": 0, "id": "b", "text": "B"},
-                   {"type": "reasoning.text", "index": 0, "id": "c", "text": "C"}),
-      [{"type": "reasoning.text", "index": 0, "text": "AB", "id": "b"}, {"type": "reasoning.text", "id": "c", "index": 0, "text": "C"}])
-# The findings of #5578's first conferences (84b9ec6b7f).
-# A type a block takes by its id is found under the block's own index, never under the piece's, and never takes the
-# place of a block begun after it (#5578 A6: GPT-6.1 Terra N3 = Gemini 4 Neon N1).
-check("a type taken by id goes under the block's index: a later piece with that index and type joins it, and a piece with no index does not",
-      (reasoning_of({"id": "a", "index": 0, "text": "first"}, {"id": "a", "type": "reasoning.text"}, {"index": 0, "type": "reasoning.text", "text": " second"}),
-       reasoning_of({"id": "a", "index": 0, "text": "hello"}, {"id": "a", "type": "reasoning.text", "text": " world"}, {"type": "reasoning.text", "text": "other"})),
-      ([{"id": "a", "index": 0, "text": "first second", "type": "reasoning.text"}],
-       [{"id": "a", "index": 0, "text": "hello world", "type": "reasoning.text"}, {"type": "reasoning.text", "text": "other"}]))
-check("a type an earlier block takes late does not move its index and type back from a block begun after it",
-      reasoning_of({"id": "a", "index": 0, "text": "A"}, {"index": 0, "type": "reasoning.text", "id": "b", "text": "B"},
-                   {"id": "a", "type": "reasoning.text", "text": "a"}, {"index": 0, "type": "reasoning.text", "text": "b"}),
-      [{"id": "a", "index": 0, "text": "Aa", "type": "reasoning.text"}, {"index": 0, "type": "reasoning.text", "id": "b", "text": "Bb"}])
-# A block's index is kept before it can be found by its id or its type, so the continuation of the block, with its own
-# index, is never refused as another index (#5578 A7: GPT-6.1 Terra N4 = Gemini 4 Neon N2).
-check("after a field fails before the index in a block's first piece, its continuation in the error event, with the same id and index, is kept",
+# A block begun keeps its index before any other field, so a piece whose field fails keeps the block's place, and its
+# continuation in the error event joins it (#5578 A7, GPT-6.1 Terra N4 = Gemini 4 Neon N2).
+check("after a field fails in a block's first piece, its continuation in the error event, with the same index, is kept, and a later block too",
       reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "index": 0, "type": "reasoning.text", "id": "a"}]}}]),
                         ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
                            choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.text", "id": "a", "text": " world"}, {"index": 1, "type": "t", "text": "next"}]}}])),
       ("Permanent", [{"index": 0, "type": "reasoning.text", "id": "a", "text": " world"}, {"index": 1, "type": "t", "text": "next"}]))
-# A block begun of which nothing is kept gives back what it reserved of the cap (#5578 A8, GPT-6.1 Terra N5).
-check("20,001 empty reasoning blocks keep nothing and do not pass the cap",
-      reasoning_of(*[{}] * 20_001), [])
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

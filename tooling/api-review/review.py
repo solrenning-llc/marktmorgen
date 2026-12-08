@@ -962,9 +962,10 @@ LOOKUPS = threading.BoundedSemaphore(8)   # address lookups that may still be ru
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is never followed: it would send the call, as a GET without its body, to another address. Its 3xx is
-    raised as the HTTPError it is, and the deadline of the call is never started again on another connection (#5584 A1).
-    Its Location is never read, so one that cannot be parsed raises nothing of its own (#5579 A2, Gemini 4 Neon 1)."""
+    """A redirect is never followed: on another connection the deadline of the call would start again (#5584 A1), and a
+    301, 302 or 303 would also send the call as a GET without its body (#5584 A11). Its 3xx is raised as the HTTPError
+    it is. Its Location is never read, so one that cannot be parsed raises nothing of its own (#5579 A2, Gemini 4 Neon
+    1)."""
     def redirect_request(self, req, fp, code, msg, headers, newurl): return None
     def http_error_302(self, req, fp, code, msg, headers): return None
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
@@ -1020,9 +1021,8 @@ class EndSocket(socket.socket):
 class EndReads:
     """The socket of a connection once it is made (over TLS, for the API), whose every send and every read waits only
     the time left before the call's end, so the request, the headers, an error's body and the stream all end by then
-    however slowly they go (#5579 A1, GPT-6.1 Terra 1; A4, Gemini 4 Neon N2). The end bounds every wait on the network:
-    bytes that had already arrived, kept in a reader's buffer, may still be read after it (#5584 A2). Everything else,
-    makefile included, is the socket's own."""
+    however slowly they go (#5579 A1, GPT-6.1 Terra 1; A4, Gemini 4 Neon N2). Its makefile is the socket's own, in
+    every mode (#5584 A10), in an EndFile; everything else is the socket's own too."""
     def __init__(self, sock, end): self._sock, self._end = sock, end
     def left(self): self._sock.settimeout(time_left(self._end))
     def send(self, data, flags=0): self.left(); return self._sock.send(data, flags)
@@ -1031,13 +1031,32 @@ class EndReads:
         while len(view): view = view[self.send(view, flags):]   # each part with the time then left, not a new timeout
     def recv_into(self, buffer, nbytes=0, flags=0): self.left(); return self._sock.recv_into(buffer, nbytes, flags)
     def recv(self, bufsize, flags=0): self.left(); return self._sock.recv(bufsize, flags)
-    makefile = socket.socket.makefile   # the socket's own, every mode, over this object's sends and reads (#5584 A10)
+    def makefile(self, *args, **kw): return EndFile(socket.socket.makefile(self, *args, **kw), self._end)
     @property
     def _io_refs(self): return self._sock._io_refs
     @_io_refs.setter
     def _io_refs(self, refs): self._sock._io_refs = refs
     def _decref_socketios(self): self._sock._decref_socketios()
     def __getattr__(self, name): return getattr(self._sock, name)
+
+
+class EndFile:
+    """A file made over EndReads, every read and write of which checks the call's end first: past it, nothing is
+    returned, not even bytes that had already arrived and wait in the file's buffer (#5584 A2)."""
+    def __init__(self, file, end): self._file, self._end = file, end
+    def _checked(name):
+        def checked(self, *args, **kw):
+            time_left(self._end)
+            return getattr(self._file, name)(*args, **kw)
+        return checked
+    read, read1, readinto, readinto1, readline, readlines, peek, write = map(_checked, (
+        "read", "read1", "readinto", "readinto1", "readline", "readlines", "peek", "write"))
+    del _checked
+    def __iter__(self): return self
+    def __next__(self): time_left(self._end); return next(self._file)
+    def __enter__(self): return self
+    def __exit__(self, *exc): self._file.close()
+    def __getattr__(self, name): return getattr(self._file, name)
 
 
 class Ends:

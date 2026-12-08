@@ -2040,10 +2040,10 @@ check("a slow lookup, ten addresses that never answer and a send that the server
       (connect_timed(look_seconds=4), connect_timed(addresses=ten), connect_timed(send=64 << 20)),
       (("TimeoutError", True), ("TimeoutError", True), ("TimeoutError", True)))
 no_family = 9999   # a family no kernel has: its socket cannot be made, as an IPv6 one where IPv6 is off
-check("an address whose socket cannot be made is passed over for the next one",
+check("an address whose socket cannot be made is passed over for the next one",   # only the outcome: no timing (#5584 A6)
       connect_timed(addresses=lambda port: [(no_family, socket_.SOCK_STREAM, 6, "", ("::1", port)),
-                                            (socket_.AF_INET, socket_.SOCK_STREAM, 6, "", ("127.0.0.1", port))]),
-      ("sent", False))
+                                            (socket_.AF_INET, socket_.SOCK_STREAM, 6, "", ("127.0.0.1", port))])[0],
+      "sent")
 check("past the end, no other address is tried: the error is the deadline's, not the next address's (#5584 A8)",
       connect_timed(addresses=lambda port: [(socket_.AF_INET, socket_.SOCK_STREAM, 6, "", ("127.0.0.1", 9)),
                                             (no_family, socket_.SOCK_STREAM, 6, "", ("::1", port))]),
@@ -2131,7 +2131,7 @@ def reads_files():
         live, past = review.EndReads(a, time_.monotonic() + 5), review.EndReads(a, time_.monotonic() - 1)
         refs = a._io_refs
         text, raw = live.makefile("r", encoding="utf-8"), live.makefile("rb", 0)
-        outs = [type(text).__name__, text.readline(), type(raw).__name__, a._io_refs - refs]
+        outs = [type(text).__name__, type(text._file).__name__, text.readline(), type(raw._file).__name__, a._io_refs - refs]
         text.close(); raw.close()
         outs.append(a._io_refs - refs)
         for mode in ("br", "w", "rwb"):
@@ -2145,7 +2145,23 @@ def reads_files():
             except OSError: pass
         return outs
 check("EndReads.makefile is the socket's own in every mode, and the call's end applies to what it reads and writes"
-      " (#5584 A10)", reads_files(), ["TextIOWrapper", "hello\n", "SocketIO", 2, 0, "TimeoutError", "TimeoutError", "TimeoutError"])
+      " (#5584 A10)", reads_files(), ["EndFile", "TextIOWrapper", "hello\n", "SocketIO", 2, 0, "TimeoutError", "TimeoutError", "TimeoutError"])
+def buffered_late():
+    """Two lines arrive at once; the first is read before the end, the second, already in the buffer, after it."""
+    a, b = socket_.socketpair()
+    with a, b:
+        b.sendall(b"one\ntwo\n")
+        f = review.EndReads(a, time_.monotonic() + 0.3).makefile("rb")
+        first = f.readline()
+        time_.sleep(0.4)
+        outs = [first, f._file.peek()[:4]]
+        for read in (f.readline, f.read1, lambda: next(f), f.peek):
+            try: outs.append(read())
+            except Exception as e: outs.append(type(e).__name__)
+        f.close()
+        return outs
+check("past the end, nothing is read, not even bytes already in the file's buffer (#5584 A2)", buffered_late(),
+      [b"one\n", b"two\n", "TimeoutError", "TimeoutError", "TimeoutError", "TimeoutError"])
 # A 3xx is never followed, so the deadline never starts again on another connection, and a Location that cannot be
 # parsed raises nothing of its own (#5579 A2, Gemini 4 Neon 1; #5584 A1).
 def moved(code, header, follow=False):

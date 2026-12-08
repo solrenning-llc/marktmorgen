@@ -1428,11 +1428,12 @@ def tool_call(tc, st):
     """A piece of a tool call, joined to the call it belongs to. A piece with an id seen before goes to that call; one
     with a new id starts a call, or names the call its index began without an id; one with no id goes to the call its
     index last started, or, with no index either, to the last call. Only a call that starts sets what its index points
-    to, so a later piece of an earlier call, by its id, never moves the index back to it, nor binds a new index to it.
-    Only function calls are asked: a call of another type, or one that carries another type's content, is refused,
-    never read as an empty function call. The id arrives whole in one piece and is checked for Unicode when it arrives;
-    the name and the arguments arrive in pieces, joined in order and checked at the end (whole_unicode). Every field
-    kept, and each call begun, with its index, is counted."""
+    to, so a later piece of an earlier call, by its id, never moves the index back to it; one under another index than
+    the one its call began with is refused, never read by a guess. Only function calls are asked: a call of another
+    type, or one that carries another type's content, is refused, never read as an empty function call. The id arrives
+    whole in one piece and is checked for Unicode when it arrives; the name and the arguments arrive in pieces, joined
+    in order and checked at the end (whole_unicode). Every field kept, and each call begun, with its index, is
+    counted."""
     if not isinstance(tc, dict): raise Transient("a tool call of the reply is not a JSON object")
     cid, idx, kind = piece(tc, "id", str), tc.get("index"), piece(tc, "type", str)
     if idx is not None and type(idx) is not int: raise Transient("the index of a tool call is not a whole number")
@@ -1443,7 +1444,12 @@ def tool_call(tc, st):
     if cid: whole(cid, "tool call's id")
     slots, order, by_index, by_id = st["slots"], st["order"], st["by_index"], st["by_id"]
     key = None
-    if cid and cid in by_id: key = by_id[cid]
+    if cid and cid in by_id:
+        key = by_id[cid]
+        # A piece of a call, by its id, under an index other than the one the call began with cannot be placed: the pieces
+        # that follow under either index would be read as one call or as two by a guess, so it is refused.
+        if idx is not None and idx != slots[key]["index"]:
+            raise Transient(f"a piece of the tool call {dumped(cid[:40])} comes under an index other than the one it began with")
     elif cid:
         near = by_index.get(idx) if idx is not None else None
         if near is not None and not slots[near]["id"]: key = near
@@ -1451,7 +1457,7 @@ def tool_call(tc, st):
     elif order: key = order[-1]
     if key is None:
         count(st, NEW_PART + (idx.bit_length() // 8 if idx is not None else 0)); key = len(order)
-        slots[key] = {"id": "", "name": [], "args": []}
+        slots[key] = {"id": "", "index": idx, "name": [], "args": []}
         order.append(key)
         if idx is not None: by_index[idx] = key
     slot = slots[key]

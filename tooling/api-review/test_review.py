@@ -2045,6 +2045,45 @@ check("a lookup whose thread cannot start fails as an OSError, and one whose thr
       " neither keeps a place, however many fail (#5585 A1, A3)", (thread_refused("start"), thread_refused("made")),
       ((["OSError: the lookup of the address could not start: can't start new thread"], 8, True),
        (["MemoryError: no memory for the thread's lock"], 8, True)))
+def interrupted_start():
+    """Eight lookups (as many as LOOKUPS) whose start is interrupted (KeyboardInterrupt) just after the thread was
+    launched, each lookup taking 10 ms: what each raised, the errors the threads raised once all of them have ended
+    (0.5 s later), and how many places are free then (#5585 A5)."""
+    lookups_free()
+    class Interrupted(threading_.Thread):
+        def start(self): super().start(); raise KeyboardInterrupt
+    errors, real_hook, real_look = [], threading_.excepthook, socket_.getaddrinfo
+    threading_.excepthook = lambda args: errors.append(args.exc_type.__name__)
+    socket_.getaddrinfo = lambda *a, **kw: time_.sleep(0.01) or real_look(*a, **kw)
+    real, review.threading.Thread = review.threading.Thread, Interrupted
+    outs = []
+    try:
+        for _ in range(review.LOOKUPS._initial_value):
+            try: review.resolve("127.0.0.1", 80, time_.monotonic() + 1); outs.append("found")
+            except BaseException as e: outs.append(type(e).__name__)
+    finally: review.threading.Thread = real
+    time_.sleep(0.5)
+    free = lookups_free()
+    socket_.getaddrinfo, threading_.excepthook = real_look, real_hook
+    return sorted(set(outs)), errors, free
+check("a start interrupted after the thread was launched gives the place back once, never twice (#5585 A5)",
+      interrupted_start(), (["KeyboardInterrupt"], [], 8))
+def full_and_no_memory():
+    """Every place taken, and no memory to make a thread: the lookup is refused as one too many (#5585 A6)."""
+    lookups_free()
+    class NoMemory(threading_.Thread):
+        def __init__(self, *a, **kw): raise MemoryError("no memory for the thread's lock")
+    for _ in range(review.LOOKUPS._initial_value): review.LOOKUPS.acquire()
+    real, review.threading.Thread = review.threading.Thread, NoMemory
+    try:
+        try: review.resolve("127.0.0.1", 80, time_.monotonic() + 1); out = "found"
+        except BaseException as e: out = f"{type(e).__name__}: {e}"
+    finally:
+        review.threading.Thread = real
+        for _ in range(review.LOOKUPS._initial_value): review.LOOKUPS.release()
+    return out, lookups_free()
+check("with every place taken, a lookup is refused with OSError even when no thread could be made (#5585 A6)",
+      full_and_no_memory(), ("OSError: too many lookups of an address are still running", 8))
 def found_late():
     """A lookup found within its call's end, while the calling thread is held past it before it runs again (#5585 A2)."""
     class Held(threading_.Thread):

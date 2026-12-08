@@ -6,7 +6,7 @@ For now this file holds what the reviewer is given to read and how the reply of 
 writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history, no export
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
-parse_stream reads the text and the cost of the streamed reply of one call to the API. Reading its tool calls and
+parse_stream reads the text, the tool calls and the cost of the streamed reply of one call to the API. Reading its
 reasoning, sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in
 this same file. README.md lists what these parts guarantee and what
 they do not.
@@ -937,6 +937,7 @@ MAX_REPLY_CHARS = 2_000_000      # what is kept of the text of one reply
 MAX_META_CHARS = 1 << 16         # kept apart: the model, the provider, how it finished and the usage other than the cost
 READ_BYTES = 1 << 16            # what one read asks for, of what has already arrived
 MAX_ID_CHARS = 1000              # the call's ID, kept apart too, as the cost is: neither is ever left out for room
+NEW_PART = 100                   # counted for each tool call begun, so their number is bounded too
 
 
 class Permanent(Exception):
@@ -957,8 +958,8 @@ def parse_stream(reply):
     its lines split as they arrive (stream_lines), so no more than MAX_SSE_LINE bytes and one read is ever held of one
     line: a line longer than MAX_SSE_LINE is refused there, never read further. The reply is read as the event stream
     defines it (read_stream): an event's data lines are joined and read as one JSON object at the empty line that ends
-    it. Returns the text, the usage, the model and provider that served it, the generation ID and how it finished; tool
-    calls and reasoning (its blocks or its text) are read in the next PRs, and a reply that carries one is refused until
+    it. Returns the text, the tool calls, the usage, the model and provider that served it, the generation ID and how it
+    finished; reasoning (its blocks or its text) is read in the next PR, and a reply that carries it is refused until
     then. An error in the stream is Permanent when the same call would only repeat it (a 4xx other than 408 and 429) and
     Transient otherwise; an event that cannot be read, a failure of the reply itself (a dropped connection) and a stream
     that ends before its [DONE] are Transient too. The error carries what had arrived (partial), so the cost and the
@@ -967,14 +968,15 @@ def parse_stream(reply):
     the first error event decides instead, and the reading goes on after it in the same way, so a cost sent after it is
     kept. reached says whether the model was reached: an event brought an ID, a usage or a choice (an error event alone
     does not). Reading stops at the [DONE], and the reply is closed (when it can be) however the reading ends."""
-    r = {"text": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
+    r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
     try:
         read_stream(reply, r)
         whole_unicode(r)
     except (Permanent, Transient) as e:
-        # What goes with an error is always valid Unicode: half of a character left in its text (it could not be
-        # written) is shown as U+FFFD there. That text is never an answer.
-        r["text"] = "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in r["text"])
+        # What goes with an error is always valid Unicode: half of a character left in its text or in a tool call's
+        # name or arguments (it could not be written) is shown as U+FFFD there. That text is never an answer.
+        r["text"] = mended(r["text"])
+        for c in r["calls"]: c["name"], c["args"] = mended(c["name"]), mended(c["args"])
         e.partial = r
         raise
     finally:
@@ -993,11 +995,17 @@ def joined(parts):
     return "".join(parts).encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
 
 
+def mended(text):
+    """A text with each half of a character (a lone surrogate) shown as U+FFFD, so it can be written."""
+    return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in text)
+
+
 def whole_unicode(r):
-    """A reply whose text keeps half of a character (a lone surrogate, which JSON can carry and UTF-8 cannot), once its
-    pieces are joined, is refused: it could not be written, published or hashed."""
-    try: r["text"].encode("utf-8")
-    except UnicodeEncodeError: raise Transient("the reply's text carries half of a character, which is not valid Unicode") from None
+    """A reply whose text, or a tool call's name or arguments, keeps half of a character (a lone surrogate, which JSON
+    can carry and UTF-8 cannot), once its pieces are joined, is refused: it could not be written, published or hashed."""
+    for what, v in [("text", r["text"])] + [(f"tool call's {k}", c[k]) for c in r["calls"] for k in ("name", "args")]:
+        try: v.encode("utf-8")
+        except UnicodeEncodeError: raise Transient(f"the reply's {what} carries half of a character, which is not valid Unicode") from None
 
 
 def whole(v, name):
@@ -1175,7 +1183,7 @@ def read_stream(reply, r):
     is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
-    st = {"text": [], "size": 0, "meta": 0, "held": {}}
+    st = {"text": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "size": 0, "meta": 0, "held": {}}
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
@@ -1296,6 +1304,7 @@ def read_stream(reply, r):
             values.append(value)
     finally:
         r["text"] = joined(st["text"])
+        r["calls"] = [{"id": c["id"], "name": joined(c["name"]), "args": joined(c["args"])} for c in (st["slots"][k] for k in st["order"])]
 
 
 def salvage(d, r, st):
@@ -1356,7 +1365,7 @@ def usage(d, r, st, cost_only=False):
 
 
 def choices(d, r, st):
-    """The choices of an event: how the reply finished and its text."""
+    """The choices of an event: how the reply finished, its text and its tool calls."""
     chs = piece(d, "choices", list) or []
     # One choice is asked: a reply with another, in the same event or by its index, would mix its text into the first's,
     # so it is refused.
@@ -1370,7 +1379,50 @@ def choices(d, r, st):
         delta = piece(ch, "delta", dict) or {}
         text = piece(delta, "content", str) or ""
         if text: count(st, len(text)); st["text"].append(text)
-        # Tool calls and reasoning blocks are read in the next PRs: until then a reply that carries one is refused,
-        # never read without it.
-        for name in ("tool_calls", "reasoning_details", "reasoning"):
+        # Reasoning is read in the next PR: until then a reply that carries it, as blocks or as text, is refused, never
+        # read without it.
+        for name in ("reasoning_details", "reasoning"):
             if delta.get(name): raise Transient(f"the reply carries {name}, which this version does not read yet")
+        for tc in piece(delta, "tool_calls", list) or []: tool_call(tc, st)
+
+
+def tool_call(tc, st):
+    """A piece of a tool call, joined to the call it belongs to. A piece with an id seen before goes to that call; one
+    with a new id starts a call, or names the call its index began without an id; one with no id goes to the call its
+    index last started, or, with no index either, to the last call. Only a call that starts sets what its index points
+    to, so a later piece of an earlier call, by its id, never moves the index back to it; one under another index than
+    the one its call began with is refused, never read by a guess. Only function calls are asked: a call of another
+    type, or one that carries another type's content, is refused, never read as an empty function call. The id arrives
+    whole in one piece and is checked for Unicode when it arrives; the name and the arguments arrive in pieces, joined
+    in order and checked at the end (whole_unicode). Every field kept, and each call begun, with its index, is
+    counted."""
+    if not isinstance(tc, dict): raise Transient("a tool call of the reply is not a JSON object")
+    cid, idx, kind = piece(tc, "id", str), tc.get("index"), piece(tc, "type", str)
+    if idx is not None and type(idx) is not int: raise Transient("the index of a tool call is not a whole number")
+    if kind not in (None, "function"): raise Transient(f"the reply carries a tool call of type {dumped(kind[:40])}, and only function calls are read")
+    if tc.get("custom") is not None: raise Transient("the reply carries a tool call of type \"custom\", and only function calls are read")
+    fn = piece(tc, "function", dict) or {}
+    name, args = piece(fn, "name", str) or "", piece(fn, "arguments", str) or ""
+    if cid: whole(cid, "tool call's id")
+    slots, order, by_index, by_id = st["slots"], st["order"], st["by_index"], st["by_id"]
+    key = None
+    if cid and cid in by_id:
+        key = by_id[cid]
+        # A piece of a call, by its id, under an index other than the one the call began with cannot be placed: the pieces
+        # that follow under either index would be read as one call or as two by a guess, so it is refused.
+        if idx is not None and idx != slots[key]["index"]:
+            raise Transient(f"a piece of the tool call {dumped(cid[:40])} comes under an index other than the one it began with")
+    elif cid:
+        near = by_index.get(idx) if idx is not None else None
+        if near is not None and not slots[near]["id"]: key = near
+    elif idx is not None: key = by_index.get(idx)
+    elif order: key = order[-1]
+    if key is None:
+        count(st, NEW_PART + (idx.bit_length() // 8 if idx is not None else 0)); key = len(order)
+        slots[key] = {"id": "", "index": idx, "name": [], "args": []}
+        order.append(key)
+        if idx is not None: by_index[idx] = key
+    slot = slots[key]
+    if cid and not slot["id"]: count(st, len(cid)); slot["id"] = cid; by_id[cid] = key
+    if name: count(st, len(name)); slot["name"].append(name)
+    if args: count(st, len(args)); slot["args"].append(args)

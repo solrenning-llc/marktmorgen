@@ -1369,7 +1369,7 @@ check("the cost sent after a line that cannot be read is kept; the first failure
       (partial_of([bad, ev(choices=[{"delta": {"content": "x"}}]), ev(usage={"cost": 0.3}), DONE]), stream_error_named([bad, ev(usage={"cost": 0.3}), DONE]),
        partial_of([bad, ev(usage={"cost": 0.3}, error={"code": 402, "message": "credit"})]),
        partial_of([ev(choices=[{"delta": {"content": "x" * 1_000_000}}])] * 3 + [ev(id="g", usage={"cost": 0.3}), DONE]),
-       partial_of([b"data: {not json\n", ev(id="g", usage={"cost": 0.3}), DONE])),
+       partial_of([b"data: {not json\n\n", ev(id="g", usage={"cost": 0.3}), DONE])),
       (("Transient", "g", 0.3, None, True), "Transient: the reply's content is not a str", ("Permanent", "g", 0.3, None, True),
        ("Transient", "g", 0.3, None, True), ("Transient", "g", 0.3, None, True)))
 # The ID and the cost are kept apart from every cap, so no other field, of the same line or an earlier one, leaves them
@@ -1413,6 +1413,43 @@ check("with a bad cost and a field over the cap before the token count, the coun
        stream_error_named([ev(usage={"big": over, "prompt_tokens": 123, "cost": 0.3}), DONE]), partial_of([ev(id="g", usage={"big": over, "prompt_tokens": 123, "cost": 0.3}), DONE])),
       ("Permanent", {"prompt_tokens": 123}, "Transient: the reply's cost is not a number of dollars, zero or more",
        f"Transient: the reply's model, provider, finish and usage pass {review.MAX_META_CHARS} characters", ("Transient", "g", 0.3, None, True)))
+# The findings of #5574's full reviews (82d82639b3).
+# One choice is asked: a reply with another choice is refused, never mixed into the first's text (#5574 A1, GPT-6.1
+# Terra 1).
+two = [ev(id="g", choices=[{"index": 0, "delta": {"content": "VEREDITO: CHA"}}]), ev(id="g", choices=[{"index": 1, "delta": {"content": "NGES"}}]),
+       ev(id="g", choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}], usage={"cost": 0.2}), DONE]
+check("a reply with a choice other than the first is refused, with the cost already read; the first choice, by its index or with none, is read",
+      (partial_of(two), stream_error_named(two), [stream_error_named([ev(choices=[{"index": i, "delta": {"content": "x"}}]), DONE]) for i in (True, "0", [0])],
+       parse([ev(choices=[{"index": 0, "delta": {"content": "o"}}]), ev(choices=[{"delta": {"content": "k"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["text"]),
+      (("Transient", "g", 0.2, None, True), "Transient: the reply carries a choice other than the first, which is never asked",
+       ["Transient: the reply carries a choice other than the first, which is never asked"] * 3, "ok"))
+# The data lines of one event are joined and read as one JSON object at the blank line that ends it, as the event
+# stream defines it (#5574 A2, GPT-6.1 Terra 2).
+split = [b'data: {"id": "g", "usage":\n', b': a comment inside the event\n', b'data: {"cost": 0.25}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n', b"\n", DONE]
+r = parse(split)
+check("an event whose JSON spans two data lines is read whole, with its ID and cost; a comment line inside it does not end it",
+      (r["text"], r["gen"], r["usage"], r["finish"]), ("ok", "g", {"cost": 0.25}, "stop"))
+check("an event not ended by its blank line is read before the [DONE], or before the end of the reply, so its cost is kept",
+      (parse([b'data: {"id": "g", "usage": {"cost": 0.1}, "choices": [{"delta": {"content": "ok"}}]}\n', DONE])["usage"],
+       partial_of([b'data: {"id": "g", "usage": {"cost": 0.1}}\n'])),
+      ({"cost": 0.1}, ("Transient", "g", 0.1, None, True)))
+check("the data of one event is bounded, however many lines it spans; a line that is not UTF-8 spoils its event, and the next event is read",
+      (stream_error_named([b"data: " + b"x" * (1 << 20) + b"\n"] * 5 + [b"\n", DONE]),
+       partial_of([b'data: {"choices": [{"delta": {"content": "\xff"}}]}\n', b'data: {"id": "x"}\n', b"\n", ev(id="g", usage={"cost": 0.3}), DONE])),
+      (f"Transient: an event of the reply passes {review.MAX_SSE_LINE} bytes", ("Transient", "g", 0.3, None, True)))
+# A reply that carries its reasoning as text, in "reasoning", is refused too until the reasoning is read (#5574 A3,
+# GPT-6.1 Terra 3).
+check("a reply that carries reasoning as text is refused",
+      stream_error_named([ev(choices=[{"delta": {"content": "ok", "reasoning": "thinking"}}]), DONE]), "Transient: the reply carries reasoning, which this version does not read yet")
+# A character that JSON escapes as two halves (a surrogate pair) is made whole when its halves come in different pieces;
+# half of a character alone is refused, never read (#5574 A4, GPT-6.1 Terra 4).
+emoji = [b'data: {"id": "g", "choices": [{"delta": {"content": "a\\ud83d"}}]}\n\n', b'data: {"choices": [{"delta": {"content": "\\ude00b"}}]}\n\n',
+         ev(choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0.1}), DONE]
+r = parse(emoji)
+check("an emoji whose halves come in two pieces is one character, written in UTF-8; half of one alone is refused, with the cost",
+      (r["text"], r["text"].encode("utf-8"), partial_of([b'data: {"id": "g", "choices": [{"delta": {"content": "a\\ud83d"}}]}\n\n', ev(usage={"cost": 0.1}), DONE]),
+       stream_error_named([b'data: {"id": "g\\udc00", "choices": [{"delta": {"content": "a"}}]}\n\n', DONE])),
+      ("a\U0001F600b", "a\U0001F600b".encode("utf-8"), ("Transient", "g", 0.1, None, True), "Transient: the reply's gen carries half of a character, which is not valid Unicode"))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

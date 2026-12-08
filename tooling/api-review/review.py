@@ -931,7 +931,7 @@ def again(fmt, first):
 
 
 # 4. The streamed reply of one call to the API (RA (c)), read piece by piece.
-MAX_SSE_LINE = 4 << 20           # one line of the API's event stream
+MAX_SSE_LINE = 4 << 20           # one line of the API's event stream, and the data of one event
 MAX_STREAM_BYTES = 32 << 20      # all the lines of one reply, as they arrive
 MAX_REPLY_CHARS = 2_000_000      # what is kept of the text of one reply
 MAX_META_CHARS = 1 << 16         # kept apart: the model, the provider, how it finished and the usage other than the cost
@@ -955,8 +955,9 @@ def parse_stream(reply):
     """One streamed reply of the API, read from reply (the HTTP reply, or any object whose readline(limit) gives bytes)
     one line at a time, each read asking for at most MAX_SSE_LINE + 1 bytes, so no more than that is ever held of one
     line: a line longer than MAX_SSE_LINE is refused at those bytes, never read further. Returns the text, the usage, the
-    model and provider that served it, the generation ID and how it finished; tool calls and reasoning blocks are read
-    in the next PRs, and a reply that carries one is refused until then. An error in the stream is Permanent when the
+    model and provider that served it, the generation ID and how it finished; tool calls and reasoning (its blocks or its text) are read
+    in the next PRs, and a reply that carries one is refused until then. The data lines of one event are joined, as the
+    event stream defines it, and read as one JSON object at the blank line that ends the event. An error in the stream is Permanent when the
     same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; a line that cannot be read, a
     failure of the reply itself (a dropped connection) and a stream that ends before its [DONE] are Transient too. The
     error carries what had arrived (partial), so the cost and the generation ID of a call that did reach the model are
@@ -967,6 +968,7 @@ def parse_stream(reply):
     r = {"text": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
     try:
         read_stream(reply, r)
+        whole_unicode(r)
     except (Permanent, Transient) as e:
         e.partial = r
         raise
@@ -978,6 +980,21 @@ def parse_stream(reply):
             if close: close()
         except Exception: pass
     return r
+
+
+def joined(parts):
+    """The pieces of a text joined once, with a character the API escaped as two halves (a surrogate pair, as JSON writes
+    an emoji) made whole again when its halves came in different pieces."""
+    return "".join(parts).encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
+
+
+def whole_unicode(r):
+    """A reply whose text or other fields keep half of a character (a lone surrogate, which JSON can carry and UTF-8
+    cannot) is refused: it could not be written, published or hashed."""
+    for k in ("text", "gen", "served", "provider", "finish"):
+        try:
+            if r[k] is not None: r[k].encode("utf-8")
+        except UnicodeEncodeError: raise Transient(f"the reply's {k} carries half of a character, which is not valid Unicode") from None
 
 
 def piece(d, name, kind):
@@ -1011,22 +1028,27 @@ def dumped(v):
     except (RecursionError, ValueError): raise Transient("a field of the reply is nested too deeply") from None
 
 
-DONE = object()
+END = object()
 
 
 def line_of(raw, r):
-    """One line of the stream: its JSON object, DONE at the [DONE], or None for a line that carries nothing (empty, a
-    comment, or not a data line, the first of which is kept in r["odd"]). A line that cannot be read is a Transient."""
+    """One line of the stream: END at the blank line that ends an event, the data of a data line, or None for a line that
+    carries nothing (a comment, or another field of the event, the first of which is kept in r["odd"]). A line that is
+    not UTF-8 is a Transient."""
     try: line = raw.decode("utf-8").strip()
     except UnicodeDecodeError: raise Transient("a line of the reply is not UTF-8") from None
-    if not line or line.startswith(":"): return None
+    if not line: return END
+    if line.startswith(":"): return None
     if not line.startswith("data:"):
         r["odd"] = r["odd"] or line[:300]
         return None
     # The space after "data:" is optional, so "data:[DONE]" ends the reply as "data: [DONE]" does.
-    payload = line[5:].strip()
-    if payload == "[DONE]": return DONE
-    try: d = json.loads(payload)
+    return line[5:].strip()
+
+
+def event_of(data):
+    """The data of one event, its lines joined: its JSON object. An event that cannot be read is a Transient."""
+    try: d = json.loads(data)
     except (ValueError, RecursionError) as e: raise Transient(f"an unreadable line in the reply: {str(e)[:200]}") from None
     if not isinstance(d, dict): raise Transient("a line of the reply is not a JSON object")
     return d
@@ -1045,37 +1067,59 @@ def read_stream(reply, r):
     or at the error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before
     it is kept (count and put)."""
     st = {"text": [], "size": 0, "meta": 0, "held": {}}
-    raw_bytes, first = 0, None
+    raw_bytes, first, event, event_bytes = 0, None, [], 0
+
+    def dispatch():
+        """The event whose data lines were gathered, read as one JSON object; its error, if it sends one, is raised."""
+        nonlocal first, event, event_bytes
+        data, event, event_bytes = "\n".join(event), [], 0
+        try: d = event_of(data)
+        except Transient as e:
+            first = first or e
+            return
+        r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+        # An event is read whole before its error is raised, so an error event that brings the ID, the cost or how the
+        # reply finished keeps them; a field of it that cannot be read never hides its error, and the error decides.
+        err = d.get("error")
+        try: (salvage if first else read_line)(d, r, st)
+        except Transient as e:
+            if err is None: first = first or e
+        if err is not None: raise api_error(err)
+
     try:
         while True:
-            # The first failure of a line that can be read past (first) is raised at the end, after the lines that
+            # The first failure of an event that can be read past (first) is raised at the end, after the events that
             # follow it were read for the ID and the cost alone; what ends the reading (a failure of the reply, the
-            # caps on a line and on all of them, the end of the stream) raises it too, if there is one.
+            # caps on a line, on an event and on all of them, the end of the stream) raises it too, if there is one.
             try: raw = reply.readline(MAX_SSE_LINE + 1)
             except (Permanent, Transient) as e: raise first or e
             except Exception as e: raise first or Transient(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}") from None
-            if not raw: raise first or Transient("the reply ended before its [DONE]")
+            if not raw:
+                # An event the stream did not end with its blank line is still read, for what it carries (the cost).
+                if event: dispatch()
+                raise first or Transient("the reply ended before its [DONE]")
             raw_bytes += len(raw)
             if len(raw) > MAX_SSE_LINE: raise first or Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
             if raw_bytes > MAX_STREAM_BYTES: raise first or Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
-            try: d = line_of(raw, r)
+            try: line = line_of(raw, r)
             except Transient as e:
-                first = first or e
+                # A line that is not UTF-8 spoils its event, which is never read.
+                first, event, event_bytes = first or e, [], 0
                 continue
-            if d is DONE:
+            if line is None: continue
+            if line is END:
+                if event: dispatch()
+                continue
+            # A data line of [DONE] ends the reply, after the event gathered before it, which it never joins.
+            if line == "[DONE]":
+                if event: dispatch()
                 if first: raise first
                 return
-            if d is None: continue
-            r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
-            # A line is read whole before its error is raised, so an error line that brings the ID, the cost or how the
-            # reply finished keeps them; a field of it that cannot be read never hides its error, and the error decides.
-            err = d.get("error")
-            try: (salvage if first else read_line)(d, r, st)
-            except Transient as e:
-                if err is None: first = first or e
-            if err is not None: raise api_error(err)
+            event_bytes += len(line) + 1
+            if event_bytes > MAX_SSE_LINE: raise first or Transient(f"an event of the reply passes {MAX_SSE_LINE} bytes")
+            event.append(line)
     finally:
-        r["text"] = "".join(st["text"])
+        r["text"] = joined(st["text"])
 
 
 def salvage(d, r, st):
@@ -1135,6 +1179,9 @@ def choices(d, r, st):
     """The choices of a line: how the reply finished and its text."""
     for ch in piece(d, "choices", list) or []:
         if not isinstance(ch, dict): raise Transient("a choice of the reply is not a JSON object")
+        # One choice is asked: a reply with another would mix its text into the first's, so it is refused.
+        idx = ch.get("index")
+        if idx is not None and not (type(idx) is int and idx == 0): raise Transient("the reply carries a choice other than the first, which is never asked")
         finish = piece(ch, "finish_reason", str)
         if finish: put(st, r, "finish", finish, meta=True)
         delta = piece(ch, "delta", dict) or {}
@@ -1142,5 +1189,5 @@ def choices(d, r, st):
         if text: count(st, len(text)); st["text"].append(text)
         # Tool calls and reasoning blocks are read in the next PRs: until then a reply that carries one is refused,
         # never read without it.
-        for name in ("tool_calls", "reasoning_details"):
+        for name in ("tool_calls", "reasoning_details", "reasoning"):
             if delta.get(name): raise Transient(f"the reply carries {name}, which this version does not read yet")

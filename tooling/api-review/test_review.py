@@ -1744,6 +1744,32 @@ e2 = error_with(Lines([cut_whole + b', "error": {"code": 402, "message": "credit
 check("a cut line whose JSON had all arrived is read whole, and the failure decides; one that sends an error, the error decides",
       ((str(e), e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), (type(e2).__name__, e2.partial["usage"])),
       (("the reply could not be read: ConnectionResetError: reset", "hi", "m", "P", "stop", {"cost": 0.25, "prompt_tokens": 10}), ("Permanent", {"cost": 0.25, "prompt_tokens": 10})))
+# The findings of #5577's full reviews (ad98d40f55).
+# A piece of an earlier call, by its id, with an index not yet used never binds that index to it: a call that begins
+# later at that index, with no id, is a call of its own (#5577 A1, GPT-6.1 Terra 1).
+check("a piece of an earlier call by its id under a new index does not bind the index: a later call there, with no id, stays apart",
+      calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":'}}, {"index": 1, "id": "a", "function": {"arguments": '"x"}'}},
+               {"index": 1, "function": {"name": "read_file", "arguments": '{"path":"head/a"}'}}),
+      [("a", "search", '{"pattern":"x"}'), ("", "read_file", '{"path":"head/a"}')])
+# The index of each call begun is counted with it, and only a call that begins keeps an index, so many indexes under one
+# id keep nothing more, and a huge index is counted by its size (#5577 A2, GPT-6.1 Terra 2).
+r = parse([ev(id="g", choices=[{"delta": {"tool_calls": [{"index": i, "id": "a", "function": {"arguments": "x"}} for i in range(20_000)]}}]),
+           ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0.2}), DONE])
+check("pieces of one call under 20,000 indexes keep one call and one index",
+      (len(r["calls"]), len(r["calls"][0]["args"]), r["usage"]["cost"]), (1, 20_000, 0.2))
+big_index = 10 ** 4299   # the largest number JSON is read with here: 4,300 digits
+check("1,100 calls begun at indexes of 4,300 digits pass the cap by their indexes, and 1,100 at small indexes do not",
+      (stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": big_index + i, "function": {"name": "n"}} for i in range(k, k + 275)]}}]) for k in range(0, 1100, 275)] + [DONE]),
+       len(parse([ev(choices=[{"delta": {"tool_calls": [{"index": i, "function": {"name": "n"}} for i in range(1100)]}}]), ev(choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0}), DONE])["calls"])),
+      (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", 1100))
+# Only function calls are read: a call of another type, or one carrying a custom tool's content, is refused, never read
+# as an empty function call (#5577 A3, GPT-6.1 Terra 3).
+check("a tool call of type custom, or one carrying custom content, is refused; one of type function is read",
+      ([stream_error_named([ev(choices=[{"delta": {"tool_calls": [tc]}}]), DONE]) for tc in
+        ({"index": 0, "id": "a", "type": "custom", "custom": {"name": "n", "input": "x"}}, {"index": 0, "id": "a", "custom": {"name": "n", "input": "x"}}, {"index": 0, "type": 1})],
+       calls_of({"index": 0, "id": "a", "type": "function", "function": {"name": "search", "arguments": "{}"}})),
+      (['Transient: the reply carries a tool call of type "custom", and only function calls are read', 'Transient: the reply carries a tool call of type "custom", and only function calls are read',
+        "Transient: the reply's type is not a str"], [("a", "search", "{}")]))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

@@ -1203,10 +1203,13 @@ class Lines:
 def parse(reply):
     """parse_stream over a reply, or over a list of lines and exceptions read as one."""
     return review.parse_stream(reply if hasattr(reply, "read1") else Lines(reply))
-def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1"):
-    """A streamed reply in pieces, as the API sends it: the text split in two, each call's arguments split in two, then
-    how it finished and the usage."""
+def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None):
+    """A streamed reply in pieces, as the API sends it: the reasoning split in two (as a block and as text), the text
+    split in two, each call's arguments split in two, then how it finished and the usage."""
     out = [b": OPENROUTER PROCESSING\n\n"]
+    if reasoning:
+        for part in (reasoning[:3], reasoning[3:]):
+            out.append(ev(id=gen, choices=[{"delta": {"reasoning": part, "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": part}]}}]))
     h = len(text) // 2
     for part in (text[:h], text[h:]):
         if part: out.append(ev(id=gen, model="m-served", provider="P", choices=[{"delta": {"content": part}}]))
@@ -1229,17 +1232,71 @@ def error_with(lines):
 def partial_of(lines):
     try: parse(lines); return None
     except (review.Permanent, review.Transient) as e: p = e.partial; return (type(e).__name__, p["gen"], p["usage"].get("cost"), p["finish"], p["reached"])
-r = parse(sse(text="VEREDITO: READY", calls=[("read_file", {"path": "head/a.ts"}), ("search", {"pattern": "x"})], gen="g1", cost=0.02))
-check("a streamed reply is read whole: its text, its calls, the cost, the model and provider that served it, the ID and how it finished",
-      (r["text"], [(c["id"], c["name"], c["args"]) for c in r["calls"]], r["usage"]["cost"], r["served"], r["provider"], r["gen"], r["finish"], r["reached"], r["odd"]),
-      ("VEREDITO: READY", [("c0", "read_file", json.dumps({"path": "head/a.ts"})), ("c1", "search", json.dumps({"pattern": "x"}))], 0.02, "m-served", "P", "g1", "stop", True, None))
+r = parse(sse(text="VEREDITO: READY", calls=[("read_file", {"path": "head/a.ts"}), ("search", {"pattern": "x"})], reasoning="thinking", gen="g1", cost=0.02))
+check("a streamed reply is read whole: its text, its calls, its reasoning, the cost, the model and provider that served it, the ID and how it finished",
+      (r["text"], [(c["id"], c["name"], c["args"]) for c in r["calls"]], r["reasoning"], r["thinking"], r["usage"]["cost"], r["served"], r["provider"], r["gen"], r["finish"], r["reached"], r["odd"]),
+      ("VEREDITO: READY", [("c0", "read_file", json.dumps({"path": "head/a.ts"})), ("c1", "search", json.dumps({"pattern": "x"}))],
+       [{"type": "reasoning.text", "index": 0, "text": "thinking"}], "thinking", 0.02, "m-served", "P", "g1", "stop", True, None))
 check("a line that is not a data line is skipped, and the first one is kept",
       parse([b"event: odd\n", b"event: other\n"] + sse(text="ok"))["odd"], "event: odd")
 # Reasoning blocks are read in the next PR; until then a reply that carries one is refused, never read without it.
-check("a reply that carries a reasoning block is refused, and one that sends it empty is read",
-      (stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": 0}]}}]), DONE]),
-       parse([ev(choices=[{"delta": {"content": "ok", "tool_calls": [], "reasoning_details": None}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["text"]),
-      ("Transient: the reply carries reasoning_details, which this version does not read yet", "ok"))
+check("a reply that sends its calls and its reasoning empty is read",
+      parse([ev(choices=[{"delta": {"content": "ok", "tool_calls": [], "reasoning_details": None, "reasoning": None}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["text"], "ok")
+# A reasoning field sent as null is skipped; blocks of different types under one index stay apart; a piece with no type
+# goes to the block its index last began (#5571 A7, Gemini 4 Neon 3; A15, GPT-6.1 Terra N8; A19, GPT-6.1 Terra N20 and
+# Gemini 4 Neon N3).
+def reasoning_of(*rds):
+    return parse([ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]) for rd in rds] + [ev(id="g", choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["reasoning"]
+check("a null text in a reasoning block neither breaks the reading nor erases the text; two types under one index are two blocks, in arrival order",
+      (reasoning_of({"type": "reasoning.text", "index": 0, "text": None}, {"type": "reasoning.text", "index": 0, "text": "hello"}),
+       reasoning_of({"type": "reasoning.text", "index": 0, "text": "hello"}, {"type": "reasoning.text", "index": 0, "text": None}),
+       reasoning_of({"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"})),
+      ([{"type": "reasoning.text", "index": 0, "text": "hello"}], [{"type": "reasoning.text", "index": 0, "text": "hello"}],
+       [{"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}]))
+check("a reasoning block that is not an object, a text that is not text, an index that is not a whole number and a type that is not text are refused",
+      [stream_error_named([ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]), DONE])
+       for rd in ("text", {"type": "reasoning.text", "index": 0, "text": 5}, {"type": "reasoning.encrypted", "index": 0, "data": ["d"]}, {"index": True, "text": "a"}, {"index": [0], "text": "a"}, {"type": 1, "text": "a"})]
+      + [stream_error_named([ev(id="g", choices=[{"delta": {"reasoning": 5}}]), DONE])],
+      ["Transient: a reasoning block of the reply is not a JSON object", "Transient: the text of a reasoning block is not text", "Transient: the data of a reasoning block is not text",
+       "Transient: the index of a reasoning block is not a whole number", "Transient: the index of a reasoning block is not a whole number", "Transient: the reply's type is not a str",
+       "Transient: the reply's reasoning is not a str"])
+check("a reasoning piece with the index and no type joins the block its index last began",
+      reasoning_of({"type": "reasoning.text", "index": 0, "text": "hel"}, {"index": 0, "text": "lo"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}, {"index": 0, "data": "e"}),
+      [{"type": "reasoning.text", "index": 0, "text": "hello"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}])
+check("a block whose type comes after its first piece is one block, and a later piece of an earlier type goes back to that block",
+      reasoning_of({"index": 0, "text": "hel"}, {"type": "reasoning.text", "index": 0, "text": "lo"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"},
+                   {"type": "reasoning.text", "index": 0, "text": "!"}),
+      [{"index": 0, "text": "hello!", "type": "reasoning.text"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}])
+check("a later piece of an earlier block, by its type, does not move its index back: the next piece with no type goes to the block begun last",
+      reasoning_of({"type": "reasoning.text", "index": 0, "text": "a"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"},
+                   {"type": "reasoning.text", "index": 0, "text": "b"}, {"index": 0, "data": "e"}),
+      [{"type": "reasoning.text", "index": 0, "text": "ab"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}])
+# The text, the summary and the data of a block, and the reasoning's text, are valid Unicode once their pieces are
+# joined, so a character escaped in two halves across two pieces is read whole; with an error, half of one goes as
+# U+FFFD. The type is checked when it arrives.
+rd_half = lambda **f: ev(choices=[{"delta": {"reasoning_details": [{"index": 0, **f}]}}])
+check("half of a character in a block's text, summary or data, in its type or in the reasoning's text is refused; one split across two pieces is joined",
+      ([stream_error_named([rd_half(type="reasoning.text", text="a\ud800"), DONE]), stream_error_named([rd_half(type="reasoning.summary", summary="\udc00"), DONE]),
+        stream_error_named([rd_half(type="reasoning.encrypted", data="\ud800"), DONE]), stream_error_named([rd_half(type="t\ud800"), DONE]),
+        stream_error_named([ev(choices=[{"delta": {"reasoning": "a\ud800"}}]), DONE])],
+       reasoning_of({"type": "reasoning.text", "index": 0, "text": "\ud83d"}, {"index": 0, "text": "\ude00"})),
+      (["Transient: the reply's reasoning block's text carries half of a character, which is not valid Unicode",
+        "Transient: the reply's reasoning block's summary carries half of a character, which is not valid Unicode",
+        "Transient: the reply's reasoning block's data carries half of a character, which is not valid Unicode",
+        "Transient: the reply's reasoning block's type carries half of a character, which is not valid Unicode",
+        "Transient: the reply's reasoning carries half of a character, which is not valid Unicode"], [{"type": "reasoning.text", "index": 0, "text": "\U0001f600"}]))
+e = error_with([rd_half(type="reasoning.text", text="x\ud800"), ev(choices=[{"delta": {"reasoning": "\udc00"}}]), ev(error={"code": 402, "message": "credit"}), DONE])
+check("with an error, half of a character in the reasoning goes as U+FFFD",
+      (type(e).__name__, e.partial["reasoning"], e.partial["thinking"]), ("Permanent", [{"type": "reasoning.text", "index": 0, "text": "x\ufffd"}], "\ufffd"))
+# Everything kept of the reasoning is counted: each field, and each block begun (#5572 A5, GPT-6.1 Terra 4 and Gemini 4
+# Neon 3; A14, GPT-6.1 Terra N8). 25,000 blocks of one character keep about 275,000 characters of fields, under the
+# cap, and pass it only by what each block begun is counted.
+check("the text and the other fields of the reasoning, and its text, count toward the cap, and so does each block begun",
+      (stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": i, "signature": "x" * 900_000}]}}]) for i in range(3)] + [DONE]),
+       stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "x" * 900_000}]}}])] * 3 + [DONE]),
+       stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": i, "text": "a"}]}}]) for i in range(25_000)] + [DONE]),
+       stream_error_named([ev(choices=[{"delta": {"reasoning": "x" * 900_000}}])] * 3 + [DONE])),
+      tuple([f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters"] * 4))
 # A tool call arrives in pieces, and each piece goes to the call it belongs to: by its id, or by the call its index last
 # started (#5571 A6, GPT-6.1 Terra 6 and Gemini 4 Neon 2; A17, Gemini 4 Neon N1).
 r = parse([ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "search", "arguments": "{}"}}]}}]),
@@ -1372,12 +1429,13 @@ class CountedJSON:
     def loads(text, **kw): return counted(real_json.loads(text, **kw))
 review.json = CountedJSON
 try:
-    r = parse([ev(id="g", choices=[{"delta": {"content": "ab", "tool_calls": [{"index": 0, "id": "a", "function": {"name": "re", "arguments": "{"}}]}}])] * 200
+    r = parse([ev(id="g", choices=[{"delta": {"content": "ab", "reasoning": "ef", "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "cd"}],
+                                              "tool_calls": [{"index": 0, "id": "a", "function": {"name": "re", "arguments": "{"}}]}}])] * 200
               + [ev(choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
 finally:
     review.json = real_json
-check("the text and a call's name and arguments, in 200 pieces each, are joined once, with no piece added to another",
-      (Counted.adds, len(r["text"]), len(r["calls"][0]["name"]), len(r["calls"][0]["args"])), (0, 400, 400, 200))
+check("the text, the reasoning and a call's name and arguments, in 200 pieces each, are joined once, with no piece added to another",
+      (Counted.adds, len(r["text"]), len(r["reasoning"][0]["text"]), len(r["thinking"]), len(r["calls"][0]["name"]), len(r["calls"][0]["args"])), (0, 400, 400, 400, 400, 200))
 # The findings of #5572's conferences (0107783cdd).
 # What is kept is counted before it is kept, so what goes with an error never passes the cap, also on an error line
 # (#5572 A5, GPT-6.1 Terra 4, kept open in the conference).
@@ -1392,9 +1450,13 @@ check("a model sent as a list keeps the cost of its line: on a 402 line the 402 
       (partial_of([ev(id="g", model=["bad"], usage={"cost": 0.3}, error={"code": 402, "message": "credit"})]), partial_of([ev(id="g", model=["bad"], usage={"cost": 0.3}), DONE])),
       (("Permanent", "g", 0.3, None, True), ("Transient", "g", 0.3, None, True)))
 # A field sent again in each piece replaces itself, so it is counted once, at its latest size (#5572 A13, GPT-6.1 Terra
-# N7 and Gemini 4 Neon N3).
+# N7 and Gemini 4 Neon N3). The reasoning block's case passes the cap if its fields are counted once per piece: 50,000
+# pieces of 46 characters each (#5572 A17, Gemini 4 Neon N4).
 r1 = parse([ev(id="g", usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01})] * 60_000 + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}]), DONE])
-check("a usage repeated in 60,000 pieces is read", r1["usage"], {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01})
+r2 = parse([ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "format": "f", "id": "rid", "text": "abcd"}]}}])] * 50_000
+           + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
+check("a usage repeated in 60,000 pieces, and a reasoning block whose fields repeat in 50,000 pieces, are read",
+      (r1["usage"], len(r2["reasoning"]), len(r2["reasoning"][0]["text"])), ({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}, 1, 200_000))
 # A failure to close the lines, of any kind, changes neither what was read nor the error the reading ended with (#5572
 # A12, GPT-6.1 Terra N6 and Gemini 4 Neon N2; A16, GPT-6.1 Terra N19).
 class BadClose(Lines):
@@ -1513,10 +1575,9 @@ check("the data of one event is bounded, however many lines it spans; a line tha
       (stream_error_named([b"data: " + b"x" * (1 << 20) + b"\n"] * 5 + [b"\n", DONE]),
        partial_of([b'data: {"choices": [{"delta": {"content": "\xff"}}]}\n', b'data: {"id": "x"}\n', b"\n", ev(id="g", usage={"cost": 0.3}), DONE])),
       (f"Transient: an event of the reply passes {review.MAX_SSE_LINE} bytes", ("Transient", "g", 0.3, None, True)))
-# A reply that carries its reasoning as text, in "reasoning", is refused too until the reasoning is read (#5574 A3,
-# GPT-6.1 Terra 3).
-check("a reply that carries reasoning as text is refused",
-      stream_error_named([ev(choices=[{"delta": {"content": "ok", "reasoning": "thinking"}}]), DONE]), "Transient: the reply carries reasoning, which this version does not read yet")
+# The reasoning's text, in "reasoning", is read too, never dropped (#5574 A3, GPT-6.1 Terra 3).
+check("a reply that carries reasoning only as text keeps it",
+      parse([ev(choices=[{"delta": {"content": "ok", "reasoning": "thinking"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["thinking"], "thinking")
 # A character that JSON escapes as two halves (a surrogate pair) is made whole when its halves come in different pieces;
 # half of a character alone is refused, never read (#5574 A4, GPT-6.1 Terra 4).
 emoji = [b'data: {"id": "g", "choices": [{"delta": {"content": "a\\ud83d"}}]}\n\n', b'data: {"choices": [{"delta": {"content": "\\ude00b"}}]}\n\n',

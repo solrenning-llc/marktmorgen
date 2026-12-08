@@ -1254,9 +1254,9 @@ check("past 85% of the budget the limit notice of the mode is sent and the run i
       ({"role": "user", "content": NOTES["full"]}, "budget", False, FULL_OK))
 api = FakeAPI(sse(calls=[("read_file", {"path": "head/a"})]), sse(calls=[("read_file", {"path": "head/b"})]), sse(text=FULL_OK))
 rec, final = run(api, turns=2)
-check("at the last turn the notice is sent; a tool called anyway is refused, and one more call goes with tool_choice none",
+check("at the last turn the notice is sent; a tool called anyway is refused, and one more call goes with tool_choice none; the record counts the three calls",
       (api.bodies[1]["messages"][-1]["content"] == NOTES["full"], api.bodies[2]["messages"][-1]["content"], api.bodies[2]["tool_choice"], rec["ended"], rec["forced_conclusion"], rec["turns"]),
-      (True, review.REFUSED, "none", "turns", True, 2))
+      (True, review.REFUSED, "none", "turns", True, 3))
 waits = []
 api = FakeAPI(review.Transient("HTTP 429: slow down"), review.Transient("ConnectionResetError"), sse(text=FULL_OK))
 rec, _ = run(api, waits=waits)
@@ -1264,11 +1264,13 @@ check("a refused or dropped call is tried again after a wait, keeping the conver
 rec, final = run(FakeAPI(review.Permanent("HTTP 402: insufficient credits")))
 check("an error the same call would only repeat (the key refused the call) ends the run with no answer, saying why",
       (rec["ended"], rec["why"], final, rec["answer_sha256"], rec["counts_by_form"]), ("no-answer", "HTTP 402: insufficient credits", "", None, False))
-api = FakeAPI(*[review.Transient("HTTP 502") for _ in range(len(review.WAITS) + 1)])
-rec, _ = run(api)
-check("after every wait has passed, the run ends with no answer", (rec["ended"], rec["why"].startswith(f"no reply after {len(review.WAITS) + 1} tries"), rec["retries"]), ("no-answer", True, len(review.WAITS) + 1))
+api, waits = FakeAPI(*[review.Transient("HTTP 502") for _ in range(len(review.WAITS) + 1)]), []
+rec, _ = run(api, waits=waits)
+check("after every wait has passed, the run ends with no answer: 9 tries, 8 of them sent again, each after its wait",
+      (rec["ended"], rec["why"].startswith(f"no reply after {len(review.WAITS) + 1} tries"), rec["retries"], len(api.bodies), tuple(waits)),
+      ("no-answer", True, len(review.WAITS), len(review.WAITS) + 1, review.WAITS))
 rec, _ = run(FakeAPI(sse(cost=0.01), sse(cost=0.01), sse(cost=0.01)))
-check("empty replies are paid for and counted, and tried again twice at most", (rec["ended"], rec["why"].startswith("3 empty replies in a row"), round(rec["cost_usd"], 6)), ("no-answer", True, 0.03))
+check("empty replies are paid for and counted, and tried again twice at most", (rec["ended"], rec["why"].startswith("3 replies in a row did not serve: empty reply"), round(rec["cost_usd"], 6)), ("no-answer", True, 0.03))
 rec, _ = run(FakeAPI(sse(finish="length")))
 check("an empty reply that ended for length is not tried again", (rec["ended"], rec["why"]), ("no-answer", "the reply ended for length with no text and no tool call"))
 rec, _ = run(FakeAPI(sse(text=FULL_OK, usage=False)))
@@ -1299,16 +1301,110 @@ check("a conference past the budget gets the conference's own notice", (api.bodi
 big = {"read_file": lambda path, start_line=1, end_line=None, from_char=0: "x" * 60_000, "search": lambda pattern, path_glob="head/": "", "list_dir": lambda path="head", contains="", start=1: ""}
 api = FakeAPI(sse(calls=[("read_file", {"path": "head/a"})] * 4), sse(text=FULL_OK))
 run(api, tools=big)
-check("the results of one turn stop at 150,000 characters; the call past them is told to ask again next round",
-      [len(x["content"]) if x["content"] != review.OVER_ROUND else "over" for x in api.bodies[1]["messages"][2:6]], [60_000, 60_000, 60_000, "over"])
+check("the results of one turn stop at 150,000 characters: the first result that would pass them, and each after it, is told to ask again next round",
+      [len(x["content"]) if x["content"] != review.OVER_ROUND else "over" for x in api.bodies[1]["messages"][2:6]], [60_000, 60_000, "over", "over"])
 r = review.parse_stream([ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "search", "arguments": "{}"}}]}}]),
                          ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "b", "function": {"name": "list_dir", "arguments": "{}"}}]}}]),
                          ev(id="g", choices=[{"delta": {"tool_calls": [{"id": "c", "function": {"name": "read_file", "arguments": "{\"pa"}}]}}]),
                          ev(id="g", choices=[{"delta": {"tool_calls": [{"function": {"arguments": "th\": \"head/x\"}"}}]}}]),
-                         b"event: odd\n", ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0})])
+                         b"event: odd\n", ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0}), b"data: [DONE]\n"])
 check("a piece with another id under the same index, or with no index, starts a new call; a piece with neither continues the last",
       ([(c["id"], c["name"], c["args"]) for c in r["calls"]], r["odd"], r["finish"]),
       ([("a", "search", "{}"), ("b", "list_dir", "{}"), ("c", "read_file", "{\"path\": \"head/x\"}")], "event: odd", "tool_calls"))
+
+def stream_error_named(lines):
+    try: review.parse_stream(lines); return "read"
+    except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"
+
+# The findings of #5571's full reviews (d9c1ddbdec).
+# A reply sent again after an empty one is a new paid call: the caps are checked before it, and the record counts every
+# call (#5571 A1, GPT-6.1 Terra 1).
+api = FakeAPI(sse(cost=0.9), sse(text=FULL_OK, cost=0.2))
+rec, final = run(api, budget=1.0)
+check("an empty reply that passes 85% of the budget is followed by the limit notice, and the run is cut by budget",
+      (api.bodies[1]["messages"][-1]["content"].endswith(NOTES["full"]), rec["ended"], rec["counts_by_form"], rec["turns"]), (True, "budget", False, 2))
+api = FakeAPI(sse(), sse(), sse(text=FULL_OK))
+rec, _ = run(api, turns=3)
+check("empty replies count toward the turn cap: the third call of three gets the notice", (api.bodies[2]["messages"][-1]["content"].endswith(NOTES["full"]), rec["ended"], rec["turns"]), (True, "turns", 3))
+# A cost that is not a finite number of dollars, zero or more, stops the run, and the call is recorded with its ID first
+# (#5571 A2, GPT-6.1 Terra 2 and Gemini 4 Neon 1).
+costs = [run(FakeAPI(sse(text=FULL_OK, cost=c, gen="g-odd")))[0] for c in (None, float("nan"), -1, "0.5", True)]
+check("a null, NaN, negative, text or true cost ends the run with no answer, and the call is in the record",
+      [(r["ended"], r["why"].split(" (")[0].split(",")[0], r["generations"], r["turns"], r["cost_usd"]) for r in costs],
+      [("no-answer", "a reply came with no cost", ["g-odd"], 1, 0.0)] + [("no-answer", "a reply came with a cost that is not a number of dollars", ["g-odd"], 1, 0.0)] * 4)
+rec, _ = run(FakeAPI(sse(text=FULL_OK, usage=False, gen="g-free")))
+check("a reply with no cost at all keeps its ID in the record", (rec["ended"], rec["generations"], rec["served"]), ("no-answer", ["g-free"], "m-served"))
+# A stream that fails after the model was reached keeps what it cost and its ID; with no cost known, it is never sent
+# again blind (#5571 A3, GPT-6.1 Terra 3).
+paid = [ev(id="paid-g", model="m-served", provider="P", choices=[{"delta": {"content": "VEREDITO"}}]),
+        ev(id="paid-g", choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0.9}), ev(error={"code": 502, "message": "upstream"})]
+api, waits = FakeAPI(paid, sse(text=FULL_OK, gen="g2", cost=0.1)), []
+rec, _ = run(api, budget=1.0, waits=waits)
+check("a stream cut after a paid reply: its cost and ID are kept, and the call sent again after a wait gets the notice",
+      (round(rec["cost_usd"], 6), rec["generations"], rec["retries"], waits, rec["ended"], api.bodies[1]["messages"][-1]["content"].endswith(NOTES["full"])),
+      (1.0, ["paid-g", "g2"], 1, [15], "budget", True))
+api = FakeAPI(paid[:1] + paid[2:], sse(text=FULL_OK))
+rec, _ = run(api)
+check("a stream cut after the model was reached, with no cost known, ends the run: nothing is sent again blind",
+      (rec["ended"], rec["why"], rec["generations"], len(api.bodies)), ("no-answer", "a reply came with no cost, so the spending cap cannot be applied", ["paid-g"], 1))
+api = FakeAPI(paid, paid, paid, sse(text=FULL_OK))
+rec, _ = run(api, budget=10.0)
+check("replies cut after the model was reached are sent again twice at most, as empty ones",
+      (rec["ended"], rec["why"].startswith("3 replies in a row did not serve: a reply cut off after the model was reached"), rec["generations"]), ("no-answer", True, ["paid-g"] * 3))
+# A reply with tool calls that ended for length makes the run cut (#5571 A4, GPT-6.1 Terra 4).
+rec, final = run(FakeAPI(sse(calls=[("read_file", {"path": "head/a"})], finish="length"), sse(text=FULL_OK)))
+check("a turn with tool calls cut by the token limit makes the run cut, and it does not count", (rec["ended"], rec["counts_by_form"], final), ("tokens", False, FULL_OK))
+# A stream that ends before its [DONE], and a line that is not UTF-8, are refused, never read as an answer (#5571 A5,
+# GPT-6.1 Terra 5).
+api = FakeAPI(sse(text=FULL_OK, gen="g-cut")[:-1], sse(text=FULL_OK, gen="g2"))
+rec, _ = run(api)
+check("a stream with no [DONE] is paid for, recorded and sent again; the answer is the whole one",
+      (rec["ended"], rec["generations"], round(rec["cost_usd"], 6), len(api.bodies), rec["counts_by_form"]), ("natural", ["g-cut", "g2"], 0.02, 2, True))
+check("a line that is not UTF-8, and a stream with no [DONE], are refused while read",
+      (stream_error_named([b'data: {"choices": [{"delta": {"content": "\xff"}}]}\n', b"data: [DONE]\n"]), stream_error_named([ev(id="g", choices=[{"delta": {"content": "ok"}}])])),
+      ("Transient: a line of the reply is not UTF-8", "Transient: the reply ended before its [DONE]"))
+# The pieces of a tool call go to the call they belong to: by its id, or by the call its index last started (#5571 A6,
+# GPT-6.1 Terra 6 and Gemini 4 Neon 2).
+def calls_of(*tcs):
+    r = review.parse_stream([ev(id="g", choices=[{"delta": {"tool_calls": [tc]}}]) for tc in tcs] + [ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0}), b"data: [DONE]\n"])
+    return [(c["id"], c["name"], c["args"]) for c in r["calls"]]
+check("a second call under the same index takes the pieces that follow it, by index or by its id; pieces with no index go by their id",
+      (calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
+                {"index": 0, "function": {"arguments": '"head/a"}'}}),
+       calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
+                {"index": 0, "id": "b", "function": {"arguments": '"head/a"}'}}),
+       calls_of({"id": "c", "function": {"name": "list_dir", "arguments": '{"pa'}}, {"id": "c", "function": {"arguments": 'th":"head"}'}}),
+       calls_of({"index": 1, "function": {"name": "list_dir", "arguments": "{"}}, {"index": 1, "id": "d", "function": {"arguments": "}"}})),
+      ([("a", "search", '{"pattern":"x"}'), ("b", "read_file", '{"path":"head/a"}')], [("a", "search", '{"pattern":"x"}'), ("b", "read_file", '{"path":"head/a"}')],
+       [("c", "list_dir", '{"path":"head"}')], [("d", "list_dir", "{}")]))
+# A reasoning field sent as null is skipped, and blocks of different types under one index stay apart (#5571 A7,
+# Gemini 4 Neon 3).
+def reasoning_of(*rds):
+    return review.parse_stream([ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]) for rd in rds] + [ev(id="g", choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), b"data: [DONE]\n"])["reasoning"]
+check("a null text in a reasoning block neither breaks the run nor erases the text; two types under one index are two blocks, in arrival order",
+      (reasoning_of({"type": "reasoning.text", "index": 0, "text": None}, {"type": "reasoning.text", "index": 0, "text": "hello"}),
+       reasoning_of({"type": "reasoning.text", "index": 0, "text": "hello"}, {"type": "reasoning.text", "index": 0, "text": None}),
+       reasoning_of({"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}),
+       stream_error_named([ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "text": 5}]}}])])),
+      ([{"type": "reasoning.text", "index": 0, "text": "hello"}], [{"type": "reasoning.text", "index": 0, "text": "hello"}],
+       [{"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}], "Transient: the text of a reasoning block is not text"))
+# After an answer asked again, the limit notice goes in the same message, so the roles alternate (#5571 A8, Gemini 4 Neon 4).
+api = FakeAPI(sse(text="no form"), sse(text=CONF_OK))
+rec, _ = run(api, mode="conference", first=FIRST, turns=2)
+check("a notice after an answer asked again joins the same message: the roles still alternate",
+      ([x["role"] for x in api.bodies[1]["messages"]], api.bodies[1]["messages"][-1]["content"], rec["ended"]),
+      (["user", "assistant", "user"], review.again("bad", FIRST) + "\n\n" + NOTES["conference"], "turns"))
+# The concluding call sent without tools must bring text (#5571 A9, Gemini 4 Neon 5).
+rec, final = run(FakeAPI(sse(calls=[("read_file", {"path": "head/a"})]), sse(calls=[("read_file", {"path": "head/b"})]), sse(calls=[("search", {"pattern": "x"})])), turns=2)
+check("a concluding call, sent without tools, that brings only tool calls ends the run with no answer",
+      (rec["ended"], rec["why"], final, rec["turns"]), ("no-answer", "the concluding call, sent without tools, brought no text", "", 3))
+# A field sent as null never erases what an earlier line said, and "error": null is not an error (#5571 A10, Gemini 4 Neon 6).
+r = review.parse_stream([ev(id="g", model="m", provider="P", choices=[{"delta": {"content": "hi"}}]),
+                         ev(id=None, model=None, provider=None, error=None, choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), b"data: [DONE]\n"])
+check("null id, model, provider and error in a later line change nothing", (r["gen"], r["served"], r["provider"], r["text"], r["finish"]), ("g", "m", "P", "hi", "stop"))
+# The budget is a finite number, never true (#5571 A12, Gemini 4 Neon 8).
+check("a budget that is true, infinite or not a number is refused",
+      [bad(lambda b=b: review.Run("R", "full", fake_tools(), "m", {}, 1, b, 2, NOTES)) for b in (True, float("inf"), float("nan"))], ["the budget is a finite number of dollars above zero"] * 3)
 def stream_error(lines):
     try: review.parse_stream(lines); return "read"
     except (review.Permanent, review.Transient) as e: return type(e).__name__
@@ -1321,7 +1417,7 @@ check("a run needs a known mode, at least two turns, a budget, a token cap and a
       (bad(lambda: review.Run("R", "quick", fake_tools(), "m", {}, 1, 1, 2, NOTES)), bad(lambda: review.Run("R", "full", fake_tools(), "m", {}, 1, 1, 1, NOTES)),
        bad(lambda: review.Run("R", "full", fake_tools(), "m", {}, 1, 0, 2, NOTES)), bad(lambda: review.Run("R", "conference", fake_tools(), "m", {}, 1, 1, 2, NOTES)),
        bad(lambda: review.Run("R", "full", {**fake_tools(), "run_test": print}, "m", {}, 1, 1, 2, NOTES))),
-      ("mode is full or conference, not 'quick'", "max_turns is a whole number of at least 2", "the budget is a number of dollars above zero",
+      ("mode is full or conference, not 'quick'", "max_turns is a whole number of at least 2", "the budget is a finite number of dollars above zero",
        "a conference needs its first line", "each tool has its declaration, and nothing else"))
 tools = review.Tools(os.path.join(TMP, "decl-check"))
 check("each declared tool is a method of Tools, and each declared argument one of its parameters",
@@ -1352,6 +1448,13 @@ check("the HTTP call: the reply's lines; 402 and 401 are permanent; 408, 429, 5x
       [http_outcome(x) for x in (b"data: 1\n\ndata: 2\n", http_error(402), http_error(401), http_error(408), http_error(429), http_error(503), review.urllib.error.URLError("reset"), ConnectionResetError("reset"))],
       [[b"data: 1\n", b"\n", b"data: 2\n"], "Permanent: HTTP 402: detail", "Permanent: HTTP 401: detail", "Transient: HTTP 408: detail", "Transient: HTTP 429: detail",
        "Transient: HTTP 503: detail", "Transient: URLError: <urlopen error rese", "Transient: ConnectionResetError: reset"])
+class BrokenBody(io.BytesIO):
+    closed_here = False
+    def read(self, *a): raise ConnectionResetError("reset while reading the error")
+    def close(self): BrokenBody.closed_here = True; super().close()
+check("an error whose body cannot be read is still told apart, and is closed (#5571 A13, Gemini 4 Neon 9)",
+      ([http_outcome(review.urllib.error.HTTPError(review.API_URL, c, "x", {}, BrokenBody())) for c in (503, 400)], BrokenBody.closed_here),
+      (["Transient: HTTP 503: (the body of the er", "Permanent: HTTP 400: (the body of the er"], True))
 check("the request goes to the API with \"Bearer placeholder\": no key is ever in the program (RA (d))",
       (seen[0][0], seen[0][1]["Authorization"], seen[0][2], seen[0][3]), ("https://openrouter.ai/api/v1/chat/completions", "Bearer placeholder", {"model": "m"}, 1800))
 check("a line of the reply longer than the cap reaches parse_stream cut at the cap plus one, and parse_stream refuses it",

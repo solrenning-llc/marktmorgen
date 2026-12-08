@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""The diff of the outside review by API (AGENTS.md, rule RA (c)).
+"""The read-only copies and the diff of the outside review by API (AGENTS.md, rule RA (c)).
 
-For now this file holds only make_diff, which gives the PR's diff as the reviewer reads it. The read-only copies, the
-read tools, the API call and the run come in the next PRs, in this same file. README.md lists what this part guarantees
-and what it does not.
+For now this file holds only what the reviewer is given to read: make_trees writes trees/head and trees/base from each
+commit's tree (git ls-tree and git cat-file: no .git, no history, no export attributes), and make_diff gives the PR's
+diff. The read tools, the API call and the run come in the next PRs, in this same file. README.md lists what these
+parts guarantee and what they do not.
 """
-import codecs, io, itertools, os, re, resource, shutil, subprocess, tempfile
+import codecs, hashlib, io, itertools, os, re, resource, shutil, subprocess, tempfile
 
-CHUNK = 1 << 20              # git's output is read this many bytes at a time
+CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
+MAX_FILES = 100_000          # the entries of one commit's tree, folders included (this repository has under 9,000)
+MAX_TREE_BYTES = 16 << 20    # git ls-tree's whole output for one commit (this repository's is under 1 MiB)
+MAX_ENTRY_BYTES = 8_192      # one entry of git ls-tree: its mode, kind, ID, size and a path of up to 4,096 bytes
+MAX_COPY_BYTES = 1 << 30     # the files of one copy, all together (this repository's are under 100 MiB)
+MAX_LINK_BYTES = 4_095       # the target of a link in the copies: the longest Linux takes (PATH_MAX less its end byte)
 MAX_DIFF_BYTES = 4 << 20     # the diff of one review, as the reviewer reads it: a bigger one does not fit a request whole
 EMPTY_TREES = {"sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",   # git's empty tree in each object format: the
                "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}   # diff reads attributes from it
@@ -48,7 +54,7 @@ def shown_line(raw):
 # configuration: only the repository's own, which make_diff checks.
 GIT_ENV = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_ATTR_NOSYSTEM": "1",   # nor the system's attributes file (/etc/gitattributes)
-           "GIT_NO_LAZY_FETCH": "1"}   # nor fetches a missing object, in a git that knows this variable (make_diff refuses a partial clone in any case)
+           "GIT_NO_LAZY_FETCH": "1"}   # nor fetches a missing object, in a git that knows this variable (make_diff and make_trees refuse a partial clone in any case)
 # The most memory git may take (or the caller's lower limit). A diff that needs more, as one of a file near 1 GiB does,
 # is an error from git, and that review does not run. It bounds git, not the machine: on a machine with less memory free
 # than this, the caller sets a lower limit first, which git_limits keeps.
@@ -154,6 +160,12 @@ def config_names(repo, pattern):
     return out.decode("utf-8", "replace").split()
 
 
+def refuse_partial_clone(repo):
+    """SystemExit for a partial clone, before git reads any object: reading a missing one could fetch it."""
+    partial = config_names(repo, r"^(extensions\.partialclone|remote\..+\.promisor)$")
+    if partial: raise SystemExit(f"the repository is a partial clone ({', '.join(partial)}): git could fetch a missing object")
+
+
 def make_diff(repo, base, head):
     """The PR's diff, each line as shown_line writes it. Every option that shapes it is set here, so no git setting of
     the user or the repository changes it: the prefixes, plain text, three lines of context, the default algorithm,
@@ -165,9 +177,7 @@ def make_diff(repo, base, head):
     core.bigFileThreshold is set to the largest value git takes, so a big text file is never "Binary files differ", and
     core.quotePath to git's default, so a path is always written in ASCII. A diff bigger than MAX_DIFF_BYTES, as the
     reviewer reads it, is refused: it would not fit a model's request whole."""
-    # A partial clone is refused before git reads any object: reading a missing one could fetch it.
-    partial = config_names(repo, r"^(extensions\.partialclone|remote\..+\.promisor)$")
-    if partial: raise SystemExit(f"the repository is a partial clone ({', '.join(partial)}): git could fetch a missing object while making the diff")
+    refuse_partial_clone(repo)
     form, (base, head) = commit_ids(repo, base, head)
     info = os.path.join(repo, git_output(repo, ["rev-parse", "--git-path", "info/attributes"], lambda s: s.read(8_192)).decode().strip())
     if os.path.exists(info) and os.path.getsize(info): raise SystemExit(f"the repository has an info/attributes file, which would change the diff: {info}")
@@ -179,3 +189,217 @@ def make_diff(repo, base, head):
                              "--inter-hunk-context=0", "--diff-algorithm=myers", "--indent-heuristic", "--find-renames", "-l1000", "-O/dev/null",
                              "--full-index", "--no-relative", "--ignore-submodules=none", "--submodule=short", base, head, "--"],
                       lambda s: lines_bounded(s, shown_line, MAX_DIFF_BYTES, "the diff"))
+
+
+def tree_entries(repo, commit):
+    """[(mode, kind, oid, size, path)] of each entry of commit's tree, folders included (size is None for a folder or a
+    submodule). The output is read a piece at a time and each entry kept as it comes, so a tree of more than MAX_FILES
+    entries or MAX_TREE_BYTES, or an entry longer than MAX_ENTRY_BYTES, is refused before more of it is held."""
+    def read(stream):
+        entries, rest, total = [], b"", 0
+        while True:
+            piece = stream.read(CHUNK)
+            total += len(piece)
+            if total > MAX_TREE_BYTES: raise SystemExit(f"the tree of {commit} is larger than {MAX_TREE_BYTES} bytes")
+            *done, rest = (rest + piece).split(b"\0")
+            for entry in done:
+                if len(entry) > MAX_ENTRY_BYTES: raise SystemExit(f"an entry of the tree of {commit} is longer than {MAX_ENTRY_BYTES} bytes")
+                meta, path = entry.split(b"\t", 1)
+                mode, kind, oid, size = meta.decode().split()
+                path = path.decode("utf-8", "surrogateescape")
+                if size != "-" and not size.isdigit(): raise SystemExit(f"git cannot read {path!r} of {commit} (size {size!r})")
+                entries.append((mode, kind, oid, None if size == "-" else int(size), path))
+            if len(entries) > MAX_FILES: raise SystemExit(f"the tree of {commit} has more than {MAX_FILES} entries")
+            if len(rest) > MAX_ENTRY_BYTES: raise SystemExit(f"an entry of the tree of {commit} is longer than {MAX_ENTRY_BYTES} bytes")
+            if not piece:
+                if rest: raise SystemExit(f"git ls-tree ended in the middle of an entry of {commit}")
+                return entries
+    return git_output(repo, ["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", commit, "--"], read)
+
+
+def listed_as_stored(commit, root, entries):
+    """Checks that entries (git ls-tree -r -t, in its order) are the commit's trees as stored: each folder's object ID is
+    worked out again from the entries listed in it, and must be the ID git keeps for it, up to the root tree. A malformed
+    tree can hold an entry whose name has "/" (git fsck refuses it): flattened, root's "a/f" next to an empty folder "a"
+    reads like a file f in a, which the copy would then show. Here such a listing no longer matches the stored IDs, so it
+    is refused (#5564 A1, GPT-6.1 Terra). Each listed entry is hashed once, so the check takes time in proportion to the
+    tree's listing, and only the folders on the current path are held, one at a time."""
+    algo = "sha1" if len(root) == 40 else "sha256"
+    open_trees = [("", root, bytearray())]   # (prefix of its entries' paths, its ID, its contents as stored)
+    def close():
+        prefix, oid, raw = open_trees.pop()
+        h = hashlib.new(algo, b"tree %d\0" % len(raw)); h.update(raw)
+        if h.hexdigest() != oid: raise SystemExit(f"the tree of {commit} is not what git lists at {prefix or '/'!r}")
+    for mode, kind, oid, _, path in entries:
+        while not path.startswith(open_trees[-1][0]): close()
+        name = path[len(open_trees[-1][0]):]
+        if "/" in name: raise SystemExit(f"a path without an entry for its folder in {commit}: {path!r}")
+        open_trees[-1][2].extend(mode.lstrip("0").encode() + b" " + name.encode("utf-8", "surrogateescape") + b"\0" + bytes.fromhex(oid))
+        if kind == "tree": open_trees.append((path + "/", oid, bytearray()))
+    while open_trees: close()
+
+
+def checked_items(commit, entries):
+    """The files and links of entries, after checking the whole tree: no path with "", ".", ".." or ".git" as a part, no
+    two entries of one path (a link and a folder, even an empty one, or two files), and at most MAX_COPY_BYTES in all.
+    The paths are checked in a tree of folders, one name per level, so the check takes time and memory in proportion to
+    the paths' length, however deep they are."""
+    folders, items, size = {}, [], 0
+    for mode, kind, oid, blob_size, path in entries:
+        parts = path.split("/")
+        if any(part in ("", ".", "..", ".git") for part in parts): raise SystemExit(f"a path not allowed in {commit}: {path!r}")
+        # A malformed tree can hold two entries of one name (a link and a folder): a file is never written through a
+        # link or over another entry, so nothing is ever written outside the copies (git fsck refuses such trees).
+        # Each folder of a path must be an entry of its own, listed before it (git ls-tree -r -t lists each folder
+        # before what it holds): a malformed tree with "/" in an entry's name can no longer make folders that are not
+        # entries, so every folder made is counted within MAX_FILES and MAX_TREE_BYTES (#5562 A3, Gemini 4 Neon 1).
+        node = folders
+        for part in parts[:-1]:
+            if part not in node: raise SystemExit(f"a path without an entry for its folder in {commit}: {path!r}")
+            node = node[part]
+            if node is None: raise SystemExit(f"two entries of one path in {commit}: {path!r}")
+        if parts[-1] in node: raise SystemExit(f"two entries of one path in {commit}: {path!r}")
+        node[parts[-1]] = {} if kind == "tree" else None
+        if kind == "blob":
+            items.append((mode, oid, blob_size, path))
+            size += blob_size
+            if size > MAX_COPY_BYTES: raise SystemExit(f"the files of {commit} are larger than {MAX_COPY_BYTES} bytes")
+    return items
+
+
+def copy_blob(cat, oid, size, path, commit, out):
+    """Reads one blob of size bytes from git cat-file, a piece at a time, into out (a file, or a list for a link)."""
+    left = size
+    while left:
+        piece = cat.stdout.read(min(left, CHUNK))
+        if not piece: raise SystemExit(f"git cat-file stopped while copying {path!r} of {commit}")
+        out.write(piece) if hasattr(out, "write") else out.append(piece)
+        left -= len(piece)
+    if cat.stdout.read(1) != b"\n": raise SystemExit(f"git cat-file returned an unexpected output after {oid}")
+
+
+def make_trees(repo, head, base, root):
+    """head/ and base/ written blob by blob from each commit's tree (git ls-tree and git cat-file), so each copy holds
+    exactly the committed files: no .git, no history, and no export attribute (export-ignore, export-subst) applied, as
+    git archive would. A submodule has no files in this repository and is left out. The whole tree is checked before a
+    file is written, and on any failure the copies this call made are removed, so none is ever left half written (or,
+    if one cannot be removed, the error says so). Each
+    commit is given as its full ID in the repository's object format (commit_ids). A partial clone is refused before any
+    object is read, and every git run here, git cat-file included, has GIT_ENV and git_limits, as make_diff's."""
+    refuse_partial_clone(repo)
+    _, (head, base) = commit_ids(repo, head, base)
+    made = []
+    # A ".." in the folder's name is refused, so the folder made and the folder the caller reads are always the same
+    # one: "missing/../b" is never made at b while missing does not exist, and "file/../b" is never taken for b (#5560
+    # A7 and A10). Without a "..", abspath only puts the current folder before a relative name and takes out "." and
+    # doubled slashes, which name the same folder; and the folders above it then end at "/", which always exists.
+    # An empty name is no folder: it is refused, never taken for the current folder (#5562 A1, GPT-6.1 Terra 1).
+    if not root: raise SystemExit("the copies' folder has no name")
+    if ".." in root.split(os.sep): raise SystemExit(f"the copies' folder is named with '..': {root!r}")
+    root = os.path.abspath(root)
+    try:
+        for name, commit in (("head", head), ("base", base)):
+            entries = tree_entries(repo, commit)
+            listed_as_stored(commit, git_output(repo, ["rev-parse", "--verify", "--end-of-options", commit + "^{tree}"], lambda o: o.read(200).decode().strip()), entries)
+            items = checked_items(commit, entries)
+            dest = os.path.join(root, name)
+            # The folder of the copies, and each folder above it this call makes, is readable too, whatever the umask
+            # (#5560 A1 and A2): each is made one level at a time and given its mode at once.
+            missing, up = [], root
+            while not os.path.isdir(up):
+                # A file (or a link that leads to no folder) in the way is refused before anything is made (#5560 A10).
+                if os.path.lexists(up): raise SystemExit(f"{up!r}, in the name of the copies' folder, is not a folder")
+                missing.append(up); up = os.path.dirname(up)
+            for folder in reversed(missing): os.mkdir(folder); os.chmod(folder, 0o755)
+            os.mkdir(dest)
+            made.append(dest)
+            os.chmod(dest, 0o755)   # a umask never leaves a copy unreadable (#5560 A2)
+            copy_tree(repo, commit, items, dest)
+    except BaseException as failure:
+        # Only the copies this call created are removed (mkdir refuses a folder that already exists), and a link is
+        # removed, never what it points to. A copy that cannot be removed is an error that names it, never silence.
+        left = []
+        for dest in made:
+            try: remove_copy(dest)
+            except OSError as e: left.append(f"{dest} ({e})")
+        if left: raise SystemExit(f"a half-written copy could not be removed: {'; '.join(left)}") from failure
+        raise
+
+
+def remove_copy(dest):
+    """Removes a copy this call made, even one whose folders cannot be listed (a umask can leave them so): each folder
+    is made readable by its owner before it is read, a link is never followed, and any failure is raised. The folders
+    are listed one at a time from a list of its own, never by recursion (os.walk recurses before Python 3.12), and each
+    is closed before the next is read, so a copy as deep as a path allows is removed with one file descriptor and in
+    any Python, where shutil.rmtree keeps one open for each level (#5560 A6)."""
+    os.chmod(dest, 0o700)
+    todo, folders = [dest], []
+    while todo:
+        folder = todo.pop()
+        folders.append(folder)
+        with os.scandir(folder) as entries: listed = [(e.path, e.is_dir(follow_symlinks=False)) for e in entries]
+        for path, is_folder in listed:
+            if is_folder: os.chmod(path, 0o700); todo.append(path)
+            else: os.unlink(path)   # a file or a link, never what the link points to
+    for folder in reversed(folders): os.rmdir(folder)   # each folder after every folder under it
+
+
+def make_folders(dest, path, made):
+    """The folders of path under dest, made one level at a time (never by recursion, so a tree as deep as a path of 4,096
+    bytes allows is copied), each readable by everyone whatever the umask; made holds the folders already there. A file
+    whose folder is made costs one look-up, and each folder is made once, so a deep tree is copied in time in proportion
+    to its paths (#5560 A9)."""
+    missing, folder = [], path.rpartition("/")[0]
+    while folder and folder not in made:
+        missing.append(folder)
+        folder = folder.rpartition("/")[0]
+    for folder in reversed(missing):
+        full = os.path.join(dest, folder)
+        os.mkdir(full)
+        os.chmod(full, 0o755)
+        made.add(folder)
+
+
+def copy_tree(repo, commit, items, dest):
+    """Writes items (the files and links of commit) under dest, from one git cat-file. Every folder and file gets its
+    mode from the tree (0o755 for a folder and an executable file, 0o644 for any other file), never from the umask."""
+    # Each file is asked for and copied in turn, a piece of at most CHUNK bytes at a time.
+    folders = set()
+    with tempfile.TemporaryFile() as err:
+        cat = subprocess.Popen(git_command(repo, "cat-file", "--batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                               env=GIT_ENV, preexec_fn=git_limits)
+        piped = None   # the error writing to git's input, kept where it happens: the only error that means git stopped
+        try:
+            for mode, oid, size, path in items:
+                try: cat.stdin.write(oid.encode() + b"\n"); cat.stdin.flush()
+                except OSError as e: piped = e; raise
+                answer = cat.stdout.readline(200).decode("utf-8", "backslashreplace").split()
+                if answer != [oid, "blob", str(size)]: raise SystemExit(f"git cat-file returned {answer} for {oid} of {size} bytes")
+                target = os.path.join(dest, path)
+                make_folders(dest, path, folders)
+                if mode == "120000":
+                    if size > MAX_LINK_BYTES: raise SystemExit(f"a link's target longer than {MAX_LINK_BYTES} bytes in {commit}: {path!r}")
+                    pieces = []
+                    copy_blob(cat, oid, size, path, commit, pieces)
+                    link = b"".join(pieces)
+                    if not link or b"\0" in link: raise SystemExit(f"a link's target empty or holding a NUL byte in {commit}: {path!r}")
+                    os.symlink(link, target)
+                else:
+                    with open(target, "wb") as f: copy_blob(cat, oid, size, path, commit, f)
+                    os.chmod(target, 0o755 if mode == "100755" else 0o644)
+            failure = None
+        except BaseException as e:
+            cat.kill(); failure = e
+        # Closing the input can fail if git already stopped; the output is still closed and git still waited for.
+        try: cat.stdin.close()
+        except OSError: pass
+        cat.stdout.close(); cat.wait()
+        err.seek(0)
+        said = err.read(400).decode("utf-8", "replace").strip()
+        # What git said goes with the error, also when the error was seen first in its output (#5560 A4) or when
+        # writing to git's input failed (#5562 A2): only then. Any other error, a full disk or a broken pipe from the
+        # file being written (a FUSE file system can give one), stays as it is, so its caller still catches it (#5562
+        # A4 and A5, GPT-6.1 Terra N10 and N20).
+        if (isinstance(failure, SystemExit) or failure is piped) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
+        if failure is not None: raise failure
+        if cat.returncode != 0: raise SystemExit(f"git cat-file failed for {commit}: {said}")

@@ -655,6 +655,94 @@ check("git cat-file runs with GIT_ENV and git_limits", [(k.get("env") is review.
 check("git reads no system attributes file (#5557 A4, Gemini 4 Neon 1)",
       subprocess.run([review.GIT, "var", "GIT_ATTR_SYSTEM"], capture_output=True, text=True, env=review.GIT_ENV).stdout.strip(), "")
 
+# 2. The read tools, over head/ and base/ of a folder written by hand.
+TROOT = os.path.join(TMP, "tools")
+def put(path, data):
+    full = os.path.join(TROOT, path); os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "wb").write(data.encode() if isinstance(data, str) else data)
+put("head/a.txt", "one\r\ntwo\nthree")
+put("head/bad.txt", b"ok\n\xff\\x\n")
+put("head/empty.txt", b"")
+put("head/long.txt", "short\n" + "y" * (review.BODY_CHARS * 2 + 7) + "\nafter\n")
+put("head/many.txt", "".join(f"m{i}\n" for i in range(1, 1001)))
+put("base/a.txt", "base\n")
+os.makedirs(os.path.join(TROOT, "head/dir"))
+os.symlink("../base/a.txt", os.path.join(TROOT, "head/cross"))
+os.symlink("/etc", os.path.join(TROOT, "head/out"))
+T = review.Tools(TROOT)
+check("read_file numbers the lines and drops the carriage return before a line break",
+      T.read_file("head/a.txt"), "head/a.txt lines 1-3 of 3\n1\tone\n2\ttwo\n3\tthree")
+check("a line that is not UTF-8 is marked ! after its number and reads back exactly",
+      T.read_file("head/bad.txt"), "head/bad.txt lines 1-2 of 2\n1\tok\n2!\t\\xff\\\\x" + review.NOT_UTF8_LINE)
+check("an empty file has no line, and a start past the end or an empty range says so",
+      (T.read_file("head/empty.txt"), T.read_file("head/a.txt", 9), T.read_file("head/a.txt", 2, 1)),
+      ("head/empty.txt has 0 lines; start_line=1 is past its end", "head/a.txt has 3 lines; start_line=9 is past its end",
+       "head/a.txt has 3 lines; lines 2-1 is an empty range"))
+check("read_file says how the file continues",
+      T.read_file("head/many.txt").rsplit("\n", 2)[1:], ["400\tm400", "[the file continues: 600 more lines, from start_line=401]"])
+check("and reads the range asked", T.read_file("head/many.txt", 999, 5000), "head/many.txt lines 999-1000 of 1000\n999\tm999\n1000\tm1000")
+first = T.read_file("head/long.txt", 2)
+check("a line longer than one result comes alone, with where it continues",
+      (first.split("\n")[0], len(first.split("\n")[1]) - 2, first.split("\n")[2:]),
+      (f"head/long.txt line 2 of 3, characters 0-{review.BODY_CHARS} of {review.BODY_CHARS * 2 + 7}", review.BODY_CHARS,
+       [f"[line 2 continues: call again with start_line=2, end_line=2, from_char={review.BODY_CHARS}]", "[lines 3-3 were not returned; call again with start_line=3]"]))
+whole = "".join(T.read_file("head/long.txt", 2, 2, c).split("\n")[1][2:] for c in (0, review.BODY_CHARS, 2 * review.BODY_CHARS))
+check("and its pieces, read from_char on, make the whole line", whole, "y" * (review.BODY_CHARS * 2 + 7))
+check("the line before a long one comes without it", T.read_file("head/long.txt").split("\n")[:2], ["head/long.txt lines 1-1 of 3", "1\tshort"])
+def err(call):
+    try: return call()
+    except ValueError as e: return f"ValueError: {e}"
+check("paths outside head/ and base/, and links out of them or into the other copy, are refused",
+      [err(lambda p=p: T.read_file(p)) for p in ("../x", "other/a", "head/out/passwd", "head/cross")],
+      ["ValueError: paths start with head/ or base/, inside this folder"] * 3 + ["ValueError: this path leads by a link into the other copy; read that copy's path instead"])
+check("a folder and a missing file are errors", (T.read_file("head/dir"), T.read_file("head/nope")),
+      ("error: head/dir is a directory; use list_dir", "error: head/nope is not a file"))
+check("search gives path:number:text, and path:number!:text for a line that is not UTF-8",
+      (T.search("t[wh]"), T.search("x", "head/bad.txt")), ("head/a.txt:2:two\nhead/a.txt:3:three", "head/bad.txt:2!:\\xff\\\\x" + review.NOT_UTF8_LINE))
+check("a line kept only in part is still checked whole for UTF-8 (A23)",
+      T.search("^z", "head/late.txt") if put("head/late.txt", b"z" + b"a" * (review.KEEP_BYTES + 10) + b"\xff\n") is None else None,
+      "head/late.txt:1!:z" + "a" * (review.MAX_LINE_CHARS - 1) + review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]")
+check("search: no match, a missing path, a path outside, an empty pattern and a bad pattern",
+      [T.search("zzzq"), T.search("a", "head/nope"), T.search("a", "head/../x"), T.search("a", "other/"), T.search(""), T.search("(").startswith("error: ")],
+      ["(no matches)", "error: nothing exists at head/nope (check the path with list_dir)", "error: path not allowed",
+       "error: path_glob must start with head/ or base/", "error: empty pattern", True])
+check("search never follows a link out of the copies", (T.search("root", "head/out"), "head/out" in T.search("root", "head/")),
+      ("error: paths start with head/ or base/, inside this folder", False))
+with open(os.path.join(TROOT, "head/huge.txt"), "wb") as f:
+    for _ in range(50): f.write(b"\\" * (1 << 20))
+    f.write(b"\xff\n")
+HUGE = (100 << 20) + 4 + len(review.NOT_UTF8_LINE)
+check("a line of 50 MiB of backslashes that is not UTF-8 is read and searched within 256 MiB (#5554 A22, GPT-6.1 Terra N10)", limited(f"""
+T = review.Tools({TROOT!r})
+r, s = T.read_file("head/huge.txt", 1, 1, 100 << 20), T.search("^[\\\\\\\\]+.$", "head/huge.txt")
+print(repr((r, len(s) < review.MAX_TOOL_CHARS, s.startswith("head/huge.txt:1!:" + 2 * chr(92) * 10), s.endswith(review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]"))))
+"""), repr((f"head/huge.txt line 1 of 1, characters {100 << 20}-{HUGE} of {HUGE}\n1!\t\\xff" + review.NOT_UTF8_LINE, True, True, True)))
+os.remove(os.path.join(TROOT, "head/huge.txt"))
+for i in range(600): put(f"head/wide/f{i:03}.txt", "".join(f"hit {j} " + "w" * 300 + "\n" for j in range(60)))
+wide = T.search("hit", "head/wide/")
+check("many files: the result stays within one tool result, the first rows in order, and says what it left out (A21)",
+      (len(wide) <= review.MAX_TOOL_CHARS, wide.startswith("head/wide/f000.txt:1:hit 0 "), "[cut at the size limit: " in wide,
+       "head/wide/f010.txt (50+)" in wide, "more files" in wide, " of 30000 matching lines shown" in wide),
+      (True, True, True, True, True, True))
+check("and the 50th match of a file says it may have more", "[match 50 of this file, the most a search returns per file: it may have more]" in wide, True)
+check("a search that runs too long is stopped and is an error", (lambda s: (setattr(review, "SEARCH_SECONDS", 0.001), T.search("(a|aa)*$", "head/"), setattr(review, "SEARCH_SECONDS", s))[1])(review.SEARCH_SECONDS).startswith("error: "), True)
+for i in range(2000): put(f"head/lots/n{i:04}" + "q" * 60, "")
+pages, s = [], 1
+while True:
+    page = T.list_dir("head/lots", start=s); pages.append(page)
+    if "[more entries: call again with start=" not in page: break
+    s = int(page.rsplit("start=", 1)[1].split(",")[0])
+check("list_dir pages hold entries, each within one result, and together list every entry once (A24)",
+      (all(len(p) <= review.MAX_TOOL_CHARS and len(p.split("\n")) > 2 for p in pages), sum(len([l for l in p.split("\n")[1:] if l.startswith("n")]) for p in pages)),
+      (True, 2000))
+put("head/c:1:x", "hit\n")
+check("a search quotes a path that holds a colon, so it never reads as another path and line number",
+      T.search("^hit$", "head/c*"), '"head/c:1:x":1:hit')
+check("list_dir says when start is past the last entry", T.list_dir("head", start=999).endswith("; start=999 is past the last"), True)
+check("list_dir marks folders, does not follow links, and filters by name",
+      (T.list_dir("head", contains="DIR"), [l for l in T.list_dir("head").split("\n") if l in ("cross", "out", "dir/")]),
+      ('head: entries 1-1 of 1 whose name contains "DIR"\ndir/', ["cross", "dir/", "out"]))
+
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

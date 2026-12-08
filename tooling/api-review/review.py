@@ -371,7 +371,8 @@ def copy_tree(repo, commit, items, dest):
         err.seek(0)
         said = err.read(400).decode("utf-8", "replace").strip()
         # What git said goes with the error, also when the error was seen first in its output (#5560 A4) or as a
-        # broken pipe when writing to it (#5562 A2); an interruption (KeyboardInterrupt) stays as it is.
-        if isinstance(failure, (SystemExit, OSError)) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
+        # broken pipe when writing to it (#5562 A2): only then, since a broken pipe here comes only from git's input.
+        # Any other error (a full disk, say) stays as it is, so its caller still catches it (#5562 A4, GPT-6.1 Terra N10).
+        if isinstance(failure, (SystemExit, BrokenPipeError)) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
         if failure is not None: raise failure
         if cat.returncode != 0: raise SystemExit(f"git cat-file failed for {commit}: {said}")

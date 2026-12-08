@@ -697,6 +697,24 @@ except SystemExit as e: said_broken = (str(e), type(e.__cause__).__name__)
 review.subprocess.Popen = real_popen_for_cat
 check("a broken pipe to git cat-file carries what git said, with the broken pipe as its cause (#5562 A2, GPT-6.1 Terra 2, Gemini 4 Neon 2)",
       said_broken, ("flush (git cat-file said: fatal: packfile corrupted)", "BrokenPipeError"))
+class SayingFull(SayingBroken):
+    """A git cat-file that says something on its error output and gives a file, while the disk is full."""
+    def __init__(self, *a, **k):
+        super().__init__(**k)
+        self.stdin, self.returncode = Failing.Input(), 0
+        self.stdout = io.BytesIO("".join(f"{oid} blob {size}\n" for _, oid, size, _ in review.checked_items(HEAD, review.tree_entries(REPO, HEAD))).encode())
+def full_open(path, mode="r", *a, **k):
+    if "w" in mode and "fullcat" in str(path): raise OSError(28, "No space left on device")
+    return open(path, mode, *a, **k)
+review.open = full_open
+review.subprocess.Popen = lambda args, **k: SayingFull(**k) if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "fullcat")); full_disk = "done"
+except OSError as e: full_disk = e.errno
+except SystemExit as e: full_disk = "SystemExit: " + str(e)
+finally:
+    review.subprocess.Popen = real_popen_for_cat
+    del review.open
+check("a full disk while copying stays an OSError, even when git cat-file said something (#5562 A4, GPT-6.1 Terra N10)", full_disk, 28)
 review.remove_copy = lambda p: (_ for _ in ()).throw(PermissionError("denied"))
 review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
 try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "stuckcat")); stuck = ("done", None)

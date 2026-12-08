@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""The read-only copies, the diff and the read tools of the outside review by API (AGENTS.md, rule RA (c)).
+"""The read-only copies, the diff, the read tools, the requests and the API's reply of the outside review by API
+(AGENTS.md, rule RA (c)).
 
-For now this file holds only what the reviewer is given to read: make_trees writes trees/head and trees/base from each
-commit's tree (git ls-tree and git cat-file: no .git, no history, no export attributes), make_diff gives the PR's diff,
-Tools gives the three read tools over the copies (read_file, search and list_dir), and full_request and
-conference_request make the requests, whose answers full_check and conf_check read. The API call and the run come in the
-next PR, in this same file. README.md lists what these parts guarantee and what they do not.
+For now this file holds what the reviewer is given to read and how one call to the API is sent and read: make_trees
+writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history, no export
+attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
+list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
+http_lines sends one call to the API, whose streamed reply parse_stream reads. The run of one reviewer (its turns, its
+caps and its record) comes in the next PR, in this same file. README.md lists what these parts guarantee and what they
+do not.
 """
-import codecs, hashlib, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, hashlib, http.client, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
+import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -924,3 +928,153 @@ def again(fmt, first):
     return (f"Sua resposta não está no formato pedido: {WRONG[fmt]}. Envie a resposta inteira de novo (os itens 1 a 4 e o "
             f"fecho), começando exatamente pela linha \"{first}\" e terminando pelas cinco linhas do fecho. Só a resposta que "
             "você enviar agora será lida.")
+
+
+# 4. The call to the API and its streamed reply (RA (c)): one call is sent, and its reply read, piece by piece.
+API_URL = "https://openrouter.ai/api/v1/chat/completions"
+MAX_SSE_LINE = 4 << 20           # one line of the API's event stream
+MAX_REPLY_CHARS = 2_000_000      # the text, the tool calls and the reasoning of one reply, together
+
+
+class Permanent(Exception):
+    """An API error that the same call would only repeat (a refused key, no credit, a bad request): the run stops."""
+
+
+class Transient(Exception):
+    """A refused or dropped call that may pass a little later (429, 5xx, a cut connection, an unreadable line)."""
+
+
+def parse_stream(lines):
+    """One streamed reply of the API, read from its event lines (bytes). Returns text, tool calls, usage, the model and
+    provider that served it, the generation ID, the reasoning blocks and how it finished. An error in the stream is
+    Permanent when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; a line
+    that is not UTF-8, and a stream that ends before its [DONE], are Transient too. The error carries what had arrived
+    (partial), so the cost and the generation ID of a call that did reach the model are never lost. reached says whether
+    the model was reached: a line brought an ID, a usage or a choice (an error line alone does not)."""
+    r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None, "reached": False}
+    try:
+        read_stream(lines, r)
+    except (Permanent, Transient) as e:
+        e.partial = r
+        raise
+    return r
+
+
+def piece(d, name, kind):
+    """A field of the stream that must be of a kind, or absent (None): anything else makes the reply unreadable."""
+    v = d.get(name)
+    if v is not None and not isinstance(v, kind): raise Transient(f"the reply's {name} is not a {kind.__name__}")
+    return v
+
+
+def read_stream(lines, r):
+    slots, order, by_index, by_id, blocks, by_type, last_block, size, done = {}, [], {}, {}, [], {}, {}, 0, False
+    for raw in lines:
+        if len(raw) > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
+        try: line = raw.decode("utf-8").strip()
+        except UnicodeDecodeError: raise Transient("a line of the reply is not UTF-8") from None
+        if line == "data: [DONE]": done = True
+        if not line or line.startswith(":") or line == "data: [DONE]": continue
+        if not line.startswith("data:"):
+            r["odd"] = r["odd"] or line[:300]
+            continue
+        try: d = json.loads(line[5:])
+        except ValueError as e: raise Transient(f"an unreadable line in the reply: {e}") from None
+        if not isinstance(d, dict): raise Transient("a line of the reply is not a JSON object")
+        # A line is read whole before its error is raised, so an error line that brings the ID, the cost or how the
+        # reply finished keeps them. A field sent empty (null) never erases what an earlier line of the same reply said.
+        r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
+        r["usage"] = d.get("usage") or r["usage"]
+        r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+        # The choices of an error line are read too, but its error decides: a choice that cannot be read never hides
+        # a Permanent error behind a Transient one.
+        err = d.get("error")
+        try:
+            for ch in piece(d, "choices", list) or []:
+                if not isinstance(ch, dict): raise Transient("a choice of the reply is not a JSON object")
+                r["finish"] = ch.get("finish_reason") or r["finish"]
+                delta = piece(ch, "delta", dict) or {}
+                text = piece(delta, "content", str) or ""
+                r["text"] += text; size += len(text)
+                # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces. The pieces of
+                # one block share its index and its type: a piece with the index and no type goes to the block its index
+                # last began, and a piece with a type not seen at its index names that block if it has no type yet, or
+                # begins a block. Only a block that begins sets the block its index last began, so a later piece of an
+                # earlier block, by its type, never moves the index back to it. The blocks are kept in the order they began.
+                for rd in piece(delta, "reasoning_details", list) or []:
+                    if not isinstance(rd, dict): raise Transient("a reasoning block of the reply is not a JSON object")
+                    at, kind = repr(rd.get("index")), rd.get("type")
+                    slot = last_block.get(at) if kind is None else by_type.get((at, repr(kind)))
+                    if slot is None and kind is not None and at in last_block and "type" not in last_block[at]: slot = last_block[at]
+                    if slot is None:
+                        slot = {}
+                        blocks.append(slot)
+                        last_block[at] = slot
+                    if kind is not None: by_type[(at, repr(kind))] = slot
+                    for k, v in rd.items():
+                        if v is None: continue
+                        if k in ("text", "summary", "data"):
+                            if not isinstance(v, str): raise Transient(f"the {k} of a reasoning block is not text")
+                            slot[k] = slot.get(k, "") + v; size += len(v)
+                        else: slot[k] = v
+                # A tool call arrives in pieces too. A piece with an id seen before goes to that call; one with a new id
+                # starts a call, or names the call its index began without an id; one with no id goes to the call its index
+                # last started, or, with no index either, to the last call. Only a call that starts sets what its index
+                # points to, so a later piece of an earlier call, by its id, never moves the index back to it.
+                for tc in piece(delta, "tool_calls", list) or []:
+                    if not isinstance(tc, dict): raise Transient("a tool call of the reply is not a JSON object")
+                    cid, idx = piece(tc, "id", str), tc.get("index")
+                    key = None
+                    if cid and cid in by_id: key = by_id[cid]
+                    elif cid:
+                        near = by_index.get(idx) if idx is not None else None
+                        if near is not None and not slots[near]["id"]: key = near
+                    elif idx is not None: key = by_index.get(idx)
+                    elif order: key = order[-1]
+                    if key is None:
+                        key = len(order)
+                        slots[key] = {"id": "", "name": "", "args": ""}
+                        order.append(key)
+                        if idx is not None: by_index[idx] = key
+                    elif idx is not None: by_index.setdefault(idx, key)
+                    if cid: by_id[cid] = key
+                    slot = slots[key]
+                    slot["id"] = cid or slot["id"]
+                    fn = piece(tc, "function", dict) or {}
+                    slot["name"] = piece(fn, "name", str) or slot["name"]
+                    args = piece(fn, "arguments", str) or ""
+                    slot["args"] += args; size += len(args)
+        except Transient:
+            if err is None: raise
+        if err is not None:
+            code = err.get("code") if isinstance(err, dict) else None
+            message = f"API error in the stream: {json.dumps(err)[:400]}"
+            if type(code) is int and 400 <= code < 500 and code not in (408, 429): raise Permanent(message)
+            raise Transient(message)
+        if size > MAX_REPLY_CHARS: raise Transient(f"the reply passes {MAX_REPLY_CHARS} characters")
+    if not done: raise Transient("the reply ended before its [DONE]")
+    r["calls"] = [slots[k] for k in order]
+    r["reasoning"] = blocks
+
+
+def http_lines(body):
+    """POST body to the API and yield the reply's lines. The key is never here: the request says "Bearer placeholder",
+    and the network of the machine that runs the review adds the key (RA (d)). An HTTP error that the same call would only
+    repeat is Permanent; 408, 429, 5xx and a dropped connection are Transient."""
+    req = urllib.request.Request(API_URL, data=json.dumps(body).encode(), headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=1800) as resp:
+            while True:
+                raw = resp.readline(MAX_SSE_LINE + 1)
+                if not raw: return
+                yield raw
+    except urllib.error.HTTPError as e:
+        # Reading the error's own body can fail too (a dropped connection): that never escapes, the error is closed, and
+        # its HTTP code still decides between Transient and Permanent.
+        try: detail = e.read(600).decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException): detail = "(the body of the error could not be read)"
+        finally: e.close()
+        if e.code in (408, 429) or e.code >= 500: raise Transient(f"HTTP {e.code}: {detail[:200]}") from None
+        raise Permanent(f"HTTP {e.code}: {detail}") from None
+    except (OSError, http.client.HTTPException) as e:
+        raise Transient(f"{type(e).__name__}: {str(e)[:200]}") from None

@@ -1,5 +1,5 @@
-"""Tests of review.py's read-only copies, diff and read tools, on throwaway git repositories and folders: nothing real is
-touched.
+"""Tests of review.py's read-only copies, diff, read tools, requests and API reply, on throwaway git repositories and
+folders and a fake API: nothing real is touched and no network is used.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
 import io, os, shutil, subprocess, sys, tempfile
 
@@ -1181,6 +1181,149 @@ check("the form of a complete review",
        "x\nVEREDITO: READY\nACHADOS: ٠\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1234567\nPREEXISTENTES: 0")],
       ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad"])
 check("an answer out of form is asked again, whole, from the first line", review.again("bad", first).endswith("Só a resposta que você enviar agora será lida.") and f'"{first}"' in review.again("bad", first), True)
+
+# 4. The call to the API and its streamed reply, against fake replies: no network, no cost.
+import json
+def ev(**d): return b"data: " + json.dumps(d).encode() + b"\n\n"
+DONE = b"data: [DONE]\n\n"
+def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None):
+    """A streamed reply in pieces, as the API sends it: text split in two, each call's arguments split in two."""
+    out = [b": OPENROUTER PROCESSING\n\n"]
+    if reasoning: out.append(ev(id=gen, model="m-served", provider="P", choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "text": reasoning[:3]}]}}]))
+    if reasoning: out.append(ev(id=gen, choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "text": reasoning[3:]}]}}]))
+    h = len(text) // 2
+    for part in (text[:h], text[h:]):
+        if part: out.append(ev(id=gen, model="m-served", provider="P", choices=[{"delta": {"content": part}}]))
+    for i, (name, args) in enumerate(calls):
+        a = json.dumps(args); k = len(a) // 2
+        out.append(ev(id=gen, choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": name, "arguments": a[:k]}}]}}]))
+        out.append(ev(id=gen, choices=[{"delta": {"tool_calls": [{"index": i, "function": {"arguments": a[k:]}}]}}]))
+    out.append(ev(id=gen, choices=[{"delta": {}, "finish_reason": finish}], usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": cost}))
+    out.append(DONE)
+    return out
+def stream_error(lines):
+    try: review.parse_stream(lines); return "read"
+    except (review.Permanent, review.Transient) as e: return type(e).__name__
+def stream_error_named(lines):
+    try: review.parse_stream(lines); return "read"
+    except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"
+def partial_of(lines):
+    try: review.parse_stream(lines); return None
+    except (review.Permanent, review.Transient) as e: p = e.partial; return (type(e).__name__, p["gen"], p["usage"].get("cost"), p["finish"], p["reached"])
+r = review.parse_stream(sse(text="VEREDITO: READY", calls=[("read_file", {"path": "head/a.ts"}), ("search", {"pattern": "x"})], reasoning="thinking", gen="g1", cost=0.02))
+check("a streamed reply is read whole: its text, its calls, its reasoning, the cost, the model and provider that served it and the ID",
+      (r["text"], [(c["id"], c["name"], c["args"]) for c in r["calls"]], r["reasoning"], r["usage"]["cost"], r["served"], r["provider"], r["gen"], r["finish"], r["reached"]),
+      ("VEREDITO: READY", [("c0", "read_file", json.dumps({"path": "head/a.ts"})), ("c1", "search", json.dumps({"pattern": "x"}))],
+       [{"type": "reasoning.text", "index": 0, "text": "thinking"}], 0.02, "m-served", "P", "g1", "stop", True))
+r = review.parse_stream([ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "search", "arguments": "{}"}}]}}]),
+                         ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "b", "function": {"name": "list_dir", "arguments": "{}"}}]}}]),
+                         ev(id="g", choices=[{"delta": {"tool_calls": [{"id": "c", "function": {"name": "read_file", "arguments": "{\"pa"}}]}}]),
+                         ev(id="g", choices=[{"delta": {"tool_calls": [{"function": {"arguments": "th\": \"head/x\"}"}}]}}]),
+                         b"event: odd\n", ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0}), DONE])
+check("a piece with another id under the same index, or with a new id and no index, starts a new call; a piece with neither continues the last",
+      ([(c["id"], c["name"], c["args"]) for c in r["calls"]], r["odd"], r["finish"]),
+      ([("a", "search", "{}"), ("b", "list_dir", "{}"), ("c", "read_file", "{\"path\": \"head/x\"}")], "event: odd", "tool_calls"))
+check("an error in the stream: a 4xx other than 408 and 429 is permanent; the rest, and an unreadable or overlong line, may pass later",
+      [stream_error(x) for x in ([ev(error={"code": 402, "message": "credit"})], [ev(error={"code": 429})], [ev(error={"code": 502})], [ev(error="boom")],
+                                 [b"data: {not json\n"], [b"data: " + b"x" * (review.MAX_SSE_LINE + 1)], [b"data: [1]\n"])],
+      ["Permanent", "Transient", "Transient", "Transient", "Transient", "Transient", "Transient"])
+check("a reply larger than the cap is refused while it streams", stream_error([ev(choices=[{"delta": {"content": "x" * 1_000_000}}])] * 3), "Transient")
+# A stream that ends before its [DONE], and a line that is not UTF-8, are refused, never read as an answer (#5571 A5,
+# GPT-6.1 Terra 5).
+check("a line that is not UTF-8, and a stream with no [DONE], are refused while read",
+      (stream_error_named([b'data: {"choices": [{"delta": {"content": "\xff"}}]}\n', DONE]), stream_error_named(sse(text="ok")[:-1])),
+      ("Transient: a line of the reply is not UTF-8", "Transient: the reply ended before its [DONE]"))
+# The pieces of a tool call go to the call they belong to: by its id, or by the call its index last started (#5571 A6,
+# GPT-6.1 Terra 6 and Gemini 4 Neon 2; A17, Gemini 4 Neon N1).
+def calls_of(*tcs):
+    r = review.parse_stream([ev(id="g", choices=[{"delta": {"tool_calls": [tc]}}]) for tc in tcs] + [ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0}), DONE])
+    return [(c["id"], c["name"], c["args"]) for c in r["calls"]]
+check("a second call under the same index takes the pieces that follow it, by index or by its id; pieces with no index go by their id",
+      (calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
+                {"index": 0, "function": {"arguments": '"head/a"}'}}),
+       calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
+                {"index": 0, "id": "b", "function": {"arguments": '"head/a"}'}}),
+       calls_of({"id": "c", "function": {"name": "list_dir", "arguments": '{"pa'}}, {"id": "c", "function": {"arguments": 'th":"head"}'}}),
+       calls_of({"index": 1, "function": {"name": "list_dir", "arguments": "{"}}, {"index": 1, "id": "d", "function": {"arguments": "}"}})),
+      ([("a", "search", '{"pattern":"x"}'), ("b", "read_file", '{"path":"head/a"}')], [("a", "search", '{"pattern":"x"}'), ("b", "read_file", '{"path":"head/a"}')],
+       [("c", "list_dir", '{"path":"head"}')], [("d", "list_dir", "{}")]))
+check("a piece of an earlier call by its id leaves the index on the later call; a new id with no index never joins an earlier call",
+      (calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
+                {"index": 0, "id": "a", "function": {"arguments": '"x"}'}}, {"index": 0, "function": {"arguments": '"head/a"}'}}),
+       calls_of({"index": 0, "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"id": "b", "function": {"name": "list_dir", "arguments": '{"path":"head"}'}})),
+      ([("a", "search", '{"pattern":"x"}'), ("b", "read_file", '{"path":"head/a"}')], [("", "search", '{"pattern":"x"}'), ("b", "list_dir", '{"path":"head"}')]))
+# A reasoning field sent as null is skipped; blocks of different types under one index stay apart; a piece with no type
+# goes to the block its index last began (#5571 A7, Gemini 4 Neon 3; A15, GPT-6.1 Terra N8; A19, GPT-6.1 Terra N20 and
+# Gemini 4 Neon N3).
+def reasoning_of(*rds):
+    return review.parse_stream([ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]) for rd in rds] + [ev(id="g", choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["reasoning"]
+check("a null text in a reasoning block neither breaks the reading nor erases the text; two types under one index are two blocks, in arrival order",
+      (reasoning_of({"type": "reasoning.text", "index": 0, "text": None}, {"type": "reasoning.text", "index": 0, "text": "hello"}),
+       reasoning_of({"type": "reasoning.text", "index": 0, "text": "hello"}, {"type": "reasoning.text", "index": 0, "text": None}),
+       reasoning_of({"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}),
+       stream_error_named([ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "text": 5}]}}])])),
+      ([{"type": "reasoning.text", "index": 0, "text": "hello"}], [{"type": "reasoning.text", "index": 0, "text": "hello"}],
+       [{"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}], "Transient: the text of a reasoning block is not text"))
+check("a reasoning piece with the index and no type joins the block its index last began",
+      reasoning_of({"type": "reasoning.text", "index": 0, "text": "hel"}, {"index": 0, "text": "lo"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}, {"index": 0, "data": "e"}),
+      [{"type": "reasoning.text", "index": 0, "text": "hello"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}])
+check("a block whose type comes after its first piece is one block, and a later piece of an earlier type goes back to that block",
+      reasoning_of({"index": 0, "text": "hel"}, {"type": "reasoning.text", "index": 0, "text": "lo"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"},
+                   {"type": "reasoning.text", "index": 0, "text": "!"}),
+      [{"index": 0, "text": "hello!", "type": "reasoning.text"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}])
+check("a later piece of an earlier block, by its type, does not move its index back: the next piece with no type goes to the block begun last",
+      reasoning_of({"type": "reasoning.text", "index": 0, "text": "a"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"},
+                   {"type": "reasoning.text", "index": 0, "text": "b"}, {"index": 0, "data": "e"}),
+      [{"type": "reasoning.text", "index": 0, "text": "ab"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}])
+# A field sent as null never erases what an earlier line said, and "error": null is not an error (#5571 A10, Gemini 4 Neon 6).
+r = review.parse_stream([ev(id="g", model="m", provider="P", choices=[{"delta": {"content": "hi"}}]),
+                         ev(id=None, model=None, provider=None, error=None, choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
+check("null id, model, provider and error in a later line change nothing", (r["gen"], r["served"], r["provider"], r["text"], r["finish"]), ("g", "m", "P", "hi", "stop"))
+# What had arrived goes with the error: the ID, the cost and how the reply finished, also when they come on the error
+# line itself, and whether the model was reached (#5571 A3 and A4, GPT-6.1 Terra).
+check("an error carries what had arrived: from the error line too; text with no ID reached the model; an error line alone did not",
+      (partial_of([ev(choices=[{"delta": {"content": "VERE"}}]), ev(id="err-g", usage={"cost": 0.3}, error={"code": 502, "message": "upstream"})]),
+       partial_of([ev(choices=[{"delta": {"content": "VEREDITO: READY"}}])]),
+       partial_of([ev(error={"code": 502, "message": "upstream"})])),
+      (("Transient", "err-g", 0.3, None, True), ("Transient", None, None, None, True), ("Transient", None, None, None, False)))
+check("an error line that says the reply ended for length keeps it, and the error line's own choices are read",
+      partial_of(sse(calls=[("read_file", {"path": "head/a"})], gen="g-cut")[:-2] + [ev(id="g-cut", choices=[{"delta": {}, "finish_reason": "length"}], usage={"cost": 0.2}, error={"code": 502})]),
+      ("Transient", "g-cut", 0.2, "length", True))
+check("a choice that cannot be read never hides the error of its line: a 402 stays permanent",
+      (stream_error_named([ev(id="g", choices=["not an object"], error={"code": 402, "message": "credit"})]), stream_error_named([ev(id="g", choices=["not an object"])])),
+      ('Permanent: API error in the stream: {"code": 402, "message": "credit"}', "Transient: a choice of the reply is not a JSON object"))
+class FakeResponse(io.BytesIO):
+    def __enter__(self): return self
+    def __exit__(self, *a): self.close()
+seen = []
+def fake_urlopen(outcome):
+    def urlopen(req, timeout):
+        seen.append((req.full_url, dict(req.header_items()), json.loads(req.data), timeout))
+        if isinstance(outcome, Exception): raise outcome
+        return FakeResponse(outcome)
+    return urlopen
+def http_outcome(outcome):
+    real = review.urllib.request.urlopen
+    review.urllib.request.urlopen = fake_urlopen(outcome)
+    try: return list(review.http_lines({"model": "m"}))
+    except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"[:40]
+    finally: review.urllib.request.urlopen = real
+def http_error(code): return review.urllib.error.HTTPError(review.API_URL, code, "x", {}, io.BytesIO(b"detail"))
+check("the HTTP call: the reply's lines; 402 and 401 are permanent; 408, 429, 5xx and a dropped connection may pass later",
+      [http_outcome(x) for x in (b"data: 1\n\ndata: 2\n", http_error(402), http_error(401), http_error(408), http_error(429), http_error(503), review.urllib.error.URLError("reset"), ConnectionResetError("reset"))],
+      [[b"data: 1\n", b"\n", b"data: 2\n"], "Permanent: HTTP 402: detail", "Permanent: HTTP 401: detail", "Transient: HTTP 408: detail", "Transient: HTTP 429: detail",
+       "Transient: HTTP 503: detail", "Transient: URLError: <urlopen error rese", "Transient: ConnectionResetError: reset"])
+class BrokenBody(io.BytesIO):
+    def read(self, *a): raise ConnectionResetError("reset while reading the error")
+    def close(self): self.closed_here = True; super().close()
+bodies = {c: BrokenBody() for c in (503, 400)}
+check("an error whose body cannot be read is still told apart, and each such error is closed (#5571 A13, Gemini 4 Neon 9; A16, GPT-6.1 Terra N9)",
+      ([http_outcome(review.urllib.error.HTTPError(review.API_URL, c, "x", {}, bodies[c])) for c in (503, 400)], [getattr(bodies[c], "closed_here", False) for c in (503, 400)]),
+      (["Transient: HTTP 503: (the body of the er", "Permanent: HTTP 400: (the body of the er"], [True, True]))
+check("the request goes to the API with \"Bearer placeholder\": no key is ever in the program (RA (d))",
+      (seen[0][0], seen[0][1]["Authorization"], seen[0][2], seen[0][3]), ("https://openrouter.ai/api/v1/chat/completions", "Bearer placeholder", {"model": "m"}, 1800))
+check("a line of the reply longer than the cap reaches parse_stream cut at the cap plus one, and parse_stream refuses it",
+      stream_error(http_outcome(b"data: " + b"x" * (review.MAX_SSE_LINE + 10) + b"\n")), "Transient")
 
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

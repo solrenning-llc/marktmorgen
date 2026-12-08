@@ -1955,7 +1955,7 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
       (["Transient: the text of a reasoning block is not text"] * 2, ([], [("c", "A")])))
 # Sending one call (open_call): a child process sends it, and the call's deadline ends the child (RA (c)). Local
 # servers on the loopback only.
-import re as re_, socket as socket_, subprocess as subprocess_, threading as threading_, time as time_
+import re as re_, signal, socket as socket_, subprocess as subprocess_, threading as threading_, time as time_
 SOON, LATE, HOLD = 0.25, 6.0, 10
 def ended(start): return SOON < time_.monotonic() - start < LATE
 def serve(answer):
@@ -1987,13 +1987,17 @@ def serve(answer):
     return f"http://127.0.0.1:{srv.getsockname()[1]}/", got
 def sends(data): return lambda conn: conn.sendall(data)
 def drips(first, then=b"x"):
-    """Sends first, then one byte of then every 20 ms (or nothing, with no then) for HOLD seconds."""
+    """Sends first, then one byte of then every 20 ms (or nothing, with no then) for HOLD seconds, and stops as soon as
+    the other end has closed, so no server holds its files after its call (#5589 A6)."""
     def answer(conn):
         conn.sendall(first)
+        conn.settimeout(0.02)
         stop = time_.monotonic() + HOLD
         while time_.monotonic() < stop:
             if then: conn.sendall(then)
-            time_.sleep(0.02)
+            try:
+                if not conn.recv(65536): return
+            except socket_.timeout: pass
     return answer
 FIRST = b'data: {"id":"g1","choices":[{"delta":{"content":"hi"}}]}\n\n'
 SSE = FIRST + b"data: [DONE]\n\n"
@@ -2101,10 +2105,50 @@ def short():
     return out, gen
 check("a reply that ends short of its Content-Length, after a [DONE] with no line end, is a cut, never an end of the"
       " reply (#5588, PREEXISTENTE)", short(), ("the call's child ended with code 3, before its reply ended", "g1"))
+def complete_done():
+    """A [DONE] whole, its empty line included, then the connection closed short of its Content-Length: the reading
+    stops at the [DONE], the end of the reply by the stream's contract, and never reads what comes after it."""
+    url, _ = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % (len(SSE) + 30) + SSE))
+    reply = call(url)
+    try: r = review.parse_stream(reply); out = ("complete", r["text"])
+    except review.Transient as e: out = (str(e), None)
+    reply.close()
+    return out
+check("but a [DONE] whole, its empty line included, ends the reply, whatever follows it (#5589 A5)", complete_done(),
+      ("complete", "hi"))
+def kept_past_end():
+    """A reply whose body had already arrived with its headers, read only after the call's end."""
+    proc = subprocess_.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], stdin=subprocess_.PIPE,
+                             stdout=subprocess_.PIPE)
+    reply = review.Call(proc, time_.monotonic() - 0.01, SSE, {"status": 200, "reason": "OK", "headers": []})
+    try: review.parse_stream(reply); out = "complete"
+    except review.Transient as e: out = str(e)
+    except Exception as e: out = type(e).__name__
+    return out, proc.returncode is not None
+check("a reply read after its call's end fails, even what had already arrived, and its child has ended (#5589 A1)",
+      kept_past_end(), ("the reply could not be read: TimeoutError: the call passed its deadline", True))
+def child_alone():
+    """The child given 0.3 seconds, its call to a server that sends its headers one byte at a time, with no parent
+    that ends it: it ends itself, by SIGALRM, at its deadline."""
+    url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
+    call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 2, "seconds": 0.3}).encode() + b"\n{}"
+    start = time_.monotonic()
+    p = subprocess_.run(review.CHILD, input=call_, capture_output=True, timeout=60)
+    return p.returncode, ended(start)
+check("a child ends itself at its call's end, with no parent to end it (#5589 A2)", child_alone(), (-signal.SIGALRM, True))
+def bad_seconds():
+    url, got = serve(sends(OK))
+    codes = []
+    for s in (0, -1, True, "5", review.CALL_SECONDS + 1, None):
+        call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 2, "seconds": s}).encode() + b"\n{}"
+        codes.append(subprocess_.run(review.CHILD, input=call_, capture_output=True, timeout=60).returncode)
+    time_.sleep(0.3)
+    return codes, got
+check("a child given no seconds, or seconds out of range, sends nothing", bad_seconds(), ([2] * 6, []))
 def truncated():
     """The child given a call cut short of its length: it sends nothing."""
     url, got = serve(sends(OK))
-    call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 10}).encode() + b"\nabc"
+    call_ = json.dumps({"url": url, "headers": [], "proxies": {}, "length": 10, "seconds": 5}).encode() + b"\nabc"
     p = subprocess_.run(review.CHILD, input=call_, capture_output=True, timeout=60)
     time_.sleep(0.3)
     return p.returncode, p.stdout, got

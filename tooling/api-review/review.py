@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""The read-only copies, the diff and the read tools of the outside review by API (AGENTS.md, rule RA (c)).
+"""The read-only copies, the diff, the read tools, the requests and the run of the outside review by API (AGENTS.md, RA (c)).
 
-For now this file holds only what the reviewer is given to read: make_trees writes trees/head and trees/base from each
+For now this file holds what the reviewer is given to read and how one reviewer is run: make_trees writes trees/head and trees/base from each
 commit's tree (git ls-tree and git cat-file: no .git, no history, no export attributes), make_diff gives the PR's diff,
 Tools gives the three read tools over the copies (read_file, search and list_dir), and full_request and
-conference_request make the requests, whose answers full_check and conf_check read. The API call and the run come in the
-next PR, in this same file. README.md lists what these parts guarantee and what they do not.
+conference_request make the requests, whose answers full_check and conf_check read, and Run runs one reviewer on one
+request through the API, with its caps and its record. run_test and the command line come in the next PR, in this same
+file. README.md lists what these parts guarantee and what they do not.
 """
-import codecs, hashlib, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, hashlib, http.client, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading, time
+import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -870,3 +872,297 @@ def again(fmt, first):
     return (f"Sua resposta não está no formato pedido: {WRONG[fmt]}. Envie a resposta inteira de novo (os itens 1 a 4 e o "
             f"fecho), começando exatamente pela linha \"{first}\" e terminando pelas cinco linhas do fecho. Só a resposta que "
             "você enviar agora será lida.")
+
+
+# 4. The call to the API and the run (RA (c)): the reviewer's turns, its tools, the caps and what each run records.
+API_URL = "https://openrouter.ai/api/v1/chat/completions"
+NOTICES = "docs/outside-review-api-limit-notices.md"
+EFFORT = "high"                  # the reasoning effort measured on 04/12/2026 (RA (b))
+MAX_ROUND_CHARS = 150_000        # all the tool results of one turn
+MAX_SSE_LINE = 4 << 20           # one line of the API's event stream
+MAX_REPLY_CHARS = 2_000_000      # the text, the tool calls and the reasoning of one reply, together
+MAX_EMPTY = 2                    # empty replies tried again, at most, in a row
+MAX_NUDGES = 2                   # answers out of form asked again, at most, in a run
+WAITS = (15, 45, 90, 150, 240, 300, 300, 300)   # seconds before each new try of a refused or dropped call
+NUDGE = {"full": "Sua resposta não trouxe chamada de ferramenta nem a resposta final. Continue: use as ferramentas ou escreva a "
+                 "resposta final no formato pedido, terminando pelas três linhas."}
+REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
+OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
+
+# What the model is told about each read tool: the methods of Tools, by name, with these arguments only.
+DECLS = (
+    {"name": "read_file", "description": "Read lines of a file of head/ (the PR's code) or base/ (the code before the PR). "
+     "Each line comes as number<TAB>text. 400 lines at most per call; the result says what it left out and how to ask "
+     "for the rest. A line longer than one result comes alone, in pieces, from from_char on.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "starts with head/ or base/"},
+                    "start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1},
+                    "from_char": {"type": "integer", "minimum": 0}}, "required": ["path"], "additionalProperties": False}},
+    {"name": "search", "description": "Search the files of head/ or base/ for a regular expression (git grep, extended "
+     "syntax). path_glob limits the search to the paths it matches; only * and ? are wildcards in it. At most 50 lines "
+     "per file; the result counts what did not fit.",
+     "parameters": {"type": "object", "properties": {"pattern": {"type": "string"},
+                    "path_glob": {"type": "string", "description": "starts with head/ or base/; head/ when left out"}},
+                    "required": ["pattern"], "additionalProperties": False}},
+    {"name": "list_dir", "description": "List a folder of head/ or base/, 800 entries per page; folders end with /. "
+     "contains keeps only names that hold it; start is the first entry of the page.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "head or base, or a folder in them"},
+                    "contains": {"type": "string"}, "start": {"type": "integer", "minimum": 1}},
+                    "required": [], "additionalProperties": False}},
+)
+
+
+class Permanent(Exception):
+    """An API error that the same call would only repeat (a refused key, no credit, a bad request): the run stops."""
+
+
+class Transient(Exception):
+    """A refused or dropped call that may pass a little later (429, 5xx, a cut connection, an unreadable line)."""
+
+
+class NoAnswer(Exception):
+    """The run ends without an answer; its record says why (RA (c))."""
+
+
+def limit_notices(text):
+    """The two limit notices of docs/outside-review-api-limit-notices.md, by mode: each is the text under its header."""
+    parts = re.split(r"(?m)^===== (REVISÃO COMPLETA|CONFERÊNCIA) =====$", text)
+    need(parts[0].strip() == "" and tuple(parts[1::2]) == ("REVISÃO COMPLETA", "CONFERÊNCIA"), "the notices file needs its two blocks, once each and in order")
+    notices = {"full": parts[2].strip(), "conference": parts[4].strip()}
+    need(all(notices.values()) and not any("\n" in v for v in notices.values()), "each limit notice is one paragraph")
+    return notices
+
+
+def parse_stream(lines):
+    """One streamed reply of the API, read from its event lines (bytes). Returns text, tool calls, usage, the model and
+    provider that served it, the generation ID, the reasoning blocks and how it finished. An error in the stream is
+    Permanent when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise."""
+    r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None}
+    slots, order, reasoning, size = {}, [], {}, 0
+    for raw in lines:
+        if len(raw) > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
+        line = raw.decode("utf-8", "replace").strip()
+        if not line or line.startswith(":") or line == "data: [DONE]": continue
+        if not line.startswith("data:"):
+            r["odd"] = r["odd"] or line[:300]
+            continue
+        try: d = json.loads(line[5:])
+        except ValueError as e: raise Transient(f"an unreadable line in the reply: {e}") from None
+        if not isinstance(d, dict): raise Transient("a line of the reply is not a JSON object")
+        if "error" in d:
+            err = d["error"]
+            code = err.get("code") if isinstance(err, dict) else None
+            message = f"API error in the stream: {json.dumps(err)[:400]}"
+            if type(code) is int and 400 <= code < 500 and code not in (408, 429): raise Permanent(message)
+            raise Transient(message)
+        r["served"] = d.get("model", r["served"]); r["provider"] = d.get("provider", r["provider"]); r["gen"] = d.get("id", r["gen"])
+        r["usage"] = d.get("usage") or r["usage"]
+        for ch in d.get("choices") or []:
+            r["finish"] = ch.get("finish_reason") or r["finish"]
+            delta = ch.get("delta") or {}
+            piece = delta.get("content") or ""
+            r["text"] += piece; size += len(piece)
+            # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces.
+            for rd in delta.get("reasoning_details") or []:
+                slot = reasoning.setdefault(rd.get("index", 0), {})
+                for k, v in rd.items():
+                    if k in ("text", "summary", "data") and isinstance(v, str): slot[k] = slot.get(k, "") + v; size += len(v)
+                    else: slot[k] = v
+            # A tool call arrives in pieces too. Pieces of one call share its index; a piece that brings another id
+            # under the same index (or no index at all) starts a new call.
+            for tc in delta.get("tool_calls") or []:
+                key = tc.get("index")
+                if key is None: key = order[-1] if (order and not tc.get("id")) else ("noindex", len(order))
+                elif key in slots and tc.get("id") and slots[key]["id"] and tc["id"] != slots[key]["id"]: key = (key, len(order))
+                if key not in slots:
+                    slots[key] = {"id": "", "name": "", "args": ""}
+                    order.append(key)
+                slot = slots[key]
+                slot["id"] = tc.get("id") or slot["id"]
+                fn = tc.get("function") or {}
+                slot["name"] = fn.get("name") or slot["name"]
+                slot["args"] += fn.get("arguments") or ""; size += len(fn.get("arguments") or "")
+        if size > MAX_REPLY_CHARS: raise Transient(f"the reply passes {MAX_REPLY_CHARS} characters")
+    r["calls"] = [slots[k] for k in order]
+    r["reasoning"] = [reasoning[i] for i in sorted(reasoning, key=lambda k: (0, k) if type(k) is int else (1, str(k)))]
+    return r
+
+
+def http_lines(body):
+    """POST body to the API and yield the reply's lines. The key is never here: the request says "Bearer placeholder",
+    and the network of the machine that runs the review adds the key (RA (d)). An HTTP error that the same call would only
+    repeat is Permanent; 408, 429, 5xx and a dropped connection are Transient."""
+    req = urllib.request.Request(API_URL, data=json.dumps(body).encode(), headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=1800) as resp:
+            while True:
+                raw = resp.readline(MAX_SSE_LINE + 1)
+                if not raw: return
+                yield raw
+    except urllib.error.HTTPError as e:
+        detail = e.read(600).decode("utf-8", "replace")
+        if e.code in (408, 429) or e.code >= 500: raise Transient(f"HTTP {e.code}: {detail[:200]}") from None
+        raise Permanent(f"HTTP {e.code}: {detail}") from None
+    except (OSError, http.client.HTTPException) as e:
+        raise Transient(f"{type(e).__name__}: {str(e)[:200]}") from None
+
+
+class Run:
+    """One run of one reviewer on one request (RA (c)): the turns, the tool results, the caps and the record.
+
+    mode is "full" or "conference"; tools maps each tool name to a function; transport(body) yields the reply's lines
+    (http_lines, or a fake in the tests); wait(seconds) is time.sleep, or a recorder in the tests. Before each call the
+    run checks what it spent and which call it is: past 85% of budget_usd, or at the last of max_turns, it sends the limit
+    notice of its mode, and the run is cut. If the reviewer still calls a tool in reply to the notice, the calls are
+    refused and one more call is sent with tool_choice "none", which may pass both caps. Each call is limited to
+    max_tokens of output, and the record keeps the real cost."""
+
+    def __init__(self, request, mode, tools, model, provider, max_tokens, budget_usd, max_turns, notices, first=None,
+                 transport=http_lines, wait=None, decls=DECLS):
+        need(mode in ("full", "conference"), f"mode is full or conference, not {mode!r}")
+        need(mode == "full" or first, "a conference needs its first line")
+        need(type(max_turns) is int and max_turns >= 2, "max_turns is a whole number of at least 2")
+        need(type(max_tokens) is int and max_tokens > 0, "max_tokens is a whole number above zero")
+        need(isinstance(budget_usd, (int, float)) and budget_usd > 0, "the budget is a number of dollars above zero")
+        need(set(tools) == {d["name"] for d in decls}, "each tool has its declaration, and nothing else")
+        self.request, self.mode, self.tools, self.model, self.provider = request, mode, tools, model, provider
+        self.max_tokens, self.budget, self.max_turns, self.notice, self.first = max_tokens, float(budget_usd), max_turns, notices[mode], first
+        self.transport, self.wait = transport, wait or time.sleep
+        self.decls = [{"type": "function", "function": d} for d in decls]
+        self.messages = [{"role": "user", "content": request}]
+        self.log, self.gens = [], []
+        self.cost, self.prompt_tokens, self.completion_tokens, self.retries = 0.0, 0, 0, 0
+        self.served = self.served_provider = None
+
+    def body(self, tool_choice):
+        b = {"model": self.model, "messages": self.messages, "stream": True, "provider": self.provider, "usage": {"include": True},
+             "reasoning": {"effort": EFFORT}, "max_tokens": self.max_tokens, "tools": self.decls}
+        if tool_choice: b["tool_choice"] = tool_choice
+        return b
+
+    def account(self, r, turn, tool_choice, note=None):
+        usage = r["usage"] if isinstance(r["usage"], dict) else {}
+        # A reply with no cost cannot be counted against the budget, so the run stops rather than spend blind.
+        if "cost" not in usage: raise NoAnswer("a reply came with no cost, so the spending cap cannot be applied")
+        self.cost += float(usage["cost"] or 0)
+        self.prompt_tokens += int(usage.get("prompt_tokens") or 0); self.completion_tokens += int(usage.get("completion_tokens") or 0)
+        if r["gen"]: self.gens.append(r["gen"])
+        self.served, self.served_provider = r["served"] or self.served, r["provider"] or self.served_provider
+        self.log.append({"turn": turn, "gen": r["gen"], "served": r["served"], "provider": r["provider"], "usage": usage, "finish": r["finish"],
+                         "tool_choice": tool_choice, "note": note, "calls": [(c["name"], c["args"][:300]) for c in r["calls"]], "text_chars": len(r["text"])})
+
+    def call(self, turn, tool_choice=None):
+        """One call, tried again after a wait when it is refused or dropped, keeping the conversation, so the turns
+        already paid for are not lost. A Permanent error stops the run. An empty reply is paid for and counted, and is
+        tried again MAX_EMPTY times at most; never when it ended for length, which the same call would only repeat."""
+        last, empties = None, 0
+        for attempt in range(len(WAITS) + 1):
+            try:
+                r = parse_stream(self.transport(self.body(tool_choice)))
+                if r["text"].strip() or r["calls"]:
+                    self.account(r, turn, tool_choice)
+                    return r
+                self.account(r, turn, tool_choice, note="empty reply")
+                if r["finish"] == "length": raise NoAnswer("the reply ended for length with no text and no tool call")
+                empties += 1
+                last = f"empty reply (finish={r['finish']}, first odd line={r['odd']})"
+                if empties > MAX_EMPTY: raise NoAnswer(f"{empties} empty replies in a row: {last}")
+            except Permanent as e:
+                raise NoAnswer(str(e)) from None
+            except Transient as e:
+                last = str(e)
+            self.retries += 1
+            self.log.append({"retry": attempt + 1, "why": last})
+            if attempt < len(WAITS): self.wait(WAITS[attempt])
+        raise NoAnswer(f"no reply after {len(WAITS) + 1} tries: {last}")
+
+    def answer_calls(self, r, refuse=False):
+        """The reviewer's tool calls of a turn, answered. Its reasoning blocks go back unchanged with them, as the providers
+        ask for a tool-calling conversation. A tool that refuses an argument gives the reviewer an error to read."""
+        self.messages.append({"role": "assistant", "content": r["text"] or None, **({"reasoning_details": r["reasoning"]} if r["reasoning"] else {}),
+                              "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in r["calls"]]})
+        used, sizes = 0, []
+        for c in r["calls"]:
+            if refuse: result = REFUSED
+            elif used >= MAX_ROUND_CHARS: result = OVER_ROUND
+            else: result = self.run_tool(c["name"], c["args"])
+            used += len(result)
+            sizes.append((c["name"], len(result)))
+            # The Google route passes only the first JSON object found in a tool result's text (measured 07/12/2026), so
+            # there the whole text goes wrapped in an object of its own. Other providers get the text as it is.
+            content = json.dumps({"output": result}, ensure_ascii=False) if self.model.startswith("google/") else result
+            self.messages.append({"role": "tool", "tool_call_id": c["id"], "content": content})
+        self.log.append({"results": sizes})
+
+    def run_tool(self, name, args):
+        if name not in self.tools: return f"error: there is no tool named {name!r}; the tools are {', '.join(sorted(self.tools))}"
+        try: kwargs = json.loads(args or "{}")
+        except ValueError as e: return f"error: the arguments are not JSON: {e}"
+        if not isinstance(kwargs, dict): return "error: the arguments are a JSON object"
+        try: return str(self.tools[name](**kwargs))
+        except (ValueError, TypeError, OSError) as e: return f"error: {e}"
+
+    def run(self):
+        """The whole run. Returns its record: how it ended (natural, budget, turns, tokens or no-answer), the answer and
+        its form, the cost and the IDs of the calls (RA (c))."""
+        final, ended, why, forced, nudges, asked_again, finish, turn = "", "no-answer", None, False, 0, [], None, 0
+        try:
+            for turn in range(1, self.max_turns + 1):
+                by_budget, by_turns = self.cost >= 0.85 * self.budget, turn == self.max_turns
+                last = by_budget or by_turns
+                if last: self.messages.append({"role": "user", "content": self.notice})
+                # The concluding call is sent like the others (same tools, no tool_choice), so the provider's cached
+                # prefix still matches; only if the reviewer calls a tool anyway is one more call sent without tools.
+                r = self.call(turn)
+                if last and r["calls"]:
+                    forced = True
+                    self.answer_calls(r, refuse=True)
+                    r = self.call(turn + 1, "none")
+                finish = r["finish"]
+                if last:
+                    final, ended = r["text"], ("budget" if by_budget else "turns")
+                    break
+                if not r["calls"]:
+                    form = self.form(r["text"])
+                    nudge = self.nudge(form, r["text"]) if (form != "ok" and finish != "length" and nudges < MAX_NUDGES) else None
+                    if nudge:
+                        nudges += 1; asked_again.append(form)
+                        self.messages += [{"role": "assistant", "content": r["text"]}, {"role": "user", "content": nudge}]
+                        continue
+                    final, ended = r["text"], "natural"
+                    break
+                self.answer_calls(r)
+        except NoAnswer as e:
+            final, ended, why = "", "no-answer", str(e)
+        if final: self.messages.append({"role": "assistant", "content": final})
+        # A final reply that ended for length was cut by the token limit: the run is cut, like one cut by turns or cost.
+        if ended != "no-answer" and finish == "length": ended = "tokens"
+        return self.record(final, ended, why, forced, nudges, asked_again, turn)
+
+    def form(self, text):
+        return conf_check(text, self.first)[0] if self.mode == "conference" else full_check(text)[0]
+
+    def nudge(self, form, text):
+        """What is sent when an answer is out of form, or None: the conference's answer is asked again whole, saying what
+        is wrong; the complete review's only when it has no verdict line at all, as measured on 04/12/2026 (an answer
+        with a verdict line in another form is kept, and its record says its form)."""
+        if self.mode == "conference": return again(form, self.first)
+        return None if any(l.strip().startswith("VEREDITO:") for l in lines_of(text)) else NUDGE["full"]
+
+    def record(self, final, ended, why, forced, nudges, asked_again, turn):
+        rec = {"mode": self.mode, "model": self.model, "served": self.served, "provider": self.served_provider, "provider_request": self.provider,
+               "effort": EFFORT, "max_tokens": self.max_tokens, "budget_usd": self.budget, "max_turns": self.max_turns, "turns": turn,
+               "ended": ended, "why": why, "forced_conclusion": forced, "nudges": nudges, "asked_again": asked_again, "retries": self.retries,
+               "cost_usd": round(self.cost, 6), "prompt_tokens": self.prompt_tokens, "completion_tokens": self.completion_tokens,
+               "generations": list(self.gens), "request_sha256": hashlib.sha256(self.request.encode()).hexdigest(),
+               "answer_sha256": hashlib.sha256(final.encode()).hexdigest() if final else None,
+               "program_sha256": hashlib.sha256(open(os.path.abspath(__file__), "rb").read()).hexdigest()}
+        if self.mode == "conference":
+            form, nums = conf_check(final, self.first) if final else ("none", None)
+            rec.update(form=form, verdict=(lines_of(final)[-5][len("VEREDITO: "):] if nums is not None else None), numbers=nums)
+        else:
+            form, verdict, findings = full_check(final) if final else ("none", None, None)
+            rec.update(form=form, verdict=verdict, findings=findings)
+        # What a person still reads (RA (c)): a CHANGES that says something the diff touches was left unchecked, and a
+        # conference whose Parte B did not finish, do not count either; the program only tells the cases it can see.
+        rec["counts_by_form"] = ended == "natural" and form == "ok" and rec["verdict"] != "CONFERIR"
+        return rec, final

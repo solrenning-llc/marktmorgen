@@ -1,5 +1,6 @@
-"""Tests of review.py's read-only copies, diff, read tools, requests and the reading of the API's reply, on throwaway
-git repositories and folders and fake replies: nothing real is touched and no network is used.
+"""Tests of review.py's read-only copies, diff, read tools, requests, the sending of one call and the reading of the
+API's reply, on throwaway git repositories and folders, a fake send and fake replies: nothing real is touched and no
+network is used.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
 import io, os, shutil, subprocess, sys, tempfile
 

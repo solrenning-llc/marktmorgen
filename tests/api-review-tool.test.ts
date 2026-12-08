@@ -2,10 +2,10 @@
  * The outside-review program by API (tooling/api-review/, AGENTS.md rule RA (c)): its own tests run here, in CI, and the
  * reviewed SHA-256 of review.py is kept in tooling/api-review/review.sha256. Changing the program without updating the
  * hash file fails this test, so every change goes through a reviewed PR.
- * For now review.py holds the read-only copies, the diff, the read tools, the requests, the form of the answers and the
- * reading of the text, the tool calls, the reasoning and the cost of one call's streamed reply; sending the call
- * and the run of one reviewer come in the next PRs. The program's tests run them on
- * throwaway git repositories and folders and on fake replies, with no network: nothing real is touched.
+ * For now review.py holds the read-only copies, the diff, the read tools, the requests, the form of the answers,
+ * sending one call to the API and the reading of the text, the tool calls, the reasoning and the cost of its streamed
+ * reply; the run of one reviewer comes in the next PRs. The program's tests run them on throwaway git repositories and
+ * folders and on a fake send and fake replies, with no network: nothing real is touched.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

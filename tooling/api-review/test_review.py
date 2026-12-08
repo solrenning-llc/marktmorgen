@@ -705,6 +705,7 @@ class SayingFull(SayingBroken):
         self.stdout = io.BytesIO("".join(f"{oid} blob {size}\n" for _, oid, size, _ in review.checked_items(HEAD, review.tree_entries(REPO, HEAD))).encode())
 def full_open(path, mode="r", *a, **k):
     if "w" in mode and "fullcat" in str(path): raise OSError(28, "No space left on device")
+    if "w" in mode and "pipedfile" in str(path): raise BrokenPipeError(32, "Broken pipe from the file system")
     return open(path, mode, *a, **k)
 review.open = full_open
 review.subprocess.Popen = lambda args, **k: SayingFull(**k) if "cat-file" in args else real_popen_for_cat(args, **k)
@@ -715,6 +716,16 @@ finally:
     review.subprocess.Popen = real_popen_for_cat
     del review.open
 check("a full disk while copying stays an OSError, even when git cat-file said something (#5562 A4, GPT-6.1 Terra N10)", full_disk, 28)
+review.open = full_open
+review.subprocess.Popen = lambda args, **k: SayingFull(**k) if "cat-file" in args else real_popen_for_cat(args, **k)
+try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "pipedfile")); piped_file = "done"
+except BrokenPipeError as e: piped_file = ("BrokenPipeError", e.errno)
+except SystemExit as e: piped_file = "SystemExit: " + str(e)
+finally:
+    review.subprocess.Popen = real_popen_for_cat
+    del review.open
+check("and so does a broken pipe from the file being written, which is not git's input (#5562 A4 and A5, GPT-6.1 Terra N10 and N20)",
+      piped_file, ("BrokenPipeError", 32))
 review.remove_copy = lambda p: (_ for _ in ()).throw(PermissionError("denied"))
 review.subprocess.Popen = lambda args, **k: Partial() if "cat-file" in args else real_popen_for_cat(args, **k)
 try: review.make_trees(REPO, HEAD, BASE, os.path.join(TMP, "stuckcat")); stuck = ("done", None)

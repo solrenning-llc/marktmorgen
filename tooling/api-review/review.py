@@ -344,9 +344,11 @@ def copy_tree(repo, commit, items, dest):
     with tempfile.TemporaryFile() as err:
         cat = subprocess.Popen(git_command(repo, "cat-file", "--batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                env=GIT_ENV, preexec_fn=git_limits)
+        piped = None   # the error writing to git's input, kept where it happens: the only error that means git stopped
         try:
             for mode, oid, size, path in items:
-                cat.stdin.write(oid.encode() + b"\n"); cat.stdin.flush()
+                try: cat.stdin.write(oid.encode() + b"\n"); cat.stdin.flush()
+                except OSError as e: piped = e; raise
                 answer = cat.stdout.readline(200).decode("utf-8", "backslashreplace").split()
                 if answer != [oid, "blob", str(size)]: raise SystemExit(f"git cat-file returned {answer} for {oid} of {size} bytes")
                 target = os.path.join(dest, path)
@@ -370,9 +372,10 @@ def copy_tree(repo, commit, items, dest):
         cat.stdout.close(); cat.wait()
         err.seek(0)
         said = err.read(400).decode("utf-8", "replace").strip()
-        # What git said goes with the error, also when the error was seen first in its output (#5560 A4) or as a
-        # broken pipe when writing to it (#5562 A2): only then, since a broken pipe here comes only from git's input.
-        # Any other error (a full disk, say) stays as it is, so its caller still catches it (#5562 A4, GPT-6.1 Terra N10).
-        if isinstance(failure, (SystemExit, BrokenPipeError)) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
+        # What git said goes with the error, also when the error was seen first in its output (#5560 A4) or when
+        # writing to git's input failed (#5562 A2): only then. Any other error, a full disk or a broken pipe from the
+        # file being written (a FUSE file system can give one), stays as it is, so its caller still catches it (#5562
+        # A4 and A5, GPT-6.1 Terra N10 and N20).
+        if (isinstance(failure, SystemExit) or failure is piped) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
         if failure is not None: raise failure
         if cat.returncode != 0: raise SystemExit(f"git cat-file failed for {commit}: {said}")

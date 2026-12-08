@@ -516,6 +516,10 @@ class Tools:
         # The path given must itself start with head/ or base/ ("./head/a" or an absolute path does not), so the error
         # says what is wrong with it, never that a link led elsewhere (#5563 A5, Gemini 4 Neon 4).
         if str(path).split("/")[0] not in TREES: raise ValueError("paths start with head/ or base/, inside this folder")
+        # A ".." that leaves the copy the path starts with is said as such, before any link is resolved, so the link
+        # message below is only ever about a link (#5563 A11, Gemini 4 Neon 2).
+        if os.path.normpath(str(path)).replace(os.sep, "/").split("/")[0] != str(path).split("/")[0]:
+            raise ValueError("this path leaves the copy it starts with by '..'; give the other copy's path instead")
         p = os.path.realpath(os.path.join(self.root, str(path)))
         rel = os.path.relpath(p, self.root).replace(os.sep, "/")
         # A path that leaves the folder (resolved links included) starts with "..", so it is refused here too.
@@ -592,11 +596,18 @@ class Tools:
         # brackets is searched, never taken for a set of characters (#5563 A1, GPT-6.1 Terra 1).
         fixed = re.split(r"[*?]", glob)[0]
         spec = re.sub(r"([\\\[\]])", r"\\\1", glob) if fixed != glob else ":(literal)" + glob
-        # The path is checked before anything is looked at, so a link never lets a search tell what exists outside the copies.
-        try: self.inside(fixed)
+        # A pattern of folders ("head/*/") is the files inside them: git takes a pathspec ending in "/" for a folder only,
+        # so it would find nothing; its * also matches "/", so "head/*/*" holds every file under those folders (#5563 A9,
+        # GPT-6.1 Terra 1).
+        if fixed != glob and glob.endswith("/"): spec += "*"
+        # The folder the search starts from is what is checked, and what must exist: the path itself without a wildcard,
+        # the part before the wildcard when it ends a folder, or else the folder that part is in, since a part of a name
+        # ("head/out" of "head/out*.txt", "head/.." of "head/..*") is no path to look at (#5563 A10, Gemini 4 Neon 1). It
+        # is checked before anything is looked at, so a link never lets a search tell what exists outside the copies, and
+        # a mistyped name is an error, never "no matches".
+        probe = fixed if (fixed == glob or fixed.endswith("/")) else os.path.dirname(fixed)
+        try: self.inside(probe)
         except ValueError as e: return f"error: {e}"
-        # A path without a wildcard must exist itself, so a mistyped name is an error, never "no matches".
-        probe = fixed if (fixed == glob or fixed.endswith("/") or os.path.exists(os.path.join(self.root, fixed))) else os.path.dirname(fixed)
         if not os.path.lexists(os.path.join(self.root, probe)): return f"error: nothing exists at {shown(probe)} (check the path with list_dir)"
         # git grep --no-index never follows a link, so a link in the copies never leads the search outside them; it runs
         # with the same fixed environment and memory limit as every git here, in one thread, so its memory does not grow

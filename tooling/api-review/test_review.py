@@ -1006,6 +1006,21 @@ check("a folder named with brackets is searched by its name, with or without a w
        T.search("withinStore", "head/app/a\\b/*.tsx")),
       ("head/app/[handle]/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore",
        "head/app/a\\b/page.tsx:1:withinStore"))
+# The findings of #5563's second full reviews (d7b805f37b).
+check("a pattern of folders ending in / finds the files inside them, as the same folder named in full does (#5563 A9, GPT-6.1 Terra 1)",
+      (T.search("withinStore", "head/app/*/"), T.search("withinStore", "head/app/[handle]/")),
+      ("head/app/[handle]/page.tsx:1:withinStore\nhead/app/a\\b/page.tsx:1:withinStore\nhead/app/h/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore"))
+put("head/output.txt", "targetOut\n"); put("head/cross_check.ts", "targetCross\n"); put("head/..dots", "targetDots\n")
+check("a wildcard inside a name is searched from the folder that name is in, even when the part before it names a link or ends in .. (#5563 A10, Gemini 4 Neon 1)",
+      (T.search("targetOut", "head/out*.txt"), T.search("targetCross", "head/cross*.ts"), T.search("targetDots", "head/..*")),
+      ("head/output.txt:1:targetOut", "head/cross_check.ts:1:targetCross", "head/..dots:1:targetDots"))
+check("and a link before the wildcard's folder is still refused, before anything is looked at",
+      (T.search("x", "head/out/*"), T.search("x", "head/out/a*"), T.search("x", "head/cross/*")),
+      ("error: paths start with head/ or base/, inside this folder", "error: paths start with head/ or base/, inside this folder",
+       "error: this path leads by a link into the other copy; read that copy's path instead"))
+check("a path that leaves its copy by .. is said as such, never as a link (#5563 A11, Gemini 4 Neon 2)",
+      [err(lambda p=p: T.read_file(p)) for p in ("head/../base/a.txt", "base/../head/a.txt")] + [err(lambda p=p: T.list_dir(p)) for p in ("head/../base", "head/..")],
+      ["ValueError: this path leaves the copy it starts with by '..'; give the other copy's path instead"] * 4)
 real_git = review.GIT; review.GIT = None
 try: T.search("x", "head/"); no_git = "searched"
 except SystemExit as e: no_git = str(e)

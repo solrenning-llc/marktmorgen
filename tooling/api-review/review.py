@@ -6,7 +6,7 @@ commit's tree (git ls-tree and git cat-file: no .git, no history, no export attr
 and Tools gives the three read tools over the copies (read_file, search and list_dir). The API call and the run come in
 the next PRs, in this same file. README.md lists what these parts guarantee and what they do not.
 """
-import codecs, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, hashlib, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -217,6 +217,28 @@ def tree_entries(repo, commit):
     return git_output(repo, ["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", commit, "--"], read)
 
 
+def listed_as_stored(commit, root, entries):
+    """Checks that entries (git ls-tree -r -t, in its order) are the commit's trees as stored: each folder's object ID is
+    worked out again from the entries listed in it, and must be the ID git keeps for it, up to the root tree. A malformed
+    tree can hold an entry whose name has "/" (git fsck refuses it): flattened, root's "a/f" next to an empty folder "a"
+    reads like a file f in a, which the copy would then show. Here such a listing no longer matches the stored IDs, so it
+    is refused (#5564 A1, GPT-6.1 Terra). Each listed entry is hashed once, so the check takes time in proportion to the
+    tree's listing, and only the folders on the current path are held, one at a time."""
+    algo = "sha1" if len(root) == 40 else "sha256"
+    open_trees = [("", root, bytearray())]   # (prefix of its entries' paths, its ID, its contents as stored)
+    def close():
+        prefix, oid, raw = open_trees.pop()
+        h = hashlib.new(algo, b"tree %d\0" % len(raw)); h.update(raw)
+        if h.hexdigest() != oid: raise SystemExit(f"the tree of {commit} is not what git lists at {prefix or '/'!r}")
+    for mode, kind, oid, _, path in entries:
+        while not path.startswith(open_trees[-1][0]): close()
+        name = path[len(open_trees[-1][0]):]
+        if "/" in name: raise SystemExit(f"a path without an entry for its folder in {commit}: {path!r}")
+        open_trees[-1][2].extend(mode.lstrip("0").encode() + b" " + name.encode("utf-8", "surrogateescape") + b"\0" + bytes.fromhex(oid))
+        if kind == "tree": open_trees.append((path + "/", oid, bytearray()))
+    while open_trees: close()
+
+
 def checked_items(commit, entries):
     """The files and links of entries, after checking the whole tree: no path with "", ".", ".." or ".git" as a part, no
     two entries of one path (a link and a folder, even an empty one, or two files), and at most MAX_COPY_BYTES in all.
@@ -228,9 +250,13 @@ def checked_items(commit, entries):
         if any(part in ("", ".", "..", ".git") for part in parts): raise SystemExit(f"a path not allowed in {commit}: {path!r}")
         # A malformed tree can hold two entries of one name (a link and a folder): a file is never written through a
         # link or over another entry, so nothing is ever written outside the copies (git fsck refuses such trees).
+        # Each folder of a path must be an entry of its own, listed before it (git ls-tree -r -t lists each folder
+        # before what it holds): a malformed tree with "/" in an entry's name can no longer make folders that are not
+        # entries, so every folder made is counted within MAX_FILES and MAX_TREE_BYTES (#5562 A3, Gemini 4 Neon 1).
         node = folders
         for part in parts[:-1]:
-            node = node.setdefault(part, {})
+            if part not in node: raise SystemExit(f"a path without an entry for its folder in {commit}: {path!r}")
+            node = node[part]
             if node is None: raise SystemExit(f"two entries of one path in {commit}: {path!r}")
         if parts[-1] in node: raise SystemExit(f"two entries of one path in {commit}: {path!r}")
         node[parts[-1]] = {} if kind == "tree" else None
@@ -267,11 +293,15 @@ def make_trees(repo, head, base, root):
     # one: "missing/../b" is never made at b while missing does not exist, and "file/../b" is never taken for b (#5560
     # A7 and A10). Without a "..", abspath only puts the current folder before a relative name and takes out "." and
     # doubled slashes, which name the same folder; and the folders above it then end at "/", which always exists.
+    # An empty name is no folder: it is refused, never taken for the current folder (#5562 A1, GPT-6.1 Terra 1).
+    if not root: raise SystemExit("the copies' folder has no name")
     if ".." in root.split(os.sep): raise SystemExit(f"the copies' folder is named with '..': {root!r}")
     root = os.path.abspath(root)
     try:
         for name, commit in (("head", head), ("base", base)):
-            items = checked_items(commit, tree_entries(repo, commit))
+            entries = tree_entries(repo, commit)
+            listed_as_stored(commit, git_output(repo, ["rev-parse", "--verify", "--end-of-options", commit + "^{tree}"], lambda o: o.read(200).decode().strip()), entries)
+            items = checked_items(commit, entries)
             dest = os.path.join(root, name)
             # The folder of the copies, and each folder above it this call makes, is readable too, whatever the umask
             # (#5560 A1 and A2): each is made one level at a time and given its mode at once.
@@ -338,9 +368,11 @@ def copy_tree(repo, commit, items, dest):
     with tempfile.TemporaryFile() as err:
         cat = subprocess.Popen(git_command(repo, "cat-file", "--batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                env=GIT_ENV, preexec_fn=git_limits)
+        piped = None   # the error writing to git's input, kept where it happens: the only error that means git stopped
         try:
             for mode, oid, size, path in items:
-                cat.stdin.write(oid.encode() + b"\n"); cat.stdin.flush()
+                try: cat.stdin.write(oid.encode() + b"\n"); cat.stdin.flush()
+                except OSError as e: piped = e; raise
                 answer = cat.stdout.readline(200).decode("utf-8", "backslashreplace").split()
                 if answer != [oid, "blob", str(size)]: raise SystemExit(f"git cat-file returned {answer} for {oid} of {size} bytes")
                 target = os.path.join(dest, path)
@@ -364,8 +396,11 @@ def copy_tree(repo, commit, items, dest):
         cat.stdout.close(); cat.wait()
         err.seek(0)
         said = err.read(400).decode("utf-8", "replace").strip()
-        # What git said goes with the error, also when the error was seen first in its output (#5560 A4).
-        if isinstance(failure, SystemExit) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
+        # What git said goes with the error, also when the error was seen first in its output (#5560 A4) or when
+        # writing to git's input failed (#5562 A2): only then. Any other error, a full disk or a broken pipe from the
+        # file being written (a FUSE file system can give one), stays as it is, so its caller still catches it (#5562
+        # A4 and A5, GPT-6.1 Terra N10 and N20).
+        if (isinstance(failure, SystemExit) or failure is piped) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
         if failure is not None: raise failure
         if cat.returncode != 0: raise SystemExit(f"git cat-file failed for {commit}: {said}")
 

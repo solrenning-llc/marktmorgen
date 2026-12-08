@@ -89,6 +89,11 @@ Pedido do dono, posterior, de 07/12/2026, por volta das 12h40 (Fortaleza), receb
 
 Este pedido estende a todas as mensagens ao dono as linhas da lista acima que tinham alcance menor (o custo, o perigo e o mais barato) e acrescenta o dinheiro a mais, o que é, a proposta e a pergunta. Onde divergir da lista, vale este pedido, que é posterior (Pedidos repetidos, passo 3 (b)).
 
+Pedidos do dono, posteriores, recebidos pelo Claude 2, sessão "revisores", nas palavras dele. Valem, como o pedido acima, em toda pergunta, proposta e afirmação feita ao dono, inclusive no relato do que o agente está fazendo:
+- **se o agente está esperando o dono**, numa frase inteira: "sempre que vc disser o q tá fazendo, diga se está esperando eu responder ou autorizar ou fazer alguma coisa" (06/12/2026, por volta da 01h00 (Fortaleza)) e, depois de um relato que terminava só com "Esperando o senhor: não.", "Sempre diga EXPRESSAMENTE se está esperando uma resposta ou autorização minha" (07/12/2026, por volta das 14h55 (Fortaleza)). Por isso, a mensagem diz, numa frase inteira e sem abreviar, se o agente espera do dono uma resposta, uma autorização ou uma ação, e qual; ou que não espera nenhuma;
+- **se a recomendação é ou não o melhor para a empresa:** "eu já disse antes. nao use 'o mesmo'. fala claramente se é ou nao o melhor" (07/12/2026, à noite (Fortaleza); a hora exata não foi guardada). Por isso, a linha empresarial do começo desta seção diz, por extenso, qual é o melhor para a empresa e se a recomendação do agente é ou não esse melhor, com o motivo;
+- **a data e a hora de Fortaleza, ditas como tais:** "quando falar um horário aqui para mim, sempre diga que é no horário de fortaleza" (07/12/2026, por volta das 22h (Fortaleza)) e, logo depois de uma data errada, "Hoje é 07/12/2026. Sempre fale comigo no horário de fortaleza." (07/12/2026, por volta das 22h05 (Fortaleza)). Por isso, cada hora dada ao dono traz ao lado "(horário de Fortaleza)", e a data e a hora são lidas no relógio já no fuso de Fortaleza, nunca no da máquina, que pode estar em UTC e já no dia seguinte. Isto completa CP (c), que já pedia só a hora de Fortaleza.
+
 Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo.
 
 ## CP — Texto para o dono copiar vai num bloco com botão de copiar (dono, 19/11/2026, por volta das 22h Fortaleza)

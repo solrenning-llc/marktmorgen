@@ -6,9 +6,9 @@ For now this file holds what the reviewer is given to read and how the reply of 
 writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history, no export
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
-parse_stream reads the text, the tool calls and the cost of the streamed reply of one call to the API. Reading its
-reasoning, sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in
-this same file. README.md lists what these parts guarantee and what
+parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API.
+Sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in this same
+file. README.md lists what these parts guarantee and what
 they do not.
 """
 import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
@@ -937,7 +937,8 @@ MAX_REPLY_CHARS = 2_000_000      # what is kept of the text of one reply
 MAX_META_CHARS = 1 << 16         # kept apart: the model, the provider, how it finished and the usage other than the cost
 READ_BYTES = 1 << 16            # what one read asks for, of what has already arrived
 MAX_ID_CHARS = 1000              # the call's ID, kept apart too, as the cost is: neither is ever left out for room
-NEW_PART = 100                   # counted for each tool call begun, so their number is bounded too
+NEW_PART = 100                   # counted for each tool call or reasoning block begun, so their number is bounded too
+TEXT_FIELDS = ("text", "summary", "data")   # the fields of a reasoning block that arrive in pieces
 
 
 class Permanent(Exception):
@@ -958,25 +959,30 @@ def parse_stream(reply):
     its lines split as they arrive (stream_lines), so no more than MAX_SSE_LINE bytes and one read is ever held of one
     line: a line longer than MAX_SSE_LINE is refused there, never read further. The reply is read as the event stream
     defines it (read_stream): an event's data lines are joined and read as one JSON object at the empty line that ends
-    it. Returns the text, the tool calls, the usage, the model and provider that served it, the generation ID and how it
-    finished; reasoning (its blocks or its text) is read in the next PR, and a reply that carries it is refused until
-    then. An error in the stream is Permanent when the same call would only repeat it (a 4xx other than 408 and 429) and
-    Transient otherwise; an event that cannot be read, a failure of the reply itself (a dropped connection) and a stream
-    that ends before its [DONE] are Transient too. The error carries what had arrived (partial), so the cost and the
-    generation ID of a call that did reach the model are never lost: after an event that cannot be read, the events that
-    follow are still read for the ID and the cost alone, up to the [DONE], and only then is the first failure raised;
-    the first error event decides instead, and the reading goes on after it in the same way, so a cost sent after it is
-    kept. reached says whether the model was reached: an event brought an ID, a usage or a choice (an error event alone
-    does not). Reading stops at the [DONE], and the reply is closed (when it can be) however the reading ends."""
-    r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
+    it. Returns the text, the tool calls, the reasoning (its blocks, and its text as the API also sends it), the usage,
+    the model and provider that served it, the generation ID and how it finished. An error in the stream is Permanent
+    when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; an event that cannot
+    be read, a failure of the reply itself (a dropped connection) and a stream that ends before its [DONE] are Transient
+    too. The error carries what had arrived (partial), so the cost and the generation ID of a call that did reach the
+    model are never lost: after an event that cannot be read, the events that follow are still read for the ID and the
+    cost alone, up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
+    the reading goes on after it in the same way, so a cost sent after it is kept. reached says whether the model was
+    reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
+    and the reply is closed (when it can be) however the reading ends."""
+    r = {"text": "", "calls": [], "reasoning": [], "thinking": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
     try:
         read_stream(reply, r)
         whole_unicode(r)
     except (Permanent, Transient) as e:
-        # What goes with an error is always valid Unicode: half of a character left in its text or in a tool call's
-        # name or arguments (it could not be written) is shown as U+FFFD there. That text is never an answer.
+        # What goes with an error is always valid Unicode: half of a character left in its text, in a tool call's name
+        # or arguments, or in the reasoning (it could not be written) is shown as U+FFFD there. That text is never an
+        # answer.
         r["text"] = mended(r["text"])
         for c in r["calls"]: c["name"], c["args"] = mended(c["name"]), mended(c["args"])
+        r["thinking"] = mended(r["thinking"])
+        for b in r["reasoning"]:
+            for k in TEXT_FIELDS:
+                if k in b: b[k] = mended(b[k])
         e.partial = r
         raise
     finally:
@@ -1001,9 +1007,11 @@ def mended(text):
 
 
 def whole_unicode(r):
-    """A reply whose text, or a tool call's name or arguments, keeps half of a character (a lone surrogate, which JSON
-    can carry and UTF-8 cannot), once its pieces are joined, is refused: it could not be written, published or hashed."""
-    for what, v in [("text", r["text"])] + [(f"tool call's {k}", c[k]) for c in r["calls"] for k in ("name", "args")]:
+    """A reply whose text, a tool call's name or arguments, the reasoning's text, or a reasoning block's text, summary
+    or data, keeps half of a character (a lone surrogate, which JSON can carry and UTF-8 cannot), once its pieces are
+    joined, is refused: it could not be written, published or hashed."""
+    for what, v in ([("text", r["text"]), ("reasoning", r["thinking"])] + [(f"tool call's {k}", c[k]) for c in r["calls"] for k in ("name", "args")]
+                    + [(f"reasoning block's {k}", b[k]) for b in r["reasoning"] for k in TEXT_FIELDS if k in b]):
         try: v.encode("utf-8")
         except UnicodeEncodeError: raise Transient(f"the reply's {what} carries half of a character, which is not valid Unicode") from None
 
@@ -1033,12 +1041,19 @@ def count(st, n, meta=False):
     st[key] += n
 
 
-def put(st, store, k, v, meta=False):
-    """v kept as store[k], counting only what it changes in what is kept: a field sent again in each piece replaces its
-    earlier value, so it is counted once, at its latest size, never once per piece."""
+def sized(k, v):
+    """The size of the field k: v as it is kept, or a Transient when v cannot be written as JSON or carries half of a
+    character."""
     n = len(k) + len(dumped(v))
     try: json.dumps({k: v}, ensure_ascii=False).encode("utf-8")
     except UnicodeEncodeError: raise Transient(f"the reply's {dumped(k[:100])} carries half of a character, which is not valid Unicode") from None
+    return n
+
+
+def put(st, store, k, v, meta=False):
+    """v kept as store[k], counting only what it changes in what is kept: a field sent again in each piece replaces its
+    earlier value, so it is counted once, at its latest size, never once per piece."""
+    n = sized(k, v)
     count(st, n - st["held"].get((id(store), k), 0), meta)
     store[k] = v; st["held"][(id(store), k)] = n
 
@@ -1183,7 +1198,8 @@ def read_stream(reply, r):
     is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
-    st = {"text": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "size": 0, "meta": 0, "held": {}}
+    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
+          "size": 0, "meta": 0, "held": {}}
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
@@ -1227,6 +1243,7 @@ def read_stream(reply, r):
                 salvage(d, r, st)
         reset()
         first, spoiled = first or e, True
+        st["shut"] = True
 
     def cut_line(raw):
         """What had arrived of the line a failure of the reading cut: a data line is added to the event gathered, and
@@ -1286,7 +1303,7 @@ def read_stream(reply, r):
                 if is_done(data): return finish()
                 try: d = event_of(data)
                 except Transient as e:
-                    first = first or e
+                    first, st["shut"] = first or e, True
                     continue
                 take(d)
                 continue
@@ -1305,14 +1322,36 @@ def read_stream(reply, r):
     finally:
         r["text"] = joined(st["text"])
         r["calls"] = [{"id": c["id"], "name": joined(c["name"]), "args": joined(c["args"])} for c in (st["slots"][k] for k in st["order"])]
+        r["thinking"] = joined(st["thinking"])
+        r["reasoning"] = [{k: (joined(v) if k in TEXT_FIELDS else v) for k, v in b.items()} for b in st["blocks"]]
 
 
 def salvage(d, r, st):
     """An event after the first failure or an error event: only its ID and its cost are read, so the cost of the call is
-    not lost."""
+    not lost. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
+    pieces are shut."""
+    if pieces_in(d): st["shut"] = True
     for read in (lambda: meta(d, r, st, "id", "gen"), lambda: usage(d, r, st, cost_only=True)):
         try: read()
         except Transient: pass
+
+
+def pieces_in(d):
+    """Whether the choices of an event may carry a piece of the reasoning or of a tool call: any reasoning_details or
+    tool_calls that is neither null nor an empty list, or choices, a choice or a delta that is not of its kind, which
+    cannot be looked into."""
+    chs = d.get("choices")
+    if chs is None: return False
+    if not isinstance(chs, list): return True
+    for ch in chs:
+        if not isinstance(ch, dict): return True
+        delta = ch.get("delta")
+        if delta is None: continue
+        if not isinstance(delta, dict): return True
+        for k in ("reasoning_details", "tool_calls"):
+            v = delta.get(k)
+            if v is not None and v != []: return True
+    return False
 
 
 def read_line(d, r, st):
@@ -1365,7 +1404,14 @@ def usage(d, r, st, cost_only=False):
 
 
 def choices(d, r, st):
-    """The choices of an event: how the reply finished, its text and its tool calls."""
+    """The choices of an event: how the reply finished, its text, its reasoning and its tool calls. Choices that fail
+    shut the pieces of the reasoning and of the tool calls (pieces): what failed may have left one unread."""
+    try: choices_read(d, r, st)
+    except Transient: st["shut"] = True; raise
+
+
+def choices_read(d, r, st):
+    """The choices of an event, for choices."""
     chs = piece(d, "choices", list) or []
     # One choice is asked: a reply with another, in the same event or by its index, would mix its text into the first's,
     # so it is refused.
@@ -1379,14 +1425,82 @@ def choices(d, r, st):
         delta = piece(ch, "delta", dict) or {}
         text = piece(delta, "content", str) or ""
         if text: count(st, len(text)); st["text"].append(text)
-        # Reasoning is read in the next PR: until then a reply that carries it, as blocks or as text, is refused, never
-        # read without it.
-        for name in ("reasoning_details", "reasoning"):
-            if delta.get(name): raise Transient(f"the reply carries {name}, which this version does not read yet")
+        # The reasoning arrives twice: as blocks (reasoning_details), which go back to the model in the next turn, and as
+        # text (reasoning), kept apart for the record. Both are kept, and counted.
+        thinking = piece(delta, "reasoning", str) or ""
+        if thinking: count(st, len(thinking)); st["thinking"].append(thinking)
+        for rd in piece(delta, "reasoning_details", list) or []: reasoning_block(rd, st)
         for tc in piece(delta, "tool_calls", list) or []: tool_call(tc, st)
 
 
+def reasoning_block(rd, st):
+    """A piece of a reasoning block (its text, its summary or the provider's opaque data), joined to the block its index
+    began: the pieces of one block share its index, and the blocks are kept in the order they began. A piece whose
+    fields are all null brings nothing and is skipped, with nothing counted. A piece is kept whole or not at all: it is
+    checked whole, and counted whole against the cap, before anything of it is kept. A piece with no index, with a type
+    or an id other than the one its block already has, with a field that is not of its kind, or with a type, an id or
+    another field (not the text, the summary or the data) that carries half of a character, is refused, never placed by
+    a guess, and the refusal shuts the pieces (shut_pieces). The index is a whole number, counted by its digits as it is
+    kept; the type and the id are text; text, summary and data arrive in pieces, whose halves of a character may come
+    in two of them, so they are joined in order and checked at the end (whole_unicode); every other field replaces its
+    earlier value, counted once at its latest size. A field sent as null is skipped."""
+    shut_pieces(reasoning_piece, rd, st)
+
+
+def shut_pieces(read, p, st):
+    """One piece of the reasoning or of a tool call, read by read, while the pieces are open. Once a piece is refused,
+    or anything else may have left one unread (choices that fail, an event that cannot be read, an event read for its ID
+    and cost alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
+    call is skipped, with nothing kept or counted and no error of its own, so the first failure, already raised or kept,
+    is the one the reply ends with. What goes with the error is what was kept before it: a refused piece of the
+    reasoning keeps nothing, and a piece of a tool call that passes the cap keeps what of it was counted before the
+    count that passed, and nothing after it: in tool_call_piece's order, the call it begins, its id, then its name, each
+    only if its own count fit (a piece whose call does not fit keeps nothing). No later piece can begin a block or a
+    call out of order, join one it does not belong to, or join one across a piece left unread (the reasoning's text and
+    the reply's text are still read)."""
+    if st["shut"]: return
+    try: read(p, st)
+    except Transient: st["shut"] = True; raise
+
+
+def reasoning_piece(rd, st):
+    """One piece of the reasoning, for reasoning_block: checked whole and counted whole, then kept."""
+    if not isinstance(rd, dict): raise Transient("a reasoning block of the reply is not a JSON object")
+    if all(v is None for v in rd.values()): return
+    idx = rd.get("index")
+    if type(idx) is not int: raise Transient("a piece of a reasoning block has no index, or one that is not a whole number")
+    slot = st["by_block"].get(idx)
+    names = {}
+    for k, name in (("type", "a type"), ("id", "an id")):
+        v = piece(rd, k, str)
+        if v is None: continue
+        names[k] = whole(v, f"reasoning block's {k}")
+        if slot is not None and slot.get(k, v) != v:
+            raise Transient(f"a piece of the reasoning block at index {str(idx)[:40]} comes with {name} other than its block's")
+    texts, fields = {}, {}
+    for k, v in rd.items():
+        if v is None or k in ("index", "type", "id"): continue
+        if k in TEXT_FIELDS:
+            if not isinstance(v, str): raise Transient(f"the {k} of a reasoning block is not text")
+            texts[k] = v
+        else: fields[k] = sized(k, v)
+    held = (lambda k: 0) if slot is None else (lambda k: st["held"].get((id(slot), k), 0))
+    names = {k: v for k, v in names.items() if slot is None or k not in slot}
+    count(st, (NEW_PART + len(str(idx)) if slot is None else 0) + sum(sized(k, v) for k, v in names.items())
+          + sum(len(v) for v in texts.values()) + sum(n - held(k) for k, n in fields.items()))
+    if slot is None:
+        slot = {"index": idx}; st["by_block"][idx] = slot; st["blocks"].append(slot)
+    for k, v in names.items(): slot[k] = v; st["held"][(id(slot), k)] = sized(k, v)
+    for k, v in texts.items(): slot.setdefault(k, []).append(v)
+    for k, n in fields.items(): slot[k] = rd[k]; st["held"][(id(slot), k)] = n
+
+
 def tool_call(tc, st):
+    """A piece of a tool call, read while the pieces are open (shut_pieces)."""
+    shut_pieces(tool_call_piece, tc, st)
+
+
+def tool_call_piece(tc, st):
     """A piece of a tool call, joined to the call it belongs to. A piece with an id seen before goes to that call; one
     with a new id starts a call, or names the call its index began without an id; one with no id goes to the call its
     index last started, or, with no index either, to the last call. Only a call that starts sets what its index points

@@ -345,8 +345,8 @@ review.GIT_MEMORY_BYTES = real_memory
 check("with git's memory bounded at 64 MiB, a small diff is made and a 48 MB file's diff is an error from git (#5557 A1, GPT-6.1 Terra 1)",
       (small_ok, big_refused.startswith("git --attr-source="), "+end 2" in review.make_diff(bigfile, fbase, fhead)), (True, True, True))
 # The diff returned is made once from the bytes held. A diff near the bound, with one character outside the basic plane
-# and the rest ASCII (the widest text), is made by a whole process held to 128 MiB of address space (Python, the text
-# and git), and the text takes 16 MiB and less than 100 bytes (A2, GPT-6.1 Terra 2; A7, its N9 and Gemini 4 Neon's N4).
+# and the rest ASCII (the widest text), between two small files, is made with each process (Python's, holding the text,
+# and git's) held to 128 MiB of address space, each its own limit, and the text takes 16 MiB and less than 100 bytes (A2, GPT-6.1 Terra 2; A7, its N9 and Gemini 4 Neon's N4).
 nearly = new_repo("nearlyrepo")
 nbase = commit(nearly, {"n.txt": "0\n"})
 nhead = commit(nearly, {"n.txt": "\U0001F600" + "a" * ((4 << 20) - 1_000) + "\n"})
@@ -356,7 +356,7 @@ held = ("import resource, sys; sys.path.insert(0, sys.argv[1]); import review; "
 near = subprocess.run([sys.executable, "-I", "-c", held, os.path.dirname(os.path.abspath(review.__file__)), nearly, nbase, nhead],
                       capture_output=True, text=True)
 near_sizes = [int(x) for x in near.stdout.split()] if near.returncode == 0 else [0, 0]
-check("a diff near the bound, with one character outside the basic plane, is made within 128 MiB of address space, "
+check("a diff near the bound, with one character outside the basic plane, is made with Python and git each held to 128 MiB of address space, "
       "its text taking 16 MiB and less than 100 bytes (#5557 A2, GPT-6.1 Terra 2; A7)",
       (near.returncode, near_sizes[0] > (4 << 20) - 2_000, (16 << 20) - 8_000 < near_sizes[1] < (16 << 20) + 100), (0, True, True))
 # git takes the lower limit already set, soft or hard, never more (A5, GPT-6.1 Terra's N7 and Gemini 4 Neon's N1).

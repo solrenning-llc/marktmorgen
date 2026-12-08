@@ -47,9 +47,10 @@ def shown_line(raw):
 # configuration: only the repository's own, which make_diff checks.
 GIT_ENV = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_ATTR_NOSYSTEM": "1",   # nor the system's attributes file (/etc/gitattributes)
-           "GIT_NO_LAZY_FETCH": "1"}   # and never fetches a missing object (git 2.45 and later; make_diff refuses a partial clone)
-# The memory git may take: a diff of the largest copy (MAX_COPY_BYTES in the next PR, 1 GiB) fits, and a bigger file is
-# an error from git, never the machine's memory used up.
+           "GIT_NO_LAZY_FETCH": "1"}   # nor fetches a missing object, in a git that knows this variable (make_diff refuses a partial clone in any case)
+# The most memory git may take: a diff of the largest copy (MAX_COPY_BYTES in the next PR, 1 GiB) fits, and a bigger file
+# is an error from git, never more than this (or the caller's lower limit). It bounds git, not the machine: on a machine
+# with less memory free than this, the caller sets a lower limit first, which git_limits keeps.
 GIT_MEMORY_BYTES = 3 << 30
 # The git program is the one the caller's PATH finds, by its full path, so git outside /bin and /usr/bin still runs.
 # shutil.which can answer with a relative path (a relative or empty part of PATH): it is made absolute here, once, so

@@ -7,11 +7,13 @@ writes trees/head and trees/base from each commit's tree (git ls-tree and git ca
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
 parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API.
-Sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in this same
-file. README.md lists what these parts guarantee and what
+EndHTTPS makes the HTTPS connection of one call, which ends by one deadline. Sending the call, and the run of one
+reviewer (its turns, its caps and its record), come in the next PRs, in this same file. README.md lists what these parts guarantee and what
 they do not.
 """
-import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, decimal, hashlib, http.client, io, itertools, json, math, os, re, resource, shutil, socket, subprocess, tempfile
+import threading, time
+import urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -952,6 +954,118 @@ class Transient(Exception):
 def permanent(code):
     """An HTTP code that the same call would only repeat: a 4xx other than 408 and 429. Every other code may pass later."""
     return type(code) is int and 400 <= code < 500 and code not in (408, 429)
+
+
+CALL_SECONDS = 1800              # the longest one call may take, from the lookup of its address to the last read of its reply
+LOOKUPS = threading.BoundedSemaphore(8)   # address lookups that may still be running at once, a call's end passed or not
+
+
+def time_left(end):
+    """The seconds left before end (a time.monotonic), or a TimeoutError once it has passed."""
+    left = end - time.monotonic()
+    if left <= 0: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
+    return left
+
+
+def resolve(host, port, end):
+    """The addresses of host, looked up in a thread of its own so that the lookup too ends by end: the system's lookup
+    takes no timeout (#5579 A1, GPT-6.1 Terra 1). A lookup still running at end is left to finish on its own, and at
+    most LOOKUPS of them run at once: past that, or when its thread cannot start, the connection fails with an OSError,
+    as one that cannot be made, so no number of calls can exhaust the threads (#5579 A9, GPT-6.1 Terra N21)."""
+    if not LOOKUPS.acquire(blocking=False): raise OSError("too many lookups of an address are still running")
+    found = {}
+    def look():
+        try: found["addresses"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except Exception as e: found["error"] = e
+        finally: LOOKUPS.release()
+    lookup = threading.Thread(target=look, daemon=True)
+    try: lookup.start()
+    except RuntimeError as e:
+        LOOKUPS.release()
+        raise OSError(f"the lookup of the address could not start: {e}") from None
+    lookup.join(time_left(end))
+    if lookup.is_alive(): raise TimeoutError(f"the address of {host} was not found within {CALL_SECONDS} seconds")
+    if "error" in found: raise found["error"]
+    return found["addresses"]
+
+
+class EndSocket(socket.socket):
+    """The socket of a connection while it is made, whose connect, every send and every read, a proxy tunnel's
+    included, waits only the time left before end (a time.monotonic); the TLS handshake takes that time from
+    gettimeout. It is made with its end, so it never runs without one (#5579 A3, GPT-6.1 Terra N9 and Gemini 4 Neon N1)."""
+    def __init__(self, *args, end=None, **kw):
+        super().__init__(*args, **kw)
+        self.end = end
+    def left(self):
+        if self.end is not None: self.settimeout(time_left(self.end))
+    def gettimeout(self): return super().gettimeout() if self.end is None else time_left(self.end)
+    def connect(self, address): self.left(); return super().connect(address)
+    def send(self, data, flags=0): self.left(); return super().send(data, flags)
+    def sendall(self, data, flags=0): self.left(); return super().sendall(data, flags)   # one timeout for all of it
+    def recv_into(self, buffer, nbytes=0, flags=0): self.left(); return super().recv_into(buffer, nbytes, flags)
+    def recv(self, bufsize, flags=0): self.left(); return super().recv(bufsize, flags)
+
+
+class EndReads:
+    """The socket of a connection once it is made (over TLS, for the API), whose every send and every read waits only
+    the time left before the call's end, so the request, the headers, an error's body and the stream all end by then
+    however slowly they go (#5579 A1, GPT-6.1 Terra 1; A4, Gemini 4 Neon N2). Everything else is the socket's own."""
+    def __init__(self, sock, end): self._sock, self._end = sock, end
+    def left(self): self._sock.settimeout(time_left(self._end))
+    def send(self, data, flags=0): self.left(); return self._sock.send(data, flags)
+    def sendall(self, data, flags=0):
+        view = memoryview(data).cast("B")
+        while len(view): view = view[self.send(view, flags):]   # each part with the time then left, not a new timeout
+    def recv_into(self, buffer, nbytes=0, flags=0): self.left(); return self._sock.recv_into(buffer, nbytes, flags)
+    def recv(self, bufsize, flags=0): self.left(); return self._sock.recv(bufsize, flags)
+    def makefile(self, mode="r", buffering=None, **kw):
+        if mode not in ("r", "rb"): return self._sock.makefile(mode, buffering, **kw)
+        self._sock._io_refs += 1
+        return io.BufferedReader(socket.SocketIO(self, "r"), io.DEFAULT_BUFFER_SIZE if buffering in (None, -1) else buffering)
+    def _decref_socketios(self): self._sock._decref_socketios()
+    def __getattr__(self, name): return getattr(self._sock, name)
+
+
+class Ends:
+    """A connection that ends by end (a time.monotonic): made on an EndSocket, then sent and read through EndReads.
+    Mixed into HTTPSConnection for the API, and into HTTPConnection by the tests."""
+    def __init__(self, host, *args, end, **kw):
+        super().__init__(host, *args, **kw)
+        self.end, self._create_connection = end, self.end_socket
+    def end_socket(self, address, timeout=None, source_address=None):
+        """Each address of the host in turn, each only with the time then left, not the whole time each (#5579 A5,
+        Gemini 4 Neon N3). An address whose socket cannot even be made (an IPv6 one where IPv6 is off) is passed over
+        for the next, as socket.create_connection does (#5579 A8, GPT-6.1 Terra N20 and Gemini 4 Neon N6)."""
+        host, port = address
+        error = None
+        for family, kind, proto, _, where in resolve(host, port, self.end):
+            sock = None
+            try:
+                sock = EndSocket(family, kind, proto, end=self.end)
+                if source_address: sock.bind(source_address)
+                sock.connect(where)
+                return sock
+            except OSError as e:
+                if sock is not None: sock.close()
+                error = e
+        raise error or OSError(f"no address was found for {host}")
+    def connect(self):
+        super().connect()
+        self.sock = EndReads(self.sock, self.end)
+
+
+class EndConnection(Ends, http.client.HTTPSConnection):
+    """The HTTPS connection of one call, which ends by its end."""
+
+
+class EndHTTPS(urllib.request.HTTPSHandler):
+    """HTTPS connections that end by the call's end: req.end, set by the sender of the call (open_reply, in the next PR),
+    or CALL_SECONDS from now without it."""
+    def https_open(self, req):
+        end = getattr(req, "end", None) or time.monotonic() + CALL_SECONDS
+        kw = {"context": self._context}
+        if hasattr(self, "_check_hostname"): kw["check_hostname"] = self._check_hostname
+        return self.do_open(lambda host, **a: EndConnection(host, end=end, **a), req, **kw)
 
 
 def parse_stream(reply):

@@ -1952,6 +1952,161 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
                       ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 5}}]}}]),
                       ev(id="g", error={"code": 402, "message": "credit"}, choices=[{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "C"}}]}}]))),
       (["Transient: the text of a reasoning block is not text"] * 2, ([], [("c", "A")])))
+# The HTTPS connection of one call ends by one deadline, however slowly anything goes: the lookup of the address, each
+# address, the connection, a proxy's tunnel, every send and every read (#5579 A1 and A3 to A9). The tests run the same
+# connection over plain HTTP (Plain), against local servers.
+import re, socket as socket_, threading as threading_, time as time_, urllib.request
+class Plain(review.Ends, review.http.client.HTTPConnection): pass
+class EndHTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(lambda host, **a: Plain(host, end=req.end, **a), req)
+def drip(first, then=b"x"):
+    """A local server that answers first, then one byte of then every 20 ms for up to 4 seconds."""
+    server = socket_.create_server(("127.0.0.1", 0))
+    def serve():
+        conn, _ = server.accept()
+        try:
+            conn.recv(65536); conn.sendall(first)
+            stop = time_.monotonic() + 4
+            while time_.monotonic() < stop: conn.sendall(then); time_.sleep(0.02)
+        except OSError: pass
+        finally: conn.close(); server.close()
+    threading_.Thread(target=serve, daemon=True).start()
+    return server.getsockname()[1]
+def timed_open(first, read=False):
+    """Opens a call that ends in 0.3 s on a drip server, and reads its body (or its error's) when read is True."""
+    req = urllib.request.Request(f"http://127.0.0.1:{drip(first)}/", data=b"{}")
+    req.end = time_.monotonic() + 0.3
+    start = time_.monotonic()
+    try:
+        try: reply = urllib.request.build_opener(EndHTTP).open(req)
+        except urllib.error.HTTPError as e: reply = e
+        out = reply.read() if read else "opened"
+        out = "read"
+    except Exception as e: out = re.sub(r":.*", "", f"{type(e).__name__}: {getattr(e, 'reason', e)}")
+    return out, 0.25 < time_.monotonic() - start < 0.6
+def tunnel_timed():
+    port = drip(b"HTTP/1.1 200 Connection established\r\nX-Slow: ")
+    conn = Plain("127.0.0.1", port, timeout=30, end=time_.monotonic() + 0.3)
+    conn.set_tunnel("api.example", 443)
+    start = time_.monotonic()
+    try: conn.connect(); out = "connected"
+    except Exception as e: out = type(e).__name__
+    finally: conn.close()
+    return out, 0.25 < time_.monotonic() - start < 0.6
+check("a call whose headers, error body, body or proxy tunnel arrive one byte at a time ends after its end",
+      (timed_open(b"HTTP/1.1 200 OK\r\nX-Slow: "),
+       timed_open(b"HTTP/1.1 503 Busy\r\nContent-Length: 100000\r\n\r\n", read=True),
+       timed_open(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n", read=True),
+       tunnel_timed()),
+      (("TimeoutError", True), ("TimeoutError", True), ("TimeoutError", True), ("TimeoutError", True)))
+def connect_timed(addresses=None, look_seconds=0, send=0):
+    """Connects a Plain whose call ends in 0.3 s, with the lookup taking look_seconds, the host found at addresses (each
+    connect to port 9 waiting its whole timeout and failing) or at a local server that reads nothing, sending send
+    bytes. addresses may be a function of the server's port."""
+    server = socket_.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    real_look, real_connect = socket_.getaddrinfo, socket_.socket.connect
+    def look(*a, **kw):
+        time_.sleep(look_seconds)
+        found = addresses(port) if callable(addresses) else addresses
+        return found or real_look(*a, **kw)
+    def stuck(self, where):
+        if where[1] != 9: return real_connect(self, where)
+        time_.sleep(socket_.socket.gettimeout(self)); raise TimeoutError("timed out")
+    socket_.getaddrinfo, socket_.socket.connect = look, stuck
+    conn = Plain("127.0.0.1", port, timeout=30, end=time_.monotonic() + 0.3)
+    start = time_.monotonic()
+    try:
+        conn.connect()
+        conn.sock.setsockopt(socket_.SOL_SOCKET, socket_.SO_SNDBUF, 4096)
+        if send: conn.send(b"x" * send)
+        out = "sent"
+    except Exception as e: out = type(e).__name__
+    finally: socket_.getaddrinfo, socket_.socket.connect = real_look, real_connect; conn.close(); server.close()
+    return out, time_.monotonic() - start < 0.6, 0.25 < time_.monotonic() - start
+three = [(socket_.AF_INET, socket_.SOCK_STREAM, 6, "", ("127.0.0.1", 9))] * 3
+check("a slow lookup, three addresses that never answer and a send that the server never reads end after the call's end",
+      (connect_timed(look_seconds=3), connect_timed(addresses=three), connect_timed(send=64 << 20)),
+      (("TimeoutError", True, True), ("TimeoutError", True, True), ("TimeoutError", True, True)))
+no_family = 9999   # a family no kernel has: its socket cannot be made, as an IPv6 one where IPv6 is off
+check("an address whose socket cannot be made is passed over for the next one",
+      connect_timed(addresses=lambda port: [(no_family, socket_.SOCK_STREAM, 6, "", ("::1", port)),
+                                            (socket_.AF_INET, socket_.SOCK_STREAM, 6, "", ("127.0.0.1", port))]),
+      ("sent", True, False))
+def lookups_free():
+    """Waits up to 10 s for every lookup to end, and gives how many may start."""
+    stop = time_.monotonic() + 10
+    while review.LOOKUPS._value < review.LOOKUPS._initial_value and time_.monotonic() < stop: time_.sleep(0.05)
+    return review.LOOKUPS._value
+def lookups_bounded():
+    """Waits for the lookups of the tests above to end, fills them with ones that never end, sees the next call refused
+    at once, then lets them end."""
+    lookups_free()
+    gate, real_look = threading_.Event(), socket_.getaddrinfo
+    def stuck_look(*a, **kw): gate.wait(10); return real_look(*a, **kw)
+    socket_.getaddrinfo = stuck_look
+    outs = []
+    try:
+        for _ in range(9):
+            start = time_.monotonic()
+            try: review.resolve("127.0.0.1", 80, time_.monotonic() + 0.05); outs.append("found")
+            except Exception as e: outs.append((type(e).__name__, time_.monotonic() - start < 0.03))
+    finally:
+        socket_.getaddrinfo = real_look; gate.set()
+    stop = time_.monotonic() + 5
+    while time_.monotonic() < stop:
+        try: return outs, bool(review.resolve("127.0.0.1", 80, time_.monotonic() + 1)), lookups_free()
+        except OSError: time_.sleep(0.05)
+    return outs, False, lookups_free()
+check("lookups still running after their call's end are at most LOOKUPS, past which a call fails at once, and they free"
+      " their place when they end", lookups_bounded(),
+      ([("TimeoutError", False)] * 8 + [("OSError", True)], True, 8))
+def thread_refused():
+    class NoThread(threading_.Thread):
+        def start(self): raise RuntimeError("can't start new thread")
+    real, review.threading.Thread = review.threading.Thread, NoThread
+    try:
+        try: review.resolve("127.0.0.1", 80, time_.monotonic() + 1); out = "found"
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.threading.Thread = real
+    return out, bool(review.resolve("127.0.0.1", 80, time_.monotonic() + 1))
+check("a lookup whose thread cannot start fails as an OSError and frees its place", thread_refused(),
+      ("OSError: the lookup of the address could not start: can't start new thread", True))
+class Trickle:
+    """A TLS socket that takes 0.1 s to send each byte, made with the time left at its handshake; its own sendall, like
+    an SSLSocket's, gives each part the whole timeout."""
+    timeout = 0.3
+    def settimeout(self, t): self.timeout = t
+    def send(self, data, flags=0):
+        time_.sleep(0.1)
+        if self.timeout <= 0.1: raise TimeoutError("timed out")
+        return 1
+    def sendall(self, data, flags=0):
+        while data: data = data[self.send(data):]
+def trickle_sendall():
+    start = time_.monotonic()
+    try: review.EndReads(Trickle(), time_.monotonic() + 0.3).sendall(b"x" * 20); out = "sent"
+    except Exception as e: out = type(e).__name__
+    return out, 0.25 < time_.monotonic() - start < 0.6
+check("a request sent a little at a time over TLS ends after the call's end, not one timeout for each part",
+      trickle_sendall(), ("TimeoutError", True))
+def https_connection(end):
+    handler, made = review.EndHTTPS(), []
+    handler.do_open = lambda factory, req, **kw: made.append(factory("api.example", timeout=5))
+    req = urllib.request.Request("https://api.example/")
+    if end: req.end = end
+    handler.https_open(req)
+    return type(made[0]).__name__, made[0].end
+def end_socket_timeouts():
+    with review.EndSocket() as plain, review.EndSocket(end=time_.monotonic() + 5) as ending:
+        return 4 < ending.gettimeout() <= 5, plain.gettimeout()
+name, end = https_connection(None)
+check("EndHTTPS makes an EndConnection that ends by req.end, or CALL_SECONDS from now, and an EndSocket gives the time"
+      " left as its timeout",
+      (https_connection(123.0), name, review.CALL_SECONDS - 5 < end - time_.monotonic() <= review.CALL_SECONDS,
+       issubclass(review.EndConnection, review.Ends), end_socket_timeouts()),
+      (("EndConnection", 123.0), "EndConnection", True, True, (True, None)))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

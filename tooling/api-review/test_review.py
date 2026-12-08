@@ -1292,6 +1292,75 @@ check("an error line that says the reply ended for length keeps it, and the erro
 check("a choice that cannot be read never hides the error of its line: a 402 stays permanent",
       (stream_error_named([ev(id="g", choices=["not an object"], error={"code": 402, "message": "credit"})]), stream_error_named([ev(id="g", choices=["not an object"])])),
       ('Permanent: API error in the stream: {"code": 402, "message": "credit"}', "Transient: a choice of the reply is not a JSON object"))
+# The findings of #5572's full reviews (472913ac34).
+# A later usage keeps the fields an earlier one gave, and a usage, ID, model, provider or finish that is not of its
+# kind is refused, never kept, and never hides the error of its line (#5572 A1, GPT-6.1 Terra 1; A3, Gemini 4 Neon 2).
+r = review.parse_stream([ev(id="g", usage={"cost": 0.3, "prompt_tokens": 5}), ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": None, "completion_tokens": 2}), DONE])
+check("a later usage with a null cost keeps the cost an earlier one gave, and adds its own fields", r["usage"], {"cost": 0.3, "prompt_tokens": 5, "completion_tokens": 2})
+check("a usage, ID, model, provider or finish not of its kind is refused",
+      [stream_error_named([ev(**{f: v}), DONE]) for f, v in (("usage", "bad"), ("id", 5), ("model", ["m"]), ("provider", {}))] + [stream_error_named([ev(choices=[{"delta": {}, "finish_reason": 1}]), DONE])],
+      ["Transient: the reply's usage is not a dict", "Transient: the reply's id is not a str", "Transient: the reply's model is not a str", "Transient: the reply's provider is not a str", "Transient: the reply's finish_reason is not a str"])
+check("on an error line, a usage not of its kind keeps the cost already given, and the error decides",
+      partial_of([ev(id="g", usage={"cost": 0.2}), ev(id="g", usage="bad", error={"code": 402, "message": "credit"})]), ("Permanent", "g", 0.2, None, True))
+# A tool call's index is a whole number, never true or a list (#5572 A2, GPT-6.1 Terra 2 and Gemini 4 Neon 1).
+check("a tool call's index that is a list, an object or true is refused; on a line with a 402, the 402 decides and the ID is kept",
+      ([stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": i, "id": "a", "function": {"name": "search", "arguments": "{}"}}]}}]), DONE]) for i in ([0], {}, True)],
+       partial_of([ev(id="g402", choices=[{"delta": {"tool_calls": [{"index": [0], "id": "a"}]}}], error={"code": 402, "message": "credit"})])),
+      (["Transient: the index of a tool call is not a whole number"] * 3, ("Permanent", "g402", None, None, True)))
+# Reading stops at the [DONE], with or without the space after "data:", and the lines are closed (#5572 A4, GPT-6.1
+# Terra 3; A8, Gemini 4 Neon 5).
+class Lines:
+    def __init__(self, items): self.items, self.closed = iter(items), False
+    def __iter__(self): return self
+    def __next__(self):
+        item = next(self.items)
+        if isinstance(item, Exception): raise item
+        return item
+    def close(self): self.closed = True
+after_done = Lines(sse(text="ok") + [review.Transient("the connection dropped after the [DONE]")])
+r = review.parse_stream(after_done)
+cut = Lines([ev(id="g", choices=[{"delta": {"content": "o"}}]), review.Transient("dropped")])
+check("reading stops at the [DONE]: a drop after it changes nothing, and the lines are closed, also when the reading fails",
+      (r["text"], after_done.closed, stream_error(cut), cut.closed), ("ok", True, "Transient", True))
+check("\"data:[DONE]\" and \"data:  [DONE]\" end the reply as \"data: [DONE]\" does",
+      [review.parse_stream(sse(text="ok")[:-1] + [x])["text"] for x in (b"data:[DONE]\n", b"data:  [DONE]\n")], ["ok", "ok"])
+# Everything kept is counted: the ids and names of the calls, every field of the reasoning, each call and block begun;
+# and the lines of a reply, as they arrive, are bounded too (#5572 A5, GPT-6.1 Terra 4 and Gemini 4 Neon 3).
+big = "x" * 900_000
+check("ids, names and other reasoning fields count toward the cap, and so do the calls and blocks begun; all the lines are bounded too",
+      (stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": i, "id": big + str(i), "function": {"name": "n"}}]}}]) for i in range(3)] + [DONE]),
+       stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": big}}]}}])] * 3 + [DONE]),
+       stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": i, "signature": big}]}}]) for i in range(3)] + [DONE]),
+       stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}"} for i in range(25_000)]}}]), DONE]),
+       stream_error_named([b": " + b"x" * ((4 << 20) - 3)] * 9 + [DONE])),
+      tuple([f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters"] * 4 + [f"Transient: the lines of the reply pass {review.MAX_STREAM_BYTES} bytes"]))
+# The name of a tool call arrives in pieces too, joined in order (#5572 A6, GPT-6.1 Terra 5).
+check("a tool call's name in two pieces is joined", calls_of({"index": 0, "id": "a", "function": {"name": "read_"}}, {"index": 0, "function": {"name": "file", "arguments": "{}"}}), [("a", "read_file", "{}")])
+# The pieces are kept and joined once, never added one to another, so a reply in many small pieces is read in linear time
+# (#5572 A9, Gemini 4 Neon 6): each string of the stream is a str whose additions are counted, not timed.
+class Counted(str):
+    adds = 0
+    def __add__(self, other): Counted.adds += 1; return str.__add__(self, other)
+    def __radd__(self, other): Counted.adds += 1; return str.__add__(other, self)
+def counted(v):
+    if isinstance(v, str): return Counted(v)
+    if isinstance(v, list): return [counted(x) for x in v]
+    if isinstance(v, dict): return {k: counted(x) for k, x in v.items()}
+    return v
+real_json = review.json
+class CountedJSON:
+    dumps = staticmethod(real_json.dumps)
+    @staticmethod
+    def loads(text): return counted(real_json.loads(text))
+review.json = CountedJSON
+try:
+    r = review.parse_stream([ev(id="g", choices=[{"delta": {"content": "ab", "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "cd"}],
+                                                          "tool_calls": [{"index": 0, "id": "a", "function": {"name": "re", "arguments": "{"}}]}}])] * 200
+                            + [ev(choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
+finally:
+    review.json = real_json
+check("the text, the reasoning and a call's name and arguments, in 200 pieces each, are joined once, with no piece added to another",
+      (Counted.adds, len(r["text"]), len(r["reasoning"][0]["text"]), len(r["calls"][0]["name"]), len(r["calls"][0]["args"])), (0, 400, 400, 400, 200))
 class FakeResponse(io.BytesIO):
     def __enter__(self): return self
     def __exit__(self, *a): self.close()
@@ -1320,6 +1389,8 @@ bodies = {c: BrokenBody() for c in (503, 400)}
 check("an error whose body cannot be read is still told apart, and each such error is closed (#5571 A13, Gemini 4 Neon 9; A16, GPT-6.1 Terra N9)",
       ([http_outcome(review.urllib.error.HTTPError(review.API_URL, c, "x", {}, bodies[c])) for c in (503, 400)], [getattr(bodies[c], "closed_here", False) for c in (503, 400)]),
       (["Transient: HTTP 503: (the body of the er", "Permanent: HTTP 400: (the body of the er"], [True, True]))
+# Every code that is not a 4xx other than 408 and 429 may pass later, as in the stream (#5572 A7, Gemini 4 Neon 4).
+check("an HTTP 302 or 304 is Transient", [http_outcome(http_error(c)) for c in (302, 304)], ["Transient: HTTP 302: detail", "Transient: HTTP 304: detail"])
 check("the request goes to the API with \"Bearer placeholder\": no key is ever in the program (RA (d))",
       (seen[0][0], seen[0][1]["Authorization"], seen[0][2], seen[0][3]), ("https://openrouter.ai/api/v1/chat/completions", "Bearer placeholder", {"model": "m"}, 1800))
 check("a line of the reply longer than the cap reaches parse_stream cut at the cap plus one, and parse_stream refuses it",

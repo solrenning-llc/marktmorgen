@@ -5,9 +5,10 @@ For now this file holds only make_diff, which gives the PR's diff as the reviewe
 read tools, the API call and the run come in the next PRs, in this same file. README.md lists what this part guarantees
 and what it does not.
 """
-import codecs, io, os, re, subprocess, tempfile
+import codecs, io, itertools, os, re, subprocess, tempfile
 
 CHUNK = 1 << 20              # git's output is read this many bytes at a time
+DECODE_BYTES = 64 << 10      # a line that is not UTF-8 is decoded this many bytes at a time (at most 1 MiB as text)
 MAX_DIFF_BYTES = 4 << 20     # the diff of one review, as the reviewer reads it: a bigger one does not fit a request whole
 EMPTY_TREES = {"sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",   # git's empty tree in each object format: the
                "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}   # diff reads attributes from it
@@ -19,15 +20,21 @@ def shown_line(raw):
     """One line of git's output as the reviewer reads it, in pieces. A UTF-8 line is shown as it is. A line that is not
     UTF-8 is shown with "!" before it, each backslash doubled and each byte that is not UTF-8 written \\xNN, then
     NOT_UTF8: no line of git's diff begins with "!", so such a line never looks like a UTF-8 one, whatever text it holds,
-    and it reads back exactly. That line is decoded CHUNK bytes at a time, so its shown text is never made whole at once."""
+    and it reads back exactly. That line is decoded DECODE_BYTES at a time, so its shown text is never made whole at once."""
     try:
         yield raw.decode("utf-8"); return
     except UnicodeDecodeError: pass
     yield "!"
     decoder = codecs.getincrementaldecoder("utf-8")("backslashreplace")
-    for i in range(0, len(raw), CHUNK):   # a backslash is one byte, never part of a longer UTF-8 sequence
-        yield decoder.decode(raw[i:i + CHUNK].replace(b"\\", b"\\\\"))
+    for i in range(0, len(raw), DECODE_BYTES):   # a backslash is one byte, never part of a longer UTF-8 sequence
+        yield decoder.decode(raw[i:i + DECODE_BYTES].replace(b"\\", b"\\\\"))
     yield decoder.decode(b"", final=True) + NOT_UTF8
+
+
+# git runs with only this environment, so no variable of the user's (GIT_DIFF_OPTS, GIT_EXTERNAL_DIFF, GIT_DIR,
+# GIT_CONFIG_PARAMETERS and the rest) changes what it reads or writes, and it reads neither the system's nor the user's
+# configuration: only the repository's own, which make_diff checks.
+GIT_ENV = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
 
 def git_command(repo, *args):
@@ -45,11 +52,15 @@ def commit_ids(repo, *commits):
     """The repository's object format and each commit as its full ID in that format (SHA-1 or SHA-256). A full ID is
     always read by git as an object, never as a branch or a file, but only in the repository's own format: a 40-digit
     ID in a SHA-256 repository would be a short prefix or a branch's name, and a 64-digit one in a SHA-1 repository a
-    branch's name. So an ID of the other format is refused."""
+    branch's name. So an ID of the other format is refused, and so is the ID of an object that is not a commit (a
+    file, a folder or a tag)."""
     ids = [commit_id(c) for c in commits]
     form = git_output(repo, ["rev-parse", "--show-object-format"], lambda s: s.read(64)).decode().strip()
     if form not in EMPTY_TREES or any(len(c) != len(EMPTY_TREES[form]) for c in ids):
         raise SystemExit(f"commit IDs {' and '.join(ids)} do not match the repository's object format {form!r}")
+    for c in ids:
+        if git_output(repo, ["rev-parse", "--verify", "--end-of-options", c + "^{commit}"], lambda s: s.read(200)).decode().strip() != c:
+            raise SystemExit(f"{c} is not a commit")
     return form, ids
 
 
@@ -57,7 +68,7 @@ def git_output(repo, args, read):
     """read(git's output stream) for args; SystemExit if git fails. git's errors go to a file, so a long error never
     stops git while its output is read."""
     with tempfile.TemporaryFile() as err:
-        g = subprocess.Popen(git_command(repo, *args), stdout=subprocess.PIPE, stderr=err)
+        g = subprocess.Popen(git_command(repo, *args), stdout=subprocess.PIPE, stderr=err, env=GIT_ENV)
         try: out = read(g.stdout)
         except BaseException: g.kill(); raise
         finally: g.stdout.close(); g.wait()
@@ -77,7 +88,7 @@ def lines_bounded(stream, show, limit, what):
         nonlocal size
         # A line is never shown shorter than its bytes, so a line that cannot fit is refused before it is decoded.
         if size + len(line) + len(end) > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
-        for text in (*show(line), end):
+        for text in itertools.chain(show(line), (end,)):   # one piece at a time, never all of them at once
             size += len(text.encode("utf-8"))
             if size > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
             out.write(text)
@@ -90,7 +101,24 @@ def lines_bounded(stream, show, limit, what):
         while (j := buf.find(b"\n", pos)) >= 0:
             add(buf[pos:j], "\n"); pos = j + 1
         rest = buf[pos:]
-        if len(rest) > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
+        if size + len(rest) > limit: raise SystemExit(f"{what} is larger than {limit} bytes as the reviewer reads it")
+
+
+def config_names(repo, pattern):
+    """The names of the repository's git settings that match pattern (only the repository's own: GIT_ENV leaves out
+    the system's and the user's), at most 8 KiB of them. git config exits with 1 when none matches; any other failure
+    is an error."""
+    with tempfile.TemporaryFile() as err:
+        g = subprocess.Popen(git_command(repo, "config", "--name-only", "--get-regexp", pattern), stdout=subprocess.PIPE, stderr=err, env=GIT_ENV)
+        try:
+            out = g.stdout.read(8_193)
+            if len(out) > 8_192: raise SystemExit(f"the repository's settings matching {pattern} are longer than 8192 bytes")
+        except BaseException: g.kill(); raise
+        finally: g.stdout.close(); g.wait()
+        if g.returncode not in (0, 1):
+            err.seek(0)
+            raise SystemExit(f"git config --get-regexp {pattern} failed: {err.read(400).decode('utf-8', 'replace')}")
+    return out.decode("utf-8", "replace").split()
 
 
 def make_diff(repo, base, head):
@@ -98,13 +126,17 @@ def make_diff(repo, base, head):
     the user or the repository changes it: the prefixes, plain text, three lines of context, the default algorithm,
     renames found (with git's default limit of 1,000 files), no order file, full IDs, and a submodule's change always in it, as its commit IDs. Attributes are read
     from git's empty tree, so neither the commit's .gitattributes nor the working tree's nor the user's marks a text file
-    as binary; the repository's own info/attributes would still be read, so a repository that has one is refused.
+    as binary; the repository's own info/attributes would still be read, so a repository that has one is refused, and
+    so is one whose configuration sets the default diff driver (diff.default.*), which applies to every file; GIT_ENV
+    leaves out the system's and the user's configuration and every git variable of the environment.
     core.bigFileThreshold is set to the largest value git takes, so a big text file is never "Binary files differ", and
     core.quotePath to git's default, so a path is always written in ASCII. A diff bigger than MAX_DIFF_BYTES, as the
     reviewer reads it, is refused: it would not fit a model's request whole."""
     form, (base, head) = commit_ids(repo, base, head)
     info = os.path.join(repo, git_output(repo, ["rev-parse", "--git-path", "info/attributes"], lambda s: s.read(8_192)).decode().strip())
     if os.path.exists(info) and os.path.getsize(info): raise SystemExit(f"the repository has an info/attributes file, which would change the diff: {info}")
+    default = config_names(repo, r"^diff\.default\.")
+    if default: raise SystemExit(f"the repository sets {', '.join(default)}, which would change the diff")
     return git_output(repo, [f"--attr-source={EMPTY_TREES[form]}", "-c", "core.attributesFile=/dev/null", "-c", "core.bigFileThreshold=9223372036854775807",
                              "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false", "diff",
                              "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3",

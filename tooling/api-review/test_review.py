@@ -1,6 +1,6 @@
 """Tests of review.py's diff, on throwaway git repositories: nothing real is touched.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
-import os, shutil, subprocess, sys, tempfile
+import io, os, shutil, subprocess, sys, tempfile
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -138,7 +138,7 @@ review.make_diff(REPO, BASE, HEAD)
 diff_args = [a for a in seen if "diff" in a][0]
 check("make_diff sets core.bigFileThreshold to the largest value git takes (#5554 A2)", "core.bigFileThreshold=9223372036854775807" in diff_args, True)
 review.git_output = real_git_output
-check("a failing git is an error, never an empty diff", refused(lambda: review.make_diff(REPO, BASE, "0" * 40)).startswith("git --attr-source="), True)
+check("a failing git is an error, never an empty diff", refused(lambda: review.make_diff(REPO, BASE, "0" * 40)).startswith("git rev-parse --verify --end-of-options " + "0" * 40 + "^{commit} failed"), True)
 
 # 4. A line that is not UTF-8 never looks like another line (#5554 A3, GPT-6.1 Terra 3).
 NU = review.NOT_UTF8
@@ -242,6 +242,66 @@ check("a 40-digit prefix or branch name in a SHA-256 repository, and a 64-digit 
       [f"commit IDs {s256head[:40]} do not match the repository's object format 'sha256'", "commit IDs " + "a" * 40 + " do not match the repository's object format 'sha256'",
        "commit IDs " + "b" * 64 + " do not match the repository's object format 'sha1'"])
 check("and commit_ids gives the format with the IDs", (review.commit_ids(s256, s256head), review.commit_ids(REPO, HEAD, BASE)), (("sha256", [s256head]), ("sha1", [HEAD, BASE])))
+
+
+# 6. The findings of #5556's full reviews.
+# A long line is decoded and checked one small piece at a time, never all pieces at once (A1, GPT-6.1 Terra 1; A4, Gemini 4 Neon 1).
+many_wide = new_repo("widerepo")
+wbase = commit(many_wide, {"l.txt": "0\n"})
+whead = commit(many_wide, {"l.txt": ("\U0001F600".encode() + b"\xe9" * ((1 << 20) - 4)) * 3 + b"\n"})
+tracemalloc.start()
+wide_refused = refused(lambda: review.make_diff(many_wide, wbase, whead))
+wide_peak = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+check("a 3 MiB line that is not UTF-8, with a character outside the basic plane in each MiB, is refused under 32 MiB (#5556 A1 and A4)",
+      (wide_refused, wide_peak < 32 << 20), ("the diff is larger than 4194304 bytes as the reviewer reads it", True))
+pulled = []
+def counted(raw):
+    for piece in review.shown_line(raw): pulled.append(1); yield piece
+check("and the pieces of a line stop being made once the bound is passed (#5556 A1 and A4)",
+      (refused(lambda: review.lines_bounded(io.BytesIO(b"\xe9" * 90_000 + b"\n"), counted, 100_000, "the diff")), len(pulled)),
+      ("the diff is larger than 100000 bytes as the reviewer reads it", 2))
+
+
+class PrefixThenEndless:
+    """Lines near the bound, then a line that never ends."""
+    reads = 0
+    def read(self, n=-1):
+        PrefixThenEndless.reads += 1
+        return b"y" * 999 + b"\n" if PrefixThenEndless.reads == 1 else b"x" * n
+
+
+real_chunk, review.CHUNK = review.CHUNK, 600
+endless_refused = refused(lambda: review.lines_bounded(PrefixThenEndless(), review.shown_line, 1_500, "the diff"))
+review.CHUNK = real_chunk
+check("a line that never ends, after lines near the bound, is refused at the next piece, counting what is already held (#5556 A6, Gemini 4 Neon 3)",
+      (endless_refused, PrefixThenEndless.reads), ("the diff is larger than 1500 bytes as the reviewer reads it", 2))
+# No variable of the environment and no setting of the system or the user changes the diff (A2, GPT-6.1 Terra 2).
+ctx = new_repo("ctxrepo")
+xbase = commit(ctx, {"s.py": "def login():\n    require_password()\n    x = 1\n"})
+xhead = commit(ctx, {"s.py": "def login():\n    require_password()\n    x = 2\n"})
+user_config = os.path.join(TMP, "user-gitconfig")
+open(user_config, "w").write("[diff \"default\"]\n\tbinary = true\n[diff]\n\tcontext = 0\n")
+saved = {k: os.environ.get(k) for k in ("GIT_DIFF_OPTS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_PARAMETERS", "GIT_EXTERNAL_DIFF")}
+os.environ.update({"GIT_DIFF_OPTS": "--unified=0", "GIT_CONFIG_GLOBAL": user_config, "GIT_CONFIG_PARAMETERS": "'diff.noprefix'='true'", "GIT_EXTERNAL_DIFF": "false"})
+xdiff = review.make_diff(ctx, xbase, xhead)
+for k, v in saved.items():
+    if v is None: os.environ.pop(k, None)
+    else: os.environ[k] = v
+check("GIT_DIFF_OPTS, GIT_CONFIG_PARAMETERS, GIT_EXTERNAL_DIFF and the user's diff.default.binary do not change the diff (#5556 A2, GPT-6.1 Terra 2)",
+      (" require_password()" in xdiff, "diff --git a/s.py b/s.py" in xdiff, "+    x = 2" in xdiff, "Binary files" in xdiff), (True, True, True, False))
+# The repository's default diff driver is refused (A5, Gemini 4 Neon 2).
+for k, v in (("diff.default.binary", "true"), ("diff.default.xfuncname", "^x")):
+    sh("git", "config", k, v, cwd=ctx)
+    check(f"a repository that sets {k} is refused (#5556 A5, Gemini 4 Neon 2)", refused(lambda: review.make_diff(ctx, xbase, xhead)), f"the repository sets {k.lower()}, which would change the diff")
+    sh("git", "config", "--unset", k, cwd=ctx)
+check("and without it the diff is made", "+    x = 2" in review.make_diff(ctx, xbase, xhead), True)
+# Only a commit is taken as a commit (A3, GPT-6.1 Terra 3).
+xblob = sh("git", "rev-parse", f"{xhead}:s.py", cwd=ctx); xtree = sh("git", "rev-parse", f"{xhead}^{{tree}}", cwd=ctx)
+sh("git", "tag", "-a", "-m", "t", "v1", xhead, cwd=ctx); xtag = sh("git", "rev-parse", "v1", cwd=ctx)
+check("the ID of a file, a folder or a tag is refused as a commit (#5556 A3, GPT-6.1 Terra 3)",
+      [refused(lambda: review.make_diff(ctx, xbase, o)).split(" (")[0] for o in (xblob, xtree, xtag)],
+      [f"git rev-parse --verify --end-of-options {xblob}^{{commit}} failed", f"git rev-parse --verify --end-of-options {xtree}^{{commit}} failed", f"{xtag} is not a commit"])
 
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

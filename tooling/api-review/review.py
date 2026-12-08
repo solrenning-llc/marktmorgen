@@ -86,10 +86,10 @@ def commit_ids(repo, *commits):
 
 
 def git_limits():
-    """Run in git's process before it starts: the most memory it may take (GIT_MEMORY_BYTES of address space, or less
-    if a lower limit was already set)."""
-    _, hard = resource.getrlimit(resource.RLIMIT_AS)
-    limit = GIT_MEMORY_BYTES if hard == resource.RLIM_INFINITY else min(GIT_MEMORY_BYTES, hard)
+    """Run in git's process before it starts: the most memory it may take (GIT_MEMORY_BYTES of address space, or the
+    lower soft or hard limit that was already set)."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    limit = min(v for v in (GIT_MEMORY_BYTES, soft, hard) if v != resource.RLIM_INFINITY)
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 
 
@@ -163,11 +163,12 @@ def make_diff(repo, base, head):
     core.bigFileThreshold is set to the largest value git takes, so a big text file is never "Binary files differ", and
     core.quotePath to git's default, so a path is always written in ASCII. A diff bigger than MAX_DIFF_BYTES, as the
     reviewer reads it, is refused: it would not fit a model's request whole."""
+    # A partial clone is refused before git reads any object: reading a missing one could fetch it.
+    partial = config_names(repo, r"^(extensions\.partialclone|remote\..+\.promisor)$")
+    if partial: raise SystemExit(f"the repository is a partial clone ({', '.join(partial)}): git could fetch a missing object while making the diff")
     form, (base, head) = commit_ids(repo, base, head)
     info = os.path.join(repo, git_output(repo, ["rev-parse", "--git-path", "info/attributes"], lambda s: s.read(8_192)).decode().strip())
     if os.path.exists(info) and os.path.getsize(info): raise SystemExit(f"the repository has an info/attributes file, which would change the diff: {info}")
-    partial = config_names(repo, r"^(extensions\.partialclone|remote\..+\.promisor)$")
-    if partial: raise SystemExit(f"the repository is a partial clone ({', '.join(partial)}): git could fetch a missing object while making the diff")
     default = config_names(repo, r"^diff\.default\.[^.]+$")   # the default driver's own settings, never a driver "default.x"
     if default: raise SystemExit(f"the repository sets {', '.join(default)}, which would change the diff")
     return git_output(repo, [f"--attr-source={EMPTY_TREES[form]}", "-c", "core.attributesFile=/dev/null", "-c", "core.bigFileThreshold=9223372036854775807",

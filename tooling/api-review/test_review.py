@@ -344,25 +344,41 @@ big_refused = refused(lambda: review.make_diff(bigfile, fbase, fhead))
 review.GIT_MEMORY_BYTES = real_memory
 check("with git's memory bounded at 64 MiB, a small diff is made and a 48 MB file's diff is an error from git (#5557 A1, GPT-6.1 Terra 1)",
       (small_ok, big_refused.startswith("git --attr-source="), "+end 2" in review.make_diff(bigfile, fbase, fhead)), (True, True, True))
-# The diff returned is made once from the bytes held: a diff near the bound, with a character outside the basic plane,
-# stays under 32 MiB (A2, GPT-6.1 Terra 2).
+# The diff returned is made once from the bytes held. A diff near the bound, with one character outside the basic plane
+# and the rest ASCII (the widest text), is made by a whole process held to 128 MiB of address space (Python, the text
+# and git), and the text takes 16 MiB and less than 100 bytes (A2, GPT-6.1 Terra 2; A7, its N9 and Gemini 4 Neon's N4).
 nearly = new_repo("nearlyrepo")
 nbase = commit(nearly, {"n.txt": "0\n"})
 nhead = commit(nearly, {"n.txt": "\U0001F600" + "a" * ((4 << 20) - 1_000) + "\n"})
-tracemalloc.start()
-near_diff = review.make_diff(nearly, nbase, nhead)
-near_peak = tracemalloc.get_traced_memory()[1]
-tracemalloc.stop()
-check("a diff near the bound with a character outside the basic plane is returned, under 32 MiB (#5557 A2, GPT-6.1 Terra 2)",
-      (len(near_diff.encode()) > (4 << 20) - 2_000, near_peak < 32 << 20), (True, True))
-# A partial clone is refused, so git never fetches a missing object (A3, GPT-6.1 Terra 3).
+held = ("import resource, sys; sys.path.insert(0, sys.argv[1]); import review; "
+        "resource.setrlimit(resource.RLIMIT_AS, (128 << 20, resource.getrlimit(resource.RLIMIT_AS)[1])); "
+        "d = review.make_diff(*sys.argv[2:]); print(len(d.encode()), sys.getsizeof(d))")
+near = subprocess.run([sys.executable, "-I", "-c", held, os.path.dirname(os.path.abspath(review.__file__)), nearly, nbase, nhead],
+                      capture_output=True, text=True)
+near_sizes = [int(x) for x in near.stdout.split()] if near.returncode == 0 else [0, 0]
+check("a diff near the bound, with one character outside the basic plane, is made within 128 MiB of address space, "
+      "its text taking 16 MiB and less than 100 bytes (#5557 A2, GPT-6.1 Terra 2; A7)",
+      (near.returncode, near_sizes[0] > (4 << 20) - 2_000, (16 << 20) - 8_000 < near_sizes[1] < (16 << 20) + 100), (0, True, True))
+# git takes the lower limit already set, soft or hard, never more (A5, GPT-6.1 Terra's N7 and Gemini 4 Neon's N1).
+lowered = ("import resource, sys; sys.path.insert(0, sys.argv[1]); import review; "
+           "resource.setrlimit(resource.RLIMIT_AS, (128 << 20, resource.getrlimit(resource.RLIMIT_AS)[1])); "
+           "review.git_limits(); print(*resource.getrlimit(resource.RLIMIT_AS))")
+check("with a soft limit of 128 MiB already set, git gets 128 MiB, not 3 GiB (#5557 A5)",
+      subprocess.run([sys.executable, "-I", "-c", lowered, os.path.dirname(os.path.abspath(review.__file__))],
+                     capture_output=True, text=True).stdout.split(), [str(128 << 20)] * 2)
+# A partial clone is refused before git reads any object, so git never fetches a missing one: the packs are the same
+# before and after, also when a commit asked for is not in the clone (A3, GPT-6.1 Terra 3; A6, its N8 and Gemini 4 Neon's
+# N3; A9, Gemini 4 Neon's N2).
 src = new_repo("partialsrc", **{"uploadpack.allowFilter": "true"})
 pbase = commit(src, {"p.txt": "1\n"}); phead = commit(src, {"p.txt": "2\n"})
 part = os.path.join(TMP, "partialclone")
 sh("git", "clone", "-q", "--no-checkout", "--filter=blob:none", "file://" + src, part, cwd=TMP)
-check("a partial clone is refused before git runs the diff (#5557 A3, GPT-6.1 Terra 3)",
-      (refused(lambda: review.make_diff(part, pbase, phead)), sorted(os.listdir(os.path.join(part, ".git/objects/pack")))),
-      ("the repository is a partial clone (remote.origin.promisor)", sorted(os.listdir(os.path.join(part, ".git/objects/pack")))))
+plater = commit(src, {"p.txt": "3\n"})
+packs = lambda: sorted(os.listdir(os.path.join(part, ".git/objects/pack")))
+packs_before = packs()
+check("a partial clone is refused before git reads any object, with no pack fetched (#5557 A3, A6 and A9)",
+      (refused(lambda: review.make_diff(part, pbase, phead)), refused(lambda: review.make_diff(part, pbase, plater)), packs()),
+      ("the repository is a partial clone (remote.origin.promisor)",) * 2 + (packs_before,))
 check("and git runs with GIT_NO_LAZY_FETCH", review.GIT_ENV.get("GIT_NO_LAZY_FETCH"), "1")
 # The system's attributes file is not read (A4, Gemini 4 Neon 1).
 check("git reads no system attributes file (#5557 A4, Gemini 4 Neon 1)",

@@ -10,7 +10,7 @@ parse_stream reads the streamed reply of one call to the API. Sending the call, 
 its caps and its record), come in the next PRs, in this same file. README.md lists what these parts guarantee and what
 they do not.
 """
-import codecs, hashlib, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -933,7 +933,8 @@ def again(fmt, first):
 MAX_SSE_LINE = 4 << 20           # one line of the API's event stream
 MAX_STREAM_BYTES = 32 << 20      # all the lines of one reply, as they arrive
 MAX_REPLY_CHARS = 2_000_000      # what is kept of one reply: its text, its tool calls and its reasoning, every field counted
-MAX_META_CHARS = 1 << 16         # kept apart: the call's ID, the model, the provider, how it finished and the usage
+MAX_META_CHARS = 1 << 16         # kept apart: the model, the provider, how it finished and the usage other than the cost
+MAX_ID_CHARS = 1000              # the call's ID, kept apart too, as the cost is: neither is ever left out for room
 NEW_PART = 100                   # counted for each tool call or reasoning block begun, so their number is bounded too
 TEXT_FIELDS = ("text", "summary", "data")   # the fields of a reasoning block that arrive in pieces
 
@@ -955,10 +956,13 @@ def parse_stream(lines):
     """One streamed reply of the API, read from its event lines (bytes). Returns text, tool calls, usage, the model and
     provider that served it, the generation ID, the reasoning blocks and how it finished. An error in the stream is
     Permanent when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; a line
-    that cannot be read, and a stream that ends before its [DONE], are Transient too. The error carries what had arrived
-    (partial), so the cost and the generation ID of a call that did reach the model are never lost. reached says whether
-    the model was reached: a line brought an ID, a usage or a choice (an error line alone does not). Reading stops at the
-    [DONE], and the lines are closed (when they can be) however the reading ends."""
+    that cannot be read, a failure of the lines themselves (a dropped connection) and a stream that ends before its
+    [DONE] are Transient too. The error carries what had arrived (partial), so the cost and the generation ID of a call
+    that did reach the model are never lost: after a line that cannot be read, the lines that follow are still read for
+    the ID and the cost alone, up to the [DONE], and only then is the first failure raised (an error line that follows
+    decides instead). reached says whether the model was reached: a line brought an ID, a usage or a choice (an error
+    line alone does not). Reading stops at the [DONE], and the lines are closed (when they can be) however the reading
+    ends. The lines come from a reader that bounds each one (a line longer than MAX_SSE_LINE is refused, never read)."""
     r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None, "reached": False}
     try:
         read_stream(lines, r)
@@ -984,10 +988,10 @@ def piece(d, name, kind):
 
 def count(st, n, meta=False):
     """n more characters kept of the reply, refused before they are kept when they would pass the cap: what is kept never
-    passes it, also on an error line, whose error then decides. The call's ID, the model, the provider, how the reply
-    finished and the usage (meta) have a cap of their own, MAX_META_CHARS, so a reply that filled MAX_REPLY_CHARS never
-    leaves the cost of a paid call out of what goes with its error."""
-    key, cap, what = ("meta", MAX_META_CHARS, "the reply's ID, model, provider, finish and usage") if meta else ("size", MAX_REPLY_CHARS, "the reply")
+    passes it, also on an error line, whose error then decides. The model, the provider, how the reply finished and the
+    usage other than its cost (meta) have a cap of their own, MAX_META_CHARS; the call's ID and its cost are kept apart
+    from both caps, so nothing else kept ever leaves them out of what goes with an error."""
+    key, cap, what = ("meta", MAX_META_CHARS, "the reply's model, provider, finish and usage") if meta else ("size", MAX_REPLY_CHARS, "the reply")
     if st[key] + n > cap: raise Transient(f"{what} pass {cap} characters" if meta else f"{what} passes {cap} characters")
     st[key] += n
 
@@ -995,9 +999,44 @@ def count(st, n, meta=False):
 def put(st, store, k, v, meta=False):
     """v kept as store[k], counting only what it changes in what is kept: a field sent again in each piece replaces its
     earlier value, so it is counted once, at its latest size, never once per piece."""
-    n = len(k) + len(json.dumps(v))
+    n = len(k) + len(dumped(v))
     count(st, n - st["held"].get((id(store), k), 0), meta)
     store[k] = v; st["held"][(id(store), k)] = n
+
+
+def dumped(v):
+    """v written as JSON, or a Transient when it is nested too deeply to be written."""
+    try: return json.dumps(v)
+    except (RecursionError, ValueError): raise Transient("a field of the reply is nested too deeply") from None
+
+
+DONE = object()
+
+
+def line_of(raw, r):
+    """One line of the stream: its JSON object, DONE at the [DONE], or None for a line that carries nothing (empty, a
+    comment, or not a data line, the first of which is kept in r["odd"]). A line that cannot be read is a Transient."""
+    try: line = raw.decode("utf-8").strip()
+    except UnicodeDecodeError: raise Transient("a line of the reply is not UTF-8") from None
+    if not line or line.startswith(":"): return None
+    if not line.startswith("data:"):
+        r["odd"] = r["odd"] or line[:300]
+        return None
+    # The space after "data:" is optional, so "data:[DONE]" ends the reply as "data: [DONE]" does.
+    payload = line[5:].strip()
+    if payload == "[DONE]": return DONE
+    try: d = json.loads(payload)
+    except (ValueError, RecursionError) as e: raise Transient(f"an unreadable line in the reply: {str(e)[:200]}") from None
+    if not isinstance(d, dict): raise Transient("a line of the reply is not a JSON object")
+    return d
+
+
+def api_error(err):
+    """The error an error line of the stream sends: Permanent when the same call would only repeat it, else Transient."""
+    code = err.get("code") if isinstance(err, dict) else None
+    try: said = dumped(err)[:400]
+    except Transient: said = "(nested too deeply to be written)"
+    return (Permanent if permanent(code) else Transient)(f"API error in the stream: {said}")
 
 
 def read_stream(lines, r):
@@ -1005,41 +1044,46 @@ def read_stream(lines, r):
     or at the error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before
     it is kept (count and put)."""
     st = {"text": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_type": {}, "last_block": {}, "size": 0, "meta": 0, "held": {}}
-    raw_bytes = 0
+    raw_bytes, first, it = 0, None, iter(lines)
     try:
-        for raw in lines:
-            if len(raw) > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
+        while True:
+            # The first failure of a line that can be read past (first) is raised at the end, after the lines that
+            # follow it were read for the ID and the cost alone; what ends the reading (a failure of the lines, the
+            # caps on a line and on all of them, the end of the stream) raises it too, if there is one.
+            try: raw = next(it, None)
+            except (Permanent, Transient) as e: raise first or e
+            except Exception as e: raise first or Transient(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}") from None
+            if raw is None: raise first or Transient("the reply ended before its [DONE]")
             raw_bytes += len(raw)
-            if raw_bytes > MAX_STREAM_BYTES: raise Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
-            try: line = raw.decode("utf-8").strip()
-            except UnicodeDecodeError: raise Transient("a line of the reply is not UTF-8") from None
-            if not line or line.startswith(":"): continue
-            if not line.startswith("data:"):
-                r["odd"] = r["odd"] or line[:300]
+            if len(raw) > MAX_SSE_LINE: raise first or Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
+            if raw_bytes > MAX_STREAM_BYTES: raise first or Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
+            try: d = line_of(raw, r)
+            except Transient as e:
+                first = first or e
                 continue
-            # The space after "data:" is optional, so "data:[DONE]" ends the reply as "data: [DONE]" does.
-            payload = line[5:].strip()
-            if payload == "[DONE]": return
-            try: d = json.loads(payload)
-            except ValueError as e: raise Transient(f"an unreadable line in the reply: {e}") from None
-            if not isinstance(d, dict): raise Transient("a line of the reply is not a JSON object")
+            if d is DONE:
+                if first: raise first
+                return
+            if d is None: continue
             r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
             # A line is read whole before its error is raised, so an error line that brings the ID, the cost or how the
             # reply finished keeps them; a field of it that cannot be read never hides its error, and the error decides.
             err = d.get("error")
-            try: read_line(d, r, st)
-            except Transient:
-                if err is None: raise
-            if err is not None:
-                code = err.get("code") if isinstance(err, dict) else None
-                message = f"API error in the stream: {json.dumps(err)[:400]}"
-                if permanent(code): raise Permanent(message)
-                raise Transient(message)
-        raise Transient("the reply ended before its [DONE]")
+            try: (salvage if first else read_line)(d, r, st)
+            except Transient as e:
+                if err is None: first = first or e
+            if err is not None: raise api_error(err)
     finally:
         r["text"] = "".join(st["text"])
         r["calls"] = [{"id": c["id"], "name": "".join(c["name"]), "args": "".join(c["args"])} for c in (st["slots"][k] for k in st["order"])]
         r["reasoning"] = [{k: ("".join(v) if k in TEXT_FIELDS else v) for k, v in b.items()} for b in st["blocks"]]
+
+
+def salvage(d, r, st):
+    """A line after the first failure: only its ID and its cost are read, so the cost of the call is not lost."""
+    for read in (lambda: meta(d, r, st, "id", "gen"), lambda: usage(d, r, st, cost_only=True)):
+        try: read()
+        except Transient: pass
 
 
 def read_line(d, r, st):
@@ -1057,16 +1101,30 @@ def read_line(d, r, st):
 
 
 def meta(d, r, st, name, key):
-    """The ID, the model or the provider of a line: kept, and counted, when the line gives it."""
+    """The ID, the model or the provider of a line, kept when the line gives it. The ID has a cap of its own, so no other
+    field ever leaves it out; the model and the provider are counted in MAX_META_CHARS."""
     v = piece(d, name, str)
-    if v: put(st, r, key, v, meta=True)
+    if not v: return
+    if name == "id":
+        if len(v) > MAX_ID_CHARS: raise Transient(f"the reply's id passes {MAX_ID_CHARS} characters")
+        r[key] = v
+    else: put(st, r, key, v, meta=True)
 
 
-def usage(d, r, st):
-    """The usage of a line, merged into what earlier lines gave. The cost is kept first, so no other field of the usage,
-    however large, keeps it out."""
-    for k, v in sorted((piece(d, "usage", dict) or {}).items(), key=lambda kv: kv[0] != "cost"):
-        if v is not None: put(st, r["usage"], k, v, meta=True)
+def usage(d, r, st, cost_only=False):
+    """The usage of a line, merged into what earlier lines gave. The cost is read first and is never counted against a
+    cap, so no other field, of this line or an earlier one, ever leaves it out; it must be a number of dollars: finite,
+    zero or more (true is not a number here)."""
+    u = piece(d, "usage", dict) or {}
+    cost = u.get("cost")
+    if cost is not None:
+        try: ok = type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0
+        except OverflowError: ok = False
+        if not ok: raise Transient("the reply's cost is not a number of dollars, zero or more")
+        r["usage"]["cost"] = cost
+    if cost_only: return
+    for k, v in u.items():
+        if k != "cost" and v is not None: put(st, r["usage"], k, v, meta=True)
 
 
 def choices(d, r, st):

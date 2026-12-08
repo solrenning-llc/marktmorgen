@@ -47,7 +47,9 @@ def shown_line(raw):
 # configuration: only the repository's own, which make_diff checks.
 GIT_ENV = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 # The git program is the one the caller's PATH finds, by its full path, so git outside /bin and /usr/bin still runs.
-GIT = shutil.which("git")
+# shutil.which can answer with a relative path (a relative or empty part of PATH): it is made absolute here, once, so
+# neither a later change of folder nor GIT_ENV's PATH ever picks another git.
+GIT = (found := shutil.which("git")) and os.path.abspath(found)
 
 
 def git_command(repo, *args):

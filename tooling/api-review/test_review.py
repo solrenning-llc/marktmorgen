@@ -314,6 +314,16 @@ ran_elsewhere = subprocess.run(
       capture_output=True, text=True, env={"PATH": elsewhere + os.pathsep + os.defpath}).stdout.strip()
 check("the git the caller's PATH finds first runs, even outside /bin and /usr/bin (#5556 A8, GPT-6.1 Terra N5)",
       (ran_elsewhere, os.path.exists(mark)), ("True", True))
+# A git found through a relative or empty part of the PATH is still that git, after any change of folder (#5556 A11, GPT-6.1 Terra N8; A12, Gemini 4 Neon N3).
+moved = os.path.join(TMP, "moved"); os.makedirs(moved)
+for name, path_value in (("a relative", "elsewhere-bin" + os.pathsep + os.defpath), ("an empty", os.pathsep + os.defpath)):
+    os.remove(mark) if os.path.exists(mark) else None
+    start = TMP if name == "a relative" else elsewhere
+    got = subprocess.run([sys.executable, "-I", "-c", f"import os, sys; sys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r}); import review; "
+                          f"os.chdir({moved!r}); print(review.GIT, '+    x = 2' in review.make_diff({ctx!r}, {xbase!r}, {xhead!r}))"],
+                         capture_output=True, text=True, cwd=start, env={"PATH": path_value})
+    check(f"a git found through {name} part of the PATH is run by its full path, even after a change of folder (#5556 A11 and A12)",
+          (got.stdout.strip(), os.path.exists(mark)), (f"{os.path.join(elsewhere, 'git')} True", True))
 # Only a commit is taken as a commit (A3, GPT-6.1 Terra 3).
 xblob = sh("git", "rev-parse", f"{xhead}:s.py", cwd=ctx); xtree = sh("git", "rev-parse", f"{xhead}^{{tree}}", cwd=ctx)
 sh("git", "tag", "-a", "-m", "t", "v1", xhead, cwd=ctx); xtag = sh("git", "rev-parse", "v1", cwd=ctx)

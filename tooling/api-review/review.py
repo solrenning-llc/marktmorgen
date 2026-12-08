@@ -979,8 +979,9 @@ def time_left(end):
 
 class Watch:
     """The deadline of one call on the network: a timer, started with the call, that at its end (a time.monotonic) shuts
-    down the socket of the call's connection, so that every wait on the network ends there, whatever waits and by
-    whatever method: the connect, a proxy's tunnel, the TLS handshake, a send, the headers, the body or an error's body.
+    down the socket of the call's connection, once it is connected, so that every wait on the network ends there,
+    whatever waits and by whatever method: a proxy's tunnel, the TLS handshake, a send, the headers, the body or an
+    error's body. The connect itself is bounded by the socket's timeout, the time then left (Ends.end_socket).
     One mechanism for every path, instead of each method of the socket and of its files wrapped one by one, which always
     left one out (#5584 A2, A12 and A13). Bytes that had already arrived and wait in a buffer may still be read after the
     end: they hold the call no longer. It holds a duplicate of the socket, so the shutdown reaches the socket after TLS
@@ -994,17 +995,21 @@ class Watch:
         except RuntimeError as e: raise OSError(f"the watch of the call could not start: {e}") from None
     def watch(self, sock):
         """Watches sock, the connection's socket, just connected, in place of any socket it watched before, which it
-        lets go; past the end, sock is refused with a TimeoutError, and after the call is over, with an OSError."""
+        lets go; past the end, sock is refused with a TimeoutError, even if the timer has not fired yet (#5586 A2), and
+        after the call is over, with an OSError."""
         held = sock.dup()
         with self.lock:
-            taken = not (self.fired or self.over)
+            fired, over = self.fired, self.over
+            taken = not (fired or over or time.monotonic() >= self.end)
             if taken: held, self.sock = self.sock, held
         if held is not None: held.close()
         if taken: return
-        if self.fired: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
+        if fired or not over: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
         raise OSError("the call is over: its connection is no longer watched")
     def fire(self):
+        """The end: the watched socket is shut down. A timer that runs after the call is over does nothing (#5586 A3)."""
         with self.lock:
+            if self.over: return
             self.fired, sock, self.sock = True, self.sock, None
         if sock is not None:
             try: sock.shutdown(socket.SHUT_RDWR)
@@ -1030,9 +1035,11 @@ class Ends:
         (#5585: the lookup in a thread of its own, its places and its claim, which brought most of the findings of
         #5579, #5584 and #5585, are gone). An address whose socket cannot even be made (an IPv6 one where IPv6 is off) is
         passed over for the next, as socket.create_connection does (#5579 A8, GPT-6.1 Terra N20 and Gemini 4 Neon N6).
-        The socket that connects is watched from then on."""
+        The socket that connects is watched from then on. Past the end, no lookup is made (#5586 A1), and a socket that
+        is not watched is closed whatever stops it, an interruption too (#5586 A4)."""
         host, port = address
         end, error = self.watch.end, None
+        time_left(end)
         found = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
         for family, kind, proto, _, where in found:
             time_left(end)   # past the end, no address is tried, and the error is the deadline's (#5584 A8)
@@ -1044,16 +1051,19 @@ class Ends:
                 sock.connect(where)
                 self.watch.watch(sock)
                 return sock
-            except OSError as e:
+            except BaseException as e:
                 if sock is not None: sock.close()
+                if not isinstance(e, OSError): raise
                 error = e
         time_left(end)
         raise error or OSError(f"no address was found for {host}")
     def connect(self):
-        """Connects, a proxy's tunnel and TLS included; one whose watch fired meanwhile fails with TimeoutError, since a
-        reply cut by the shutdown may read as complete (a tunnel's headers end at the end of the file)."""
+        """Connects, a proxy's tunnel and TLS included; one that ends past the end, or whose watch fired meanwhile,
+        fails with TimeoutError, since a reply cut by the shutdown may read as complete (a tunnel's headers end at the
+        end of the file), and the timer may fire late (#5586 A2)."""
         super().connect()
-        if self.watch.fired: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
+        if self.watch.fired or time.monotonic() >= self.watch.end:
+            raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
 
 
 class EndConnection(Ends, http.client.HTTPSConnection):
@@ -1065,10 +1075,13 @@ def ending_open(handler, req, connection, **kw):
     by a Watch that ends at req.end, set by the sender of the call (open_reply, in the next PR), or CALL_SECONDS from now
     without it; an end of 0 is an end (#5584 A4). A call that fails before its reply, or whose watch has fired, cancels
     the watch, whatever it fails with, and one that ends by its deadline fails with TimeoutError, never with the URLError or the dropped
-    connection that urllib would show (#5584 A3), and so does one whose watch fired while it opened. The reply cancels
-    the watch when it is closed."""
+    connection that urllib would show (#5584 A3), and so does one that opened past the end or whose watch fired while
+    it opened. A call whose end has already passed fails at once, with no watch and no lookup (#5586 A1 and A2). The
+    reply cancels the watch when it is closed, and carries it (reply.watch), so that its reading can tell an end of the
+    file made by the shutdown from the server's (stream_lines, #5586 A5)."""
     end = getattr(req, "end", None)
     if end is None: end = time.monotonic() + CALL_SECONDS
+    time_left(end)
     watch = Watch(end)
     try: reply = handler.do_open(lambda host, **a: connection(host, watch=watch, **a), req, **kw)
     except BaseException as e:   # an interruption too lets the socket go at once
@@ -1078,7 +1091,7 @@ def ending_open(handler, req, connection, **kw):
         if isinstance(reason, TimeoutError): raise reason from None
         if watch.fired: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds") from None
         raise
-    if watch.fired:   # headers cut by the shutdown may read as complete
+    if watch.fired or time.monotonic() >= end:   # headers cut by the shutdown may read as complete
         try: reply.close()
         finally: watch.cancel()
         raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
@@ -1086,7 +1099,7 @@ def ending_open(handler, req, connection, **kw):
     def closed():
         try: close()
         finally: watch.cancel()
-    reply.close = closed
+    reply.close, reply.watch = closed, watch
     return reply
 
 
@@ -1223,7 +1236,8 @@ def stream_lines(reply):
     their ends, are counted one at a time as they are given, so every line that fits in MAX_STREAM_BYTES is given before
     the cap is raised, and the bytes after the [DONE] are never counted. A failure of the reading is a Transient (a
     Permanent or Transient it raises is kept as it is), and it carries, as pending, what had arrived of the line it
-    cut."""
+    cut. An end of the file after the call's watch fired is the shutdown's, not the server's, and is a failure too, so
+    that a [DONE] it cut before its empty line never reads as the end of the reply (#5586 A5)."""
     read1 = getattr(reply, "read1", None)
     if read1 is None: raise Transient("the reply cannot be read: it has no read1")
     buf, total, after_cr = bytearray(), 0, False
@@ -1237,6 +1251,11 @@ def stream_lines(reply):
             cut.pending = bytes(buf)
             raise cut from None
         if not chunk:
+            watch = getattr(reply, "watch", None)
+            if watch is not None and watch.fired:
+                cut = Transient(f"the reply was cut at the call's end, after {CALL_SECONDS} seconds")
+                cut.pending = bytes(buf)
+                raise cut
             if buf: yield bytes(buf)
             return
         if after_cr and chunk[:1] == b"\n": chunk, total = chunk[1:], total + 1

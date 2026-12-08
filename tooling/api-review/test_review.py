@@ -1,5 +1,6 @@
 """Tests of review.py's read-only copies, diff, read tools, requests and the reading of the API's reply, on throwaway
-git repositories and folders and fake replies: nothing real is touched and no network is used.
+git repositories and folders and fake replies: nothing real is touched and no network outside this machine is used
+(the tests of the connection use local servers on the loopback, over plain HTTP and over TLS).
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
 import io, os, shutil, subprocess, sys, tempfile
 
@@ -2238,6 +2239,7 @@ def https_connection(end):
     if end is not None: req.end = end
     try: reply, out = handler.https_open(req), "opened"
     except Exception as e: reply, out = None, type(e).__name__
+    if not made: return None, None, out, None, None   # an end already past: no connection, no watch (#5586 A1, A2)
     watch = made[0].watch
     running = watch.timer.is_alive()
     if reply: reply.close()
@@ -2259,7 +2261,110 @@ check("EndHTTPS makes an EndConnection whose watch ends at req.end, even 0 (#558
       " runs until the reply is closed",
       (https_connection(123.0 + time_.monotonic())[2:], https_connection(0.0)[:3], name,
        review.CALL_SECONDS - 5 < end - time_.monotonic() <= review.CALL_SECONDS, issubclass(review.EndConnection, review.Ends)),
-      (("opened", True, False), ("EndConnection", 0.0, "TimeoutError"), "EndConnection", True, True))
+      (("opened", True, False), (None, None, "TimeoutError"), "EndConnection", True, True))
+# #5586: an end already past, a timer that fires late or after the call is over, an interrupted connect and an end of
+# the file made by the shutdown.
+def past_end():
+    """A call whose end has already passed: how it fails, how many lookups it made and how many watches it started."""
+    lookups, real = [], review.socket.getaddrinfo
+    review.socket.getaddrinfo = lambda *a, **k: lookups.append(a) or real(*a, **k)
+    watches(0)
+    before = watches()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{whole_server()}/", data=b"{}")
+        req.end = time_.monotonic() - 1
+        try: opener(EndHTTP).open(req); out = "opened"
+        except Exception as e: out = kind(e)
+    finally: review.socket.getaddrinfo = real
+    return out, len(lookups), watches() - before
+check("a call whose end has already passed fails at once as a TimeoutError, with no lookup and no watch (#5586 A1)",
+      past_end(), ("TimeoutError", 0, 0))
+class LateTimer(threading_.Timer):
+    """A timer that never runs, as one the system schedules too late."""
+    def start(self): pass
+def slow_tunnel(pieces, gap):
+    """A local proxy that answers a tunnel with pieces, one every gap seconds: each arrives within the socket's
+    timeout, and the last one after the call's end."""
+    server = socket_.create_server(("127.0.0.1", 0))
+    def serve():
+        conn, _ = server.accept()
+        try:
+            conn.recv(65536)
+            for piece in pieces: conn.sendall(piece); time_.sleep(gap)
+            time_.sleep(1)
+        except OSError: pass
+        finally: conn.close(); server.close()
+    threading_.Thread(target=serve, daemon=True).start()
+    return server.getsockname()[1]
+def late_timer():
+    """With a timer that never fires: a socket given past the end, a tunnel that ends past it, and an opening that ends
+    past it."""
+    real, review.threading.Timer = review.threading.Timer, LateTimer
+    try:
+        watch = review.Watch(time_.monotonic() + 0.05)
+        time_.sleep(0.1)
+        a, b = socket_.socketpair()
+        with a, b:
+            try: watch.watch(a); given = "watched"
+            except Exception as e: given = kind(e)
+        watch = review.Watch(time_.monotonic() + 0.2)
+        conn = Plain("127.0.0.1", slow_tunnel([b"HTTP/1.1 200 Connection established\r\n"] + [b"X-Slow: 1\r\n"] * 4 + [b"\r\n"], 0.1),
+                     timeout=5, watch=watch)
+        conn.set_tunnel("api.example", 443)
+        try: conn.connect(); tunnel = "connected"
+        except Exception as e: tunnel = kind(e)
+        finally: conn.close(); watch.cancel()
+        handler = review.EndHTTPS()
+        handler.do_open = lambda factory, req, **kw: time_.sleep(0.3) or types.SimpleNamespace(close=lambda: None)
+        req = urllib.request.Request("https://api.example/")
+        req.end = time_.monotonic() + 0.1
+        try: handler.https_open(req); opened = "opened"
+        except Exception as e: opened = kind(e)
+    finally: review.threading.Timer = real
+    return given, tunnel, opened
+check("past the end, a socket is refused, a tunnel fails and an opening fails as a TimeoutError even when the timer has"
+      " not fired (#5586 A2)", late_timer(), ("TimeoutError", "TimeoutError", "TimeoutError"))
+def fired_after_over():
+    """A timer that runs after its call is over: whether the watch counts as fired, and how a socket is then refused."""
+    watch = review.Watch(time_.monotonic() + 5)
+    watch.cancel()
+    watch.fire()
+    a, b = socket_.socketpair()
+    with a, b:
+        try: watch.watch(a); out = "watched"
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+    return watch.fired, out
+check("a timer that runs after the call is over does nothing: the watch has not fired, and a socket is refused as the"
+      " call being over (#5586 A3)", fired_after_over(), (False, "OSError: the call is over: its connection is no longer watched"))
+def interrupted_connect():
+    """A connect interrupted (KeyboardInterrupt) before the socket is watched, its exception kept: is the socket closed?"""
+    made, real = [], review.socket.socket
+    class Stopped(real):
+        def __init__(self, *a, **k): super().__init__(*a, **k); made.append(self)
+        def connect(self, where): raise KeyboardInterrupt
+    review.socket.socket = Stopped
+    watch = review.Watch(time_.monotonic() + 5)
+    try:
+        conn = Plain("127.0.0.1", 9, timeout=5, watch=watch)
+        try: conn.connect(); kept = None
+        except KeyboardInterrupt as e: kept = e   # the traceback keeps the frame, and with it the socket
+    finally: review.socket.socket = real; watch.cancel()
+    return type(kept).__name__, [s.fileno() for s in made]
+check("a connect interrupted before its socket is watched closes the socket, even while its exception is kept (#5586 A4)",
+      interrupted_connect(), ("KeyboardInterrupt", [-1]))
+def done_cut():
+    """A stream whose [DONE] arrives without its empty line, the server then silent: what parse_stream makes of the end
+    of the file the shutdown brings."""
+    port = drip(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: [DONE]", then=b"")
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=b"{}")
+    req.end = time_.monotonic() + 0.3
+    reply = opener(EndHTTP).open(req)
+    try: review.parse_stream(reply); out = "complete"
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: reply.close()
+    return out
+check("an end of the file brought by the shutdown is a cut, never the end of the reply: a [DONE] cut before its empty"
+      " line is not taken (#5586 A5)", done_cut(), f"Transient: the reply was cut at the call's end, after {review.CALL_SECONDS} seconds")
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

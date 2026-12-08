@@ -5,7 +5,8 @@
  * For now review.py holds the read-only copies, the diff, the read tools, the requests, the form of the answers and the
  * reading of the text, the tool calls, the reasoning and the cost of one call's streamed reply; sending the call
  * and the run of one reviewer come in the next PRs. The program's tests run them on
- * throwaway git repositories and folders and on fake replies, with no network: nothing real is touched.
+ * throwaway git repositories and folders and on fake replies, with no network outside this machine (the tests of the
+ * connection use local servers on the loopback): nothing real is touched.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -29,6 +30,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000));
-is("and runs at least 295 checks", Number(total ?? 0) >= 295, true);
+is("and runs at least 300 checks", Number(total ?? 0) >= 300, true);
 
 done();

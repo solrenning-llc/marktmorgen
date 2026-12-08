@@ -1405,6 +1405,53 @@ check("null id, model, provider and error in a later line change nothing", (r["g
 # The budget is a finite number, never true (#5571 A12, Gemini 4 Neon 8).
 check("a budget that is true, infinite or not a number is refused",
       [bad(lambda b=b: review.Run("R", "full", fake_tools(), "m", {}, 1, b, 2, NOTES)) for b in (True, float("inf"), float("nan"))], ["the budget is a finite number of dollars above zero"] * 3)
+# The findings of #5571's first conferences (f25e12ccde).
+# An error line that brings the ID and the cost keeps them; a reply that brought text, with no ID or cost yet, reached
+# the model, so it is never sent again blind (#5571 A3, GPT-6.1 Terra).
+api, waits = FakeAPI([ev(choices=[{"delta": {"content": "VERE"}}]), ev(id="err-g", usage={"cost": 0.3}, error={"code": 502, "message": "upstream"})], sse(text=FULL_OK, gen="g2")), []
+rec, _ = run(api, waits=waits)
+check("an error line with the ID and the cost: both are recorded, and the call is sent again after a wait",
+      (rec["ended"], rec["generations"], round(rec["cost_usd"], 6), rec["turns"], waits), ("natural", ["err-g", "g2"], 0.31, 2, [15]))
+api = FakeAPI([ev(choices=[{"delta": {"content": "VEREDITO: READY"}}])], sse(text=FULL_OK))
+rec, _ = run(api)
+check("a reply that brought text, then dropped with no ID and no cost, ends the run: it is never sent again blind",
+      (rec["ended"], rec["why"], len(api.bodies), rec["turns"]), ("no-answer", "a reply came with no cost, so the spending cap cannot be applied", 1, 1))
+api = FakeAPI([ev(error={"code": 502, "message": "upstream"})], sse(text=FULL_OK))
+rec, _ = run(api)
+check("an error line alone, with nothing of the call, did not reach the model: it is sent again, and nothing is counted",
+      (rec["ended"], rec["turns"], rec["retries"], len(api.bodies)), ("natural", 1, 1, 2))
+# A reply with tool calls cut by length keeps the run cut, also when its stream then fails and it is sent again (#5571 A4,
+# GPT-6.1 Terra).
+cut_then_drop = sse(calls=[("read_file", {"path": "head/a"})], finish="length", gen="g-cut")[:-1] + [ev(error={"code": 502, "message": "upstream"})]
+rec, final = run(FakeAPI(cut_then_drop, sse(text=FULL_OK)))
+check("a reply cut by length whose stream then failed makes the run cut, though the call sent again answered whole",
+      (rec["ended"], rec["counts_by_form"], final, rec["generations"][0]), ("tokens", False, FULL_OK, "g-cut"))
+# A later piece of an earlier call, by its id, does not move its index back to it, and a new id with no index starts a
+# call of its own (#5571 A6, GPT-6.1 Terra; A17, Gemini 4 Neon N1).
+check("a piece of an earlier call by its id leaves the index on the later call; a new id with no index never joins an earlier call",
+      (calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
+                {"index": 0, "id": "a", "function": {"arguments": '"x"}'}}, {"index": 0, "function": {"arguments": '"head/a"}'}}),
+       calls_of({"index": 0, "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"id": "b", "function": {"name": "list_dir", "arguments": '{"path":"head"}'}})),
+      ([("a", "search", '{"pattern":"x"}'), ("b", "read_file", '{"path":"head/a"}')], [("", "search", '{"pattern":"x"}'), ("b", "list_dir", '{"path":"head"}')]))
+# The notices are results too: the results of one turn, notices included, never pass 150,000 characters (#5571 A11,
+# GPT-6.1 Terra).
+def round_sizes(size, count, refuse=False):
+    t = {"read_file": lambda path, start_line=1, end_line=None, from_char=0: "x" * size, "search": lambda pattern, path_glob="head/": "", "list_dir": lambda path="head", contains="": ""}
+    run_ = review.Run("REQ", "full", t, "openai/x", {}, 1000, 1.0, 10, NOTES, transport=None)
+    run_.answer_calls({"text": "", "reasoning": [], "calls": [{"id": f"c{i}", "name": "read_file", "args": '{"path": "head/a"}'} for i in range(count)]}, refuse=refuse)
+    out = [m["content"] for m in run_.messages if m["role"] == "tool"]
+    return [len(x) if x not in (review.OVER_ROUND, review.REFUSED) else ("over" if x == review.OVER_ROUND else "refused") for x in out[:4]], sum(map(len, out))
+check("three results of 50,000 and one more: the third that would pass the bound with the notice after it is told to ask again",
+      round_sizes(50_000, 4), ([50_000, 50_000, "over", "over"], 100_000 + 2 * len(review.OVER_ROUND)))
+check("a turn of 2,000 calls, read or refused, stays within the bound", (round_sizes(100, 2000)[1] <= review.MAX_ROUND_CHARS, round_sizes(100, 2000, refuse=True)[1] <= review.MAX_ROUND_CHARS), (True, True))
+# A piece of a reasoning block with its index and no type continues the block its index began (#5571 A15, GPT-6.1 Terra N8).
+check("a reasoning piece with the index and no type joins the block its index last began",
+      reasoning_of({"type": "reasoning.text", "index": 0, "text": "hel"}, {"index": 0, "text": "lo"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}, {"index": 0, "data": "e"}),
+      [{"type": "reasoning.text", "index": 0, "text": "hello"}, {"type": "reasoning.encrypted", "index": 0, "data": "de"}])
+check("a block whose type comes after its first piece is one block, and a later piece of an earlier type goes back to that block",
+      reasoning_of({"index": 0, "text": "hel"}, {"type": "reasoning.text", "index": 0, "text": "lo"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"},
+                   {"type": "reasoning.text", "index": 0, "text": "!"}),
+      [{"index": 0, "text": "hello!", "type": "reasoning.text"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}])
 def stream_error(lines):
     try: review.parse_stream(lines); return "read"
     except (review.Permanent, review.Transient) as e: return type(e).__name__
@@ -1449,12 +1496,12 @@ check("the HTTP call: the reply's lines; 402 and 401 are permanent; 408, 429, 5x
       [[b"data: 1\n", b"\n", b"data: 2\n"], "Permanent: HTTP 402: detail", "Permanent: HTTP 401: detail", "Transient: HTTP 408: detail", "Transient: HTTP 429: detail",
        "Transient: HTTP 503: detail", "Transient: URLError: <urlopen error rese", "Transient: ConnectionResetError: reset"])
 class BrokenBody(io.BytesIO):
-    closed_here = False
     def read(self, *a): raise ConnectionResetError("reset while reading the error")
-    def close(self): BrokenBody.closed_here = True; super().close()
-check("an error whose body cannot be read is still told apart, and is closed (#5571 A13, Gemini 4 Neon 9)",
-      ([http_outcome(review.urllib.error.HTTPError(review.API_URL, c, "x", {}, BrokenBody())) for c in (503, 400)], BrokenBody.closed_here),
-      (["Transient: HTTP 503: (the body of the er", "Permanent: HTTP 400: (the body of the er"], True))
+    def close(self): self.closed_here = True; super().close()
+bodies = {c: BrokenBody() for c in (503, 400)}
+check("an error whose body cannot be read is still told apart, and each such error is closed (#5571 A13, Gemini 4 Neon 9; A16, GPT-6.1 Terra N9)",
+      ([http_outcome(review.urllib.error.HTTPError(review.API_URL, c, "x", {}, bodies[c])) for c in (503, 400)], [getattr(bodies[c], "closed_here", False) for c in (503, 400)]),
+      (["Transient: HTTP 503: (the body of the er", "Permanent: HTTP 400: (the body of the er"], [True, True]))
 check("the request goes to the API with \"Bearer placeholder\": no key is ever in the program (RA (d))",
       (seen[0][0], seen[0][1]["Authorization"], seen[0][2], seen[0][3]), ("https://openrouter.ai/api/v1/chat/completions", "Bearer placeholder", {"model": "m"}, 1800))
 check("a line of the reply longer than the cap reaches parse_stream cut at the cap plus one, and parse_stream refuses it",

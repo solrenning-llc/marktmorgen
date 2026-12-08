@@ -995,8 +995,9 @@ def parse_stream(lines):
     provider that served it, the generation ID, the reasoning blocks and how it finished. An error in the stream is
     Permanent when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; a line
     that is not UTF-8, and a stream that ends before its [DONE], are Transient too. The error carries what had arrived
-    (partial), so the cost and the generation ID of a call that did reach the model are never lost."""
-    r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None}
+    (partial), so the cost and the generation ID of a call that did reach the model are never lost. reached says whether
+    the model was reached: a line brought an ID, a usage or a choice (an error line alone does not)."""
+    r = {"text": "", "calls": [], "usage": {}, "served": None, "provider": None, "gen": None, "reasoning": [], "finish": None, "odd": None, "reached": False}
     try:
         read_stream(lines, r)
     except (Permanent, Transient) as e:
@@ -1013,7 +1014,7 @@ def piece(d, name, kind):
 
 
 def read_stream(lines, r):
-    slots, order, by_index, by_id, reasoning, size, done = {}, [], {}, {}, {}, 0, False
+    slots, order, by_index, by_id, blocks, by_type, last_block, size, done = {}, [], {}, {}, [], {}, {}, 0, False
     for raw in lines:
         if len(raw) > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
         try: line = raw.decode("utf-8").strip()
@@ -1026,15 +1027,17 @@ def read_stream(lines, r):
         try: d = json.loads(line[5:])
         except ValueError as e: raise Transient(f"an unreadable line in the reply: {e}") from None
         if not isinstance(d, dict): raise Transient("a line of the reply is not a JSON object")
+        # What a line says of the call is kept before its error is read, so an error line that brings the ID and the
+        # cost keeps them. A field sent empty (null) never erases what an earlier line of the same reply said.
+        r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
+        r["usage"] = d.get("usage") or r["usage"]
+        r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
         if d.get("error") is not None:
             err = d["error"]
             code = err.get("code") if isinstance(err, dict) else None
             message = f"API error in the stream: {json.dumps(err)[:400]}"
             if type(code) is int and 400 <= code < 500 and code not in (408, 429): raise Permanent(message)
             raise Transient(message)
-        # A field sent empty (null) never erases what an earlier line of the same reply said.
-        r["served"] = d.get("model") or r["served"]; r["provider"] = d.get("provider") or r["provider"]; r["gen"] = d.get("id") or r["gen"]
-        r["usage"] = d.get("usage") or r["usage"]
         for ch in piece(d, "choices", list) or []:
             if not isinstance(ch, dict): raise Transient("a choice of the reply is not a JSON object")
             r["finish"] = ch.get("finish_reason") or r["finish"]
@@ -1042,10 +1045,19 @@ def read_stream(lines, r):
             text = piece(delta, "content", str) or ""
             r["text"] += text; size += len(text)
             # The turn's reasoning blocks (text, summary or the provider's opaque data) arrive in pieces. The pieces of
-            # one block share its index and its type; the blocks are kept in the order they began.
+            # one block share its index and its type: a piece with the index and no type goes to the block its index
+            # last began, and a piece with a type not seen at its index names that block if it has no type yet, or
+            # begins a block. The blocks are kept in the order they began.
             for rd in piece(delta, "reasoning_details", list) or []:
                 if not isinstance(rd, dict): raise Transient("a reasoning block of the reply is not a JSON object")
-                slot = reasoning.setdefault((repr(rd.get("index")), repr(rd.get("type"))), {})
+                at, kind = repr(rd.get("index")), rd.get("type")
+                slot = last_block.get(at) if kind is None else by_type.get((at, repr(kind)))
+                if slot is None and kind is not None and at in last_block and "type" not in last_block[at]: slot = last_block[at]
+                if slot is None:
+                    slot = {}
+                    blocks.append(slot)
+                if kind is not None: by_type[(at, repr(kind))] = slot
+                last_block[at] = slot
                 for k, v in rd.items():
                     if v is None: continue
                     if k in ("text", "summary", "data"):
@@ -1053,15 +1065,16 @@ def read_stream(lines, r):
                         slot[k] = slot.get(k, "") + v; size += len(v)
                     else: slot[k] = v
             # A tool call arrives in pieces too. A piece with an id seen before goes to that call; one with a new id
-            # starts a call (or names the call its index began without an id); one with no id goes to the call its
-            # index last started, or, with no index either, to the last call.
+            # starts a call, or names the call its index began without an id; one with no id goes to the call its index
+            # last started, or, with no index either, to the last call. Only a call that starts sets what its index
+            # points to, so a later piece of an earlier call, by its id, never moves the index back to it.
             for tc in piece(delta, "tool_calls", list) or []:
                 if not isinstance(tc, dict): raise Transient("a tool call of the reply is not a JSON object")
                 cid, idx = piece(tc, "id", str), tc.get("index")
                 key = None
                 if cid and cid in by_id: key = by_id[cid]
                 elif cid:
-                    near = by_index.get(idx) if idx is not None else (order[-1] if order else None)
+                    near = by_index.get(idx) if idx is not None else None
                     if near is not None and not slots[near]["id"]: key = near
                 elif idx is not None: key = by_index.get(idx)
                 elif order: key = order[-1]
@@ -1069,7 +1082,8 @@ def read_stream(lines, r):
                     key = len(order)
                     slots[key] = {"id": "", "name": "", "args": ""}
                     order.append(key)
-                if idx is not None: by_index[idx] = key
+                    if idx is not None: by_index[idx] = key
+                elif idx is not None: by_index.setdefault(idx, key)
                 if cid: by_id[cid] = key
                 slot = slots[key]
                 slot["id"] = cid or slot["id"]
@@ -1080,7 +1094,7 @@ def read_stream(lines, r):
         if size > MAX_REPLY_CHARS: raise Transient(f"the reply passes {MAX_REPLY_CHARS} characters")
     if not done: raise Transient("the reply ended before its [DONE]")
     r["calls"] = [slots[k] for k in order]
-    r["reasoning"] = list(reasoning.values())
+    r["reasoning"] = blocks
 
 
 def http_lines(body):
@@ -1095,7 +1109,8 @@ def http_lines(body):
                 if not raw: return
                 yield raw
     except urllib.error.HTTPError as e:
-        # The error's own body is read with the same care: a connection dropped while it is read is still a Transient.
+        # Reading the error's own body can fail too (a dropped connection): that never escapes, the error is closed, and
+        # its HTTP code still decides between Transient and Permanent.
         try: detail = e.read(600).decode("utf-8", "replace")
         except (OSError, http.client.HTTPException): detail = "(the body of the error could not be read)"
         finally: e.close()
@@ -1170,8 +1185,9 @@ class Run:
     def call(self, tool_choice=None):
         """One call. A call refused or dropped before the model was reached is sent again after a wait, keeping the
         conversation, so the calls already paid for are not lost: len(WAITS) times at most. A call that reached the model
-        is paid for and counted (account); if its reply then failed, it comes back marked "failed", and the run decides,
-        with the caps checked again, whether to send it again. A Permanent error stops the run."""
+        (parse_stream's reached) is paid for and counted (account); if its reply then failed, it comes back marked
+        "failed", and the run decides, with the caps checked again, whether to send it again. A Permanent error stops
+        the run."""
         for attempt in range(len(WAITS) + 1):
             try:
                 r = parse_stream(self.transport(self.body(tool_choice)))
@@ -1179,7 +1195,7 @@ class Run:
                 return r
             except (Permanent, Transient) as e:
                 partial = getattr(e, "partial", None)
-                if partial and (partial["gen"] or partial["usage"]):
+                if partial and partial["reached"]:
                     self.account(partial, tool_choice, note=f"failed: {e}")
                     if isinstance(e, Permanent): raise NoAnswer(str(e)) from None
                     return {**partial, "failed": str(e)}
@@ -1196,17 +1212,19 @@ class Run:
     def answer_calls(self, r, refuse=False):
         """The reviewer's tool calls of a turn, answered. Its reasoning blocks go back unchanged with them, as the providers
         ask for a tool-calling conversation. A tool that refuses an argument gives the reviewer an error to read. The
-        results of one turn add up to MAX_ROUND_CHARS at most: the first result that would pass them, and every one after
-        it, is replaced by OVER_ROUND (a first result is always given whole: no tool gives more than 60,000 characters)."""
+        results of one turn, the notices among them, add up to MAX_ROUND_CHARS at most (counted in the text of each result,
+        before the Google route's JSON wrapping): a result is given only with room left for a notice to each call after
+        it; the first that is not, and every one after it, is replaced by OVER_ROUND, or by nothing when even that has no
+        room (a turn of some 1,800 calls). With refuse, every call gets REFUSED, under the same bound."""
         self.messages.append({"role": "assistant", "content": r["text"] or None, **({"reasoning_details": r["reasoning"]} if r["reasoning"] else {}),
                               "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"]}} for c in r["calls"]]})
-        used, sizes, over = 0, [], False
-        for c in r["calls"]:
-            if refuse: result = REFUSED
-            elif over: result = OVER_ROUND
-            else:
-                result = self.run_tool(c["name"], c["args"])
-                if used and used + len(result) > MAX_ROUND_CHARS: result, over = OVER_ROUND, True
+        used, sizes, over, n, notice = 0, [], False, len(r["calls"]), (REFUSED if refuse else OVER_ROUND)
+        for i, c in enumerate(r["calls"]):
+            later = len(notice) * (n - i - 1)
+            result = None if (over or refuse) else self.run_tool(c["name"], c["args"])
+            if result is None or used + len(result) + later > MAX_ROUND_CHARS:
+                over = True
+                result = notice if used + len(notice) + later <= MAX_ROUND_CHARS else ""
             used += len(result)
             sizes.append((c["name"], len(result)))
             # The Google route passes only the first JSON object found in a tool result's text (measured 07/12/2026), so
@@ -1242,6 +1260,7 @@ class Run:
                     r = self.call("none")
                     if not r.get("failed") and not r["text"].strip(): raise NoAnswer("the concluding call, sent without tools, brought no text")
                 if r.get("failed") or not (r["text"].strip() or r["calls"]):
+                    if r["finish"] == "length": cut = True
                     if r.get("failed"): reason = f"a reply cut off after the model was reached: {r['failed']}"
                     elif r["finish"] == "length": raise NoAnswer("the reply ended for length with no text and no tool call")
                     else: reason = f"empty reply (finish={r['finish']}, first odd line={r['odd']})"

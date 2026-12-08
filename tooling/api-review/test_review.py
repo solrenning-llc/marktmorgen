@@ -1102,7 +1102,7 @@ check("a review block says who reviewed which head, and a run that did not count
       (blocks[0].startswith(f"Revisão completa do PR #5600, feita por você no head {H40}. Como foi escrita:\n\n1. Veredito"), "Esta execução não contou: cortada pelo teto de turnos." in blocks[1]),
       (True, True))
 check("a review that counted needs its verdict; a focal review may have none; a short head or another kind is refused",
-      (bad(lambda: review.review_block("completa", H40, "no verdict\n", 1)), bad(lambda: review.review_block("focal", H40, "no verdict\n", 1))[:6],
+      (bad(lambda: review.review_block("completa", H40, "no verdict\n", 1)), bad(lambda: review.review_block("focal", H40, "no verdict\n", 1, by_api=False))[:6],
        bad(lambda: review.review_block("completa", H40[:10], RV, 1)), bad(lambda: review.review_block("rapida", H40, RV, 1))),
       ("a complete review that counted ends in READY or CHANGES, in form", "made", f"a commit is its full ID, not {H40[:10]!r}", "a review is completa, conferencia or focal, not 'rapida'"))
 ctpl = doc(review.CONFERENCE_REQUEST)
@@ -1162,6 +1162,11 @@ check("a conference written outside the API is still checked against its first l
        review.review_block("conferencia", H40, conf_ok, 5600, by_api=False).startswith(f"Conferência do PR #5600, feita por você no head {H40}, fora da API."),
        review.review_block("conferencia", H40, "sem fecho\n", 5600, why="cortada", by_api=False).count("Esta execução não contou: cortada.")),
       ("a conference that counted is in the form of DC (g), for this PR and head",) * 2 + (True, 1))
+check("a focal review by API enters only as a run that did not count, with the reason; outside the API it enters as published (#5570 A1, GPT-6.1 Terra 1)",
+      (bad(lambda: review.review_block("focal", H40, "sem achados\n", 5600)),
+       review.review_block("focal", H40, "sem achados\n", 5600, why="revisão focal por API não conta (RA (a))").count("Esta execução não contou: revisão focal por API não conta (RA (a))."),
+       review.review_block("focal", H40, "sem achados\n", 5600, by_api=False).startswith(f"Revisão focal do PR #5600, feita por você no head {H40}, fora da API.")),
+      ("a focal review by API does not count (RA (a)): give why", 1, True))
 first = review.first_line(5600, F40)
 ok_conf = f"{first}\nParte A ...\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
 check("the form of a conference answer",

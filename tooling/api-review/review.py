@@ -845,6 +845,9 @@ def review_block(kind, head, text, pr, why=None, by_api=True):
     if why is None and by_api and kind == "completa":
         form, verdict, _ = full_check(text)
         need(form == "ok" and verdict in ("READY", "CHANGES"), "a complete review that counted ends in READY or CHANGES, in form")
+    # A focal review by API does not count yet (RA (a)), so it enters only as a run that did not count, with the reason,
+    # never as a later review that moves the reviewed head (#5570 A1).
+    need(not (kind == "focal" and by_api and why is None), "a focal review by API does not count (RA (a)): give why")
     if why is None and kind == "conferencia":
         need(conf_check(text, first_line(pr, head))[0] == "ok", "a conference that counted is in the form of DC (g), for this PR and head")
     mark = f" Esta execução não contou: {why}." if why else ""

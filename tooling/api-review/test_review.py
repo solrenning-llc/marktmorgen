@@ -431,6 +431,11 @@ check("and checks each commit against the repository's object format, as make_di
       ([f"commit IDs {s256head[:40]} and {s256base} do not match the repository's object format 'sha256'",
         "commit IDs " + "a" * 40 + f" and {s256base} do not match the repository's object format 'sha256'",
         "commit IDs " + "b" * 64 + f" and {BASE} do not match the repository's object format 'sha1'"], [False] * 3))
+# The copies of a SHA-256 repository are made, the listing checked against its folders' SHA-256 IDs (#5564 A1).
+s256deep = commit(s256, {"d/e/f.txt": "deep\n", "x.ts": "3\n"})
+review.make_trees(s256, s256deep, s256base, os.path.join(TMP, "s256copies"))
+check("the copies of a SHA-256 repository are made, with each folder's listing checked against its ID (#5564 A1)",
+      (open(os.path.join(TMP, "s256copies/head/d/e/f.txt")).read(), sorted(os.listdir(os.path.join(TMP, "s256copies/base")))), ("deep\n", ["a.ts"]))
 # The copies' total size is checked before any file is written (GPT-6.1 Terra 4).
 same = new_repo("samerepo")
 one = blob(same, b"S" * 5_000)
@@ -463,6 +468,13 @@ scommit_deep = tree_commit(deep, [f"040000 tree {slashed}\ttop"])
 check("an entry with / in its name, whose folders are no entries, is refused before anything is made (#5562 A3, Gemini 4 Neon 1)",
       (refused(lambda: review.make_trees(deep, scommit_deep, scommit_deep, os.path.join(TMP, "slashed"))), os.path.exists(os.path.join(TMP, "slashed"))),
       ("a path without an entry for its folder", False))
+# Root's entry "a/f", next to an empty folder "a", reads like a file f in a when the listing is flattened: the listing no
+# longer matches the IDs git keeps for the folders, so it is refused before anything is made (#5564 A1, GPT-6.1 Terra).
+fake_root = loose("tree", b"40000 a\0" + bytes.fromhex(loose("tree", b"")) + b"100644 a/f\0" + bytes.fromhex(leaf))
+fcommit = sh("git", "commit-tree", fake_root, "-m", "fake", cwd=deep)
+check("an empty folder a next to root's entry a/f, which looks like a file f in a, is refused before anything is made (#5564 A1, GPT-6.1 Terra)",
+      (refused(lambda: review.make_trees(deep, fcommit, fcommit, os.path.join(TMP, "fakeslash"))), os.path.exists(os.path.join(TMP, "fakeslash"))),
+      ("the tree of " + fcommit + " is not what git lists at 'a/'", False))
 check("a tree of 120 files under 1,890 folders is checked within 256 MiB (#5555, Gemini 4 Neon 2)",
       limited(f"print(len(review.checked_items({dcommit!r}, review.tree_entries({deep!r}, {dcommit!r}))))"), "120")
 check("and 120 branches of 1,890 folders each, which share no folder, are checked within 256 MiB (#5555, Gemini 4 Neon N2)", limited("""

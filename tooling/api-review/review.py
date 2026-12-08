@@ -6,7 +6,7 @@ commit's tree (git ls-tree and git cat-file: no .git, no history, no export attr
 diff. The read tools, the API call and the run come in the next PRs, in this same file. README.md lists what these
 parts guarantee and what they do not.
 """
-import codecs, io, itertools, os, re, resource, shutil, subprocess, tempfile
+import codecs, hashlib, io, itertools, os, re, resource, shutil, subprocess, tempfile
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -217,6 +217,28 @@ def tree_entries(repo, commit):
     return git_output(repo, ["ls-tree", "-r", "-t", "-l", "-z", "--full-tree", commit, "--"], read)
 
 
+def listed_as_stored(commit, root, entries):
+    """Checks that entries (git ls-tree -r -t, in its order) are the commit's trees as stored: each folder's object ID is
+    worked out again from the entries listed in it, and must be the ID git keeps for it, up to the root tree. A malformed
+    tree can hold an entry whose name has "/" (git fsck refuses it): flattened, root's "a/f" next to an empty folder "a"
+    reads like a file f in a, which the copy would then show. Here such a listing no longer matches the stored IDs, so it
+    is refused (#5564 A1, GPT-6.1 Terra). Each listed entry is hashed once, so the check takes time in proportion to the
+    tree's listing, and only the folders on the current path are held, one at a time."""
+    algo = "sha1" if len(root) == 40 else "sha256"
+    open_trees = [("", root, bytearray())]   # (prefix of its entries' paths, its ID, its contents as stored)
+    def close():
+        prefix, oid, raw = open_trees.pop()
+        h = hashlib.new(algo, b"tree %d\0" % len(raw)); h.update(raw)
+        if h.hexdigest() != oid: raise SystemExit(f"the tree of {commit} is not what git lists at {prefix or '/'!r}")
+    for mode, kind, oid, _, path in entries:
+        while not path.startswith(open_trees[-1][0]): close()
+        name = path[len(open_trees[-1][0]):]
+        if "/" in name: raise SystemExit(f"a path without an entry for its folder in {commit}: {path!r}")
+        open_trees[-1][2].extend(mode.lstrip("0").encode() + b" " + name.encode("utf-8", "surrogateescape") + b"\0" + bytes.fromhex(oid))
+        if kind == "tree": open_trees.append((path + "/", oid, bytearray()))
+    while open_trees: close()
+
+
 def checked_items(commit, entries):
     """The files and links of entries, after checking the whole tree: no path with "", ".", ".." or ".git" as a part, no
     two entries of one path (a link and a folder, even an empty one, or two files), and at most MAX_COPY_BYTES in all.
@@ -277,7 +299,9 @@ def make_trees(repo, head, base, root):
     root = os.path.abspath(root)
     try:
         for name, commit in (("head", head), ("base", base)):
-            items = checked_items(commit, tree_entries(repo, commit))
+            entries = tree_entries(repo, commit)
+            listed_as_stored(commit, git_output(repo, ["rev-parse", "--verify", "--end-of-options", commit + "^{tree}"], lambda o: o.read(200).decode().strip()), entries)
+            items = checked_items(commit, entries)
             dest = os.path.join(root, name)
             # The folder of the copies, and each folder above it this call makes, is readable too, whatever the umask
             # (#5560 A1 and A2): each is made one level at a time and given its mode at once.

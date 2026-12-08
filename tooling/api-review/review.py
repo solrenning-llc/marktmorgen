@@ -1404,7 +1404,7 @@ def reasoning_block(rd, st):
     by its type, never moves the index back to it. The blocks are kept in the order they began. The index is a whole
     number and the type is text, or absent; text, summary and data arrive in pieces, joined in order and checked at the
     end (whole_unicode); every other field replaces its earlier value (put). A field sent as null is skipped. Every
-    field kept, and each block begun, is counted."""
+    field kept, and each block begun, with its index, is counted."""
     if not isinstance(rd, dict): raise Transient("a reasoning block of the reply is not a JSON object")
     idx, kind = rd.get("index"), piece(rd, "type", str)
     if idx is not None and type(idx) is not int: raise Transient("the index of a reasoning block is not a whole number")
@@ -1415,7 +1415,7 @@ def reasoning_block(rd, st):
     slot = last if kind is None else st["by_type"].get((idx, kind))
     if slot is None and kind is not None and last is not None and "type" not in last: slot = last
     if slot is None:
-        count(st, NEW_PART); slot = {}
+        count(st, NEW_PART + (idx.bit_length() // 8 if idx is not None else 0)); slot = {}
         st["blocks"].append(slot); st["last_block"][idx] = slot
     if kind is not None: st["by_type"][(idx, kind)] = slot
     for k, v in rd.items():
@@ -1428,12 +1428,16 @@ def tool_call(tc, st):
     """A piece of a tool call, joined to the call it belongs to. A piece with an id seen before goes to that call; one
     with a new id starts a call, or names the call its index began without an id; one with no id goes to the call its
     index last started, or, with no index either, to the last call. Only a call that starts sets what its index points
-    to, so a later piece of an earlier call, by its id, never moves the index back to it. The id arrives whole in one
-    piece and is checked for Unicode when it arrives; the name and the arguments arrive in pieces, joined in order and
-    checked at the end (whole_unicode). Every field kept, and each call begun, is counted."""
+    to, so a later piece of an earlier call, by its id, never moves the index back to it, nor binds a new index to it.
+    Only function calls are asked: a call of another type, or one that carries another type's content, is refused,
+    never read as an empty function call. The id arrives whole in one piece and is checked for Unicode when it arrives;
+    the name and the arguments arrive in pieces, joined in order and checked at the end (whole_unicode). Every field
+    kept, and each call begun, with its index, is counted."""
     if not isinstance(tc, dict): raise Transient("a tool call of the reply is not a JSON object")
-    cid, idx = piece(tc, "id", str), tc.get("index")
+    cid, idx, kind = piece(tc, "id", str), tc.get("index"), piece(tc, "type", str)
     if idx is not None and type(idx) is not int: raise Transient("the index of a tool call is not a whole number")
+    if kind not in (None, "function"): raise Transient(f"the reply carries a tool call of type {dumped(kind[:40])}, and only function calls are read")
+    if tc.get("custom") is not None: raise Transient("the reply carries a tool call of type \"custom\", and only function calls are read")
     fn = piece(tc, "function", dict) or {}
     name, args = piece(fn, "name", str) or "", piece(fn, "arguments", str) or ""
     if cid: whole(cid, "tool call's id")
@@ -1446,11 +1450,10 @@ def tool_call(tc, st):
     elif idx is not None: key = by_index.get(idx)
     elif order: key = order[-1]
     if key is None:
-        count(st, NEW_PART); key = len(order)
+        count(st, NEW_PART + (idx.bit_length() // 8 if idx is not None else 0)); key = len(order)
         slots[key] = {"id": "", "name": [], "args": []}
         order.append(key)
         if idx is not None: by_index[idx] = key
-    elif idx is not None: by_index.setdefault(idx, key)
     slot = slots[key]
     if cid and not slot["id"]: count(st, len(cid)); slot["id"] = cid; by_id[cid] = key
     if name: count(st, len(name)); slot["name"].append(name)

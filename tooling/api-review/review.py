@@ -971,21 +971,26 @@ def resolve(host, port, end):
     """The addresses of host, looked up in a thread of its own so that the lookup too ends by end: the system's lookup
     takes no timeout (#5579 A1, GPT-6.1 Terra 1). A lookup still running at end is left to finish on its own, and at
     most LOOKUPS of them run at once: past that, or when its thread cannot start, the connection fails with an OSError,
-    as one that cannot be made, so no number of calls can exhaust the threads (#5579 A9, GPT-6.1 Terra N21)."""
+    as one that cannot be made, so no number of calls can exhaust the threads (#5579 A9, GPT-6.1 Terra N21). The thread
+    is made before a place is taken, so a thread that cannot be made takes none, and one that cannot start gives it back
+    (#5585 A1). A lookup that ends after end, even one found while this thread waited to run again, is a TimeoutError
+    (#5585 A2)."""
     time_left(end)   # a call already past its end takes no place (#5584 A9)
-    if not LOOKUPS.acquire(blocking=False): raise OSError("too many lookups of an address are still running")
     found = {}
     def look():
         try: found["addresses"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
         except Exception as e: found["error"] = e
         finally: LOOKUPS.release()
     lookup = threading.Thread(target=look, daemon=True)
+    if not LOOKUPS.acquire(blocking=False): raise OSError("too many lookups of an address are still running")
     try: lookup.start()
-    except RuntimeError as e:
+    except BaseException as e:
         LOOKUPS.release()
-        raise OSError(f"the lookup of the address could not start: {e}") from None
+        if isinstance(e, RuntimeError): raise OSError(f"the lookup of the address could not start: {e}") from None
+        raise
     lookup.join(time_left(end))
-    if lookup.is_alive(): raise TimeoutError(f"the address of {host} was not found within {CALL_SECONDS} seconds")
+    if lookup.is_alive() or time.monotonic() >= end:
+        raise TimeoutError(f"the address of {host} was not found within {CALL_SECONDS} seconds")
     if "error" in found: raise found["error"]
     return found["addresses"]
 

@@ -2022,17 +2022,41 @@ def past_end_lookup():
     return outs, len(looked), lookups_free()
 check("a call already past its end fails with TimeoutError before it takes a place or starts a lookup (#5584 A9)",
       past_end_lookup(), (["TimeoutError", "TimeoutError"], 0, 8))
-def thread_refused():
+def thread_refused(fail):
+    """Nine lookups whose thread cannot be made (fail "made") or cannot start (fail "start"), one more than LOOKUPS:
+    what each raised, how many places are free after them, and whether a lookup still runs (#5585 A3)."""
+    lookups_free()
     class NoThread(threading_.Thread):
+        def __init__(self, *a, **kw):
+            if fail == "made": raise MemoryError("no memory for the thread's lock")
+            super().__init__(*a, **kw)
         def start(self): raise RuntimeError("can't start new thread")
     real, review.threading.Thread = review.threading.Thread, NoThread
+    outs = []
     try:
-        try: review.resolve("127.0.0.1", 80, time_.monotonic() + 1); out = "found"
-        except Exception as e: out = f"{type(e).__name__}: {e}"
+        for _ in range(9):
+            try: review.resolve("127.0.0.1", 80, time_.monotonic() + 1); outs.append("found")
+            except BaseException as e: outs.append(f"{type(e).__name__}: {e}")
     finally: review.threading.Thread = real
-    return out, bool(review.resolve("127.0.0.1", 80, time_.monotonic() + 1))
-check("a lookup whose thread cannot start fails as an OSError and frees its place", thread_refused(),
-      ("OSError: the lookup of the address could not start: can't start new thread", True))
+    try: after = bool(review.resolve("127.0.0.1", 80, time_.monotonic() + 1))
+    except Exception as e: after = type(e).__name__
+    return sorted(set(outs)), lookups_free(), after
+check("a lookup whose thread cannot start fails as an OSError, and one whose thread cannot be made raises its error;"
+      " neither keeps a place, however many fail (#5585 A1, A3)", (thread_refused("start"), thread_refused("made")),
+      ((["OSError: the lookup of the address could not start: can't start new thread"], 8, True),
+       (["MemoryError: no memory for the thread's lock"], 8, True)))
+def found_late():
+    """A lookup found within its call's end, while the calling thread is held past it before it runs again (#5585 A2)."""
+    class Held(threading_.Thread):
+        def join(self, timeout=None):
+            super().join(timeout); time_.sleep(0.3)
+    real, review.threading.Thread = review.threading.Thread, Held
+    try:
+        try: review.resolve("127.0.0.1", 80, time_.monotonic() + 0.2); out = "found"
+        except Exception as e: out = type(e).__name__
+    finally: review.threading.Thread = real
+    return out
+check("a lookup found before the end but taken up after it is a TimeoutError (#5585 A2)", found_late(), "TimeoutError")
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

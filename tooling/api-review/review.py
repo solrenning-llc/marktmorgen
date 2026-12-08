@@ -1041,12 +1041,19 @@ def count(st, n, meta=False):
     st[key] += n
 
 
-def put(st, store, k, v, meta=False):
-    """v kept as store[k], counting only what it changes in what is kept: a field sent again in each piece replaces its
-    earlier value, so it is counted once, at its latest size, never once per piece."""
+def sized(k, v):
+    """The size of the field k: v as it is kept, or a Transient when v cannot be written as JSON or carries half of a
+    character."""
     n = len(k) + len(dumped(v))
     try: json.dumps({k: v}, ensure_ascii=False).encode("utf-8")
     except UnicodeEncodeError: raise Transient(f"the reply's {dumped(k[:100])} carries half of a character, which is not valid Unicode") from None
+    return n
+
+
+def put(st, store, k, v, meta=False):
+    """v kept as store[k], counting only what it changes in what is kept: a field sent again in each piece replaces its
+    earlier value, so it is counted once, at its latest size, never once per piece."""
+    n = sized(k, v)
     count(st, n - st["held"].get((id(store), k), 0), meta)
     store[k] = v; st["held"][(id(store), k)] = n
 
@@ -1191,7 +1198,7 @@ def read_stream(reply, r):
     is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
-    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "blocks_shut": False, "blocks_unsure": set(),
+    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "reasoning_shut": False,
           "size": 0, "meta": 0, "held": {}}
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
@@ -1401,44 +1408,50 @@ def choices(d, r, st):
 def reasoning_block(rd, st):
     """A piece of a reasoning block (its text, its summary or the provider's opaque data), joined to the block its index
     began: the pieces of one block share its index, and the blocks are kept in the order they began. A piece whose
-    fields are all null brings nothing and is skipped, with nothing counted. A piece with no index, or with a type or an
-    id other than the one its block already has, is refused, never placed by a guess: each block comes under its own
-    index. A block begins with its index, before anything else of its first piece is checked, so the blocks keep the
-    order they began in also when that piece fails; once a block could not begin within the cap, no block begins after
-    it, so a later piece of its index never begins it out of order. The type and the id are kept as soon as each is
-    checked, before any other field of the piece is checked, so a later piece of another type or id is refused, never
-    mixed into the block; a type or an id that could not be kept (not text, half of a character, past the cap) leaves
-    every later piece of that block that brings one refused, since it could not be matched. The index is a whole number, counted by its digits as it is kept; the type and the id are
-    text, checked for Unicode when they arrive; text, summary and data arrive in pieces, joined in order and checked at
-    the end (whole_unicode); every other field replaces its earlier value (put). A field sent as null is skipped. Each
-    block begun, with its index, and every field are counted before they are kept."""
+    fields are all null brings nothing and is skipped, with nothing counted. A piece is kept whole or not at all: it is
+    checked whole, and counted whole against the cap, before anything of it is kept. A piece with no index, with a type
+    or an id other than the one its block already has, or with a field that is not of its kind or that carries half of a
+    character, is refused, never placed by a guess. Once a piece is refused, for any reason (the cap included), every
+    later piece of a reasoning block is refused too (the reasoning's text is still read): what goes with the error is
+    the blocks read before it, and no later piece can begin a block out of order or join one it does not belong to. The
+    index is a whole number, counted by its digits as it is kept; the type and the id are text; text, summary and data
+    arrive in pieces, joined in order and checked at the end (whole_unicode); every other field replaces its earlier
+    value, counted once at its latest size. A field sent as null is skipped."""
+    if st["reasoning_shut"]: raise Transient("a piece of a reasoning block comes after one that was refused")
+    try: reasoning_piece(rd, st)
+    except Transient: st["reasoning_shut"] = True; raise
+
+
+def reasoning_piece(rd, st):
+    """One piece of the reasoning, for reasoning_block: checked whole and counted whole, then kept."""
     if not isinstance(rd, dict): raise Transient("a reasoning block of the reply is not a JSON object")
     if all(v is None for v in rd.values()): return
     idx = rd.get("index")
     if type(idx) is not int: raise Transient("a piece of a reasoning block has no index, or one that is not a whole number")
     slot = st["by_block"].get(idx)
-    if slot is None:
-        if st["blocks_shut"]: raise Transient("a reasoning block begins after one that did not fit the cap")
-        try: count(st, NEW_PART + len(str(idx)))
-        except Transient: st["blocks_shut"] = True; raise
-        slot = {"index": idx}; st["by_block"][idx] = slot; st["blocks"].append(slot)
+    names = {}
     for k, name in (("type", "a type"), ("id", "an id")):
-        if rd.get(k) is None: continue
-        if (idx, k) in st["blocks_unsure"]:
-            raise Transient(f"the {k} of the reasoning block at index {idx} could not be kept, so a piece of it with {name} cannot be placed")
-        try:
-            v = whole(piece(rd, k, str), f"reasoning block's {k}")
-            if slot.get(k, v) != v: raise Transient(f"a piece of the reasoning block at index {idx} comes with {name} other than its block's")
-            if k not in slot: put(st, slot, k, v)
-        except Transient:
-            if k not in slot: st["blocks_unsure"].add((idx, k))
-            raise
-    for k in TEXT_FIELDS:
-        if rd.get(k) is not None and not isinstance(rd[k], str): raise Transient(f"the {k} of a reasoning block is not text")
+        v = piece(rd, k, str)
+        if v is None: continue
+        names[k] = whole(v, f"reasoning block's {k}")
+        if slot is not None and slot.get(k, v) != v:
+            raise Transient(f"a piece of the reasoning block at index {str(idx)[:40]} comes with {name} other than its block's")
+    texts, fields = {}, {}
     for k, v in rd.items():
         if v is None or k in ("index", "type", "id"): continue
-        if k in TEXT_FIELDS: count(st, len(v)); slot.setdefault(k, []).append(v)
-        else: put(st, slot, k, v)
+        if k in TEXT_FIELDS:
+            if not isinstance(v, str): raise Transient(f"the {k} of a reasoning block is not text")
+            texts[k] = v
+        else: fields[k] = sized(k, v)
+    held = (lambda k: 0) if slot is None else (lambda k: st["held"].get((id(slot), k), 0))
+    names = {k: v for k, v in names.items() if slot is None or k not in slot}
+    count(st, (NEW_PART + len(str(idx)) if slot is None else 0) + sum(sized(k, v) for k, v in names.items())
+          + sum(len(v) for v in texts.values()) + sum(n - held(k) for k, n in fields.items()))
+    if slot is None:
+        slot = {"index": idx}; st["by_block"][idx] = slot; st["blocks"].append(slot)
+    for k, v in names.items(): slot[k] = v; st["held"][(id(slot), k)] = sized(k, v)
+    for k, v in texts.items(): slot.setdefault(k, []).append(v)
+    for k, n in fields.items(): slot[k] = rd[k]; st["held"][(id(slot), k)] = n
 
 
 def tool_call(tc, st):

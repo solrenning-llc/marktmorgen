@@ -1871,64 +1871,43 @@ check("1,100 reasoning blocks begun at indexes of 4,300 digits pass the cap by t
 def reasoning_partial(*events):
     try: parse(list(events)); return None
     except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["reasoning"])
-# A block begun keeps its index before any other field, so a piece whose field fails keeps the block's place, and its
-# continuation in the error event joins it (#5578 A7, GPT-6.1 Terra N4 = Gemini 4 Neon N2).
-check("after a field fails in a block's first piece, its continuation in the error event, with the same index, is kept, and a later block too",
-      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"bad": "\ud800", "index": 0, "type": "reasoning.text", "id": "a"}]}}]),
-                        ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
-                           choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.text", "id": "a", "text": " world"}, {"index": 1, "type": "t", "text": "next"}]}}])),
-      ("Permanent", [{"index": 0, "type": "reasoning.text", "id": "a", "text": " world"}, {"index": 1, "type": "t", "text": "next"}]))
-# The findings of #5580's full reviews (a45b6d3aff).
-# A block begins with its index before anything else of its first piece is checked, so the blocks keep the order they
-# began in also when that piece fails (#5580 A1, GPT-6.1 Terra 1).
-check("a block whose first piece fails still comes before a block begun after it, with what the error event adds",
-      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "t", "text": 5}]}}]),
-                        ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
-                           choices=[{"delta": {"reasoning_details": [{"index": 1, "type": "t", "text": "b"}, {"index": 0, "type": "t", "text": "a"}]}}])),
-      ("Permanent", [{"index": 0, "type": "t", "text": "a"}, {"index": 1, "type": "t", "text": "b"}]))
+err402 = lambda *rds: ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"}, choices=[{"delta": {"reasoning_details": list(rds)}}])
+# A piece is kept whole or not at all, and once a piece is refused, no later piece of the reasoning is read: what goes
+# with the error is the reasoning read before it, so nothing kept is out of order, mixed with another block or left
+# half (the design that replaces #5578's joining by type and id, and #5580's rules A1 and A3 to A9: a field that fails,
+# a block that does not fit the cap, a text that is not text, a type or an id that could not be kept).
+check("a refused piece keeps nothing of it, whatever field fails, and no later piece of the reasoning, in its block or another, is read",
+      [reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "t", "text": "kept"}, bad]}}]),
+                         err402({"index": 1, "type": "t", "text": "b"}, {"index": 0, "type": "t", "text": " more"}))
+       for bad in ({"index": 1, "type": "t", "id": "a", "text": "x", "bad": "\ud800"}, {"index": 1, "type": "t", "id": "a", "text": 5},
+                   {"index": 1, "type": "t", "id": "a", "summary": "s", "data": ["d"]}, {"index": 1, "type": 1, "id": "a", "text": "x"},
+                   {"index": 1, "type": "t", "id": 7, "text": "x"}, {"index": 1, "type": "a\ud800", "text": "x"}, {"index": 0, "type": "u", "text": "x"},
+                   {"type": "t", "text": "x"})],
+      [("Permanent", [{"index": 0, "type": "t", "text": "kept"}])] * 8)
+# A piece of another type or id is refused before anything of it is kept, also when the block took only one of the
+# two (#5580 A7: GPT-6.1 Terra N8 = Gemini 4 Neon N2).
+check("a piece of another id, with a type the block has not taken yet, leaves the block as it was",
+      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "id": "a", "text": "from-a"}, {"index": 0, "type": "reasoning.encrypted", "id": "b", "data": "from-b"}]}}]),
+                        err402({"index": 0, "type": "reasoning.text", "id": "a", "text": " more"})),
+      ("Permanent", [{"index": 0, "id": "a", "text": "from-a"}]))
+# A piece that does not fit the cap keeps nothing, not even the block it would begin (#5580 A4, GPT-6.1 Terra N4).
+check("a piece that passes the cap keeps nothing of it, and a later piece of the reasoning is refused, also when the error event frees room",
+      (reasoning_partial(ev(id="g", choices=[{"delta": {"content": "x" * (review.MAX_REPLY_CHARS - 2800),
+                                                        "reasoning_details": [{"index": 2, "type": "t", "signature": "s" * 1700}, {"index": 10 ** 999, "type": "t", "text": "b"}]}}]),
+                         err402({"index": 2, "signature": ""}, {"index": 1, "type": "t", "text": "c"}, {"index": 10 ** 999, "type": "u", "text": "d"})),
+       reasoning_partial(ev(id="g", choices=[{"delta": {"content": "x" * (review.MAX_REPLY_CHARS - 300), "reasoning_details": [{"index": 0, "type": "t", "text": "y" * 300}]}}]), DONE)),
+      (("Permanent", [{"index": 2, "type": "t", "signature": "s" * 1700}]), ("Transient", [])))
+# A field sent again replaces its earlier value and is counted once, at its latest size, also when it comes with the
+# piece that begins nothing new.
+check("a field sent again in a later piece of a block replaces its value, counted at its latest size",
+      reasoning_of({"index": 0, "type": "t", "format": "f" * 1_500_000}, {"index": 0, "format": "g"}, {"index": 0, "text": "x" * 1_000_000}),
+      [{"index": 0, "type": "t", "format": "g", "text": "x" * 1_000_000}])
 # The index kept in a block is counted by its digits, as it is written back, so indexes counted short never let the
 # blocks pass the cap when written as JSON (#5580 A2, Gemini 4 Neon 1).
 check("1,060 reasoning blocks at indexes of 4,300 digits pass the cap, and 400 that fit are no longer than the cap as JSON",
       (stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": big_index + i, "text": "a"} for i in range(k, k + 265)]}}]) for k in range(0, 1060, 265)] + [DONE]),
        len(json.dumps(reasoning_of(*[{"index": big_index + i, "text": "a"} for i in range(400)]))) <= review.MAX_REPLY_CHARS),
       (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", True))
-# A block takes its type and its id before any other field, so a field that fails after its text never leaves it open
-# to a piece of another type or id (#5580 A3, Gemini 4 Neon 2).
-check("after a field fails in a block's first piece, a piece of another type or id under its index is refused, never mixed into it",
-      reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "text": "from-text-block", "bad": "\ud800", "type": "reasoning.text", "id": "a"}]}}]),
-                        ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
-                           choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.encrypted", "id": "b", "data": "from-encrypted-block"}]}}])),
-      ("Permanent", [{"index": 0, "type": "reasoning.text", "id": "a", "text": "from-text-block"}]))
-# The findings of #5580's first conferences (7702118a66).
-# Once a block could not begin within the cap, no block begins after it, also when a later field frees room: a later
-# piece of its index never begins it out of order or with another type (#5580 A4, GPT-6.1 Terra N4).
-check("after a block does not fit the cap, no block begins after it, also when the error event frees room",
-      reasoning_partial(ev(id="g", choices=[{"delta": {"content": "x" * (review.MAX_REPLY_CHARS - 2800),
-                                                       "reasoning_details": [{"index": 2, "type": "t", "signature": "s" * 1700}, {"index": 10 ** 999, "type": "t", "text": "b"}]}}]),
-                        ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
-                           choices=[{"delta": {"reasoning_details": [{"index": 2, "signature": ""}, {"index": 1, "type": "t", "text": "c"}, {"index": 10 ** 999, "type": "u", "text": "d"}]}}])),
-      ("Permanent", [{"index": 2, "type": "t", "signature": ""}]))
-# The type and the id are kept as soon as each is checked, before the text fields are, so a text that is not text never
-# leaves the block open to a piece of another type or id (#5580 A5, GPT-6.1 Terra N5 = Gemini 4 Neon N1).
-check("a piece with a type and an id and a text that is not text keeps its type and id, in a first or a later piece, and a piece of another type or id is refused",
-      [reasoning_partial(*[ev(id="g", choices=[{"delta": {"reasoning_details": [rd]}}]) for rd in rds],
-                         ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
-                            choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "reasoning.encrypted", "id": "b", "data": "from-encrypted"}]}}]))
-       for rds in ([{"index": 0, "type": "reasoning.text", "id": "a", "text": 5}],
-                   [{"index": 0, "type": "reasoning.text", "id": "a", "text": "hi", "summary": 5}],
-                   [{"index": 0, "text": "from-text"}, {"index": 0, "type": "reasoning.text", "id": "a", "text": 5}])],
-      [("Permanent", [{"index": 0, "type": "reasoning.text", "id": "a"}]), ("Permanent", [{"index": 0, "type": "reasoning.text", "id": "a"}]),
-       ("Permanent", [{"index": 0, "text": "from-text", "type": "reasoning.text", "id": "a"}])])
-# A type or an id that could not be kept (not text, half of a character, past the cap) leaves every later piece of its
-# block that brings one refused, while a piece of it with neither still joins it (the same case as #5580 A4 and A5,
-# for the type and the id themselves).
-check("after a block's type or id could not be kept, a later piece of it with a type or an id is refused, and one with neither joins it",
-      [reasoning_partial(ev(id="g", choices=[{"delta": dict(first)}]),
-                         ev(id="g", usage={"cost": 0.1}, error={"code": 402, "message": "credit"},
-                            choices=[{"delta": {"reasoning_details": [{"index": 0, "text": "t"}, {"index": 0, "type": "reasoning.encrypted", "data": "x"}]}}]))
-       for first in ({"reasoning_details": [{"index": 0, "type": "a\ud800"}]}, {"reasoning_details": [{"index": 0, "type": 1}]},
-                     {"content": "x" * (review.MAX_REPLY_CHARS - 3000), "reasoning_details": [{"index": 0, "type": "y" * 2950}]})],
-      [("Permanent", [{"index": 0, "text": "t"}])] * 3)
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

@@ -7,13 +7,14 @@ writes trees/head and trees/base from each commit's tree (git ls-tree and git ca
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
 parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API.
-EndHTTPS makes the HTTPS connection of one call, which ends by one deadline. Sending the call, and the run of one
-reviewer (its turns, its caps and its record), come in the next PRs, in this same file. README.md lists what these parts guarantee and what
+OPENER, with EndHTTPS and NoRedirect, makes the HTTPS connection of one call, which ends by one deadline and follows no
+redirect. Sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in
+this same file. README.md lists what these parts guarantee and what
 they do not.
 """
 import codecs, decimal, hashlib, http.client, io, itertools, json, math, os, re, resource, shutil, socket, subprocess, tempfile
 import threading, time
-import urllib.request
+import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -960,6 +961,15 @@ CALL_SECONDS = 1800              # the longest one call may take, from the looku
 LOOKUPS = threading.BoundedSemaphore(8)   # address lookups that may still be running at once, a call's end passed or not
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed: it would send the call, as a GET without its body, to another address. Its 3xx is
+    raised as the HTTPError it is, and the deadline of the call is never started again on another connection (#5584 A1).
+    Its Location is never read, so one that cannot be parsed raises nothing of its own (#5579 A2, Gemini 4 Neon 1)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+    def http_error_302(self, req, fp, code, msg, headers): return None
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
 def time_left(end):
     """The seconds left before end (a time.monotonic), or a TimeoutError once it has passed."""
     left = end - time.monotonic()
@@ -972,6 +982,7 @@ def resolve(host, port, end):
     takes no timeout (#5579 A1, GPT-6.1 Terra 1). A lookup still running at end is left to finish on its own, and at
     most LOOKUPS of them run at once: past that, or when its thread cannot start, the connection fails with an OSError,
     as one that cannot be made, so no number of calls can exhaust the threads (#5579 A9, GPT-6.1 Terra N21)."""
+    time_left(end)   # a call already past its end takes no place (#5584 A9)
     if not LOOKUPS.acquire(blocking=False): raise OSError("too many lookups of an address are still running")
     found = {}
     def look():
@@ -1009,7 +1020,9 @@ class EndSocket(socket.socket):
 class EndReads:
     """The socket of a connection once it is made (over TLS, for the API), whose every send and every read waits only
     the time left before the call's end, so the request, the headers, an error's body and the stream all end by then
-    however slowly they go (#5579 A1, GPT-6.1 Terra 1; A4, Gemini 4 Neon N2). Everything else is the socket's own."""
+    however slowly they go (#5579 A1, GPT-6.1 Terra 1; A4, Gemini 4 Neon N2). The end bounds every wait on the network:
+    bytes that had already arrived, kept in a reader's buffer, may still be read after it (#5584 A2). Everything else,
+    makefile included, is the socket's own."""
     def __init__(self, sock, end): self._sock, self._end = sock, end
     def left(self): self._sock.settimeout(time_left(self._end))
     def send(self, data, flags=0): self.left(); return self._sock.send(data, flags)
@@ -1018,10 +1031,11 @@ class EndReads:
         while len(view): view = view[self.send(view, flags):]   # each part with the time then left, not a new timeout
     def recv_into(self, buffer, nbytes=0, flags=0): self.left(); return self._sock.recv_into(buffer, nbytes, flags)
     def recv(self, bufsize, flags=0): self.left(); return self._sock.recv(bufsize, flags)
-    def makefile(self, mode="r", buffering=None, **kw):
-        if mode not in ("r", "rb"): return self._sock.makefile(mode, buffering, **kw)
-        self._sock._io_refs += 1
-        return io.BufferedReader(socket.SocketIO(self, "r"), io.DEFAULT_BUFFER_SIZE if buffering in (None, -1) else buffering)
+    makefile = socket.socket.makefile   # the socket's own, every mode, over this object's sends and reads (#5584 A10)
+    @property
+    def _io_refs(self): return self._sock._io_refs
+    @_io_refs.setter
+    def _io_refs(self, refs): self._sock._io_refs = refs
     def _decref_socketios(self): self._sock._decref_socketios()
     def __getattr__(self, name): return getattr(self._sock, name)
 
@@ -1039,6 +1053,7 @@ class Ends:
         host, port = address
         error = None
         for family, kind, proto, _, where in resolve(host, port, self.end):
+            time_left(self.end)   # past the end, no other address is tried, and the error is the deadline's (#5584 A8)
             sock = None
             try:
                 sock = EndSocket(family, kind, proto, end=self.end)
@@ -1062,10 +1077,17 @@ class EndHTTPS(urllib.request.HTTPSHandler):
     """HTTPS connections that end by the call's end: req.end, set by the sender of the call (open_reply, in the next PR),
     or CALL_SECONDS from now without it."""
     def https_open(self, req):
-        end = getattr(req, "end", None) or time.monotonic() + CALL_SECONDS
+        end = getattr(req, "end", None)
+        if end is None: end = time.monotonic() + CALL_SECONDS   # an end of 0 is an end (#5584 A4)
         kw = {"context": self._context}
         if hasattr(self, "_check_hostname"): kw["check_hostname"] = self._check_hostname
-        return self.do_open(lambda host, **a: EndConnection(host, end=end, **a), req, **kw)
+        try: return self.do_open(lambda host, **a: EndConnection(host, end=end, **a), req, **kw)
+        except urllib.error.URLError as e:   # urllib wraps what fails while connecting or sending (#5584 A3)
+            if isinstance(e.reason, TimeoutError): raise e.reason from None
+            raise
+
+
+OPENER = urllib.request.build_opener(NoRedirect, EndHTTPS)   # the network's proxy settings, no redirect followed
 
 
 def parse_stream(reply):

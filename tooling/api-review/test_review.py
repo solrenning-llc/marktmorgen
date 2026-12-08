@@ -1953,19 +1953,29 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
                       ev(id="g", error={"code": 402, "message": "credit"}, choices=[{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "C"}}]}}]))),
       (["Transient: the text of a reasoning block is not text"] * 2, ([], [("c", "A")])))
 # The HTTPS connection of one call ends by one deadline, however slowly anything goes: the lookup of the address, each
-# address, the connection, a proxy's tunnel, every send and every read (#5579 A1 and A3 to A9). The tests run the same
-# connection over plain HTTP (Plain), against local servers.
-import re, socket as socket_, threading as threading_, time as time_, urllib.request
+# address, the connection, a proxy's tunnel, the TLS handshake, every send and every wait for a read (#5579 A1, A3 to A9;
+# #5584). Most tests run the same connection over plain HTTP (Plain), against local servers, and with no proxy (#5584
+# A5); one runs it over real TLS. A call ends 0.3 s after it begins, and each test that times out sees it end between
+# 0.25 s and 2.5 s, a margin wide enough for a busy machine and narrow enough to tell it from the old code, which waited
+# 3 s or more in each of these cases (#5584 A6).
+import re, socket as socket_, ssl, subprocess as subprocess_, threading as threading_, time as time_, urllib.request
+SOON, LATE = 0.25, 2.5
 class Plain(review.Ends, review.http.client.HTTPConnection): pass
 class EndHTTP(urllib.request.HTTPHandler):
+    """EndHTTPS over plain HTTP: the same end, from req.end or CALL_SECONDS from now."""
     def http_open(self, req):
-        return self.do_open(lambda host, **a: Plain(host, end=req.end, **a), req)
-def drip(first, then=b"x"):
-    """A local server that answers first, then one byte of then every 20 ms for up to 4 seconds."""
+        end = getattr(req, "end", None)
+        if end is None: end = time_.monotonic() + review.CALL_SECONDS
+        return self.do_open(lambda host, **a: Plain(host, end=end, **a), req)
+def opener(*handlers): return urllib.request.build_opener(urllib.request.ProxyHandler({}), *handlers)
+def ended(start): return SOON < time_.monotonic() - start < LATE
+def drip(first, then=b"x", tls=None):
+    """A local server that answers first, then one byte of then every 20 ms for up to 4 seconds, over TLS with tls."""
     server = socket_.create_server(("127.0.0.1", 0))
     def serve():
         conn, _ = server.accept()
         try:
+            if tls: conn = tls.wrap_socket(conn, server_side=True)
             conn.recv(65536); conn.sendall(first)
             stop = time_.monotonic() + 4
             while time_.monotonic() < stop: conn.sendall(then); time_.sleep(0.02)
@@ -1979,12 +1989,12 @@ def timed_open(first, read=False):
     req.end = time_.monotonic() + 0.3
     start = time_.monotonic()
     try:
-        try: reply = urllib.request.build_opener(EndHTTP).open(req)
+        try: reply = opener(EndHTTP).open(req)
         except urllib.error.HTTPError as e: reply = e
         out = reply.read() if read else "opened"
         out = "read"
-    except Exception as e: out = re.sub(r":.*", "", f"{type(e).__name__}: {getattr(e, 'reason', e)}")
-    return out, 0.25 < time_.monotonic() - start < 0.6
+    except Exception as e: out = type(e).__name__
+    return out, ended(start)
 def tunnel_timed():
     port = drip(b"HTTP/1.1 200 Connection established\r\nX-Slow: ")
     conn = Plain("127.0.0.1", port, timeout=30, end=time_.monotonic() + 0.3)
@@ -1993,7 +2003,7 @@ def tunnel_timed():
     try: conn.connect(); out = "connected"
     except Exception as e: out = type(e).__name__
     finally: conn.close()
-    return out, 0.25 < time_.monotonic() - start < 0.6
+    return out, ended(start)
 check("a call whose headers, error body, body or proxy tunnel arrive one byte at a time ends after its end",
       (timed_open(b"HTTP/1.1 200 OK\r\nX-Slow: "),
        timed_open(b"HTTP/1.1 503 Busy\r\nContent-Length: 100000\r\n\r\n", read=True),
@@ -2024,34 +2034,38 @@ def connect_timed(addresses=None, look_seconds=0, send=0):
         out = "sent"
     except Exception as e: out = type(e).__name__
     finally: socket_.getaddrinfo, socket_.socket.connect = real_look, real_connect; conn.close(); server.close()
-    return out, time_.monotonic() - start < 0.6, 0.25 < time_.monotonic() - start
-three = [(socket_.AF_INET, socket_.SOCK_STREAM, 6, "", ("127.0.0.1", 9))] * 3
-check("a slow lookup, three addresses that never answer and a send that the server never reads end after the call's end",
-      (connect_timed(look_seconds=3), connect_timed(addresses=three), connect_timed(send=64 << 20)),
-      (("TimeoutError", True, True), ("TimeoutError", True, True), ("TimeoutError", True, True)))
+    return out, ended(start)
+ten = [(socket_.AF_INET, socket_.SOCK_STREAM, 6, "", ("127.0.0.1", 9))] * 10
+check("a slow lookup, ten addresses that never answer and a send that the server never reads end after the call's end",
+      (connect_timed(look_seconds=4), connect_timed(addresses=ten), connect_timed(send=64 << 20)),
+      (("TimeoutError", True), ("TimeoutError", True), ("TimeoutError", True)))
 no_family = 9999   # a family no kernel has: its socket cannot be made, as an IPv6 one where IPv6 is off
 check("an address whose socket cannot be made is passed over for the next one",
       connect_timed(addresses=lambda port: [(no_family, socket_.SOCK_STREAM, 6, "", ("::1", port)),
                                             (socket_.AF_INET, socket_.SOCK_STREAM, 6, "", ("127.0.0.1", port))]),
-      ("sent", True, False))
+      ("sent", False))
+check("past the end, no other address is tried: the error is the deadline's, not the next address's (#5584 A8)",
+      connect_timed(addresses=lambda port: [(socket_.AF_INET, socket_.SOCK_STREAM, 6, "", ("127.0.0.1", 9)),
+                                            (no_family, socket_.SOCK_STREAM, 6, "", ("::1", port))]),
+      ("TimeoutError", True))
 def lookups_free():
     """Waits up to 10 s for every lookup to end, and gives how many may start."""
     stop = time_.monotonic() + 10
     while review.LOOKUPS._value < review.LOOKUPS._initial_value and time_.monotonic() < stop: time_.sleep(0.05)
     return review.LOOKUPS._value
 def lookups_bounded():
-    """Waits for the lookups of the tests above to end, fills them with ones that never end, sees the next call refused
-    at once, then lets them end."""
+    """Waits for the lookups of the tests above to end, fills them with ones that never end, sees the next call, whose
+    end is 2 s away, refused at once, then lets them end."""
     lookups_free()
     gate, real_look = threading_.Event(), socket_.getaddrinfo
     def stuck_look(*a, **kw): gate.wait(10); return real_look(*a, **kw)
     socket_.getaddrinfo = stuck_look
     outs = []
     try:
-        for _ in range(9):
+        for n in range(9):
             start = time_.monotonic()
-            try: review.resolve("127.0.0.1", 80, time_.monotonic() + 0.05); outs.append("found")
-            except Exception as e: outs.append((type(e).__name__, time_.monotonic() - start < 0.03))
+            try: review.resolve("127.0.0.1", 80, time_.monotonic() + (2 if n == 8 else 0.05)); outs.append("found")
+            except Exception as e: outs.append((type(e).__name__, time_.monotonic() - start < 1))
     finally:
         socket_.getaddrinfo = real_look; gate.set()
     stop = time_.monotonic() + 5
@@ -2061,7 +2075,25 @@ def lookups_bounded():
     return outs, False, lookups_free()
 check("lookups still running after their call's end are at most LOOKUPS, past which a call fails at once, and they free"
       " their place when they end", lookups_bounded(),
-      ([("TimeoutError", False)] * 8 + [("OSError", True)], True, 8))
+      ([("TimeoutError", True)] * 8 + [("OSError", True)], True, 8))
+def past_end_lookup():
+    """A lookup for a call already past its end, with a place free and with none: no lookup runs, no place is taken."""
+    lookups_free()
+    looked, real_look = [], socket_.getaddrinfo
+    socket_.getaddrinfo = lambda *a, **kw: looked.append(a) or real_look(*a, **kw)
+    outs = []
+    try:
+        for full in (False, True):
+            taken = review.LOOKUPS._initial_value if full else 0
+            for _ in range(taken): review.LOOKUPS.acquire()
+            try: review.resolve("127.0.0.1", 80, time_.monotonic() - 1); outs.append("found")
+            except Exception as e: outs.append(type(e).__name__)
+            finally:
+                for _ in range(taken): review.LOOKUPS.release()
+    finally: socket_.getaddrinfo = real_look
+    return outs, len(looked), lookups_free()
+check("a call already past its end fails with TimeoutError before it takes a place or starts a lookup (#5584 A9)",
+      past_end_lookup(), (["TimeoutError", "TimeoutError"], 0, 8))
 def thread_refused():
     class NoThread(threading_.Thread):
         def start(self): raise RuntimeError("can't start new thread")
@@ -2086,27 +2118,118 @@ class Trickle:
         while data: data = data[self.send(data):]
 def trickle_sendall():
     start = time_.monotonic()
-    try: review.EndReads(Trickle(), time_.monotonic() + 0.3).sendall(b"x" * 20); out = "sent"
+    try: review.EndReads(Trickle(), time_.monotonic() + 0.3).sendall(b"x" * 40); out = "sent"
     except Exception as e: out = type(e).__name__
-    return out, 0.25 < time_.monotonic() - start < 0.6
+    return out, ended(start)
 check("a request sent a little at a time over TLS ends after the call's end, not one timeout for each part",
       trickle_sendall(), ("TimeoutError", True))
+def reads_files():
+    """EndReads.makefile is the socket's own in every mode, over EndReads's own sends and reads, whose end applies."""
+    a, b = socket_.socketpair()
+    with a, b:
+        b.sendall(b"hello\n")
+        live, past = review.EndReads(a, time_.monotonic() + 5), review.EndReads(a, time_.monotonic() - 1)
+        refs = a._io_refs
+        text, raw = live.makefile("r", encoding="utf-8"), live.makefile("rb", 0)
+        outs = [type(text).__name__, text.readline(), type(raw).__name__, a._io_refs - refs]
+        text.close(); raw.close()
+        outs.append(a._io_refs - refs)
+        for mode in ("br", "w", "rwb"):
+            f = past.makefile(mode, 0) if "b" in mode else past.makefile(mode)
+            try:
+                if "w" in mode: f.write(b"x" if "b" in mode else "x"); f.flush()
+                else: f.read(1)
+                outs.append("done")
+            except Exception as e: outs.append(type(e).__name__)
+            try: f.close()
+            except OSError: pass
+        return outs
+check("EndReads.makefile is the socket's own in every mode, and the call's end applies to what it reads and writes"
+      " (#5584 A10)", reads_files(), ["TextIOWrapper", "hello\n", "SocketIO", 2, 0, "TimeoutError", "TimeoutError", "TimeoutError"])
+# A 3xx is never followed, so the deadline never starts again on another connection, and a Location that cannot be
+# parsed raises nothing of its own (#5579 A2, Gemini 4 Neon 1; #5584 A1).
+def moved(code, header, follow=False):
+    """Opens a call that a local server answers with code and header, pointing to a second local server; gives what the
+    call raised and whether the second server was reached."""
+    reached = []
+    second = socket_.create_server(("127.0.0.1", 0))
+    def answer_second():
+        second.settimeout(1)
+        try: conn, _ = second.accept(); reached.append(True); conn.close()
+        except OSError: pass
+        finally: second.close()
+    threading_.Thread(target=answer_second, daemon=True).start()
+    where = "http://[::1/" if header.startswith("bad") else f"http://127.0.0.1:{second.getsockname()[1]}/"
+    port = drip(f"HTTP/1.1 {code} Moved\r\n{header.removeprefix('bad')}: {where}\r\nContent-Length: 0\r\n\r\n".encode())
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=b"{}")
+    req.end = time_.monotonic() + 5
+    try: (opener(EndHTTP) if follow else opener(review.NoRedirect, EndHTTP)).open(req); out = "read"
+    except Exception as e: out = f"{type(e).__name__}: {getattr(e, 'code', '')}"
+    time_.sleep(0.2)
+    return out, bool(reached)
+check("a 301, 302, 303, 307 or 308, its Location good or bad, raises its HTTPError and reaches no other server",
+      [moved(c, h) for c in (301, 302, 303, 307, 308) for h in ("Location", "badLocation", "URI", "badURI")],
+      [(f"HTTPError: {c}", False) for c in (301, 302, 303, 307, 308) for h in ("Location", "badLocation", "URI", "badURI")])
+check("the check above can fail: with the redirect followed, the second server is reached", moved(302, "Location", follow=True)[1],
+      True)
+check("the opener of a call has EndHTTPS and NoRedirect",
+      sorted(type(h).__name__ for h in review.OPENER.handlers if isinstance(h, (review.EndHTTPS, review.NoRedirect))),
+      ["EndHTTPS", "NoRedirect"])
+# Over real TLS, with a certificate made for the test by openssl (#5584 A7): a call reads its whole reply, a handshake
+# that never comes and a reply that comes one byte at a time end after the call's end, as a TimeoutError, never as a
+# URLError (#5584 A3), and an end of 0 is an end (#5584 A4).
+def tls_contexts():
+    d = tempfile.mkdtemp(dir=TMP)
+    subprocess_.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{d}/key.pem", "-out",
+                     f"{d}/cert.pem", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
+                    check=True, capture_output=True)
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); server.load_cert_chain(f"{d}/cert.pem", f"{d}/key.pem")
+    return server, ssl.create_default_context(cafile=f"{d}/cert.pem")
+TLS_SERVER, TLS_CLIENT = tls_contexts()
+def tls_call(first=None, silent=False, end=0.3, body=b"{}"):
+    """A call over TLS to a local server: a whole reply, a reply that drips after first, or no TLS at all (silent)."""
+    if silent:
+        server = socket_.create_server(("127.0.0.1", 0)); port = server.getsockname()[1]
+        threading_.Thread(target=lambda: (server.accept(), time_.sleep(4)), daemon=True).start()
+    elif first is None:
+        server = socket_.create_server(("127.0.0.1", 0)); port = server.getsockname()[1]
+        def serve():
+            conn = TLS_SERVER.wrap_socket(server.accept()[0], server_side=True)
+            data = b""
+            while b"\r\n\r\n" not in data: data += conn.recv(65536)
+            size = int(re.search(rb"Content-Length: (\d+)", data, re.I)[1])
+            while len(data.split(b"\r\n\r\n", 1)[1]) < size: data += conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"); conn.close()
+        threading_.Thread(target=serve, daemon=True).start()
+    else: port = drip(first, tls=TLS_SERVER)
+    req = urllib.request.Request(f"https://localhost:{port}/", data=body)
+    req.end = time_.monotonic() + end if end else 0.0
+    handler = review.EndHTTPS(context=TLS_CLIENT)
+    start = time_.monotonic()
+    try: out = opener(review.NoRedirect, handler).open(req).read().decode()
+    except Exception as e: out = type(e).__name__
+    return out, time_.monotonic() - start < LATE, time_.monotonic() - start > SOON
+check("over real TLS, a call with a 3 MB request reads its whole reply; a silent handshake and a dripping reply end after"
+      " the call's end as a TimeoutError; and an end of 0 is already past",
+      (tls_call(body=b"x" * (3 << 20), end=5)[:2], tls_call(silent=True), tls_call(first=b"HTTP/1.1 200 OK\r\nX-Slow: "),
+       tls_call(end=None)[:2]),
+      (("ok", True), ("TimeoutError", True, True), ("TimeoutError", True, True), ("TimeoutError", True)))
 def https_connection(end):
     handler, made = review.EndHTTPS(), []
     handler.do_open = lambda factory, req, **kw: made.append(factory("api.example", timeout=5))
     req = urllib.request.Request("https://api.example/")
-    if end: req.end = end
+    if end is not None: req.end = end
     handler.https_open(req)
     return type(made[0]).__name__, made[0].end
 def end_socket_timeouts():
     with review.EndSocket() as plain, review.EndSocket(end=time_.monotonic() + 5) as ending:
         return 4 < ending.gettimeout() <= 5, plain.gettimeout()
 name, end = https_connection(None)
-check("EndHTTPS makes an EndConnection that ends by req.end, or CALL_SECONDS from now, and an EndSocket gives the time"
-      " left as its timeout",
-      (https_connection(123.0), name, review.CALL_SECONDS - 5 < end - time_.monotonic() <= review.CALL_SECONDS,
+check("EndHTTPS makes an EndConnection that ends by req.end, even 0 (#5584 A4), or CALL_SECONDS from now, and an"
+      " EndSocket gives the time left as its timeout",
+      (https_connection(123.0), https_connection(0.0), name, review.CALL_SECONDS - 5 < end - time_.monotonic() <= review.CALL_SECONDS,
        issubclass(review.EndConnection, review.Ends), end_socket_timeouts()),
-      (("EndConnection", 123.0), "EndConnection", True, True, (True, None)))
+      (("EndConnection", 123.0), ("EndConnection", 0.0), "EndConnection", True, True, (True, None)))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

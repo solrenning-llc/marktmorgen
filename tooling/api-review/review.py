@@ -1338,8 +1338,8 @@ def salvage(d, r, st):
 
 def pieces_in(d):
     """Whether the choices of an event may carry a piece of the reasoning or of a tool call: any reasoning_details or
-    tool_calls that is not null, or choices, a choice or a delta that is not of its kind, which cannot be looked
-    into."""
+    tool_calls that is neither null nor an empty list, or choices, a choice or a delta that is not of its kind, which
+    cannot be looked into."""
     chs = d.get("choices")
     if chs is None: return False
     if not isinstance(chs, list): return True
@@ -1348,7 +1348,9 @@ def pieces_in(d):
         delta = ch.get("delta")
         if delta is None: continue
         if not isinstance(delta, dict): return True
-        if delta.get("reasoning_details") is not None or delta.get("tool_calls") is not None: return True
+        for k in ("reasoning_details", "tool_calls"):
+            v = delta.get(k)
+            if v is not None and v != []: return True
     return False
 
 
@@ -1436,11 +1438,12 @@ def reasoning_block(rd, st):
     began: the pieces of one block share its index, and the blocks are kept in the order they began. A piece whose
     fields are all null brings nothing and is skipped, with nothing counted. A piece is kept whole or not at all: it is
     checked whole, and counted whole against the cap, before anything of it is kept. A piece with no index, with a type
-    or an id other than the one its block already has, or with a field that is not of its kind or that carries half of a
-    character, is refused, never placed by a guess, and the refusal shuts the pieces (shut_pieces). The index is a whole
-    number, counted by its digits as it is kept; the type and the id are text; text, summary and data arrive in pieces,
-    joined in order and checked at the end (whole_unicode); every other field replaces its earlier value, counted once
-    at its latest size. A field sent as null is skipped."""
+    or an id other than the one its block already has, with a field that is not of its kind, or with a type, an id or
+    another field (not the text, the summary or the data) that carries half of a character, is refused, never placed by
+    a guess, and the refusal shuts the pieces (shut_pieces). The index is a whole number, counted by its digits as it is
+    kept; the type and the id are text; text, summary and data arrive in pieces, whose halves of a character may come
+    in two of them, so they are joined in order and checked at the end (whole_unicode); every other field replaces its
+    earlier value, counted once at its latest size. A field sent as null is skipped."""
     shut_pieces(reasoning_piece, rd, st)
 
 
@@ -1449,7 +1452,9 @@ def shut_pieces(read, p, st):
     or anything else may have left one unread (choices that fail, an event that cannot be read, an event read for its ID
     and cost alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
     call is skipped, with nothing kept or counted and no error of its own, so the first failure, already raised or kept,
-    is the one the reply ends with. What goes with the error is the pieces read before it, and no later piece can begin
+    is the one the reply ends with. What goes with the error is what was kept before it: a refused piece of the
+    reasoning keeps nothing, and a piece of a tool call that passes the cap keeps the call it began and the fields of it
+    counted before the one that passed (its id, then its name), as tool_call_piece reads them. No later piece can begin
     a block or a call out of order, join one it does not belong to, or join one across a piece left unread (the
     reasoning's text and the reply's text are still read)."""
     if st["shut"]: return

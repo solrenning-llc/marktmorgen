@@ -1928,7 +1928,8 @@ check("a field that fails beside choices read whole leaves the reasoning open, s
 # An event read for its ID and cost alone shuts the pieces only when its choices may carry a piece of the reasoning or
 # of a tool call: then no later piece of either is kept, so a tool call is never joined across a piece left unread
 # (#5581 A3: GPT-6.1 Terra N4; issue #5582); when they carry none, nothing was left unread, and the pieces of the
-# first error event are joined to their block and their call (#5581 A2: GPT-6.1 Terra N2).
+# first error event are joined to their block and their call (#5581 A2: GPT-6.1 Terra N2), also when they carry empty
+# lists (#5583 A1: GPT-6.1 Terra 1).
 def pieces_partial(*events):
     try: parse(list(events)); return None
     except (review.Permanent, review.Transient) as e: return (e.partial["reasoning"], [(c["id"], c["args"]) for c in e.partial["calls"]])
@@ -1938,9 +1939,10 @@ call_end = ev(id="g", error={"code": 402, "message": "credit"},
               choices=[{"delta": {"reasoning_details": [{}, {"index": 0, "text": "C"}], "tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]}}])
 check("an event read for its ID and cost alone shuts the reasoning and the tool calls only when its choices may carry a piece of them",
       [pieces_partial(call_start, ev(model=["m"]), ev(choices=chs), call_end)
-       for chs in ([{"delta": {}}], [{"delta": {"content": "t", "reasoning": "r"}}], [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "123"}}]}}],
+       for chs in ([{"delta": {}}], [{"delta": {"content": "t", "reasoning": "r"}}], [{"delta": {"reasoning_details": [], "tool_calls": []}}],
+                   [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "123"}}]}}],
                    [{"delta": {"reasoning_details": [{"index": 0, "text": "B"}]}}], "not a list", [{"delta": "not an object"}])],
-      [([{"index": 0, "type": "t", "text": "AC"}], [("c", '{"x":1}')])] * 2 + [([{"index": 0, "type": "t", "text": "A"}], [("c", '{"x":')])] * 4)
+      [([{"index": 0, "type": "t", "text": "AC"}], [("c", '{"x":1}')])] * 3 + [([{"index": 0, "type": "t", "text": "A"}], [("c", '{"x":')])] * 4)
 # Once the pieces are shut, a later piece of the reasoning or of a tool call is skipped with no error of its own, so the
 # reply ends with its first failure (#5581 A4: GPT-6.1 Terra N5 = Gemini 4 Neon N1).
 check("a reply whose reasoning and tool call both fail in one event ends with the first failure, and a refused tool call shuts the pieces too",

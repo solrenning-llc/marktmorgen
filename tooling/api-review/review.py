@@ -996,13 +996,16 @@ class Watch:
     def watch(self, sock):
         """Watches sock, the connection's socket, just connected, in place of any socket it watched before, which it
         lets go; past the end, sock is refused with a TimeoutError, even if the timer has not fired yet (#5586 A2), and
-        after the call is over, with an OSError."""
+        after the call is over, with an OSError. The duplicate it makes is let go whatever stops it, an interruption
+        too, unless it is watched (#5586 A4)."""
         held = sock.dup()
-        with self.lock:
-            fired, over = self.fired, self.over
-            taken = not (fired or over or time.monotonic() >= self.end)
-            if taken: held, self.sock = self.sock, held
-        if held is not None: held.close()
+        try:
+            with self.lock:
+                fired, over = self.fired, self.over
+                taken = not (fired or over or time.monotonic() >= self.end)
+                if taken: held, self.sock = self.sock, held
+        finally:
+            if held is not None: held.close()
         if taken: return
         if fired or not over: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
         raise OSError("the call is over: its connection is no longer watched")
@@ -1236,8 +1239,10 @@ def stream_lines(reply):
     their ends, are counted one at a time as they are given, so every line that fits in MAX_STREAM_BYTES is given before
     the cap is raised, and the bytes after the [DONE] are never counted. A failure of the reading is a Transient (a
     Permanent or Transient it raises is kept as it is), and it carries, as pending, what had arrived of the line it
-    cut. An end of the file after the call's watch fired is the shutdown's, not the server's, and is a failure too, so
-    that a [DONE] it cut before its empty line never reads as the end of the reply (#5586 A5)."""
+    cut. An end of the file after the call's watch fired, in a reply that has not ended by its own length (its
+    Content-Length read whole, or its last chunk), may be the shutdown's, not the server's, and is a failure too, so
+    that a [DONE] it cut before its empty line never reads as the end of the reply (#5586 A5); a reply that has ended
+    by its length is whole, and is read as it is, whenever it is read (#5586 A8)."""
     read1 = getattr(reply, "read1", None)
     if read1 is None: raise Transient("the reply cannot be read: it has no read1")
     buf, total, after_cr = bytearray(), 0, False
@@ -1252,7 +1257,8 @@ def stream_lines(reply):
             raise cut from None
         if not chunk:
             watch = getattr(reply, "watch", None)
-            if watch is not None and watch.fired:
+            whole = getattr(reply, "chunked", False) is True or getattr(reply, "length", None) == 0
+            if watch is not None and watch.fired and not whole:
                 cut = Transient(f"the reply was cut at the call's end, after {CALL_SECONDS} seconds")
                 cut.pending = bytes(buf)
                 raise cut

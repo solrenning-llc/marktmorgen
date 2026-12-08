@@ -2232,7 +2232,8 @@ check("over real TLS, a call with a 3 MB request reads its whole reply; a silent
       ("ok", ("TimeoutError", True, True), ("TimeoutError", True, True), ("TimeoutError", True)))
 def https_connection(end):
     """The connection EndHTTPS makes for req, its watch's end, whether the watch runs until the reply is closed and how
-    the call ended: an end already past fails it as a TimeoutError, even when the connection was made."""
+    the call ended: an end already past, 0 included, fails it at once as a TimeoutError, with no connection and no
+    watch made (#5586 A1, A2)."""
     handler, made = review.EndHTTPS(), []
     handler.do_open = lambda factory, req, **kw: made.append(factory("api.example", timeout=5)) or types.SimpleNamespace(close=lambda: None)
     req = urllib.request.Request("https://api.example/")
@@ -2257,26 +2258,28 @@ def interrupted_open():
 check("an interrupted opening raises its interruption and ends its watch at once", interrupted_open(),
       ("KeyboardInterrupt", False, True))
 name, end, _, _, _ = https_connection(None)
-check("EndHTTPS makes an EndConnection whose watch ends at req.end, even 0 (#5584 A4), or CALL_SECONDS from now, and"
-      " runs until the reply is closed",
+check("EndHTTPS makes an EndConnection whose watch ends at req.end, or CALL_SECONDS from now, and runs until the reply"
+      " is closed; an end already past, even 0 (#5584 A4), fails at once, with no connection and no watch",
       (https_connection(123.0 + time_.monotonic())[2:], https_connection(0.0)[:3], name,
        review.CALL_SECONDS - 5 < end - time_.monotonic() <= review.CALL_SECONDS, issubclass(review.EndConnection, review.Ends)),
       (("opened", True, False), (None, None, "TimeoutError"), "EndConnection", True, True))
 # #5586: an end already past, a timer that fires late or after the call is over, an interrupted connect and an end of
 # the file made by the shutdown.
 def past_end():
-    """A call whose end has already passed: how it fails, how many lookups it made and how many watches it started."""
-    lookups, real = [], review.socket.getaddrinfo
+    """A call whose end has already passed: how it fails, how many lookups it made and how many watches it made (each
+    one counted as it is made, since one made for an end already past would end at once, #5586 A9)."""
+    lookups, made, real, real_watch = [], [], review.socket.getaddrinfo, review.Watch
+    class Counted(real_watch):
+        def __init__(self, *a, **k): made.append(a); super().__init__(*a, **k)
     review.socket.getaddrinfo = lambda *a, **k: lookups.append(a) or real(*a, **k)
-    watches(0)
-    before = watches()
+    review.Watch = Counted
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{whole_server()}/", data=b"{}")
         req.end = time_.monotonic() - 1
         try: opener(EndHTTP).open(req); out = "opened"
         except Exception as e: out = kind(e)
-    finally: review.socket.getaddrinfo = real
-    return out, len(lookups), watches() - before
+    finally: review.socket.getaddrinfo, review.Watch = real, real_watch
+    return out, len(lookups), len(made)
 check("a call whose end has already passed fails at once as a TimeoutError, with no lookup and no watch (#5586 A1)",
       past_end(), ("TimeoutError", 0, 0))
 class LateTimer(threading_.Timer):
@@ -2352,6 +2355,26 @@ def interrupted_connect():
     return type(kept).__name__, [s.fileno() for s in made]
 check("a connect interrupted before its socket is watched closes the socket, even while its exception is kept (#5586 A4)",
       interrupted_connect(), ("KeyboardInterrupt", [-1]))
+def interrupted_watch():
+    """A watch interrupted (KeyboardInterrupt) after it has duplicated the socket and before it holds the duplicate,
+    its exception kept: is the duplicate closed?"""
+    class Stopping:
+        def __enter__(self): raise KeyboardInterrupt
+        def __exit__(self, *a): return False
+    dups = []
+    class Recorded(socket_.socket):
+        def dup(self): d = super().dup(); dups.append(d); return d
+    watch = review.Watch(time_.monotonic() + 5)
+    watch.lock = Stopping()
+    a, b = socket_.socketpair()
+    with Recorded(fileno=a.detach()) as a, b:
+        try: watch.watch(a); kept = None
+        except KeyboardInterrupt as e: kept = e   # the traceback keeps the frame, and with it the duplicate
+        out = type(kept).__name__, [d.fileno() for d in dups]
+    watch.timer.cancel()
+    return out
+check("a watch interrupted after duplicating the socket lets the duplicate go, even while its exception is kept"
+      " (#5586 A4)", interrupted_watch(), ("KeyboardInterrupt", [-1]))
 def done_cut():
     """A stream whose [DONE] arrives without its empty line, the server then silent: what parse_stream makes of the end
     of the file the shutdown brings."""
@@ -2365,6 +2388,22 @@ def done_cut():
     return out
 check("an end of the file brought by the shutdown is a cut, never the end of the reply: a [DONE] cut before its empty"
       " line is not taken (#5586 A5)", done_cut(), f"Transient: the reply was cut at the call's end, after {review.CALL_SECONDS} seconds")
+def done_late(length):
+    """A stream that ends with a [DONE] without its empty line, sent whole with a Content-Length of length, the server
+    then silent, read only after the call's end: whole when length is the stream's own, cut when it is longer."""
+    body = b"data: [DONE]"
+    port = drip(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % length + body, then=b"")
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=b"{}")
+    req.end = time_.monotonic() + 0.3
+    reply = opener(EndHTTP).open(req)
+    stop = time_.monotonic() + 5
+    while not reply.watch.fired and time_.monotonic() < stop: time_.sleep(0.01)
+    try: review.parse_stream(reply); out = "complete"
+    except Exception as e: out = type(e).__name__
+    finally: reply.close()
+    return out
+check("a reply that has ended by its Content-Length is whole, even read after the end; one cut short of it is not"
+      " (#5586 A8)", (done_late(12), done_late(100)), ("complete", "Transient"))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

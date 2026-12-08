@@ -6,12 +6,13 @@ For now this file holds what the reviewer is given to read and how the reply of 
 writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history, no export
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
-parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API.
-Sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in this same
+open_reply sends one call to the API and parse_stream reads the text, the tool calls, the reasoning and the cost of
+its streamed reply. The run of one reviewer (its turns, its caps and its record) comes in the next PR, in this same
 file. README.md lists what these parts guarantee and what
 they do not.
 """
-import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, decimal, hashlib, http.client, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
+import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -952,6 +953,41 @@ class Transient(Exception):
 def permanent(code):
     """An HTTP code that the same call would only repeat: a 4xx other than 408 and 429. Every other code may pass later."""
     return type(code) is int and 400 <= code < 500 and code not in (408, 429)
+
+
+API_URL = "https://openrouter.ai/api/v1/chat/completions"
+CALL_SECONDS = 1800              # the longest wait for the reply of one call, and for each read of it
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed: it would send the call, as a GET without its body, to another address. Its 3xx is
+    raised as the HTTPError it is, and open_reply makes it Transient."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)   # the network's proxy settings, with no redirect followed
+
+
+def open_reply(body):
+    """POST body, as JSON, to the API and return its HTTP reply, for parse_stream to read and close. The key is never
+    here: the request says "Bearer placeholder", and the network of the machine that runs the review adds the key (RA
+    (d)). An HTTP error that the same call would only repeat (a 4xx other than 408 and 429, permanent) is Permanent; any
+    other code (a 3xx too: no redirect is followed), and a call that could not be sent or answered (a dropped
+    connection, a timeout), are Transient. The error's own body, of which at most 600 bytes are read, is closed however
+    its reading ends, and a failure to read it never hides the code."""
+    req = urllib.request.Request(API_URL, data=json.dumps(body).encode(), headers={"Authorization": "Bearer placeholder", "Content-Type": "application/json"})
+    try:
+        return OPENER.open(req, timeout=CALL_SECONDS)
+    except urllib.error.HTTPError as e:
+        try: detail = e.read(600).decode("utf-8", "replace")
+        except Exception: detail = "(the body of the error could not be read)"
+        finally:
+            try: e.close()
+            except Exception: pass
+        if permanent(e.code): raise Permanent(f"HTTP {e.code}: {detail}") from None
+        raise Transient(f"HTTP {e.code}: {detail[:200]}") from None
+    except (OSError, http.client.HTTPException) as e:
+        raise Transient(safe_text(f"the call could not be sent: {type(e).__name__}: {str(e)[:200]}")) from None
 
 
 def parse_stream(reply):

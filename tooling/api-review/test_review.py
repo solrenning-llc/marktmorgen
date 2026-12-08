@@ -1854,6 +1854,90 @@ check("1,100 reasoning blocks begun at indexes of 4,300 digits pass the cap by t
       (stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": big_index + i, "text": "a"} for i in range(k, k + 275)]}}]) for k in range(0, 1100, 275)] + [DONE]),
        len(reasoning_of(*[{"index": i, "text": "a"} for i in range(1100)]))),
       (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", 1100))
+# Sending one call (open_reply): the request, the HTTP errors, and the reply read by parse_stream. The opener is faked:
+# these checks call no API.
+class FakeResponse(io.BytesIO):
+    """A reply: io.BytesIO gives read1, as the HTTP reply does."""
+sent = []
+class FakeOpener:
+    def __init__(self, outcome): self.outcome = outcome
+    def open(self, req, timeout):
+        sent.append((req.full_url, req.get_method(), dict(req.header_items()), json.loads(req.data), timeout))
+        if isinstance(self.outcome, Exception): raise self.outcome
+        return self.outcome if not isinstance(self.outcome, bytes) else FakeResponse(self.outcome)
+def opened(outcome, body=None):
+    real = review.OPENER
+    review.OPENER = FakeOpener(outcome)
+    try: return review.parse_stream(review.open_reply(body or {"model": "m"}))
+    except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"[:120]
+    finally: review.OPENER = real
+def http_error(code, body=b"detail"): return review.urllib.error.HTTPError(review.API_URL, code, "x", {}, io.BytesIO(body))
+r = opened(b"".join(sse(text="ok")), {"model": "m", "stream": True})
+check("the call is a POST to the API with \"Bearer placeholder\" and the body as JSON, and its reply is read: no key is ever in the program (RA (d))",
+      (sent[-1][0], sent[-1][1], sent[-1][2]["Authorization"], sent[-1][2]["Content-type"], sent[-1][3], sent[-1][4], r["text"]),
+      ("https://openrouter.ai/api/v1/chat/completions", "POST", "Bearer placeholder", "application/json", {"model": "m", "stream": True}, 1800, "ok"))
+check("402, 401 and 400 are permanent; 408, 429, 500 and 503 may pass later",
+      [opened(http_error(c)) for c in (402, 401, 400, 408, 429, 500, 503)],
+      ["Permanent: HTTP 402: detail", "Permanent: HTTP 401: detail", "Permanent: HTTP 400: detail", "Transient: HTTP 408: detail",
+       "Transient: HTTP 429: detail", "Transient: HTTP 500: detail", "Transient: HTTP 503: detail"])
+# Every code that is not a 4xx other than 408 and 429 may pass later, as in the stream, a 3xx too (#5572 A7, Gemini 4
+# Neon 4).
+check("an HTTP 302 or 304 is Transient", [opened(http_error(c)) for c in (302, 304)], ["Transient: HTTP 302: detail", "Transient: HTTP 304: detail"])
+check("a redirect is never followed: the handler gives no new request, and the opener has no handler that would follow one",
+      (review.NoRedirect().redirect_request(review.urllib.request.Request(review.API_URL, data=b"{}"), io.BytesIO(), 302, "Found", {}, "https://elsewhere.example/"),
+       [type(h).__name__ for h in review.OPENER.handlers if isinstance(h, review.urllib.request.HTTPRedirectHandler)]),
+      (None, ["NoRedirect"]))
+check("a call that could not be sent or answered may pass later",
+      [opened(x) for x in (review.urllib.error.URLError("reset"), ConnectionResetError("reset"), TimeoutError("timed out"), review.http.client.RemoteDisconnected("gone"))],
+      ["Transient: the call could not be sent: URLError: <urlopen error reset>", "Transient: the call could not be sent: ConnectionResetError: reset",
+       "Transient: the call could not be sent: TimeoutError: timed out", "Transient: the call could not be sent: RemoteDisconnected: gone"])
+# An error whose body cannot be read is still told apart by its code, and closed (#5571 A13, Gemini 4 Neon 9; A16,
+# GPT-6.1 Terra N9).
+class BrokenBody(io.BytesIO):
+    def read(self, *a): raise ConnectionResetError("reset while reading the error")
+    def close(self): self.closed_here = True; super().close()
+bodies = {c: BrokenBody() for c in (503, 400)}
+check("an error whose body cannot be read is still told apart by its code, and each such error is closed",
+      ([opened(review.urllib.error.HTTPError(review.API_URL, c, "x", {}, bodies[c])) for c in (503, 400)], [getattr(bodies[c], "closed_here", False) for c in (503, 400)]),
+      (["Transient: HTTP 503: (the body of the error could not be read)", "Permanent: HTTP 400: (the body of the error could not be read)"], [True, True]))
+check("what is not UTF-8 in an error's body is shown as U+FFFD", opened(http_error(402, b"\xff\xfeok")), "Permanent: HTTP 402: \ufffd\ufffdok")
+def permanent_text(outcome):
+    real = review.OPENER
+    review.OPENER = FakeOpener(outcome)
+    try: review.open_reply({"model": "m"})
+    except review.Permanent as e: return str(e)
+    finally: review.OPENER = real
+check("the text of a permanent error keeps the 600 bytes read, and no more", len(permanent_text(http_error(402, b"x" * 5000))), len("HTTP 402: ") + 600)
+# A failure to close the reply changes neither what was read nor the error the reading ended with (#5572 A12, GPT-6.1
+# Terra N6 and Gemini 4 Neon N2).
+class BadClose(FakeResponse):
+    def __init__(self, data, fail): super().__init__(data); self.fail = fail
+    def close(self):
+        super().close()
+        if self.fail: fail, self.fail = self.fail, None; raise fail
+def through_http(data, fail):
+    real = review.OPENER
+    review.OPENER = FakeOpener(BadClose(data, fail))
+    try: return (review.parse_stream(review.open_reply({"model": "m"}))["text"],)
+    except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["usage"].get("cost"))
+    finally: review.OPENER = real
+check("a reply whose connection fails to close is still read, and a 402 in the stream stays permanent with its cost",
+      [through_http(data, fail) for data in (b"".join(sse(text="ok")), ev(id="g", usage={"cost": 0.3}, error={"code": 402, "message": "credit"}))
+       for fail in (ConnectionResetError("reset while closing"), review.http.client.IncompleteRead(b""))],
+      [("ok",), ("ok",), ("Permanent", 0.3), ("Permanent", 0.3)])
+class CutReply(FakeResponse):
+    """A reply whose connection drops after its first event."""
+    def read1(self, n=-1):
+        if self.tell() >= len(ev(id="g", usage={"cost": 0.2})): raise ConnectionResetError("reset while reading")
+        return super().read1(min(n, len(ev(id="g", usage={"cost": 0.2}))))
+def cut_outcome():
+    real = review.OPENER
+    review.OPENER = FakeOpener(CutReply(ev(id="g", usage={"cost": 0.2}) + b"".join(sse(text="ok"))))
+    try: review.parse_stream(review.open_reply({"model": "m"}))
+    except review.Transient as e: return (str(e), e.partial["gen"], e.partial["usage"].get("cost"))
+    finally: review.OPENER = real
+check("a reply cut while it is read is Transient, and keeps the ID and the cost that had arrived", cut_outcome(),
+      ("the reply could not be read: ConnectionResetError: reset while reading", "g", 0.2))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

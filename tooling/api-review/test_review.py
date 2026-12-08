@@ -1,5 +1,5 @@
-"""Tests of review.py's read-only copies, diff and read tools, on throwaway git repositories and folders: nothing real is
-touched.
+"""Tests of review.py's read-only copies, diff, read tools, requests and the reading of the API's reply, on throwaway
+git repositories and folders and fake replies: nothing real is touched and no network is used.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
 import io, os, shutil, subprocess, sys, tempfile
 
@@ -1182,6 +1182,500 @@ check("the form of a complete review",
       ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad"])
 check("an answer out of form is asked again, whole, from the first line", review.again("bad", first).endswith("Só a resposta que você enviar agora será lida.") and f'"{first}"' in review.again("bad", first), True)
 
+# 4. The call to the API and its streamed reply, against fake replies: no network, no cost.
+import json
+def ev(**d): return b"data: " + json.dumps(d).encode() + b"\n\n"
+DONE = b"data: [DONE]\n\n"
+class Lines:
+    """A reply read as the HTTP reply is, with read1(n): at most n bytes of what has already arrived, each item arriving on
+    its own. An exception among the items is raised when the reading reaches it. The sizes asked are kept."""
+    def __init__(self, items): self.items, self.asked, self.closed = list(items), [], False
+    def read1(self, n):
+        self.asked.append(n)
+        if not self.items: return b""
+        item = self.items[0]
+        if isinstance(item, BaseException): self.items.pop(0); raise item
+        out, rest = item[:n], item[n:]
+        if rest: self.items[0] = rest
+        else: self.items.pop(0)
+        return out
+    def close(self): self.closed = True
+def parse(reply):
+    """parse_stream over a reply, or over a list of lines and exceptions read as one."""
+    return review.parse_stream(reply if hasattr(reply, "read1") else Lines(reply))
+def sse(text="", cost=0.01, finish="stop", gen="gen-1"):
+    """A streamed reply in pieces, as the API sends it: the text split in two, then how it finished and the usage."""
+    out = [b": OPENROUTER PROCESSING\n\n"]
+    h = len(text) // 2
+    for part in (text[:h], text[h:]):
+        if part: out.append(ev(id=gen, model="m-served", provider="P", choices=[{"delta": {"content": part}}]))
+    out.append(ev(id=gen, choices=[{"delta": {}, "finish_reason": finish}], usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": cost}))
+    out.append(DONE)
+    return out
+def stream_error(lines):
+    try: parse(lines); return "read"
+    except (review.Permanent, review.Transient) as e: return type(e).__name__
+def stream_error_named(lines):
+    try: parse(lines); return "read"
+    except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"
+def partial_of(lines):
+    try: parse(lines); return None
+    except (review.Permanent, review.Transient) as e: p = e.partial; return (type(e).__name__, p["gen"], p["usage"].get("cost"), p["finish"], p["reached"])
+r = parse(sse(text="VEREDITO: READY", gen="g1", cost=0.02))
+check("a streamed reply is read whole: its text, the cost, the model and provider that served it, the ID and how it finished",
+      (r["text"], r["usage"]["cost"], r["served"], r["provider"], r["gen"], r["finish"], r["reached"], r["odd"]), ("VEREDITO: READY", 0.02, "m-served", "P", "g1", "stop", True, None))
+check("a line that is not a data line is skipped, and the first one is kept",
+      parse([b"event: odd\n", b"event: other\n"] + sse(text="ok"))["odd"], "event: odd")
+# Tool calls and reasoning blocks are read in the next PRs; until then a reply that carries one is refused, never read
+# without it.
+check("a reply that carries a tool call or a reasoning block is refused, and one that sends them empty is read",
+      ([stream_error_named([ev(choices=[{"delta": {f: [{"index": 0}]}}]), DONE]) for f in ("tool_calls", "reasoning_details")],
+       parse([ev(choices=[{"delta": {"content": "ok", "tool_calls": [], "reasoning_details": None}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["text"]),
+      (["Transient: the reply carries tool_calls, which this version does not read yet", "Transient: the reply carries reasoning_details, which this version does not read yet"], "ok"))
+# Each case ends with its [DONE], and each refusal is told by its message, so none passes only because the stream
+# ended early (#5573 A6, Gemini 4 Neon 3).
+check("an error in the stream: a 4xx other than 408 and 429 is permanent; the rest, and an unreadable or overlong line, may pass later",
+      [stream_error_named(x + [DONE]) for x in ([ev(error={"code": 402, "message": "credit"})], [ev(error={"code": 408})], [ev(error={"code": 429})], [ev(error={"code": 502})], [ev(error="boom")],
+                                                [b"data: {not json\n\n"], [b": " + b"x" * (review.MAX_SSE_LINE - 1)], [b"data: [1]\n\n"])],
+      ['Permanent: API error in the stream: {"code": 402, "message": "credit"}', 'Transient: API error in the stream: {"code": 408}', 'Transient: API error in the stream: {"code": 429}',
+       'Transient: API error in the stream: {"code": 502}', 'Transient: API error in the stream: "boom"', "Transient: an unreadable event in the reply: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+       f"Transient: a line of the reply passes {review.MAX_SSE_LINE} bytes", "Transient: an event of the reply is not a JSON object"])
+check("a comment line of the cap's length is read, and a reply larger than the cap is refused",
+      (parse([b": " + b"x" * (review.MAX_SSE_LINE - 3) + b"\n"] + sse(text="ok"))["text"], stream_error_named([ev(choices=[{"delta": {"content": "x" * 1_000_000}}])] * 3 + [DONE])),
+      ("ok", f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters"))
+# A stream that ends before its [DONE], and a line that is not UTF-8, are refused, never read as an answer (#5571 A5,
+# GPT-6.1 Terra 5).
+check("a line that is not UTF-8, and a stream with no [DONE], are refused while read",
+      (stream_error_named([b'data: {"choices": [{"delta": {"content": "\xff"}}]}\n', DONE]), stream_error_named(sse(text="ok")[:-1])),
+      ("Transient: a line of the reply is not UTF-8", "Transient: the reply ended before its [DONE]"))
+# A field sent as null never erases what an earlier line said, and "error": null is not an error (#5571 A10, Gemini 4 Neon 6).
+r = parse([ev(id="g", model="m", provider="P", choices=[{"delta": {"content": "hi"}}]),
+                         ev(id=None, model=None, provider=None, error=None, choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
+check("null id, model, provider and error in a later line change nothing", (r["gen"], r["served"], r["provider"], r["text"], r["finish"]), ("g", "m", "P", "hi", "stop"))
+# What had arrived goes with the error: the ID, the cost and how the reply finished, also when they come on the error
+# line itself, and whether the model was reached (#5571 A3 and A4, GPT-6.1 Terra).
+check("an error carries what had arrived: from the error line too; text with no ID reached the model; an error line alone did not",
+      (partial_of([ev(choices=[{"delta": {"content": "VERE"}}]), ev(id="err-g", usage={"cost": 0.3}, error={"code": 502, "message": "upstream"})]),
+       partial_of([ev(choices=[{"delta": {"content": "VEREDITO: READY"}}])]),
+       partial_of([ev(error={"code": 502, "message": "upstream"})])),
+      (("Transient", "err-g", 0.3, None, True), ("Transient", None, None, None, True), ("Transient", None, None, None, False)))
+check("an error line that says the reply ended for length keeps it, and the error line's own choices are read",
+      partial_of(sse(text="VERE", gen="g-cut")[:-2] + [ev(id="g-cut", choices=[{"delta": {}, "finish_reason": "length"}], usage={"cost": 0.2}, error={"code": 502})]),
+      ("Transient", "g-cut", 0.2, "length", True))
+check("a choice that cannot be read never hides the error of its line: a 402 stays permanent",
+      (stream_error_named([ev(id="g", choices=["not an object"], error={"code": 402, "message": "credit"})]), stream_error_named([ev(id="g", choices=["not an object"])])),
+      ('Permanent: API error in the stream: {"code": 402, "message": "credit"}', "Transient: a choice of the reply is not a JSON object"))
+# The findings of #5572's full reviews (472913ac34).
+# A later usage keeps the fields an earlier one gave, and a usage, ID, model, provider or finish that is not of its
+# kind is refused, never kept, and never hides the error of its line (#5572 A1, GPT-6.1 Terra 1; A3, Gemini 4 Neon 2).
+r = parse([ev(id="g", usage={"cost": 0.3, "prompt_tokens": 5}), ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": None, "completion_tokens": 2}), DONE])
+check("a later usage with a null cost keeps the cost an earlier one gave, and adds its own fields", r["usage"], {"cost": 0.3, "prompt_tokens": 5, "completion_tokens": 2})
+check("a usage, ID, model, provider or finish not of its kind is refused",
+      [stream_error_named([ev(**{f: v}), DONE]) for f, v in (("usage", "bad"), ("id", 5), ("model", ["m"]), ("provider", {}))] + [stream_error_named([ev(choices=[{"delta": {}, "finish_reason": 1}]), DONE])],
+      ["Transient: the reply's usage is not a dict", "Transient: the reply's id is not a str", "Transient: the reply's model is not a str", "Transient: the reply's provider is not a str", "Transient: the reply's finish_reason is not a str"])
+check("on an error line, a usage not of its kind keeps the cost already given, and the error decides",
+      partial_of([ev(id="g", usage={"cost": 0.2}), ev(id="g", usage="bad", error={"code": 402, "message": "credit"})]), ("Permanent", "g", 0.2, None, True))
+# Reading stops at the [DONE], with or without the space after "data:", and the lines are closed (#5572 A4, GPT-6.1
+# Terra 3; A8, Gemini 4 Neon 5).
+after_done = Lines(sse(text="ok") + [review.Transient("the connection dropped after the [DONE]")])
+r = parse(after_done)
+cut = Lines([ev(id="g", choices=[{"delta": {"content": "o"}}]), review.Transient("dropped")])
+check("reading stops at the [DONE]: a drop after it changes nothing, and the lines are closed, also when the reading fails",
+      (r["text"], after_done.closed, stream_error(cut), cut.closed), ("ok", True, "Transient", True))
+check("\"data:[DONE]\" and \"data:  [DONE]\" end the reply as \"data: [DONE]\" does",
+      [parse(sse(text="ok")[:-1] + [x])["text"] for x in (b"data:[DONE]\n", b"data:  [DONE]\n")], ["ok", "ok"])
+# The lines of a reply, as they arrive, are bounded too (#5572 A5, GPT-6.1 Terra 4 and Gemini 4 Neon 3).
+check("all the lines of a reply are bounded",
+      stream_error_named([b": " + b"x" * ((4 << 20) - 3) + b"\n"] * 9 + [DONE]), f"Transient: the lines of the reply pass {review.MAX_STREAM_BYTES} bytes")
+# The pieces are kept and joined once, never added one to another, so a reply in many small pieces is read in linear time
+# (#5572 A9, Gemini 4 Neon 6): each string of the stream is a str whose additions are counted, not timed.
+class Counted(str):
+    adds = 0
+    def __add__(self, other): Counted.adds += 1; return str.__add__(self, other)
+    def __radd__(self, other): Counted.adds += 1; return str.__add__(other, self)
+def counted(v):
+    if isinstance(v, str): return Counted(v)
+    if isinstance(v, list): return [counted(x) for x in v]
+    if isinstance(v, dict): return {k: counted(x) for k, x in v.items()}
+    return v
+real_json = review.json
+class CountedJSON:
+    dumps = staticmethod(real_json.dumps)
+    @staticmethod
+    def loads(text, **kw): return counted(real_json.loads(text, **kw))
+review.json = CountedJSON
+try:
+    r = parse([ev(id="g", choices=[{"delta": {"content": "ab"}}])] * 200 + [ev(choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
+finally:
+    review.json = real_json
+check("the text, in 200 pieces, is joined once, with no piece added to another", (Counted.adds, len(r["text"])), (0, 400))
+# The findings of #5572's conferences (0107783cdd).
+# What is kept is counted before it is kept, so what goes with an error never passes the cap, also on an error line
+# (#5572 A5, GPT-6.1 Terra 4, kept open in the conference).
+def error_with(lines):
+    try: parse(lines); return None
+    except (review.Permanent, review.Transient) as e: return e
+e2 = error_with([ev(choices=[{"delta": {"content": "x" * 1_500_000}}])] * 2 + [DONE])
+check("what goes with an error stays within the cap: a text piece that would pass it is not kept",
+      (type(e2).__name__, len(e2.partial["text"])), ("Transient", 1_500_000))
+# Each field of a line is read on its own: one that cannot be read never stops the cost of its line from being kept
+# (#5572 A11, GPT-6.1 Terra N5).
+check("a model sent as a list keeps the cost of its line: on a 402 line the 402 decides, on another line the line is refused",
+      (partial_of([ev(id="g", model=["bad"], usage={"cost": 0.3}, error={"code": 402, "message": "credit"})]), partial_of([ev(id="g", model=["bad"], usage={"cost": 0.3}), DONE])),
+      (("Permanent", "g", 0.3, None, True), ("Transient", "g", 0.3, None, True)))
+# A field sent again in each piece replaces itself, so it is counted once, at its latest size (#5572 A13, GPT-6.1 Terra
+# N7 and Gemini 4 Neon N3).
+r1 = parse([ev(id="g", usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01})] * 60_000 + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}]), DONE])
+check("a usage repeated in 60,000 pieces is read", r1["usage"], {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01})
+# A failure to close the lines, of any kind, changes neither what was read nor the error the reading ended with (#5572
+# A12, GPT-6.1 Terra N6 and Gemini 4 Neon N2; A16, GPT-6.1 Terra N19).
+class BadClose(Lines):
+    def __init__(self, items, fail): super().__init__(items); self.fail = fail
+    def close(self): super().close(); raise self.fail
+def closing_fails(items, fail):
+    try: return (parse(BadClose(items, fail))["text"],)
+    except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["usage"].get("cost"))
+check("a reply whose lines fail to close is still read, and a 402 stays permanent with its cost, whatever the failure",
+      [closing_fails(items, fail) for items in (sse(text="ok"), [ev(id="g", usage={"cost": 0.3}, error={"code": 402, "message": "credit"})])
+       for fail in (ConnectionResetError("reset while closing"), RuntimeError("closing"), review.Transient("dropped while closing"))],
+      [("ok",)] * 3 + [("Permanent", 0.3)] * 3)
+# The cost of a paid call always goes with its error: the ID, the model, the provider, the finish and the usage have a
+# cap of their own, and the cost is kept before any other field of the usage (#5572 A15, GPT-6.1 Terra N18).
+full = [ev(id="g", choices=[{"delta": {"content": "x" * 1_000_000}}])] * 2
+check("after a reply that filled its cap, and after a large usage field, a 402 line keeps its cost",
+      (partial_of(full + [ev(id="g", usage={"cost": 0.3}, error={"code": 402, "message": "credit"})]),
+       partial_of([ev(id="g", usage={"big": "x" * (review.MAX_META_CHARS + 1), "cost": 0.3}, error={"code": 402, "message": "credit"})]),
+       stream_error_named([ev(id="g", usage={"big": "x" * (review.MAX_META_CHARS + 1), "cost": 0.3}), DONE])),
+      (("Permanent", "g", 0.3, None, True), ("Permanent", "g", 0.3, None, True), f"Transient: the reply's model, provider, finish and usage pass {review.MAX_META_CHARS} characters"))
+
+# The findings of #5573's full reviews (398d8f48b9).
+# A failure of the lines themselves, and a line nested too deeply to be read, are Transient with what had arrived
+# (#5573 A1, GPT-6.1 Terra 1 and Gemini 4 Neon 2).
+paid = ev(id="g", usage={"cost": 0.3})
+# Whether json reads a line nested 100,000 deep depends on the Python that runs it (a newer one reads it whole), so the
+# line too deep to be read is made so by a json whose reading of it fails as an old Python's does; the line nested
+# 100,000 deep is then read whole, or refused as a Transient with the ID and the cost, never anything else.
+deep = b'data: {"a":' + b"[" * 100_000 + b"]" * 100_000 + b"}\n\n"
+class DeepJSON:
+    dumps = staticmethod(real_json.dumps)
+    @staticmethod
+    def loads(text, **kw):
+        if '"too deep"' in text: raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+        return real_json.loads(text, **kw)
+review.json = DeepJSON
+try: too_deep = partial_of([paid, b'data: {"too deep": 1}\n\n', DONE])
+finally: review.json = real_json
+check("a dropped connection, a reader out of memory and a line nested too deeply keep the ID and the cost already read",
+      (partial_of(Lines([paid, ConnectionResetError("reset")])), partial_of(Lines([paid, MemoryError()])), too_deep,
+       stream_error_named(Lines([paid, ConnectionResetError("reset")])), partial_of([paid, deep, DONE]) in (None, ("Transient", "g", 0.3, None, True))),
+      (("Transient", "g", 0.3, None, True),) * 3 + ("Transient: the reply could not be read: ConnectionResetError: reset", True))
+# After a line that cannot be read, the lines that follow are read for the ID and the cost alone, so the cost sent at
+# the end is kept, and the first failure is raised; an error line that follows decides (#5573 A2, GPT-6.1 Terra 2).
+bad = ev(id="g", choices=[{"delta": {"content": 5}}])
+check("the cost sent after a line that cannot be read is kept; the first failure is raised, or the error line that follows",
+      (partial_of([bad, ev(choices=[{"delta": {"content": "x"}}]), ev(usage={"cost": 0.3}), DONE]), stream_error_named([bad, ev(usage={"cost": 0.3}), DONE]),
+       partial_of([bad, ev(usage={"cost": 0.3}, error={"code": 402, "message": "credit"})]),
+       partial_of([ev(choices=[{"delta": {"content": "x" * 1_000_000}}])] * 3 + [ev(id="g", usage={"cost": 0.3}), DONE]),
+       partial_of([b"data: {not json\n\n", ev(id="g", usage={"cost": 0.3}), DONE])),
+      (("Transient", "g", 0.3, None, True), "Transient: the reply's content is not a str", ("Permanent", "g", 0.3, None, True),
+       ("Transient", "g", 0.3, None, True), ("Transient", "g", 0.3, None, True)))
+# The ID and the cost are kept apart from every cap, so no other field, of the same line or an earlier one, leaves them
+# out or keeps an earlier cost (#5573 A3, GPT-6.1 Terra 3 and Gemini 4 Neon 1).
+room = review.MAX_META_CHARS - 20
+def cost_after(*lines):
+    try: return parse(list(lines) + [DONE])["usage"].get("cost")
+    except (review.Permanent, review.Transient) as e: return (type(e).__name__, e.partial["gen"], e.partial["usage"].get("cost"))
+check("a model or a usage field that fills the cap never leaves out the cost, nor keeps an earlier one",
+      (cost_after(ev(id="g", model="m" * room, usage={"cost": 0.3}, error={"code": 402, "message": "credit"})),
+       cost_after(ev(id="g", usage={"prompt_tokens": 10, "extra": "x" * room}), ev(id="g", usage={"cost": 0.3}, error={"code": 402, "message": "credit"})),
+       cost_after(ev(id="g", usage={"cost": 0.1, "extra": "x" * room}), ev(usage={"cost": 0.12345}, error={"code": 502})),
+       cost_after(ev(id="g", provider="p" * room), ev(id="g", usage={"cost": 0.3}))),
+      (("Permanent", "g", 0.3), ("Permanent", "g", 0.3), ("Transient", "g", 0.12345), 0.3))
+check("an ID longer than its cap is refused", stream_error_named([ev(id="g" * (review.MAX_ID_CHARS + 1)), DONE]), f"Transient: the reply's id passes {review.MAX_ID_CHARS} characters")
+# The cost is a number of dollars: finite, zero or more, never true (#5573 A4, GPT-6.1 Terra 4).
+# Infinity and NaN are not JSON, so the event that carries one is refused as unreadable (#5575 A6, GPT-6.1 Terra 6).
+check("a cost that is negative, text, true, infinite, NaN or too large for a number is refused",
+      [stream_error_named([ev(usage={"cost": c}), DONE]) for c in (-1, "0.3", True)] + [stream_error_named([b'data: {"usage": {"cost": ' + c + b"}}\n\n", DONE]) for c in (b"Infinity", b"NaN", b"-Infinity", b"1" * 400)],
+      ["Transient: the reply's cost is not a number of dollars, zero or more"] * 3 + [f"Transient: an unreadable event in the reply: {c} is not JSON" for c in ("Infinity", "NaN", "-Infinity")]
+      + ["Transient: the reply's cost is not a number of dollars, zero or more"])
+check("a cost of zero, a whole number and a fraction are kept", [cost_after(ev(usage={"cost": c})) for c in (0, 2, 0.25)], [0, 2, 0.25])
+
+# The findings of #5573's conferences (7e19715488).
+# parse_stream reads the reply itself, each line with a limit, so a line longer than the cap is never held whole, and a
+# reply that fails on its first read is Transient too (#5573 A5, GPT-6.1 Terra 5, kept open; A1, GPT-6.1 Terra N1).
+huge = Lines([b"data: " + b"x" * (16 << 20)])
+check("a line of 16 MiB with no end is refused within its first 4 MiB and one read, and no read asks for more than READ_BYTES; a reply that fails on its first read is Transient",
+      (stream_error_named(huge), max(huge.asked), partial_of(Lines([ConnectionResetError("reset")])), stream_error_named(Lines([ConnectionResetError("reset")]))),
+      (f"Transient: a line of the reply passes {review.MAX_SSE_LINE} bytes", review.READ_BYTES, ("Transient", None, None, None, False),
+       "Transient: the reply could not be read: ConnectionResetError: reset"))
+# A cost that is not a number of dollars is never kept, and the other fields of its usage still go with the error
+# (#5573 A7, GPT-6.1 Terra N10).
+e = error_with([ev(id="g", usage={"cost": -1, "prompt_tokens": 123, "completion_tokens": 45}, error={"code": 402, "message": "credit"})])
+check("a 402 line with a negative cost keeps its token counts, not the cost", (type(e).__name__, e.partial["usage"]), ("Permanent", {"prompt_tokens": 123, "completion_tokens": 45}))
+# The findings of #5573's last conferences (c40b5d83b2).
+# Each other field of the usage is kept if it fits, whatever failed before it, and the first failure is raised once all
+# were tried (#5573 A8 and A9, GPT-6.1 Terra N20 and N21).
+over = "x" * (review.MAX_META_CHARS + 1)
+e3 = error_with([ev(id="g", usage={"cost": -1, "big": over, "prompt_tokens": 123}, error={"code": 402, "message": "credit"})])
+check("with a bad cost and a field over the cap before the token count, the count is kept and the first failure, the cost's, is raised",
+      (type(e3).__name__, e3.partial["usage"], stream_error_named([ev(usage={"cost": -1, "big": over, "prompt_tokens": 123}), DONE]),
+       stream_error_named([ev(usage={"big": over, "prompt_tokens": 123, "cost": 0.3}), DONE]), partial_of([ev(id="g", usage={"big": over, "prompt_tokens": 123, "cost": 0.3}), DONE])),
+      ("Permanent", {"prompt_tokens": 123}, "Transient: the reply's cost is not a number of dollars, zero or more",
+       f"Transient: the reply's model, provider, finish and usage pass {review.MAX_META_CHARS} characters", ("Transient", "g", 0.3, None, True)))
+# The findings of #5574's full reviews (82d82639b3).
+# One choice is asked: a reply with another choice is refused, never mixed into the first's text (#5574 A1, GPT-6.1
+# Terra 1).
+two = [ev(id="g", choices=[{"index": 0, "delta": {"content": "VEREDITO: CHA"}}]), ev(id="g", choices=[{"index": 1, "delta": {"content": "NGES"}}]),
+       ev(id="g", choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}], usage={"cost": 0.2}), DONE]
+check("a reply with a choice other than the first is refused, with the cost already read; the first choice, by its index or with none, is read",
+      (partial_of(two), stream_error_named(two), [stream_error_named([ev(choices=[{"index": i, "delta": {"content": "x"}}]), DONE]) for i in (True, "0", [0])],
+       parse([ev(choices=[{"index": 0, "delta": {"content": "o"}}]), ev(choices=[{"delta": {"content": "k"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["text"]),
+      (("Transient", "g", 0.2, None, True), "Transient: a choice of the reply has an index other than 0, and only one choice is asked",
+       ["Transient: a choice of the reply has an index other than 0, and only one choice is asked"] * 3, "ok"))
+# The data lines of one event are joined and read as one JSON object at the blank line that ends it, as the event
+# stream defines it (#5574 A2, GPT-6.1 Terra 2).
+split = [b'data: {"id": "g", "usage":\n', b': a comment inside the event\n', b'data: {"cost": 0.25}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n', b"\n", DONE]
+r = parse(split)
+check("an event whose JSON spans two data lines is read whole, with its ID and cost; a comment line inside it does not end it",
+      (r["text"], r["gen"], r["usage"], r["finish"]), ("ok", "g", {"cost": 0.25}, "stop"))
+check("an event not ended by its empty line is read at the end of the reply, so its cost is kept; a [DONE] data line with no empty line before it joins that event, as the event stream defines",
+      (partial_of([b'data: {"id": "g", "usage": {"cost": 0.1}}\n']), stream_error([b'data: {"id": "g", "usage": {"cost": 0.1}, "choices": [{"delta": {"content": "ok"}}]}\n', DONE])),
+      (("Transient", "g", 0.1, None, True), "Transient"))
+check("the data of one event is bounded, however many lines it spans; a line that is not UTF-8 spoils its event, and the next event is read",
+      (stream_error_named([b"data: " + b"x" * (1 << 20) + b"\n"] * 5 + [b"\n", DONE]),
+       partial_of([b'data: {"choices": [{"delta": {"content": "\xff"}}]}\n', b'data: {"id": "x"}\n', b"\n", ev(id="g", usage={"cost": 0.3}), DONE])),
+      (f"Transient: an event of the reply passes {review.MAX_SSE_LINE} bytes", ("Transient", "g", 0.3, None, True)))
+# A reply that carries its reasoning as text, in "reasoning", is refused too until the reasoning is read (#5574 A3,
+# GPT-6.1 Terra 3).
+check("a reply that carries reasoning as text is refused",
+      stream_error_named([ev(choices=[{"delta": {"content": "ok", "reasoning": "thinking"}}]), DONE]), "Transient: the reply carries reasoning, which this version does not read yet")
+# A character that JSON escapes as two halves (a surrogate pair) is made whole when its halves come in different pieces;
+# half of a character alone is refused, never read (#5574 A4, GPT-6.1 Terra 4).
+emoji = [b'data: {"id": "g", "choices": [{"delta": {"content": "a\\ud83d"}}]}\n\n', b'data: {"choices": [{"delta": {"content": "\\ude00b"}}]}\n\n',
+         ev(choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0.1}), DONE]
+r = parse(emoji)
+check("an emoji whose halves come in two pieces is one character, written in UTF-8; half of one alone is refused, with the cost",
+      (r["text"], r["text"].encode("utf-8"), partial_of([b'data: {"id": "g", "choices": [{"delta": {"content": "a\\ud83d"}}]}\n\n', ev(usage={"cost": 0.1}), DONE]),
+       stream_error_named([b'data: {"id": "g\\udc00", "choices": [{"delta": {"content": "a"}}]}\n\n', DONE])),
+      ("a\U0001F600b", "a\U0001F600b".encode("utf-8"), ("Transient", "g", 0.1, None, True), "Transient: the reply's id carries half of a character, which is not valid Unicode"))
+# The findings of #5574's first conferences (a84ff6aa97).
+# Two choices in one line, with the index 0 or none, are refused too (#5574 A1, GPT-6.1 Terra 1, kept open).
+check("two choices in one line, by the index 0 or with none, are refused, with the cost already read",
+      ([partial_of([ev(id="g", usage={"cost": 0.2}), ev(choices=[{"index": i, "delta": {"content": "VEREDITO: CHA"}}, {"index": i, "delta": {"content": "NGES"}}]), DONE]) for i in (0, None)],
+       stream_error_named([ev(choices=[{"delta": {"content": "a"}}, {"delta": {"content": "b"}}]), DONE])),
+      ([("Transient", "g", 0.2, None, True)] * 2, "Transient: the reply carries more than one choice, and only one is asked"))
+# Only an empty line ends an event: a line of spaces is another field, and a line may end with "\r\n" (#5574 A2,
+# GPT-6.1 Terra 2, kept open).
+r = parse([b'data: {"id": "g", "usage":\n', b"   \n", b'data: {"cost": 0.25}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n', b"\n", DONE])
+crlf = parse([b'data: {"id": "g", "choices": [{"delta": {"content": "o"}}]}\r\n', b"\r\n", b'data: {"usage": {"cost": 0.1}, "choices": [{"delta": {"content": "k"}, "finish_reason": "stop"}]}\r\n', b"\r\n", b"data: [DONE]\r\n", b"\r\n"])
+check("a line of spaces does not end an event; lines that end with \\r\\n are read as lines that end with \\n",
+      ((r["text"], r["gen"], r["usage"]), (crlf["text"], crlf["gen"], crlf["usage"])), (("ok", "g", {"cost": 0.25}), ("ok", "g", {"cost": 0.1})))
+# When the reading ends before the event gathered was ended, that event is read whole (its text, model and cost too; the
+# test of #5574 A8 below checks them), and an error it sends decides (#5574 A5, GPT-6.1 Terra N3).
+pending = b'data: {"id": "g", "usage": {"cost": 0.25}, "choices": [{"delta": {"content": "x"}}]}\n'
+check("a drop, a line over the cap or the end of the reply before an event's empty line keeps its ID and cost; its 402 decides",
+      ([partial_of([pending, end]) for end in (review.Transient("the connection dropped"), ConnectionResetError("reset"), b"data: " + b"x" * review.MAX_SSE_LINE + b"\n")],
+       stream_error_named([pending, review.Transient("the connection dropped")]), stream_error_named([pending]),
+       partial_of([b'data: {"id": "g", "usage": {"cost": 0.25}, "error": {"code": 402, "message": "credit"}}\n', review.Transient("dropped")])),
+      ([("Transient", "g", 0.25, None, True)] * 3, "Transient: the connection dropped", "Transient: the reply ended before its [DONE]", ("Permanent", "g", 0.25, None, True)))
+# The data of an event is counted in bytes, with the "\n" that joins its lines and no other (#5574 A6, GPT-6.1 Terra N4 =
+# Gemini 4 Neon N2).
+emoji4 = "\U0001F600" * 300_000
+half = review.MAX_SSE_LINE // 2
+head = '{"id": "g", "usage": {"cost": 0.1}, "x": "'
+tail = '"y": "'
+exact = [b"data: " + (head + "a" * (half - len(head) - 2) + '",').encode() + b"\n", b"data: " + (tail + "a" * (review.MAX_SSE_LINE - half - 1 - len(tail) - 2) + '"}').encode() + b"\n", b"\n", DONE]
+check("an event over 4 MiB in bytes but not in characters is refused; one of exactly 4 MiB of data, in two lines, is read",
+      (stream_error_named([b"data: " + (b"{" if k == 0 else b"") + f'"a{k}": "{emoji4}"'.encode() + (b"}" if k == 3 else b",") + b"\n" for k in range(4)] + [b"\n", DONE]),
+       parse(exact)["usage"], sum(len(x) for x in exact[:2]) - 2 * len(b"data: \n") + 1),
+      (f"Transient: an event of the reply passes {review.MAX_SSE_LINE} bytes", {"cost": 0.1}, review.MAX_SSE_LINE))
+# A line that is not UTF-8 spoils its whole event: the rest of it, up to its empty line, is never read (#5574 A7,
+# GPT-6.1 Terra N5 = Gemini 4 Neon N1).
+bad_line = b'data: {"choices": [{"delta": {"content": "\xff"}}]}\n'
+check("the lines after a line that is not UTF-8, in the same event, are not read: neither their ID and cost nor their 402",
+      (partial_of([bad_line, b'data: {"id": "spoiled", "usage": {"cost": 0.99}}\n', b"\n", ev(usage={"cost": 0.3}), DONE]),
+       partial_of([bad_line, b'data: {"error": {"code": 402, "message": "from spoiled"}}\n', b"\n", ev(id="g", usage={"cost": 0.3}), DONE]),
+       partial_of([bad_line, b'data: {"id": "spoiled", "usage": {"cost": 0.99}}\n'])),
+      (("Transient", None, 0.3, None, True), ("Transient", "g", 0.3, None, True), ("Transient", None, None, None, False)))
+check("what was gathered of an event before a line that is not UTF-8, or before its data passed the cap, keeps its ID and cost",
+      [partial_of([pending, spoiler, b"\n", ev(choices=[{"delta": {"content": "x"}}]), DONE]) for spoiler in (bad_line, b"data: " + b"x" * (review.MAX_SSE_LINE - 10) + b"\n")],
+      [("Transient", "g", 0.25, None, True)] * 2)
+# An event whose data lines are all empty carries nothing and is not read, as the event stream defines it.
+check("an event whose data is empty is not read; two empty data lines are data (one \\n) and, not being JSON, are refused; data of spaces too",
+      (parse([b"data:\n", b"\n"] + sse(text="ok"))["text"], parse([b"data: \n", b"event: x\n", b"\n"] + sse(text="ok"))["text"],
+       stream_error([b"data:\n", b"data:\n", b"\n"] + sse(text="ok")), stream_error([b"data:   \n", b"\n"] + sse(text="ok"))),
+      ("ok", "ok", "Transient", "Transient"))
+# The findings of #5574's second conferences (b53768ea21), and the reading of the event stream line by line as it is
+# defined (#5574 A7 to A12, GPT-6.1 Terra).
+# A [DONE] inside a spoiled event is skipped with the rest of it (#5574 A7).
+check("a [DONE] in an event spoiled by a line that is not UTF-8 is skipped, and the next event is read",
+      partial_of([bad_line, b"data: [DONE]\n", b"\n", ev(id="g", usage={"cost": 0.3}), DONE]), ("Transient", "g", 0.3, None, True))
+# The event the reading ended in is read whole: its text, model, provider, finish and usage are kept, and what ended the
+# reading is the error (#5574 A8).
+e = error_with([b'data: {"id": "g", "model": "m", "provider": "P", "usage": {"prompt_tokens": 7, "cost": 0.1}, "choices": [{"delta": {"content": "hi"}, "finish_reason": "length"}]}\n'])
+e2 = error_with([b'data: {"id": "g", "model": ["bad"], "usage": {"cost": 0.1}}\n', review.Transient("the connection dropped")])
+check("at the end of the reply, the event not yet ended keeps everything it carries; a field of it that cannot be read never replaces the error that ended the reading",
+      ((str(e), e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), (str(e2), e2.partial["usage"])),
+      (("the reply ended before its [DONE]", "hi", "m", "P", "length", {"prompt_tokens": 7, "cost": 0.1}), ("the connection dropped", {"cost": 0.1})))
+# The start of a spoiled event is read for its ID and cost alone, and its error never ends the reading (#5574 A9).
+check("a 402 at the start of an event spoiled by a line that is not UTF-8 does not end the reading: the next event's ID and cost are kept",
+      partial_of([b'data: {"id": "g1", "error": {"code": 402, "message": "credit"}}\n', bad_line, b"\n", ev(id="g2", usage={"cost": 0.3}), DONE]),
+      ("Transient", "g2", 0.3, None, True))
+# Only the one space after "data:" is dropped: data of spaces is data (#5574 A10, in the test of empty data above), and
+# spaces count toward the cap of an event (#5574 A12).
+check("spaces count toward the cap of an event",
+      stream_error_named([b"data: " + b" " * (3 << 20) + b"\n", b"data: " + b" " * (2 << 20) + b"{}\n", b"\n", DONE]), f"Transient: an event of the reply passes {review.MAX_SSE_LINE} bytes")
+# A line ends with "\r\n", "\n" or "\r" (#5574 A11); a field named data with no colon is a data line with an empty
+# value; the byte order mark that may begin the stream is dropped.
+r = parse([b'\xef\xbb\xbfdata: {"id": "g", "choices": [{"delta": {"content": "o"}}]}\r\rdata: {"usage": {"cost": 0.1},\r', b"data\n",
+           b'data: "choices": [{"delta": {"content": "k"}, "finish_reason": "stop"}]}\r\n', b"\r\n", b"data: [DONE]\r\r"])
+check("lines that end with \\r alone are lines; a data field with no colon adds an empty line to the data; the byte order mark is dropped",
+      (r["text"], r["gen"], r["usage"], r["finish"], r["odd"]), ("ok", "g", {"cost": 0.1}, "stop", None))
+check("in one read whose lines end with \\r, a line that is not UTF-8 spoils only its own event",
+      partial_of([b'data: {"choices": [{"delta": {"content": "\xff"}}]}\r\rdata: {"id": "g", "usage": {"cost": 0.3}}\r\r', DONE]), ("Transient", "g", 0.3, None, True))
+# The findings of #5575's full reviews (a678f92fad).
+# A [DONE] not yet ended by its empty line ends the reply only at the end of the stream: a cap, a failure of the reply or
+# more data after its line is no end of the reply (#5575 A1, GPT-6.1 Terra 1 = Gemini 4 Neon 1).
+done_line = b"data: [DONE]\n"
+said = [ev(id="g", usage={"cost": 0.2}, choices=[{"delta": {"content": "partial"}}])]
+check("a [DONE] whose event goes on past a cap, the stream's cap or a failure is no end of the reply; at the end of the stream it is",
+      ([partial_of(said + [done_line, end]) for end in (b"data: " + b"x" * review.MAX_SSE_LINE + b"\n", ConnectionResetError("reset"), review.Permanent("gone"))],
+       stream_error(said + [done_line, b"data: x\n", b"\n"]), parse(said + [done_line])["text"]),
+      ([("Transient", "g", 0.2, None, True), ("Transient", "g", 0.2, None, True), ("Permanent", "g", 0.2, None, True)], "Transient", "partial"))
+big = review.MAX_STREAM_BYTES - 200
+check("a [DONE] whose event goes past the cap on all the lines is no end of the reply",
+      partial_of(said + [b": " + b"p" * (review.MAX_SSE_LINE - 10) + b"\n"] * (big // review.MAX_SSE_LINE) + [b": " + b"p" * (big % review.MAX_SSE_LINE) + b"\n", done_line, b"data: " + b"y" * 400 + b"\n"]),
+      ("Transient", "g", 0.2, None, True))
+# An error event decides, but the reading goes on: the cost sent after it is kept (#5575 A2, GPT-6.1 Terra 2).
+check("the cost sent after an error event is kept, and the error decides: at the [DONE], at the end of the stream and at a failure",
+      ([partial_of([ev(id="g", error={"code": 402, "message": "credit"}), ev(usage={"cost": 0.3}), end]) for end in (DONE, b"", review.Transient("dropped"))],
+       stream_error_named([ev(id="g", error={"code": 402, "message": "credit"}), ev(error={"code": 500, "message": "later"}), DONE])),
+      ([("Permanent", "g", 0.3, None, True)] * 3, 'Permanent: API error in the stream: {"code": 402, "message": "credit"}'))
+check("after an error event, the events that follow are read for their ID and cost alone: their text and their own failures are not kept",
+      (lambda e: (e.partial["text"], type(e).__name__))(error_with([ev(error={"code": 402, "message": "credit"}), ev(id="g" * (review.MAX_ID_CHARS + 1), choices=[{"delta": {"content": "late"}}]), DONE])),
+      ("", "Permanent"))
+# An error event after a failure is read whole: the model, the provider and how the reply finished it brings are kept
+# (#5575 A4, GPT-6.1 Terra 4).
+e = error_with([b"data: {broken}\n\n", ev(id="g", model="m", provider="P", usage={"cost": 0.4}, error={"code": 402, "message": "credit"}, choices=[{"delta": {}, "finish_reason": "error"}]), DONE])
+check("an error event after an unreadable event is read whole, and its error decides",
+      (type(e).__name__, e.partial["gen"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), ("Permanent", "g", "m", "P", "error", {"cost": 0.4}))
+# Each field is checked whole when it arrives: an ID with half of a character is refused, even if a later one would
+# replace it; what goes with an error is always valid Unicode (#5575 A5, GPT-6.1 Terra 5).
+e = error_with([b'data: {"id": "g\\ud800", "usage": {"cost": 0.1}}\n\n', ev(id="g2", choices=[{"delta": {"content": "ok"}, "finish_reason": "stop"}]), DONE])
+e3 = error_with([b'data: {"id": "g", "model": "m\\udc00", "usage": {"cost": 0.1, "note": "n\\ud800"}, "choices": [{"delta": {"content": "a\\ud83d"}}]}\n\n', DONE])
+check("an ID with half of a character is refused when it arrives; the model, a usage field and the text that carry one go with the error as valid Unicode",
+      ((type(e).__name__, str(e), e.partial["gen"]), (e3.partial["gen"], e3.partial["served"], e3.partial["usage"], e3.partial["text"], e3.partial["text"].encode("utf-8"))),
+      (("Transient", "the reply's id carries half of a character, which is not valid Unicode", "g2"), ("g", None, {"cost": 0.1}, "a\ufffd", "a\ufffd".encode("utf-8"))))
+# NaN and Infinity are not JSON: an event that carries one, in any field, is refused (#5575 A6, GPT-6.1 Terra 6).
+check("NaN and Infinity are refused in any field, the usage's tokens included",
+      [stream_error_named([b'data: {"id": "g", "usage": {"prompt_tokens": ' + c + b', "cost": 0.1}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\n', DONE]) for c in (b"NaN", b"Infinity")],
+      [f"Transient: an unreadable event in the reply: {c} is not JSON" for c in ("NaN", "Infinity")])
+# The findings of #5575's first conferences (530d9876a8).
+# The lines are split by "\r\n", "\n" and "\r" as they arrive, so lines that end with "\r" alone, many of them, are read
+# with their ID and cost, and the reading never waits past the [DONE] (#5575 A3, GPT-6.1 Terra 3, kept open).
+cr_lines = [ev(id="g", usage={"cost": 0.25}).replace(b"\n", b"\r")] + [b": " + b"k" * 100 + b"\r"] * 45_000 + [b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\r\rdata: [DONE]\r\r']
+check("more than 4 MiB of lines that end with \\r alone are read whole, with the ID and the cost, arriving line by line or all at once",
+      [(lambda r: (r["text"], r["gen"], r["usage"]))(parse(reply)) for reply in (Lines(cr_lines), Lines([b"".join(cr_lines)]))], [("ok", "g", {"cost": 0.25})] * 2)
+waits = Lines(sse(text="ok") [:-1] + [b"data: [DONE]\r\r", AssertionError("read after the [DONE]")])
+check("read1 is asked for at most READ_BYTES, and the reading stops at a [DONE] whose lines end with \\r, without another read",
+      (parse(waits)["text"], max(waits.asked), waits.closed), ("ok", review.READ_BYTES, True))
+check("a \\r that ends one read and a \\n that begins the next are one line end, not an empty line between them",
+      (lambda r: (r["text"], r["usage"]))(parse(Lines([b'data: {"id": "g", "usage":\r', b'\ndata: {"cost": 0.2}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\r', b"\n\r", b"\ndata: [DONE]\r", b"\n\r\n"]))),
+      ("ok", {"cost": 0.2}))
+huge1 = Lines([b"data: " + b"x" * (16 << 20)])
+check("by read1, a line of 16 MiB with no end is refused within its first 4 MiB and one read, as is all that passes 32 MiB",
+      (stream_error_named(huge1), len(huge1.items[0]) >= (16 << 20) - review.MAX_SSE_LINE - review.READ_BYTES,
+       stream_error_named(Lines([b": " + b"p" * 1000 + b"\n"] * (review.MAX_STREAM_BYTES // 1003 + 1) + [DONE]))),
+      (f"Transient: a line of the reply passes {review.MAX_SSE_LINE} bytes", True, f"Transient: the lines of the reply pass {review.MAX_STREAM_BYTES} bytes"))
+# A "\r" that ends the reply ends its last line, as the event stream defines it (#5575 N1 of Gemini 4 Neon's
+# conference, given as created by the correction).
+check("a \\r that ends the reply ends its last line: a [DONE] there ends the reply, and another event is read before the end is raised",
+      (parse(said + [b"data: [DONE]\r"])["text"], partial_of([b'data: {"id": "g", "usage": {"cost": 0.1}, "choices": [{"delta": {"content": "x"}}]}\r'])),
+      ("partial", ("Transient", "g", 0.1, None, True)))
+# Only the first error event is read whole: every event after it, another error event too, is read for its ID and cost
+# alone (#5575 N3 of GPT-6.1 Terra's conference = N2 of Gemini 4 Neon's).
+e = error_with([ev(id="g", model="m1", provider="P1", error={"code": 402, "message": "credit"}, choices=[{"delta": {"content": "before"}, "finish_reason": "error"}]),
+                ev(model="m2", provider="P2", usage={"cost": 0.3, "extra": 9}, error={"code": 500, "message": "later"}, choices=[{"delta": {"content": " AFTER"}, "finish_reason": "stop"}]), DONE])
+check("a second error event is read for its ID and cost alone: its text, model, provider, finish and other usage are not kept, and the first error decides",
+      (type(e).__name__, e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), ("Permanent", "before", "m1", "P1", "error", {"cost": 0.3}))
+# The name of a usage field is checked too, and the error never carries half of a character, in its message or in what
+# goes with it (#5575 A5, GPT-6.1 Terra 5, kept open; N4 of its conference = N3 of Gemini 4 Neon's).
+def utf8(e): return json.dumps({"message": str(e), "partial": e.partial}, ensure_ascii=False).encode("utf-8") is not None
+bad_keys = [b'"bad\\ud800": 1', b'"bad\\ud800": "v\\ud800"', b'"prompt_tokens_details": {"cached\\udc00": 1}']
+check("a usage field whose name, or the name of a field inside it, carries half of a character is refused; the message and what goes with the error are UTF-8",
+      [(lambda e: (type(e).__name__, e.partial["usage"], utf8(e)))(error_with([b'data: {"id": "g", "usage": {' + k + b', "cost": 0.1}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\n', DONE])) for k in bad_keys],
+      [("Transient", {"cost": 0.1}, True)] * 3)
+# The findings of #5575's second conferences (4d33f35cba).
+# Only read1 is used, so the reading never waits past the [DONE] (#5575 A3, GPT-6.1 Terra 3, kept open).
+class OnlyReadline:
+    def readline(self, limit): raise AssertionError("readline is never used")
+    def close(self): pass
+def plain_error(reply):
+    try: review.parse_stream(reply); return None
+    except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"
+check("a reply without read1 is refused, never read with readline", plain_error(OnlyReadline()), "Transient: the reply cannot be read: it has no read1")
+# What had arrived of the line a failure cut joins its event, so the ID and the cost it carries are kept; a line cut
+# inside its JSON is unreadable, and the failure decides (#5575 A11, GPT-6.1 Terra N5).
+whole_line = b'data: {"id": "g", "usage": {"cost": 0.25}, "choices": [{"delta": {"content": "x"}}]}'
+check("a failure that cuts a line keeps the ID and the cost that had arrived of it; a cut that is not UTF-8, not data, or past the data cap is not read, and the failure decides",
+      ([partial_of(Lines([whole_line, end])) for end in (ConnectionResetError("reset"), review.Permanent("gone"))],
+       stream_error_named(Lines([whole_line, ConnectionResetError("reset")])),
+       partial_of(Lines([b'data: {"id": "g", "usage": {"cost": 0.25}, "x": "\xff"}', ConnectionResetError("reset")])),
+       partial_of(Lines([b'event: {"id": "g", "usage": {"cost": 0.25}}', ConnectionResetError("reset")])),
+       partial_of(Lines([b"data: " + b"y" * (review.MAX_SSE_LINE - 100) + b"\n", b'data: {"id": "g", "usage": {"cost": 0.25}}', ConnectionResetError("reset")])),
+       partial_of(Lines([b'data: {"id": "g", "usage": {"cost": 0.2', ConnectionResetError("reset")]))),
+      ([("Transient", "g", 0.25, None, True), ("Permanent", "g", 0.25, None, True)], "Transient: the reply could not be read: ConnectionResetError: reset",
+       ("Transient", None, None, None, False), ("Transient", None, None, None, False), ("Transient", None, None, None, False), ("Transient", None, None, None, False)))
+# All the lines are counted one at a time, so what fits in the cap is read, and the bytes after the [DONE] are never
+# counted (#5575 A12, GPT-6.1 Terra N6 = Gemini 4 Neon N4).
+fill = review.MAX_STREAM_BYTES - 300
+pad = [b": " + b"p" * (review.MAX_SSE_LINE - 3) + b"\n"] * (fill // review.MAX_SSE_LINE) + [b": " + b"p" * (fill % review.MAX_SSE_LINE - 3) + b"\n"]
+paid402 = ev(id="g", usage={"cost": 0.25}, error={"code": 402, "message": "credit"})
+small = ev(id="g", usage={"cost": 0.25}, choices=[{"delta": {"content": "ok"}, "finish_reason": "stop"}])
+check("the lines are counted one at a time: an event, or a [DONE], that fits in the cap is read although the bytes after it in the same read pass it",
+      (sum(map(len, pad)), partial_of(pad + [paid402 + b": " + b"z" * 1000 + b"\n"]), parse(pad[:-1] + [pad[-1][:-120] + b"\n", small + DONE + b"x" * 1000])["text"],
+       stream_error_named(pad + [b": " + b"z" * 400 + b"\n", DONE])),
+      (fill, ("Permanent", "g", 0.25, None, True), "ok", f"Transient: the lines of the reply pass {review.MAX_STREAM_BYTES} bytes"))
+# The message of a failure of the reading is always valid Unicode (#5575 A13, GPT-6.1 Terra N7).
+e = error_with(Lines([OSError("bad \ud800 path")]))
+check("the message of a failure of the reading writes half of a character as its escape",
+      (str(e), str(e).encode("utf-8") is not None), ("the reply could not be read: OSError: bad \\ud800 path", True))
+# The findings of #5576's full reviews (f3055eac73).
+# Only [DONE], with or without spaces around it, ends the reply: data with another line, even an empty one, is another
+# event, refused, and the reading goes on to the real end, keeping the cost (#5576 A1, GPT-6.1 Terra 1).
+ready = ev(id="g", choices=[{"delta": {"content": "VEREDITO: READY"}, "finish_reason": "stop"}])
+check("[DONE] joined with an empty data line, before or after it, does not end the reply: it is refused, and the cost sent after it is kept",
+      [partial_of([ready, x, ev(usage={"cost": 0.42}), DONE]) for x in (b"data: [DONE]\ndata:\n\n", b"data:\ndata: [DONE]\n\n")], [("Transient", "g", 0.42, "stop", True)] * 2)
+# A number with a fraction or an exponent is read only when a float holds it exactly (#5576 A2, GPT-6.1 Terra 2, kept
+# open in the conference with 3e-324 and 9007199254740993.0), and only the field that carries one that is not is
+# refused: the event is still read, so its ID, its cost and its error are kept (#5576 A5, GPT-6.1 Terra N10).
+def cost_of(text): return cost_after(b'data: {"usage": {"cost": ' + text + b'}}\n\n')
+check("a cost that no float holds exactly (too small, losing its sign; too large; below the normal range; or with more digits than a float keeps) is refused",
+      [stream_error_named([b'data: {"usage": {"cost": ' + c + b'}}\n\n', DONE]) for c in (b"-1e-400", b"1e-400", b"1e400", b"3e-324", b"0.10000000000000000555", b"1e-99999999999999999999")],
+      [f"Transient: the reply's cost {c} is a number no float holds exactly" for c in ("-1e-400", "1e-400", "1e400", "3e-324", "0.10000000000000000555", "1e-99999999999999999999")])
+check("a number that no float holds exactly in another field of the usage is refused, and the ID and the cost of its event are kept",
+      [partial_of([b'data: {"id": "g", "usage": {"prompt_tokens": ' + c + b', "cost": 0.42}}\n\n', DONE]) for c in (b"1e400", b"9007199254740993.0", b"[1e400]")]
+      + [stream_error_named([b'data: {"usage": {"prompt_tokens": 9007199254740993.0, "cost": 0.42}}\n\n', DONE])],
+      [("Transient", "g", 0.42, None, True)] * 3 + ["Transient: the reply carries the number 9007199254740993.0, which no float holds exactly"])
+check("an error event with such a number in another field keeps its error, which decides, and its ID and cost",
+      (partial_of([b'data: {"id": "g", "usage": {"prompt_tokens": 1e400, "cost": 0.42}, "error": {"code": 402, "message": "credit", "x": 1e400}}\n\n', DONE]),
+       stream_error_named([b'data: {"error": {"code": 402, "x": 1e400}}\n\n', DONE])),
+      (("Permanent", "g", 0.42, None, True), 'Permanent: API error in the stream: {"code": 402, "x": "1e400"}'))
+check("a number a float holds exactly is read: zero written in any way, a small one, a large one and one with seventeen digits",
+      [cost_of(c) for c in (b"0.0", b"0e5", b"-0.0", b"1e-300", b"1e300", b"0.29693797499999997", b"1.50")], [0.0, 0.0, -0.0, 1e-300, 1e300, 0.29693797499999997, 1.5])
+# The message of a name with half of a character stays short, whatever the name's length (#5576 A3, Gemini 4 Neon 1).
+e = error_with([b'data: {"id": "g", "usage": {"' + "\u00e9".encode() * 1_000_000 + b'\\ud800": 1, "cost": 0.1}}\n\n', DONE])
+check("the message of a usage field's name with half of a character holds at most its first 100 characters",
+      (type(e).__name__, len(str(e)) < 800, e.partial["usage"]), ("Transient", True, {"cost": 0.1}))
+# A line cut by a failure joins its event, which is read as at the end of the reading: a JSON cut inside is unreadable,
+# and the failure decides; a JSON that had all arrived is read whole, and an error it sends decides (#5576 A4, Gemini
+# 4 Neon 2).
+cut_whole = b'data: {"id": "g", "model": "m", "provider": "P", "usage": {"cost": 0.25, "prompt_tokens": 10}, "choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]'
+e = error_with(Lines([cut_whole + b"}", ConnectionResetError("reset")]))
+e2 = error_with(Lines([cut_whole + b', "error": {"code": 402, "message": "credit"}}', ConnectionResetError("reset")]))
+check("a cut line whose JSON had all arrived is read whole, and the failure decides; one that sends an error, the error decides",
+      ((str(e), e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), (type(e2).__name__, e2.partial["usage"])),
+      (("the reply could not be read: ConnectionResetError: reset", "hi", "m", "P", "stop", {"cost": 0.25, "prompt_tokens": 10}), ("Permanent", {"cost": 0.25, "prompt_tokens": 10})))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

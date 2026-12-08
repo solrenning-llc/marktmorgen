@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""The read-only copies, the diff and the read tools of the outside review by API (AGENTS.md, rule RA (c)).
+"""The read-only copies, the diff, the read tools, the requests and the reading of the API's reply of the outside review
+by API (AGENTS.md, rule RA (c)).
 
-For now this file holds only what the reviewer is given to read: make_trees writes trees/head and trees/base from each
-commit's tree (git ls-tree and git cat-file: no .git, no history, no export attributes), make_diff gives the PR's diff,
-Tools gives the three read tools over the copies (read_file, search and list_dir), and full_request and
-conference_request make the requests, whose answers full_check and conf_check read. The API call and the run come in the
-next PR, in this same file. README.md lists what these parts guarantee and what they do not.
+For now this file holds what the reviewer is given to read and how the reply of one call to the API is read: make_trees
+writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history, no export
+attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
+list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
+parse_stream reads the text and the cost of the streamed reply of one call to the API. Reading its tool calls and
+reasoning, sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in
+this same file. README.md lists what these parts guarantee and what
+they do not.
 """
-import codecs, hashlib, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -924,3 +928,449 @@ def again(fmt, first):
     return (f"Sua resposta não está no formato pedido: {WRONG[fmt]}. Envie a resposta inteira de novo (os itens 1 a 4 e o "
             f"fecho), começando exatamente pela linha \"{first}\" e terminando pelas cinco linhas do fecho. Só a resposta que "
             "você enviar agora será lida.")
+
+
+# 4. The streamed reply of one call to the API (RA (c)), read piece by piece.
+MAX_SSE_LINE = 4 << 20           # one line of the API's event stream, and the data of one event
+MAX_STREAM_BYTES = 32 << 20      # all the lines of one reply, as they arrive
+MAX_REPLY_CHARS = 2_000_000      # what is kept of the text of one reply
+MAX_META_CHARS = 1 << 16         # kept apart: the model, the provider, how it finished and the usage other than the cost
+READ_BYTES = 1 << 16            # what one read asks for, of what has already arrived
+MAX_ID_CHARS = 1000              # the call's ID, kept apart too, as the cost is: neither is ever left out for room
+
+
+class Permanent(Exception):
+    """An API error that the same call would only repeat (a refused key, no credit, a bad request): the run stops."""
+
+
+class Transient(Exception):
+    """A refused or dropped call that may pass a little later (429, 5xx, a cut connection, an unreadable line)."""
+
+
+def permanent(code):
+    """An HTTP code that the same call would only repeat: a 4xx other than 408 and 429. Every other code may pass later."""
+    return type(code) is int and 400 <= code < 500 and code not in (408, 429)
+
+
+def parse_stream(reply):
+    """One streamed reply of the API, read from reply (the HTTP reply, whose read1(n) gives what has already arrived),
+    its lines split as they arrive (stream_lines), so no more than MAX_SSE_LINE bytes and one read is ever held of one
+    line: a line longer than MAX_SSE_LINE is refused there, never read further. The reply is read as the event stream
+    defines it (read_stream): an event's data lines are joined and read as one JSON object at the empty line that ends
+    it. Returns the text, the usage, the model and provider that served it, the generation ID and how it finished; tool
+    calls and reasoning (its blocks or its text) are read in the next PRs, and a reply that carries one is refused until
+    then. An error in the stream is Permanent when the same call would only repeat it (a 4xx other than 408 and 429) and
+    Transient otherwise; an event that cannot be read, a failure of the reply itself (a dropped connection) and a stream
+    that ends before its [DONE] are Transient too. The error carries what had arrived (partial), so the cost and the
+    generation ID of a call that did reach the model are never lost: after an event that cannot be read, the events that
+    follow are still read for the ID and the cost alone, up to the [DONE], and only then is the first failure raised;
+    the first error event decides instead, and the reading goes on after it in the same way, so a cost sent after it is
+    kept. reached says whether the model was reached: an event brought an ID, a usage or a choice (an error event alone
+    does not). Reading stops at the [DONE], and the reply is closed (when it can be) however the reading ends."""
+    r = {"text": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
+    try:
+        read_stream(reply, r)
+        whole_unicode(r)
+    except (Permanent, Transient) as e:
+        # What goes with an error is always valid Unicode: half of a character left in its text (it could not be
+        # written) is shown as U+FFFD there. That text is never an answer.
+        r["text"] = "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in r["text"])
+        e.partial = r
+        raise
+    finally:
+        # Closing what is left of the reply cannot change what was read, nor the error the reading ended with: a failure
+        # to close it is not an error of the call, whatever error the reply raises for it.
+        close = getattr(reply, "close", None)
+        try:
+            if close: close()
+        except Exception: pass
+    return r
+
+
+def joined(parts):
+    """The pieces of a text joined once, with a character the API escaped as two halves (a surrogate pair, as JSON writes
+    an emoji) made whole again when its halves came in different pieces."""
+    return "".join(parts).encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
+
+
+def whole_unicode(r):
+    """A reply whose text keeps half of a character (a lone surrogate, which JSON can carry and UTF-8 cannot), once its
+    pieces are joined, is refused: it could not be written, published or hashed."""
+    try: r["text"].encode("utf-8")
+    except UnicodeEncodeError: raise Transient("the reply's text carries half of a character, which is not valid Unicode") from None
+
+
+def whole(v, name):
+    """The ID, the model, the provider or how the reply finished, each sent whole in one event: one that carries half of a
+    character is refused before it is kept, so what is kept, and what goes with an error, is valid Unicode."""
+    try: v.encode("utf-8")
+    except UnicodeEncodeError: raise Transient(f"the reply's {name} carries half of a character, which is not valid Unicode") from None
+    return v
+
+
+def piece(d, name, kind):
+    """A field of the stream that must be of a kind, or absent (None): anything else makes the reply unreadable."""
+    v = d.get(name)
+    if v is not None and not isinstance(v, kind): raise Transient(f"the reply's {name} is not a {kind.__name__}")
+    return v
+
+
+def count(st, n, meta=False):
+    """n more characters kept of the reply, refused before they are kept when they would pass the cap: what is kept never
+    passes it, also on an error line, whose error then decides. The model, the provider, how the reply finished and the
+    usage other than its cost (meta) have a cap of their own, MAX_META_CHARS; the call's ID and its cost are kept apart
+    from both caps, so nothing else kept ever leaves them out of what goes with an error."""
+    key, cap, what = ("meta", MAX_META_CHARS, "the reply's model, provider, finish and usage") if meta else ("size", MAX_REPLY_CHARS, "the reply")
+    if st[key] + n > cap: raise Transient(f"{what} pass {cap} characters" if meta else f"{what} passes {cap} characters")
+    st[key] += n
+
+
+def put(st, store, k, v, meta=False):
+    """v kept as store[k], counting only what it changes in what is kept: a field sent again in each piece replaces its
+    earlier value, so it is counted once, at its latest size, never once per piece."""
+    n = len(k) + len(dumped(v))
+    try: json.dumps({k: v}, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError: raise Transient(f"the reply's {dumped(k[:100])} carries half of a character, which is not valid Unicode") from None
+    count(st, n - st["held"].get((id(store), k), 0), meta)
+    store[k] = v; st["held"][(id(store), k)] = n
+
+
+def dumped(v):
+    """v written as JSON, or a Transient when it is nested too deeply to be written."""
+    try: return json.dumps(v, default=inexact)
+    except (RecursionError, ValueError): raise Transient("a field of the reply is nested too deeply") from None
+
+
+LINE_END = re.compile(rb"[\r\n]")
+
+
+def stream_lines(reply):
+    """The lines of the stream, as bytes without their ends, as the event stream defines them: a line ends with "\r\n",
+    "\n" or "\r", and the last one may have no end. The reply is read with read1, which gives what has already arrived
+    (at most READ_BYTES), so the reading never waits for more than the [DONE] that ends it. A "\r" that ends what was
+    read waits for the next read, where a "\n" that follows it belongs to it. What is held of a line never passes
+    MAX_SSE_LINE bytes and one read: a line longer than that is refused there, never read further. All the lines, with
+    their ends, are counted one at a time as they are given, so every line that fits in MAX_STREAM_BYTES is given before
+    the cap is raised, and the bytes after the [DONE] are never counted. A failure of the reading is a Transient (a
+    Permanent or Transient it raises is kept as it is), and it carries, as pending, what had arrived of the line it
+    cut."""
+    read1 = getattr(reply, "read1", None)
+    if read1 is None: raise Transient("the reply cannot be read: it has no read1")
+    buf, total, after_cr = bytearray(), 0, False
+    while True:
+        try: chunk = read1(READ_BYTES)
+        except (Permanent, Transient) as e:
+            e.pending = bytes(buf)
+            raise
+        except Exception as e:
+            cut = Transient(safe_text(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}"))
+            cut.pending = bytes(buf)
+            raise cut from None
+        if not chunk:
+            if buf: yield bytes(buf)
+            return
+        if after_cr and chunk[:1] == b"\n": chunk, total = chunk[1:], total + 1
+        after_cr, start, scan = False, 0, len(buf)
+        buf += chunk
+        while True:
+            m = LINE_END.search(buf, scan)
+            if m is None: break
+            end = m.start()
+            if end - start > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
+            line = bytes(buf[start:end])
+            if buf[end] == 13:
+                if end + 1 < len(buf):
+                    if buf[end + 1] == 10: end += 1
+                else: after_cr = True
+            total += end + 1 - start
+            if total > MAX_STREAM_BYTES: raise Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
+            start = scan = end + 1
+            yield line
+        del buf[:start]
+        if len(buf) > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
+        if total + len(buf) > MAX_STREAM_BYTES: raise Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
+
+
+def safe_text(text):
+    """A message made of text from outside (an exception's), with half of a character written as its escape, so the
+    message is always valid Unicode."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def stream_text(raw, first):
+    """One line of the stream as text, the byte order mark that may begin the stream dropped from the first; a line
+    that is not UTF-8 is a Transient in its place."""
+    if first and raw.startswith(b"\xef\xbb\xbf"): raw = raw[3:]
+    try: return raw.decode("utf-8")
+    except UnicodeDecodeError: return Transient("a line of the reply is not UTF-8")
+
+
+def field_of(line):
+    """A line of an event as the event stream defines it: (name, value), the value without the one space that may follow
+    the colon; a line with no colon is a field with an empty value. A comment (a line that begins with a colon) is None."""
+    if line.startswith(":"): return None
+    name, colon, value = line.partition(":")
+    if colon and value.startswith(" "): value = value[1:]
+    return name, value
+
+
+def is_done(data):
+    """The data of the event that ends the reply: [DONE], with or without spaces around it. Data with another line, even
+    an empty one, is another event: it is not JSON, so it is refused, and the reading goes on to the real end."""
+    return data.strip(" ") == "[DONE]"
+
+
+def not_json(name):
+    """NaN, Infinity and -Infinity, which Python's json reads and JSON does not have: an event that carries one is refused."""
+    raise ValueError(f"{name} is not JSON")
+
+
+class Inexact:
+    """A JSON number with a fraction or an exponent that no float holds exactly (exact_float), kept as its text. The
+    event is still read, so its other fields (the ID, the cost, an error) are kept; only the field that carries it is
+    refused, when it is read (inexact): it is never read as another number."""
+    __slots__ = ("text",)
+    def __init__(self, text): self.text = text
+
+
+def exact_float(text):
+    """A JSON number with a fraction or an exponent, read as a float only when the float holds it exactly, that is, when
+    the float, written in its shortest form, is the same number: one too large (it would be infinite), too small (a
+    number other than zero that would become zero, losing its sign too, or another, rounder number below the normal
+    range) or with more digits than a float keeps is an Inexact, never read as another number. A server that writes
+    each float in its shortest form, as JSON.stringify does, only sends numbers that are read."""
+    v = float(text)
+    try: same = decimal.Decimal(repr(v)) == decimal.Decimal(text)
+    except decimal.DecimalException: same = False
+    return v if same else Inexact(text)
+
+
+def inexact(o):
+    """json.dumps's default: an Inexact found in a field being kept refuses that field."""
+    if isinstance(o, Inexact): raise Transient(f"the reply carries the number {o.text[:40]}, which no float holds exactly")
+    raise TypeError(f"{type(o).__name__} is not JSON")
+
+
+def event_of(data):
+    """The data of one event, its lines joined: its JSON object. An event that cannot be read is a Transient."""
+    try: d = json.loads(data, parse_constant=not_json, parse_float=exact_float)
+    except (ValueError, RecursionError) as e: raise Transient(f"an unreadable event in the reply: {str(e)[:200]}") from None
+    if not isinstance(d, dict): raise Transient("an event of the reply is not a JSON object")
+    return d
+
+
+def api_error(err):
+    """The error an error line of the stream sends: Permanent when the same call would only repeat it, else Transient."""
+    code = err.get("code") if isinstance(err, dict) else None
+    # A number no float holds exactly is written as its text, in quotes: this is the message, not the reply.
+    try: said = json.dumps(err, default=lambda o: o.text if isinstance(o, Inexact) else str(o))[:400]
+    except (RecursionError, ValueError): said = "(nested too deeply to be written)"
+    return (Permanent if permanent(code) else Transient)(f"API error in the stream: {said}")
+
+
+def read_stream(reply, r):
+    """The lines of one reply, read into r, event by event, as the event stream defines it: the values of an event's
+    data fields are joined with "\n" and read as one JSON object at the empty line that ends the event; other fields
+    are skipped (the first line of one is kept in r["odd"]), and an event with no data is not read. The event whose data
+    is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
+    error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
+    (count and put)."""
+    st = {"text": [], "size": 0, "meta": 0, "held": {}}
+    lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
+
+    def take(d, quiet=False):
+        """One event's object, read into r: its ID and its cost alone after a failure (first) or an error event
+        (failed), otherwise all of it. The first error event is read whole, even after a failure, so the ID, the cost,
+        the model, the provider or how the reply finished that it brings are kept; a field of it that cannot be read
+        never hides its error. It decides, but the reading goes on, every event after it (another error event too) read
+        for its ID and cost alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
+        ends. quiet: a failure of its fields is not kept (the reading ends for another reason, which decides)."""
+        nonlocal first, failed
+        r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+        err = d.get("error")
+        try: (read_line if not failed and (err is not None or not first) else salvage)(d, r, st)
+        except Transient as e:
+            if err is None and not quiet: first = first or e
+        if err is not None: failed = failed or api_error(err)
+
+    def finish():
+        """The [DONE]: the reply ends, with the first error event's error or else the first failure, if there was one."""
+        if failed or first: raise failed or first
+
+    def gathered():
+        """The data of the event gathered so far, its values joined with "\n"."""
+        return "\n".join(values)
+
+    def reset():
+        nonlocal values, data_bytes, spoiled
+        values, data_bytes, spoiled = [], 0, False
+
+    def spoil(e):
+        """An event that cannot be read (a line that is not UTF-8, data over the cap): what was gathered of it before is
+        read for its ID and its cost alone, and its error, if it sends one, is not raised (the event is broken, and its
+        failure decides); the rest of it, up to its empty line, [DONE] included, is never read, and the next event is."""
+        nonlocal first, spoiled
+        data = gathered()
+        if values and not is_done(data):
+            try: d = event_of(data)
+            except Transient: d = None
+            if d is not None:
+                r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+                salvage(d, r, st)
+        reset()
+        first, spoiled = first or e, True
+
+    def cut_line(raw):
+        """What had arrived of the line a failure of the reading cut: a data line is added to the event gathered, and
+        ended reads that event as at its end. A line cut inside its JSON makes the event unreadable, so the failure
+        decides; a line whose JSON had all arrived is read whole, as any event at the end of the reading is, and an
+        error it sends decides. A line that is not UTF-8 or not a data line, or would pass the data cap, is not read."""
+        nonlocal data_bytes
+        if not raw or spoiled: return
+        line = stream_text(raw, at_start)
+        f = None if isinstance(line, Transient) else field_of(line)
+        if f is None or f[0] != "data": return
+        n = data_bytes + len(f[1].encode("utf-8")) + (1 if values else 0)
+        if n > MAX_SSE_LINE: return
+        data_bytes = n
+        values.append(f[1])
+
+    def ended(e, eof=False):
+        """The reading ended before the empty line of the event gathered (a failure of the reply, a cap, the end of the
+        stream). An event whose data is [DONE] ends the reply as it does at its empty line only at the end of the stream
+        (eof), where nothing more can come; a failure or a cap reached after its line is no end of the reply, and is
+        raised. Any other event is read whole, as at its empty line, so what it carries (the text, the model, the cost) is
+        kept, but a failure of its own is not raised: what ended the reading is; an error event decides, as it always
+        does."""
+        if values and not spoiled:
+            data = gathered()
+            if is_done(data):
+                if eof: return finish()
+            else:
+                try: d = event_of(data)
+                except Transient: d = None
+                if d is not None: take(d, quiet=True)
+        raise failed or first or e
+
+    try:
+        while True:
+            # The first error event's error (failed), or else the first failure of an event that can be read past
+            # (first), is raised at the end, after the events that follow it were read for the ID and the cost alone;
+            # what ends the reading (a failure of the reply, the caps on a line and on all of them, the end of the
+            # stream) raises it too, if there is one.
+            try: raw = next(lines)
+            except StopIteration: return ended(Transient("the reply ended before its [DONE]"), eof=True)
+            except (Permanent, Transient) as e:
+                cut_line(getattr(e, "pending", b""))
+                return ended(e)
+            line, at_start = stream_text(raw, at_start), False
+            if isinstance(line, Transient):
+                spoil(line)
+                continue
+            if not line:
+                # The empty line ends the event: it is read, unless it was spoiled or has no data.
+                if spoiled or not values:
+                    reset()
+                    continue
+                data = gathered()
+                reset()
+                if data == "": continue
+                if is_done(data): return finish()
+                try: d = event_of(data)
+                except Transient as e:
+                    first = first or e
+                    continue
+                take(d)
+                continue
+            f = field_of(line)
+            if f is None or spoiled: continue
+            name, value = f
+            if name != "data":
+                r["odd"] = r["odd"] or line[:300]
+                continue
+            # The data of an event is counted in bytes, as it arrives, with the "\n" that joins its lines.
+            data_bytes += len(value.encode("utf-8")) + (1 if values else 0)
+            if data_bytes > MAX_SSE_LINE:
+                spoil(Transient(f"an event of the reply passes {MAX_SSE_LINE} bytes"))
+                continue
+            values.append(value)
+    finally:
+        r["text"] = joined(st["text"])
+
+
+def salvage(d, r, st):
+    """An event after the first failure or an error event: only its ID and its cost are read, so the cost of the call is
+    not lost."""
+    for read in (lambda: meta(d, r, st, "id", "gen"), lambda: usage(d, r, st, cost_only=True)):
+        try: read()
+        except Transient: pass
+
+
+def read_line(d, r, st):
+    """One event of the reply, read into r and st. Each field is checked before it is kept: the ID, the model, the
+    provider, the usage and the choices are each read on their own, so one that cannot be read never stops the others of
+    its event from being kept (the cost of an error event survives a model sent as a list), and the first failure is raised
+    once the whole event is read. A field sent empty (null) never erases what an earlier event said, a usage keeps the
+    fields an earlier one gave that it does not give again, and "error": null is no error."""
+    failed = []
+    for read in (lambda: meta(d, r, st, "id", "gen"), lambda: meta(d, r, st, "model", "served"), lambda: meta(d, r, st, "provider", "provider"),
+                 lambda: usage(d, r, st), lambda: choices(d, r, st)):
+        try: read()
+        except Transient as e: failed.append(e)
+    if failed: raise failed[0]
+
+
+def meta(d, r, st, name, key):
+    """The ID, the model or the provider of an event, kept when the event gives it. The ID has a cap of its own, so no other
+    field ever leaves it out; the model and the provider are counted in MAX_META_CHARS."""
+    v = piece(d, name, str)
+    if not v: return
+    whole(v, name)
+    if name == "id":
+        if len(v) > MAX_ID_CHARS: raise Transient(f"the reply's id passes {MAX_ID_CHARS} characters")
+        r[key] = v
+    else: put(st, r, key, v, meta=True)
+
+
+def usage(d, r, st, cost_only=False):
+    """The usage of an event, merged into what earlier events gave. The cost is read first and is never counted against a
+    cap, so no other field, of this event or an earlier one, ever leaves it out; it must be a number of dollars: finite,
+    zero or more (true is not a number here), held exactly by a float (exact_float). A cost that is not is never kept. Each other field is kept if it fits
+    its cap, whatever failed before it, and the first failure (the cost's, or a field's that did not fit) is raised only
+    once every field was tried, so the fields that fit still go with the error."""
+    u = piece(d, "usage", dict) or {}
+    cost, bad = u.get("cost"), None
+    if cost is not None:
+        if isinstance(cost, Inexact): bad = Transient(f"the reply's cost {cost.text[:40]} is a number no float holds exactly")
+        else:
+            try: ok = type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0
+            except OverflowError: ok = False
+            if ok: r["usage"]["cost"] = cost
+            else: bad = Transient("the reply's cost is not a number of dollars, zero or more")
+    if not cost_only:
+        for k, v in u.items():
+            if k == "cost" or v is None: continue
+            try: put(st, r["usage"], k, v, meta=True)
+            except Transient as e: bad = bad or e
+    if bad: raise bad
+
+
+def choices(d, r, st):
+    """The choices of an event: how the reply finished and its text."""
+    chs = piece(d, "choices", list) or []
+    # One choice is asked: a reply with another, in the same event or by its index, would mix its text into the first's,
+    # so it is refused.
+    if len(chs) > 1: raise Transient("the reply carries more than one choice, and only one is asked")
+    for ch in chs:
+        if not isinstance(ch, dict): raise Transient("a choice of the reply is not a JSON object")
+        idx = ch.get("index")
+        if idx is not None and not (type(idx) is int and idx == 0): raise Transient("a choice of the reply has an index other than 0, and only one choice is asked")
+        finish = piece(ch, "finish_reason", str)
+        if finish: put(st, r, "finish", whole(finish, "finish"), meta=True)
+        delta = piece(ch, "delta", dict) or {}
+        text = piece(delta, "content", str) or ""
+        if text: count(st, len(text)); st["text"].append(text)
+        # Tool calls and reasoning blocks are read in the next PRs: until then a reply that carries one is refused,
+        # never read without it.
+        for name in ("tool_calls", "reasoning_details", "reasoning"):
+            if delta.get(name): raise Transient(f"the reply carries {name}, which this version does not read yet")

@@ -670,8 +670,8 @@ os.makedirs(os.path.join(TROOT, "head/dir"))
 os.symlink("../base/a.txt", os.path.join(TROOT, "head/cross"))
 os.symlink("/etc", os.path.join(TROOT, "head/out"))
 T = review.Tools(TROOT)
-check("read_file numbers the lines and drops the carriage return before a line break",
-      T.read_file("head/a.txt"), "head/a.txt lines 1-3 of 3\n1\tone\n2\ttwo\n3\tthree")
+check("read_file numbers the lines, split only at a line break, a carriage return kept",
+      T.read_file("head/a.txt"), "head/a.txt lines 1-3 of 3\n1\tone\r\n2\ttwo\n3\tthree")
 check("a line that is not UTF-8 is marked ! after its number and reads back exactly",
       T.read_file("head/bad.txt"), "head/bad.txt lines 1-2 of 2\n1\tok\n2!\t\\xff\\\\x" + review.NOT_UTF8_LINE)
 check("an empty file has no line, and a start past the end or an empty range says so",
@@ -758,8 +758,9 @@ open(os.path.join(IROOT, ".git/config"), "a").write("[broken\n")
 check("and a broken configuration of that repository does not stop it", review.Tools(os.path.join(IROOT, "copies")).search("secret").count("secret"), 3)
 put("head/cr.txt", b"alpha\r")
 put("head/crlf.txt", b"alpha\r\nbeta\r\n")
-check("read_file keeps a carriage return that ends the file, and leaves out the one before a line break (#5561 A4)",
-      (T.read_file("head/cr.txt"), T.read_file("head/crlf.txt")), ("head/cr.txt lines 1-1 of 1\n1\talpha\r", "head/crlf.txt lines 1-2 of 2\n1\talpha\n2\tbeta"))
+check("read_file and search keep a carriage return, at the end of the file or before a line break (#5561 A4, A10)",
+      (T.read_file("head/cr.txt"), T.read_file("head/crlf.txt"), T.search("alpha", "head/cr.txt"), T.search("alpha", "head/crlf.txt")),
+      ("head/cr.txt lines 1-1 of 1\n1\talpha\r", "head/crlf.txt lines 1-2 of 2\n1\talpha\r\n2\tbeta\r", "head/cr.txt:1:alpha\r", "head/crlf.txt:1:alpha\r"))
 put("head/latenul.txt", b"\n" * 9_000 + b"\0secret\n")
 check("a NUL byte after git's first 8,000 bytes: the line is found, as the docstring and README say (#5561 A5)",
       (T.search("secret", "head/latenul.txt"), "first 8,000 bytes" in review.Tools.search.__doc__), ("head/latenul.txt:9001:\0secret", True))
@@ -769,8 +770,8 @@ check("a line that is not UTF-8 is cut between two of its units, never inside a 
       (T.search("^a", "head/cutesc.txt"), T.search("^a", "head/cutslash.txt")),
       ("head/cutesc.txt:1!:" + "a" * 1_499 + review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]",
        "head/cutslash.txt:1!:" + "a" * 1_499 + review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]"))
-check("a doubled piece is at most DECODE_BYTES characters, also when every byte becomes \\xNN (#5561 A9)",
-      max(len(p) for p in review.line_text(lambda size: iter([b"\xff" * size] * 3))[1] if p != review.NOT_UTF8_LINE), review.DECODE_BYTES)
+check("a doubled piece is at most DECODE_BYTES characters, also when every byte becomes \\xNN and three bytes of an unfinished character were held back (#5561 A9)",
+      max(len(p) for p in review.line_text(lambda size: iter([b"a" * (size - 3) + b"\xf0\x9f\x98", b"\xff" * size, b"\xff" * size]))[1] if p != review.NOT_UTF8_LINE) <= review.DECODE_BYTES, True)
 # git grep that writes to its error output, with matches found, is an error; one whose output cannot be read is stopped.
 class Grep:
     def __init__(self, args, out, said, code, **k):
@@ -795,16 +796,18 @@ try: T.search("x"); stopped = "returned"
 except KeyboardInterrupt: stopped = greps[-1].killed
 finally: review.read_grep, review.subprocess.Popen = real_read_grep, real_popen_grep
 check("and a failure while its output is read stops git too", stopped, True)
-# Reading a few lines of a large file does not read it line by line (#5561 A3).
-big = os.path.join(TROOT, "head/big.txt")
-with open(big, "wb") as f:
-    for _ in range(64): f.write(b"\n" * (1 << 20))
-    f.write(b"last\n")
-import time
-t0 = time.monotonic(); r = T.read_file("head/big.txt", 1, 2); r2 = T.read_file("head/big.txt", 67_108_865); spent = time.monotonic() - t0
-check("two reads of a file of 64 Mi lines, its first lines and its last one, take under 5 seconds (#5561 A3, GPT-6.1 Terra 3)",
-      (r, r2, spent < 5), ("head/big.txt lines 1-2 of 67108865\n1\t\n2\t", "head/big.txt lines 67108865-67108865 of 67108865\n67108865\tlast", True))
-os.remove(big)
+# Reading a few lines of a large file does not look for each line break of it (#5561 A3), counted, not timed (#5561 A11).
+class Finds(bytes):
+    calls = 0
+    def find(self, *a): Finds.calls += 1; return super().find(*a)
+class Pieces(io.BytesIO):
+    def read(self, *a): return Finds(super().read(*a))
+many_lines = Pieces(b"\n" * (8 << 20) + b"last\n")
+Finds.calls = 0; first_spans = review.file_lines(many_lines, 1, 2, 10); first_finds = Finds.calls
+Finds.calls = 0; last_spans = review.file_lines(many_lines, (8 << 20) + 1, (8 << 20) + 1, 10); last_finds = Finds.calls
+check("reading two lines of a file of 8 Mi lines, its first or its last, looks for line breaks only in the piece that holds them, never in the other 7 MiB (#5561 A3, GPT-6.1 Terra 3)",
+      (first_spans, last_spans, first_finds <= review.CHUNK + 2, last_finds <= review.CHUNK + 2),
+      (([(1, 0, 0), (2, 1, 1)], (8 << 20) + 1), ([((8 << 20) + 1, 8 << 20, (8 << 20) + 4)], (8 << 20) + 1), True, True))
 
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

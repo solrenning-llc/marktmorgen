@@ -355,7 +355,8 @@ def line_text(read):
     not UTF-8 have each backslash doubled and each byte that is not UTF-8 written \\xNN, then NOT_UTF8_LINE, so it reads
     back exactly. The marker that tells the two apart (! after the line's number) is written by the tool, never by the
     file, so no line of a file looks like another. No piece of text is longer than DECODE_BYTES characters: a doubled
-    piece is read from DECODE_BYTES // 4 bytes, since a byte becomes at most four characters (\\xNN) (#5561 A9)."""
+    piece is read from (DECODE_BYTES - 12) // 4 bytes, since a byte becomes at most four characters (\\xNN) and the
+    decoder may hold back up to three bytes of an unfinished character from the piece before (#5561 A9)."""
     check = codecs.getincrementaldecoder("utf-8")("strict")
     try:
         for part in read(DECODE_BYTES): check.decode(part)
@@ -363,7 +364,7 @@ def line_text(read):
     except UnicodeDecodeError:
         def doubled():
             d = codecs.getincrementaldecoder("utf-8")("backslashreplace")
-            for part in read(max(1, DECODE_BYTES // 4)): yield d.decode(part.replace(b"\\", b"\\\\"))
+            for part in read(max(1, (DECODE_BYTES - 12) // 4)): yield d.decode(part.replace(b"\\", b"\\\\"))
             yield d.decode(b"", final=True)
             yield NOT_UTF8_LINE
         return False, doubled()
@@ -377,31 +378,27 @@ def line_text(read):
 
 def file_lines(f, s, e, keep):
     """(spans, total) of a file read a piece at a time: spans holds (number, start, end) for at most keep of the lines s to
-    e, end leaving out the line break and a carriage return just before it (a carriage return that ends the file, with no
-    line break after it, stays); total is the number of lines. Lines are split only at a line break; the one that ends
+    e, end leaving out the line break, and only it, so a carriage return stays as it is in the file (#5561 A4, A10);
+    total is the number of lines. Lines are split only at a line break; the one that ends
     the last line starts no line of its own, and an empty file has no line. A piece with no line in s to e is only
     counted (bytes.count), so a large file is read fast whatever lines are asked for (#5561 A3)."""
     f.seek(0)
     spans, start, pos, count = [], 0, 0, 0
 
-    def span(n, a, b):
-        if b > a:
-            f.seek(b - 1)
-            if f.read(1) == b"\r": b -= 1
-        spans.append((n, a, b))
     while True:
         chunk = f.read(CHUNK)
         if not chunk: break
         breaks = chunk.count(b"\n")
-        # Lines count + 1 to count + breaks end in this piece, and line count + breaks + 1 starts in it.
-        if count + breaks + 1 < s or count + 1 > e or len(spans) >= keep:
+        # Lines count + 1 to count + breaks end in this piece: when none of them is asked for, the piece is only counted,
+        # and the line that starts after its last line break gets its start from rfind.
+        if count + breaks < s or count + 1 > e or len(spans) >= keep:
             if breaks: start = pos + chunk.rfind(b"\n") + 1
             count += breaks
         else:
             i = 0
             while (j := chunk.find(b"\n", i)) >= 0:
                 count += 1
-                if s <= count <= e and len(spans) < keep: span(count, start, pos + j); f.seek(pos + len(chunk))
+                if s <= count <= e and len(spans) < keep: spans.append((count, start, pos + j))
                 start, i = pos + j + 1, j + 1
         pos += len(chunk)
     if pos > start:
@@ -493,7 +490,7 @@ class Tools:
     def search(self, pattern, path_glob="head/"):
         """The lines that match pattern (a Perl regular expression) in the files under path_glob, at most MAX_PER_FILE a
         file, each as "path:number:text", or "path:number!:text" when the line is not UTF-8. A path holding ":" is quoted,
-        and a carriage return that ends a line is not shown (read_file shows the line exactly). A file git takes for
+        and a carriage return stays as it is in the file. A file git takes for
         binary (a NUL byte in its first 8,000 bytes) is not searched; read_file reads it."""
         glob = str(path_glob or "head/")
         if len(shown(glob)) > MAX_PATH_CHARS: return f"error: a path is at most {MAX_PATH_CHARS} characters, as results show it"
@@ -631,7 +628,7 @@ def read_grep(stream):
                 current, count, hidden = f, 0, 0
             count += 1
             cut = size > len(text)
-            raw = bytes(text) if cut else bytes(text).removesuffix(b"\r")
+            raw = bytes(text)
             # A line cut inside a character loses only that character: the decoder keeps an unfinished one back.
             if ok: x = codecs.getincrementaldecoder("utf-8")("strict").decode(raw, final=not cut)
             else: x = codecs.getincrementaldecoder("utf-8")("backslashreplace").decode(raw.replace(b"\\", b"\\\\"), final=not cut)

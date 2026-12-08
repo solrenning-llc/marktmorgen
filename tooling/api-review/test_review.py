@@ -1203,12 +1203,17 @@ class Lines:
 def parse(reply):
     """parse_stream over a reply, or over a list of lines and exceptions read as one."""
     return review.parse_stream(reply if hasattr(reply, "read1") else Lines(reply))
-def sse(text="", cost=0.01, finish="stop", gen="gen-1"):
-    """A streamed reply in pieces, as the API sends it: the text split in two, then how it finished and the usage."""
+def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1"):
+    """A streamed reply in pieces, as the API sends it: the text split in two, each call's arguments split in two, then
+    how it finished and the usage."""
     out = [b": OPENROUTER PROCESSING\n\n"]
     h = len(text) // 2
     for part in (text[:h], text[h:]):
         if part: out.append(ev(id=gen, model="m-served", provider="P", choices=[{"delta": {"content": part}}]))
+    for i, (name, args) in enumerate(calls):
+        a = json.dumps(args); k = len(a) // 2
+        out.append(ev(id=gen, choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": name, "arguments": a[:k]}}]}}]))
+        out.append(ev(id=gen, choices=[{"delta": {"tool_calls": [{"index": i, "function": {"arguments": a[k:]}}]}}]))
     out.append(ev(id=gen, choices=[{"delta": {}, "finish_reason": finish}], usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": cost}))
     out.append(DONE)
     return out
@@ -1218,20 +1223,82 @@ def stream_error(lines):
 def stream_error_named(lines):
     try: parse(lines); return "read"
     except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}"
+def error_with(lines):
+    try: parse(lines); return None
+    except (review.Permanent, review.Transient) as e: return e
 def partial_of(lines):
     try: parse(lines); return None
     except (review.Permanent, review.Transient) as e: p = e.partial; return (type(e).__name__, p["gen"], p["usage"].get("cost"), p["finish"], p["reached"])
-r = parse(sse(text="VEREDITO: READY", gen="g1", cost=0.02))
-check("a streamed reply is read whole: its text, the cost, the model and provider that served it, the ID and how it finished",
-      (r["text"], r["usage"]["cost"], r["served"], r["provider"], r["gen"], r["finish"], r["reached"], r["odd"]), ("VEREDITO: READY", 0.02, "m-served", "P", "g1", "stop", True, None))
+r = parse(sse(text="VEREDITO: READY", calls=[("read_file", {"path": "head/a.ts"}), ("search", {"pattern": "x"})], gen="g1", cost=0.02))
+check("a streamed reply is read whole: its text, its calls, the cost, the model and provider that served it, the ID and how it finished",
+      (r["text"], [(c["id"], c["name"], c["args"]) for c in r["calls"]], r["usage"]["cost"], r["served"], r["provider"], r["gen"], r["finish"], r["reached"], r["odd"]),
+      ("VEREDITO: READY", [("c0", "read_file", json.dumps({"path": "head/a.ts"})), ("c1", "search", json.dumps({"pattern": "x"}))], 0.02, "m-served", "P", "g1", "stop", True, None))
 check("a line that is not a data line is skipped, and the first one is kept",
       parse([b"event: odd\n", b"event: other\n"] + sse(text="ok"))["odd"], "event: odd")
-# Tool calls and reasoning blocks are read in the next PRs; until then a reply that carries one is refused, never read
-# without it.
-check("a reply that carries a tool call or a reasoning block is refused, and one that sends them empty is read",
-      ([stream_error_named([ev(choices=[{"delta": {f: [{"index": 0}]}}]), DONE]) for f in ("tool_calls", "reasoning_details")],
+# Reasoning blocks are read in the next PR; until then a reply that carries one is refused, never read without it.
+check("a reply that carries a reasoning block is refused, and one that sends it empty is read",
+      (stream_error_named([ev(choices=[{"delta": {"reasoning_details": [{"index": 0}]}}]), DONE]),
        parse([ev(choices=[{"delta": {"content": "ok", "tool_calls": [], "reasoning_details": None}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])["text"]),
-      (["Transient: the reply carries tool_calls, which this version does not read yet", "Transient: the reply carries reasoning_details, which this version does not read yet"], "ok"))
+      ("Transient: the reply carries reasoning_details, which this version does not read yet", "ok"))
+# A tool call arrives in pieces, and each piece goes to the call it belongs to: by its id, or by the call its index last
+# started (#5571 A6, GPT-6.1 Terra 6 and Gemini 4 Neon 2; A17, Gemini 4 Neon N1).
+r = parse([ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "search", "arguments": "{}"}}]}}]),
+           ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "id": "b", "function": {"name": "list_dir", "arguments": "{}"}}]}}]),
+           ev(id="g", choices=[{"delta": {"tool_calls": [{"id": "c", "function": {"name": "read_file", "arguments": "{\"pa"}}]}}]),
+           ev(id="g", choices=[{"delta": {"tool_calls": [{"function": {"arguments": "th\": \"head/x\"}"}}]}}]),
+           b"event: odd\n", ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0}), DONE])
+check("a piece with another id under the same index, or with a new id and no index, starts a new call; a piece with neither continues the last",
+      ([(c["id"], c["name"], c["args"]) for c in r["calls"]], r["odd"], r["finish"]),
+      ([("a", "search", "{}"), ("b", "list_dir", "{}"), ("c", "read_file", "{\"path\": \"head/x\"}")], "event: odd", "tool_calls"))
+def calls_of(*tcs):
+    r = parse([ev(id="g", choices=[{"delta": {"tool_calls": [tc]}}]) for tc in tcs] + [ev(id="g", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage={"cost": 0}), DONE])
+    return [(c["id"], c["name"], c["args"]) for c in r["calls"]]
+check("a second call under the same index takes the pieces that follow it, by index or by its id; pieces with no index go by their id",
+      (calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
+                {"index": 0, "function": {"arguments": '"head/a"}'}}),
+       calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
+                {"index": 0, "id": "b", "function": {"arguments": '"head/a"}'}}),
+       calls_of({"id": "c", "function": {"name": "list_dir", "arguments": '{"pa'}}, {"id": "c", "function": {"arguments": 'th":"head"}'}}),
+       calls_of({"index": 1, "function": {"name": "list_dir", "arguments": "{"}}, {"index": 1, "id": "d", "function": {"arguments": "}"}})),
+      ([("a", "search", '{"pattern":"x"}'), ("b", "read_file", '{"path":"head/a"}')], [("a", "search", '{"pattern":"x"}'), ("b", "read_file", '{"path":"head/a"}')],
+       [("c", "list_dir", '{"path":"head"}')], [("d", "list_dir", "{}")]))
+check("a piece of an earlier call by its id leaves the index on the later call; a new id with no index never joins an earlier call",
+      (calls_of({"index": 0, "id": "a", "function": {"name": "search", "arguments": '{"pattern":'}}, {"index": 0, "id": "b", "function": {"name": "read_file", "arguments": '{"path":'}},
+                {"index": 0, "id": "a", "function": {"arguments": '"x"}'}}, {"index": 0, "function": {"arguments": '"head/a"}'}}),
+       calls_of({"index": 0, "function": {"name": "search", "arguments": '{"pattern":"x"}'}}, {"id": "b", "function": {"name": "list_dir", "arguments": '{"path":"head"}'}})),
+      ([("a", "search", '{"pattern":"x"}'), ("b", "read_file", '{"path":"head/a"}')], [("", "search", '{"pattern":"x"}'), ("b", "list_dir", '{"path":"head"}')]))
+# The name of a tool call arrives in pieces too, joined in order (#5572 A6, GPT-6.1 Terra 5).
+check("a tool call's name in two pieces is joined", calls_of({"index": 0, "id": "a", "function": {"name": "read_"}}, {"index": 0, "function": {"name": "file", "arguments": "{}"}}), [("a", "read_file", "{}")])
+# A tool call's index is a whole number, never true or a list (#5572 A2, GPT-6.1 Terra 2 and Gemini 4 Neon 1).
+check("a tool call's index that is a list, an object or true is refused; on an event with a 402, the 402 decides and the ID is kept",
+      ([stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": i, "id": "a", "function": {"name": "search", "arguments": "{}"}}]}}]), DONE]) for i in ([0], {}, True)],
+       partial_of([ev(id="g402", choices=[{"delta": {"tool_calls": [{"index": [0], "id": "a"}]}}], error={"code": 402, "message": "credit"}), DONE])),
+      (["Transient: the index of a tool call is not a whole number"] * 3, ("Permanent", "g402", None, None, True)))
+check("a tool call that is not an object, and a call's name or arguments that are not text, are refused",
+      [stream_error_named([ev(choices=[{"delta": {"tool_calls": [tc]}}]), DONE]) for tc in ("x", {"index": 0, "function": {"name": 1}}, {"index": 0, "function": {"arguments": {}}})],
+      ["Transient: a tool call of the reply is not a JSON object", "Transient: the reply's name is not a str", "Transient: the reply's arguments is not a str"])
+# A tool call's id, name and arguments are valid Unicode: the id when it arrives, the name and the arguments once
+# their pieces are joined, so a character escaped in two halves across two pieces is read whole.
+half = lambda **f: ev(choices=[{"delta": {"tool_calls": [{"index": 0, **f}]}}])
+check("half of a character in a tool call's id, name or arguments is refused; one split across two pieces is joined",
+      ([stream_error_named([half(id="a\ud800"), DONE]), stream_error_named([half(id="a", function={"name": "x\ud800"}), DONE]),
+        stream_error_named([half(id="a", function={"arguments": "\udc00"}), DONE])],
+       calls_of({"index": 0, "id": "a", "function": {"arguments": '"\ud83d'}}, {"index": 0, "function": {"arguments": '\ude00"'}})),
+      (["Transient: the reply's tool call's id carries half of a character, which is not valid Unicode",
+        "Transient: the reply's tool call's name carries half of a character, which is not valid Unicode",
+        "Transient: the reply's tool call's args carries half of a character, which is not valid Unicode"], [("a", "", '"\U0001f600"')]))
+e = error_with([half(id="a", function={"name": "x\ud800", "arguments": "\udc00"}), ev(error={"code": 402, "message": "credit"}), DONE])
+check("with an error, half of a character in a tool call's name or arguments goes as U+FFFD",
+      (type(e).__name__, e.partial["calls"]), ("Permanent", [{"id": "a", "name": "x\ufffd", "args": "\ufffd"}]))
+# Everything kept of a call is counted: its id, its name and arguments, and each call begun (#5572 A5, GPT-6.1 Terra 4
+# and Gemini 4 Neon 3; A14, GPT-6.1 Terra N8).
+big = "x" * 900_000
+check("the ids, names and arguments of the calls count toward the cap, and so does each call begun",
+      (stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": i, "id": big + str(i), "function": {"name": "n"}}]}}]) for i in range(3)] + [DONE]),
+       stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": big}}]}}])] * 3 + [DONE]),
+       stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"arguments": big}}]}}])] * 3 + [DONE]),
+       stream_error_named([ev(choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}"} for i in range(25_000)]}}]), DONE])),
+      tuple([f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters"] * 4))
 # Each case ends with its [DONE], and each refusal is told by its message, so none passes only because the stream
 # ended early (#5573 A6, Gemini 4 Neon 3).
 check("an error in the stream: a 4xx other than 408 and 429 is permanent; the rest, and an unreadable or overlong line, may pass later",
@@ -1305,19 +1372,20 @@ class CountedJSON:
     def loads(text, **kw): return counted(real_json.loads(text, **kw))
 review.json = CountedJSON
 try:
-    r = parse([ev(id="g", choices=[{"delta": {"content": "ab"}}])] * 200 + [ev(choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
+    r = parse([ev(id="g", choices=[{"delta": {"content": "ab", "tool_calls": [{"index": 0, "id": "a", "function": {"name": "re", "arguments": "{"}}]}}])] * 200
+              + [ev(choices=[{"delta": {}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
 finally:
     review.json = real_json
-check("the text, in 200 pieces, is joined once, with no piece added to another", (Counted.adds, len(r["text"])), (0, 400))
+check("the text and a call's name and arguments, in 200 pieces each, are joined once, with no piece added to another",
+      (Counted.adds, len(r["text"]), len(r["calls"][0]["name"]), len(r["calls"][0]["args"])), (0, 400, 400, 200))
 # The findings of #5572's conferences (0107783cdd).
 # What is kept is counted before it is kept, so what goes with an error never passes the cap, also on an error line
 # (#5572 A5, GPT-6.1 Terra 4, kept open in the conference).
-def error_with(lines):
-    try: parse(lines); return None
-    except (review.Permanent, review.Transient) as e: return e
+e1 = error_with([ev(id="g", usage={"cost": 0.3}, choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}"} for i in range(25_000)]}}], error={"code": 402, "message": "credit"}), DONE])
 e2 = error_with([ev(choices=[{"delta": {"content": "x" * 1_500_000}}])] * 2 + [DONE])
-check("what goes with an error stays within the cap: a text piece that would pass it is not kept",
-      (type(e2).__name__, len(e2.partial["text"])), ("Transient", 1_500_000))
+check("what goes with an error stays within the cap: the calls of a 402 event, and a text piece that would pass it, are not all kept",
+      (type(e1).__name__, e1.partial["usage"].get("cost"), len(e1.partial["calls"]) <= review.MAX_REPLY_CHARS // review.NEW_PART, type(e2).__name__, len(e2.partial["text"])),
+      ("Permanent", 0.3, True, "Transient", 1_500_000))
 # Each field of a line is read on its own: one that cannot be read never stops the cost of its line from being kept
 # (#5572 A11, GPT-6.1 Terra N5).
 check("a model sent as a list keeps the cost of its line: on a 402 line the 402 decides, on another line the line is refused",

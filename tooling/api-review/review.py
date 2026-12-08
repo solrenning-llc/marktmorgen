@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The read-only copies and the diff of the outside review by API (AGENTS.md, rule RA (c)).
+"""The read-only copies, the diff and the read tools of the outside review by API (AGENTS.md, rule RA (c)).
 
 For now this file holds only what the reviewer is given to read: make_trees writes trees/head and trees/base from each
-commit's tree (git ls-tree and git cat-file: no .git, no history, no export attributes), and make_diff gives the PR's
-diff. The read tools, the API call and the run come in the next PRs, in this same file. README.md lists what these
-parts guarantee and what they do not.
+commit's tree (git ls-tree and git cat-file: no .git, no history, no export attributes), make_diff gives the PR's diff,
+and Tools gives the three read tools over the copies (read_file, search and list_dir). The API call and the run come in
+the next PRs, in this same file. README.md lists what these parts guarantee and what they do not.
 """
-import codecs, hashlib, io, itertools, os, re, resource, shutil, subprocess, tempfile
+import codecs, hashlib, io, itertools, json, os, re, resource, shutil, subprocess, tempfile, threading
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -403,3 +403,364 @@ def copy_tree(repo, commit, items, dest):
         if (isinstance(failure, SystemExit) or failure is piped) and said: raise SystemExit(f"{failure} (git cat-file said: {said})") from failure
         if failure is not None: raise failure
         if cat.returncode != 0: raise SystemExit(f"git cat-file failed for {commit}: {said}")
+
+
+# The three read tools the reviewer is given: read_file, search and list_dir, over <root>/head and <root>/base only.
+TREES = ("head", "base")
+MAX_TOOL_CHARS = 60_000      # one tool result
+MAX_PATH_CHARS = 4_096       # a path or filter a tool is given, as results show it, so a result's first and last lines stay small
+BODY_CHARS = MAX_TOOL_CHARS - 2 * MAX_PATH_CHARS   # what a result holds besides those lines
+MAX_LINE_CHARS = 1_500       # the text of one matching line of a search
+MAX_PER_FILE = 50            # matching lines of one file in a search
+KEEP_BYTES = 4 * MAX_LINE_CHARS + 4   # a matching line's bytes kept, enough for MAX_LINE_CHARS characters
+MAX_NAME_BYTES = 8_192       # a file name in git grep's output (a path of the copies is at most 4,096 bytes)
+MAX_LIST = 800               # entries of one list_dir page
+SEARCH_SECONDS = 120         # a search stops after this
+NOT_UTF8_LINE = " [not UTF-8 line, marked ! after its number: \\xNN is a byte that is not UTF-8 and \\\\ is one backslash]"
+
+
+def shown(name, colon=False):
+    """A file name as a result shows it: as it is, or quoted as JSON when it holds a line break, another control
+    character or a byte that is not UTF-8 (read as a lone surrogate), or begins with a quotation mark, or, with colon
+    (a search's "path:number:text"), holds ":". So it never splits a line of the result, is always written out the same
+    way, and a name shown as it is never looks like a quoted one or like a name and a line number."""
+    quote = name.startswith('"') or (colon and ":" in name) or any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in name)
+    return json.dumps(name) if quote else name
+
+
+def line_text(read):
+    """(is_utf8, pieces) for one line of a file, read(size) giving its bytes afresh in pieces of at most size bytes. The
+    line is first checked whole, a piece at a time; a UTF-8 line's pieces are its text, and the pieces of a line that is
+    not UTF-8 have each backslash doubled and each byte that is not UTF-8 written \\xNN, then NOT_UTF8_LINE, so it reads
+    back exactly. The marker that tells the two apart (! after the line's number) is written by the tool, never by the
+    file, so no line of a file looks like another. No piece of text is longer than DECODE_BYTES characters: a doubled
+    piece is read from (DECODE_BYTES - 12) // 4 bytes, since a byte becomes at most four characters (\\xNN) and the
+    decoder may hold back up to three bytes of an unfinished character from the piece before (#5561 A9)."""
+    check = codecs.getincrementaldecoder("utf-8")("strict")
+    try:
+        for part in read(DECODE_BYTES): check.decode(part)
+        check.decode(b"", final=True)
+    except UnicodeDecodeError:
+        def doubled():
+            d = codecs.getincrementaldecoder("utf-8")("backslashreplace")
+            for part in read(max(1, (DECODE_BYTES - 12) // 4)): yield d.decode(part.replace(b"\\", b"\\\\"))
+            yield d.decode(b"", final=True)
+            yield NOT_UTF8_LINE
+        return False, doubled()
+
+    def plain():
+        d = codecs.getincrementaldecoder("utf-8")("strict")
+        for part in read(DECODE_BYTES): yield d.decode(part)
+        yield d.decode(b"", final=True)
+    return True, plain()
+
+
+def file_lines(f, s, e, keep):
+    """(spans, total) of a file read a piece at a time: spans holds (number, start, end) for at most keep of the lines s to
+    e, end leaving out the line break, and only it, so a carriage return stays as it is in the file (#5561 A4, A10);
+    total is the number of lines. Lines are split only at a line break; the one that ends
+    the last line starts no line of its own, and an empty file has no line. A piece with no line in s to e is only
+    counted (bytes.count), so a large file is read fast whatever lines are asked for (#5561 A3)."""
+    f.seek(0)
+    spans, start, pos, count = [], 0, 0, 0
+
+    while True:
+        chunk = f.read(CHUNK)
+        if not chunk: break
+        breaks = chunk.count(b"\n")
+        # Lines count + 1 to count + breaks end in this piece: when none of them is asked for, the piece is only counted,
+        # and the line that starts after its last line break gets its start from rfind.
+        if count + breaks < s or count + 1 > e or len(spans) >= keep:
+            if breaks: start = pos + chunk.rfind(b"\n") + 1
+            count += breaks
+        else:
+            i = 0
+            while (j := chunk.find(b"\n", i)) >= 0:
+                count += 1
+                if s <= count <= e and len(spans) < keep: spans.append((count, start, pos + j))
+                start, i = pos + j + 1, j + 1
+        pos += len(chunk)
+    if pos > start:
+        count += 1
+        if s <= count <= e and len(spans) < keep: spans.append((count, start, pos))
+    return spans, count
+
+
+def file_reader(f, start, end):
+    """read(size) for read_file's line_text: the bytes from start to end of f, a piece of at most size bytes at a time."""
+
+    def read(size):
+        f.seek(start)
+        left = end - start
+        while left > 0:
+            part = f.read(min(size, left))
+            if not part: break
+            left -= len(part)
+            yield part
+    return read
+
+
+def as_int(value, name, default):
+    """A number argument of a read tool, as the model sent it in JSON: None takes the default; a whole number, or text
+    that is one, is read. Anything else (a list, an object, true or false, 1.5, an empty text) raises ValueError, never
+    a TypeError nor a silent default, so the caller always returns it to the model as an error (#5566 A1, Gemini 4 Neon 1)."""
+    if value is None: return default
+    if isinstance(value, str): return int(value)
+    if isinstance(value, float) and value.is_integer(): return int(value)
+    if isinstance(value, int) and not isinstance(value, bool): return value
+    # Only the type is named: the value itself may be huge, and showing it would build all of it (#5566 A3, GPT-6.1 Terra N8).
+    raise ValueError(f"{name} is a whole number, not a {type(value).__name__}")
+
+
+class Tools:
+    """read_file, search and list_dir over <root>/head and <root>/base. Each result is cut at a line and says what it
+    left out, so a cut is never read as the end of a file, of a folder or of the matches; no file, line or output is
+    held whole. A path outside the copies, or an argument that is not a number where one is asked, raises ValueError,
+    which the caller returns to the model as an error."""
+
+    def __init__(self, root):
+        self.root = os.path.realpath(root)
+
+    def inside(self, path):
+        """The real path of path, which must start with head/ or base/ and stay inside that copy."""
+        # The bound is on the path as a result shows it, so the first and last lines of a result always fit.
+        if len(shown(str(path))) > MAX_PATH_CHARS: raise ValueError(f"a path is at most {MAX_PATH_CHARS} characters, as results show it")
+        # The path given must itself start with head/ or base/ ("./head/a" or an absolute path does not), so the error
+        # says what is wrong with it, never that a link led elsewhere (#5563 A5, Gemini 4 Neon 4).
+        if str(path).split("/")[0] not in TREES: raise ValueError("paths start with head/ or base/, inside this folder")
+        # A ".." that leaves the copy the path starts with is said as such, before any link is resolved, so the link
+        # message below is only ever about a link (#5563 A11, Gemini 4 Neon 2).
+        if os.path.normpath(str(path)).replace(os.sep, "/").split("/")[0] != str(path).split("/")[0]:
+            raise ValueError("this path leaves the copy it starts with by '..'; give the other copy's path instead")
+        p = os.path.realpath(os.path.join(self.root, str(path)))
+        rel = os.path.relpath(p, self.root).replace(os.sep, "/")
+        # A path that leaves the folder (resolved links included) starts with "..", so it is refused here too.
+        if rel.split("/")[0] not in TREES: raise ValueError("paths start with head/ or base/, inside this folder")
+        # A link never leads from one copy into the other, so what a head/ path shows is always the PR's code.
+        if rel.split("/")[0] != str(path).split("/")[0]: raise ValueError("this path leads by a link into the other copy; read that copy's path instead")
+        return p
+
+    def read_file(self, path, start_line=1, end_line=None, from_char=0):
+        """Lines start_line to end_line (400 lines when end_line is left out) of a file, each as "number<TAB>text", or
+        "number!<TAB>text" when the line is not UTF-8. A line longer than one result comes alone, from_char on. When the
+        file's last line is returned and has no line break at its end, a note says so, so "alpha\r" at the end of a file
+        never reads as a line "alpha\r\n" (#5561 A12)."""
+        p = self.inside(path)
+        path = shown(str(path))
+        if os.path.isdir(p): return f"error: {path} is a directory; use list_dir"
+        if not os.path.isfile(p): return f"error: {path} is not a file"
+        s = max(1, as_int(start_line, "start_line", 1))
+        e = as_int(end_line, "end_line", s + 399)
+        first_char = max(0, as_int(from_char, "from_char", 0))   # checked here, whatever line is read, so a bad one is always an error (#5563 A6)
+        with open(p, "rb") as f:
+            # Only the lines that can fit one result are kept, as offsets: each takes at least two characters.
+            spans, total = file_lines(f, s, e, BODY_CHARS // 2 + 1)
+            if total: f.seek(-1, os.SEEK_END)
+            unended = f"\n[line {total} ends the file without a line break]" if total and f.read(1) != b"\n" else ""
+            if s > total: return f"{path} has {total} lines; start_line={s} is past its end"
+            e = min(e, total)
+            if e < s: return f"{path} has {total} lines; lines {s}-{e} is an empty range"
+            out, used, last = [], 0, s - 1
+            for n, a, b in spans:
+                if n > e: break
+                ok, pieces = line_text(file_reader(f, a, b))
+                label = f"{n}\t" if ok else f"{n}!\t"
+                room = BODY_CHARS - used - len(label) - 1
+                text, size = [], 0
+                for piece in pieces:
+                    size += len(piece)
+                    if size <= room: text.append(piece)
+                if size <= room:
+                    out.append(label + "".join(text)); used += len(label) + size + 1; last = n
+                    continue
+                if out: break
+                # A line longer than one result is returned alone, in pieces: from_char is its first character to return.
+                f0 = min(first_char, size)
+                got, seen = [], 0
+                for piece in line_text(file_reader(f, a, b))[1]:
+                    lo, hi = max(f0, seen), min(f0 + BODY_CHARS, seen + len(piece))
+                    if lo < hi: got.append(piece[lo - seen:hi - seen])
+                    seen += len(piece)
+                piece = "".join(got)
+                end = f0 + len(piece)
+                note = "" if end >= size else f"\n[line {n} continues: call again with start_line={n}, end_line={n}, from_char={end}]"
+                if n < e: note += f"\n[lines {n + 1}-{e} were not returned; call again with start_line={n + 1}]"
+                if n == total and end >= size: note += unended
+                return f"{path} line {n} of {total}, characters {f0}-{end} of {size}\n{label}{piece}" + note
+        note = "" if last == e else f"\n[cut at the size limit: lines {last + 1}-{e} were not returned; call again with start_line={last + 1}]"
+        if last == e and e < total and end_line is None: note = f"\n[the file continues: {total - e} more lines, from start_line={e + 1}]"
+        if last == total: note += unended
+        return f"{path} lines {s}-{last} of {total}\n" + "\n".join(out) + note
+
+    def search(self, pattern, path_glob="head/"):
+        """The lines that match pattern (a Perl regular expression) in the files under path_glob, at most MAX_PER_FILE a
+        file, each as "path:number:text", or "path:number!:text" when the line is not UTF-8. A path holding ":" is quoted,
+        and a carriage return stays as it is in the file. A file git takes for
+        binary (a NUL byte in its first 8,000 bytes) is not searched; read_file reads it. In path_glob, only * and ? are
+        wildcards; [, ] and \\ are part of a name."""
+        glob = str(path_glob or "head/")
+        if len(shown(glob)) > MAX_PATH_CHARS: return f"error: a path is at most {MAX_PATH_CHARS} characters, as results show it"
+        if glob in TREES: glob += "/"
+        if not any(glob.startswith(t + "/") for t in TREES): return "error: path_glob must start with head/ or base/"
+        if ".." in glob.split("/"): return "error: path not allowed"
+        if not pattern: return "error: empty pattern"
+        # Only * and ? are wildcards: [ ] and \ are part of a name, as in app/[handle]/page.tsx, so a folder named with
+        # brackets is searched, never taken for a set of characters (#5563 A1, GPT-6.1 Terra 1).
+        fixed = re.split(r"[*?]", glob)[0]
+        spec = re.sub(r"([\\\[\]])", r"\\\1", glob) if fixed != glob else ":(literal)" + glob
+        # A pattern of folders ("head/*/") is the files inside them: git takes a pathspec ending in "/" for a folder only,
+        # so it would find nothing; its * also matches "/", so "head/*/*" holds every file under those folders (#5563 A9,
+        # GPT-6.1 Terra 1).
+        if fixed != glob and glob.endswith("/"): spec += "*"
+        # The folder the search starts from is what is checked, and what must exist: the path itself without a wildcard,
+        # the part before the wildcard when it ends a folder, or else the folder that part is in, since a part of a name
+        # ("head/out" of "head/out*.txt", "head/.." of "head/..*") is no path to look at (#5563 A10, Gemini 4 Neon 1). It
+        # is checked before anything is looked at, so a link never lets a search tell what exists outside the copies, and
+        # a mistyped name is an error, never "no matches".
+        probe = fixed if (fixed == glob or fixed.endswith("/")) else os.path.dirname(fixed)
+        try: self.inside(probe)
+        except ValueError as e: return f"error: {e}"
+        if not os.path.lexists(os.path.join(self.root, probe)): return f"error: nothing exists at {shown(probe)} (check the path with list_dir)"
+        # git grep --no-index never follows a link, so a link in the copies never leads the search outside them; it runs
+        # with the same fixed environment and memory limit as every git here, in one thread, so its memory does not grow
+        # with the machine's processors, and stops after SEARCH_SECONDS. GIT_DIR is no repository, so neither a repository
+        # the copies sit in (its configuration, its attributes) nor a .gitattributes in the copies changes what is found
+        # or how it is named (#5561 A1).
+        if not GIT: raise SystemExit("git is not on the PATH")   # as git_command says it (#5563 A3, Gemini 4 Neon 3)
+        with tempfile.TemporaryFile() as err:
+            g = subprocess.Popen([GIT, "grep", "--no-index", "--no-exclude-standard", "--no-color", "--no-column", "-z", "-n", "-I", "-P", "--threads=1",
+                                  f"--max-count={MAX_PER_FILE}", "-e", str(pattern), "--", spec],
+                                 cwd=self.root, stdout=subprocess.PIPE, stderr=err, env={**GIT_ENV, "GIT_DIR": os.devnull}, preexec_fn=git_limits)
+            timer = threading.Timer(SEARCH_SECONDS, g.kill); timer.start()
+            # git is stopped as soon as its output is not read to the end (unreadable, or a failure here), so it never runs
+            # on, and is always waited for (#5561 A7).
+            try:
+                found = read_grep(g.stdout)
+                if found[4]: g.kill()
+            except BaseException:
+                g.kill(); raise
+            finally:
+                g.stdout.close(); g.wait(); timer.cancel()
+            err.seek(0); stderr = err.read(4_000).decode("utf-8", "backslashreplace").strip()
+        rows, total, tail, others, broken = found
+        # Output that does not read whole as "name NUL line NUL text" and a line break is an error, never a partial result.
+        if broken: return "error: the search output could not be read"
+        # Anything git wrote on its error output (a file it could not read, say) makes the search an error, even with
+        # matches found, so a search that missed a file never looks complete (#5561 A2).
+        if g.returncode not in (0, 1) or stderr:
+            return "error: " + (stderr[:400] or f"the search stopped (code {g.returncode}; it stops after {SEARCH_SECONDS} seconds)")
+        if not total: return "(no matches)"
+        if not tail and not others: return "\n".join(rows)
+        return ("\n".join(rows) + f"\n[cut at the size limit: {len(rows)} of {total} matching lines shown. Matching lines not shown, "
+                "by file (count; + means the file reached the 50 a search returns and may have more): " + ", ".join(tail)
+                # A file name too long for the list is only counted, and the count reads right alone (#5563 A7).
+                + ((", and " if tail else "") + f"{others} more file{'s' if others != 1 else ''}" if others else "") + ". Narrow the pattern or the path_glob to see them.]")
+
+    def list_dir(self, path="head", contains="", start=1):
+        """The entries of a folder, a folder's name ending in /, MAX_LIST a page, those whose name holds contains."""
+        path = str(path or "head")
+        p = self.inside(path)
+        path = shown(path)
+        if not os.path.isdir(p): return f"error: {path} is not a directory"
+        contains = str(contains or "")
+        if len(json.dumps(contains)) > MAX_PATH_CHARS: return f"error: contains is at most {MAX_PATH_CHARS} characters, as results show it"
+        # A link is never followed here, so a listing never tells what exists where a link points. The filter reads the
+        # name itself, never the quoted form shown. A copy holds at most MAX_FILES entries, so a folder's names fit.
+        names = sorted(shown(n) + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
+                       for n in os.listdir(p) if not contains or contains.lower() in n.lower())
+        s = max(1, as_int(start, "start", 1))
+        # An empty folder, or no name that holds contains, is said so, never as an empty range (#5563 A4).
+        if not names: return f"{path} has no entries" + (f" whose name contains {json.dumps(contains)}" if contains else "")
+        if s > len(names): return f"{path} has {len(names)} entries" + (f" whose name contains {json.dumps(contains)}" if contains else "") + f"; start={s} is past the last"
+
+        def page_of(page):
+            head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains {json.dumps(contains)}" if contains else "")
+            more = "" if s - 1 + len(page) >= len(names) else f"\n[more entries: call again with start={s + len(page)}, or pass contains to filter by name]"
+            return head + "\n" + "\n".join(page) + more
+        # A page holds MAX_LIST entries at most, and fewer when the whole result would pass one result's limit: the most
+        # that fit, found by halving, and never none while entries are left.
+        page = names[s - 1:s - 1 + MAX_LIST]
+        lo, hi = min(1, len(page)), len(page)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if len(page_of(page[:mid])) <= MAX_TOOL_CHARS: lo = mid
+            else: hi = mid - 1
+        return page_of(page[:lo])
+
+
+def escaped_prefix(x, limit):
+    """The longest start of x, a line with each backslash doubled and each byte that is not UTF-8 written \\xNN, of at most
+    limit characters that ends between two of its units: a character, a \\\\ or a \\xNN."""
+    end = 0
+    for m in re.finditer(r"\\(?:\\|x[0-9a-f]{2})|.", x[:limit + 4], re.S):
+        if m.end() > limit: break
+        end = m.end()
+    return x[:end]
+
+
+def read_grep(stream):
+    """Reads git grep -z output a piece at a time: (rows, total, tail, others, broken). Each match is "name NUL line NUL
+    text" and a line break; the name ends at the NUL byte, so a name holding ":" or a line break is read whole, and a
+    name's byte that is not UTF-8 is kept (as a lone surrogate, as list_dir reads it). Rows are made only while one
+    result has room; after that a match is only counted, by file, and the files named are bounded too. Each line is
+    checked whole for UTF-8, a piece at a time, though only its first KEEP_BYTES are kept; no count grows with the
+    number of files."""
+    rows, used, total, tail, tail_chars, others = [], 0, 0, [], 0, 0
+    name, num, text, size, field, check, ok = bytearray(), bytearray(), bytearray(), 0, 0, None, True
+    current, count, hidden, full = None, 0, 0, False
+
+    def close_file():
+        nonlocal tail_chars, others
+        if not hidden: return
+        item = f"{current} ({hidden}{'+' if count >= MAX_PER_FILE else ''})"
+        if tail_chars + len(item) + 2 > 10_000: others += 1
+        else: tail.append(item); tail_chars += len(item) + 2
+    while True:
+        chunk = stream.read(CHUNK)
+        if not chunk: break
+        i = 0
+        while i < len(chunk):
+            if field < 2:
+                j = chunk.find(b"\0", i)
+                (name if field == 0 else num).extend(chunk[i:] if j < 0 else chunk[i:j])
+                if len(name) > MAX_NAME_BYTES or len(num) > 20: return rows, total, tail, others, True
+                if j < 0: break
+                field, i = field + 1, j + 1
+                if field == 2: check, ok = codecs.getincrementaldecoder("utf-8")("strict"), True
+                continue
+            j = chunk.find(b"\n", i)
+            part = chunk[i:] if j < 0 else chunk[i:j]
+            if len(text) < KEEP_BYTES: text.extend(part[:KEEP_BYTES - len(text)])
+            size += len(part)
+            if ok:
+                for k in range(0, len(part), DECODE_BYTES):
+                    try: check.decode(part[k:k + DECODE_BYTES])
+                    except UnicodeDecodeError: ok = False; break
+            if j < 0: break
+            if not num.isdigit(): return rows, total, tail, others, True
+            if ok:
+                try: check.decode(b"", final=True)
+                except UnicodeDecodeError: ok = False
+            total += 1
+            f = shown(bytes(name).decode("utf-8", "surrogateescape"), colon=True)
+            if f != current:
+                close_file()
+                current, count, hidden = f, 0, 0
+            count += 1
+            cut = size > len(text)
+            raw = bytes(text)
+            # A line cut inside a character loses only that character: the decoder keeps an unfinished one back.
+            if ok: x = codecs.getincrementaldecoder("utf-8")("strict").decode(raw, final=not cut)
+            else: x = codecs.getincrementaldecoder("utf-8")("backslashreplace").decode(raw.replace(b"\\", b"\\\\"), final=not cut)
+            label, mark = f"{f}:{num.decode()}" + ("" if ok else "!"), "" if ok else NOT_UTF8_LINE
+            # Only the line's text is cut, at MAX_LINE_CHARS characters, never the name, the line number or the mark, and a
+            # line that is not UTF-8 never inside a \\ or a \xNN, so what is shown reads back (#5561 A8).
+            row = (f"{label}:{x}{mark}" if not cut and len(x) <= MAX_LINE_CHARS
+                   else f"{label}:{x[:MAX_LINE_CHARS] if ok else escaped_prefix(x, MAX_LINE_CHARS)}{mark} [long line cut: read_file shows it whole]")
+            if count == MAX_PER_FILE: row += f" [match {MAX_PER_FILE} of this file, the most a search returns per file: it may have more]"
+            # Once one row does not fit, every later match is only counted, so the rows shown are the first ones, in order.
+            if full or used + len(row) + 1 > MAX_TOOL_CHARS - 12_000: full = True; hidden += 1
+            else: rows.append(row); used += len(row) + 1
+            name, num, text, size, field, i = bytearray(), bytearray(), bytearray(), 0, 0, j + 1
+    close_file()
+    return rows, total, tail, others, bool(field or name or num)

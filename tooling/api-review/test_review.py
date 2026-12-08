@@ -1,4 +1,5 @@
-"""Tests of review.py's read-only copies and diff, on throwaway git repositories: nothing real is touched.
+"""Tests of review.py's read-only copies, diff and read tools, on throwaway git repositories and folders: nothing real is
+touched.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
 import io, os, shutil, subprocess, sys, tempfile
 
@@ -824,6 +825,260 @@ check("git cat-file runs with GIT_ENV and git_limits", [(k.get("env") is review.
 # The system's attributes file is not read (A4, Gemini 4 Neon 1).
 check("git reads no system attributes file (#5557 A4, Gemini 4 Neon 1)",
       subprocess.run([review.GIT, "var", "GIT_ATTR_SYSTEM"], capture_output=True, text=True, env=review.GIT_ENV).stdout.strip(), "")
+
+# 2. The read tools, over head/ and base/ of a folder written by hand.
+TROOT = os.path.join(TMP, "tools")
+def put(path, data):
+    full = os.path.join(TROOT, path); os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "wb").write(data.encode() if isinstance(data, str) else data)
+put("head/a.txt", "one\r\ntwo\nthree")
+put("head/bad.txt", b"ok\n\xff\\x\n")
+put("head/empty.txt", b"")
+put("head/long.txt", "short\n" + "y" * (review.BODY_CHARS * 2 + 7) + "\nafter\n")
+put("head/many.txt", "".join(f"m{i}\n" for i in range(1, 1001)))
+put("base/a.txt", "base\n")
+os.makedirs(os.path.join(TROOT, "head/dir"))
+os.symlink("../base/a.txt", os.path.join(TROOT, "head/cross"))
+os.symlink("/etc", os.path.join(TROOT, "head/out"))
+T = review.Tools(TROOT)
+check("read_file numbers the lines, split only at a line break, a carriage return kept",
+      T.read_file("head/a.txt"), "head/a.txt lines 1-3 of 3\n1\tone\r\n2\ttwo\n3\tthree\n[line 3 ends the file without a line break]")
+check("a line that is not UTF-8 is marked ! after its number and reads back exactly",
+      T.read_file("head/bad.txt"), "head/bad.txt lines 1-2 of 2\n1\tok\n2!\t\\xff\\\\x" + review.NOT_UTF8_LINE)
+check("an empty file has no line, and a start past the end or an empty range says so",
+      (T.read_file("head/empty.txt"), T.read_file("head/a.txt", 9), T.read_file("head/a.txt", 2, 1)),
+      ("head/empty.txt has 0 lines; start_line=1 is past its end", "head/a.txt has 3 lines; start_line=9 is past its end",
+       "head/a.txt has 3 lines; lines 2-1 is an empty range"))
+check("read_file says how the file continues",
+      T.read_file("head/many.txt").rsplit("\n", 2)[1:], ["400\tm400", "[the file continues: 600 more lines, from start_line=401]"])
+check("and reads the range asked", T.read_file("head/many.txt", 999, 5000), "head/many.txt lines 999-1000 of 1000\n999\tm999\n1000\tm1000")
+first = T.read_file("head/long.txt", 2)
+check("a line longer than one result comes alone, with where it continues",
+      (first.split("\n")[0], len(first.split("\n")[1]) - 2, first.split("\n")[2:]),
+      (f"head/long.txt line 2 of 3, characters 0-{review.BODY_CHARS} of {review.BODY_CHARS * 2 + 7}", review.BODY_CHARS,
+       [f"[line 2 continues: call again with start_line=2, end_line=2, from_char={review.BODY_CHARS}]", "[lines 3-3 were not returned; call again with start_line=3]"]))
+whole = "".join(T.read_file("head/long.txt", 2, 2, c).split("\n")[1][2:] for c in (0, review.BODY_CHARS, 2 * review.BODY_CHARS))
+check("and its pieces, read from_char on, make the whole line", whole, "y" * (review.BODY_CHARS * 2 + 7))
+check("the line before a long one comes without it", T.read_file("head/long.txt").split("\n")[:2], ["head/long.txt lines 1-1 of 3", "1\tshort"])
+def err(call):
+    try: return call()
+    except ValueError as e: return f"ValueError: {e}"
+check("paths outside head/ and base/, and links out of them or into the other copy, are refused",
+      [err(lambda p=p: T.read_file(p)) for p in ("../x", "other/a", "head/out/passwd", "head/cross")],
+      ["ValueError: paths start with head/ or base/, inside this folder"] * 3 + ["ValueError: this path leads by a link into the other copy; read that copy's path instead"])
+check("a folder and a missing file are errors", (T.read_file("head/dir"), T.read_file("head/nope")),
+      ("error: head/dir is a directory; use list_dir", "error: head/nope is not a file"))
+check("search gives path:number:text, and path:number!:text for a line that is not UTF-8",
+      (T.search("t[wh]"), T.search("x", "head/bad.txt")), ("head/a.txt:2:two\nhead/a.txt:3:three", "head/bad.txt:2!:\\xff\\\\x" + review.NOT_UTF8_LINE))
+check("a line kept only in part is still checked whole for UTF-8 (A23)",
+      T.search("^z", "head/late.txt") if put("head/late.txt", b"z" + b"a" * (review.KEEP_BYTES + 10) + b"\xff\n") is None else None,
+      "head/late.txt:1!:z" + "a" * (review.MAX_LINE_CHARS - 1) + review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]")
+check("search: no match, a missing path, a path outside, an empty pattern and a bad pattern",
+      [T.search("zzzq"), T.search("a", "head/nope"), T.search("a", "head/../x"), T.search("a", "other/"), T.search(""), T.search("(").startswith("error: ")],
+      ["(no matches)", "error: nothing exists at head/nope (check the path with list_dir)", "error: path not allowed",
+       "error: path_glob must start with head/ or base/", "error: empty pattern", True])
+check("search never follows a link out of the copies", (T.search("root", "head/out"), "head/out" in T.search("root", "head/")),
+      ("error: paths start with head/ or base/, inside this folder", False))
+with open(os.path.join(TROOT, "head/huge.txt"), "wb") as f:
+    for _ in range(50): f.write(b"\\" * (1 << 20))
+    f.write(b"\xff\n")
+HUGE = (100 << 20) + 4 + len(review.NOT_UTF8_LINE)
+check("a line of 50 MiB of backslashes that is not UTF-8 is read and searched within 256 MiB (#5554 A22, GPT-6.1 Terra N10)", limited(f"""
+T = review.Tools({TROOT!r})
+r, s = T.read_file("head/huge.txt", 1, 1, 100 << 20), T.search("^[\\\\\\\\]+.$", "head/huge.txt")
+print(repr((r, len(s) < review.MAX_TOOL_CHARS, s.startswith("head/huge.txt:1!:" + 2 * chr(92) * 10), s.endswith(review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]"))))
+"""), repr((f"head/huge.txt line 1 of 1, characters {100 << 20}-{HUGE} of {HUGE}\n1!\t\\xff" + review.NOT_UTF8_LINE, True, True, True)))
+os.remove(os.path.join(TROOT, "head/huge.txt"))
+for i in range(600): put(f"head/wide/f{i:03}.txt", "".join(f"hit {j} " + "w" * 300 + "\n" for j in range(60)))
+wide = T.search("hit", "head/wide/")
+check("many files: the result stays within one tool result, the first rows in order, and says what it left out (A21)",
+      (len(wide) <= review.MAX_TOOL_CHARS, wide.startswith("head/wide/f000.txt:1:hit 0 "), "[cut at the size limit: " in wide,
+       "head/wide/f010.txt (50+)" in wide, "more files" in wide, " of 30000 matching lines shown" in wide),
+      (True, True, True, True, True, True))
+check("and the 50th match of a file says it may have more", "[match 50 of this file, the most a search returns per file: it may have more]" in wide, True)
+# A search that runs too long is stopped by the timer: a fake git grep whose output never ends until it is killed, so
+# the check fails if the timer does not kill it, and passes only on the stop's own message (#5563 A2, Gemini 4 Neon 1).
+import threading
+class Endless:
+    """A git grep that writes nothing and never ends until it is killed."""
+    def __init__(self, *a, **k):
+        self.done, self.returncode, self.killed = threading.Event(), None, False
+        endless = self
+        class Out:
+            closed = False
+            def read(self, n): endless.done.wait(30); return b""
+            def close(self): self.closed = True
+        self.stdout = Out()
+    def kill(self): self.killed = True; self.returncode = -9; self.done.set()
+    def wait(self): self.done.wait(30); return self.returncode
+real_popen_timer, real_seconds = review.subprocess.Popen, review.SEARCH_SECONDS
+review.subprocess.Popen, review.SEARCH_SECONDS = (lambda args, **k: Endless.made.append(Endless()) or Endless.made[-1]), 0.2
+Endless.made = []
+try: timed_out = T.search("x", "head/")
+finally: review.subprocess.Popen, review.SEARCH_SECONDS = real_popen_timer, real_seconds
+check("a search that runs too long is stopped by its timer, and the error says so (#5563 A2, Gemini 4 Neon 1)",
+      (Endless.made[-1].killed, timed_out), (True, "error: the search stopped (code -9; it stops after 0.2 seconds)"))
+for i in range(2000): put(f"head/lots/n{i:04}" + "q" * 60, "")
+pages, s = [], 1
+while True:
+    page = T.list_dir("head/lots", start=s); pages.append(page)
+    if "[more entries: call again with start=" not in page: break
+    s = int(page.rsplit("start=", 1)[1].split(",")[0])
+check("list_dir pages hold entries, each within one result, and together list every entry once (A24)",
+      (all(len(p) <= review.MAX_TOOL_CHARS and len(p.split("\n")) > 2 for p in pages), sum(len([l for l in p.split("\n")[1:] if l.startswith("n")]) for p in pages)),
+      (True, 2000))
+put("head/c:1:x", "hit\n")
+check("a search quotes a path that holds a colon, so it never reads as another path and line number",
+      T.search("^hit$", "head/c*"), '"head/c:1:x":1:hit')
+check("list_dir says when start is past the last entry", T.list_dir("head", start=999).endswith("; start=999 is past the last"), True)
+check("list_dir marks folders, does not follow links, and filters by name",
+      (T.list_dir("head", contains="DIR"), [l for l in T.list_dir("head").split("\n") if l in ("cross", "out", "dir/")]),
+      ('head: entries 1-1 of 1 whose name contains "DIR"\ndir/', ["cross", "dir/", "out"]))
+
+# The findings of #5561's full reviews.
+IROOT = os.path.join(TMP, "outer")
+sh("git", "init", "-q", IROOT, cwd=TMP); sh("git", "config", "grep.fullName", "true", cwd=IROOT)
+os.makedirs(os.path.join(IROOT, "info"), exist_ok=True)
+open(os.path.join(IROOT, ".git/info/attributes"), "w").write("*.ts binary\n")
+open(os.path.join(IROOT, ".gitattributes"), "w").write("*.js -diff\n")
+for path, data in {"copies/head/a.ts": "secret\n", "copies/head/b.js": "secret\n", "copies/head/c.txt": "secret\n",
+                   "copies/head/.gitattributes": "*.txt -diff\n", "copies/base/a.ts": "x\n"}.items():
+    os.makedirs(os.path.dirname(os.path.join(IROOT, path)), exist_ok=True); open(os.path.join(IROOT, path), "w").write(data)
+check("a search inside a repository, or with a .gitattributes in the copies, finds every text file, named from the copies (#5561 A1)",
+      review.Tools(os.path.join(IROOT, "copies")).search("secret"), "head/a.ts:1:secret\nhead/b.js:1:secret\nhead/c.txt:1:secret")
+open(os.path.join(IROOT, ".git/config"), "a").write("[broken\n")
+check("and a broken configuration of that repository does not stop it", review.Tools(os.path.join(IROOT, "copies")).search("secret").count("secret"), 3)
+put("head/cr.txt", b"alpha\r")
+put("head/crlf.txt", b"alpha\r\nbeta\r\n")
+check("read_file and search keep a carriage return, at the end of the file or before a line break (#5561 A4, A10)",
+      (T.read_file("head/cr.txt"), T.read_file("head/crlf.txt"), T.search("alpha", "head/cr.txt"), T.search("alpha", "head/crlf.txt")),
+      ("head/cr.txt lines 1-1 of 1\n1\talpha\r\n[line 1 ends the file without a line break]", "head/crlf.txt lines 1-2 of 2\n1\talpha\r\n2\tbeta\r", "head/cr.txt:1:alpha\r", "head/crlf.txt:1:alpha\r"))
+# The last line without a line break is told apart from one with it, also when it comes alone in pieces (#5561 A12,
+# GPT-6.1 Terra N9); a last line that ends with a line break gets no note, and neither does a page before the last line.
+put("head/crend.txt", b"beta\nalpha\r\n")
+put("head/longend.txt", b"x" * 70_000)
+long_first = T.read_file("head/longend.txt")
+long_rest = T.read_file("head/longend.txt", 1, 1, long_first.split("from_char=")[1].rstrip("]"))
+check("read_file says when the file's last line has no line break, and only then (#5561 A12, GPT-6.1 Terra N9)",
+      (T.read_file("head/crend.txt"), T.read_file("head/cr.txt", 1, 1), T.read_file("head/a.txt", 1, 2).endswith("2\ttwo"),
+       "without a line break" in long_first, long_rest.endswith("x\n[line 1 ends the file without a line break]")),
+      ("head/crend.txt lines 1-2 of 2\n1\tbeta\n2\talpha\r", "head/cr.txt lines 1-1 of 1\n1\talpha\r\n[line 1 ends the file without a line break]",
+       True, False, True))
+put("head/latenul.txt", b"\n" * 9_000 + b"\0secret\n")
+check("a NUL byte after git's first 8,000 bytes: the line is found, as the docstring and README say (#5561 A5)",
+      (T.search("secret", "head/latenul.txt"), "first 8,000 bytes" in review.Tools.search.__doc__), ("head/latenul.txt:9001:\0secret", True))
+put("head/cutesc.txt", b"a" * 1_499 + b"\xff\n")
+put("head/cutslash.txt", b"a" * 1_499 + b"\\\xff\n")
+check("a line that is not UTF-8 is cut between two of its units, never inside a \\xNN or a \\\\ (#5561 A8)",
+      (T.search("^a", "head/cutesc.txt"), T.search("^a", "head/cutslash.txt")),
+      ("head/cutesc.txt:1!:" + "a" * 1_499 + review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]",
+       "head/cutslash.txt:1!:" + "a" * 1_499 + review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]"))
+check("a doubled piece is at most DECODE_BYTES characters, also when every byte becomes \\xNN and three bytes of an unfinished character were held back (#5561 A9)",
+      max(len(p) for p in review.line_text(lambda size: iter([b"a" * (size - 3) + b"\xf0\x9f\x98", b"\xff" * size, b"\xff" * size]))[1] if p != review.NOT_UTF8_LINE) <= review.DECODE_BYTES, True)
+# git grep that writes to its error output, with matches found, is an error; one whose output cannot be read is stopped.
+class Grep:
+    def __init__(self, args, out, said, code, **k):
+        k["stderr"].write(said); k["stderr"].flush()
+        self.stdout, self.returncode, self.killed = io.BytesIO(out), code, False
+    def kill(self): self.killed = True
+    def wait(self): return self.returncode
+greps, real_popen_grep = [], review.subprocess.Popen
+def fake_grep(out, said, code):
+    review.subprocess.Popen = lambda args, **k: greps.append(Grep(args, out, said, code, **k)) or greps[-1]
+    try: return T.search("x")
+    finally: review.subprocess.Popen = real_popen_grep
+check("a search that found matches but could not read a file is an error, never a complete result (#5561 A2)",
+      fake_grep(b"head/a\0" + b"1\0x\n", b"warning: unable to read head/b: Permission denied\n", 0),
+      "error: warning: unable to read head/b: Permission denied")
+check("output that cannot be read is said so, and git is stopped (#5561 A7, Gemini 4 Neon 2)",
+      (fake_grep(b"head/a\0" + b"one\0x\n", b"", -13), greps[-1].killed), ("error: the search output could not be read", True))
+def interrupted(stream): raise KeyboardInterrupt
+real_read_grep = review.read_grep; review.read_grep = interrupted
+review.subprocess.Popen = lambda args, **k: greps.append(Grep(args, b"", b"", 0, **k)) or greps[-1]
+try: T.search("x"); stopped = "returned"
+except KeyboardInterrupt: stopped = greps[-1].killed
+finally: review.read_grep, review.subprocess.Popen = real_read_grep, real_popen_grep
+check("and a failure while its output is read stops git too", stopped, True)
+# The findings of #5563's full reviews.
+put("head/app/[handle]/page.tsx", "withinStore\n"); put("head/app/h/page.tsx", "withinStore\n")
+put("head/app/a\\b/page.tsx", "withinStore\n")
+check("a folder named with brackets is searched by its name, with or without a wildcard, never as a set of characters (#5563 A1, GPT-6.1 Terra 1)",
+      (T.search("withinStore", "head/app/[handle]/*.tsx"), T.search("withinStore", "head/app/[handle]"), T.search("withinStore", "head/app/[handle]/page.tsx"),
+       T.search("withinStore", "head/app/a\\b/*.tsx")),
+      ("head/app/[handle]/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore",
+       "head/app/a\\b/page.tsx:1:withinStore"))
+# The findings of #5563's second full reviews (d7b805f37b).
+check("a pattern of folders ending in / finds the files inside them, as the same folder named in full does (#5563 A9, GPT-6.1 Terra 1)",
+      (T.search("withinStore", "head/app/*/"), T.search("withinStore", "head/app/[handle]/")),
+      ("head/app/[handle]/page.tsx:1:withinStore\nhead/app/a\\b/page.tsx:1:withinStore\nhead/app/h/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore"))
+put("head/output.txt", "targetOut\n"); put("head/cross_check.ts", "targetCross\n"); put("head/..dots", "targetDots\n")
+check("a wildcard inside a name is searched from the folder that name is in, even when the part before it names a link or ends in .. (#5563 A10, Gemini 4 Neon 1)",
+      (T.search("targetOut", "head/out*.txt"), T.search("targetCross", "head/cross*.ts"), T.search("targetDots", "head/..*")),
+      ("head/output.txt:1:targetOut", "head/cross_check.ts:1:targetCross", "head/..dots:1:targetDots"))
+check("and a link before the wildcard's folder is still refused, before anything is looked at",
+      (T.search("x", "head/out/*"), T.search("x", "head/out/a*"), T.search("x", "head/cross/*")),
+      ("error: paths start with head/ or base/, inside this folder", "error: paths start with head/ or base/, inside this folder",
+       "error: this path leads by a link into the other copy; read that copy's path instead"))
+check("a path that leaves its copy by .. is said as such, never as a link (#5563 A11, Gemini 4 Neon 2)",
+      [err(lambda p=p: T.read_file(p)) for p in ("head/../base/a.txt", "base/../head/a.txt")] + [err(lambda p=p: T.list_dir(p)) for p in ("head/../base", "head/..")],
+      ["ValueError: this path leaves the copy it starts with by '..'; give the other copy's path instead"] * 4)
+real_git = review.GIT; review.GIT = None
+try: T.search("x", "head/"); no_git = "searched"
+except SystemExit as e: no_git = str(e)
+finally: review.GIT = real_git
+check("a search without git on the PATH says so, as every other git here (#5563 A3, Gemini 4 Neon 3)", no_git, "git is not on the PATH")
+os.makedirs(os.path.join(TROOT, "head/emptydir"))
+check("an empty folder, or no name that holds contains, is said so, never as an empty range (#5563 A4, Gemini 4 Neon 4)",
+      (T.list_dir("head/emptydir"), T.list_dir("head/emptydir", start=5), T.list_dir("head/app", contains="zzz")),
+      ("head/emptydir has no entries", "head/emptydir has no entries", 'head/app has no entries whose name contains "zzz"'))
+def raised_kind(call):
+    try: call(); return "done"
+    except Exception as e: return type(e).__name__
+def raised(call):
+    try: call(); return "done"
+    except ValueError as e: return str(e)
+check("a path given as ./head/... or as an absolute path is refused for what it is, never as a link into the other copy (#5563 A5, Gemini 4 Neon 5)",
+      (raised(lambda: T.read_file("./head/a.txt")), raised(lambda: T.read_file(os.path.join(TROOT, "head/a.txt")))),
+      ("paths start with head/ or base/, inside this folder", "paths start with head/ or base/, inside this folder"))
+check("from_char that is not a number is an error on a short line too, as the docstring says (#5563 A6, Gemini 4 Neon 6)",
+      raised(lambda: T.read_file("head/a.txt", 1, 1, "abc")).startswith("invalid literal for int()"), True)
+bad = ([1], {"a": 1}, True, 1.5, float("inf"), float("nan"), "", [], {})
+check("a number argument that is a list, an object, true, a fraction, infinity or empty is a ValueError in every read tool, never a TypeError nor a silent default (#5566 A1, Gemini 4 Neon 1)",
+      [raised_kind(lambda v=v, k=k: T.read_file("head/a.txt", **{k: v})) for k in ("start_line", "end_line", "from_char") for v in bad] +
+      [raised_kind(lambda v=v: T.list_dir("head", start=v)) for v in bad],
+      ["ValueError"] * (4 * len(bad)))
+check("a whole number sent as 2, 2.0 or \"2\" reads the same, and start=\"1\" lists as no start",
+      (T.read_file("head/a.txt", 2, 2), T.read_file("head/a.txt", 2.0, 2.0), T.read_file("head/a.txt", "2", "2"), T.list_dir("head", start="1") == T.list_dir("head")),
+      (T.read_file("head/a.txt", 2, 2),) * 3 + (True,))
+class Huge(list):
+    def __repr__(self): raise MemoryError("the whole value was shown")
+check("a refused number argument is named by its type alone, never by building the whole value (#5566 A3, GPT-6.1 Terra N8)",
+      (raised(lambda: T.read_file("head/a.txt", Huge(["x"]))), raised(lambda: T.list_dir("head", start=[1.5]))),
+      ("start_line is a whole number, not a Huge", "start is a whole number, not a list"))
+real_read_grep_tail = review.read_grep
+review.read_grep = lambda stream: (["head/x:1:a"], 5, [], 1, False)
+review.subprocess.Popen = lambda args, **k: greps.append(Grep(args, b"", b"", 0, **k)) or greps[-1]
+try: only_others = T.search("x", "head/")
+finally: review.read_grep, review.subprocess.Popen = real_read_grep_tail, real_popen_grep
+check("a cut whose files are all too long to name says only how many, without a loose comma (#5563 A7, Gemini 4 Neon 7)",
+      "may have more): 1 more file. Narrow" in only_others, True)
+# review.py compiles with every warning taken as an error, so no escape in a docstring breaks its import (#5563 A8,
+# GPT-6.1 Terra N3 and Gemini 4 Neon N1).
+compiled = subprocess.run([sys.executable, "-I", "-W", "error", "-c", "import sys\nwith open(sys.argv[1], encoding='utf-8') as f: compile(f.read(), sys.argv[1], 'exec')",
+                           review.__file__], capture_output=True, text=True)
+check("review.py compiles with warnings taken as errors (#5563 A8, GPT-6.1 Terra N3, Gemini 4 Neon N1)", (compiled.returncode, compiled.stderr), (0, ""))
+# Reading a few lines of a large file does not look for each line break of it (#5561 A3), counted, not timed (#5561 A11).
+class Finds(bytes):
+    calls = 0
+    def find(self, *a): Finds.calls += 1; return super().find(*a)
+class Pieces(io.BytesIO):
+    def read(self, *a): return Finds(super().read(*a))
+many_lines = Pieces(b"\n" * (8 << 20) + b"last\n")
+Finds.calls = 0; first_spans = review.file_lines(many_lines, 1, 2, 10); first_finds = Finds.calls
+Finds.calls = 0; last_spans = review.file_lines(many_lines, (8 << 20) + 1, (8 << 20) + 1, 10); last_finds = Finds.calls
+check("reading two lines of a file of 8 Mi lines, its first or its last, looks for line breaks only in the piece that holds them, never in the other 7 MiB (#5561 A3, GPT-6.1 Terra 3)",
+      (first_spans, last_spans, first_finds <= review.CHUNK + 2, last_finds <= review.CHUNK + 2),
+      (([(1, 0, 0), (2, 1, 1)], (8 << 20) + 1), ([((8 << 20) + 1, 8 << 20, (8 << 20) + 4)], (8 << 20) + 1), True, True))
 
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

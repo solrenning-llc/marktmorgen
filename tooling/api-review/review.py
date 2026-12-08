@@ -935,6 +935,7 @@ MAX_SSE_LINE = 4 << 20           # one line of the API's event stream, and the d
 MAX_STREAM_BYTES = 32 << 20      # all the lines of one reply, as they arrive
 MAX_REPLY_CHARS = 2_000_000      # what is kept of the text of one reply
 MAX_META_CHARS = 1 << 16         # kept apart: the model, the provider, how it finished and the usage other than the cost
+READ_BYTES = 1 << 16            # what one read asks for, of what has already arrived
 MAX_ID_CHARS = 1000              # the call's ID, kept apart too, as the cost is: neither is ever left out for room
 
 
@@ -952,21 +953,21 @@ def permanent(code):
 
 
 def parse_stream(reply):
-    """One streamed reply of the API, read from reply (the HTTP reply, or any object whose readline(limit) gives bytes)
-    one read at a time, each asking for at most MAX_SSE_LINE + 1 bytes, so no more than that is ever held of one line: a
-    line longer than MAX_SSE_LINE is refused at those bytes, never read further. The reply is read as the event stream
-    defines it (read_stream): an event's data lines are joined and read as one JSON object at the empty line that ends
-    it. Returns the text, the usage, the model and provider that served it, the generation ID and how it finished; tool
-    calls and reasoning (its blocks or its text) are read in the next PRs, and a reply that carries one is refused until
-    then. An error in the stream is Permanent when the same call would only repeat it (a 4xx other than 408 and 429)
-    and Transient otherwise; an event that cannot be read, a failure of the reply itself (a dropped connection) and a
-    stream that ends before its [DONE] are Transient too. The error carries what had arrived (partial), so the cost and
-    the generation ID of a call that did reach the model are never lost: after an event that cannot be read, the events
-    that follow are still read for the ID and the cost alone, up to the [DONE], and only then is the first failure
-    raised; an error event decides instead, and the reading goes on after it in the same way, so a cost sent after it
-    is kept. reached says whether the model was reached: an event brought
-    an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE], and the reply is closed
-    (when it can be) however the reading ends."""
+    """One streamed reply of the API, read from reply (the HTTP reply, whose read1(n) gives what has already arrived, or
+    any object whose readline(limit) gives bytes), its lines split as they arrive (stream_lines), so no more than
+    MAX_SSE_LINE bytes and one read is ever held of one line: a line longer than MAX_SSE_LINE is refused there, never
+    read further. The reply is read as the event stream defines it (read_stream): an event's data lines are joined and
+    read as one JSON object at the empty line that ends it. Returns the text, the usage, the model and provider that
+    served it, the generation ID and how it finished; tool calls and reasoning (its blocks or its text) are read in the
+    next PRs, and a reply that carries one is refused until then. An error in the stream is Permanent when the same call
+    would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; an event that cannot be read, a failure
+    of the reply itself (a dropped connection) and a stream that ends before its [DONE] are Transient too. The error
+    carries what had arrived (partial), so the cost and the generation ID of a call that did reach the model are never
+    lost: after an event that cannot be read, the events that follow are still read for the ID and the cost alone, up to
+    the [DONE], and only then is the first failure raised; the first error event decides instead, and the reading goes
+    on after it in the same way, so a cost sent after it is kept. reached says whether the model was reached: an event
+    brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE], and the reply is
+    closed (when it can be) however the reading ends."""
     r = {"text": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
     try:
         read_stream(reply, r)
@@ -1029,8 +1030,8 @@ def put(st, store, k, v, meta=False):
     """v kept as store[k], counting only what it changes in what is kept: a field sent again in each piece replaces its
     earlier value, so it is counted once, at its latest size, never once per piece."""
     n = len(k) + len(dumped(v))
-    try: json.dumps(v, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError: raise Transient(f"the reply's {k} carries half of a character, which is not valid Unicode") from None
+    try: json.dumps({k: v}, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError: raise Transient(f"the reply's {dumped(k)} carries half of a character, which is not valid Unicode") from None
     count(st, n - st["held"].get((id(store), k), 0), meta)
     store[k] = v; st["held"][(id(store), k)] = n
 
@@ -1041,15 +1042,51 @@ def dumped(v):
     except (RecursionError, ValueError): raise Transient("a field of the reply is nested too deeply") from None
 
 
-def stream_line(raw, at_start):
-    """One line of the stream, without its end ("\n" or "\r\n"); the byte order mark that may begin the stream is
-    dropped. A line is read up to its "\n", so a line that ends with "\r" alone, which the event stream also allows
-    and the API does not send, cannot be told from the one after it: a line with a "\r" left in it is refused, never
-    read, as is one that is not UTF-8 (a Transient is returned in its place)."""
-    if at_start and raw.startswith(b"\xef\xbb\xbf"): raw = raw[3:]
-    if raw.endswith(b"\n"): raw = raw[:-1]
-    if raw.endswith(b"\r"): raw = raw[:-1]
-    if b"\r" in raw: return Transient("a line of the reply ends with \\r alone, which is not read")
+LINE_END = re.compile(rb"[\r\n]")
+
+
+def stream_lines(reply):
+    """The lines of the stream, as bytes without their ends, as the event stream defines them: a line ends with "\r\n",
+    "\n" or "\r", and the last one may have no end. The reply is read with read1, which gives what has already arrived
+    (at most READ_BYTES), so the reading never waits for more than the [DONE] that ends it; a reply without read1 is
+    read with readline, at most MAX_SSE_LINE + 1 bytes at a time. A "\r" that ends what was read waits for the next
+    read, where a "\n" that follows it belongs to it. What is held of a line never passes MAX_SSE_LINE bytes and one
+    read: a line longer than that is refused there, never read further, and all that is read together never passes
+    MAX_STREAM_BYTES. A failure of the reading is a Transient (a Permanent or Transient it raises is kept as it is)."""
+    read1 = getattr(reply, "read1", None)
+    buf, total, after_cr = bytearray(), 0, False
+    while True:
+        try: chunk = read1(READ_BYTES) if read1 is not None else reply.readline(MAX_SSE_LINE + 1)
+        except (Permanent, Transient): raise
+        except Exception as e: raise Transient(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}") from None
+        if not chunk:
+            if buf: yield bytes(buf)
+            return
+        total += len(chunk)
+        if total > MAX_STREAM_BYTES: raise Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
+        if after_cr and chunk[:1] == b"\n": chunk = chunk[1:]
+        after_cr, start, scan = False, 0, len(buf)
+        buf += chunk
+        while True:
+            m = LINE_END.search(buf, scan)
+            if m is None: break
+            end = m.start()
+            if end - start > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
+            line = bytes(buf[start:end])
+            if buf[end] == 13:
+                if end + 1 < len(buf):
+                    if buf[end + 1] == 10: end += 1
+                else: after_cr = True
+            start = scan = end + 1
+            yield line
+        del buf[:start]
+        if len(buf) > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
+
+
+def stream_text(raw, first):
+    """One line of the stream as text, the byte order mark that may begin the stream dropped from the first; a line
+    that is not UTF-8 is a Transient in its place."""
+    if first and raw.startswith(b"\xef\xbb\xbf"): raw = raw[3:]
     try: return raw.decode("utf-8")
     except UnicodeDecodeError: return Transient("a line of the reply is not UTF-8")
 
@@ -1092,19 +1129,19 @@ def read_stream(reply, r):
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
     st = {"text": [], "size": 0, "meta": 0, "held": {}}
-    raw_bytes, first, failed, values, data_bytes, spoiled, at_start = 0, None, None, [], 0, False, True
+    lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
-        """One event's object, read into r: its ID and its cost alone after a failure (first) or an error event (failed),
-        otherwise all of it. An error event is always read whole, so the ID, the cost, the model, the provider or how the
-        reply finished that it brings are kept; a field of it that cannot be read never hides its error. The first error
-        event decides, but the reading goes on, the events after it read for their ID and cost alone, so a cost sent after
-        it is kept; it is raised at the [DONE] or where the reading ends. quiet: a failure of its fields is not kept (the
-        reading ends for another reason, which decides)."""
+        """One event's object, read into r: its ID and its cost alone after a failure (first) or an error event
+        (failed), otherwise all of it. The first error event is read whole, even after a failure, so the ID, the cost,
+        the model, the provider or how the reply finished that it brings are kept; a field of it that cannot be read
+        never hides its error. It decides, but the reading goes on, every event after it (another error event too) read
+        for its ID and cost alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
+        ends. quiet: a failure of its fields is not kept (the reading ends for another reason, which decides)."""
         nonlocal first, failed
         r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
         err = d.get("error")
-        try: (read_line if err is not None or not (first or failed) else salvage)(d, r, st)
+        try: (read_line if not failed and (err is not None or not first) else salvage)(d, r, st)
         except Transient as e:
             if err is None and not quiet: first = first or e
         if err is not None: failed = failed or api_error(err)
@@ -1159,14 +1196,10 @@ def read_stream(reply, r):
             # (first), is raised at the end, after the events that follow it were read for the ID and the cost alone;
             # what ends the reading (a failure of the reply, the caps on a line and on all of them, the end of the
             # stream) raises it too, if there is one.
-            try: raw = reply.readline(MAX_SSE_LINE + 1)
+            try: raw = next(lines)
+            except StopIteration: return ended(Transient("the reply ended before its [DONE]"), eof=True)
             except (Permanent, Transient) as e: return ended(e)
-            except Exception as e: return ended(Transient(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}"))
-            if not raw: return ended(Transient("the reply ended before its [DONE]"), eof=True)
-            raw_bytes += len(raw)
-            if len(raw) > MAX_SSE_LINE: return ended(Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes"))
-            if raw_bytes > MAX_STREAM_BYTES: return ended(Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes"))
-            line, at_start = stream_line(raw, at_start), False
+            line, at_start = stream_text(raw, at_start), False
             if isinstance(line, Transient):
                 spoil(line)
                 continue

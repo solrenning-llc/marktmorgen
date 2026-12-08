@@ -1530,18 +1530,14 @@ check("a 402 at the start of an event spoiled by a line that is not UTF-8 does n
 # spaces count toward the cap of an event (#5574 A12).
 check("spaces count toward the cap of an event",
       stream_error_named([b"data: " + b" " * (3 << 20) + b"\n", b"data: " + b" " * (2 << 20) + b"{}\n", b"\n", DONE]), f"Transient: an event of the reply passes {review.MAX_SSE_LINE} bytes")
-# A line ends with "\r\n" or "\n"; a field named data with no colon is a data line with an empty value; the byte order
-# mark that may begin the stream is dropped (#5574 A11).
-r = parse([b'\xef\xbb\xbfdata: {"id": "g", "choices": [{"delta": {"content": "o"}}]}\r\n', b"\r\n", b'data: {"usage": {"cost": 0.1},\r\n', b"data\n",
-           b'data: "choices": [{"delta": {"content": "k"}, "finish_reason": "stop"}]}\r\n', b"\r\n", b"data: [DONE]\r\n", b"\r\n"])
-check("a data field with no colon adds an empty line to the data; the byte order mark is dropped",
+# A line ends with "\r\n", "\n" or "\r" (#5574 A11); a field named data with no colon is a data line with an empty
+# value; the byte order mark that may begin the stream is dropped.
+r = parse([b'\xef\xbb\xbfdata: {"id": "g", "choices": [{"delta": {"content": "o"}}]}\r\rdata: {"usage": {"cost": 0.1},\r', b"data\n",
+           b'data: "choices": [{"delta": {"content": "k"}, "finish_reason": "stop"}]}\r\n', b"\r\n", b"data: [DONE]\r\r"])
+check("lines that end with \\r alone are lines; a data field with no colon adds an empty line to the data; the byte order mark is dropped",
       (r["text"], r["gen"], r["usage"], r["finish"], r["odd"]), ("ok", "g", {"cost": 0.1}, "stop", None))
-# A line that ends with "\r" alone cannot be told from the next one when the reply is read up to each "\n": it is
-# refused, with its event, and never read in part (#5575 A3, GPT-6.1 Terra 3 = Gemini 4 Neon 2).
-check("a line that ends with \\r alone is refused with its event, never read in part; the events before it keep their ID and cost",
-      (stream_error_named([b'data: {"id": "g", "choices": [{"delta": {"content": "o"}}]}\r\rdata: {"choices": [{"delta": {"content": "k"}}]}\r\r', DONE]),
-       partial_of([ev(id="g", usage={"cost": 0.3}), b'data: {"error": {"code": 402, "message": "half"}}\r\rdata: {"usage": {"cost": 0.9}}\n', b"\n", DONE])),
-      ("Transient: a line of the reply ends with \\r alone, which is not read", ("Transient", "g", 0.3, None, True)))
+check("in one read whose lines end with \\r, a line that is not UTF-8 spoils only its own event",
+      partial_of([b'data: {"choices": [{"delta": {"content": "\xff"}}]}\r\rdata: {"id": "g", "usage": {"cost": 0.3}}\r\r', DONE]), ("Transient", "g", 0.3, None, True))
 # The findings of #5575's full reviews (a678f92fad).
 # A [DONE] not yet ended by its empty line ends the reply only at the end of the stream: a cap, a failure of the reply or
 # more data after its line is no end of the reply (#5575 A1, GPT-6.1 Terra 1 = Gemini 4 Neon 1).
@@ -1579,6 +1575,56 @@ check("an ID with half of a character is refused when it arrives; the model, a u
 check("NaN and Infinity are refused in any field, the usage's tokens included",
       [stream_error_named([b'data: {"id": "g", "usage": {"prompt_tokens": ' + c + b', "cost": 0.1}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\n', DONE]) for c in (b"NaN", b"Infinity")],
       [f"Transient: an unreadable event in the reply: {c} is not JSON" for c in ("NaN", "Infinity")])
+# The findings of #5575's first conferences (530d9876a8).
+class Chunks:
+    """A reply read as the HTTP reply is with read1(n): at most n bytes of what has already arrived, each item arriving on
+    its own. An exception among the items is raised when the reading reaches it. The sizes asked are kept."""
+    def __init__(self, items): self.items, self.asked, self.closed = list(items), [], False
+    def read1(self, n):
+        self.asked.append(n)
+        if not self.items: return b""
+        item = self.items[0]
+        if isinstance(item, BaseException): self.items.pop(0); raise item
+        out, rest = item[:n], item[n:]
+        if rest: self.items[0] = rest
+        else: self.items.pop(0)
+        return out
+    def readline(self, limit): raise AssertionError("readline is not used when read1 is there")
+    def close(self): self.closed = True
+# The lines are split by "\r\n", "\n" and "\r" as they arrive, so lines that end with "\r" alone, many of them, are read
+# with their ID and cost, and the reading never waits past the [DONE] (#5575 A3, GPT-6.1 Terra 3, kept open).
+many = [ev(id="g", usage={"cost": 0.25}).replace(b"\n", b"\r")] + [b": " + b"k" * 100 + b"\r"] * 45_000 + [b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\r\rdata: [DONE]\r\r']
+check("more than 4 MiB of lines that end with \\r alone are read whole, with the ID and the cost, by readline and by read1",
+      [(lambda r: (r["text"], r["gen"], r["usage"]))(parse(reply)) for reply in (Lines(many), Chunks([b"".join(many)]))], [("ok", "g", {"cost": 0.25})] * 2)
+waits = Chunks(sse(text="ok") [:-1] + [b"data: [DONE]\r\r", AssertionError("read after the [DONE]")])
+check("read1 is asked for at most READ_BYTES, and the reading stops at a [DONE] whose lines end with \\r, without another read",
+      (parse(waits)["text"], max(waits.asked), waits.closed), ("ok", review.READ_BYTES, True))
+check("a \\r that ends one read and a \\n that begins the next are one line end, not an empty line between them",
+      (lambda r: (r["text"], r["usage"]))(parse(Chunks([b'data: {"id": "g", "usage":\r', b'\ndata: {"cost": 0.2}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\r', b"\n\r", b"\ndata: [DONE]\r", b"\n\r\n"]))),
+      ("ok", {"cost": 0.2}))
+huge1 = Chunks([b"data: " + b"x" * (16 << 20)])
+check("by read1, a line of 16 MiB with no end is refused within its first 4 MiB and one read, as is all that passes 32 MiB",
+      (stream_error_named(huge1), len(huge1.items[0]) >= (16 << 20) - review.MAX_SSE_LINE - review.READ_BYTES,
+       stream_error_named(Chunks([b": " + b"p" * 1000 + b"\n"] * (review.MAX_STREAM_BYTES // 1003 + 1) + [DONE]))),
+      (f"Transient: a line of the reply passes {review.MAX_SSE_LINE} bytes", True, f"Transient: the lines of the reply pass {review.MAX_STREAM_BYTES} bytes"))
+# A "\r" that ends the reply ends its last line, as the event stream defines it (#5575 N1 of Gemini 4 Neon's
+# conference, given as created by the correction).
+check("a \\r that ends the reply ends its last line: a [DONE] there ends the reply, and another event is read before the end is raised",
+      (parse(said + [b"data: [DONE]\r"])["text"], partial_of([b'data: {"id": "g", "usage": {"cost": 0.1}, "choices": [{"delta": {"content": "x"}}]}\r'])),
+      ("partial", ("Transient", "g", 0.1, None, True)))
+# Only the first error event is read whole: every event after it, another error event too, is read for its ID and cost
+# alone (#5575 N3 of GPT-6.1 Terra's conference = N2 of Gemini 4 Neon's).
+e = error_with([ev(id="g", model="m1", provider="P1", error={"code": 402, "message": "credit"}, choices=[{"delta": {"content": "before"}, "finish_reason": "error"}]),
+                ev(model="m2", provider="P2", usage={"cost": 0.3, "extra": 9}, error={"code": 500, "message": "later"}, choices=[{"delta": {"content": " AFTER"}, "finish_reason": "stop"}]), DONE])
+check("a second error event is read for its ID and cost alone: its text, model, provider, finish and other usage are not kept, and the first error decides",
+      (type(e).__name__, e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), ("Permanent", "before", "m1", "P1", "error", {"cost": 0.3}))
+# The name of a usage field is checked too, and the error never carries half of a character, in its message or in what
+# goes with it (#5575 A5, GPT-6.1 Terra 5, kept open; N4 of its conference = N3 of Gemini 4 Neon's).
+def utf8(e): return json.dumps({"message": str(e), "partial": e.partial}, ensure_ascii=False).encode("utf-8") is not None
+bad_keys = [b'"bad\\ud800": 1', b'"bad\\ud800": "v\\ud800"', b'"prompt_tokens_details": {"cached\\udc00": 1}']
+check("a usage field whose name, or the name of a field inside it, carries half of a character is refused; the message and what goes with the error are UTF-8",
+      [(lambda e: (type(e).__name__, e.partial["usage"], utf8(e)))(error_with([b'data: {"id": "g", "usage": {' + k + b', "cost": 0.1}, "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\n', DONE])) for k in bad_keys],
+      [("Transient", {"cost": 0.1}, True)] * 3)
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

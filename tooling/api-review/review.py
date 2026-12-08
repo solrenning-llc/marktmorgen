@@ -478,6 +478,9 @@ class Tools:
         """The real path of path, which must start with head/ or base/ and stay inside that copy."""
         # The bound is on the path as a result shows it, so the first and last lines of a result always fit.
         if len(shown(str(path))) > MAX_PATH_CHARS: raise ValueError(f"a path is at most {MAX_PATH_CHARS} characters, as results show it")
+        # The path given must itself start with head/ or base/ ("./head/a" or an absolute path does not), so the error
+        # says what is wrong with it, never that a link led elsewhere (#5563 A5, Gemini 4 Neon 4).
+        if str(path).split("/")[0] not in TREES: raise ValueError("paths start with head/ or base/, inside this folder")
         p = os.path.realpath(os.path.join(self.root, str(path)))
         rel = os.path.relpath(p, self.root).replace(os.sep, "/")
         # A path that leaves the folder (resolved links included) starts with "..", so it is refused here too.
@@ -497,6 +500,7 @@ class Tools:
         if not os.path.isfile(p): return f"error: {path} is not a file"
         s = max(1, int(start_line or 1))
         e = int(end_line) if end_line is not None else s + 399
+        first_char = max(0, int(from_char or 0))   # checked here, whatever line is read, so a bad one is always an error (#5563 A6)
         with open(p, "rb") as f:
             # Only the lines that can fit one result are kept, as offsets: each takes at least two characters.
             spans, total = file_lines(f, s, e, BODY_CHARS // 2 + 1)
@@ -520,7 +524,7 @@ class Tools:
                     continue
                 if out: break
                 # A line longer than one result is returned alone, in pieces: from_char is its first character to return.
-                f0 = min(max(0, int(from_char or 0)), size)
+                f0 = min(first_char, size)
                 got, seen = [], 0
                 for piece in line_text(file_reader(f, a, b))[1]:
                     lo, hi = max(f0, seen), min(f0 + BODY_CHARS, seen + len(piece))
@@ -541,14 +545,18 @@ class Tools:
         """The lines that match pattern (a Perl regular expression) in the files under path_glob, at most MAX_PER_FILE a
         file, each as "path:number:text", or "path:number!:text" when the line is not UTF-8. A path holding ":" is quoted,
         and a carriage return stays as it is in the file. A file git takes for
-        binary (a NUL byte in its first 8,000 bytes) is not searched; read_file reads it."""
+        binary (a NUL byte in its first 8,000 bytes) is not searched; read_file reads it. In path_glob, only * and ? are
+        wildcards; [, ] and \ are part of a name."""
         glob = str(path_glob or "head/")
         if len(shown(glob)) > MAX_PATH_CHARS: return f"error: a path is at most {MAX_PATH_CHARS} characters, as results show it"
         if glob in TREES: glob += "/"
         if not any(glob.startswith(t + "/") for t in TREES): return "error: path_glob must start with head/ or base/"
         if ".." in glob.split("/"): return "error: path not allowed"
         if not pattern: return "error: empty pattern"
-        fixed = re.split(r"[*?\[]", glob)[0]
+        # Only * and ? are wildcards: [ ] and \ are part of a name, as in app/[handle]/page.tsx, so a folder named with
+        # brackets is searched, never taken for a set of characters (#5563 A1, GPT-6.1 Terra 1).
+        fixed = re.split(r"[*?]", glob)[0]
+        spec = re.sub(r"([\\\[\]])", r"\\\1", glob) if fixed != glob else ":(literal)" + glob
         # The path is checked before anything is looked at, so a link never lets a search tell what exists outside the copies.
         try: self.inside(fixed)
         except ValueError as e: return f"error: {e}"
@@ -560,9 +568,10 @@ class Tools:
         # with the machine's processors, and stops after SEARCH_SECONDS. GIT_DIR is no repository, so neither a repository
         # the copies sit in (its configuration, its attributes) nor a .gitattributes in the copies changes what is found
         # or how it is named (#5561 A1).
+        if not GIT: raise SystemExit("git is not on the PATH")   # as git_command says it (#5563 A3, Gemini 4 Neon 3)
         with tempfile.TemporaryFile() as err:
             g = subprocess.Popen([GIT, "grep", "--no-index", "--no-exclude-standard", "--no-color", "--no-column", "-z", "-n", "-I", "-P", "--threads=1",
-                                  f"--max-count={MAX_PER_FILE}", "-e", str(pattern), "--", glob],
+                                  f"--max-count={MAX_PER_FILE}", "-e", str(pattern), "--", spec],
                                  cwd=self.root, stdout=subprocess.PIPE, stderr=err, env={**GIT_ENV, "GIT_DIR": os.devnull}, preexec_fn=git_limits)
             timer = threading.Timer(SEARCH_SECONDS, g.kill); timer.start()
             # git is stopped as soon as its output is not read to the end (unreadable, or a failure here), so it never runs
@@ -586,7 +595,8 @@ class Tools:
         if not tail and not others: return "\n".join(rows)
         return ("\n".join(rows) + f"\n[cut at the size limit: {len(rows)} of {total} matching lines shown. Matching lines not shown, "
                 "by file (count; + means the file reached the 50 a search returns and may have more): " + ", ".join(tail)
-                + (f", and {others} more files" if others else "") + ". Narrow the pattern or the path_glob to see them.]")
+                # A file name too long for the list is only counted, and the count reads right alone (#5563 A7).
+                + ((", and " if tail else "") + f"{others} more file{'s' if others != 1 else ''}" if others else "") + ". Narrow the pattern or the path_glob to see them.]")
 
     def list_dir(self, path="head", contains="", start=1):
         """The entries of a folder, a folder's name ending in /, MAX_LIST a page, those whose name holds contains."""
@@ -601,7 +611,9 @@ class Tools:
         names = sorted(shown(n) + ("/" if not os.path.islink(os.path.join(p, n)) and os.path.isdir(os.path.join(p, n)) else "")
                        for n in os.listdir(p) if not contains or contains.lower() in n.lower())
         s = max(1, int(start or 1))
-        if s > len(names) and names: return f"{path} has {len(names)} entries" + (f" whose name contains {json.dumps(contains)}" if contains else "") + f"; start={s} is past the last"
+        # An empty folder, or no name that holds contains, is said so, never as an empty range (#5563 A4).
+        if not names: return f"{path} has no entries" + (f" whose name contains {json.dumps(contains)}" if contains else "")
+        if s > len(names): return f"{path} has {len(names)} entries" + (f" whose name contains {json.dumps(contains)}" if contains else "") + f"; start={s} is past the last"
 
         def page_of(page):
             head = f"{path}: entries {s}-{s - 1 + len(page)} of {len(names)}" + (f" whose name contains {json.dumps(contains)}" if contains else "")

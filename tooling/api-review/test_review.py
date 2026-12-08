@@ -830,7 +830,28 @@ check("many files: the result stays within one tool result, the first rows in or
        "head/wide/f010.txt (50+)" in wide, "more files" in wide, " of 30000 matching lines shown" in wide),
       (True, True, True, True, True, True))
 check("and the 50th match of a file says it may have more", "[match 50 of this file, the most a search returns per file: it may have more]" in wide, True)
-check("a search that runs too long is stopped and is an error", (lambda s: (setattr(review, "SEARCH_SECONDS", 0.001), T.search("(a|aa)*$", "head/"), setattr(review, "SEARCH_SECONDS", s))[1])(review.SEARCH_SECONDS).startswith("error: "), True)
+# A search that runs too long is stopped by the timer: a fake git grep whose output never ends until it is killed, so
+# the check fails if the timer does not kill it, and passes only on the stop's own message (#5563 A2, Gemini 4 Neon 1).
+import threading
+class Endless:
+    """A git grep that writes nothing and never ends until it is killed."""
+    def __init__(self, *a, **k):
+        self.done, self.returncode, self.killed = threading.Event(), None, False
+        endless = self
+        class Out:
+            closed = False
+            def read(self, n): endless.done.wait(30); return b""
+            def close(self): self.closed = True
+        self.stdout = Out()
+    def kill(self): self.killed = True; self.returncode = -9; self.done.set()
+    def wait(self): self.done.wait(30); return self.returncode
+real_popen_timer, real_seconds = review.subprocess.Popen, review.SEARCH_SECONDS
+review.subprocess.Popen, review.SEARCH_SECONDS = (lambda args, **k: Endless.made.append(Endless()) or Endless.made[-1]), 0.2
+Endless.made = []
+try: timed_out = T.search("x", "head/")
+finally: review.subprocess.Popen, review.SEARCH_SECONDS = real_popen_timer, real_seconds
+check("a search that runs too long is stopped by its timer, and the error says so (#5563 A2, Gemini 4 Neon 1)",
+      (Endless.made[-1].killed, timed_out), (True, "error: the search stopped (code -9; it stops after 0.2 seconds)"))
 for i in range(2000): put(f"head/lots/n{i:04}" + "q" * 60, "")
 pages, s = [], 1
 while True:
@@ -912,6 +933,38 @@ try: T.search("x"); stopped = "returned"
 except KeyboardInterrupt: stopped = greps[-1].killed
 finally: review.read_grep, review.subprocess.Popen = real_read_grep, real_popen_grep
 check("and a failure while its output is read stops git too", stopped, True)
+# The findings of #5563's full reviews.
+put("head/app/[handle]/page.tsx", "withinStore\n"); put("head/app/h/page.tsx", "withinStore\n")
+put("head/app/a\\b/page.tsx", "withinStore\n")
+check("a folder named with brackets is searched by its name, with or without a wildcard, never as a set of characters (#5563 A1, GPT-6.1 Terra 1)",
+      (T.search("withinStore", "head/app/[handle]/*.tsx"), T.search("withinStore", "head/app/[handle]"), T.search("withinStore", "head/app/[handle]/page.tsx"),
+       T.search("withinStore", "head/app/a\\b/*.tsx")),
+      ("head/app/[handle]/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore", "head/app/[handle]/page.tsx:1:withinStore",
+       "head/app/a\\b/page.tsx:1:withinStore"))
+real_git = review.GIT; review.GIT = None
+try: T.search("x", "head/"); no_git = "searched"
+except SystemExit as e: no_git = str(e)
+finally: review.GIT = real_git
+check("a search without git on the PATH says so, as every other git here (#5563 A3, Gemini 4 Neon 3)", no_git, "git is not on the PATH")
+os.makedirs(os.path.join(TROOT, "head/emptydir"))
+check("an empty folder, or no name that holds contains, is said so, never as an empty range (#5563 A4, Gemini 4 Neon 4)",
+      (T.list_dir("head/emptydir"), T.list_dir("head/emptydir", start=5), T.list_dir("head/app", contains="zzz")),
+      ("head/emptydir has no entries", "head/emptydir has no entries", 'head/app has no entries whose name contains "zzz"'))
+def raised(call):
+    try: call(); return "done"
+    except ValueError as e: return str(e)
+check("a path given as ./head/... or as an absolute path is refused for what it is, never as a link into the other copy (#5563 A5, Gemini 4 Neon 5)",
+      (raised(lambda: T.read_file("./head/a.txt")), raised(lambda: T.read_file(os.path.join(TROOT, "head/a.txt")))),
+      ("paths start with head/ or base/, inside this folder", "paths start with head/ or base/, inside this folder"))
+check("from_char that is not a number is an error on a short line too, as the docstring says (#5563 A6, Gemini 4 Neon 6)",
+      raised(lambda: T.read_file("head/a.txt", 1, 1, "abc")).startswith("invalid literal for int()"), True)
+real_read_grep_tail = review.read_grep
+review.read_grep = lambda stream: (["head/x:1:a"], 5, [], 1, False)
+review.subprocess.Popen = lambda args, **k: greps.append(Grep(args, b"", b"", 0, **k)) or greps[-1]
+try: only_others = T.search("x", "head/")
+finally: review.read_grep, review.subprocess.Popen = real_read_grep_tail, real_popen_grep
+check("a cut whose files are all too long to name says only how many, without a loose comma (#5563 A7, Gemini 4 Neon 7)",
+      "may have more): 1 more file. Narrow" in only_others, True)
 # Reading a few lines of a large file does not look for each line break of it (#5561 A3), counted, not timed (#5561 A11).
 class Finds(bytes):
     calls = 0

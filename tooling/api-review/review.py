@@ -7,11 +7,14 @@ writes trees/head and trees/base from each commit's tree (git ls-tree and git ca
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
 parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API.
-Sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in this same
-file. README.md lists what these parts guarantee and what
+OPENER, with EndHTTPS and NoRedirect, makes the HTTPS connection of one call, which ends by one deadline and follows no
+redirect. Sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in
+this same file. README.md lists what these parts guarantee and what
 they do not.
 """
-import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, decimal, hashlib, http.client, io, itertools, json, math, os, re, resource, shutil, socket, subprocess, tempfile
+import threading, time
+import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -952,6 +955,169 @@ class Transient(Exception):
 def permanent(code):
     """An HTTP code that the same call would only repeat: a 4xx other than 408 and 429. Every other code may pass later."""
     return type(code) is int and 400 <= code < 500 and code not in (408, 429)
+
+
+CALL_SECONDS = 1800              # the longest one call may take, from the lookup of its address to the last read of its reply
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed: on another connection the deadline of the call would start again (#5584 A1), and a
+    301, 302 or 303 would also send the call as a GET without its body (#5584 A11). Its 3xx is raised as the HTTPError
+    it is. Its Location is never read, so one that cannot be parsed raises nothing of its own (#5579 A2, Gemini 4 Neon
+    1)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+    def http_error_302(self, req, fp, code, msg, headers): return None
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def time_left(end):
+    """The seconds left before end (a time.monotonic), or a TimeoutError once it has passed."""
+    left = end - time.monotonic()
+    if left <= 0: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
+    return left
+
+
+class Watch:
+    """The deadline of one call on the network: a timer, started with the call, that at its end (a time.monotonic) shuts
+    down the socket of the call's connection, once it is connected, so that every wait on the network ends there,
+    whatever waits and by whatever method: a proxy's tunnel, the TLS handshake, a send, the headers, the body or an
+    error's body. The connect itself is bounded by the socket's timeout, the time then left (Ends.end_socket).
+    One mechanism for every path, instead of each method of the socket and of its files wrapped one by one, which always
+    left one out (#5584 A2, A12 and A13). Bytes that had already arrived and wait in a buffer may still be read after the
+    end: they hold the call no longer. Once the reply is open, the shutdown ends its reading as the end of the
+    connection would: telling that end from the server's (a reply read to the close of its connection would read as
+    whole) is the reading's, in the next PR; nothing reads a reply of this connection yet. It holds a duplicate of the
+    socket, so the shutdown reaches the socket after TLS has taken it over, and lets it go when the reply is closed, when
+    the call fails, or at the end, whichever comes first. A timer that cannot start fails the call with an OSError, as a
+    connection that cannot be made."""
+    def __init__(self, end):
+        self.end, self.fired, self.over, self.sock, self.lock = end, False, False, None, threading.Lock()
+        self.timer = threading.Timer(max(0.0, end - time.monotonic()), self.fire)
+        self.timer.name, self.timer.daemon = "call watch", True
+        try: self.timer.start()
+        except RuntimeError as e: raise OSError(f"the watch of the call could not start: {e}") from None
+    def watch(self, sock):
+        """Watches sock, the connection's socket, just connected, in place of any socket it watched before, which it
+        lets go; past the end, sock is refused with a TimeoutError, even if the timer has not fired yet (#5586 A2), and
+        after the call is over, with an OSError. The duplicate it makes is let go whatever stops it, an interruption
+        too, from the moment it is made, unless it is watched (#5586 A4)."""
+        held = None
+        try:
+            held = sock.dup()
+            with self.lock:
+                fired, over = self.fired, self.over
+                taken = not (fired or over or time.monotonic() >= self.end)
+                if taken: held, self.sock = self.sock, held
+        finally:
+            if held is not None: held.close()
+        if taken: return
+        if fired or not over: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
+        raise OSError("the call is over: its connection is no longer watched")
+    def fire(self):
+        """The end: the watched socket is shut down. A timer that runs after the call is over does nothing (#5586 A3)."""
+        with self.lock:
+            if self.over: return
+            self.fired, sock, self.sock = True, self.sock, None
+        if sock is not None:
+            try: sock.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+            sock.close()
+    def cancel(self):
+        self.timer.cancel()
+        with self.lock: self.over, sock, self.sock = True, self.sock, None
+        if sock is not None: sock.close()
+
+
+class Ends:
+    """A connection watched by watch (a Watch), so it ends by watch.end. Mixed into HTTPSConnection for the API, and
+    into HTTPConnection by the tests."""
+    def __init__(self, host, *args, watch, **kw):
+        super().__init__(host, *args, **kw)
+        self.watch, self._create_connection = watch, self.end_socket
+    def end_socket(self, address, timeout=None, source_address=None):
+        """Each address of the host in turn, each only with the time then left, not the whole time each (#5579 A5,
+        Gemini 4 Neon N3). The addresses come from the system's lookup, called as it is: it has its own bound, the
+        resolver's timeouts (glibc's default: 5 s, 2 attempts, at most 3 servers; resolv.conf may set others), far below
+        CALL_SECONDS, and a lookup that ends after the call's end fails the call at once, before any address is tried
+        (#5585: the lookup in a thread of its own, its places and its claim, which brought most of the findings of
+        #5579, #5584 and #5585, are gone). An address whose socket cannot even be made (an IPv6 one where IPv6 is off) is
+        passed over for the next, as socket.create_connection does (#5579 A8, GPT-6.1 Terra N20 and Gemini 4 Neon N6).
+        The socket that connects is watched from then on. Past the end, no lookup is made (#5586 A1), and a socket that
+        is not watched is closed whatever stops it, an interruption too (#5586 A4)."""
+        host, port = address
+        end, error = self.watch.end, None
+        time_left(end)
+        found = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        for family, kind, proto, _, where in found:
+            time_left(end)   # past the end, no address is tried, and the error is the deadline's (#5584 A8)
+            sock = None
+            try:
+                sock = socket.socket(family, kind, proto)
+                sock.settimeout(time_left(end))
+                if source_address: sock.bind(source_address)
+                sock.connect(where)
+                self.watch.watch(sock)
+                return sock
+            except BaseException as e:
+                if sock is not None: sock.close()
+                if not isinstance(e, OSError): raise
+                error = e
+        time_left(end)
+        raise error or OSError(f"no address was found for {host}")
+    def connect(self):
+        """Connects, a proxy's tunnel and TLS included; one that ends past the end, or whose watch fired meanwhile,
+        fails with TimeoutError, since a reply cut by the shutdown may read as complete (a tunnel's headers end at the
+        end of the file), and the timer may fire late (#5586 A2)."""
+        super().connect()
+        if self.watch.fired or time.monotonic() >= self.watch.end:
+            raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
+
+
+class EndConnection(Ends, http.client.HTTPSConnection):
+    """The HTTPS connection of one call, which ends by its end."""
+
+
+def ending_open(handler, req, connection, **kw):
+    """Opens req with handler (an HTTPSHandler, or an HTTPHandler in the tests) over connection (an Ends class), watched
+    by a Watch that ends at req.end, set by the sender of the call (open_reply, in a later PR), or CALL_SECONDS from now
+    without it; an end of 0 is an end (#5584 A4). A call that fails before its reply, or whose watch has fired, cancels
+    the watch, whatever it fails with, and one that ends by its deadline fails with TimeoutError, never with the URLError or the dropped
+    connection that urllib would show (#5584 A3), and so does one that opened past the end or whose watch fired while
+    it opened. A call whose end has already passed fails at once, with no watch and no lookup (#5586 A1 and A2). The
+    reply cancels the watch when it is closed."""
+    end = getattr(req, "end", None)
+    if end is None: end = time.monotonic() + CALL_SECONDS
+    time_left(end)
+    watch = Watch(end)
+    try: reply = handler.do_open(lambda host, **a: connection(host, watch=watch, **a), req, **kw)
+    except BaseException as e:   # an interruption too lets the socket go at once
+        watch.cancel()
+        if not isinstance(e, Exception): raise
+        reason = e.reason if isinstance(e, urllib.error.URLError) else e
+        if isinstance(reason, TimeoutError): raise reason from None
+        if watch.fired: raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds") from None
+        raise
+    if watch.fired or time.monotonic() >= end:   # headers cut by the shutdown may read as complete
+        try: reply.close()
+        finally: watch.cancel()
+        raise TimeoutError(f"the call took more than {CALL_SECONDS} seconds")
+    close = reply.close
+    def closed():
+        try: close()
+        finally: watch.cancel()
+    reply.close = closed
+    return reply
+
+
+class EndHTTPS(urllib.request.HTTPSHandler):
+    """HTTPS connections that end by the call's end (ending_open)."""
+    def https_open(self, req):
+        kw = {"context": self._context}
+        if hasattr(self, "_check_hostname"): kw["check_hostname"] = self._check_hostname
+        return ending_open(self, req, EndConnection, **kw)
+
+
+OPENER = urllib.request.build_opener(NoRedirect, EndHTTPS)   # the network's proxy settings, no redirect followed
 
 
 def parse_stream(reply):

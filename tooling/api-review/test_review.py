@@ -3091,7 +3091,7 @@ GEMINI_LIKE = listing(
 def rounded(prices): return {k: round(v, 18) for k, v in prices.items()}
 check("the model's prices are read for the endpoints the run lets serve it, every tier counted: the cheapest of each kind"
       " of token for the floor (a token written to the cache at the least of the prompt price and the write price, the"
-      " output at the least of the completion and the reasoning price), the dearest of any for the bound, and the dearest"
+      " ordinary output, the reasoning and a request each apart), the dearest of any for the bound, and the dearest"
       " price of a request; an endpoint the run does not name is left out",
       [tuple(map(rounded, review.prices_of(TERRA_LIKE, ["openai/flex", "openai"]))),
        tuple(map(rounded, review.prices_of(GEMINI_LIKE, ["google-ai-studio/flex", "google-ai-studio"])))],
@@ -3110,9 +3110,9 @@ check("the floor counts the cheapest price of a request, and prices the output t
       " A2, N2 of GPT-6.1 Terra)",
       [cost_of(priced(counted(prompt_tokens=100, completion_tokens=10, cost=c)), price=FLOOR_PRICE) for c in (0.00011, 0.0112)]
       + [cost_of(priced(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": t}, cost=c)), price=FLOOR_PRICE)
-         for t, c in ((0, 0.0101), (0, 0.0202), (100, 0.0101), (100, 0.0103))]
+         for t, c in ((0, 0.0103), (0, 0.0202), (100, 0.0101), (100, 0.0103))]
       + [cost_of(priced(counted(prompt_tokens=100, completion_tokens=100, cost=0.0102)), price=FLOOR_PRICE)],
-      [(None, 0.00011), (0.0112, 0.0112), (None, 0.0101), (0.0202, 0.0202), (None, 0.0101), (0.0103, 0.0103), (0.0102, 0.0102)])
+      [(None, 0.00011), (0.0112, 0.0112), (None, 0.0103), (0.0202, 0.0202), (None, 0.0101), (0.0103, 0.0103), (0.0102, 0.0102)])
 def price_refused(lst, tags=("p",)):
     try: review.prices_of(lst, list(tags)); return "read"
     except review.PriceError as e: return str(e)
@@ -3160,16 +3160,18 @@ def carried_or_error(r, max_tokens):
     except ValueError as e: return f"ValueError: {e}"
 check("the reasoning a reply sent back can bring is bounded by the output tokens it said it used only when its cost holds"
       " against its own tokens, and by max_tokens otherwise: no cost, counts that are not whole numbers, a cost below its"
-      " tokens, reasoning brought with no output token, more reasoning tokens than output ones, or more output tokens than"
-      " max_tokens (#5612 A3, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon); max_tokens must be a count of tokens (#5612 A4,"
+      " tokens, reasoning brought with no output token, more reasoning tokens than output ones, more output tokens than"
+      " max_tokens, or a block of reasoning brought by a reply that says it used no reasoning token, which a reply with no"
+      " block may say (#5612 A3, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon); max_tokens must be a count of tokens (#5612 A4,"
       " N2 of Gemini 4 Neon)",
       [carried_or_error(reply_of(counted(completion_tokens=50, cost=0.25), reasoning=BLOCK), 100)]
       + [carried_or_error(reply_of(u, reasoning=BLOCK), 100)
          for u in (counted(completion_tokens=50), counted(completion_tokens="5", cost=0.25), counted(completion_tokens=50, cost=0.00001),
                    counted(completion_tokens=0, cost=0.25), counted(completion_tokens=10, completion_tokens_details={"reasoning_tokens": 8000}, cost=0.25),
-                   counted(completion_tokens=101, cost=0.25))]
+                   counted(completion_tokens=101, cost=0.25), counted(completion_tokens=1, completion_tokens_details={"reasoning_tokens": 0}, cost=0.25))]
+      + [carried_or_error(reply_of(counted(completion_tokens=50, completion_tokens_details={"reasoning_tokens": 0}, cost=0.25), text="hi"), 100)]
       + [carried_or_error({}, 100)] + [carried_or_error(reply_of(counted(completion_tokens=50, cost=0.25)), m) for m in (0, -10, True, 10.5, None)],
-      [50] + [100] * 7 + ["ValueError: max_tokens is a count of tokens"] * 5)
+      [50] + [100] * 7 + [50] + [100] + ["ValueError: max_tokens is a count of tokens"] * 5)
 def spent_or_error(attempts, bounds):
     try: return round(review.spent(attempts, bounds), 12)
     except ValueError as e: return f"ValueError: {e}"

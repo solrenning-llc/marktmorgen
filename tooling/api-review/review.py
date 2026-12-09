@@ -2231,10 +2231,15 @@ def carried_most(r, max_tokens, price):
     """The most reasoning a reply sent back to the model can bring with it, in tokens: the output tokens the reply said
     it used, when its cost holds against its own tokens (known_cost, at price), so its counts agree with what it brought,
     and no more than max_tokens; max_tokens otherwise, a reply whose counts contradict it or are not given included
-    (#5612 A3, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon). max_tokens must be a count of tokens (#5612 A4)."""
+    (#5612 A3, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon), and a reply that brings a block of reasoning while it says
+    it used no reasoning token (completion_tokens_details.reasoning_tokens 0), whose output tokens cannot be taken to
+    hold that block (#5612 A3, as GPT-6.1 Terra kept it open). max_tokens must be a count of tokens (#5612 A4)."""
     if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("max_tokens is a count of tokens")
     if known_cost(r, price) is None: return max_tokens
-    out = r["usage"]["completion_tokens"]
+    usage = r["usage"]
+    said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    if r["reasoning"] and said is not None and said < 1: return max_tokens
+    out = usage["completion_tokens"]
     return out if out <= max_tokens else max_tokens
 
 

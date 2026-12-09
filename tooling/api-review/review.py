@@ -7,12 +7,12 @@ writes trees/head and trees/base from each commit's tree (git ls-tree and git ca
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
 parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API,
-and fetch is the child process that sends one call and ends itself at the call's deadline. The parent's side of the
-call (open_call), the request to the API built for it, and the run of one reviewer (its turns, its caps and its
+and open_call sends one call in a child process (fetch), which ends itself at the call's deadline and which the
+parent also ends there. The request to the API built for it, and the run of one reviewer (its turns, its caps and its
 record), come in the next PRs, in this same file. README.md lists what these parts guarantee and what
 they do not.
 """
-import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, signal, subprocess, sys, tempfile, threading, time
+import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
@@ -1544,12 +1544,14 @@ def tool_call_piece(tc, st):
     if args: count(st, len(args)); slot["args"].append(args)
 
 
-# 5. The child that sends one call to the API (RA (c)): it ends itself at the call's deadline, by the system's timer, so
-# no wait on the network (the lookup, the connect, a proxy's tunnel, TLS, a send or a read) can outlast it, even with
-# its parent gone. The parent's side (open_call), which also ends the child at the deadline, comes in the next PR.
+# 5. Sending one call to the API (RA (c)): a child process sends it and ends itself at the call's deadline, by the
+# system's timer, and the parent (open_call) also ends it there. No wait on the network (the lookup, the connect, a
+# proxy's tunnel, TLS, a send or a read) can outlast the deadline, even with the parent gone, and nothing of the
+# network is shared with the parent: no socket, no thread.
 CALL_SECONDS = 1800              # the longest one call may take, from its start to the last read of its reply
 MAX_CALL_BYTES = 64 << 20        # one call as it is given to the child: its line of URL and headers, and its body
 TIMER_SLACK = 0.05               # how far past its deadline the child's timer may be set: the timer's own rounding
+MAX_HEAD_BYTES = 1 << 20         # the child's first line: the reply's status, reason and headers, or its error
 CHILD = [sys.executable, "-I", os.path.abspath(__file__), "fetch"]   # the child: this file, isolated from the user's
 # environment of Python; the call's deadline follows as its last argument
 
@@ -1617,6 +1619,125 @@ def fetch(deadline, stdin, stdout):
         stdout.flush()
     if getattr(reply, "length", None): raise SystemExit(3)   # read to its end short of its Content-Length
 
+
+def time_left(end):
+    """The seconds left before end (a time.monotonic), or a TimeoutError once it has passed."""
+    left = end - time.monotonic()
+    if left <= 0: raise TimeoutError("the call passed its deadline")
+    return left
+
+
+def end_child(proc):
+    """Ends the child, if it still runs, and lets go of its pipes: what is left of a call, however it ends."""
+    try:
+        if proc.poll() is None: proc.kill()
+        proc.wait()
+    finally:
+        for f in (proc.stdin, proc.stdout):
+            if f is not None: f.close()
+
+
+def wait_on(fd, end, write=False):
+    """Waits until fd can be written (write) or read, or has been closed at its other end, or raises TimeoutError at
+    end. It uses poll, which takes any file number (select takes none above 1023)."""
+    waiter = select.poll()
+    waiter.register(fd, select.POLLOUT if write else select.POLLIN)
+    if not waiter.poll(math.ceil(time_left(end) * 1000)): raise TimeoutError("the call passed its deadline")
+
+
+def child_ended(proc, end):
+    """The child closed its output: its exit code, waited for at most until end. A child that ended with another code
+    than 0 broke off its reply (a dropped connection is an error in the child), so its end is no end of the reply."""
+    try: code = proc.wait(timeout=time_left(end))
+    except subprocess.TimeoutExpired: raise TimeoutError("the call passed its deadline") from None
+    if code: raise Transient(f"the call's child ended with code {code}, before its reply ended")
+
+
+class Call:
+    """The reply of one call, read from its child: status, reason and headers (a list of pairs), and read1 and close,
+    as parse_stream reads it. Each read waits at most until the call's end, which ends the child: a reading cut by the
+    deadline fails with TimeoutError, and an end of the reply is the child's own end, with code 0."""
+    def __init__(self, proc, end, kept, head):
+        self.proc, self.end, self.kept, self.done = proc, end, kept, False
+        self.status, self.reason, self.headers = head["status"], head["reason"], head["headers"]
+    def read1(self, n=-1):
+        n = READ_BYTES if n is None or n <= 0 else n
+        try: time_left(self.end)   # past the end, nothing more is given, not even what had already arrived (#5589 A1)
+        except BaseException:
+            end_child(self.proc)
+            raise
+        if self.kept:
+            out, self.kept = self.kept[:n], self.kept[n:]
+            return out
+        if self.done: return b""
+        fd = self.proc.stdout.fileno()
+        try:
+            wait_on(fd, self.end)
+            chunk = os.read(fd, n)
+            if not chunk:
+                child_ended(self.proc, self.end)
+                self.done = True
+        except BaseException:
+            end_child(self.proc)
+            raise
+        return chunk
+    def close(self):
+        end_child(self.proc)
+
+
+def open_call(url, headers, body, end=None, proxies=None):
+    """Sends one call (a POST of body, bytes, to url, with headers, a dict) in a child (fetch), and returns its reply, a
+    Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, but
+    never later than CALL_SECONDS from now, the most one call may take, which is also its end without one; an end of 0
+    is an end. An end already past fails it at once, with no child. Each wait (to give the child the call, and for the
+    reply) waits only until the end, which ends the child, and the call fails with TimeoutError; a read of the reply
+    past the end fails so too, even of what had already arrived. The child is given the same end, as its last
+    argument, and ends itself then (arm_deadline). A call that could not reach any reply (no address, a refused
+    connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or a
+    dict as ProxyHandler takes it. Whatever ends the call before its reply is returned, an interruption too, ends the
+    child."""
+    cap = time.monotonic() + CALL_SECONDS
+    end = cap if end is None else min(end, cap)   # the parent and the child end at the same instant (#5589 N8)
+    time_left(end)
+    call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "length": len(body)}).encode()
+    call += b"\n" + body
+    if len(call) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
+    proc = None
+    try:
+        proc = subprocess.Popen(CHILD + [repr(end)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        fd = proc.stdin.fileno()
+        os.set_blocking(fd, False)
+        sent = 0
+        while sent < len(call):
+            wait_on(fd, end, write=True)
+            try: sent += os.write(fd, call[sent:sent + READ_BYTES])
+            except BlockingIOError: pass
+            except BrokenPipeError: break   # the child is gone: its end tells why
+        proc.stdin.close()
+        out, got = proc.stdout.fileno(), bytearray()
+        while b"\n" not in got:
+            if len(got) > MAX_HEAD_BYTES: raise Transient(f"the child's first line passes {MAX_HEAD_BYTES} bytes")
+            wait_on(out, end)
+            chunk = os.read(out, READ_BYTES)
+            if not chunk:
+                child_ended(proc, end)
+                raise Transient("the call's child ended before any reply")
+            got += chunk
+        line, _, kept = bytes(got).partition(b"\n")
+        if len(line) > MAX_HEAD_BYTES: raise Transient(f"the child's first line passes {MAX_HEAD_BYTES} bytes")
+        try: head = json.loads(line)
+        except ValueError: raise Transient("the child's first line is not JSON") from None
+        if not isinstance(head, dict): raise Transient("the child's first line is not an object")
+        if "error" in head: raise Transient(safe_text(f"the call could not be sent: {str(head['error'])[:500]}"))
+        ok = (type(head.get("status")) is int and 100 <= head["status"] <= 599 and isinstance(head.get("reason"), str)
+              and isinstance(head.get("headers"), list)
+              and all(isinstance(h, list) and len(h) == 2 and all(isinstance(x, str) for x in h) for h in head["headers"]))
+        if not ok: raise Transient("the child's first line is not a status, a reason and headers")
+        return Call(proc, end, kept, head)
+    except BaseException:
+        if proc is not None: end_child(proc)
+        raise
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)

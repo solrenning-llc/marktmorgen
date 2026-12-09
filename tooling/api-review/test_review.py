@@ -2109,6 +2109,179 @@ def stopped_before_setting():
     return p.stdout.split()
 check("a child stopped between reading the clock and setting its timer sets it again, never later than its deadline"
       " (#5589 A2)", stopped_before_setting(), ["2", "True"])
+# The parent's side of one call (open_call): it gives the call to its child, reads the reply, and ends the child at
+# the call's deadline (RA (c)). The same local servers on the loopback.
+children, real_popen = [], review.subprocess.Popen
+class Kept(real_popen):
+    """Every child is kept, to check that it has ended."""
+    def __init__(self, *a, **k): super().__init__(*a, **k); children.append(self)
+review.subprocess.Popen = Kept
+def call(url, end=5.0, body=b"{}"):
+    return review.open_call(url, {"Content-Type": "application/json"}, body, end=time_.monotonic() + end, proxies={})
+def opened_whole(body):
+    url, got = serve(sends(OK))
+    reply = call(url, body=body)
+    r = review.parse_stream(reply)
+    return (reply.status, r["text"], r["gen"], got[0][0].split(b"\r\n")[0], b"\r\nContent-Type: application/json" in got[0][0],
+            got[0][1] == body, children[-1].returncode is not None)
+check("a call is sent by its child as a POST with its headers and its whole body, 3 MB too, and its reply is read whole;"
+      " the child has ended", (opened_whole(b'{"a": 1}'), opened_whole(b"x" * 3_000_000)),
+      ((200, "hi", "g1", b"POST / HTTP/1.1", True, True, True),) * 2)
+def timed(first, then=b"x", body=False):
+    """A call that ends in 0.3 s on a server that drips: how it fails, when, and whether its child has ended."""
+    url, _ = serve(drips(first, then))
+    start, gen = time_.monotonic(), None
+    try:
+        reply = call(url, end=0.3)
+        out = "opened"
+        if body: review.parse_stream(reply); out = "complete"
+    except review.Transient as e: out, gen = str(e), e.partial["gen"] if hasattr(e, "partial") else None
+    except Exception as e: out = type(e).__name__
+    return out, gen, ended(start), children[-1].returncode is not None
+check("a call whose headers arrive one byte at a time, or whose body stops after its first event, ends after its end:"
+      " as a TimeoutError while it opens, as a cut reply that keeps what had arrived once it is read; its child has ended",
+      (timed(b"HTTP/1.1 200 OK\r\nX-Slow: "),
+       timed(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + FIRST, then=b"", body=True)),
+      (("TimeoutError", None, True, True),
+       ("the reply could not be read: TimeoutError: the call passed its deadline", "g1", True, True)))
+def opened_moved():
+    url2, got2 = serve(sends(OK))
+    url, _ = serve(sends(b"HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n" % url2.encode()))
+    reply = call(url)
+    status = reply.status
+    reply.close()
+    time_.sleep(0.3)
+    return status, got2
+check("a 302 comes back as the reply it is, and no other server is reached", opened_moved(), (302, []))
+def opened_refused_status():
+    body = b'{"error": {"code": 429}}'
+    url, _ = serve(sends(b"HTTP/1.1 429 Too Many\r\nContent-Length: %d\r\n\r\n" % len(body) + body))
+    reply = call(url)
+    out = reply.status, reply.reason, b"".join(iter(lambda: reply.read1(7), b""))
+    reply.close()
+    return out
+check("an error status comes back with its reason and its body", opened_refused_status(), (429, "Too Many", b'{"error": {"code": 429}}'))
+def opened_no_server():
+    s = socket_.create_server(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    try: call(f"http://127.0.0.1:{port}/"); out = "opened"
+    except review.Transient as e: out = str(e).startswith("the call could not be sent: URLError: ")
+    return out, children[-1].returncode is not None
+check("a call that reaches no server is Transient, and its child has ended", opened_no_server(),
+      (True, True))
+def past(end):
+    url, got = serve(sends(OK))
+    before = len(children)
+    try: review.open_call(url, {}, b"{}", end=end, proxies={}); out = "opened"
+    except Exception as e: out = type(e).__name__
+    time_.sleep(0.3)
+    return out, len(children) - before, got
+check("a call whose end has already passed, 0 included, fails at once as a TimeoutError, with no child and no request",
+      (past(time_.monotonic() - 1), past(0.0)), (("TimeoutError", 0, []),) * 2)
+def interrupted():
+    """A call interrupted (KeyboardInterrupt) while it waits for its reply."""
+    url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
+    real = review.select.poll
+    class Stop:
+        """A poll that is interrupted when it waits to read: the reply."""
+        def __init__(self): self.inner, self.reading = real(), False
+        def register(self, fd, events): self.reading = events == review.select.POLLIN; self.inner.register(fd, events)
+        def poll(self, ms):
+            if self.reading: raise KeyboardInterrupt
+            return self.inner.poll(ms)
+    review.select.poll = Stop
+    try:
+        try: call(url); out = "opened"
+        except KeyboardInterrupt: out = "KeyboardInterrupt"
+    finally: review.select.poll = real
+    return out, children[-1].returncode is not None
+check("an interrupted call raises its interruption and its child has ended", interrupted(), ("KeyboardInterrupt", True))
+def opened_broken():
+    """The server breaks off a chunked reply: the child fails, and its end is no end of the reply."""
+    url, _ = serve(sends(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%X\r\n" % len(FIRST) + FIRST + b"\r\n40\r\nabc"))
+    reply = call(url)
+    try: review.parse_stream(reply); out, gen = "complete", None
+    except review.Transient as e: out, gen = str(e), e.partial["gen"]
+    return out, gen
+check("a reply the server breaks off is a cut that keeps what had arrived, never an end of the reply", opened_broken(),
+      ("the call's child ended with code 1, before its reply ended", "g1"))
+def opened_short():
+    """The server closes the connection before the whole Content-Length has come, after a [DONE] with no line end."""
+    cut = FIRST + b"data: [DONE]"
+    url, _ = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % (len(cut) + 30) + cut))
+    reply = call(url)
+    try: review.parse_stream(reply); out, gen = "complete", None
+    except review.Transient as e: out, gen = str(e), e.partial["gen"]
+    return out, gen
+check("a reply that ends short of its Content-Length, after a [DONE] with no line end, is a cut, never an end of the"
+      " reply (#5588, PREEXISTENTE)", opened_short(), ("the call's child ended with code 3, before its reply ended", "g1"))
+def complete_done():
+    """A [DONE] whole, its empty line included, then the connection closed short of its Content-Length: the reading
+    stops at the [DONE], the end of the reply by the stream's contract, and what comes after it is neither processed nor
+    counted."""
+    url, _ = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % (len(SSE) + 30) + SSE))
+    reply = call(url)
+    try: r = review.parse_stream(reply); out = ("complete", r["text"])
+    except review.Transient as e: out = (str(e), None)
+    reply.close()
+    return out
+check("but a [DONE] whole, its empty line included, ends the reply, whatever follows it (#5589 A5)", complete_done(),
+      ("complete", "hi"))
+def kept_past_end():
+    """A reply whose body had already arrived with its headers, read only after the call's end."""
+    proc = subprocess_.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], stdin=subprocess_.PIPE,
+                             stdout=subprocess_.PIPE)
+    reply = review.Call(proc, time_.monotonic() - 0.01, SSE, {"status": 200, "reason": "OK", "headers": []})
+    try: review.parse_stream(reply); out = "complete"
+    except review.Transient as e: out = str(e)
+    except Exception as e: out = type(e).__name__
+    return out, proc.returncode is not None
+check("a reply read after its call's end fails, even what had already arrived, and its child has ended (#5589 A1)",
+      kept_past_end(), ("the reply could not be read: TimeoutError: the call passed its deadline", True))
+def beyond_cap():
+    """A call whose end is past CALL_SECONDS (set to 0.3 s here): it ends at CALL_SECONDS, in the parent as in the
+    child, as a TimeoutError."""
+    url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
+    real, review.CALL_SECONDS = review.CALL_SECONDS, 0.3
+    start = time_.monotonic()
+    try:
+        try: call(url, end=30.0); out = "opened"
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.CALL_SECONDS = real
+    return out, SOON < time_.monotonic() - start < 3, children[-1].returncode is not None
+check("a call's end is never past CALL_SECONDS, and it ends there as a TimeoutError, in the parent as in the child"
+      " (#5589 N8)", beyond_cap(), ("TimeoutError: the call passed its deadline", True, True))
+def odd_child(code):
+    """A child that writes code's output as its first line, in place of fetch."""
+    real = review.CHILD
+    review.CHILD = [sys.executable, "-I", "-c", "import sys; sys.stdin.buffer.read(); " + code]
+    try:
+        try: review.open_call("http://127.0.0.1:9/", {}, b"{}", end=time_.monotonic() + 5, proxies={}); out = "opened"
+        except review.Transient as e: out = str(e)
+    finally: review.CHILD = real
+    return out
+check("a first line that is not JSON, not an object, too long or without a status, a reason and headers is Transient",
+      [odd_child("sys.stdout.write('{bad\\n')"), odd_child("sys.stdout.write('[1]\\n')"),
+       odd_child("sys.stdout.write('x' * (2 << 20))"),
+       odd_child("sys.stdout.write('{\"status\": 200, \"reason\": \"OK\", \"headers\": [[1, 2]]}\\n')"),
+       odd_child("pass")],
+      ["the child's first line is not JSON", "the child's first line is not an object",
+       f"the child's first line passes {review.MAX_HEAD_BYTES} bytes",
+       "the child's first line is not a status, a reason and headers", "the call's child ended before any reply"])
+def fds(before=None):
+    """How many files this process has open, or, given before, how many more than before once the local test servers,
+    which close in their own threads, have closed theirs (up to 2 s)."""
+    count = lambda: len(os.listdir("/proc/self/fd"))
+    if before is None: return count()
+    stop = time_.monotonic() + 2
+    while count() > before and time_.monotonic() < stop: time_.sleep(0.01)
+    return count() - before
+def nothing_left():
+    before = fds()
+    opened_whole(b"{}"); timed(b"HTTP/1.1 200 OK\r\nX-Slow: "); opened_refused_status(); opened_no_server()
+    return fds(before), [c.returncode is None for c in children].count(True)
+check("no call leaves a file open or a child running", nothing_left(), (0, 0))
+review.subprocess.Popen = real_popen
+
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

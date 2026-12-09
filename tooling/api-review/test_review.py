@@ -2723,6 +2723,42 @@ def close_interrupted():
     return out, ended
 check("an interrupted close of an error's reply still ends the child, and the interruption goes on (#5597 A1)",
       close_interrupted(), ("KeyboardInterrupt", True))
+def refusal(body, code=429, reason=b"Busy", answer=None):
+    """A refusal of the API with its own body: the error's kind, its status, and what its partial says of the model
+    (error_trace): the ID, the cost, and whether the call may have reached it."""
+    url, _ = serve(answer or sends(status(code, reason, body)))
+    try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); return "returned"
+    except (review.Permanent, review.Transient) as e:
+        p = e.partial
+        return (type(e).__name__, e.status, p["gen"], p["usage"].get("cost"), p["reached"])
+GEN_COST = b'{"id":"g1","usage":{"cost":0.25}}'
+check("a refusal carries its status, and the ID and the cost its own body gives, as one that reached the model: a 429 and"
+      " a 401 (#5600 A1)", (refusal(b'{"error":{"message":"busy"},"id":"g1","usage":{"cost":0.25}}'),
+      refusal(GEN_COST, 401, b"No")), (("Transient", 429, "g1", 0.25, True), ("Permanent", 401, "g1", 0.25, True)))
+check("a refusal whose body says nothing of the model, read whole, did not reach it: plain text, JSON with no ID, usage,"
+      " cost or choices, and an event stream of [DONE] alone",
+      (refusal(b"Slow down"), refusal(b'{"error":{"message":"busy","code":429}}'), refusal(b"data: [DONE]\n\n")),
+      (("Transient", 429, None, None, False),) * 3)
+check("a refusal whose body names an ID, a usage, a cost or choices, even with no value, may have reached the model",
+      [refusal(b'{"error":{"message":"x"},%s:null}' % k)[4] for k in (b'"id"', b'"usage"', b'"cost"', b'"choices"')],
+      [True] * 4)
+check("a refusal's body is read as an event stream as a reply is: its lines may end with \\n, \\r\\n or \\r alone, and an"
+      " event's data lines are joined, so the ID and the cost are kept (#5600 A1 of GPT-6.1 Terra's second conference)",
+      [refusal(b) for b in (b'data: {"id":"g1","usage":{"cost":0.25}}\n\n', b'data: {"id":"g1","usage":{"cost":0.25}}\r\n\r\n',
+                            b'data: {"id":"g1","usage":{"cost":0.25}}\r\r', b'data: {"id":"g1",\ndata: "usage":{"cost":0.25}}\n\n',
+                            b'data: {"id":"g1",\r\ndata: "usage":{"cost":0.25}}\r\n\r\n', b'data: {"id":"g1",\rdata: "usage":{"cost":0.25}}\r\r',
+                            b': a comment\nevent: error\ndata:{"id":"g1","usage":{"cost":0.25}}')],
+      [("Transient", 429, "g1", 0.25, True)] * 7)
+check("an event of a refusal's body with a line that is not UTF-8 is not read; the next event is",
+      refusal(b'data: {"id":"\xff","usage":{"cost":9}}\n\ndata: {"id":"g1","usage":{"cost":0.25}}\n\n'),
+      ("Transient", 429, "g1", 0.25, True))
+check("a refusal whose body was not read whole may have reached the model, whatever it starts with: cut at ERROR_BYTES,"
+      " or its reading failed", (refusal(b"x" * review.ERROR_BYTES), refusal(b"x" * (review.ERROR_BYTES - 1)),
+      refusal(b"", answer=sends(b"HTTP/1.1 429 Busy\r\nTransfer-Encoding: chunked\r\n\r\nzz"))),
+      (("Transient", 429, None, None, True), ("Transient", 429, None, None, False), ("Transient", 429, None, None, True)))
+check("a cost read from a refusal's body cut at ERROR_BYTES is kept, and the call may have reached the model",
+      refusal(b'data: {"id":"g1","usage":{"cost":0.25}}\n\n' + b": " + b"x" * review.ERROR_BYTES),
+      ("Transient", 429, "g1", 0.25, True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 review.subprocess.Popen = real_popen

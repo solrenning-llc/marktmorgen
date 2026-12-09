@@ -1196,6 +1196,13 @@ def api_error(err):
     return (Permanent if permanent(code) else Transient)(f"API error in the stream: {said}")
 
 
+def new_state():
+    """What read_stream keeps while it reads one reply: the pieces of its text, its tool calls and its reasoning, and
+    what has been counted against the caps."""
+    return {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
+            "size": 0, "meta": 0, "held": {}}
+
+
 def read_stream(reply, r):
     """The lines of one reply, read into r, event by event, as the event stream defines it: the values of an event's
     data fields are joined with "\n" and read as one JSON object at the empty line that ends the event; other fields
@@ -1203,8 +1210,7 @@ def read_stream(reply, r):
     is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
-    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
-          "size": 0, "meta": 0, "held": {}}
+    st = new_state()
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
@@ -1885,15 +1891,17 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
     the status: when the close fails, the child is ended once more, and a child that still runs is said in the
     error's message (#5595 A3 and N11). The body is made into JSON within the call's end and refused once it passes
     MAX_CALL_BYTES, without waiting for the whole of it, a long text included (json_body, #5595 A4). A 4xx other
-    than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient. A call that
+    than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient; either error
+    carries its status (status) and, as its partial, what its own body says of the model (error_trace). A call that
     could not be sent or answered is Transient, and one past its end a TimeoutError (open_call)."""
     end = call_end(end)
     reply = open_call(url, {"Authorization": "Bearer placeholder", "Content-Type": "application/json"},
                       json_body(body, end), end=end, proxies=proxies)
     if 200 <= reply.status < 300: return reply
-    got, unclosed = b"", None
+    got, unclosed, whole = b"", None, False
     try:
         while len(got) < ERROR_BYTES and (chunk := reply.read1(ERROR_BYTES - len(got))): got += chunk
+        whole = len(got) < ERROR_BYTES
         detail = got[:ERROR_BYTES].decode("utf-8", "replace")
     except Exception: detail = "(the body of the error could not be read)"
     finally:
@@ -1911,8 +1919,58 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
         # a child that still runs is said in the error, never kept quiet (#5595 N11)
         if reply.proc.poll() is None:
             note = f" (the reply could not be closed, and its child still runs: {type(unclosed).__name__}: {str(unclosed)[:200]})"
-    if permanent(reply.status): raise Permanent(safe_text(f"HTTP {reply.status}: {detail}{note}"))
-    raise Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}"))
+    error = (Permanent(safe_text(f"HTTP {reply.status}: {detail}{note}")) if permanent(reply.status)
+             else Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}")))
+    error.status = reply.status   # the API's own answer, before any reply was streamed
+    error.partial = error_trace(got, whole)
+    raise error
+
+
+class BodyReply:
+    """What was read of an error's own body, given back as a reply is read (read1), so stream_lines splits its lines."""
+    def __init__(self, body): self.read1 = io.BytesIO(body).read1
+
+
+def error_events(body):
+    """The data of each event of an error's own body read as an event stream, as read_stream reads a reply: a line ends
+    with "\r\n", "\n" or "\r" (stream_lines), the values of an event's data fields are joined with "\n", and an event
+    ends at an empty line or where the body ends. An event with a line that is not UTF-8 is not read; other fields and
+    comments are skipped. A body with no data field has no event."""
+    datas, values, spoiled, first = [], [], False, True
+    def end():
+        nonlocal values, spoiled
+        if values and not spoiled: datas.append("\n".join(values))
+        values, spoiled = [], False
+    try:
+        for raw in stream_lines(BodyReply(body)):
+            line, first = stream_text(raw, first), False
+            if isinstance(line, Transient): spoiled = True; continue
+            if line == "": end(); continue
+            f = field_of(line)
+            if f is not None and f[0] == "data": values.append(f[1])
+    except Transient: pass
+    end()
+    return datas
+
+
+ERROR_KEYS = (b'"id"', b'"usage"', b'"cost"', b'"choices"')
+
+
+def error_trace(body, whole):
+    """What an error's own body says of the model, as a reply's partial: its generation ID and its cost (salvage), and
+    whether the call may have reached the model (reached). The body is read as an event stream when it has data fields
+    (error_events), each event for its ID and its cost alone, and otherwise as one JSON object, whether or not it was read
+    whole. A body that was not read whole (cut at ERROR_BYTES, or its reading failed) is taken as from a call the model
+    may have served, whatever it starts with, since what was not read may give a cost; so is a body that names an ID, a
+    usage, a cost or choices, or brings one. Such a refusal is never taken as free, and its cost, when it gives one,
+    is the least that was paid (#5600 A1, and A10 and N2 of Gemini 4 Neon's conference there)."""
+    trace, st = {"gen": None, "usage": {}, "reached": not whole or any(k in body for k in ERROR_KEYS)}, new_state()
+    for data in (error_events(body) or [body]):
+        try: d = event_of(data)
+        except Transient: continue
+        trace["reached"] = trace["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+        salvage(d, trace, st)
+    return trace
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

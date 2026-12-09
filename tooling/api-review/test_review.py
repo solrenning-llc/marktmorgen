@@ -1958,7 +1958,6 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
 import re as re_, signal, socket as socket_, subprocess as subprocess_, threading as threading_, time as time_
 SOON, LATE, HOLD = 0.25, 6.0, 10
 MARGIN = 0.6   # the time a loaded machine may take to schedule a process that its timer ended, and to reap it
-def ended(start): return SOON < time_.monotonic() - start < LATE
 def on_time(start, after):
     """Whether what started at start ended after SOON and no later than after seconds, its timer's slack and MARGIN."""
     return SOON < time_.monotonic() - start < after + review.TIMER_SLACK + MARGIN
@@ -2143,20 +2142,51 @@ check("a URL that cannot be read writes its error as the first line, as any erro
       (0, True, b""))
 def stopped_past():
     """The child stopped (SIGSTOP) before its deadline and run again after it: its timer's signal, pending while it was
-    stopped, ends it as soon as it runs again."""
-    url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
+    stopped, ends it as soon as it runs again. It is stopped only once its call has reached the server, so its timer is
+    already set (it sets it before it reads the call), and the deadline leaves it a loaded machine's start (#5590 N4)."""
+    url, got = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
     start = time_.monotonic()
-    p = subprocess_.Popen(review.CHILD + [repr(start + 0.3)], stdin=subprocess_.PIPE, stdout=subprocess_.PIPE)
+    deadline = start + 2.0
+    p = subprocess_.Popen(review.CHILD + [repr(deadline)], stdin=subprocess_.PIPE, stdout=subprocess_.PIPE)
     try:
         p.stdin.write(call_bytes(url)); p.stdin.close()
-        time_.sleep(0.15); p.send_signal(signal.SIGSTOP)
-        time_.sleep(0.6); alive = p.poll() is None
+        while not got and p.poll() is None and time_.monotonic() < deadline: time_.sleep(0.01)
+        reached = bool(got) and time_.monotonic() < deadline
+        p.send_signal(signal.SIGSTOP)
+        time_.sleep(max(0, deadline - time_.monotonic()) + 0.3); alive = p.poll() is None
         p.send_signal(signal.SIGCONT); resumed = time_.monotonic()
         code = p.wait(timeout=LATE)
-    finally: p.stdout.close()
-    return alive, code, time_.monotonic() - resumed < MARGIN
+    finally:
+        if p.poll() is None: p.kill(); p.wait()
+        p.stdout.close()
+    return reached, alive, code, time_.monotonic() - resumed < MARGIN
 check("a child stopped past its deadline runs nothing until it runs again, and then ends at once: ending a stopped"
-      " child is its parent's (#5590)", stopped_past(), (True, -signal.SIGALRM, True))
+      " child is its parent's (#5590)", stopped_past(), (True, True, -signal.SIGALRM, True))
+def armed(pause):
+    """The timer arm_deadline leaves, read in this process: it fires within TIMER_SLACK of the deadline, also when the
+    process pauses (pause seconds) between reading the clock and setting the timer, which it then sets again. This is
+    the deadline's own bound; the child's wall-clock checks above add only a loaded machine's scheduling (#5590 A5)."""
+    real, old, calls = signal.setitimer, signal.getsignal(signal.SIGALRM), []
+    def slow(which, seconds, *rest):
+        if not calls and pause: time_.sleep(pause)
+        calls.append(seconds)
+        return real(which, seconds, *rest)
+    deadline = time_.monotonic() + 5
+    signal.setitimer = slow
+    try:
+        review.arm_deadline(deadline)
+        fires = signal.getitimer(signal.ITIMER_REAL)[0] + time_.monotonic()
+    finally:
+        signal.setitimer = real; real(signal.ITIMER_REAL, 0); signal.signal(signal.SIGALRM, old)
+    return abs(fires - deadline) <= review.TIMER_SLACK, len(calls) == (2 if pause else 1)
+check("the timer arm_deadline sets fires within its slack of the deadline, set again after a pause past the slack"
+      " (#5590 A5)", (armed(0), armed(0.3)), ((True, True), (True, True)))
+def proxy_without_scheme():
+    """An http URL with a proxy only for https: sent straight, it would fail on the closed port instead."""
+    code, head, rest = child(call_bytes("http://127.0.0.1:9/", proxies={"https": "http://127.0.0.1:9"}))
+    return code, (head or {}).get("error"), rest
+check("a map of proxies given without the URL's scheme is refused, never sent straight to the URL (#5590 N3)",
+      proxy_without_scheme(), (0, "ValueError: no proxy is given for the URL's scheme", b""))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

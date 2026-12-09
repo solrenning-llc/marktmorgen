@@ -13,7 +13,7 @@ record), come in the next PRs, in this same file. README.md lists what these par
 they do not.
 """
 import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, signal, subprocess, sys, tempfile, threading, time
-import urllib.error, urllib.request
+import urllib.error, urllib.parse, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -1590,7 +1590,9 @@ def fetch(deadline, stdin, stdout):
     deadline (arm_deadline), before it reads anything, so nothing it waits on, the call it is given and the lookup of
     the address included, outlasts the call while it runs, even with its parent gone, stopped or not reading (#5589 A1
     and A2). Then it reads the call from stdin, a line of JSON with the URL, the headers, the proxies (null: the
-    environment's; given, they are never bypassed, whatever the environment's no_proxy says) and the body's length,
+    environment's; given, they are never bypassed, whatever the environment's no_proxy says, and a map given without
+    the URL's scheme, which would send the call straight to its address, is refused as an error (#5590 N3); {} sends
+    it straight, as asked) and the body's length,
     then exactly that many bytes of body, without waiting for the end of its input, and sends it as a POST that follows
     no redirect. It writes to stdout a line of JSON with the reply's status, reason and headers (an error status
     included), or with the error that kept the call from any reply (a URL that cannot be read included), and then the
@@ -1612,6 +1614,8 @@ def fetch(deadline, stdin, stdout):
         urllib.request.proxy_bypass = lambda host: False   # in this child only: a proxy given is never bypassed (#5590)
         handlers.append(urllib.request.ProxyHandler(meta["proxies"]))
     try:
+        if meta["proxies"] and urllib.parse.urlsplit(meta["url"]).scheme not in meta["proxies"]:
+            raise ValueError("no proxy is given for the URL's scheme")
         req = urllib.request.Request(meta["url"], data=body, method="POST")
         for k, v in meta["headers"]: req.add_header(k, v)
         reply = urllib.request.build_opener(*handlers).open(req, timeout=CALL_SECONDS)

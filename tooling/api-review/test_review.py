@@ -2426,40 +2426,57 @@ check("a parent paused past the call's end right after its wait reads the clock 
 def head_in_parts():
     """A child whose first line comes in two writes, its reply and its cost right after the second, and a parent paused,
     on review's own clock, between reading the first part and waiting for the rest: at the end, what the child had
-    written is read, and the reply goes late with its ID and its cost, never a bare TimeoutError (#5593 A1)."""
+    written is read, and the reply goes late with its ID and its cost, never a bare TimeoutError (#5593 A1). No real
+    time decides it (#5593 N2 of GPT-6.1 Terra, N1 of Gemini 4 Neon): the child writes the rest only once the first part
+    has been read (a file it waits for), and the parent's clock passes the end only once the rest is written (a file
+    the child makes), and the pause is set only by a wait for the reply that found something to read."""
     head = b'{"status": 200, "reason": "OK", "headers": []}\n'
-    code = ("import os, sys, time; sys.stdin.buffer.read(); o = sys.stdout.buffer; o.write(%r); o.flush();"
-            " time.sleep(0.3); o.write(%r); o.flush(); time.sleep(30)" % (head[:10], head[10:] + COST))
+    go, written = os.path.join(TMP, "parts-go"), os.path.join(TMP, "parts-written")
+    for f in (go, written):
+        if os.path.exists(f): os.remove(f)
+    code = ("import os, sys, time; sys.stdin.buffer.read(); o = sys.stdout.buffer; o.write(%r); o.flush()\n"
+            "while not os.path.exists(%r): time.sleep(0.01)\n"
+            "o.write(%r); o.flush(); open(%r, 'w').close(); time.sleep(30)" % (head[:10], go, head[10:] + COST, written))
     real_child, real_poll, real_time = review.CHILD, review.select.poll, review.time
-    pause = []
+    pause, reads = [], []
     class Clock:
-        """review's time module: once the first part has been read, its next reading of the clock waits 0.6 s (the
-        child writes the rest meanwhile) and then stands past the call's end."""
+        """review's time module: once the first part has been read, its next reading of the clock lets the child write
+        the rest, waits until it has, and then stands past the call's end."""
         ahead = 0.0
         def __getattr__(self, name): return getattr(real_time, name)
         def monotonic(self):
             if pause == [1]:
-                pause.append(2); real_time.sleep(0.6); Clock.ahead = 60.0
+                pause.append(2); open(go, "w").close()
+                stop = real_time.monotonic() + LATE
+                while not os.path.exists(written) and real_time.monotonic() < stop: real_time.sleep(0.01)
+                Clock.ahead = 60.0
             return real_time.monotonic() + Clock.ahead
     class Once:
-        """A poll that, once the first part is there, sets the pause."""
-        def __init__(self): self.inner = real_poll()
-        def register(self, fd, events): self.inner.register(fd, events)
+        """A poll that, once a wait for the reply has found something to read, sets the pause."""
+        def __init__(self): self.inner, self.reading = real_poll(), False
+        def register(self, fd, events): self.reading = events == review.select.POLLIN; self.inner.register(fd, events)
         def poll(self, ms):
             ready = self.inner.poll(ms)
-            if ready and not pause: pause.append(1)
+            if self.reading and ready and not pause: pause.append(1)
             return ready
+    real_read = review.os.read
+    class Os:
+        """review's os module, its reads of the reply counted."""
+        def __getattr__(self, name): return getattr(os, name)
+        def read(self, fd, n):
+            out = real_read(fd, n); reads.append(out); return out
     review.CHILD = [sys.executable, "-I", "-c", code]
-    review.select.poll, review.time = Once, Clock()
+    review.select.poll, review.time, review.os = Once, Clock(), Os()
     try:
         try: reply = review.open_call("http://127.0.0.1:9/", {}, b"{}", end=real_time.monotonic() + 30, proxies={})
-        except Exception as e: return type(e).__name__, children[-1].returncode is not None
-        review.select.poll = real_poll
+        except Exception as e: return type(e).__name__, reads[:1], children[-1].returncode is not None
+        review.select.poll, review.os = real_poll, os
         out = reply.late, outcome(reply)
-    finally: review.CHILD, review.select.poll, review.time = real_child, real_poll, real_time
-    return out, children[-1].returncode is not None
+    finally: review.CHILD, review.select.poll, review.time, review.os = real_child, real_poll, real_time, os
+    return out, reads[:1], children[-1].returncode is not None
 check("a call's end reached while the headers are read in parts, with the rest already written: the reply goes late with"
-      " the ID and the cost the child had written (#5593 A1)", head_in_parts(), ((True, (LATE_CUT, "g1", 0.25)), True))
+      " the ID and the cost the child had written (#5593 A1, N2)", head_in_parts(),
+      ((True, (LATE_CUT, "g1", 0.25)), [b'{"status":'], True))
 def beyond_cap():
     """A call whose end is past CALL_SECONDS (set to 0.3 s here): it ends at CALL_SECONDS, in the parent as in the
     child, as a TimeoutError."""

@@ -7,8 +7,9 @@ writes trees/head and trees/base from each commit's tree (git ls-tree and git ca
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
 parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API,
-and open_call sends one call in a child process (fetch), which ends itself at the call's deadline and which the
-parent also ends there. The request to the API built for it, and the run of one reviewer (its turns, its caps and its
+and open_call sends one call in a child process (fetch), which ends itself at the call's deadline, and which the
+parent ends at its first wait, read or close after it (a stopped child, while the caller does something else, only
+then). The request to the API built for it, and the run of one reviewer (its turns, its caps and its
 record), come in the next PRs, in this same file. README.md lists what these parts guarantee and what
 they do not.
 """
@@ -1551,7 +1552,8 @@ def tool_call_piece(tc, st):
 
 
 # 5. Sending one call to the API (RA (c)): a child process sends it and ends itself at the call's deadline, by the
-# system's timer, and the parent (open_call) also ends it there. No wait on the network (the lookup, the connect, a
+# system's timer, and the parent (open_call) ends it at its first wait, read or close past the deadline (a stopped
+# child, which runs nothing, its timer included, only then: #5593 A3). No wait on the network (the lookup, the connect, a
 # proxy's tunnel, TLS, a send or a read) can outlast the deadline, even with the parent gone, and nothing of the
 # network is shared with the parent: no socket, no thread.
 CALL_SECONDS = 1800              # the longest one call may take, from its start to the last read of its reply

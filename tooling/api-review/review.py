@@ -1922,34 +1922,47 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
     error = (Permanent(safe_text(f"HTTP {reply.status}: {detail}{note}")) if permanent(reply.status)
              else Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}")))
     error.status = reply.status   # the API's own answer, before any reply was streamed
-    error.partial = error_trace(got, whole)
+    error.partial = error_trace(got, whole, reply.status)
     raise error
 
 
-MODEL_MARKS = re.compile(rb'(?i)cost|usage|"id"|"choices"|\\u')
+MODEL_MARKS = re.compile(rb'(?i)cost|usage|"id\\*"|"choices\\*"|\\u')
+# OpenRouter's errors page (https://openrouter.ai/docs/api-reference/errors, read 09/12/2026): "OpenRouter sends you the
+# HTTP 200 OK status and headers as soon as the provider accepts the request", and an error of the request "will have
+# the same status code as error.code". These statuses are its refusals before a provider accepts the request: bad
+# request, credentials, credits, permission (a guardrail or moderation block, "before it reaches a provider"), rate
+# limit, and no provider that meets the routing. 408 (timed out) and 502 (the model down or an invalid response from
+# it) are not among them, nor any status an intermediate gateway sends on its own.
+BEFORE_PROVIDER = (400, 401, 402, 403, 429, 503)
 
 
-def error_trace(body, whole):
+def error_trace(body, whole, status):
     """What an error's own body says of the model, as a reply's partial: its generation ID and its cost (salvage), and
     whether the call may have reached the model (reached). The ID and the cost are read only from a body read whole, all
     UTF-8 (a byte order mark that may begin it dropped, as json.loads drops it), that is one JSON object, each of whose
-    names, at any depth, is given once (unique_names); the cost is the
-    usage's (usage.cost), as in a reply, and, when given, the least that was paid (#5600 A1). A body sent as an event
-    stream is not read for them yet: a later PR reads it. The call may have reached the model, and so its refusal is
-    never taken as free, its cost unknown when the body gives none, whenever the body was not read whole (cut at
-    ERROR_BYTES, or its reading failed), is not all UTF-8, or has anywhere, in any case, the letters "cost" or "usage"
-    (inside another word too, as "costume"), "id" or "choices" in quotes, or an escape \\u, which may hide any of them.
-    A rate limit that says "usage" is then one whose cost is unknown, never zero, since no reading of its words can tell
-    the two apart. This replaces the reading of the members of a cut body of #5606, closed by DC (i) with A6, A8 and A9
-    of GPT-6.1 Terra open: each rule for reading less than a whole body brought new edge cases."""
+    names, at any depth, is given once (unique_names); the cost is the usage's (usage.cost), as in a reply, and, when
+    given, the least that was paid (#5600 A1). A body sent as an event stream is not read for them yet: a later PR
+    reads it. The call did not reach the model only when the refusal is shown to be OpenRouter's own, before a provider
+    accepted the request: the body, read whole, all UTF-8 and one JSON object, is an error whose code is a whole number
+    equal to the status, and the status is one of BEFORE_PROVIDER. Every other refusal may have reached the model, and so
+    is never taken as free, its cost unknown when the body gives none: a gateway between this machine and the API may
+    send its own 502 or 504, or plain text, after the provider accepted the request (#5608 A1 of GPT-6.1 Terra). Even
+    OpenRouter's own refusal may have reached it when the body has anywhere, in any case, the letters "cost" or "usage"
+    (inside another word too, as "costume"), "id" or "choices" in quotes, also with escaped quotes (\\"id\\"), as in a
+    provider's reply quoted in a string (#5608 A2 of Gemini 4 Neon), or an escape \\u, which may hide any of them. A
+    rate limit that says "usage" is then one whose cost is unknown, never zero. This replaces the reading of the
+    members of a cut body of #5606, closed by DC (i) with A6, A8 and A9 of GPT-6.1 Terra open."""
     data = body[3:] if body.startswith(b"\xef\xbb\xbf") else body
     try: text = data.decode("utf-8")
     except UnicodeDecodeError: text = None
-    trace = {"gen": None, "usage": {}, "reached": not whole or text is None or bool(MODEL_MARKS.search(body))}
+    trace, d = {"gen": None, "usage": {}, "reached": True}, None
     if whole and text is not None:
         try: d = json.loads(text, parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
         except (ValueError, RecursionError): d = None
         if isinstance(d, dict): salvage(d, trace, new_state())
+    err = d.get("error") if isinstance(d, dict) else None
+    own = isinstance(err, dict) and type(err.get("code")) is int and err["code"] == status and status in BEFORE_PROVIDER
+    trace["reached"] = not own or bool(MODEL_MARKS.search(body))
     return trace
 
 

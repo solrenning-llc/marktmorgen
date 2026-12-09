@@ -2736,15 +2736,27 @@ GEN_COST = b'{"id":"g1","usage":{"cost":0.25}}'
 check("a refusal carries its status, and the ID and the cost its own body gives, as one that reached the model: a 429 and"
       " a 401 (#5600 A1)", (refusal(b'{"error":{"message":"busy"},"id":"g1","usage":{"cost":0.25}}'),
       refusal(GEN_COST, 401, b"No")), (("Transient", 429, "g1", 0.25, True), ("Permanent", 401, "g1", 0.25, True)))
-check("a refusal whose body says nothing of the model, read whole, did not reach it: plain text and JSON with no ID,"
-      " usage, cost or choices", (refusal(b"Slow down"), refusal(b'{"error":{"message":"busy","code":429}}')),
-      (("Transient", 429, None, None, False),) * 2)
+def own(code, message=b"busy"):
+    """OpenRouter's own error body, as its errors page writes one: an error whose code is the status."""
+    return b'{"error":{"code":%d,"message":"%s"}}' % (code, message)
+check("only OpenRouter's own refusal before a provider accepted the request did not reach the model: its error, read"
+      " whole, with the status as its code, for a status of BEFORE_PROVIDER (#5608 A1 of GPT-6.1 Terra)",
+      [refusal(own(c), c, b"No")[4] for c in (400, 401, 402, 403, 429, 503)], [False] * 6)
+check("every other refusal may have reached the model, its cost unknown: a 408, 500, 502 or 504 with OpenRouter's own"
+      " error, plain text from a gateway (Bad Gateway, Slow down), a code that is not the status, a code that is not a whole"
+      " number, and an error that is not an object (#5608 A1 of GPT-6.1 Terra)",
+      [refusal(own(c), c, b"No")[4] for c in (408, 500, 502, 504)]
+      + [refusal(b"Bad Gateway", 502, b"Bad Gateway")[4], refusal(b"Slow down")[4], refusal(own(429), 400, b"No")[4],
+         refusal(b'{"error":{"code":"429","message":"busy"}}')[4], refusal(b'{"error":{"code":429.0,"message":"busy"}}')[4],
+         refusal(b'{"error":{"code":true,"message":"busy"}}', 401, b"No")[4], refusal(b'{"error":"busy","code":429}')[4]],
+      [True] * 11)
 check("a refusal whose body names an ID, a usage, a cost or choices, even with no value or as a word of its message,"
       " may have reached the model (#5603 N12 of GPT-6.1 Terra)",
-      [refusal(b)[4] for b in [b'{"error":{"message":"x"},%s:null}' % k for k in (b'"id"', b'"usage"', b'"cost"', b'"choices"')]
-       + [b'{"error":{"message":"cost"}}']], [True] * 5)
+      [refusal(b)[4] for b in [b'{"error":{"code":429,"message":"x"},%s:null}' % k for k in (b'"id"', b'"usage"', b'"cost"', b'"choices"')]
+       + [own(429, b"cost")]], [True] * 5)
 check("a refusal whose body was not read whole may have reached the model, whatever it starts with: cut at ERROR_BYTES,"
-      " or its reading failed", (refusal(b"x" * review.ERROR_BYTES), refusal(b"x" * (review.ERROR_BYTES - 1)),
+      " or its reading failed", (refusal(own(429, b"x" * (review.ERROR_BYTES - len(own(429, b""))))),
+      refusal(own(429, b"x" * (review.ERROR_BYTES - 1 - len(own(429, b""))))),
       refusal(b"", answer=sends(b"HTTP/1.1 429 Busy\r\nTransfer-Encoding: chunked\r\n\r\nzz"))),
       (("Transient", 429, None, None, True), ("Transient", 429, None, None, False), ("Transient", 429, None, None, True)))
 CUT = b'{"id":"g1","usage":{"cost":0.25},"error":{"message":"' + b"x" * 700 + b'"}}'
@@ -2763,14 +2775,21 @@ check("a cost that is not a number of a cost (false, -1, a string) is not taken,
       [refusal(b'{"id":"g1","usage":{"cost":%s}}' % c)[2:] for c in (b"false", b"-1", b'"0.25"')], [("g1", None, True)] * 3)
 check("a refusal whose body has the letters cost or usage, in any case, even inside another word or a message, may have"
       " reached the model, its cost unknown; a body without them does not (#5606 A1 of GPT-6.1 Terra, A6 kept open)",
-      [refusal(b)[4] for b in (b'{"error":{"message":"generation cost: $0.25"}}', b'{"error":{"message":"USAGE limit"}}',
-                               b'{"error":{"message":"a costume"}}', b'{"error":{"message":"a cost\\u0075me"}}',
-                               b'{"error":{"message":"misusage"}}', b'Costs apply', b'{"error":{"message":"Rate limit exceeded"}}')],
-      [True] * 6 + [False])
+      [refusal(own(429, m))[4] for m in (b"generation cost: $0.25", b"USAGE limit", b"a costume", b"a cost\\u0075me", b"misusage",
+                                         b"Costs apply", b"Rate limit exceeded")], [True] * 6 + [False])
+check("OpenRouter's own refusal that names an ID or choices with escaped quotes, as a provider's reply quoted in a string,"
+      " may have reached the model; a word that only holds id, as invalid or request_id, does not (#5608 A2 of Gemini 4 Neon)",
+      [refusal(b, c, b"No")[4] for b, c in (
+          (b'{"error":{"message":"Provider returned error","code":502,"metadata":{"raw":"{\\"id\\":\\"chatcmpl-123\\",\\"choices\\":[]}"}}}', 502),
+          (b'{"error":{"message":"Provider returned error","code":429,"metadata":{"raw":"{\\"id\\":\\"chatcmpl-123\\",\\"choices\\":[]}"}}}', 429),
+          (own(429, b'Upstream returned \\"id\\": \\"gen-1\\" and \\"choices\\"'), 429),
+          (own(429, b'raw \\\\\\"id\\\\\\": 1'), 429),
+          (own(400, b'invalid request_id for provider'), 400), (b'{"error":{"code":400,"message":"x","metadata":{"invalid":"request_id"}}}', 400))],
+      [True] * 4 + [False] * 2)
 check("a refusal whose body has an escape \\u anywhere, a name or a string, may have reached the model, since it may hide"
       " any of those letters (#5603 N2 of GPT-6.1 Terra, #5606 N27 of GPT-6.1 Terra)",
-      [refusal(b)[4] for b in (b'{"\\u0063ost":0.25}', b'{"error":{"meta":{"\\u0069d":null}}}',
-                               b'{"error":{"message":{"generation \\u0063ost: $0.25":null}}}', b'{"error":{"message":"caf\\u00e9"}}')],
+      [refusal(b)[4] for b in (b'{"error":{"code":429,"message":"x"},"\\u0063ost":0.25}', b'{"error":{"code":429,"meta":{"\\u0069d":null}}}',
+                               b'{"error":{"code":429,"message":{"generation \\u0063ost: $0.25":null}}}', own(429, b"caf\\u00e9"))],
       [True] * 4)
 check("an escaped name is read as JSON reads it: an escaped usage and cost give the cost", refusal(
       b'{"\\u0069d":"g1","\\u0075sage":{"\\u0063ost":0.25}}'), ("Transient", 429, "g1", 0.25, True))

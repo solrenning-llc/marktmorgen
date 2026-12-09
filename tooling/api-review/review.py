@@ -986,14 +986,18 @@ def parse_stream(reply, r=None):
     except BaseException as e:
         # What goes with an error, or with an interruption (#5598 A4), is always valid Unicode: half of a character left in its text, in a tool call's name
         # or arguments, or in the reasoning (it could not be written) is shown as U+FFFD there. That text is never an
-        # answer.
-        r["text"] = mended(r["text"])
-        for c in r["calls"]: c["name"], c["args"] = mended(c["name"]), mended(c["args"])
-        r["thinking"] = mended(r["thinking"])
-        for b in r["reasoning"]:
-            for k in TEXT_FIELDS:
-                if k in b: b[k] = mended(b[k])
+        # answer. It goes with the error first, and with an interruption that comes while it is made ready (#5600 A6).
         e.partial = r
+        try:
+            r["text"] = mended(r["text"])
+            for c in r["calls"]: c["name"], c["args"] = mended(c["name"]), mended(c["args"])
+            r["thinking"] = mended(r["thinking"])
+            for b in r["reasoning"]:
+                for k in TEXT_FIELDS:
+                    if k in b: b[k] = mended(b[k])
+        except BaseException as stop:
+            stop.partial = r
+            raise
         raise
     finally:
         # Closing what is left of the reply cannot change what was read, nor the error the reading ended with: a failure
@@ -1011,12 +1015,11 @@ def parse_stream(reply, r=None):
 
 
 def end_child_of(reply):
-    """Ends the child of a reply (its proc), if it has one and it still runs, whatever happens while it is ended: what
-    is left of a reply whose close failed or was interrupted (#5600 A4 and A5)."""
+    """Ends the child of a reply (its proc), if it has one and it still runs, and lets go of its pipes, whatever happens
+    while it is ended: what is left of a reply whose close failed or was interrupted (#5600 A4 and A5)."""
     proc = getattr(reply, "proc", None)
     if proc is None: return
-    try:
-        if proc.poll() is None: end_child(proc)
+    try: end_child(proc)   # it kills the child only if it still runs, and always lets go of its pipes (#5600 N3 of Gemini 4 Neon)
     except Exception: pass
 
 
@@ -1366,7 +1369,10 @@ def read_stream(reply, r):
         if not isinstance(e, Exception) and values and not spoiled:
             data = gathered()
             if not is_done(data):
-                try: salvage(event_of(data), r, st)
+                try:
+                    d = event_of(data)
+                    r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+                    salvage(d, r, st)
                 except Exception: pass
         raise
     finally:
@@ -1964,22 +1970,20 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
 
 
 def error_trace(body, whole):
-    """What an error's own body says of the model, as a reply's partial: its generation ID and its cost, when the body is
-    a JSON object that gives them, and whether the call may have reached the model. A body that brings an ID, a usage
-    or choices, or that names a usage, a cost or choices, is taken as from a call the model served; so is a body that
-    was not read whole (cut at ERROR_BYTES, or its reading failed) and that is, or may be, JSON or an event stream (it
-    starts with "{" or "data", or nothing of it was read), since what was not read may give a cost. Such a refusal is
-    never taken as free (costs_nothing), and its cost, when it gives one, is kept as the cost seen (#5600 A1)."""
-    trace = {"gen": None, "usage": {}, "reached": False}
-    start = body.lstrip()[:4]
-    if any(k in body for k in (b'"usage"', b'"cost"', b'"choices"')) or (not whole and (start[:1] in (b"", b"{") or start == b"data")):
-        trace["reached"] = True
-    if whole:
-        try: d = event_of(body.decode("utf-8"))
-        except (Transient, UnicodeDecodeError): d = None
-        if d is not None:
-            trace["reached"] = trace["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
-            salvage(d, trace, new_state())
+    """What an error's own body says of the model, as a reply's partial: its generation ID and its cost, and whether the
+    call may have reached the model. The body is read as one JSON object or, when it has data lines, as an event stream
+    whose data lines are each read on their own, for the ID and the cost alone (salvage), whether or not it was read
+    whole. A body that was not read whole (cut at ERROR_BYTES, or its reading failed) is taken as from a call the model
+    may have served, whatever it starts with, since what was not read may give a cost; so is a body that names an ID, a
+    usage, a cost or choices, or brings one. Such a refusal is never taken as free (costs_nothing), and its cost, when
+    it gives one, is kept as the cost seen (#5600 A1, and N2 of Gemini 4 Neon's conference)."""
+    trace, st = {"gen": None, "usage": {}, "reached": not whole or any(k in body for k in (b'"id"', b'"usage"', b'"cost"', b'"choices"'))}, new_state()
+    datas = [line[5:].rstrip(b"\r") for line in body.split(b"\n") if line.startswith(b"data:")]
+    for data in (datas or [body]):
+        try: d = event_of(data[1:] if data[:1] == b" " else data)
+        except Transient: continue
+        trace["reached"] = trace["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+        salvage(d, trace, st)
     return trace
 
 
@@ -1994,32 +1998,20 @@ class Stopped(Exception):
 
 
 def costs_nothing(error, got):
-    """Whether an attempt that failed is known to have cost nothing: the API answered it with a status that says the
-    request was not served (a 4xx other than 408, which refuses the request, or a 503, which says the server could not
-    take it), before any reply was streamed, and nothing of the model came, in a reply or in the refusal's own body
-    (error_trace, #5600 A1). Any other failure (no status, a cut or late
-    reply, a 408 or a 504, which a gateway may send once the whole request came and the model ran, a 5xx other than
-    503) may have been paid for (#5598 A1 and A9)."""
+    """Whether an attempt that failed is known to have cost nothing: the API answered it with a status that refuses the
+    request (a 4xx other than 408: a 429, since any other stops the run as Permanent), before any reply was streamed,
+    and nothing of the model came, in a reply or in the refusal's own body (error_trace, #5600 A1). Any other failure
+    may have been paid for: no status, a cut or late reply, a 408 or a 5xx, a 503 too, which a gateway may send once
+    the whole request came and the model ran (#5598 A1 and A9, #5600 A1)."""
     code = getattr(error, "status", None)
-    return type(code) is int and ((400 <= code <= 499 and code != 408) or code == 503) and not got.get("reached")
-
-
-def partial_of(error):
-    """What had arrived of the reply when error came: its own partial, or that of an error it came while handling (an
-    interruption while the reading's error was made ready, #5600 A6)."""
-    seen = set()
-    while error is not None and id(error) not in seen:
-        seen.add(id(error))
-        partial = getattr(error, "partial", None)
-        if partial is not None: return partial
-        error = error.__context__
-    return None
+    return type(code) is int and 400 <= code <= 499 and code != 408 and not got.get("reached")
 
 
 def attempt_of(r, error, live):
     """An attempt's record: the reply read whole (r), or the error or interruption it ended with, with what had arrived
-    of it (its partial, or else what had been read into live). The cost is known only from a reply read whole."""
-    got = r if r is not None else partial_of(error) or live
+    of it (that error's own partial, never one of an error it came while handling, which may be of another call: N2 of
+    GPT-6.1 Terra's conference; or else what had been read into live). The cost is known only from a reply read whole."""
+    got = r if r is not None else getattr(error, "partial", None) or live
     usage = got.get("usage") or {}
     if r is not None and error is None: outcome = "reply" if (r["text"].strip() or r["calls"]) else "empty"
     else: outcome = safe_text(f"{type(error).__name__}: {error}")
@@ -2037,18 +2029,19 @@ def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None)
     change the body (a limit notice) or stop the turn by raising, before anything is sent (#5598 A2). call_model itself
     checks no cap. Each attempt is appended to attempts before it is sent, as interrupted, its cost unknown, and
     completed on every way out of it, an interruption included wherever it comes, up to right after its reply was read
-    whole (only one that comes while it is completed leaves it so), with its outcome ("reply", "empty", the error, or
+    whole (only one that comes while it is completed leaves it so; one that comes before it is appended stops the turn
+    with nothing sent), with its outcome ("reply", "empty", the error, or
     the interruption), the generation ID, the cost, the cost seen, the model and the provider that served it, how it
     finished and whether it reached the model (#5600 A2). The reply is read into a reply that call_model keeps, so what
-    was read of it is there wherever the reading stops, and the reply's child is ended, if it still runs, at the end of
-    every attempt (#5600 A4 and A5). The cost is known only from a reply read whole: any failure while the
+    was read of it is there wherever the reading stops, and the reply's child is ended, if it still runs, and its pipes
+    let go, at the end of every attempt (#5600 A4 and A5). The cost is known only from a reply read whole: any failure while the
     reply was read (an event that cannot be read, a usage or a cost that cannot be read, a cut) may have kept a later
     cost from it, so the cost is then None, and cost_seen keeps the last cost that did arrive, at least what was paid
     (#5598 A3 and A10). An interruption is recorded with what had arrived, and then goes on (#5598 A4).
 
     An attempt is tried again, after the next wait of WAITS, only when its cost is known, or known to be nothing
-    (costs_nothing): an empty reply read whole with its cost, and a refusal that the API answered with a status (a 429,
-    a 503) whose own body shows nothing of the model; one whose body does stops the run, its cost kept as the cost seen
+    (costs_nothing): an empty reply read whole with its cost, and a refusal that the API answered with a 429 whose own
+    body shows nothing of the model; one whose body does stops the run, its cost kept as the cost seen
     (#5600 A1). The run stops (Stopped) on any attempt whose cost is unknown, whether or not it reached the model, since a
     call with no answer may still have been served and paid for: an unknown cost is never taken as zero, and a call is
     never sent again over one (#5598 A1). It stops, too, on an error that the same call would only repeat (Permanent),
@@ -2060,9 +2053,9 @@ def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None)
         body = next_body(attempts)
         rec = {"outcome": "interrupted", "gen": None, "cost": None, "cost_seen": None, "served": None, "provider": None,
                "finish": None, "reached": False}
-        attempts.append(rec)   # in the record before it is sent, as interrupted, its cost unknown (#5600 A2)
         live, reply, r, error, clean = new_reply(), None, None, None, False
         try:
+            attempts.append(rec)   # in the record before it is sent, as interrupted, its cost unknown (#5600 A2)
             try:
                 reply = open_reply(body, url=url, proxies=proxies)
                 r = parse_stream(reply, live)
@@ -2074,7 +2067,7 @@ def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None)
             # runs (#5600 A4 and A5). Only an interruption while this is done is not in it.
             rec.update(attempt_of(r, error if clean else sys.exc_info()[1], live))
             if reply is not None: end_child_of(reply)
-        outcome, got = rec["outcome"], (r if r is not None else partial_of(error) or live)
+        outcome, got = rec["outcome"], (r if r is not None else getattr(error, "partial", None) or live)
         empty = outcome == "empty"
         if isinstance(error, Permanent): raise Stopped(outcome)
         if rec["cost"] is None and not costs_nothing(error, got):

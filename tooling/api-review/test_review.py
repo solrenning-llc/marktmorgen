@@ -2776,9 +2776,9 @@ def turn(answers, body={"model": "m", "stream": True}, next_body=None):
 UNKNOWN = "the cost of this call is unknown: it may have been paid for, so it is not sent again"
 check("a reply with its text and its cost is returned at the first attempt, recorded with its ID and its cost",
       turn([TEXT_COST]), (("reply", "hi"), [("reply", "g1", 0.25)], [], True))
-check("a 503 is tried again after the first wait, with the body asked for again", turn([sends(status(503, b"Busy")), TEXT_COST]),
-      (("reply", "hi"), [("Transient: HTTP 503: no", None, None), ("reply", "g1", 0.25)], [15], True))
-check("a 429 is tried again after the first wait", turn([sends(status(429, b"Slow")), TEXT_COST]),
+check("a 503, which a gateway may send once the model ran, stops the run: its cost is unknown (#5600 A1)",
+      turn([sends(status(503, b"Busy")), TEXT_COST]), (("Stopped", UNKNOWN), [("Transient: HTTP 503: no", None, None)], [], True))
+check("a 429 is tried again after the first wait, with the body asked for again", turn([sends(status(429, b"Slow")), TEXT_COST]),
       (("reply", "hi"), [("Transient: HTTP 429: no", None, None), ("reply", "g1", 0.25)], [15], True))
 check("a 4xx other than 408 and 429 stops the run at once, never tried again", turn([sends(status(401, b"No"))]),
       (("Stopped", "Permanent: HTTP 401: no"), [("Permanent: HTTP 401: no", None, None)], [], True))
@@ -2834,8 +2834,8 @@ check("a reply cut after a cost arrived keeps it as the cost seen, never as the 
 check("a 408, which a gateway may send once the request came and the model ran, stops the run: its cost is unknown (#5598 A9)",
       turn([sends(status(408, b"Late")), TEXT_COST]), (("Stopped", UNKNOWN), [("Transient: HTTP 408: no", None, None)], [], True))
 def worn():
-    """A server that always answers 503: every wait of WAITS is taken, then the run stops."""
-    out, rows, waits, same = turn([sends(status(503, b"Busy"))] * (len(review.WAITS) + 1))
+    """A server that always answers 429: every wait of WAITS is taken, then the run stops."""
+    out, rows, waits, same = turn([sends(status(429, b"Slow"))] * (len(review.WAITS) + 1))
     return out[0], len(rows), waits == list(review.WAITS), same
 check("a call refused every time is tried after each wait of WAITS, and then the run stops", worn(),
       ("Stopped", len(review.WAITS) + 1, True, True))
@@ -2886,15 +2886,40 @@ check("a refusal whose own body gives an ID and a cost is not free: the run stop
       (seen([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.25}}')), TEXT_COST]),
        seen([sends(status(429, b"Slow", b'data: {"id":"g9","usage":{"cost":0.25}}\n\n')), TEXT_COST]),
        seen([sends(status(503, b"Busy", b'{"error":{"message":"' + b"x" * 700 + b'"}}')), TEXT_COST])),
-      ((UNKNOWN, [("g9", None, 0.25)]), (UNKNOWN, [(None, None, None)]), (UNKNOWN, [(None, None, None)])))
+      ((UNKNOWN, [("g9", None, 0.25)]), (UNKNOWN, [("g9", None, 0.25)]), (UNKNOWN, [(None, None, None)])))
 check("a refusal whose body names no usage, a cost or choices, and that is not JSON cut short, is free: it is tried"
       " again (#5600 A1)",
-      (seen([sends(status(503, b"Busy", b'{"error":{"code":503,"message":"no provider"}}')), TEXT_COST]),
-       seen([sends(status(503, b"Busy", b"<html>" + b"x" * 700)), TEXT_COST])),
+      (seen([sends(status(429, b"Slow", b'{"error":{"code":429,"message":"slow down"}}')), TEXT_COST]),
+       seen([sends(status(429, b"Slow", b"<html>slow down</html>")), TEXT_COST])),
       (("returned", [(None, None, None), ("g1", 0.25, 0.25)]),) * 2)
+EXACT = b'{"id":"g9","usage":{"cost":0.25},"error":{"message":"'
+EXACT += b"x" * (review.ERROR_BYTES - len(EXACT) - 3) + b'"}}'
+check("a refusal's body is read as an event stream when it has data lines, and as JSON whether or not it was read"
+      " whole; a body not read whole, or that names an ID, is never free (#5600 A1, and N2 of Gemini 4 Neon's"
+      " conference)",
+      (len(EXACT) == review.ERROR_BYTES,
+       seen([sends(status(429, b"Slow", b'data: {"id":"g9","error":{"code":429,"message":"slow"}}\n\n')), TEXT_COST]),
+       seen([sends(status(429, b"Slow", b": OPENROUTER PROCESSING\n\n" + b": pad\n" * 120
+                          + b'data: {"id":"g9","usage":{"cost":0.25}}\n\n')), TEXT_COST]),
+       seen([sends(status(429, b"Slow", EXACT)), TEXT_COST]),
+       seen([sends(status(429, b"Slow", b'{"error":{"message":"slow","id":"x"}}')), TEXT_COST])),
+      (True, (UNKNOWN, [("g9", None, None)]), (UNKNOWN, [(None, None, None)]), (UNKNOWN, [("g9", None, 0.25)]),
+       (UNKNOWN, [(None, None, None)])))
+def old_partial():
+    """call_model run while an earlier error with a partial (another call's) is handled, its own call dropped with no
+    answer: the attempt never takes the earlier call's ID or cost (N2 of GPT-6.1 Terra's conference)."""
+    try:
+        old = review.Transient("an earlier call")
+        old.partial = {"gen": "OLD", "usage": {"cost": 0.25}, "reached": True}
+        raise old
+    except review.Transient:
+        return seen([lambda conn: None, TEXT_COST])
+check("an attempt's record never takes the ID or the cost of an error it came while handling (N2 of GPT-6.1 Terra's"
+      " conference)", old_partial(), (UNKNOWN, [(None, None, None)]))
 def turn_with(patch, answers, cls=None):
     """call_model on answers with one function of review (or of review.Call, cls) replaced by patch(real) while it
-    runs: how it ends, each attempt's outcome, ID, cost and cost seen, and whether the last child has ended."""
+    runs: how it ends, each attempt's outcome, ID, cost, cost seen and whether it reached the model, and whether the
+    last child has ended and its output been let go."""
     url, _ = serve_many(answers)
     owner, name = (review.Call, cls) if cls else (review, patch.__name__)
     real, attempts = getattr(owner, name), []
@@ -2904,7 +2929,8 @@ def turn_with(patch, answers, cls=None):
         except KeyboardInterrupt: out = "KeyboardInterrupt"
         except review.Stopped as e: out = str(e)
     finally: setattr(owner, name, real)
-    return out, [(a["outcome"], a["gen"], a["cost"], a["cost_seen"]) for a in attempts], children[-1].poll() is not None
+    return (out, [(a["outcome"], a["gen"], a["cost"], a["cost_seen"], a["reached"]) for a in attempts],
+            children[-1].poll() is not None and children[-1].stdout.closed)
 def parse_stream(real):
     def returned_then_interrupted(reply, r=None):
         real(reply) if r is None else real(reply, r)
@@ -2912,7 +2938,7 @@ def parse_stream(real):
     return returned_then_interrupted
 check("an interruption right after the reply was read whole keeps the attempt in the record, with its ID and the cost"
       " seen, and goes on (#5600 A2)", turn_with(parse_stream, [TEXT_COST]),
-      ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", None, 0.25)], True))
+      ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", None, 0.25, True)], True))
 def field_of(real):
     def interrupted_at_event_field(line):
         if line.startswith("event"): raise KeyboardInterrupt()
@@ -2922,13 +2948,34 @@ PENDING = drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
                 b'data: {"id":"g8","usage":{"cost":0.25}}\nevent: x\n', then=b"")
 check("an interruption before the empty line of an event whose data has arrived reads that event for its ID and its"
       " cost, and goes on (#5600 A3)", turn_with(field_of, [PENDING]),
-      ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g8", None, 0.25)], True))
+      ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g8", None, 0.25, True)], True))
 def mended(real):
     def interrupted_while_mended(text): raise KeyboardInterrupt()
     return interrupted_while_mended
 check("an interruption while the error of the reading is made ready keeps the ID and the cost seen (#5600 A6)",
       turn_with(mended, [CUT_WITH_COST]),
-      ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g3", None, 0.05)], True))
+      ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g3", None, 0.05, True)], True))
+def direct_mended():
+    """parse_stream called on its own, a reading that fails after the ID and the cost, interrupted while its error is
+    made ready: the interruption carries what had arrived (#5600 A6)."""
+    real = review.mended
+    def interrupted_while_mended(text): raise KeyboardInterrupt()
+    review.mended = interrupted_while_mended
+    try:
+        try: review.parse_stream(Lines([paid, ConnectionResetError("reset")])); return "returned"
+        except KeyboardInterrupt as e:
+            got = getattr(e, "partial", None)
+            return got and (got["gen"], got["usage"].get("cost"), got["reached"])
+    finally: review.mended = real
+check("parse_stream on its own, interrupted while its error is made ready, carries what had arrived (#5600 A6)",
+      direct_mended(), ("g", 0.3, True))
+def parse_stream(real):
+    def interrupted_after_the_child_ended(reply, r=None):
+        reply.proc.wait(timeout=LATE); raise KeyboardInterrupt()
+    return interrupted_after_the_child_ended
+check("an interruption before the reply is read, its child already ended, still lets go of the child's output (N3 of"
+      " Gemini 4 Neon's conference)", turn_with(parse_stream, [TEXT_COST]),
+      ("KeyboardInterrupt", [("KeyboardInterrupt: ", None, None, None, False)], True))
 OPEN_AFTER_DONE = drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST, then=b"")
 def interrupted_close(real):
     def close(self): raise KeyboardInterrupt()
@@ -2939,7 +2986,8 @@ def failed_close(real):
 check("a close interrupted, or failed, before it ended the child of a reply whose server keeps it open after its [DONE]:"
       " the child is ended, the attempt recorded (#5600 A4 and A5)",
       (turn_with(interrupted_close, [OPEN_AFTER_DONE], cls="close"), turn_with(failed_close, [OPEN_AFTER_DONE], cls="close")),
-      (("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", None, 0.25)], True), ("returned", [("reply", "g1", 0.25, 0.25)], True)))
+      (("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", None, 0.25, True)], True),
+       ("returned", [("reply", "g1", 0.25, 0.25, True)], True)))
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

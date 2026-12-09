@@ -2522,8 +2522,206 @@ def nothing_left():
     opened_whole(b"{}"); timed(b"HTTP/1.1 200 OK\r\nX-Slow: "); opened_refused_status(); opened_no_server()
     return fds(before), [c.returncode is None for c in children].count(True)
 check("no call leaves a file open or a child running", nothing_left(), (0, 0))
-review.subprocess.Popen = real_popen
 
+# The request to the API (open_reply): its headers, its body as JSON, and the status of its reply. The children are
+# still counted (Kept), so each check sees the child its own call started (#5595 A1 and A5).
+def new_child(before):
+    """Whether the call started exactly one child since before (the number of children then), and it has ended."""
+    return len(children) == before + 1 and children[-1].returncode is not None
+def replied(answer, body={"model": "m", "stream": True}):
+    """open_reply on a local server that answers with answer: how it ends, what the server got, and whether the
+    call started one child, which has ended once it returned or failed."""
+    url, got = serve(sends(answer))
+    before = len(children)
+    try:
+        reply = review.open_reply(body, end=time_.monotonic() + 5, url=url, proxies={})
+        r = review.parse_stream(reply); out = ("complete", r["text"])
+    except (review.Permanent, review.Transient) as e: out = (type(e).__name__, str(e))
+    except Exception as e: out = (type(e).__name__, None)
+    head = got[0][0] if got else b""
+    return (out, b"\r\nAuthorization: Bearer placeholder" in head, b"\r\nContent-Type: application/json" in head,
+            json.loads(got[0][1]) == body if got else None, new_child(before))
+def status(code, reason, body=b"no"):
+    return b"HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n%s" % (code, reason, len(body), body)
+check("the request to the API says Bearer placeholder, sends its body as JSON, and a 200 reply is read whole; the"
+      " child has ended", replied(OK), (("complete", "hi"), True, True, True, True))
+check("a 4xx other than 408 and 429 is Permanent, with its body; 408, 429, 5xx and a 3xx are Transient; the child"
+      " has ended each time", [replied(status(c, r))[0::4] for c, r in ((401, b"No"), (402, b"No"), (408, b"Late"),
+      (429, b"Busy"), (500, b"Err"), (503, b"Err"), (302, b"Found"))],
+      [(("Permanent", "HTTP 401: no"), True), (("Permanent", "HTTP 402: no"), True), (("Transient", "HTTP 408: no"), True),
+       (("Transient", "HTTP 429: no"), True), (("Transient", "HTTP 500: no"), True), (("Transient", "HTTP 503: no"), True),
+       (("Transient", "HTTP 302: no"), True)])
+def long_error():
+    """An error whose body is long and never ends: only ERROR_BYTES of it are read, and the child is ended."""
+    url, _ = serve(drips(b"HTTP/1.1 400 Bad\r\nContent-Length: 100000\r\n\r\n" + b"e" * 700))
+    before, start = len(children), time_.monotonic()
+    try: review.open_reply({}, end=start + 5, url=url, proxies={}); out = "returned"
+    except review.Permanent as e: out = str(e)
+    return out, time_.monotonic() - start < 2, new_child(before)
+check("of an error's own body only ERROR_BYTES are read, at once, and the reply is closed (#5589 A6)", long_error(),
+      ("HTTP 400: " + "e" * review.ERROR_BYTES, True, True))
+def cut_error():
+    """An error whose body breaks off: the status is still the error's."""
+    url, _ = serve(sends(b"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\nzz"))
+    before = len(children)
+    try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+    except review.Permanent as e: out = str(e)
+    return out, new_child(before)
+check("an error whose body cannot be read keeps its status, and its child has ended (#5589 A6)", cut_error(),
+      ("HTTP 403: (the body of the error could not be read)", True))
+def close_fails():
+    """An error whose reply fails to close: the status still decides, and the child has ended (#5595 A3)."""
+    url, _ = serve(sends(status(403, b"Forbidden")))
+    real = review.Call.close
+    def failing(self):
+        real(self); raise OSError("the reply could not be closed")
+    review.Call.close, before = failing, len(children)
+    try:
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        except review.Permanent as e: out = str(e)
+        except Exception as e: out = type(e).__name__
+    finally: review.Call.close = real
+    return out, new_child(before)
+check("an error whose reply fails to close keeps its status, and its child has ended (#5595 A3)", close_fails(),
+      ("HTTP 403: no", True))
+def unsent(body, end=None, limit=None, jump=None):
+    """open_reply with a body that cannot be written as JSON at its very end (an object()), with MAX_CALL_BYTES set to
+    limit, or with the clock moved an hour ahead after its jump-th reading: how it ends, and whether no child started.
+    Ending as the TypeError of that last value means the whole body was written before anything else was checked."""
+    real_max, real_time, reads = review.MAX_CALL_BYTES, review.time, [0]
+    class Clock:
+        def __getattr__(self, name): return getattr(real_time, name)
+        def monotonic(self):
+            reads[0] += 1
+            return real_time.monotonic() + (3600 if jump is not None and reads[0] > jump else 0)
+    if limit is not None: review.MAX_CALL_BYTES = limit
+    if jump is not None: review.time = Clock()
+    before = len(children)
+    try:
+        try: review.open_reply(body, end=end, url="http://127.0.0.1:9/", proxies={}); out = "returned"
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.MAX_CALL_BYTES, review.time = real_max, real_time
+    return out, len(children) == before
+check("a body sent past its call's end is not written as JSON first: TimeoutError, with no child (#5595 A4)",
+      unsent({"x": object()}, end=time_.monotonic() - 1), ("TimeoutError: the call passed its deadline", True))
+check("a body is refused at the first piece past MAX_CALL_BYTES, before the rest is written, with no child (#5595 A4)",
+      unsent(["a" * 100] * 200 + [object()], limit=10_000), ("ValueError: the call passes 10000 bytes", True))
+check("the call's end is checked while the body is written, every SERIALIZE_PIECES pieces (#5595 A4)",
+      unsent(["a"] * 5000 + [object()], jump=3), ("TimeoutError: the call passed its deadline", True))
+ERRS = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 100000\r\n\r\n" + b"e" * 700
+def close_fails_first():
+    """An error whose reply's close fails before it ends anything, its child still waiting for the rest of the body:
+    the child is ended once more, and the status decides (#5595 N11)."""
+    url, _ = serve(drips(ERRS, then=b""))
+    real = review.Call.close
+    def failing(self): raise OSError("the reply could not be closed")
+    review.Call.close, before = failing, len(children)
+    try:
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        except review.Permanent as e: out = str(e)
+        except Exception as e: out = type(e).__name__
+    finally: review.Call.close = real
+    return out, new_child(before)
+check("a close that fails before it ends the child: the child is ended once more, and the status decides (#5595 N11)",
+      close_fails_first(), ("HTTP 403: " + "e" * review.ERROR_BYTES, True))
+def never_closes():
+    """An error whose child cannot be ended at all: the status decides, and the error says the child still runs."""
+    url, _ = serve(drips(ERRS, then=b""))
+    real = review.end_child
+    def failing(proc): raise OSError("no end")
+    review.end_child, before = failing, len(children)
+    try:
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        except review.Permanent as e: out = str(e)
+        except Exception as e: out = type(e).__name__
+    finally:
+        review.end_child = real
+        if len(children) > before: real(children[-1])
+    return out, len(children) == before + 1
+check("a child that cannot be ended is said in the error, which keeps its status (#5595 N11)", never_closes(),
+      ("HTTP 403: " + "e" * review.ERROR_BYTES + " (the reply could not be closed, and its child still runs: OSError: no end)",
+       True))
+def encoded(fn):
+    """fn(), and the length of every text json writes as JSON while it runs (json.encoder.encode_basestring_ascii,
+    which json.dumps and json's own encoder both use for a text): what came out, or the error, and those lengths."""
+    real, lengths = json.encoder.encode_basestring_ascii, []
+    def recording(text):
+        lengths.append(len(text)); return real(text)
+    json.encoder.encode_basestring_ascii = recording
+    try:
+        try: out = fn()
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: json.encoder.encode_basestring_ascii = real
+    return out, lengths
+far = lambda: time_.monotonic() + 600
+SLICE = review.TEXT_SLICE
+long_text = ("aé\U0001f600\n\"\\\x01\ud800" * (SLICE // 3))[:3 * SLICE + 7]
+bodies = [{}, [], "", 0, -1, 10 ** 300, 1.5, -0.0, 1e300, True, False, None, (1, [2, (3,)]),
+          {"model": "m", "messages": [{"role": "user", "content": "hi é \U0001f600 \ud800 \x00 \"q\" \\"}], "n": [None, {}, []]},
+          long_text, {long_text: [long_text, {"k": long_text}]}, ["a" * SLICE, "b" * (SLICE + 1), "\U0001f600" * (SLICE + 1)]]
+check("json_body writes exactly what json.dumps writes, a long text across its slices too (#5595 A4)",
+      [review.json_body(b, far()) == json.dumps(b).encode() for b in bodies], [True] * len(bodies))
+cycle = []
+cycle.append(cycle)
+check("json_body refuses what is not JSON: a float that is not finite, a key that is not a text, a list inside itself",
+      [(lambda out: out.split(":")[0] if isinstance(out, str) else "returned")(
+          encoded(lambda b=b: review.json_body(b, far()))[0]) for b in ([float("nan")], {"x": float("inf")}, {1: "a"}, [object()], cycle)],
+      ["ValueError", "ValueError", "TypeError", "TypeError", "ValueError"])
+check("a long text is written a slice at a time: refused at MAX_CALL_BYTES before it is written whole (#5595 A4)",
+      (lambda r: (r[0], max(r[1]) <= SLICE))(encoded(lambda: unsent(["a" * (3 * SLICE)] + [object()], limit=10_000)[0])),
+      ("ValueError: the call passes 10000 bytes", True))
+check("the call's end is checked while one long text is written, every SERIALIZE_BYTES bytes (#5595 A4)",
+      unsent(["a" * (20 * SLICE)] + [object()], jump=3), ("TimeoutError: the call passed its deadline", True))
+check("the call's end is checked before the first piece is made: a body past its end writes no text (#5595 N1)",
+      encoded(lambda: unsent("a" * (5 * SLICE), jump=2)[0]), ("TimeoutError: the call passed its deadline", []))
+def peak_ratio(n):
+    """The most memory json_body holds while it writes n short messages, over the size of what it writes: the pieces
+    are joined as they come, so it holds about the body twice, never every piece apart (#5595 N29)."""
+    body = [{"role": "user", "content": "hi"}] * n
+    tracemalloc.start()
+    try: out = review.json_body(body, far()); peak = tracemalloc.get_traced_memory()[1]
+    finally: tracemalloc.stop()
+    return peak / len(out)
+check("json_body holds the body it writes about twice, not every piece of it apart (#5595 N29)", peak_ratio(100_000) < 3,
+      True)
+def read_interrupted():
+    """An error whose body's reading is interrupted (a KeyboardInterrupt) and whose reply then fails to close: the
+    interruption goes on, and the child has still been ended (#5595 N2)."""
+    url, _ = serve(drips(ERRS, then=b""))
+    real_read, real_close = review.Call.read1, review.Call.close
+    def interrupted(self, n): raise KeyboardInterrupt()
+    def failing(self): raise OSError("the reply could not be closed")
+    review.Call.read1, review.Call.close, before = interrupted, failing, len(children)
+    try:
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        except KeyboardInterrupt: out = "KeyboardInterrupt"
+        except Exception as e: out = type(e).__name__
+    finally: review.Call.read1, review.Call.close = real_read, real_close
+    ended = new_child(before)
+    if len(children) > before: review.end_child(children[-1])
+    return out, ended
+check("an interrupted reading of an error whose reply fails to close still ends the child (#5595 N2)",
+      read_interrupted(), ("KeyboardInterrupt", True))
+def close_interrupted():
+    """An error whose reply's close is interrupted (a KeyboardInterrupt) before it ends the child: the child is ended
+    all the same, and the interruption goes on (#5597 A1)."""
+    url, _ = serve(drips(ERRS, then=b""))
+    real = review.Call.close
+    def interrupted(self): raise KeyboardInterrupt()
+    review.Call.close, before = interrupted, len(children)
+    try:
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        except KeyboardInterrupt: out = "KeyboardInterrupt"
+        except Exception as e: out = type(e).__name__
+    finally: review.Call.close = real
+    ended = new_child(before)
+    if len(children) > before: review.end_child(children[-1])
+    return out, ended
+check("an interrupted close of an error's reply still ends the child, and the interruption goes on (#5597 A1)",
+      close_interrupted(), ("KeyboardInterrupt", True))
+check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
+      "https://openrouter.ai/api/v1/chat/completions")
+review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

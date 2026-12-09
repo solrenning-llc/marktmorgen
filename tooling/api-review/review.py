@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""The read-only copies, the diff, the read tools, the requests and the reading of the API's reply of the outside review
-by API (AGENTS.md, rule RA (c)).
+"""The read-only copies, the diff, the read tools, the requests, the reading of the API's reply and the request to the
+API of the outside review by API (AGENTS.md, rule RA (c)).
 
-For now this file holds what the reviewer is given to read and how the reply of one call to the API is read: make_trees
-writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history, no export
-attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
-list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
-parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API,
-and open_call sends one call in a child process (fetch), which ends itself at the call's deadline, and which the
+For now this file holds what the reviewer is given to read, how one call is sent to the API and how its reply is read:
+make_trees writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history,
+no export attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file,
+search and list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check
+read, and parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to
+the API. open_call sends one call in a child process (fetch), which ends itself at the call's deadline, and which the
 parent ends at its first wait, read or close after it (a stopped child, while the caller does something else, only
-then). The request to the API built for it, and the run of one reviewer (its turns, its caps and its
-record), come in the next PRs, in this same file. README.md lists what these parts guarantee and what
-they do not.
+then); open_reply sends the request to the API through it, its body written as JSON within the call's end (json_body),
+and handles the reply's status. The run of one reviewer (its turns, its caps and its record) comes in the next PRs, in
+this same file. README.md lists what these parts guarantee and what they do not.
 """
 import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -1725,6 +1725,18 @@ class Call:
         end_child(self.proc)
 
 
+def call_end(end):
+    """The end of one call: the caller's end (a time.monotonic), never more than CALL_SECONDS from now, which is also the
+    end without one, so the parent and the child have the same end (#5589 N8). An end that is not a number, or is NaN,
+    is a ValueError (NaN passes every comparison, #5593 N1), and one already past, 0 included, a TimeoutError."""
+    if end is not None and (type(end) not in (int, float) or end != end):
+        raise ValueError("the call's end must be a number, and not NaN")
+    cap = time.monotonic() + CALL_SECONDS
+    end = cap if end is None else min(end, cap)
+    time_left(end)
+    return end
+
+
 def open_call(url, headers, body, end=None, proxies=None):
     """Sends one call (a POST of body, bytes, to url, with headers, a dict) in a child (fetch), and returns its reply, a
     Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, but
@@ -1739,11 +1751,7 @@ def open_call(url, headers, body, end=None, proxies=None):
     connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or {} for
     none: the child refuses any other value, as an error. Whatever ends the call before its reply is returned, an interruption too, ends the
     child."""
-    if end is not None and (type(end) not in (int, float) or end != end):   # NaN passes every comparison (#5593 N1)
-        raise ValueError("the call's end must be a number, and not NaN")
-    cap = time.monotonic() + CALL_SECONDS
-    end = cap if end is None else min(end, cap)   # the parent and the child have the same end (#5589 N8)
-    time_left(end)
+    end = call_end(end)
     call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "length": len(body)}).encode()
     call += b"\n" + body
     if len(call) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
@@ -1793,6 +1801,119 @@ def open_call(url, headers, body, end=None, proxies=None):
     except BaseException:
         if proc is not None: end_child(proc)
         raise
+
+API_URL = "https://openrouter.ai/api/v1/chat/completions"   # the one address a review calls (RA (c))
+ERROR_BYTES = 600                # what is read, at most, of an error's own body
+
+
+SERIALIZE_PIECES = 1024         # pieces of a body written as JSON between two readings of the clock, at most
+SERIALIZE_BYTES = 1 << 20       # bytes of it written between two readings of the clock, at most (and one piece more)
+TEXT_SLICE = 1 << 16            # characters of one text written as JSON at a time
+
+
+def json_text(text):
+    """A text (a str) as JSON, a slice of at most TEXT_SLICE characters at a time, so no piece takes the whole of a
+    long text (#5595 A4). A slice of a str never splits a character, so the pieces put together are json.dumps(text)."""
+    if len(text) <= TEXT_SLICE:
+        yield json.dumps(text); return
+    yield '"'
+    for i in range(0, len(text), TEXT_SLICE): yield json.dumps(text[i:i + TEXT_SLICE])[1:-1]
+    yield '"'
+
+
+def json_pieces(body):
+    """body as JSON, in pieces that put together are what json.dumps writes (ASCII only, its separators): a dict is
+    an object, a list or a tuple an array, a str a text (json_text), and None, a bool, an int or a float a value as
+    json.dumps writes it. A piece is made only when it is asked for, so whoever asks can stop between two pieces.
+    Unlike json.dumps, a float that is not finite is refused (a ValueError: it is not JSON), as a key that is not a str,
+    and any other value (a TypeError); a list or dict inside itself is a ValueError. Nested values are walked without
+    recursion, so the depth is bounded by the bytes, not by the stack."""
+    done, inside, stack, value = object(), set(), [], body
+    while True:
+        if isinstance(value, str): yield from json_text(value)
+        elif isinstance(value, (dict, list, tuple)):
+            if id(value) in inside: raise ValueError("Circular reference detected")
+            inside.add(id(value))
+            is_dict = isinstance(value, dict)
+            stack.append([value, iter(value.items() if is_dict else value), is_dict, True])
+            yield "{" if is_dict else "["
+        elif value is None or isinstance(value, (bool, int, float)): yield json.dumps(value, allow_nan=False)
+        else: raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+        while True:
+            if not stack: return
+            frame = stack[-1]
+            item = next(frame[1], done)
+            if item is done:
+                stack.pop(); inside.discard(id(frame[0]))
+                yield "}" if frame[2] else "]"
+                continue
+            if not frame[3]: yield ", "
+            frame[3] = False
+            if frame[2]:
+                key, value = item
+                if not isinstance(key, str): raise TypeError(f"keys must be str, not {type(key).__name__}")
+                yield from json_text(key)
+                yield ": "
+            else: value = item
+            break
+
+
+def json_body(body, end):
+    """body as JSON (json_pieces), in bytes, made a piece at a time: the call's end (call_end) is checked before the
+    first piece is made, and again before the next piece once SERIALIZE_PIECES pieces or SERIALIZE_BYTES bytes have
+    been made since, so no long text and no long run of short pieces waits for the clock (#5595 A4, N1). The body is
+    refused, as a ValueError, at the first piece that would take it past MAX_CALL_BYTES, before that piece is kept,
+    and the pieces kept are joined as they come, into one buffer, never held one by one (#5595 N29)."""
+    out, pieces, made, since = bytearray(), json_pieces(body), 0, SERIALIZE_BYTES
+    while True:
+        if made >= SERIALIZE_PIECES or since >= SERIALIZE_BYTES:
+            time_left(end); made = since = 0
+        piece = next(pieces, None)
+        if piece is None: return bytes(out)
+        made += 1; since += len(piece)
+        if len(out) + len(piece) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
+        out += piece.encode("ascii")   # ASCII only, as json.dumps writes it
+
+
+def open_reply(body, end=None, url=API_URL, proxies=None):
+    """POST body, as JSON, to the API (open_call: by default its one address, with the environment's proxies) and return
+    its streamed reply, a Call, for parse_stream to read and close. The key is never here: the request says "Bearer
+    placeholder", and the network of the machine that runs the review adds the key (RA (d)). A status other than 2xx
+    is an error: at most ERROR_BYTES of its own body are kept, read within the call's end (only what is kept is
+    bounded: the child, ended right after, may have read more than that from the network, #5595 A2, N10 and A8), and
+    the reply is closed however that reading ends. A failure to read the body, or to close the reply, never hides
+    the status: when the close fails, the child is ended once more, and a child that still runs is said in the
+    error's message (#5595 A3 and N11). The body is made into JSON within the call's end and refused once it passes
+    MAX_CALL_BYTES, without waiting for the whole of it, a long text included (json_body, #5595 A4). A 4xx other
+    than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient. A call that
+    could not be sent or answered is Transient, and one past its end a TimeoutError (open_call)."""
+    end = call_end(end)
+    reply = open_call(url, {"Authorization": "Bearer placeholder", "Content-Type": "application/json"},
+                      json_body(body, end), end=end, proxies=proxies)
+    if 200 <= reply.status < 300: return reply
+    got, unclosed = b"", None
+    try:
+        while len(got) < ERROR_BYTES and (chunk := reply.read1(ERROR_BYTES - len(got))): got += chunk
+        detail = got[:ERROR_BYTES].decode("utf-8", "replace")
+    except Exception: detail = "(the body of the error could not be read)"
+    finally:
+        # A failure to close the reply never hides the status (#5595 A3); the child is then ended once more, here, so
+        # an interruption while the body was read does not skip it (#5595 N11, N2)
+        try: reply.close()
+        except BaseException as e:
+            # an interruption while the reply closes, too, ends the child first, and then goes on (#5597 A1)
+            try: end_child(reply.proc)
+            except Exception: pass
+            if not isinstance(e, Exception): raise
+            unclosed = e
+    note = ""
+    if unclosed is not None:
+        # a child that still runs is said in the error, never kept quiet (#5595 N11)
+        if reply.proc.poll() is None:
+            note = f" (the reply could not be closed, and its child still runs: {type(unclosed).__name__}: {str(unclosed)[:200]})"
+    if permanent(reply.status): raise Permanent(safe_text(f"HTTP {reply.status}: {detail}{note}"))
+    raise Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}"))
+
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)

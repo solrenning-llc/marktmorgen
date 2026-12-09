@@ -3073,6 +3073,99 @@ check("a close interrupted, or failed, before it ended the child of a reply whos
       " the child is ended, and the attempt recorded (#5600 A4 and A5)",
       (turn_with(interrupted_close, [OPEN_AFTER_DONE], cls="close"), turn_with(failed_close, [OPEN_AFTER_DONE], cls="close")),
       (("KeyboardInterrupt", [INTERRUPTED], True), ("returned", [("reply", "g1", 0.25, 0.25, True)], True)))
+# The run's spending (RA (c)): the model's prices, the most one call can cost, and what was spent, never zero.
+def listing(*endpoints): return {"data": {"id": "m", "endpoints": list(endpoints)}}
+def endpoint(tag, **pricing): return {"tag": tag, "provider_name": "P", "pricing": pricing}
+TERRA_LIKE = listing(
+    endpoint("openai/flex", prompt="0.0000005", completion="0.0000025", web_search="0.01", input_cache_read="0.000000025",
+             input_cache_write="0.000000625", discount=0,
+             overrides=[{"min_prompt_tokens": 272000, "prompt": "0.000001", "completion": "0.00000375", "input_cache_read": "0.00000005", "input_cache_write": "0.00000125"}]),
+    endpoint("openai", prompt="0.000001", completion="0.000005", input_cache_read="0.00000005", input_cache_write="0.00000125", discount=0,
+             overrides=[{"min_prompt_tokens": 272000, "prompt": "0.000002", "completion": "0.0000075", "input_cache_read": "0.0000001", "input_cache_write": "0.0000025"}]),
+    endpoint("openai/fast", prompt="0.000002", completion="0.00001", discount=0))
+GEMINI_LIKE = listing(
+    endpoint("google-ai-studio/flex", prompt="0.0000015", completion="0.0000075", image="0.0000015", audio="0.0000015", input_audio_cache="0.000000075",
+             internal_reasoning="0.0000075", input_cache_read="0.000000075", input_cache_write="0.0000000416666666666667", discount=0),
+    endpoint("google-ai-studio", prompt="0.000003", completion="0.000015", internal_reasoning="0.000016", input_cache_read="0.00000015",
+             input_cache_write="0.0000000833333333333333", request="0.0001", discount=0))
+def rounded(prices): return {k: round(v, 18) for k, v in prices.items()}
+check("the model's prices are read for the endpoints the run lets serve it, every tier counted: the cheapest of each kind"
+      " of token for the floor (a token written to the cache at the least of the prompt price and the write price, the"
+      " output at the least of the completion and the reasoning price), the dearest of any for the bound, and the dearest"
+      " price of a request; an endpoint the run does not name is left out",
+      [tuple(map(rounded, review.prices_of(TERRA_LIKE, ["openai/flex", "openai"]))),
+       tuple(map(rounded, review.prices_of(GEMINI_LIKE, ["google-ai-studio/flex", "google-ai-studio"])))],
+      [({"input": 5e-07, "cached": 2.5e-08, "output": 2.5e-06}, {"input": 2.5e-06, "output": 7.5e-06, "request": 0.0}),
+       ({"input": round(float("0.0000000416666666666667"), 18), "cached": 7.5e-08, "output": 7.5e-06}, {"input": 3e-06, "output": 1.6e-05, "request": 0.0001})])
+def price_refused(lst, tags=("p",)):
+    try: review.prices_of(lst, list(tags)); return "read"
+    except review.PriceError as e: return str(e)
+P = dict(prompt="0.000001", completion="0.000002", discount=0)
+check("prices that cannot be read as this program needs them are refused, so nothing runs: a kind of price it does not"
+      " know, a discount, a price that is not a decimal number of dollars written as text, zero or more, a missing prompt"
+      " or completion price, overrides that are not a list or an override with no number of tokens from which it applies,"
+      " a tag missing or listed twice, no tag or a tag named twice, and a listing with no endpoints",
+      [price_refused(listing(endpoint("p", **P, per_second="0.1"))), price_refused(listing(endpoint("p", **{**P, "discount": 0.1}))),
+       price_refused(listing(endpoint("p", **{**P, "discount": False}))),
+       price_refused(listing(endpoint("p", **{**P, "prompt": "-0.1"}))), price_refused(listing(endpoint("p", **{**P, "prompt": 1e-6}))),
+       price_refused(listing(endpoint("p", **{**P, "prompt": "1e-6"}))), price_refused(listing(endpoint("p", completion="0.1"))),
+       price_refused(listing(endpoint("p", **P, overrides={"min_prompt_tokens": 1}))),
+       price_refused(listing(endpoint("p", **P, overrides=[{"prompt": "0.1"}]))),
+       price_refused(listing(endpoint("p", **P, overrides=[{"min_prompt_tokens": 1, "seconds": "0.1"}]))),
+       price_refused(listing(endpoint("q", **P))), price_refused(listing(endpoint("p", **P), endpoint("p", **P))),
+       price_refused(listing(endpoint("p", **P)), tags=()), price_refused(listing(endpoint("p", **P)), tags=("p", "p")),
+       price_refused({"data": {}}), price_refused([])],
+      ["the endpoint p bills 'per_second', a kind of price this program does not know",
+       "the endpoint p gives a discount, and how it applies is not written", "the endpoint p gives a discount, and how it applies is not written",
+       "the endpoint p prompt is not a price in dollars: '-0.1'", "the endpoint p prompt is not a price in dollars: 1e-06",
+       "the endpoint p prompt is not a price in dollars: '1e-6'", "the endpoint p gives no prompt price",
+       "the endpoint p gives overrides that are not a list",
+       "the endpoint p gives an override with no number of input tokens from which it applies",
+       "the endpoint p override bills 'seconds', a kind of price this program does not know",
+       "the listing has 0 endpoints tagged p, not one", "the listing has 2 endpoints tagged p, not one",
+       "the run names no provider, or names one twice", "the run names no provider, or names one twice",
+       "the listing has no list of endpoints", "the listing has no list of endpoints"])
+DEAR = {"input": 1e-6, "output": 1e-5, "request": 0.001}
+def most_or_error(*args):
+    try: return round(review.call_most(*args), 12)
+    except ValueError as e: return f"ValueError: {e}"
+check("the most one call can cost: one input token for each byte of the body as sent, UTF-8, and for each token of"
+      " reasoning sent back that the bytes do not hold, every output token up to max_tokens, all at the dearest prices,"
+      " and the price of the request; carried and max_tokens must be counts of tokens",
+      [most_or_error("x" * 1000, 0, 100, DEAR), most_or_error("é" * 500, 0, 100, DEAR), most_or_error("x" * 1000, 500, 100, DEAR),
+       most_or_error("x", -1, 100, DEAR), most_or_error("x", 0, 0, DEAR), most_or_error("x", True, 100, DEAR)],
+      [0.003, 0.003, 0.0035] + ["ValueError: carried and max_tokens are counts of tokens"] * 3)
+check("the reasoning a reply sent back can bring is bounded by the output tokens it said it used, when it said so as a"
+      " whole number no more than max_tokens, and by max_tokens otherwise",
+      [review.carried_most({"usage": u}, 100) for u in ({"completion_tokens": 50}, {}, {"completion_tokens": 101},
+                                                        {"completion_tokens": "5"}, {"completion_tokens": True}, {"completion_tokens": -1})]
+      + [review.carried_most({}, 100)],
+      [50, 100, 100, 100, 100, 100, 100])
+def spent_or_error(attempts, bounds):
+    try: return round(review.spent(attempts, bounds), 12)
+    except ValueError as e: return f"ValueError: {e}"
+check("what the run spent counts each attempt at its known cost, and an attempt whose cost is unknown at the most its"
+      " call could cost, never at zero; attempts and bounds that do not match are refused",
+      [spent_or_error([{"cost": 0.1}, {"cost": None}, {"cost": 0.2}], [1.0, 2.0, 3.0]), spent_or_error([{"cost": 0}], [1.0]),
+       spent_or_error([{"cost": None}], []), spent_or_error([], [1.0])],
+      [2.3, 0, "ValueError: 1 attempts and 0 bounds", "ValueError: 0 attempts and 1 bounds"])
+def spent_on(answers):
+    """A turn on answers whose next_body bounds each call it lets go (call_most) before it is sent: what was spent."""
+    url, _ = serve_many(answers)
+    attempts, bounds = [], []
+    def give(seen):
+        body = {"model": "m", "stream": True, "max_tokens": 100}
+        bounds.append(review.call_most(json.dumps(body), 0, 100, DEAR))
+        return body
+    try: review.call_model(give, attempts, PRICE, sleep=lambda s: None, url=url, proxies={})
+    except review.Stopped: pass
+    return [a["cost"] for a in attempts], round(review.spent(attempts, bounds), 12), round(bounds[0], 12)
+BODY_MOST = round(review.call_most(json.dumps({"model": "m", "stream": True, "max_tokens": 100}), 0, 100, DEAR), 12)
+check("in a turn, a refusal and a reply whose cost does not hold against its tokens are counted at the most their calls"
+      " could cost, and a reply whose cost holds at its cost; the reply whose cost does not hold is still the turn's reply",
+      [spent_on([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.0}}')), TEXT_COST]),
+       spent_on([priced(counted(cost=0.0001)), TEXT_COST])],
+      [([None, 0.25], round(BODY_MOST + 0.25, 12), BODY_MOST), ([None], BODY_MOST, BODY_MOST)])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

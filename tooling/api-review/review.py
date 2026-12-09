@@ -2124,5 +2124,110 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     raise Stopped(safe_text(f"every attempt failed, after {len(WAITS) + 1}: {last}"))
 
 
+class PriceError(ValueError):
+    """The model's published prices cannot be read as this program needs them: the run cannot bound what it spends."""
+
+
+PRICE_KINDS = ("prompt", "completion", "input_cache_read", "input_cache_write", "internal_reasoning", "request")
+UNSENT_KINDS = ("web_search", "image", "audio", "input_audio_cache")   # billed only for what the run never sends
+PRICE_TEXT = re.compile(r"[0-9]{1,12}(\.[0-9]{1,30})?")
+
+
+def dollars(v, what):
+    """A price of the listing: a decimal number of dollars, written as text, zero or more. Anything else is unknown."""
+    if not (isinstance(v, str) and PRICE_TEXT.fullmatch(v)): raise PriceError(f"{what} is not a price in dollars: {safe_text(repr(v))[:80]}")
+    return float(v)
+
+
+def tier_prices(tier, base, where):
+    """The prices of one tier of an endpoint (its base prices, or an override, which gives only what it changes): each
+    kind this program counts, as dollars per token (per request for "request")."""
+    known = PRICE_KINDS + UNSENT_KINDS + (("discount", "overrides") if base is None else ("min_prompt_tokens",))
+    for k in tier:
+        if k not in known: raise PriceError(f"{where} bills {safe_text(repr(k))[:80]}, a kind of price this program does not know")
+    got = dict(base or {})
+    for k in PRICE_KINDS:
+        if k in tier: got[k] = dollars(tier[k], f"{where} {k}")
+    for k in ("prompt", "completion"):
+        if k not in got: raise PriceError(f"{where} gives no {k} price")
+    return got
+
+
+def prices_of(listing, tags):
+    """The cheapest and the dearest price per token of the model, from the endpoints of the OpenRouter listing of the
+    model (GET /api/v1/models/{model}/endpoints, read as JSON) whose tags are those the run lets serve it (its provider
+    order, with no fallback). Each tag must be listed exactly once. Every tier counts: the base prices and each override
+    (a dearer price above some number of input tokens).
+
+    cheapest, for priced_floor and known_cost (the least a reply's tokens could have cost): "input", an input token
+    read from no cache, the least of the prompt price and the price of writing to the cache, since a token written to
+    the cache is billed at that price instead; "cached", one read from the cache; "output", the least of the completion
+    and the reasoning price. dearest, for call_most (the most a call could cost): "input", the most any input token can
+    cost, read, written or neither; "output", the most an output token can cost, reasoning or not; "request", the most
+    one request is billed by itself.
+
+    The listing is refused (PriceError), so nothing is run, when a kind of price is unknown to this program (it could
+    bill what nothing here counts), when a price is not a number of dollars, zero or more, when a discount other than
+    zero is given (how it applies is not written), or when a tag is missing or listed twice. The kinds billed only for
+    what the run never sends (web search, images, audio) are let be."""
+    data = listing.get("data") if isinstance(listing, dict) else None
+    eps = data.get("endpoints") if isinstance(data, dict) else None
+    if not isinstance(eps, list): raise PriceError("the listing has no list of endpoints")
+    if not (isinstance(tags, (list, tuple)) and tags and all(isinstance(t, str) and t for t in tags) and len(set(tags)) == len(tags)):
+        raise PriceError("the run names no provider, or names one twice")
+    tiers = []
+    for tag in tags:
+        found = [e for e in eps if isinstance(e, dict) and e.get("tag") == tag]
+        if len(found) != 1: raise PriceError(f"the listing has {len(found)} endpoints tagged {safe_text(tag)[:80]}, not one")
+        pricing = found[0].get("pricing")
+        where = f"the endpoint {safe_text(tag)[:80]}"
+        if not isinstance(pricing, dict): raise PriceError(f"{where} gives no prices")
+        disc = pricing.get("discount", 0)
+        if not (type(disc) in (int, float) and disc == 0): raise PriceError(f"{where} gives a discount, and how it applies is not written")
+        base = tier_prices(pricing, None, where)
+        tiers.append(base)
+        overrides = pricing.get("overrides", [])
+        if not isinstance(overrides, list): raise PriceError(f"{where} gives overrides that are not a list")
+        for o in overrides:
+            if not (isinstance(o, dict) and whole_count(o.get("min_prompt_tokens"))):
+                raise PriceError(f"{where} gives an override with no number of input tokens from which it applies")
+            tiers.append(tier_prices(o, base, f"{where} override"))
+    kind = lambda t, k, other: t.get(k, t[other])
+    cheapest = {"input": min(min(t["prompt"], kind(t, "input_cache_write", "prompt")) for t in tiers),
+                "cached": min(kind(t, "input_cache_read", "prompt") for t in tiers),
+                "output": min(min(t["completion"], kind(t, "internal_reasoning", "completion")) for t in tiers)}
+    dearest = {"input": max(max(t["prompt"], kind(t, "input_cache_read", "prompt"), kind(t, "input_cache_write", "prompt")) for t in tiers),
+               "output": max(max(t["completion"], kind(t, "internal_reasoning", "completion")) for t in tiers),
+               "request": max(t.get("request", 0.0) for t in tiers)}
+    return cheapest, dearest
+
+
+def call_most(body, carried, max_tokens, dearest):
+    """The most one call can cost, before it is sent, at the dearest prices (prices_of). body: the request's JSON, as
+    sent. Its input tokens are bounded by its bytes: a tokenizer gives at most one token per byte of the text, and the
+    JSON around each message and tool is more bytes than the tokens a chat template adds around it. carried: the tokens
+    of reasoning sent back to the model that the body's bytes do not hold (a block of reasoning sent back encrypted is
+    read by the provider as the reasoning it encrypts), for which the run counts, for each reply sent back, the output
+    tokens that reply said it used, or max_tokens when it did not say (carried_most). The output is bounded by
+    max_tokens, which caps the reasoning too, and the request by its own price."""
+    if not (whole_count(carried) and type(max_tokens) is int and max_tokens > 0): raise ValueError("carried and max_tokens are counts of tokens")
+    return (len(body.encode("utf-8")) + carried) * dearest["input"] + max_tokens * dearest["output"] + dearest["request"]
+
+
+def carried_most(r, max_tokens):
+    """The most reasoning a reply sent back to the model can bring with it, in tokens: the output tokens the reply said
+    it used, when it said so as a whole number, zero or more, and no more than max_tokens; max_tokens otherwise."""
+    out = (r.get("usage") or {}).get("completion_tokens")
+    return out if whole_count(out) and out <= max_tokens else max_tokens
+
+
+def spent(attempts, bounds):
+    """What the run has spent, at the most: each attempt at its cost when it is known (known_cost), and at the most its
+    call could cost (call_most, bounds, one for each attempt, in order) when it is not, never at zero. An attempt with
+    no bound, or a bound with no attempt, is a mistake of the run, refused."""
+    if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
+    return sum(a["cost"] if a["cost"] is not None else b for a, b in zip(attempts, bounds))
+
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)

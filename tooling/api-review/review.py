@@ -1570,7 +1570,10 @@ def arm_deadline(deadline):
     counts real time, a stop of the process included. After setting it, the time it has left is read before the clock,
     so that their sum is never earlier than the instant it fires; if that sum is past the deadline (the process was
     stopped between reading the clock and setting the timer), the timer is set again from the clock read anew. So it
-    never fires more than TIMER_SLACK past the deadline, wherever the process is stopped (#5589 A2)."""
+    never fires more than TIMER_SLACK past the deadline, wherever the process is stopped (#5589 A2). A process stopped
+    (SIGSTOP) runs nothing, its timer's signal included, which ends it only once it runs again; while it is stopped,
+    only another process can end it (the parent's SIGKILL does), and a stopped child whose parent is gone is beyond
+    what its timer can do (#5590)."""
     if type(deadline) not in (int, float) or not math.isfinite(deadline): raise SystemExit(2)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
@@ -1585,25 +1588,33 @@ def arm_deadline(deadline):
 def fetch(deadline, stdin, stdout):
     """The child's side of one call (python3 -I review.py fetch <deadline>): it first sets its timer to end it at the
     deadline (arm_deadline), before it reads anything, so nothing it waits on, the call it is given and the lookup of
-    the address included, outlasts the call, even with its parent gone, stopped or not reading (#5589 A1 and A2). Then
-    it reads the call from stdin, a line of JSON with the URL, the headers, the proxies (null: the environment's) and
-    the body's length, then the body, and sends it as a POST that follows no redirect. It writes to stdout a line of
-    JSON with the reply's status, reason and headers (an error status included), or with the error that kept the call
-    from any reply, and then the reply's body as it arrives, flushed at each read. A call cut short of its length is
-    never sent. A reply read to its end short of its Content-Length ends the child with code 3, and a connection that
-    breaks mid-reply with code 1 (#5588, GPT-6.1 Terra and Gemini 4 Neon, PREEXISTENTE): only code 0 ends a reply."""
+    the address included, outlasts the call while it runs, even with its parent gone, stopped or not reading (#5589 A1
+    and A2). Then it reads the call from stdin, a line of JSON with the URL, the headers, the proxies (null: the
+    environment's; given, they are never bypassed, whatever the environment's no_proxy says) and the body's length,
+    then exactly that many bytes of body, without waiting for the end of its input, and sends it as a POST that follows
+    no redirect. It writes to stdout a line of JSON with the reply's status, reason and headers (an error status
+    included), or with the error that kept the call from any reply (a URL that cannot be read included), and then the
+    reply's body as it arrives, flushed at each read. A call cut short of its length is never sent. A reply read to its
+    end short of its Content-Length ends the child with code 3, and a connection that breaks mid-reply with code 1
+    (#5588, GPT-6.1 Terra and Gemini 4 Neon, PREEXISTENTE): only code 0 ends a reply."""
     try: deadline = float(deadline)
     except ValueError: raise SystemExit(2) from None
     arm_deadline(deadline)
-    raw = stdin.read(MAX_CALL_BYTES + 1)
-    line, _, body = raw.partition(b"\n")
+    line = stdin.readline(MAX_CALL_BYTES + 1)
+    if not line.endswith(b"\n") or len(line) > MAX_CALL_BYTES: raise SystemExit(2)
     meta = json.loads(line)
-    if len(raw) > MAX_CALL_BYTES or len(body) != meta["length"]: raise SystemExit(2)
+    length = meta["length"]
+    if type(length) is not int or not 0 <= length <= MAX_CALL_BYTES - len(line): raise SystemExit(2)
+    body = stdin.read(length)   # exactly the body: the parent need not close its end (#5590)
+    if len(body) != length: raise SystemExit(2)
     handlers = [NoRedirect]
-    if meta["proxies"] is not None: handlers.append(urllib.request.ProxyHandler(meta["proxies"]))
-    req = urllib.request.Request(meta["url"], data=body, method="POST")
-    for k, v in meta["headers"]: req.add_header(k, v)
-    try: reply = urllib.request.build_opener(*handlers).open(req, timeout=CALL_SECONDS)
+    if meta["proxies"] is not None:
+        urllib.request.proxy_bypass = lambda host: False   # in this child only: a proxy given is never bypassed (#5590)
+        handlers.append(urllib.request.ProxyHandler(meta["proxies"]))
+    try:
+        req = urllib.request.Request(meta["url"], data=body, method="POST")
+        for k, v in meta["headers"]: req.add_header(k, v)
+        reply = urllib.request.build_opener(*handlers).open(req, timeout=CALL_SECONDS)
     except urllib.error.HTTPError as e: reply = e
     except Exception as e:
         stdout.write(json.dumps({"error": f"{type(e).__name__}: {str(e)[:500]}"}).encode() + b"\n")

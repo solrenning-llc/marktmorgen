@@ -1,5 +1,6 @@
-"""Tests of review.py's read-only copies, diff, read tools, requests and the reading of the API's reply, on throwaway
-git repositories and folders and fake replies: nothing real is touched and no network is used.
+"""Tests of review.py's read-only copies, diff, read tools, requests, the reading of the API's reply and the child that
+sends one call, on throwaway git repositories and folders, fake replies and local servers on the loopback: nothing real
+is touched and no network outside this machine is used.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
 import io, os, shutil, subprocess, sys, tempfile
 
@@ -1956,7 +1957,11 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
 # Local servers on the loopback only; no network outside this machine.
 import re as re_, signal, socket as socket_, subprocess as subprocess_, threading as threading_, time as time_
 SOON, LATE, HOLD = 0.25, 6.0, 10
+MARGIN = 0.6   # the time a loaded machine may take to schedule a process that its timer ended, and to reap it
 def ended(start): return SOON < time_.monotonic() - start < LATE
+def on_time(start, after):
+    """Whether what started at start ended after SOON and no later than after seconds, its timer's slack and MARGIN."""
+    return SOON < time_.monotonic() - start < after + review.TIMER_SLACK + MARGIN
 def serve(answer):
     """A local server for one connection: it reads the request whole (its headers and its Content-Length), keeps it,
     and runs answer(conn)."""
@@ -2001,15 +2006,15 @@ def drips(first, then=b"x"):
 FIRST = b'data: {"id":"g1","choices":[{"delta":{"content":"hi"}}]}\n\n'
 SSE = FIRST + b"data: [DONE]\n\n"
 OK = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(SSE) + SSE
-def call_bytes(url, body=b"{}", length=None):
-    return (json.dumps({"url": url, "headers": [["Content-Type", "application/json"]], "proxies": {},
+def call_bytes(url, body=b"{}", length=None, proxies=None):
+    return (json.dumps({"url": url, "headers": [["Content-Type", "application/json"]], "proxies": proxies or {},
                         "length": len(body) if length is None else length}).encode() + b"\n" + body)
-def child(call, deadline=None, preexec=None):
+def child(call, deadline=None, preexec=None, env=None):
     """Runs the child on call with its deadline (5 s from now without one): its exit code, its first line read as JSON
     (None without one) and the rest of its output."""
     deadline = time_.monotonic() + 5 if deadline is None else deadline
     p = subprocess_.run(review.CHILD + [repr(deadline) if isinstance(deadline, float) else deadline], input=call,
-                        capture_output=True, timeout=60, preexec_fn=preexec)
+                        capture_output=True, timeout=60, preexec_fn=preexec, env=env)
     first, nl, rest = p.stdout.partition(b"\n")
     return p.returncode, json.loads(first) if nl else None, rest
 def whole(body):
@@ -2076,7 +2081,7 @@ def child_alone(ignored=False):
     url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
     start = time_.monotonic()
     code = child(call_bytes(url), start + 0.3, ignore if ignored else None)[0]
-    return code, ended(start)
+    return code, on_time(start, 0.3)
 check("a child ends itself at its call's end, even started with SIGALRM ignored and blocked (#5589 A2)",
       (child_alone(), child_alone(ignored=True)), ((-signal.SIGALRM, True),) * 2)
 def never_given():
@@ -2086,7 +2091,7 @@ def never_given():
     try: code = p.wait(timeout=LATE)
     except subprocess_.TimeoutExpired: p.kill(); p.wait(); code = "running"
     finally: p.stdin.close(); p.stdout.close()
-    return code, ended(start)
+    return code, on_time(start, 0.3)
 check("a child given nothing to read ends at its deadline, its timer set before it reads (#5589 A1)", never_given(),
       (-signal.SIGALRM, True))
 def stopped_before_setting():
@@ -2109,6 +2114,49 @@ def stopped_before_setting():
     return p.stdout.split()
 check("a child stopped between reading the clock and setting its timer sets it again, never later than its deadline"
       " (#5589 A2)", stopped_before_setting(), ["2", "True"])
+def through_proxy():
+    """A proxy given, with the destination in the environment's no_proxy: the call goes through the proxy."""
+    url, got = serve(sends(OK))
+    proxy, via = serve(sends(OK))
+    env = dict(os.environ, no_proxy="127.0.0.1,localhost", NO_PROXY="127.0.0.1,localhost")
+    code, head, _ = child(call_bytes(url, proxies={"http": proxy}), env=env)
+    time_.sleep(0.3)
+    return code, head["status"], bool(via) and via[0][0].split(b"\r\n")[0] == b"POST %s HTTP/1.1" % url.encode(), got
+check("a proxy given is never bypassed by the environment's no_proxy (#5590)", through_proxy(), (0, 200, True, []))
+def input_open():
+    """The parent writes the whole call and keeps its end of the input open while it waits for the reply."""
+    url, got = serve(sends(OK))
+    p = subprocess_.Popen(review.CHILD + [repr(time_.monotonic() + 5)], stdin=subprocess_.PIPE, stdout=subprocess_.PIPE)
+    try:
+        p.stdin.write(call_bytes(url)); p.stdin.flush()
+        first = p.stdout.readline()
+        out = (json.loads(first)["status"] if first else None), p.stdout.read(len(SSE)) == SSE, len(got)
+    finally:
+        p.stdin.close(); p.stdout.close(); p.wait()
+    return out, p.returncode
+check("the child reads exactly the body it is told of, without waiting for the end of its input (#5590)", input_open(),
+      ((200, True, 1), 0))
+def bad_url():
+    code, head, rest = child(call_bytes("http://[::1"))
+    return code, bool(head) and head.get("error", "").startswith("ValueError: "), rest
+check("a URL that cannot be read writes its error as the first line, as any error before a reply (#5590)", bad_url(),
+      (0, True, b""))
+def stopped_past():
+    """The child stopped (SIGSTOP) before its deadline and run again after it: its timer's signal, pending while it was
+    stopped, ends it as soon as it runs again."""
+    url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
+    start = time_.monotonic()
+    p = subprocess_.Popen(review.CHILD + [repr(start + 0.3)], stdin=subprocess_.PIPE, stdout=subprocess_.PIPE)
+    try:
+        p.stdin.write(call_bytes(url)); p.stdin.close()
+        time_.sleep(0.15); p.send_signal(signal.SIGSTOP)
+        time_.sleep(0.6); alive = p.poll() is None
+        p.send_signal(signal.SIGCONT); resumed = time_.monotonic()
+        code = p.wait(timeout=LATE)
+    finally: p.stdout.close()
+    return alive, code, time_.monotonic() - resumed < MARGIN
+check("a child stopped past its deadline runs nothing until it runs again, and then ends at once: ending a stopped"
+      " child is its parent's (#5590)", stopped_past(), (True, -signal.SIGALRM, True))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

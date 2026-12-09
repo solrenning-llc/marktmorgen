@@ -1128,6 +1128,7 @@ def dumped(v):
 
 
 LINE_END = re.compile(rb"[\r\n]")
+SSE_LINE_END = re.compile(rb"\r\n|\r|\n")
 
 
 def stream_lines(reply, held=None):
@@ -1139,13 +1140,16 @@ def stream_lines(reply, held=None):
     their ends, are counted one at a time as they are given, so every line that fits in MAX_STREAM_BYTES is given before
     the cap is raised, and the bytes after the [DONE] are never counted. A failure of the reading is a Transient (a
     Permanent or Transient it raises is kept as it is), and it carries, as pending, what had arrived of the line it
-    cut. held, when given, is a dict that always shows what has arrived and was not given yet: held["buf"] from
-    held["start"] on, so an interruption, wherever it comes, can still read it (#5605 A1)."""
+    cut. held, when given, is a dict whose "at" always shows, in one value put at once, what an interruption can still
+    read (#5605 A1 of GPT-6.1 Terra, N2 of Gemini 4 Neon's conference): (buf, start, line, total), the bytes that have
+    arrived and were not given yet, buf from start on; the line given and not yet taken by the reader, which it takes
+    by asking for the next one, or None; and the bytes counted, that line's end included. The buffer it names is only
+    ever added to: what was given is let go by a new buffer, named in the next value."""
     read1 = getattr(reply, "read1", None)
     if read1 is None: raise Transient("the reply cannot be read: it has no read1")
     buf, total, after_cr = bytearray(), 0, False
     held = {} if held is None else held
-    held["buf"], held["start"] = buf, 0
+    held["at"] = (buf, 0, None, total)
     while True:
         try: chunk = read1(READ_BYTES)
         except (Permanent, Transient) as e:
@@ -1157,8 +1161,10 @@ def stream_lines(reply, held=None):
             raise cut from None
         if not chunk:
             if buf:
-                held["start"] = len(buf)
-                yield bytes(buf)
+                line = bytes(buf)
+                held["at"] = (buf, len(buf), line, total)
+                yield line
+                held["at"] = (buf, len(buf), None, total)
             return
         if after_cr and chunk[:1] == b"\n": chunk, total = chunk[1:], total + 1
         after_cr, start, scan = False, 0, len(buf)
@@ -1175,10 +1181,12 @@ def stream_lines(reply, held=None):
                 else: after_cr = True
             total += end + 1 - start
             if total > MAX_STREAM_BYTES: raise Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
-            start = scan = held["start"] = end + 1
+            start = scan = end + 1
+            held["at"] = (buf, start, line, total)
             yield line
-        del buf[:start]
-        held["start"] = 0
+            held["at"] = (buf, start, None, total)
+        buf = buf[start:]   # a new buffer, so the one held still holds what it says until the next value names this one
+        held["at"] = (buf, 0, None, total)
         if len(buf) > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
         if total + len(buf) > MAX_STREAM_BYTES: raise Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
 
@@ -1270,7 +1278,7 @@ def read_stream(reply, r):
     (count and put)."""
     st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
           "size": 0, "meta": 0, "held": {}}
-    held = {}   # what has arrived and stream_lines has not given yet
+    held = {}   # what an interruption can still read (stream_lines)
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply, held), None, None, [], 0, False, True
     closing = None   # the data of the event whose empty line has come, until it is read
 
@@ -1301,43 +1309,84 @@ def read_stream(reply, r):
         """The data of the event gathered so far, its values joined with "\n"."""
         return "\n".join(values)
 
-    def salvaged(data):
-        """The data of one event read for its ID and its cost alone, as after a failure; False when it is the [DONE],
-        which ends the reply. Data that is not JSON gives nothing."""
-        if is_done(data): return False
-        try: d = event_of(data)
-        except Transient: return True
-        r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
-        salvage(d, r, st)
-        return True
-
     def after_interruption():
-        """An interruption (not an error of the reply) reads what had arrived for its ID and its cost alone, as after a
-        failure, so what it brought of the model is not lost (#5600 A3 and #5605 A1 of GPT-6.1 Terra): the event whose
-        empty line had come and that was being read (closing), which the reading may have left half read; then the
-        event gathered so far, whose empty line had not come, with the lines that had arrived and stream_lines had not
-        given yet (held), the last one even with no end; each event up to the [DONE]. A line that is not UTF-8 spoils
-        its event, as in the reading. An interruption that comes at the very moment a line passes from stream_lines to
-        the reading may leave that line out."""
-        nonlocal at_start
-        if closing is not None and not salvaged(closing): return
-        rest = bytes(held["buf"][held["start"]:]) if "buf" in held else b""
-        gathering = None if spoiled else list(values)
-        raws = re.split(rb"\r\n|\r|\n", rest)
-        for i, raw in enumerate(raws):
-            line, at_start = stream_text(raw, at_start), False
-            if isinstance(line, Transient): gathering = None; continue
-            if line == "" and i < len(raws) - 1:
-                if gathering and not salvaged("\n".join(gathering)): return
-                gathering = []
-                continue
-            f = field_of(line)
-            if f is not None and f[0] == "data" and gathering is not None: gathering.append(f[1])
-        if gathering: salvaged("\n".join(gathering))
+        """An interruption (not an error of the reply) reads what had arrived, as the reading does, but each event for
+        its ID and its cost alone, as after a failure, so what it brought of the model is not lost (#5600 A3, and #5605
+        A1 of GPT-6.1 Terra and the conferences' N2 and N3 of GPT-6.1 Terra and N1 and N2 of Gemini 4 Neon): the event
+        whose empty line had come and that was being read (closing), which the reading may have left half read; then the
+        line given and not yet taken and the lines that had arrived and were not given yet (held), each by the same step
+        as the reading, so an event ends at its empty line, a line that is not UTF-8 or data over the cap spoil their
+        event (what came of it before is read), and the [DONE] ends the reply; a line over MAX_SSE_LINE, or one past
+        MAX_STREAM_BYTES, ends it as it would end the reading. Then the event gathered, whose empty line had not come, is
+        read, as at the end of the reading (ended). An interruption between two bytecodes of the very step that takes a
+        line may read that line twice or not at all."""
+        nonlocal first
+        first = first or Transient("the reading was interrupted")   # every event from here on: its ID and cost alone
+        if closing is not None: take(event_of(closing), quiet=True)
+        buf, start, line, total = held.get("at") or (b"", 0, None, 0)
+        rest = bytes(buf[start:])
+
+        def remaining():
+            if line is not None: yield line
+            pos, n = 0, total
+            for m in SSE_LINE_END.finditer(rest):
+                raw, n = rest[pos:m.start()], n + m.end() - pos
+                if len(raw) > MAX_SSE_LINE or n > MAX_STREAM_BYTES: return
+                pos = m.end()
+                yield raw
+            raw = rest[pos:]
+            if raw and len(raw) <= MAX_SSE_LINE and n + len(raw) <= MAX_STREAM_BYTES: yield raw
+
+        for raw in remaining():
+            if step(raw): return
+        if values and not spoiled:
+            data = gathered()
+            if not is_done(data):
+                try: d = event_of(data)
+                except Transient: d = None
+                if d is not None: take(d, quiet=True)
 
     def reset():
         nonlocal values, data_bytes, spoiled
         values, data_bytes, spoiled = [], 0, False
+
+    def step(raw):
+        """One line of the reply read into the event gathered; True at the [DONE] that ends the reply."""
+        nonlocal at_start, closing, first, data_bytes
+        line, at_start = stream_text(raw, at_start), False
+        if isinstance(line, Transient):
+            spoil(line)
+            return False
+        if not line:
+            # The empty line ends the event: it is read, unless it was spoiled or has no data.
+            if spoiled or not values:
+                reset()
+                return False
+            closing = data = gathered()
+            reset()
+            if data == "" or is_done(data):
+                closing = None
+                return data != ""
+            try: d = event_of(data)
+            except Transient as e:
+                closing, first, st["shut"] = None, first or e, True
+                return False
+            take(d)
+            closing = None
+            return False
+        f = field_of(line)
+        if f is None or spoiled: return False
+        name, value = f
+        if name != "data":
+            r["odd"] = r["odd"] or line[:300]
+            return False
+        # The data of an event is counted in bytes, as it arrives, with the "\n" that joins its lines.
+        data_bytes += len(value.encode("utf-8")) + (1 if values else 0)
+        if data_bytes > MAX_SSE_LINE:
+            spoil(Transient(f"an event of the reply passes {MAX_SSE_LINE} bytes"))
+            return False
+        values.append(value)
+        return False
 
     def spoil(e):
         """An event that cannot be read (a line that is not UTF-8, data over the cap): what was gathered of it before is
@@ -1399,38 +1448,7 @@ def read_stream(reply, r):
                 held.clear()   # what had arrived of the line cut is read here, never again
                 cut_line(getattr(e, "pending", b""))
                 return ended(e)
-            line, at_start = stream_text(raw, at_start), False
-            if isinstance(line, Transient):
-                spoil(line)
-                continue
-            if not line:
-                # The empty line ends the event: it is read, unless it was spoiled or has no data.
-                if spoiled or not values:
-                    reset()
-                    continue
-                closing = data = gathered()
-                reset()
-                if data == "": closing = None; continue
-                if is_done(data): return finish()
-                try: d = event_of(data)
-                except Transient as e:
-                    closing, first, st["shut"] = None, first or e, True
-                    continue
-                take(d)
-                closing = None
-                continue
-            f = field_of(line)
-            if f is None or spoiled: continue
-            name, value = f
-            if name != "data":
-                r["odd"] = r["odd"] or line[:300]
-                continue
-            # The data of an event is counted in bytes, as it arrives, with the "\n" that joins its lines.
-            data_bytes += len(value.encode("utf-8")) + (1 if values else 0)
-            if data_bytes > MAX_SSE_LINE:
-                spoil(Transient(f"an event of the reply passes {MAX_SSE_LINE} bytes"))
-                continue
-            values.append(value)
+            if step(raw): return finish()
     except BaseException as e:
         if not isinstance(e, Exception):
             try: after_interruption()

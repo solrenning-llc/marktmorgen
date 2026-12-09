@@ -2749,8 +2749,12 @@ check("an interruption right after the reply was read whole carries it, with its
       " reply given is filled", read_with(whole_unicode, sends(COST_OK)),
       ("KeyboardInterrupt", ("g1", 0.25, True), ("g1", 0.25, True), True, True))
 def field_of(real):
+    """field_of, interrupted once, at the first event field: an interruption comes once."""
+    seen = []
     def interrupted_at_event_field(line):
-        if line.startswith("event"): raise KeyboardInterrupt()
+        if line.startswith("event") and not seen:
+            seen.append(line)
+            raise KeyboardInterrupt()
         return real(line)
     return interrupted_at_event_field
 check("an interruption before the empty line of an event whose data has arrived reads that event for its ID and its"
@@ -2810,6 +2814,45 @@ check("an interruption reads the lines that had arrived and were not read yet, u
                                  b'data: {"id":"g2","usage":{"cost":0}}\n\n', then=b""))),
       (("KeyboardInterrupt", ("g2", 0.5, True), ("g2", 0.5, True), True, True),
        ("KeyboardInterrupt", ("g1", 0.25, True), ("g1", 0.25, True), True, True)))
+check("after an interruption, a line that is not UTF-8 spoils its event as in the reading: what came of it before is read"
+      " (#5605 N2 of GPT-6.1 Terra's and N1 of Gemini 4 Neon's conferences)",
+      (read_with(field_of, drips(SSE200 + b'data: {"id":"g8","usage":{"cost":0.25}}\nevent: x\n\xff\n\n', then=b"")),
+       read_with(field_of, drips(SSE200 + b'event: x\ndata: {"id":"g8","usage":{"cost":0.25}}\n\xff\n\n', then=b""))),
+      (("KeyboardInterrupt", ("g8", 0.25, True), ("g8", 0.25, True), True, True),) * 2)
+def stream_text_at_empty(n):
+    """stream_text, interrupted once, at the n-th empty line."""
+    def patch(real):
+        seen = []
+        def interrupted_at_empty_line(raw, first):
+            if raw == b"":
+                seen.append(raw)
+                if len(seen) == n: raise KeyboardInterrupt()
+            return real(raw, first)
+        interrupted_at_empty_line.__name__ = "stream_text"
+        return interrupted_at_empty_line
+    patch.__name__ = "stream_text"
+    return patch
+check("an interruption while the line given is being read reads that line too, so two events never run together: at"
+      " the empty line that ends an event, the events after it are read; at the one that ends the [DONE], nothing after"
+      " it is (#5605 N2 of Gemini 4 Neon's conference)",
+      (read_with(stream_text_at_empty(1), drips(SSE200 + b'data: {"id":"g1","usage":{"cost":0.25}}\n\n'
+                                              b'data: {"id":"g2","usage":{"cost":0.5}}\n\n', then=b"")),
+       read_with(stream_text_at_empty(2), drips(SSE200 + b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: [DONE]\n\n'
+                                              b'data: {"id":"g2","usage":{"cost":0}}\n\ndata: {"id":"g3","usage":{"cost":0}}\n\n', then=b""))),
+      (("KeyboardInterrupt", ("g2", 0.5, True), ("g2", 0.5, True), True, True),
+       ("KeyboardInterrupt", ("g1", 0.25, True), ("g1", 0.25, True), True, True)))
+def capped(n, patch, answer):
+    """read_with, with MAX_SSE_LINE at n bytes while it reads."""
+    real = review.MAX_SSE_LINE
+    review.MAX_SSE_LINE = n
+    try: return read_with(patch, answer)
+    finally: review.MAX_SSE_LINE = real
+G0 = b'data: {"id":"g0","usage":{"cost":0.25}}\n\n'
+check("after an interruption, the caps hold as in the reading: a line over MAX_SSE_LINE ends it, and data over it spoil"
+      " their event, so neither gives a cost (#5605 N3 of GPT-6.1 Terra's conference)",
+      (capped(60, field_of, drips(SSE200 + G0 + b'event: x\ndata: {"id":"g1","usage":{"cost":999},"pad":"' + b"x" * 60 + b'"}\n\n', then=b"")),
+       capped(60, field_of, drips(SSE200 + G0 + b'event: x\ndata: {"id":"g1",\ndata: "usage":{"cost":999},\ndata: "pad":"' + b"x" * 30 + b'"}\n\n', then=b""))),
+      (("KeyboardInterrupt", ("g0", 0.25, True), ("g0", 0.25, True), True, True),) * 2)
 def read_line(real):
     def interrupted_while_read(d, r, st): raise KeyboardInterrupt()
     return interrupted_while_read

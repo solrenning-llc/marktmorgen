@@ -1727,17 +1727,20 @@ def open_call(url, headers, body, end=None, proxies=None):
     """Sends one call (a POST of body, bytes, to url, with headers, a dict) in a child (fetch), and returns its reply, a
     Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, but
     never later than CALL_SECONDS from now, the most one call may take, which is also its end without one; an end of 0
-    is an end. An end already past fails it at once, with no child. Each wait (to give the child the call, and for the
-    reply) waits only until the end, which ends the child, and the call fails with TimeoutError. A reply read past the
-    end, its headers included (the clock is read again after each wait), goes late (Call.go_late): what had already
-    arrived is still read, for its identifier and its cost, but it never ends the reply, which fails as a cut, with
-    them (#5589 A1, #5591 A1 and A2). The child is given the same end, as its last
+    is an end. An end already past fails it at once, with no child, as an end that is not a number, or is NaN, fails as a
+    ValueError. Each wait (to give the child the call, and for the
+    reply) waits only until the end, which ends the child, and the call fails with TimeoutError, unless the child had
+    written the reply's headers whole by then. A reply read past the end, its headers included (the clock is read again after
+    each wait), goes late (Call.go_late): what had already arrived is still read, for its identifier and its cost, but
+    it never ends the reply, which fails as a cut, with them (#5589 A1, #5591 A1 and A2, #5593 A1). The child is given the same end, as its last
     argument, and ends itself then (arm_deadline). A call that could not reach any reply (no address, a refused
     connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or {} for
     none: the child refuses any other value, as an error. Whatever ends the call before its reply is returned, an interruption too, ends the
     child."""
+    if end is not None and (type(end) not in (int, float) or end != end):   # NaN passes every comparison (#5593 N1)
+        raise ValueError("the call's end must be a number, and not NaN")
     cap = time.monotonic() + CALL_SECONDS
-    end = cap if end is None else min(end, cap)   # the parent and the child end at the same instant (#5589 N8)
+    end = cap if end is None else min(end, cap)   # the parent and the child have the same end (#5589 N8)
     time_left(end)
     call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "length": len(body)}).encode()
     call += b"\n" + body
@@ -1758,7 +1761,15 @@ def open_call(url, headers, body, end=None, proxies=None):
         out, got = proc.stdout.fileno(), bytearray()
         while b"\n" not in got:
             if len(got) > MAX_HEAD_BYTES: raise Transient(f"the child's first line passes {MAX_HEAD_BYTES} bytes")
-            wait_on(out, end)
+            try: wait_on(out, end)
+            except TimeoutError:
+                # the end, with the first line read in part: the child is ended and what it had written is read, so a
+                # reply whose headers had come goes late with its identifier and its cost (#5593 A1)
+                if proc.poll() is None: proc.kill()
+                proc.wait()
+                while chunk := os.read(out, READ_BYTES): got += chunk
+                if b"\n" not in got: raise
+                break
             chunk = os.read(out, READ_BYTES)
             if not chunk:
                 child_ended(proc, end)

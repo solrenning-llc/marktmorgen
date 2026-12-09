@@ -2286,6 +2286,14 @@ def past(end):
     return out, len(children) - before, got
 check("a call whose end has already passed, 0 included, fails at once as a TimeoutError, with no child and no request",
       (past(time_.monotonic() - 1), past(0.0)), (("TimeoutError", 0, []),) * 2)
+def bad_end(end):
+    before = len(children)
+    try: review.open_call("http://127.0.0.1:9/", {}, b"{}", end=end, proxies={}); out = "opened"
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    return out, len(children) - before
+check("a call whose end is NaN, or is not a number, fails at once as a ValueError, with no child (#5593 N1)",
+      [bad_end(float("nan")), bad_end("5"), bad_end(True)],
+      [("ValueError: the call's end must be a number, and not NaN", 0)] * 3)
 def interrupted():
     """A call interrupted (KeyboardInterrupt) while it waits for its reply."""
     url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
@@ -2415,6 +2423,43 @@ def paused_after_wait(reading):
 check("a parent paused past the call's end right after its wait reads the clock again: the reply, opened or still"
       " opening, is never whole, and keeps its ID and its cost (#5591 A1)", (paused_after_wait(True), paused_after_wait(False)),
       (((LATE_CUT, "g1", 0.25), True, (False, False)), ((LATE_CUT, "g1", 0.25), True, (True, True))))
+def head_in_parts():
+    """A child whose first line comes in two writes, its reply and its cost right after the second, and a parent paused,
+    on review's own clock, between reading the first part and waiting for the rest: at the end, what the child had
+    written is read, and the reply goes late with its ID and its cost, never a bare TimeoutError (#5593 A1)."""
+    head = b'{"status": 200, "reason": "OK", "headers": []}\n'
+    code = ("import os, sys, time; sys.stdin.buffer.read(); o = sys.stdout.buffer; o.write(%r); o.flush();"
+            " time.sleep(0.3); o.write(%r); o.flush(); time.sleep(30)" % (head[:10], head[10:] + COST))
+    real_child, real_poll, real_time = review.CHILD, review.select.poll, review.time
+    pause = []
+    class Clock:
+        """review's time module: once the first part has been read, its next reading of the clock waits 0.6 s (the
+        child writes the rest meanwhile) and then stands past the call's end."""
+        ahead = 0.0
+        def __getattr__(self, name): return getattr(real_time, name)
+        def monotonic(self):
+            if pause == [1]:
+                pause.append(2); real_time.sleep(0.6); Clock.ahead = 60.0
+            return real_time.monotonic() + Clock.ahead
+    class Once:
+        """A poll that, once the first part is there, sets the pause."""
+        def __init__(self): self.inner = real_poll()
+        def register(self, fd, events): self.inner.register(fd, events)
+        def poll(self, ms):
+            ready = self.inner.poll(ms)
+            if ready and not pause: pause.append(1)
+            return ready
+    review.CHILD = [sys.executable, "-I", "-c", code]
+    review.select.poll, review.time = Once, Clock()
+    try:
+        try: reply = review.open_call("http://127.0.0.1:9/", {}, b"{}", end=real_time.monotonic() + 30, proxies={})
+        except Exception as e: return type(e).__name__, children[-1].returncode is not None
+        review.select.poll = real_poll
+        out = reply.late, outcome(reply)
+    finally: review.CHILD, review.select.poll, review.time = real_child, real_poll, real_time
+    return out, children[-1].returncode is not None
+check("a call's end reached while the headers are read in parts, with the rest already written: the reply goes late with"
+      " the ID and the cost the child had written (#5593 A1)", head_in_parts(), ((True, (LATE_CUT, "g1", 0.25)), True))
 def beyond_cap():
     """A call whose end is past CALL_SECONDS (set to 0.3 s here): it ends at CALL_SECONDS, in the parent as in the
     child, as a TimeoutError."""

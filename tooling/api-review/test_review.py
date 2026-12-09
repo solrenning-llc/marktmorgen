@@ -2775,9 +2775,11 @@ check("a cost that is not a number of a cost (false, -1, a string) is not taken,
 check("an escaped name is read as JSON reads it: an escaped usage and cost give the cost", refusal(
       b'{"\\u0069d":"g1","\\u0075sage":{"\\u0063ost":0.25}}'), ("Transient", 429, "g1", 0.25, True))
 check("a refusal's body that is not all UTF-8 gives no ID and no cost and may have reached the model, also a word in"
-      " Latin-1 at the end of a body read whole (#5603 N8 of GPT-6.1 Terra and N3 of Gemini 4 Neon)",
-      (refusal(GEN_COST + b"\xff"), refusal(b"Refus\xe9"), refusal(b"D\xe9sol\xe9")),
-      (("Transient", 429, None, None, True),) * 3)
+      " Latin-1 at the end of a body read whole (#5603 N8 of GPT-6.1 Terra and N3 of Gemini 4 Neon), and a JSON object"
+      " that gives an ID and a cost with a Latin-1 byte inside one of its strings (#5609 A2 of Gemini 4 Neon)",
+      (refusal(GEN_COST + b"\xff"), refusal(b"Refus\xe9"), refusal(b"D\xe9sol\xe9"),
+       refusal(b'{"id":"g1","usage":{"cost":0.25},"error":"D\xe9sol\xe9"}')),
+      (("Transient", 429, None, None, True),) * 4)
 check("a body that starts with a byte order mark is read as one without it", refusal(b"\xef\xbb\xbf" + GEN_COST),
       ("Transient", 429, "g1", 0.25, True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],

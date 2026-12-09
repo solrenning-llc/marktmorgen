@@ -1930,8 +1930,9 @@ def error_trace(body, whole):
     """What an error's own body says of the model, as a reply's partial: its generation ID and its cost (salvage), and
     whether the call may have reached the model (reached). The ID and the cost are read only from a body read whole, all
     UTF-8 (a byte order mark that may begin it dropped, as json.loads drops it), that is one JSON object, each of whose
-    names, at any depth, is given once (unique_names); the cost is the usage's (usage.cost), as in a reply, and, when
-    given, the least that was paid (#5600 A1). A body sent as an event stream is not read for them yet: a later PR
+    names, at any depth, is given once (unique_names); the cost is the usage's (usage.cost), as in a reply: what the body
+    says was paid, not a proof of it, since a gateway may send any body (#5609 A1 of GPT-6.1 Terra); the turn of a
+    review, in a later PR, decides how it is counted. A body sent as an event stream is not read for them yet: a later PR
     reads it. Every refusal may have reached the model, so none is ever taken as free, and its cost is unknown when the
     body gives none: nothing in a response proves that the request was refused before a provider accepted it, since a
     gateway between this machine and the API may send any status and any body, also one shaped as OpenRouter's own

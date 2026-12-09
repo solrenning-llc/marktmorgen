@@ -2865,13 +2865,17 @@ BAD_LAST_COST = sse_ok(b'data: {"id":"g4","usage":{"cost":0.01},"choices":[{"del
 SALVAGED_BAD_COST = sse_ok(b'data: {"id":"g7","choices":[{"delta":{"content":5}}]}\n\n'
                            b'data: {"id":"g7","usage":{"cost":0.01}}\n\ndata: {"id":"g7","usage":{"cost":"lots"}}\n\n'
                            b'data: [DONE]\n\n')
-check("a cost that cannot be read leaves the cost unknown and never takes away the cost seen before it, read whole or"
-      " after a failure; the attempt is tried again (#5598 N4)",
-      [turn([a, TEXT_COST])[1][0][2:] for a in (BAD_LAST_COST, SALVAGED_BAD_COST)], [("g4", None, 0.01), ("g7", None, 0.01)])
-check("a refusal whose own body gives an ID and a cost keeps them as the ID and the cost seen, its cost unknown, and may"
-      " have reached the model (#5608 A1, #5609 A1)",
-      turn([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.25}}')), TEXT_COST])[1][0],
-      ("Transient: HTTP 503: {\"id\":\"g9\",\"usage\":{\"cost\":0.25}}", 503, "g9", None, 0.25))
+DUP_COST = sse_ok(b'data: {"id":"g5","usage":{"cost":0.01},"choices":[{"delta":{"content":"h"}}]}\n\n'
+                  b'data: {"id":"g5","usage":{"cost":1.5,"cost":0},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+                  b'data: [DONE]\n\n')
+check("a cost that cannot be read, or that one event gives twice, leaves the cost unknown and never takes away the cost"
+      " seen before it, read whole or after a failure; the attempt is tried again after the first wait, and the next"
+      " one's reply is returned (#5598 N4, #5610 A1 and A4)",
+      [turn([a, TEXT_COST]) for a in (BAD_LAST_COST, SALVAGED_BAD_COST, DUP_COST)],
+      [(("reply", "hi"), [(err, None, gen, None, 0.01), ("reply", None, "g1", 0.25, 0.25)], [15], True)
+       for err, gen in (("Transient: the reply's cost is not a number of dollars, zero or more", "g4"),
+                        ("Transient: the reply's content is not a str", "g7"),
+                        ("Transient: an unreadable event in the reply: a name given twice", "g5"))])
 def reached(answers):
     """Whether each attempt of a turn on answers may have reached the model."""
     url, _ = serve_many(answers)
@@ -2879,10 +2883,17 @@ def reached(answers):
     try: review.call_model(lambda s: {"model": "m"}, attempts, sleep=lambda s: None, url=url, proxies={})
     except review.Stopped: pass
     return [a["reached"] for a in attempts]
+check("a refusal whose own body gives an ID and a cost keeps them as the ID and the cost seen, its cost unknown, and may"
+      " have reached the model (#5608 A1, #5609 A1)",
+      (turn([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.25}}')), TEXT_COST])[1][0],
+       reached([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.25}}')), TEXT_COST])),
+      (("Transient: HTTP 503: {\"id\":\"g9\",\"usage\":{\"cost\":0.25}}", 503, "g9", None, 0.25), [True, True]))
 check("every attempt that failed may have reached the model, a refusal with nothing of the model in its body too"
       " (#5608 A1); a reply read whole says whether it did",
       reached([sends(status(429, b"Slow", b'{"error":{"code":429,"message":"slow down"}}')), lambda conn: None,
                sends(status(401, b"No"))]), [True, True, True])
+check("a reply read whole says whether it reached the model: one with no ID, no usage and no choice did not, and one with"
+      " the model's text did (#5610 A3)", reached([sse_ok(b"data: [DONE]\n\n"), TEXT_COST]), [False, True])
 def worn():
     """A server that always answers 429: every wait of WAITS is taken, then the turn stops."""
     out, rows, waits, same = turn([sends(status(429, b"Slow"))] * (len(review.WAITS) + 1))
@@ -2932,10 +2943,18 @@ def parse_stream(real):
 check("an interruption before the reply is read, its child already ended, still lets go of the child's output (N3 of"
       " Gemini 4 Neon's conference on #5600)", turn_with(parse_stream, [TEXT_COST]), ("KeyboardInterrupt", [INTERRUPTED], True))
 def open_reply(real):
-    def interrupted_before_sending(body, end=None, url=None, proxies=None): raise KeyboardInterrupt()
+    def interrupted_before_sending(body, end=None, url=None, proxies=None, own=None): raise KeyboardInterrupt()
     return interrupted_before_sending
 check("an interruption as the attempt is sent leaves it in the record as interrupted, its cost unknown",
       turn_with(open_reply, [TEXT_COST])[:2], ("KeyboardInterrupt", [INTERRUPTED]))
+def open_reply(real):
+    def returned_then_interrupted(body, end=None, url=None, proxies=None, own=None):
+        real(body, end=end, url=url, proxies=proxies, own=own); raise KeyboardInterrupt()
+    return returned_then_interrupted
+check("an interruption after the reply was returned, before it was read, ends its child, whose server keeps the reply"
+      " open, and lets go of its output: the attempt is recorded as interrupted (#5610 A2 of GPT-6.1 Terra)",
+      turn_with(open_reply, [drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST, then=b"")]),
+      ("KeyboardInterrupt", [INTERRUPTED], True))
 OPEN_AFTER_DONE = drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST, then=b"")
 def interrupted_close(real):
     def close(self): raise KeyboardInterrupt()

@@ -1182,8 +1182,10 @@ def inexact(o):
 
 
 def event_of(data):
-    """The data of one event, its lines joined: its JSON object. An event that cannot be read is a Transient."""
-    try: d = json.loads(data, parse_constant=not_json, parse_float=exact_float)
+    """The data of one event, its lines joined: its JSON object, each of whose names, at any depth, is given once
+    (unique_names: an event that gives the cost twice cannot say which was paid, #5610 A1 of GPT-6.1 Terra). An event
+    that cannot be read is a Transient."""
+    try: d = json.loads(data, parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
     except (ValueError, RecursionError) as e: raise Transient(f"an unreadable event in the reply: {str(e)[:200]}") from None
     if not isinstance(d, dict): raise Transient("an event of the reply is not a JSON object")
     return d
@@ -1746,7 +1748,7 @@ def call_end(end):
     return end
 
 
-def open_call(url, headers, body, end=None, proxies=None):
+def open_call(url, headers, body, end=None, proxies=None, own=None):
     """Sends one call (a POST of body, bytes, to url, with headers, a dict) in a child (fetch), and returns its reply, a
     Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, but
     never later than CALL_SECONDS from now, the most one call may take, which is also its end without one; an end of 0
@@ -1759,7 +1761,9 @@ def open_call(url, headers, body, end=None, proxies=None):
     argument, and ends itself then (arm_deadline). A call that could not reach any reply (no address, a refused
     connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or {} for
     none: the child refuses any other value, as an error. Whatever ends the call before its reply is returned, an interruption too, ends the
-    child."""
+    child. own, a list, gets the child as soon as it is started, so whoever gave it ends the child on its own way out,
+    also when an interruption comes after the reply was returned and before it was kept (#5610 A2 of GPT-6.1 Terra);
+    the child also ends itself at the call's end, whatever happens here."""
     end = call_end(end)
     call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "length": len(body)}).encode()
     call += b"\n" + body
@@ -1768,6 +1772,7 @@ def open_call(url, headers, body, end=None, proxies=None):
     try:
         proc = subprocess.Popen(CHILD + [repr(end)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
+        if own is not None: own.append(proc)
         fd = proc.stdin.fileno()
         os.set_blocking(fd, False)
         sent = 0
@@ -1884,7 +1889,7 @@ def json_body(body, end):
         out += piece.encode("ascii")   # ASCII only, as json.dumps writes it
 
 
-def open_reply(body, end=None, url=API_URL, proxies=None):
+def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
     """POST body, as JSON, to the API (open_call: by default its one address, with the environment's proxies) and return
     its streamed reply, a Call, for parse_stream to read and close. The key is never here: the request says "Bearer
     placeholder", and the network of the machine that runs the review adds the key (RA (d)). A status other than 2xx
@@ -1896,10 +1901,10 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
     MAX_CALL_BYTES, without waiting for the whole of it, a long text included (json_body, #5595 A4). A 4xx other
     than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient; either error
     carries its status (status) and, as its partial, what its own body says of the model (error_trace). A call that
-    could not be sent or answered is Transient, and one past its end a TimeoutError (open_call)."""
+    could not be sent or answered is Transient, and one past its end a TimeoutError (open_call). own goes to open_call."""
     end = call_end(end)
     reply = open_call(url, {"Authorization": "Bearer placeholder", "Content-Type": "application/json"},
-                      json_body(body, end), end=end, proxies=proxies)
+                      json_body(body, end), end=end, proxies=proxies, own=own)
     if 200 <= reply.status < 300: return reply
     got, unclosed, whole = b"", None, False
     try:
@@ -1955,8 +1960,9 @@ def error_trace(body, whole):
 
 
 def unique_names(pairs):
-    """A JSON object read from an error's body, each of whose names, at any depth, is given once: one that gives a name
-    twice cannot say which value is the one meant, as which of two costs was paid, so it is not read (ValueError)."""
+    """A JSON object read from an event of a reply (event_of) or from an error's body (error_trace), each of whose names,
+    at any depth, is given once: one that gives a name twice cannot say which value is the one meant, as which of two
+    costs was paid, so it is not read (ValueError)."""
     d = dict(pairs)
     if len(d) < len(pairs): raise ValueError("a name given twice")
     return d
@@ -1975,7 +1981,11 @@ def attempt_of(r, error):
     """An attempt's record, from the reply read whole (r) or from the error it ended with and what had arrived of it (the
     error's own partial). The cost is known only from a reply read whole that gives it; otherwise it is None, unknown,
     never zero, and cost_seen keeps what had arrived of it, a claim of the reply or of the refusal's own body, not a
-    proof of what was paid (#5609 A1). An attempt that failed may have reached the model, whatever had arrived of it:
+    proof of what was paid (#5609 A1). The cost of a reply read whole is OpenRouter's own account of the charge, which it
+    adds to the usage of the reply it streams, with a 200, once a provider accepted the request ("The total amount charged
+    to your account", in its usage accounting): no other account of it reaches this program, and the hard bound on the
+    spending is the key's own limit, set by the owner (RA (c)). A cost given twice in one event is not read (event_of),
+    so the reply fails and its cost is unknown (#5610 A1 of GPT-6.1 Terra). An attempt that failed may have reached the model, whatever had arrived of it:
     a refusal (#5608 A1), a cut reply, a call past its end, a dropped connection."""
     got = r if r is not None else getattr(error, "partial", None) or {}
     usage = got.get("usage") or {}
@@ -2003,7 +2013,8 @@ def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None)
     cost seen, the model and provider that served it, how it finished and whether it may have reached the model. An
     interruption (KeyboardInterrupt, SystemExit) leaves it "interrupted", its cost unknown, and goes on. All of it is in
     one try, so the attempt is in the record whenever anything of it was sent, and the reply's child, if it still runs,
-    is ended on every way out of the attempt (#5600 A8, A4 and A5).
+    is ended on every way out of the attempt (#5600 A8, A4 and A5): open_call gives it to call_model as soon as it starts
+    (own), so an interruption after the reply was returned, before parse_stream has it, ends it too (#5610 A2).
 
     Tried again, after the next wait of WAITS: an empty reply, and an attempt that failed with an error that the same
     call might not repeat (Transient, or a call past its end). The turn stops (Stopped) on an error that the same call
@@ -2013,18 +2024,16 @@ def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None)
     for n in range(len(WAITS) + 1):
         if n: sleep(WAITS[n - 1])
         body = next_body(attempts)
-        reply = r = error = None
+        r = error = None
+        own = []   # the attempt's child, given by open_call as soon as it starts (#5610 A2)
         try:
             attempts.append({"outcome": "interrupted", "status": None, "gen": None, "cost": None, "cost_seen": None,
                              "served": None, "provider": None, "finish": None, "reached": True})
-            try:
-                reply = open_reply(body, url=url, proxies=proxies)
-                r = parse_stream(reply)
+            try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own))
             except (Permanent, Transient, TimeoutError) as e: error = e
             attempts[-1] = attempt_of(r, error)
         finally:
-            proc = getattr(reply, "proc", None)
-            if proc is not None:
+            for proc in own:
                 try: end_child(proc)   # it always lets go of the child's pipes; a failure here hides nothing of the attempt
                 except Exception: pass
         outcome = attempts[-1]["outcome"]

@@ -3,9 +3,9 @@
  * reviewed SHA-256 of review.py is kept in tooling/api-review/review.sha256. Changing the program without updating the
  * hash file fails this test, so every change goes through a reviewed PR.
  * For now review.py holds the read-only copies, the diff, the read tools, the requests, the form of the answers and the
- * reading of the text, the tool calls, the reasoning and the cost of one call's streamed reply, and the child process
- * that sends one call and ends itself at its deadline; the parent's side of the call, the request to the API and the
- * run of one reviewer come in the next PRs. The program's tests run them on throwaway git repositories and folders,
+ * reading of the text, the tool calls, the reasoning and the cost of one call's streamed reply, and the sending of one
+ * call by a child process that its deadline ends; the request to the API and the run of one reviewer come in the next
+ * PRs. The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
 import { spawnSync } from "node:child_process";
@@ -30,6 +30,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000));
-is("and runs at least 300 checks", Number(total ?? 0) >= 300, true);
+is("and runs at least 319 checks", Number(total ?? 0) >= 319, true);
 
 done();

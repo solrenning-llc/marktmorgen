@@ -2749,9 +2749,45 @@ check("a refusal's body is read as an event stream as a reply is: its lines may 
                             b'data: {"id":"g1",\r\ndata: "usage":{"cost":0.25}}\r\n\r\n', b'data: {"id":"g1",\rdata: "usage":{"cost":0.25}}\r\r',
                             b': a comment\nevent: error\ndata:{"id":"g1","usage":{"cost":0.25}}')],
       [("Transient", 429, "g1", 0.25, True)] * 7)
-check("an event of a refusal's body with a line that is not UTF-8 is not read; the next event is",
-      refusal(b'data: {"id":"\xff","usage":{"cost":9}}\n\ndata: {"id":"g1","usage":{"cost":0.25}}\n\n'),
-      ("Transient", 429, "g1", 0.25, True))
+check("a refusal's body is read up to its first byte that is not UTF-8, and a part it cannot read may hide a name, so"
+      " the call may have reached the model: an event with such a line before another, alone or after an escaped name,"
+      " and a word in Latin-1 at the end of a body read whole (#5603 N1 and N3 of Gemini 4 Neon, N7 of GPT-6.1 Terra)",
+      [refusal(b) for b in (b'data: {"id":"\xff","usage":{"cost":9}}\n\ndata: {"id":"g1","usage":{"cost":0.25}}\n\n',
+                            b'data: \xff\n\ndata: {"error":"busy"}\n\n',
+                            b'data: {"\\u0063ost":0.25,"msg":"\xff"}\n\ndata: {"error":"busy"}\n\n', b"Refus\xe9")],
+      [("Transient", 429, None, None, True)] * 4)
+check("the ID and the cost before a body's first byte that is not UTF-8 are kept: a JSON read whole and an event before"
+      " it (#5603 N8 of GPT-6.1 Terra)",
+      (refusal(GEN_COST + b"\xff"), refusal(b'data: ' + GEN_COST + b'\n\ndata: {"msg":"\xff"}\n\n')),
+      (("Transient", 429, "g1", 0.25, True),) * 2)
+def at_cut(lead, head, tail):
+    """A JSON body that starts with lead, whose bytes up to ERROR_BYTES end with head, padded inside a string before
+    it, and that goes on with tail."""
+    body = b"{" + lead + b'"pad":"' + b"x" * (review.ERROR_BYTES - len(b'{"pad":"",') - len(lead) - len(head)) + b'",' + head
+    assert len(body) == review.ERROR_BYTES
+    return body + tail
+check("a member whose value closes at the last byte read is kept: a usage and an ID; a cost closed inside a usage cut"
+      " after it is kept; a number at the last byte read is not, since more digits may follow (#5603 A1 of GPT-6.1 Terra)",
+      (refusal(at_cut(b'"id":"g1",', b'"usage":{"cost":0.25}', b',"error":"busy"}')),
+       refusal(at_cut(b"", b'"id":"g1"', b',"usage":{"cost":0.25}}')),
+       refusal(b'{"id":"g1","usage":{"cost":0.25,"msg":"' + b"x" * 700 + b'"}}'),
+       refusal(at_cut(b'"id":"g1",', b'"usage":{"cost":0.25', b'1}}'))),
+      (("Transient", 429, "g1", 0.25, True), ("Transient", 429, "g1", None, True), ("Transient", 429, "g1", 0.25, True),
+       ("Transient", 429, "g1", None, True)))
+check("an event stream cut at ERROR_BYTES in the middle of a character keeps the members before it, in the last event"
+      " and in one before it (#5603 N2 of Gemini 4 Neon)",
+      (refusal(b'data: {"id":"g1","usage":{"cost":0.25},"error":{"message":"' + b"x" * 540 + b'\xc3\xa9"}}\n\n'),
+       refusal(b'data: {"id":"g1"}\n\ndata: {"usage":{"cost":0.25},"error":{"message":"' + b"x" * 525 + b'\xc3\xa9"}}\n\n')),
+      (("Transient", 429, "g1", 0.25, True),) * 2)
+check("a body that starts with a byte order mark is read as one without it, whole or cut at ERROR_BYTES (#5603 N4 of"
+      " Gemini 4 Neon)", (refusal(b"\xef\xbb\xbf" + GEN_COST),
+      refusal(b'\xef\xbb\xbf{"id":"g1","usage":{"cost":0.25},"error":"' + b"x" * 700 + b'"}')),
+      (("Transient", 429, "g1", 0.25, True),) * 2)
+check("nothing after a refusal's [DONE] counts, not even a name or a byte that is not UTF-8: it did not reach the model"
+      " (#5603 N5 of GPT-6.1 Terra)",
+      [refusal(b) for b in (b'data: [DONE]\n\ndata: {"id":"g2","usage":{"cost":0}}\n\n',
+                            b'data: {"error":"busy"}\n\ndata: [DONE]\n\n\xff')],
+      [("Transient", 429, None, None, False)] * 2)
 check("a refusal whose body was not read whole may have reached the model, whatever it starts with: cut at ERROR_BYTES,"
       " or its reading failed", (refusal(b"x" * review.ERROR_BYTES), refusal(b"x" * (review.ERROR_BYTES - 1)),
       refusal(b"", answer=sends(b"HTTP/1.1 429 Busy\r\nTransfer-Encoding: chunked\r\n\r\nzz"))),

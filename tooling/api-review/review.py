@@ -1794,5 +1794,30 @@ def open_call(url, headers, body, end=None, proxies=None):
         if proc is not None: end_child(proc)
         raise
 
+API_URL = "https://openrouter.ai/api/v1/chat/completions"   # the one address a review calls (RA (c))
+ERROR_BYTES = 600                # what is read, at most, of an error's own body
+
+
+def open_reply(body, end=None, url=API_URL, proxies=None):
+    """POST body, as JSON, to the API (open_call: by default its one address, with the environment's proxies) and return
+    its streamed reply, a Call, for parse_stream to read and close. The key is never here: the request says "Bearer
+    placeholder", and the network of the machine that runs the review adds the key (RA (d)). A status other than 2xx is
+    an error: at most ERROR_BYTES of its own body are read, within the call's end, the reply is closed (its child ended)
+    however that reading ends, and a failure to read it never hides the status. A 4xx other than 408 and 429 is
+    Permanent; any other status, a 3xx too (no redirect is followed), is Transient. A call that could not be sent or
+    answered is Transient, and one past its end a TimeoutError (open_call)."""
+    reply = open_call(url, {"Authorization": "Bearer placeholder", "Content-Type": "application/json"},
+                      json.dumps(body).encode(), end=end, proxies=proxies)
+    if 200 <= reply.status < 300: return reply
+    got = b""
+    try:
+        while len(got) < ERROR_BYTES and (chunk := reply.read1(ERROR_BYTES - len(got))): got += chunk
+        detail = got[:ERROR_BYTES].decode("utf-8", "replace")
+    except Exception: detail = "(the body of the error could not be read)"
+    finally: reply.close()
+    if permanent(reply.status): raise Permanent(safe_text(f"HTTP {reply.status}: {detail}"))
+    raise Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}"))
+
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)

@@ -10,8 +10,10 @@ read, and parse_stream reads the text, the tool calls, the reasoning and the cos
 the API. open_call sends one call in a child process (fetch), which ends itself at the call's deadline, and which the
 parent ends at its first wait, read or close after it (a stopped child, while the caller does something else, only
 then); open_reply sends the request to the API through it, its body written as JSON within the call's end (json_body),
-and handles the reply's status. The run of one reviewer (its turns, its caps and its record) comes in the next PRs, in
-this same file. README.md lists what these parts guarantee and what they do not.
+and handles the reply's status; call_model makes one turn of a review, with a point before each attempt where the run
+checks its caps (next_body), each attempt in the record with its cost, or with its cost unknown. The run of one reviewer
+(its loop of turns, its caps and its record) comes in the next PRs, in this same file. README.md lists what these parts
+guarantee and what they do not.
 """
 import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -1398,8 +1400,9 @@ def meta(d, r, st, name, key):
 def usage(d, r, st, cost_only=False):
     """The usage of an event, merged into what earlier events gave. The cost is read first and is never counted against a
     cap, so no other field, of this event or an earlier one, ever leaves it out; it must be a number of dollars: finite,
-    zero or more (true is not a number here), held exactly by a float (exact_float). A cost that is not is never kept. Each other field is kept if it fits
-    its cap, whatever failed before it, and the first failure (the cost's, or a field's that did not fit) is raised only
+    zero or more (true is not a number here), held exactly by a float (exact_float). A cost that is not is never kept,
+    nor does it take away a cost an earlier event gave: the reply then fails, so its attempt's cost is unknown, and the
+    earlier cost stays as the attempt's cost seen (call_model, #5598 N4). Each other field is kept if it fits its cap, whatever failed before it, and the first failure (the cost's, or a field's that did not fit) is raised only
     once every field was tried, so the fields that fit still go with the error."""
     u = piece(d, "usage", dict) or {}
     cost, bad = u.get("cost"), None
@@ -1931,9 +1934,10 @@ def error_trace(body, whole):
     whether the call may have reached the model (reached). The ID and the cost are read only from a body read whole, all
     UTF-8 (a byte order mark that may begin it dropped, as json.loads drops it), that is one JSON object, each of whose
     names, at any depth, is given once (unique_names); the cost is the usage's (usage.cost), as in a reply: what the body
-    says was paid, not a proof of it, since a gateway may send any body (#5609 A1 of GPT-6.1 Terra); the turn of a
-    review, in a later PR, decides how it is counted. A body sent as an event stream is not read for them yet: a later PR
-    reads it. Every refusal may have reached the model, so none is ever taken as free, and its cost is unknown when the
+    says was paid, not a proof of it, since a gateway may send any body (#5609 A1 of GPT-6.1 Terra); call_model keeps
+    it as the attempt's cost seen, and the run counts the attempt at the most it could have cost. A body sent as an event
+    stream is not read for them: OpenRouter streams only with a 200, once a provider accepted the request, so such a
+    body with another status could only come from a gateway, and its cost would prove nothing either. Every refusal may have reached the model, so none is ever taken as free, and its cost is unknown when the
     body gives none: nothing in a response proves that the request was refused before a provider accepted it, since a
     gateway between this machine and the API may send any status and any body, also one shaped as OpenRouter's own
     error, after the provider accepted the request (#5608 A1 of GPT-6.1 Terra, kept open in its conference, which also
@@ -1956,6 +1960,82 @@ def unique_names(pairs):
     d = dict(pairs)
     if len(d) < len(pairs): raise ValueError("a name given twice")
     return d
+
+
+WAITS = (15, 45, 90, 150, 240, 300, 300, 300)   # seconds before each attempt after the first: about 24 minutes in all
+MAX_EMPTY = 2                    # empty replies of one turn tried again, at most
+
+
+class Stopped(Exception):
+    """The turn stops: an error the same call would only repeat, an empty reply that cannot be asked for again, or every
+    attempt failed."""
+
+
+def attempt_of(r, error):
+    """An attempt's record, from the reply read whole (r) or from the error it ended with and what had arrived of it (the
+    error's own partial). The cost is known only from a reply read whole that gives it; otherwise it is None, unknown,
+    never zero, and cost_seen keeps what had arrived of it, a claim of the reply or of the refusal's own body, not a
+    proof of what was paid (#5609 A1). An attempt that failed may have reached the model, whatever had arrived of it:
+    a refusal (#5608 A1), a cut reply, a call past its end, a dropped connection."""
+    got = r if r is not None else getattr(error, "partial", None) or {}
+    usage = got.get("usage") or {}
+    if error is None: outcome = "reply" if (r["text"].strip() or r["calls"]) else "empty"
+    else: outcome = safe_text(f"{type(error).__name__}: {error}")
+    return {"outcome": outcome, "status": getattr(error, "status", None), "gen": got.get("gen"),
+            "cost": usage.get("cost") if error is None else None, "cost_seen": usage.get("cost"),
+            "served": got.get("served"), "provider": got.get("provider"), "finish": got.get("finish"),
+            "reached": bool(got.get("reached")) if error is None else True}
+
+
+def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None):
+    """One turn of a review: a body sent to the API (open_reply) and its reply read (parse_stream). Returns the reply, as
+    parse_stream gives it, once it brings text or a tool call.
+
+    Before each attempt, the first included, next_body(attempts) is asked for the body to send: it is the run's point of
+    check, where the run (which gives it) checks its caps, its spending and its number of calls (RA (c)), may change the
+    body (a limit notice) and may stop the turn by raising, before anything is sent. call_model itself checks no cap.
+    The run counts an attempt whose cost is None at the most that call could have cost, never at zero: call_model tries
+    again an attempt whose cost is unknown, and only the run's check, before the next one, keeps the spending under its
+    cap.
+
+    Each attempt is appended to attempts as it is sent, as "interrupted", its cost unknown, and completed as it ends
+    (attempt_of): how it ended ("reply", "empty" or the error), the refusal's status, the generation ID, the cost, the
+    cost seen, the model and provider that served it, how it finished and whether it may have reached the model. An
+    interruption (KeyboardInterrupt, SystemExit) leaves it "interrupted", its cost unknown, and goes on. All of it is in
+    one try, so the attempt is in the record whenever anything of it was sent, and the reply's child, if it still runs,
+    is ended on every way out of the attempt (#5600 A8, A4 and A5).
+
+    Tried again, after the next wait of WAITS: an empty reply, and an attempt that failed with an error that the same
+    call might not repeat (Transient, or a call past its end). The turn stops (Stopped) on an error that the same call
+    would only repeat (Permanent), on an empty reply that ended for length, on the third empty reply, and once WAITS is
+    spent."""
+    empties, last = 0, None
+    for n in range(len(WAITS) + 1):
+        if n: sleep(WAITS[n - 1])
+        body = next_body(attempts)
+        reply = r = error = None
+        try:
+            attempts.append({"outcome": "interrupted", "status": None, "gen": None, "cost": None, "cost_seen": None,
+                             "served": None, "provider": None, "finish": None, "reached": True})
+            try:
+                reply = open_reply(body, url=url, proxies=proxies)
+                r = parse_stream(reply)
+            except (Permanent, Transient, TimeoutError) as e: error = e
+            attempts[-1] = attempt_of(r, error)
+        finally:
+            proc = getattr(reply, "proc", None)
+            if proc is not None:
+                try: end_child(proc)   # it always lets go of the child's pipes; a failure here hides nothing of the attempt
+                except Exception: pass
+        outcome = attempts[-1]["outcome"]
+        if isinstance(error, Permanent): raise Stopped(outcome)
+        if error is None and outcome == "reply": return r
+        if error is None:
+            if r["finish"] == "length": raise Stopped("an empty reply that ended for length")
+            empties += 1
+            if empties > MAX_EMPTY: raise Stopped(safe_text(f"three empty replies (finish={r['finish']})"))
+        last = outcome
+    raise Stopped(safe_text(f"every attempt failed, after {len(WAITS) + 1}: {last}"))
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

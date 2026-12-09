@@ -957,7 +957,19 @@ def permanent(code):
     return type(code) is int and 400 <= code < 500 and code not in (408, 429)
 
 
-def parse_stream(reply):
+def new_reply():
+    """A reply before anything of it was read, as parse_stream fills it."""
+    return {"text": "", "calls": [], "reasoning": [], "thinking": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
+
+
+def trace_of(r):
+    """What of a reply is always valid Unicode, whatever was read: its ID, its usage and cost, the model and provider
+    that served it, how it finished, its first odd line and whether it reached the model, each refused at reading if it
+    carries half of a character (whole, put); its text, tool calls and reasoning are left out."""
+    return {**new_reply(), **{k: r[k] for k in ("usage", "served", "provider", "gen", "finish", "odd", "reached")}}
+
+
+def parse_stream(reply, r=None):
     """One streamed reply of the API, read from reply (the HTTP reply, whose read1(n) gives what has already arrived),
     its lines split as they arrive (stream_lines), so no more than MAX_SSE_LINE bytes and one read is ever held of one
     line: a line longer than MAX_SSE_LINE is refused there, never read further. The reply is read as the event stream
@@ -973,31 +985,62 @@ def parse_stream(reply):
     reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
     and the reply is closed (when it can be) however the reading ends. A reply read past its call's end (a Call gone
     late) is never whole, even with its [DONE]: it fails as a cut, with what had arrived, unless an error event among
-    what had arrived decides first, as above (#5591 A2 and N10)."""
-    r = {"text": "", "calls": [], "reasoning": [], "thinking": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
+    what had arrived decides first, as above (#5591 A2 and N10).
+
+    r, when given, is a reply as new_reply makes it, filled in place as the reply is read, so what has been read of it
+    is there wherever the reading stops. An interruption (KeyboardInterrupt, SystemExit) while the reply is read or
+    closed goes on, and carries what had arrived (partial) as an error does: the ID and the cost of a call that reached
+    the model are not lost. What goes with an error or an interruption as its partial is always valid Unicode: while the
+    text read is being made so, an interruption that comes carries the reply's trace (trace_of), its text left out,
+    never a text not yet made valid (#5600 N6); one that comes at the very moment the partial is put may carry none.
+    After an interruption, r as the caller holds it may still hold half of a character in its text; its trace never
+    does. A close that fails, or is interrupted, ends the reply's child (end_child_of) before it goes on."""
+    r = new_reply() if r is None else r
+    ready = False   # r holds valid Unicode only: read whole, or its text made so
     try:
         read_stream(reply, r)
         whole_unicode(r)
-    except (Permanent, Transient) as e:
-        # What goes with an error is always valid Unicode: half of a character left in its text, in a tool call's name
-        # or arguments, or in the reasoning (it could not be written) is shown as U+FFFD there. That text is never an
-        # answer.
-        r["text"] = mended(r["text"])
-        for c in r["calls"]: c["name"], c["args"] = mended(c["name"]), mended(c["args"])
-        r["thinking"] = mended(r["thinking"])
-        for b in r["reasoning"]:
-            for k in TEXT_FIELDS:
-                if k in b: b[k] = mended(b[k])
+        ready = True
+    except BaseException as e:
+        # What goes with an error, or with an interruption, is always valid Unicode: half of a character left in its
+        # text, in a tool call's name or arguments, or in the reasoning (it could not be written) is shown as U+FFFD
+        # there. That text is never an answer. Until it is done, what goes is the trace alone (#5600 N6).
+        e.partial = trace_of(r)
+        try:
+            r["text"] = mended(r["text"])
+            for c in r["calls"]: c["name"], c["args"] = mended(c["name"]), mended(c["args"])
+            r["thinking"] = mended(r["thinking"])
+            for b in r["reasoning"]:
+                for k in TEXT_FIELDS:
+                    if k in b: b[k] = mended(b[k])
+        except BaseException as stop:
+            stop.partial = trace_of(r)
+            raise
+        ready = True
         e.partial = r
         raise
     finally:
         # Closing what is left of the reply cannot change what was read, nor the error the reading ended with: a failure
-        # to close it is not an error of the call, whatever error the reply raises for it.
+        # to close it is not an error of the call, whatever error the reply raises for it. A close that fails, or is
+        # interrupted, ends the reply's child first; an interruption then goes on, with what had arrived.
         close = getattr(reply, "close", None)
         try:
             if close: close()
-        except Exception: pass
+        except Exception: end_child_of(reply)
+        except BaseException as e:
+            e.partial = r if ready else trace_of(r)
+            end_child_of(reply)
+            raise
     return r
+
+
+def end_child_of(reply):
+    """Ends the child of a reply (its proc), if it has one and it still runs, and lets go of its pipes, whatever happens
+    while it is ended: what is left of a reply whose close failed or was interrupted."""
+    proc = getattr(reply, "proc", None)
+    if proc is None: return
+    try: end_child(proc)   # it kills the child only if it still runs, and always lets go of its pipes
+    except Exception: pass
 
 
 def joined(parts):
@@ -1200,7 +1243,8 @@ def read_stream(reply, r):
     """The lines of one reply, read into r, event by event, as the event stream defines it: the values of an event's
     data fields are joined with "\n" and read as one JSON object at the empty line that ends the event; other fields
     are skipped (the first line of one is kept in r["odd"]), and an event with no data is not read. The event whose data
-    is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
+    is [DONE] ends the reply. An interruption reads the event gathered so far, whose empty line had not come, for its
+    ID and its cost alone, and goes on (#5600 A3). What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
     st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
@@ -1328,6 +1372,18 @@ def read_stream(reply, r):
                 spoil(Transient(f"an event of the reply passes {MAX_SSE_LINE} bytes"))
                 continue
             values.append(value)
+    except BaseException as e:
+        # An interruption (not an error of the reply) reads the event gathered so far, whose empty line had not come,
+        # for its ID and its cost alone, as after a failure, so what it brought of the model is not lost (#5600 A3).
+        if not isinstance(e, Exception) and values and not spoiled:
+            data = gathered()
+            if not is_done(data):
+                try:
+                    d = event_of(data)
+                    r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+                    salvage(d, r, st)
+                except Exception: pass
+        raise
     finally:
         r["text"] = joined(st["text"])
         r["calls"] = [{"id": c["id"], "name": joined(c["name"]), "args": joined(c["args"])} for c in (st["slots"][k] for k in st["order"])]

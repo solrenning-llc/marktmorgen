@@ -2723,6 +2723,72 @@ def close_interrupted():
     return out, ended
 check("an interrupted close of an error's reply still ends the child, and the interruption goes on (#5597 A1)",
       close_interrupted(), ("KeyboardInterrupt", True))
+SSE200 = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+def read_with(patch, answer, cls=None):
+    """parse_stream on one reply, given a reply r to fill (new_reply), with one function of review (or of review.Call,
+    cls) replaced by patch(real) while it reads: how it ends; the ID, the cost and whether the model was reached, as the
+    error's partial gives them and as r holds them; whether the partial can be written as UTF-8 JSON; and whether the
+    child has ended and its output been let go. With no patch, nothing is replaced."""
+    url, _ = serve(answer)
+    reply = review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={})
+    owner, name = (review.Call, cls) if cls else (review, patch.__name__ if patch else "mended")
+    real, r, p = getattr(owner, name), review.new_reply(), None
+    setattr(owner, name, patch(real) if patch else real)
+    try:
+        try: review.parse_stream(reply, r); out = "returned"
+        except BaseException as e: out, p = type(e).__name__, getattr(e, "partial", None)
+    finally: setattr(owner, name, real)
+    trace = lambda x: x and (x["gen"], x["usage"].get("cost"), x["reached"])
+    try: writable = p is None or bool(json.dumps(p, ensure_ascii=False).encode("utf-8"))
+    except UnicodeEncodeError: writable = False
+    return (out, trace(p), trace(r), writable, children[-1].poll() is not None and children[-1].stdout.closed)
+def whole_unicode(real):
+    def read_then_interrupted(r): raise KeyboardInterrupt()
+    return read_then_interrupted
+check("an interruption right after the reply was read whole carries it, with its ID and its cost, and goes on; the"
+      " reply given is filled", read_with(whole_unicode, sends(COST_OK)),
+      ("KeyboardInterrupt", ("g1", 0.25, True), ("g1", 0.25, True), True, True))
+def field_of(real):
+    def interrupted_at_event_field(line):
+        if line.startswith("event"): raise KeyboardInterrupt()
+        return real(line)
+    return interrupted_at_event_field
+check("an interruption before the empty line of an event whose data has arrived reads that event for its ID and its"
+      " cost, and goes on (#5600 A3)",
+      read_with(field_of, drips(SSE200 + b'data: {"id":"g8","usage":{"cost":0.25}}\nevent: x\n', then=b"")),
+      ("KeyboardInterrupt", ("g8", 0.25, True), ("g8", 0.25, True), True, True))
+HALF = SSE200 + b'data: {"id":"g9","usage":{"cost":0.25},"choices":[{"delta":{"content":"a\\ud800"}}]}\n\n'
+def mended(real):
+    def interrupted_while_mended(text): raise KeyboardInterrupt()
+    return interrupted_while_mended
+check("a reading that fails with half of a character in its text carries it made valid; one interrupted while that"
+      " is done carries the reply's trace, its text left out, never half of a character (#5600 N6 of GPT-6.1 Terra's"
+      " second conference)", (read_with(None, sends(HALF)), read_with(mended, sends(HALF))),
+      (("Transient", ("g9", 0.25, True), ("g9", 0.25, True), True, True),
+       ("KeyboardInterrupt", ("g9", 0.25, True), ("g9", 0.25, True), True, True)))
+def trace_only():
+    """What the interruption of N6 carries: no text, while r, as the caller holds it, keeps what was read."""
+    url, _ = serve(sends(HALF))
+    reply, r, real = review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}), review.new_reply(), review.mended
+    def interrupted_while_mended(text): raise KeyboardInterrupt()
+    review.mended = interrupted_while_mended
+    try: review.parse_stream(reply, r); return "returned"
+    except KeyboardInterrupt as e: return e.partial["text"], e.partial["calls"], r["text"] == "a\ud800"
+    finally: review.mended = real
+check("the trace an interruption carries while the text is made valid has no text; the reply given keeps what was"
+      " read (#5600 N6)", trace_only(), ("", [], True))
+OPEN_AFTER_DONE = drips(SSE200 + COST, then=b"")
+def interrupted_close(real):
+    def close(self): raise KeyboardInterrupt()
+    return close
+def failed_close(real):
+    def close(self): raise OSError("close failed")
+    return close
+check("a close interrupted, or failed, of a reply whose server keeps it open after its [DONE] ends the child and lets"
+      " go of its output; the interruption goes on with what had arrived (#5600 A4 and A5)",
+      (read_with(interrupted_close, OPEN_AFTER_DONE, cls="close"), read_with(failed_close, OPEN_AFTER_DONE, cls="close")),
+      (("KeyboardInterrupt", ("g1", 0.25, True), ("g1", 0.25, True), True, True),
+       ("returned", None, ("g1", 0.25, True), True, True)))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 review.subprocess.Popen = real_popen

@@ -2724,6 +2724,64 @@ def close_interrupted():
     return out, ended
 check("an interrupted close of an error's reply still ends the child, and the interruption goes on (#5597 A1)",
       close_interrupted(), ("KeyboardInterrupt", True))
+def refusal(body, code=429, reason=b"Busy", answer=None):
+    """A refusal of the API with its own body: the error's kind, its status, and what its partial says of the model
+    (error_trace): the ID, the cost, and whether the call may have reached it."""
+    url, _ = serve(answer or sends(status(code, reason, body)))
+    try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); return "returned"
+    except (review.Permanent, review.Transient) as e:
+        p = e.partial
+        return (type(e).__name__, e.status, p["gen"], p["usage"].get("cost"), p["reached"])
+GEN_COST = b'{"id":"g1","usage":{"cost":0.25}}'
+check("a refusal carries its status, and the ID and the cost its own body gives, as one that reached the model: a 429 and"
+      " a 401 (#5600 A1)", (refusal(b'{"error":{"message":"busy"},"id":"g1","usage":{"cost":0.25}}'),
+      refusal(GEN_COST, 401, b"No")), (("Transient", 429, "g1", 0.25, True), ("Permanent", 401, "g1", 0.25, True)))
+def own(code, message=b"busy"):
+    """OpenRouter's own error body, as its errors page writes one: an error whose code is the status."""
+    return b'{"error":{"code":%d,"message":"%s"}}' % (code, message)
+check("every refusal may have reached the model, its cost unknown when its body gives none: OpenRouter's own error for"
+      " a status it gives before a provider accepts the request (400, 401, 402, 403, 429, 503) too, since a gateway may"
+      " send one shaped so after the provider accepted it; a 408, 500, 502 or 504; plain text; a code that is not the"
+      " status (#5608 A1 of GPT-6.1 Terra, kept open in its conference)",
+      [refusal(own(c), c, b"No")[2:] for c in (400, 401, 402, 403, 429, 503, 408, 500, 502, 504)]
+      + [refusal(b"Bad Gateway", 502, b"Bad Gateway")[2:], refusal(b"Slow down")[2:], refusal(own(429), 400, b"No")[2:],
+         refusal(own(429, b"The model generated 85 tokens before failing"))[2:]],
+      [(None, None, True)] * 14)
+def at_bytes(n):
+    """A valid JSON body of exactly n bytes that gives an ID and a cost."""
+    body = b'{"id":"g1","usage":{"cost":0.25},"pad":"' + b"x" * (n - len(b'{"id":"g1","usage":{"cost":0.25},"pad":""}')) + b'"}'
+    assert len(body) == n and json.loads(body)["usage"]["cost"] == 0.25
+    return body
+check("a body not read whole gives no ID and no cost, even when what was read is valid JSON, and may have reached the"
+      " model: a body of exactly ERROR_BYTES, and a chunked body whose reading failed after a whole JSON chunk; one byte"
+      " less is read whole and gives both (#5608 N1 of Gemini 4 Neon's second conference)",
+      (refusal(at_bytes(review.ERROR_BYTES)), refusal(at_bytes(review.ERROR_BYTES - 1)),
+       refusal(b"", answer=sends(b"HTTP/1.1 429 Busy\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\nzz" % (len(GEN_COST), GEN_COST)))),
+      (("Transient", 429, None, None, True), ("Transient", 429, "g1", 0.25, True), ("Transient", 429, None, None, True)))
+CUT = b'{"id":"g1","usage":{"cost":0.25},"error":{"message":"' + b"x" * 700 + b'"}}'
+check("a body cut at ERROR_BYTES gives no ID and no cost, even ones before the cut, and may have reached the model: its"
+      " cost is unknown, never zero (#5606 closed by DC (i), A8 of GPT-6.1 Terra)", refusal(CUT),
+      ("Transient", 429, None, None, True))
+check("a body read whole that is not one JSON object gives no ID and no cost: a list, a comma before a brace, a cut"
+      " object (#5606 A4 of Gemini 4 Neon)", [refusal(b)[2:] for b in (b'[{"id":"g1","usage":{"cost":0.25}}]',
+      b'{"id":"g1","usage":{"cost":0.25},}', b'{"id":"g1","usage":{"cost":0.25}')], [(None, None, True)] * 3)
+check("a body that gives a name twice, at any depth, gives no ID and no cost, since it cannot say which cost was paid:"
+      " a cost then another, a cost then false, an ID then another (#5606 N26 of GPT-6.1 Terra, A8)",
+      [refusal(b)[2:] for b in (b'{"id":"g1","usage":{"cost":0.25},"usage":{"cost":2.0}}',
+                                b'{"id":"g1","usage":{"cost":0.25,"cost":false}}', b'{"id":"g1","id":"g2","usage":{"cost":0.25}}')],
+      [(None, None, True)] * 3)
+check("a cost that is not a number of a cost (false, -1, a string) is not taken, and the call may have reached the model",
+      [refusal(b'{"id":"g1","usage":{"cost":%s}}' % c)[2:] for c in (b"false", b"-1", b'"0.25"')], [("g1", None, True)] * 3)
+check("an escaped name is read as JSON reads it: an escaped usage and cost give the cost", refusal(
+      b'{"\\u0069d":"g1","\\u0075sage":{"\\u0063ost":0.25}}'), ("Transient", 429, "g1", 0.25, True))
+check("a refusal's body that is not all UTF-8 gives no ID and no cost and may have reached the model, also a word in"
+      " Latin-1 at the end of a body read whole (#5603 N8 of GPT-6.1 Terra and N3 of Gemini 4 Neon), and a JSON object"
+      " that gives an ID and a cost with a Latin-1 byte inside one of its strings (#5609 A2 of Gemini 4 Neon)",
+      (refusal(GEN_COST + b"\xff"), refusal(b"Refus\xe9"), refusal(b"D\xe9sol\xe9"),
+       refusal(b'{"id":"g1","usage":{"cost":0.25},"error":"D\xe9sol\xe9"}')),
+      (("Transient", 429, None, None, True),) * 4)
+check("a body that starts with a byte order mark is read as one without it", refusal(b"\xef\xbb\xbf" + GEN_COST),
+      ("Transient", 429, "g1", 0.25, True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 review.subprocess.Popen = real_popen

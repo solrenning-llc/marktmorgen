@@ -2816,11 +2816,11 @@ def serve_many(answers):
 def sse_ok(events):
     """A 200 reply carrying events, an event stream whole."""
     return sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(events) + events)
-PRICE = {"input": 1e-7, "output": 1e-6}   # dollars per token, the cheapest of each: 1,000 in and 100 out cost at least $0.0002
-COST_PRICED = b'data: {"id":"g1","usage":{"prompt_tokens":1000,"completion_tokens":100,"cost":0.25},"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+PRICE = {"input": 1e-7, "cached": 1e-8, "output": 1e-6}   # dollars per token, the cheapest of each: 1,000 in from no cache and 100 out cost at least $0.0002
+COST_PRICED = b'data: {"id":"g1","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens":100,"cost":0.25},"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
 TEXT_COST = sse_ok(COST_PRICED)
-EMPTY_COST = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"completion_tokens":0,"cost":0.01},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
-EMPTY_LENGTH = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"completion_tokens":0,"cost":0.01},"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')
+EMPTY_COST = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens":0,"cost":0.01},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+EMPTY_LENGTH = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens":0,"cost":0.01},"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')
 TEXT_NO_COST = sse_ok(SSE)
 CUT_PART = b'data: {"id":"g3","usage":{"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'
 CUT_WITH_COST = sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n" + CUT_PART)
@@ -2901,21 +2901,58 @@ def cost_of(answer, price=PRICE):
     try: review.call_model(lambda s: {"model": "m"}, attempts, price, sleep=lambda s: None, url=url, proxies={})
     except review.Stopped: pass
     return attempts[0]["cost"], attempts[0]["cost_seen"]
+NO_CACHE = {"cached_tokens": 0}
+def counted(**u):
+    """A usage of 1,000 input tokens, none from the cache, and 100 output tokens, with the fields u changes or adds."""
+    return {"prompt_tokens": 1000, "prompt_tokens_details": NO_CACHE, "completion_tokens": 100, **u}
 check("a reply's cost is known only when it holds against the reply's own tokens at the model's cheapest price: a cost of"
       " zero, or below what its tokens cost, a cost with no token counts or with counts that are not whole numbers, zero or"
       " more, text with no output token, and any cost when no price is given are unknown, the claim kept as the cost seen;"
       " a cost at its tokens' least cost, or above it, is known (#5610 N1 of GPT-6.1 Terra)",
-      [cost_of(priced(u)) for u in ({"prompt_tokens": 1000, "completion_tokens": 100, "cost": 0},
-                                    {"prompt_tokens": 1000, "completion_tokens": 100, "cost": 0.0001},
-                                    {"cost": 0.25}, {"prompt_tokens": 1000, "cost": 0.25},
-                                    {"prompt_tokens": "1000", "completion_tokens": 100, "cost": 0.25},
-                                    {"prompt_tokens": 1000.0, "completion_tokens": 100, "cost": 0.25},
-                                    {"prompt_tokens": True, "completion_tokens": 100, "cost": 0.25},
-                                    {"prompt_tokens": -1, "completion_tokens": 100, "cost": 0.25},
-                                    {"prompt_tokens": 1000, "completion_tokens": 0, "cost": 0.25})]
-      + [cost_of(priced({"prompt_tokens": 1000, "completion_tokens": 100, "cost": 0.25}), price=None)]
-      + [cost_of(priced({"prompt_tokens": 1000, "completion_tokens": 100, "cost": c})) for c in (0.0002, 0.25)],
+      [cost_of(priced(u)) for u in (counted(cost=0), counted(cost=0.0001),
+                                    {"cost": 0.25}, {"prompt_tokens": 1000, "prompt_tokens_details": NO_CACHE, "cost": 0.25},
+                                    counted(prompt_tokens="1000", cost=0.25), counted(prompt_tokens=1000.0, cost=0.25),
+                                    counted(prompt_tokens=True, cost=0.25), counted(prompt_tokens=-1, cost=0.25),
+                                    counted(completion_tokens=0, cost=0.25))]
+      + [cost_of(priced(counted(cost=0.25)), price=None)]
+      + [cost_of(priced(counted(cost=c))) for c in (0.0002, 0.25)],
       [(None, 0), (None, 0.0001)] + [(None, 0.25)] * 8 + [(0.0002, 0.0002), (0.25, 0.25)])
+check("only the input tokens the reply says came from the cache are priced at the cached price: a cost at the cached price"
+      " for tokens read from no cache is unknown, and known when the reply says they all came from the cache; with no count"
+      " of cached tokens, a count that is not a whole number, zero or more, or more cached tokens than input ones, the cost"
+      " is unknown (#5611 A1, N1 of GPT-6.1 Terra)",
+      [cost_of(priced(counted(cost=0.00011)))]
+      + [cost_of(priced(counted(prompt_tokens_details={"cached_tokens": 1000}, cost=c))) for c in (0.00011, 0.000109)]
+      + [cost_of(priced(counted(cost=0.25, prompt_tokens_details=d))) for d in ({}, {"cached_tokens": "0"}, {"cached_tokens": -1},
+                                                                                  {"cached_tokens": 1001}, [0])]
+      + [cost_of(priced({"prompt_tokens": 1000, "completion_tokens": 100, "cost": 0.25}))],
+      [(None, 0.00011), (0.00011, 0.00011), (None, 0.000109)] + [(None, 0.25)] * 6)
+def priced_delta(usage, delta):
+    """A 200 reply whose one event brings this delta and this usage."""
+    return sse_ok(b'data: {"id":"g13","usage":' + json.dumps(usage).encode() + b',"choices":[{"delta":' + json.dumps(delta).encode()
+                  + b',"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+check("a reply that brings anything the model wrote, reasoning or blanks too, with no output token, has its cost unknown;"
+      " so has one that says it reasoned with more tokens than it put out, or whose detail of the output cannot be read; a"
+      " reasoning count within the output is known (#5611 A2, N2 of GPT-6.1 Terra and of Gemini 4 Neon)",
+      [cost_of(priced_delta(counted(completion_tokens=0, cost=0.0001), d))
+       for d in ({"reasoning": "thinking"}, {"reasoning_details": [{"type": "reasoning.text", "text": "thinking"}]}, {"content": "  \n"})]
+      + [cost_of(priced_delta(counted(completion_tokens=0, cost=0.0001), {}))]
+      + [cost_of(priced(counted(completion_tokens_details=d, cost=0.25))) for d in ({"reasoning_tokens": 101}, {"reasoning_tokens": "5"}, 5,
+                                                                                    {"reasoning_tokens": 100}, {})],
+      [(None, 0.0001)] * 3 + [(0.0001, 0.0001)] + [(None, 0.25)] * 3 + [(0.25, 0.25)] * 2)
+def attempt_on(answer):
+    """The one attempt a turn on answer records: outcome, ID, cost, cost seen."""
+    url, _ = serve_many([answer])
+    attempts = []
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={})
+    except review.Stopped: pass
+    a = attempts[0]
+    return a["outcome"], a["gen"], a["cost"], a["cost_seen"]
+check("a token count too large for a float leaves the cost unknown and the attempt recorded as it ended, with its ID and"
+      " its cost seen, never a turn that falls over (#5611 A4, N4 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      [attempt_on(priced(counted(**{k: 10 ** 309}, cost=0.25))) for k in ("prompt_tokens", "completion_tokens")]
+      + [attempt_on(priced(counted(prompt_tokens=10 ** 309, prompt_tokens_details={"cached_tokens": 10 ** 309}, cost=0.25)))],
+      [("reply", "g10", None, 0.25)] * 3)
 ERROR_TWICE_THEN_401 = sse_ok(b'data: {"id":"g11","error":null,"error":null,"choices":[{"delta":{"content":"h"}}]}\n\n'
                               b'data: {"id":"g11","usage":{"cost":0.02},"error":{"code":401,"message":"no"}}\n\ndata: [DONE]\n\n')
 ERROR_TWICE = sse_ok(b'data: {"id":"g12","usage":{"prompt_tokens":10,"completion_tokens":1,"cost":0.01},"error":{"code":401},'
@@ -2928,6 +2965,23 @@ check("an error that one event gives more than once fails the reading of its eve
         [('Permanent: API error in the stream: {"code": 401, "message": "no"}', None, "g11", None, 0.02)], [], True),
        (("reply", "hi"), [("Transient: the reply gives its error more than once", None, "g12", None, 0.01),
                           ("reply", None, "g1", 0.25, 0.25)], [15], True)))
+def twice_event(error_twice, after=b""):
+    """What a reply keeps of an event that gives every field, its error given twice (or, to compare, its model unreadable),
+    after the events of after: the error it ends with and the fields kept with it."""
+    e = error_with(([after] if after else []) + [b'data: {"id":"g14","model":' + (b'"m"' if error_twice else b'["m"]') + b',"provider":"P",'
+                    b'"usage":{"prompt_tokens":100,"completion_tokens":5,"cost":0.01},' + (b'"error":{"code":401},"error":null,' if error_twice else b"")
+                    + b'"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n', DONE])
+    p = e.partial
+    return str(e), p["gen"], p["served"], p["provider"], p["finish"], p["usage"], p["text"]
+check("an event whose error is given twice keeps its other fields, as an event with another field that cannot be read"
+      " does: the model, the provider, how it finished, the token counts and the text; after an earlier failure, only its ID"
+      " and its cost, as any event after a failure (#5611 A3, N3 of GPT-6.1 Terra and of Gemini 4 Neon)",
+      (twice_event(True), twice_event(False)[2:],
+       twice_event(True, b'data: {"id":"g14","model":["x"]}\n\n')),
+      (("the reply gives its error more than once", "g14", "m", "P", "stop",
+        {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi"),
+       (None, "P", "stop", {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi"),
+       ("the reply's model is not a str", "g14", None, None, None, {"cost": 0.01}, "")))
 def reached(answers):
     """Whether each attempt of a turn on answers may have reached the model."""
     url, _ = serve_many(answers)

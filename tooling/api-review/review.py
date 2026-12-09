@@ -1245,14 +1245,16 @@ def read_stream(reply, r):
         ends. quiet: a failure of its fields is not kept (the reading ends for another reason, which decides)."""
         nonlocal first, failed
         r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
-        err = d.get("error")
+        had_first, err = first, d.get("error")
         if isinstance(err, Twice):
             # An error given more than once is no error the reply can be said to send: which one is meant cannot be
             # told. It fails the reading of its event, as any field that cannot be read does, and never takes the place
             # of the first error event, so a later error event that can be read still decides (#5610 N15 of GPT-6.1 Terra).
+            # The other fields of its event are read as they would be without it: whole, unless a failure came before
+            # this event (had_first), and only the error is refused (#5611 A3, N3 of GPT-6.1 Terra and of Gemini 4 Neon).
             if not quiet: first = first or Transient("the reply gives its error more than once")
             err = None
-        try: (read_line if not failed and (err is not None or not first) else salvage)(d, r, st)
+        try: (read_line if not failed and (err is not None or not had_first) else salvage)(d, r, st)
         except Transient as e:
             if err is None and not quiet: first = first or e
         if err is not None: failed = failed or api_error(err)
@@ -2004,20 +2006,37 @@ class Stopped(Exception):
     attempt failed."""
 
 
+def whole_count(v):
+    """Whether v is a count of tokens: a whole number, zero or more (true is not a number here)."""
+    return type(v) is int and v >= 0
+
+
 def priced_floor(usage, price):
-    """The least the call could have cost, from the tokens the reply says it used, each at the cheapest price the model
-    bills it (price: dollars per token, "input" the cheapest of an input token, a cached one included, "output" of an
-    output token, reasoning included), or None when the reply does not give both counts as whole numbers, zero or more."""
-    counts = [usage.get("prompt_tokens"), usage.get("completion_tokens")]
-    if not all(type(n) is int and n >= 0 for n in counts): return None
-    return counts[0] * price["input"] + counts[1] * price["output"]
+    """The least the call could have cost, from the tokens the reply says it used, each kind at the cheapest price the
+    model bills it (price: dollars per token; "input" the cheapest of an input token read from no cache, "cached" of one
+    read from the cache, "output" of an output token, reasoning included). The input tokens read from the cache are those
+    the reply gives in prompt_tokens_details.cached_tokens, and only those are priced at "cached" (#5611 A1, N1 of GPT-6.1
+    Terra). None when the reply does not give the counts as whole numbers, zero or more, with the cached ones no more than
+    the input ones, nor the reasoning ones (completion_tokens_details.reasoning_tokens, when given) more than the output
+    ones (#5611 A2), or when a count is too large for a float (#5611 A4): the floor then cannot be told, and the cost is
+    unknown."""
+    prompt, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    pd, od = usage.get("prompt_tokens_details"), usage.get("completion_tokens_details")
+    cached = pd.get("cached_tokens") if isinstance(pd, dict) else None
+    if not (whole_count(prompt) and whole_count(out) and whole_count(cached) and cached <= prompt): return None
+    if od is not None:
+        if not isinstance(od, dict): return None
+        reasoning = od.get("reasoning_tokens")
+        if reasoning is not None and not (whole_count(reasoning) and reasoning <= out): return None
+    try: return (prompt - cached) * price["input"] + cached * price["cached"] + out * price["output"]
+    except OverflowError: return None
 
 
 def known_cost(r, price):
     """The cost of a reply read whole, taken as known only when it holds against the reply's own tokens: given, and not
     below the least those tokens could have cost (priced_floor), with at least one output token when the reply brings
-    text or a tool call. Otherwise None, unknown, and the run counts the attempt at the most it could have cost, never at
-    what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
+    anything the model wrote: text (blanks too), a tool call or reasoning (#5611 A2). Otherwise None, unknown, and the
+    run counts the attempt at the most it could have cost, never at what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
     no tokens, is read as wrong, whether by mistake or by a change on the way. Without price nothing can be checked, so
     no cost is known. What this cannot see is a reply whose tokens and cost were both lowered on the way, consistently:
     only what holds the stream's TLS between OpenRouter and this program could do that, and it holds the key's header
@@ -2028,7 +2047,7 @@ def known_cost(r, price):
     if cost is None or price is None: return None
     floor = priced_floor(usage, price)
     if floor is None: return None
-    if (r["text"].strip() or r["calls"]) and usage["completion_tokens"] < 1: return None
+    if (r["text"] or r["calls"] or r["thinking"] or r["reasoning"]) and usage["completion_tokens"] < 1: return None
     # The floor is a sum of floats; a cost that misses it only by the float's own error still holds.
     return cost if cost >= floor * (1 - 1e-9) else None
 
@@ -2060,16 +2079,18 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     body (a limit notice) and may stop the turn by raising, before anything is sent. call_model itself checks no cap.
     The run counts an attempt whose cost is None at the most that call could have cost, never at zero: call_model tries
     again an attempt whose cost is unknown, and only the run's check, before the next one, keeps the spending under its
-    cap. price is the model's cheapest price per token, input and output (priced_floor), which the run takes from the
-    model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
+    cap. price is the model's cheapest price per token, input, cached input and output (priced_floor), which the run
+    takes from the model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
     (known_cost); with price None no cost is known (#5610 N1 of GPT-6.1 Terra).
 
     Each attempt is appended to attempts as it is sent, as "interrupted", its cost unknown, and completed as it ends
     (attempt_of): how it ended ("reply", "empty" or the error), the refusal's status, the generation ID, the cost, the
     cost seen, the model and provider that served it, how it finished and whether it may have reached the model. An
-    interruption (KeyboardInterrupt, SystemExit) leaves it "interrupted", its cost unknown, and goes on. All of it is in
-    one try, so the attempt is in the record whenever anything of it was sent, and the reply's child, if it still runs,
-    is ended on every way out of the attempt (#5600 A8, A4 and A5): open_call gives it to call_model as soon as it starts
+    interruption (KeyboardInterrupt, SystemExit) before the attempt ended leaves it "interrupted", its cost unknown, and
+    goes on; one that comes once the attempt's record is complete, while its child is being ended, leaves the record as
+    the attempt ended: what was sent and read does not change (#5611 A5). All of it is in one try, so the attempt is in
+    the record whenever anything of it was sent, and the reply's child, if it still runs, is ended on every way out of
+    the attempt (#5600 A8, A4 and A5): open_call gives it to call_model as soon as it starts
     (own), so an interruption after the reply was returned, before parse_stream has it, ends it too (#5610 A2).
 
     Tried again, after the next wait of WAITS: an empty reply, and an attempt that failed with an error that the same

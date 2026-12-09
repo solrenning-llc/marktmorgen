@@ -2880,6 +2880,66 @@ def close_interrupted_turn():
     return out, [(a["outcome"], a["gen"], a["cost_seen"]) for a in attempts]
 check("an interruption while the reply closes is recorded with the ID and the cost seen, and goes on (#5598 A4)",
       close_interrupted_turn(), ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", 0.25)]))
+# The findings of #5600's full reviews.
+check("a refusal whose own body gives an ID and a cost is not free: the run stops with them, the cost seen kept, never"
+      " sent again (#5600 A1)",
+      (seen([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.25}}')), TEXT_COST]),
+       seen([sends(status(429, b"Slow", b'data: {"id":"g9","usage":{"cost":0.25}}\n\n')), TEXT_COST]),
+       seen([sends(status(503, b"Busy", b'{"error":{"message":"' + b"x" * 700 + b'"}}')), TEXT_COST])),
+      ((UNKNOWN, [("g9", None, 0.25)]), (UNKNOWN, [(None, None, None)]), (UNKNOWN, [(None, None, None)])))
+check("a refusal whose body names no usage, a cost or choices, and that is not JSON cut short, is free: it is tried"
+      " again (#5600 A1)",
+      (seen([sends(status(503, b"Busy", b'{"error":{"code":503,"message":"no provider"}}')), TEXT_COST]),
+       seen([sends(status(503, b"Busy", b"<html>" + b"x" * 700)), TEXT_COST])),
+      (("returned", [(None, None, None), ("g1", 0.25, 0.25)]),) * 2)
+def turn_with(patch, answers, cls=None):
+    """call_model on answers with one function of review (or of review.Call, cls) replaced by patch(real) while it
+    runs: how it ends, each attempt's outcome, ID, cost and cost seen, and whether the last child has ended."""
+    url, _ = serve_many(answers)
+    owner, name = (review.Call, cls) if cls else (review, patch.__name__)
+    real, attempts = getattr(owner, name), []
+    setattr(owner, name, patch(real))
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+        except KeyboardInterrupt: out = "KeyboardInterrupt"
+        except review.Stopped as e: out = str(e)
+    finally: setattr(owner, name, real)
+    return out, [(a["outcome"], a["gen"], a["cost"], a["cost_seen"]) for a in attempts], children[-1].poll() is not None
+def parse_stream(real):
+    def returned_then_interrupted(reply, r=None):
+        real(reply) if r is None else real(reply, r)
+        raise KeyboardInterrupt()
+    return returned_then_interrupted
+check("an interruption right after the reply was read whole keeps the attempt in the record, with its ID and the cost"
+      " seen, and goes on (#5600 A2)", turn_with(parse_stream, [TEXT_COST]),
+      ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", None, 0.25)], True))
+def field_of(real):
+    def interrupted_at_event_field(line):
+        if line.startswith("event"): raise KeyboardInterrupt()
+        return real(line)
+    return interrupted_at_event_field
+PENDING = drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                b'data: {"id":"g8","usage":{"cost":0.25}}\nevent: x\n', then=b"")
+check("an interruption before the empty line of an event whose data has arrived reads that event for its ID and its"
+      " cost, and goes on (#5600 A3)", turn_with(field_of, [PENDING]),
+      ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g8", None, 0.25)], True))
+def mended(real):
+    def interrupted_while_mended(text): raise KeyboardInterrupt()
+    return interrupted_while_mended
+check("an interruption while the error of the reading is made ready keeps the ID and the cost seen (#5600 A6)",
+      turn_with(mended, [CUT_WITH_COST]),
+      ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g3", None, 0.05)], True))
+OPEN_AFTER_DONE = drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST, then=b"")
+def interrupted_close(real):
+    def close(self): raise KeyboardInterrupt()
+    return close
+def failed_close(real):
+    def close(self): raise OSError("close failed")
+    return close
+check("a close interrupted, or failed, before it ended the child of a reply whose server keeps it open after its [DONE]:"
+      " the child is ended, the attempt recorded (#5600 A4 and A5)",
+      (turn_with(interrupted_close, [OPEN_AFTER_DONE], cls="close"), turn_with(failed_close, [OPEN_AFTER_DONE], cls="close")),
+      (("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", None, 0.25)], True), ("returned", [("reply", "g1", 0.25, 0.25)], True)))
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

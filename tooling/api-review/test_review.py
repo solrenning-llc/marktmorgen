@@ -2875,7 +2875,19 @@ check("a cost that cannot be read, or that one event gives twice, leaves the cos
       [(("reply", "hi"), [(err, None, gen, None, 0.01), ("reply", None, "g1", 0.25, 0.25)], [15], True)
        for err, gen in (("Transient: the reply's cost is not a number of dollars, zero or more", "g4"),
                         ("Transient: the reply's content is not a str", "g7"),
-                        ("Transient: an unreadable event in the reply: a name given twice", "g5"))])
+                        ("Transient: the reply gives its cost more than once", "g5"))])
+ERROR_NOISE = sse_ok(b'data: {"id":"g6","usage":{"cost":0.02},"error":{"code":401,"message":"no"},"noise":{"x":1,"x":2}}\n\n'
+                     b'data: [DONE]\n\n')
+KEPT_TWICE = sse_ok(b'data: {"id":"g8","usage":{"cost":0.01,"details":{"a":1,"a":2}},"choices":[{"delta":{"content":"hi"},'
+                    b'"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+check("a name given more than once refuses only the field that carries it: an error whose event gives another name twice"
+      " still stops the turn, with its ID and its cost seen; a field that would be kept as it came, with a name given"
+      " twice inside it, fails the reply, its cost unknown and the cost seen kept (#5610 N13 of GPT-6.1 Terra)",
+      (turn([ERROR_NOISE]), turn([KEPT_TWICE, TEXT_COST])),
+      ((("Stopped", 'Permanent: API error in the stream: {"code": 401, "message": "no"}'),
+        [('Permanent: API error in the stream: {"code": 401, "message": "no"}', None, "g6", None, 0.02)], [], True),
+       (("reply", "hi"), [('Transient: the reply gives the name "a" more than once', None, "g8", None, 0.01),
+                          ("reply", None, "g1", 0.25, 0.25)], [15], True)))
 def reached(answers):
     """Whether each attempt of a turn on answers may have reached the model."""
     url, _ = serve_many(answers)

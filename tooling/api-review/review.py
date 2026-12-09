@@ -1034,6 +1034,7 @@ def whole(v, name):
 def piece(d, name, kind):
     """A field of the stream that must be of a kind, or absent (None): anything else makes the reply unreadable."""
     v = d.get(name)
+    if isinstance(v, Twice): raise Transient(f"the reply gives its {name} more than once")
     if v is not None and not isinstance(v, kind): raise Transient(f"the reply's {name} is not a {kind.__name__}")
     return v
 
@@ -1175,17 +1176,34 @@ def exact_float(text):
     return v if same else Inexact(text)
 
 
+class Twice:
+    """The value of a name that its JSON object, in an event of the reply, gives more than once (names_once): which of
+    the values is meant cannot be told, as which of two costs was paid. As with an Inexact, the event is still read, so
+    its other fields (the ID, the cost, an error) are kept; only the field that carries it is refused, when it is read
+    (piece, usage, inexact) (#5610 A1 and N13 of GPT-6.1 Terra)."""
+    __slots__ = ("name",)
+    def __init__(self, name): self.name = name
+
+
+def names_once(pairs):
+    """A JSON object of an event, with a Twice as the value of each name that it gives more than once."""
+    d = {}
+    for k, v in pairs: d[k] = Twice(k) if k in d else v
+    return d
+
+
 def inexact(o):
-    """json.dumps's default: an Inexact found in a field being kept refuses that field."""
+    """json.dumps's default: an Inexact or a Twice found in a field being kept refuses that field."""
     if isinstance(o, Inexact): raise Transient(f"the reply carries the number {o.text[:40]}, which no float holds exactly")
+    if isinstance(o, Twice): raise Transient(f"the reply gives the name {json.dumps(o.name[:40])} more than once")
     raise TypeError(f"{type(o).__name__} is not JSON")
 
 
 def event_of(data):
-    """The data of one event, its lines joined: its JSON object, each of whose names, at any depth, is given once
-    (unique_names: an event that gives the cost twice cannot say which was paid, #5610 A1 of GPT-6.1 Terra). An event
-    that cannot be read is a Transient."""
-    try: d = json.loads(data, parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
+    """The data of one event, its lines joined: its JSON object, in which a name given more than once, at any depth, has
+    a Twice as its value (names_once), so that field is refused when it is read and the others are still read (#5610 A1
+    and N13 of GPT-6.1 Terra). An event that cannot be read is a Transient."""
+    try: d = json.loads(data, parse_constant=not_json, parse_float=exact_float, object_pairs_hook=names_once)
     except (ValueError, RecursionError) as e: raise Transient(f"an unreadable event in the reply: {str(e)[:200]}") from None
     if not isinstance(d, dict): raise Transient("an event of the reply is not a JSON object")
     return d
@@ -1194,8 +1212,9 @@ def event_of(data):
 def api_error(err):
     """The error an error line of the stream sends: Permanent when the same call would only repeat it, else Transient."""
     code = err.get("code") if isinstance(err, dict) else None
-    # A number no float holds exactly is written as its text, in quotes: this is the message, not the reply.
-    try: said = json.dumps(err, default=lambda o: o.text if isinstance(o, Inexact) else str(o))[:400]
+    # A number no float holds exactly is written as its text, in quotes, and a value given more than once as a note:
+    # this is the message, not the reply. A code given more than once is not a code, so the error is Transient.
+    try: said = json.dumps(err, default=lambda o: o.text if isinstance(o, Inexact) else "(given more than once)" if isinstance(o, Twice) else str(o))[:400]
     except (RecursionError, ValueError): said = "(nested too deeply to be written)"
     return (Permanent if permanent(code) else Transient)(f"API error in the stream: {said}")
 
@@ -1410,6 +1429,7 @@ def usage(d, r, st, cost_only=False):
     cost, bad = u.get("cost"), None
     if cost is not None:
         if isinstance(cost, Inexact): bad = Transient(f"the reply's cost {cost.text[:40]} is a number no float holds exactly")
+        elif isinstance(cost, Twice): bad = Transient("the reply gives its cost more than once")
         else:
             try: ok = type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0
             except OverflowError: ok = False
@@ -1960,9 +1980,10 @@ def error_trace(body, whole):
 
 
 def unique_names(pairs):
-    """A JSON object read from an event of a reply (event_of) or from an error's body (error_trace), each of whose names,
-    at any depth, is given once: one that gives a name twice cannot say which value is the one meant, as which of two
-    costs was paid, so it is not read (ValueError)."""
+    """A JSON object read from an error's body (error_trace), each of whose names, at any depth, is given once: one that
+    gives a name twice cannot say which value is the one meant, as which of two costs was paid, so it is not read
+    (ValueError). The whole body is left unread, since what it gives is only the ID and the cost seen, and the status
+    decides the error; an event of a reply, whose fields decide the turn, refuses only the field given twice (names_once)."""
     d = dict(pairs)
     if len(d) < len(pairs): raise ValueError("a name given twice")
     return d
@@ -1984,8 +2005,10 @@ def attempt_of(r, error):
     proof of what was paid (#5609 A1). The cost of a reply read whole is OpenRouter's own account of the charge, which it
     adds to the usage of the reply it streams, with a 200, once a provider accepted the request ("The total amount charged
     to your account", in its usage accounting): no other account of it reaches this program, and the hard bound on the
-    spending is the key's own limit, set by the owner (RA (c)). A cost given twice in one event is not read (event_of),
-    so the reply fails and its cost is unknown (#5610 A1 of GPT-6.1 Terra). An attempt that failed may have reached the model, whatever had arrived of it:
+    spending is the key's own limit, set by the owner (RA (c)). Only what holds the stream's TLS between OpenRouter and
+    this program could change that cost: the network of the machine, which also adds the key, and so could spend it
+    without this program at all; no count here bounds that, only the key's limit (#5610 A1 of GPT-6.1 Terra). A cost
+    that one event gives more than once is not read (Twice), so the reply fails and its cost is unknown. An attempt that failed may have reached the model, whatever had arrived of it:
     a refusal (#5608 A1), a cut reply, a call past its end, a dropped connection."""
     got = r if r is not None else getattr(error, "partial", None) or {}
     usage = got.get("usage") or {}

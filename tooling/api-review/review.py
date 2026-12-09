@@ -2045,7 +2045,9 @@ def priced_floor(usage, price):
 def known_cost(r, price):
     """The cost of a reply read whole, taken as known only when it holds against the reply's own tokens: given, and not
     below the least those tokens could have cost (priced_floor), with at least one output token when the reply brings
-    anything the model wrote: text (blanks too), a tool call or reasoning (#5611 A2). Otherwise None, unknown, and the
+    anything the model wrote: text (blanks too), a tool call or reasoning (#5611 A2), and with at least one reasoning token,
+    when the reply says how many, when it brings reasoning, as text or as a block (#5612 A8, N4 of GPT-6.1 Terra: a reply
+    that brings reasoning and says it used no reasoning token could have its tokens priced below what it made). Otherwise None, unknown, and the
     run counts the attempt at the most it could have cost, never at what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
     no tokens, is read as wrong, whether by mistake or by a change on the way. Without price nothing can be checked, so
     no cost is known. What this cannot see is a reply whose tokens and cost were both lowered on the way, consistently:
@@ -2058,6 +2060,8 @@ def known_cost(r, price):
     floor = priced_floor(usage, price)
     if floor is None: return None
     if (r["text"] or r["calls"] or r["thinking"] or r["reasoning"]) and usage["completion_tokens"] < 1: return None
+    said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    if (r["thinking"] or r["reasoning"]) and said is not None and said < 1: return None
     # The floor is a sum of floats; a cost that misses it only by the float's own error still holds.
     return cost if cost >= floor * (1 - 1e-9) else None
 

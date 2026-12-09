@@ -3197,6 +3197,21 @@ check("in a turn, a refusal and a reply whose cost does not hold against its tok
       [spent_on([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.0}}')), TEXT_COST]),
        spent_on([priced(counted(cost=0.0001)), TEXT_COST])],
       [([None, 0.25], round(BODY_MOST + 0.25, 12), BODY_MOST), ([None], BODY_MOST, BODY_MOST)])
+DEAR_THINKING = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-3}
+def one_token(said, cost):
+    """A usage of 100 input tokens, none from the cache, and one output token, of which said were reasoning (not said: None)."""
+    return {"prompt_tokens": 100, "prompt_tokens_details": NO_CACHE, "completion_tokens": 1, "cost": cost,
+            **({} if said is None else {"completion_tokens_details": {"reasoning_tokens": said}})}
+check("a reply that brings reasoning, as a block or as text, and says it used no reasoning token has an unknown cost, so"
+      " the run counts it at the most its call could cost; a reply with no reasoning may say so, and a reply with reasoning"
+      " that says how many tokens were reasoning, or does not say, is priced as before (#5612 A8, N4 of GPT-6.1 Terra)",
+      [review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING),
+       review.known_cost(reply_of(one_token(0, 0.0002), thinking="x"), DEAR_THINKING),
+       review.known_cost(reply_of(one_token(0, 0.0002), text="hi"), DEAR_THINKING),
+       review.known_cost(reply_of(one_token(1, 0.0011), reasoning=BLOCK), DEAR_THINKING),
+       review.known_cost(reply_of(one_token(None, 0.0002), reasoning=BLOCK), DEAR_THINKING),
+       spent_or_error([{"cost": review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING)}], [0.1])],
+      [None, None, 0.0002, 0.0011, 0.0002, 0.1])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

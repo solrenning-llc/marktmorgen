@@ -3095,8 +3095,24 @@ check("the model's prices are read for the endpoints the run lets serve it, ever
       " price of a request; an endpoint the run does not name is left out",
       [tuple(map(rounded, review.prices_of(TERRA_LIKE, ["openai/flex", "openai"]))),
        tuple(map(rounded, review.prices_of(GEMINI_LIKE, ["google-ai-studio/flex", "google-ai-studio"])))],
-      [({"input": 5e-07, "cached": 2.5e-08, "output": 2.5e-06}, {"input": 2.5e-06, "output": 7.5e-06, "request": 0.0}),
-       ({"input": round(float("0.0000000416666666666667"), 18), "cached": 7.5e-08, "output": 7.5e-06}, {"input": 3e-06, "output": 1.6e-05, "request": 0.0001})])
+      [({"input": 5e-07, "cached": 2.5e-08, "output": 2.5e-06, "reasoning": 2.5e-06, "request": 0.0}, {"input": 2.5e-06, "output": 7.5e-06, "request": 0.0}),
+       ({"input": round(float("0.0000000416666666666667"), 18), "cached": 7.5e-08, "output": 7.5e-06, "reasoning": 7.5e-06, "request": 0.0},
+        {"input": 3e-06, "output": 1.6e-05, "request": 0.0001})])
+CHEAP_THINKING = listing(endpoint("p", prompt="0.000001", completion="0.0001", internal_reasoning="0.000001", request="0.01", discount=0),
+                         endpoint("q", prompt="0.000002", completion="0.0002", request="0.02", discount=0))
+check("the cheapest prices keep the output, the reasoning and the request apart: the least of each kind over the endpoints"
+      " (#5612 A1 and A2)", rounded(review.prices_of(CHEAP_THINKING, ["p", "q"])[0]),
+      {"input": 1e-06, "cached": 1e-06, "output": 0.0001, "reasoning": 1e-06, "request": 0.01})
+FLOOR_PRICE = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-6, "request": 0.01}
+check("the floor counts the cheapest price of a request, and prices the output tokens the reply says were reasoning at the"
+      " reasoning price and the others at the output price, all of them at the least of the two when it does not say: a"
+      " cost below the request's price, or ordinary output priced as reasoning, is unknown (#5612 A1, N1 of GPT-6.1 Terra;"
+      " A2, N2 of GPT-6.1 Terra)",
+      [cost_of(priced(counted(prompt_tokens=100, completion_tokens=10, cost=c)), price=FLOOR_PRICE) for c in (0.00011, 0.0112)]
+      + [cost_of(priced(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": t}, cost=c)), price=FLOOR_PRICE)
+         for t, c in ((0, 0.0101), (0, 0.0202), (100, 0.0101), (100, 0.0103))]
+      + [cost_of(priced(counted(prompt_tokens=100, completion_tokens=100, cost=0.0102)), price=FLOOR_PRICE)],
+      [(None, 0.00011), (0.0112, 0.0112), (None, 0.0101), (0.0202, 0.0202), (None, 0.0101), (0.0103, 0.0103), (0.0102, 0.0102)])
 def price_refused(lst, tags=("p",)):
     try: review.prices_of(lst, list(tags)); return "read"
     except review.PriceError as e: return str(e)
@@ -3135,12 +3151,25 @@ check("the most one call can cost: one input token for each byte of the body as 
       [most_or_error("x" * 1000, 0, 100, DEAR), most_or_error("é" * 500, 0, 100, DEAR), most_or_error("x" * 1000, 500, 100, DEAR),
        most_or_error("x", -1, 100, DEAR), most_or_error("x", 0, 0, DEAR), most_or_error("x", True, 100, DEAR)],
       [0.003, 0.003, 0.0035] + ["ValueError: carried and max_tokens are counts of tokens"] * 3)
-check("the reasoning a reply sent back can bring is bounded by the output tokens it said it used, when it said so as a"
-      " whole number no more than max_tokens, and by max_tokens otherwise",
-      [review.carried_most({"usage": u}, 100) for u in ({"completion_tokens": 50}, {}, {"completion_tokens": 101},
-                                                        {"completion_tokens": "5"}, {"completion_tokens": True}, {"completion_tokens": -1})]
-      + [review.carried_most({}, 100)],
-      [50, 100, 100, 100, 100, 100, 100])
+def reply_of(usage, **wrote):
+    """A reply read whole with this usage and what the model wrote (none by default)."""
+    return {"text": "", "calls": [], "thinking": "", "reasoning": [], "usage": usage, **wrote}
+BLOCK = [{"index": 0, "type": "reasoning.encrypted", "data": "x"}]
+def carried_or_error(r, max_tokens):
+    try: return review.carried_most(r, max_tokens, PRICE)
+    except ValueError as e: return f"ValueError: {e}"
+check("the reasoning a reply sent back can bring is bounded by the output tokens it said it used only when its cost holds"
+      " against its own tokens, and by max_tokens otherwise: no cost, counts that are not whole numbers, a cost below its"
+      " tokens, reasoning brought with no output token, more reasoning tokens than output ones, or more output tokens than"
+      " max_tokens (#5612 A3, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon); max_tokens must be a count of tokens (#5612 A4,"
+      " N2 of Gemini 4 Neon)",
+      [carried_or_error(reply_of(counted(completion_tokens=50, cost=0.25), reasoning=BLOCK), 100)]
+      + [carried_or_error(reply_of(u, reasoning=BLOCK), 100)
+         for u in (counted(completion_tokens=50), counted(completion_tokens="5", cost=0.25), counted(completion_tokens=50, cost=0.00001),
+                   counted(completion_tokens=0, cost=0.25), counted(completion_tokens=10, completion_tokens_details={"reasoning_tokens": 8000}, cost=0.25),
+                   counted(completion_tokens=101, cost=0.25))]
+      + [carried_or_error({}, 100)] + [carried_or_error(reply_of(counted(completion_tokens=50, cost=0.25)), m) for m in (0, -10, True, 10.5, None)],
+      [50] + [100] * 7 + ["ValueError: max_tokens is a count of tokens"] * 5)
 def spent_or_error(attempts, bounds):
     try: return round(review.spent(attempts, bounds), 12)
     except ValueError as e: return f"ValueError: {e}"

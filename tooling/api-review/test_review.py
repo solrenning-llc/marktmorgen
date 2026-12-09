@@ -2702,6 +2702,23 @@ def read_interrupted():
     return out, ended
 check("an interrupted reading of an error whose reply fails to close still ends the child (#5595 N2)",
       read_interrupted(), ("KeyboardInterrupt", True))
+def close_interrupted():
+    """An error whose reply's close is interrupted (a KeyboardInterrupt) before it ends the child: the child is ended
+    all the same, and the interruption goes on (#5597 A1)."""
+    url, _ = serve(drips(ERRS, then=b""))
+    real = review.Call.close
+    def interrupted(self): raise KeyboardInterrupt()
+    review.Call.close, before = interrupted, len(children)
+    try:
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        except KeyboardInterrupt: out = "KeyboardInterrupt"
+        except Exception as e: out = type(e).__name__
+    finally: review.Call.close = real
+    ended = new_child(before)
+    if len(children) > before: review.end_child(children[-1])
+    return out, ended
+check("an interrupted close of an error's reply still ends the child, and the interruption goes on (#5597 A1)",
+      close_interrupted(), ("KeyboardInterrupt", True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 review.subprocess.Popen = real_popen

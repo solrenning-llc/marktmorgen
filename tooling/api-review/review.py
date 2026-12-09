@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""The read-only copies, the diff, the read tools, the requests and the reading of the API's reply of the outside review
-by API (AGENTS.md, rule RA (c)).
+"""The read-only copies, the diff, the read tools, the requests, the reading of the API's reply and the request to the
+API of the outside review by API (AGENTS.md, rule RA (c)).
 
-For now this file holds what the reviewer is given to read and how the reply of one call to the API is read: make_trees
-writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history, no export
-attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
-list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
-parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API,
-and open_call sends one call in a child process (fetch), which ends itself at the call's deadline, and which the
+For now this file holds what the reviewer is given to read, how one call is sent to the API and how its reply is read:
+make_trees writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history,
+no export attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file,
+search and list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check
+read, and parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to
+the API. open_call sends one call in a child process (fetch), which ends itself at the call's deadline, and which the
 parent ends at its first wait, read or close after it (a stopped child, while the caller does something else, only
-then). The request to the API built for it, and the run of one reviewer (its turns, its caps and its
-record), come in the next PRs, in this same file. README.md lists what these parts guarantee and what
-they do not.
+then); open_reply sends the request to the API through it, its body written as JSON within the call's end (json_body),
+and handles the reply's status. The run of one reviewer (its turns, its caps and its record) comes in the next PRs, in
+this same file. README.md lists what these parts guarantee and what they do not.
 """
 import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -1900,10 +1900,12 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
         # A failure to close the reply never hides the status (#5595 A3); the child is then ended once more, here, so
         # an interruption while the body was read does not skip it (#5595 N11, N2)
         try: reply.close()
-        except Exception as e:
-            unclosed = e
+        except BaseException as e:
+            # an interruption while the reply closes, too, ends the child first, and then goes on (#5597 A1)
             try: end_child(reply.proc)
             except Exception: pass
+            if not isinstance(e, Exception): raise
+            unclosed = e
     note = ""
     if unclosed is not None:
         # a child that still runs is said in the error, never kept quiet (#5595 N11)

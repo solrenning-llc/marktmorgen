@@ -1963,8 +1963,10 @@ START = 2.0  # how far a child's deadline is given, where the child must reach i
 MARGIN = 0.25  # the time a loaded machine may take to schedule a process that its timer ended, and to reap it: at most
                # 5 ms measured with the machine's 4 cores run by 12 busy processes (#5590 A5)
 def on_time(start, after):
-    """Whether what started at start ended after SOON and no later than after seconds, its timer's slack and MARGIN."""
-    return SOON < time_.monotonic() - start < after + review.TIMER_SLACK + MARGIN
+    """Whether what started at start ended at after seconds: no sooner than after less the timer's slack, as the 0.3 s
+    these checks first gave had SOON, so an end that comes early is still caught with START (#5601 N1), and no later
+    than after, its timer's slack and MARGIN."""
+    return after - review.TIMER_SLACK < time_.monotonic() - start < after + review.TIMER_SLACK + MARGIN
 def serve(answer):
     """A local server for one connection: it reads the request whole (its headers and its Content-Length), keeps it,
     and runs answer(conn)."""

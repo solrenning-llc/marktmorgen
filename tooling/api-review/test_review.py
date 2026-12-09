@@ -1952,6 +1952,163 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
                       ev(id="g", choices=[{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 5}}]}}]),
                       ev(id="g", error={"code": 402, "message": "credit"}, choices=[{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "C"}}]}}]))),
       (["Transient: the text of a reasoning block is not text"] * 2, ([], [("c", "A")])))
+# The child that sends one call (fetch): it ends itself at the call's deadline, given as its last argument (RA (c)).
+# Local servers on the loopback only; no network outside this machine.
+import re as re_, signal, socket as socket_, subprocess as subprocess_, threading as threading_, time as time_
+SOON, LATE, HOLD = 0.25, 6.0, 10
+def ended(start): return SOON < time_.monotonic() - start < LATE
+def serve(answer):
+    """A local server for one connection: it reads the request whole (its headers and its Content-Length), keeps it,
+    and runs answer(conn)."""
+    srv, got = socket_.create_server(("127.0.0.1", 0)), []
+    def run():
+        conn = None
+        try:
+            conn, _ = srv.accept()
+            data = b""
+            while b"\r\n\r\n" not in data:
+                more = conn.recv(65536)
+                if not more: return
+                data += more
+            head, _, rest = data.partition(b"\r\n\r\n")
+            m = re_.search(rb"(?i)\r\ncontent-length: *([0-9]+)", head)
+            while len(rest) < (int(m.group(1)) if m else 0):
+                more = conn.recv(65536)
+                if not more: return
+                rest += more
+            got.append((head, rest))
+            answer(conn)
+        except OSError: pass
+        finally:
+            if conn: conn.close()
+            srv.close()
+    threading_.Thread(target=run, daemon=True).start()
+    return f"http://127.0.0.1:{srv.getsockname()[1]}/", got
+def sends(data): return lambda conn: conn.sendall(data)
+def drips(first, then=b"x"):
+    """Sends first, then one byte of then every 20 ms (or nothing, with no then) for HOLD seconds, and stops as soon as
+    the other end has closed, so no server holds its files after its call."""
+    def answer(conn):
+        conn.sendall(first)
+        conn.settimeout(0.02)
+        stop = time_.monotonic() + HOLD
+        while time_.monotonic() < stop:
+            if then: conn.sendall(then)
+            try:
+                if not conn.recv(65536): return
+            except socket_.timeout: pass
+    return answer
+FIRST = b'data: {"id":"g1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+SSE = FIRST + b"data: [DONE]\n\n"
+OK = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(SSE) + SSE
+def call_bytes(url, body=b"{}", length=None):
+    return (json.dumps({"url": url, "headers": [["Content-Type", "application/json"]], "proxies": {},
+                        "length": len(body) if length is None else length}).encode() + b"\n" + body)
+def child(call, deadline=None, preexec=None):
+    """Runs the child on call with its deadline (5 s from now without one): its exit code, its first line read as JSON
+    (None without one) and the rest of its output."""
+    deadline = time_.monotonic() + 5 if deadline is None else deadline
+    p = subprocess_.run(review.CHILD + [repr(deadline) if isinstance(deadline, float) else deadline], input=call,
+                        capture_output=True, timeout=60, preexec_fn=preexec)
+    first, nl, rest = p.stdout.partition(b"\n")
+    return p.returncode, json.loads(first) if nl else None, rest
+def whole(body):
+    url, got = serve(sends(OK))
+    code, head, rest = child(call_bytes(url, body))
+    return (code, head["status"], rest == SSE, got[0][0].split(b"\r\n")[0], b"\r\nContent-Type: application/json" in got[0][0],
+            got[0][1] == body)
+check("the child sends its call as a POST with its headers and its whole body, 3 MB too, writes the status, then the"
+      " whole reply, and ends with code 0", (whole(b'{"a": 1}'), whole(b"x" * 3_000_000)),
+      ((0, 200, True, b"POST / HTTP/1.1", True, True),) * 2)
+def moved():
+    url2, got2 = serve(sends(OK))
+    url, _ = serve(sends(b"HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n" % url2.encode()))
+    code, head, _ = child(call_bytes(url))
+    time_.sleep(0.3)
+    return code, head["status"], got2
+check("a 302 comes back as the reply it is, and no other server is reached", moved(), (0, 302, []))
+def refused_status():
+    body = b'{"error": {"code": 429}}'
+    url, _ = serve(sends(b"HTTP/1.1 429 Too Many\r\nContent-Length: %d\r\n\r\n" % len(body) + body))
+    code, head, rest = child(call_bytes(url))
+    return code, head["status"], head["reason"], rest
+check("an error status comes back with its reason and its body", refused_status(),
+      (0, 429, "Too Many", b'{"error": {"code": 429}}'))
+def no_server():
+    s = socket_.create_server(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    code, head, rest = child(call_bytes(f"http://127.0.0.1:{port}/"))
+    return code, head["error"].startswith("URLError: "), rest
+check("a call that reaches no server writes its error as its first line", no_server(), (0, True, b""))
+def broken():
+    url, _ = serve(sends(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%X\r\n" % len(FIRST) + FIRST + b"\r\n40\r\nabc"))
+    code, head, rest = child(call_bytes(url))
+    return code, head["status"], rest
+check("a reply the server breaks off ends the child with code 1, after what had arrived", broken(), (1, 200, FIRST + b"abc"))
+def short():
+    cut = FIRST + b"data: [DONE]"
+    url, _ = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % (len(cut) + 30) + cut))
+    code, head, rest = child(call_bytes(url))
+    return code, head["status"], rest
+check("a reply read to its end short of its Content-Length ends the child with code 3 (#5588, PREEXISTENTE)", short(),
+      (3, 200, FIRST + b"data: [DONE]"))
+def truncated():
+    url, got = serve(sends(OK))
+    code, head, rest = child(call_bytes(url, b"abc", length=10))
+    time_.sleep(0.3)
+    return code, head, rest, got
+check("a call cut short of its length is never sent", truncated(), (2, None, b"", []))
+def bad_deadline():
+    url, got = serve(sends(OK))
+    now = time_.monotonic()
+    codes = [child(call_bytes(url), d)[0] for d in
+             (now - 1, now + review.CALL_SECONDS + 100, "nan", "inf", "-inf", "x", "")]
+    time_.sleep(0.3)
+    return codes, got
+check("a child whose deadline has passed, as when it starts late, is more than CALL_SECONDS away or is no finite"
+      " number, sends nothing (#5589 A1)", bad_deadline(), ([2] * 7, []))
+def child_alone(ignored=False):
+    """The child given a deadline 0.3 s away, its call to a server that sends its headers one byte at a time: it ends
+    itself, by SIGALRM, at its deadline; ignored, it is started with SIGALRM ignored and blocked, as a parent may
+    leave it."""
+    def ignore():
+        signal.signal(signal.SIGALRM, signal.SIG_IGN)
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+    url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
+    start = time_.monotonic()
+    code = child(call_bytes(url), start + 0.3, ignore if ignored else None)[0]
+    return code, ended(start)
+check("a child ends itself at its call's end, even started with SIGALRM ignored and blocked (#5589 A2)",
+      (child_alone(), child_alone(ignored=True)), ((-signal.SIGALRM, True),) * 2)
+def never_given():
+    """The child whose parent never gives it the call, nor closes its input: it ends at its deadline all the same."""
+    start = time_.monotonic()
+    p = subprocess_.Popen(review.CHILD + [repr(start + 0.3)], stdin=subprocess_.PIPE, stdout=subprocess_.PIPE)
+    try: code = p.wait(timeout=LATE)
+    except subprocess_.TimeoutExpired: p.kill(); p.wait(); code = "running"
+    finally: p.stdin.close(); p.stdout.close()
+    return code, ended(start)
+check("a child given nothing to read ends at its deadline, its timer set before it reads (#5589 A1)", never_given(),
+      (-signal.SIGALRM, True))
+def stopped_before_setting():
+    """arm_deadline, in a process of its own, stopped 0.5 s before it first sets its timer (setitimer made slow once):
+    the timer is set again, and fires no later than TIMER_SLACK past the deadline."""
+    code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import review\n"
+            "real, calls = review.signal.setitimer, []\n"
+            "def slow(*a):\n"
+            "    calls.append(a)\n"
+            "    if len(calls) == 1: time.sleep(0.5)\n"
+            "    return real(*a)\n"
+            "review.signal.setitimer = slow\n"
+            "deadline = time.monotonic() + 1.0\n"
+            "review.arm_deadline(deadline)\n"
+            "rest = review.signal.getitimer(review.signal.ITIMER_REAL)[0]; fire = time.monotonic() + rest\n"
+            "real(review.signal.ITIMER_REAL, 0)\n"
+            "print(len(calls), fire - deadline <= review.TIMER_SLACK)\n")
+    p = subprocess_.run([sys.executable, "-I", "-c", code, os.path.dirname(os.path.abspath(review.__file__))],
+                        capture_output=True, text=True, timeout=60)
+    return p.stdout.split()
+check("a child stopped between reading the clock and setting its timer sets it again, never later than its deadline"
+      " (#5589 A2)", stopped_before_setting(), ["2", "True"])
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

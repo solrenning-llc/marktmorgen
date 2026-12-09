@@ -6,12 +6,14 @@ For now this file holds what the reviewer is given to read and how the reply of 
 writes trees/head and trees/base from each commit's tree (git ls-tree and git cat-file: no .git, no history, no export
 attributes), make_diff gives the PR's diff, Tools gives the three read tools over the copies (read_file, search and
 list_dir), full_request and conference_request make the requests, whose answers full_check and conf_check read, and
-parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API.
-Sending the call, and the run of one reviewer (its turns, its caps and its record), come in the next PRs, in this same
-file. README.md lists what these parts guarantee and what
+parse_stream reads the text, the tool calls, the reasoning and the cost of the streamed reply of one call to the API,
+and fetch is the child process that sends one call and ends itself at the call's deadline. The parent's side of the
+call (open_call), the request to the API built for it, and the run of one reviewer (its turns, its caps and its
+record), come in the next PRs, in this same file. README.md lists what these parts guarantee and what
 they do not.
 """
-import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, subprocess, tempfile, threading
+import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, shutil, signal, subprocess, sys, tempfile, threading, time
+import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
 DECODE_BYTES = 64 << 10      # every line is checked and decoded this many bytes at a time (at most 1 MiB as text)
@@ -1540,3 +1542,81 @@ def tool_call_piece(tc, st):
     if cid and not slot["id"]: count(st, len(cid)); slot["id"] = cid; by_id[cid] = key
     if name: count(st, len(name)); slot["name"].append(name)
     if args: count(st, len(args)); slot["args"].append(args)
+
+
+# 5. The child that sends one call to the API (RA (c)): it ends itself at the call's deadline, by the system's timer, so
+# no wait on the network (the lookup, the connect, a proxy's tunnel, TLS, a send or a read) can outlast it, even with
+# its parent gone. The parent's side (open_call), which also ends the child at the deadline, comes in the next PR.
+CALL_SECONDS = 1800              # the longest one call may take, from its start to the last read of its reply
+MAX_CALL_BYTES = 64 << 20        # one call as it is given to the child: its line of URL and headers, and its body
+TIMER_SLACK = 0.05               # how far past its deadline the child's timer may be set: the timer's own rounding
+CHILD = [sys.executable, "-I", os.path.abspath(__file__), "fetch"]   # the child: this file, isolated from the user's
+# environment of Python; the call's deadline follows as its last argument
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed: on another connection the call would start again past what was checked of it, and a
+    301, 302 or 303 would also send the call as a GET without its body (#5584 A1 and A11). Its 3xx comes back as the
+    reply it is. Its Location is never read, so one that cannot be parsed raises nothing of its own (#5579 A2)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+    def http_error_302(self, req, fp, code, msg, headers): return None
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def arm_deadline(deadline):
+    """Sets the system's timer (SIGALRM, its default action restored and the signal unblocked first, whatever the parent
+    left) to end this process at deadline, a time.monotonic (the system's clock, which every process reads alike), or
+    ends it with code 2 if the deadline is no finite number, has passed or is more than CALL_SECONDS away. The timer
+    counts real time, a stop of the process included. After setting it, the time it has left is read before the clock,
+    so that their sum is never earlier than the instant it fires; if that sum is past the deadline (the process was
+    stopped between reading the clock and setting the timer), the timer is set again from the clock read anew. So it
+    never fires more than TIMER_SLACK past the deadline, wherever the process is stopped (#5589 A2)."""
+    if type(deadline) not in (int, float) or not math.isfinite(deadline): raise SystemExit(2)
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+    while True:
+        left = deadline - time.monotonic()
+        if not 0 < left <= CALL_SECONDS: raise SystemExit(2)
+        signal.setitimer(signal.ITIMER_REAL, left)
+        rest = signal.getitimer(signal.ITIMER_REAL)[0]
+        if time.monotonic() + rest <= deadline + TIMER_SLACK: return
+
+
+def fetch(deadline, stdin, stdout):
+    """The child's side of one call (python3 -I review.py fetch <deadline>): it first sets its timer to end it at the
+    deadline (arm_deadline), before it reads anything, so nothing it waits on, the call it is given and the lookup of
+    the address included, outlasts the call, even with its parent gone, stopped or not reading (#5589 A1 and A2). Then
+    it reads the call from stdin, a line of JSON with the URL, the headers, the proxies (null: the environment's) and
+    the body's length, then the body, and sends it as a POST that follows no redirect. It writes to stdout a line of
+    JSON with the reply's status, reason and headers (an error status included), or with the error that kept the call
+    from any reply, and then the reply's body as it arrives, flushed at each read. A call cut short of its length is
+    never sent. A reply read to its end short of its Content-Length ends the child with code 3, and a connection that
+    breaks mid-reply with code 1 (#5588, GPT-6.1 Terra and Gemini 4 Neon, PREEXISTENTE): only code 0 ends a reply."""
+    try: deadline = float(deadline)
+    except ValueError: raise SystemExit(2) from None
+    arm_deadline(deadline)
+    raw = stdin.read(MAX_CALL_BYTES + 1)
+    line, _, body = raw.partition(b"\n")
+    meta = json.loads(line)
+    if len(raw) > MAX_CALL_BYTES or len(body) != meta["length"]: raise SystemExit(2)
+    handlers = [NoRedirect]
+    if meta["proxies"] is not None: handlers.append(urllib.request.ProxyHandler(meta["proxies"]))
+    req = urllib.request.Request(meta["url"], data=body, method="POST")
+    for k, v in meta["headers"]: req.add_header(k, v)
+    try: reply = urllib.request.build_opener(*handlers).open(req, timeout=CALL_SECONDS)
+    except urllib.error.HTTPError as e: reply = e
+    except Exception as e:
+        stdout.write(json.dumps({"error": f"{type(e).__name__}: {str(e)[:500]}"}).encode() + b"\n")
+        stdout.flush()
+        return
+    head = {"status": reply.getcode(), "reason": str(reply.reason)[:500], "headers": [[k, v] for k, v in reply.headers.items()]}
+    stdout.write(json.dumps(head).encode() + b"\n")
+    stdout.flush()
+    while chunk := reply.read1(READ_BYTES):
+        stdout.write(chunk)
+        stdout.flush()
+    if getattr(reply, "length", None): raise SystemExit(3)   # read to its end short of its Content-Length
+
+
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
+    fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)

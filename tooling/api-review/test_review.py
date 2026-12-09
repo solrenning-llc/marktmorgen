@@ -2780,10 +2780,11 @@ check("a comma before a brace is not JSON: the object ends there, as cut, and wh
       " Gemini 4 Neon)", (refusal(b'{"id":"g1","usage":{"cost":0.25},"usage":{"tokens":1,}}'),
       [review.whole_members(s) for s in ('{"b":1,}', '{"a":{"b":1,},"id":"g1"}')]),
       (("Transient", 429, "g1", 0.25, True), [{"b": 1}, {"a": {"b": 1}}]))
-check("a bare word in a refusal's message is no name of the model: a refusal for a rate limit that says usage, read"
-      " whole, did not reach it (#5606 A1 of GPT-6.1 Terra)",
-      refusal(b'{"error":{"message":"Rate limit: usage exceeded, generation cost too high"}}'),
-      ("Transient", 429, None, None, False))
+check("a refusal whose message says a cost or a usage as a word, in any case, may have reached the model, its cost"
+      " unknown; a word of neither, or a part of another word, does not (#5606 A1 of GPT-6.1 Terra)",
+      [refusal(b)[4] for b in (b'{"error":{"message":"generation cost: $0.25"}}', b'{"error":{"message":"USAGE limit"}}',
+                               b'{"error":{"message":"Costs apply"}}', b'{"error":{"message":"Rate limit exceeded"}}',
+                               b'{"error":{"message":"no accost or misusage"}}')], [True, True, True, False, False])
 check("a refusal whose body names an ID, a usage, a cost or choices with an escaped name, at any depth, or that cannot"
       " be read and escapes a character, may have reached the model (#5603 N2 of GPT-6.1 Terra)",
       [refusal(b)[4] for b in (b'{"\\u0063ost":0.25}', b'{"error":{"meta":{"\\u0069d":null}}}', b'{"\\u0063hoices":[]}',

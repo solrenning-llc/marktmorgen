@@ -1940,6 +1940,7 @@ def error_text(body, whole):
 
 MODEL_NAMES = ("id", "usage", "cost", "choices")
 ERROR_KEYS = tuple(b'"%s"' % k.encode() for k in MODEL_NAMES)
+ERROR_WORDS = re.compile(rb"(?i)\b(cost|usage)")   # a word of a body that may report what was paid (#5606 A1)
 JSON_SPACE = re.compile(r"[ \t\n\r]*")
 JSON_AFTER_VALUE = (" ", "\t", "\n", "\r", ",", "}")
 JSON = json.JSONDecoder(parse_constant=not_json, parse_float=exact_float)
@@ -2006,15 +2007,17 @@ def error_trace(body, whole):
     for its ID and its cost yet: a later PR reads it. The call may have reached the model, and so its refusal is never
     taken as free, when its body was not read whole (cut at ERROR_BYTES, or its reading failed), whatever it starts
     with, since what was not read may give a cost; when the body names an ID, a usage, a cost or choices as a JSON name
-    is written, in quotes, anywhere in it, a message's text too (ERROR_KEYS, #5603 N12 of GPT-6.1 Terra): a bare word
-    does not, since a refusal for a rate limit says "usage" (#5606 A1); or once read, at any depth, an escaped name too
+    is written, in quotes, anywhere in it, a message's text too (ERROR_KEYS, #5603 N12 of GPT-6.1 Terra); when it says
+    a cost or a usage as a word, in any case, also in a message's text, as "generation cost: $0.25" (ERROR_WORDS, #5606
+    A1 of GPT-6.1 Terra): a refusal for a rate limit that says "usage" is then also one whose cost is unknown, never
+    zero, since a word cannot tell the two apart; or once read, at any depth, an escaped name too
     (names_model, #5603 N2); when it cannot be read whole and escapes a character, which may hide such a name; and when
     it is not all UTF-8 (#5603 N8 of GPT-6.1 Terra, N1 and N3 of Gemini 4 Neon). The cost is the usage's (usage.cost),
     as in a reply: any other field said to be a cost is not taken, and the call stays one that may have reached the
     model, so its cost is unknown, never zero (#5606 A3). Its cost, when it gives one, is the least that was paid
     (#5600 A1, and A10 and N2 of Gemini 4 Neon's conference there)."""
     text, utf8 = error_text(body, whole)
-    trace, st = {"gen": None, "usage": {}, "reached": not whole or not utf8 or any(k in body for k in ERROR_KEYS)}, new_state()
+    trace, st = {"gen": None, "usage": {}, "reached": not whole or not utf8 or any(k in body for k in ERROR_KEYS) or bool(ERROR_WORDS.search(body))}, new_state()
     try: d = event_of(text)
     except Transient:
         if "\\u" in text: trace["reached"] = True

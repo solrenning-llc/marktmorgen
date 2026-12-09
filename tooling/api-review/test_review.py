@@ -2759,6 +2759,20 @@ check("a refusal whose body was not read whole may have reached the model, whate
 check("a cost read from a refusal's body cut at ERROR_BYTES is kept, and the call may have reached the model",
       refusal(b'data: {"id":"g1","usage":{"cost":0.25}}\n\n' + b": " + b"x" * review.ERROR_BYTES),
       ("Transient", 429, "g1", 0.25, True))
+CUT_AT = b'{"id":"g1","pad":"' + b"x" * (597 - len(b'{"id":"g1","pad":"') - len(b'","usage":{"cost":')) + b'","usage":{"cost":0.25}}'
+check("a JSON body cut at ERROR_BYTES keeps the members that arrived whole, the ID and the cost before the cut; a usage"
+      " cut short, its cost 0.2 of 0.25, is not taken (#5603 N1 of GPT-6.1 Terra)",
+      (refusal(b'{"id":"g1","usage":{"cost":0.25},"error":{"message":"' + b"x" * 700 + b'"}}'),
+       refusal(b'data: {"id":"g1","usage":{"cost":0.25},"error":{"message":"' + b"x" * 700 + b'"}}\n\n'), refusal(CUT_AT)),
+      (("Transient", 429, "g1", 0.25, True), ("Transient", 429, "g1", 0.25, True), ("Transient", 429, "g1", None, True)))
+check("a refusal whose body names an ID, a usage, a cost or choices with an escaped name, at any depth, or that cannot"
+      " be read and escapes a character, may have reached the model (#5603 N2 of GPT-6.1 Terra)",
+      [refusal(b)[4] for b in (b'{"\\u0063ost":0.25}', b'{"error":{"meta":{"\\u0069d":null}}}', b'{"\\u0063hoices":[]}',
+                               b'{"\\u0075sage":{}}', b'data: {"x":[{"\\u0069d":1}]}\n\n', b'{"\\u0063ost":', b"D\xe9sol\xe9")],
+      [True] * 7)
+check("a refusal's event stream ends at its [DONE]: an event after it changes neither the ID nor the cost (#5603 N3 of"
+      " GPT-6.1 Terra)", refusal(b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: [DONE]\n\ndata: {"id":"g2","usage":{"cost":0}}\n\n'),
+      ("Transient", 429, "g1", 0.25, True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 review.subprocess.Popen = real_popen

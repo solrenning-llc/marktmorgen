@@ -1934,18 +1934,25 @@ class BodyReply:
 def error_events(body):
     """The data of each event of an error's own body read as an event stream, as read_stream reads a reply: a line ends
     with "\r\n", "\n" or "\r" (stream_lines), the values of an event's data fields are joined with "\n", and an event
-    ends at an empty line or where the body ends. An event with a line that is not UTF-8 is not read; other fields and
+    ends at an empty line or where the body ends. The event whose data is [DONE] ends the stream: nothing after it is
+    read, as in a reply (#5603 N3 of GPT-6.1 Terra). An event with a line that is not UTF-8 is not read; other fields and
     comments are skipped. A body with no data field has no event."""
-    datas, values, spoiled, first = [], [], False, True
+    datas, values, spoiled, first, done = [], [], False, True, False
     def end():
-        nonlocal values, spoiled
-        if values and not spoiled: datas.append("\n".join(values))
+        nonlocal values, spoiled, done
+        if values and not spoiled:
+            data = "\n".join(values)
+            if is_done(data): done = True
+            else: datas.append(data)
         values, spoiled = [], False
     try:
         for raw in stream_lines(BodyReply(body)):
             line, first = stream_text(raw, first), False
             if isinstance(line, Transient): spoiled = True; continue
-            if line == "": end(); continue
+            if line == "":
+                end()
+                if done: return datas
+                continue
             f = field_of(line)
             if f is not None and f[0] == "data": values.append(f[1])
     except Transient: pass
@@ -1953,22 +1960,71 @@ def error_events(body):
     return datas
 
 
-ERROR_KEYS = (b'"id"', b'"usage"', b'"cost"', b'"choices"')
+MODEL_NAMES = ("id", "usage", "cost", "choices")
+ERROR_KEYS = tuple(b'"%s"' % k.encode() for k in MODEL_NAMES)
+JSON_SPACE = re.compile(r"[ \t\n\r]*")
+
+
+def names_model(v):
+    """Whether a JSON value has, as a key at any depth, an ID, a usage, a cost or choices, whatever its value and however
+    its name was written (an escaped name too, once read: #5603 N2 of GPT-6.1 Terra)."""
+    if isinstance(v, dict): return any(k in MODEL_NAMES for k in v) or any(names_model(x) for x in v.values())
+    if isinstance(v, list): return any(names_model(x) for x in v)
+    return False
+
+
+def text_of(data):
+    """data as text: bytes read as UTF-8, a character cut at their very end left out; None when they are not UTF-8."""
+    if isinstance(data, str): return data
+    try: return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        if e.end == len(data) and "unexpected end" in e.reason: return data[:e.start].decode("utf-8", "strict")
+        return None
+
+
+def whole_members(text):
+    """The members of a JSON object that arrived whole, when the object itself cannot be read (cut at ERROR_BYTES, or
+    followed by something else): each key and its value read as JSON (raw_decode), in order, up to the first that cannot
+    be. A member counts only once the comma or the brace after its value has come, so a number cut short (0.2 of 0.25)
+    is never taken (#5603 N1 of GPT-6.1 Terra). A text that does not begin with an object has none."""
+    dec = json.JSONDecoder(parse_constant=not_json, parse_float=exact_float)
+    out, i = {}, JSON_SPACE.match(text).end()
+    if text[i:i + 1] != "{": return out
+    i = JSON_SPACE.match(text, i + 1).end()
+    try:
+        while text[i:i + 1] == '"':
+            k, i = dec.raw_decode(text, i)
+            i = JSON_SPACE.match(text, i).end()
+            if text[i:i + 1] != ":": break
+            v, i = dec.raw_decode(text, JSON_SPACE.match(text, i + 1).end())
+            i = JSON_SPACE.match(text, i).end()
+            if text[i:i + 1] not in (",", "}"): break
+            out[k] = v
+            if text[i] == "}": break
+            i = JSON_SPACE.match(text, i + 1).end()
+    except (ValueError, RecursionError, Transient): pass
+    return out
 
 
 def error_trace(body, whole):
     """What an error's own body says of the model, as a reply's partial: its generation ID and its cost (salvage), and
     whether the call may have reached the model (reached). The body is read as an event stream when it has data fields
     (error_events), each event for its ID and its cost alone, and otherwise as one JSON object, whether or not it was read
-    whole. A body that was not read whole (cut at ERROR_BYTES, or its reading failed) is taken as from a call the model
-    may have served, whatever it starts with, since what was not read may give a cost; so is a body that names an ID, a
-    usage, a cost or choices, or brings one. Such a refusal is never taken as free, and its cost, when it gives one,
-    is the least that was paid (#5600 A1, and A10 and N2 of Gemini 4 Neon's conference there)."""
+    whole; an event or a body that cannot be read whole gives the members that arrived whole (whole_members), so a cost
+    that came before the cut is kept (#5603 N1). The call may have reached the model, and so its refusal is never taken
+    as free, when its body was not read whole (cut at ERROR_BYTES, or its reading failed), whatever it starts with, since
+    what was not read may give a cost; when the body names an ID, a usage, a cost or choices, as written (ERROR_KEYS) or
+    once read, escaped names too (names_model, #5603 N2); and when a piece of it that cannot be read is not UTF-8 or
+    escapes a character, which may hide such a name. Its cost, when it gives one, is the least that was paid (#5600 A1,
+    and A10 and N2 of Gemini 4 Neon's conference there)."""
     trace, st = {"gen": None, "usage": {}, "reached": not whole or any(k in body for k in ERROR_KEYS)}, new_state()
     for data in (error_events(body) or [body]):
         try: d = event_of(data)
-        except Transient: continue
-        trace["reached"] = trace["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+        except Transient:
+            text = text_of(data)
+            if text is None or "\\u" in text: trace["reached"] = True
+            d = whole_members(text) if text is not None else {}
+        trace["reached"] = trace["reached"] or names_model(d)
         salvage(d, trace, st)
     return trace
 

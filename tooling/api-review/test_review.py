@@ -2816,9 +2816,11 @@ def serve_many(answers):
 def sse_ok(events):
     """A 200 reply carrying events, an event stream whole."""
     return sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(events) + events)
-TEXT_COST = sse_ok(COST)
-EMPTY_COST = sse_ok(b'data: {"id":"g2","usage":{"cost":0.01},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
-EMPTY_LENGTH = sse_ok(b'data: {"id":"g2","usage":{"cost":0.01},"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')
+PRICE = {"input": 1e-7, "output": 1e-6}   # dollars per token, the cheapest of each: 1,000 in and 100 out cost at least $0.0002
+COST_PRICED = b'data: {"id":"g1","usage":{"prompt_tokens":1000,"completion_tokens":100,"cost":0.25},"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+TEXT_COST = sse_ok(COST_PRICED)
+EMPTY_COST = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"completion_tokens":0,"cost":0.01},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+EMPTY_LENGTH = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"completion_tokens":0,"cost":0.01},"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')
 TEXT_NO_COST = sse_ok(SSE)
 CUT_PART = b'data: {"id":"g3","usage":{"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'
 CUT_WITH_COST = sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n" + CUT_PART)
@@ -2832,7 +2834,7 @@ def turn(answers, body={"model": "m", "stream": True}, next_body=None):
     waits, attempts, sent = [], [], []
     def give(seen):
         sent.append((next_body or (lambda seen: body))(seen)); return sent[-1]
-    try: r = review.call_model(give, attempts, sleep=waits.append, url=url, proxies={}); out = ("reply", r["text"])
+    try: r = review.call_model(give, attempts, PRICE, sleep=waits.append, url=url, proxies={}); out = ("reply", r["text"])
     except review.Stopped as e: out = ("Stopped", str(e))
     rows = [(a["outcome"], a["status"], a["gen"], a["cost"], a["cost_seen"]) for a in attempts]
     time_.sleep(0.2)   # a request the server took after the turn would show here
@@ -2888,11 +2890,49 @@ check("a name given more than once refuses only the field that carries it: an er
         [('Permanent: API error in the stream: {"code": 401, "message": "no"}', None, "g6", None, 0.02)], [], True),
        (("reply", "hi"), [('Transient: the reply gives the name "a" more than once', None, "g8", None, 0.01),
                           ("reply", None, "g1", 0.25, 0.25)], [15], True)))
+def priced(usage, text=b'"hi"'):
+    """A 200 reply whose one event brings text (by default) and this usage."""
+    return sse_ok(b'data: {"id":"g10","usage":' + json.dumps(usage).encode() + b',"choices":[{"delta":{"content":' + text
+                  + b'},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+def cost_of(answer, price=PRICE):
+    """The cost and the cost seen recorded for the one attempt of a turn on answer, with price."""
+    url, _ = serve_many([answer])
+    attempts = []
+    try: review.call_model(lambda s: {"model": "m"}, attempts, price, sleep=lambda s: None, url=url, proxies={})
+    except review.Stopped: pass
+    return attempts[0]["cost"], attempts[0]["cost_seen"]
+check("a reply's cost is known only when it holds against the reply's own tokens at the model's cheapest price: a cost of"
+      " zero, or below what its tokens cost, a cost with no token counts or with counts that are not whole numbers, zero or"
+      " more, text with no output token, and any cost when no price is given are unknown, the claim kept as the cost seen;"
+      " a cost at its tokens' least cost, or above it, is known (#5610 N1 of GPT-6.1 Terra)",
+      [cost_of(priced(u)) for u in ({"prompt_tokens": 1000, "completion_tokens": 100, "cost": 0},
+                                    {"prompt_tokens": 1000, "completion_tokens": 100, "cost": 0.0001},
+                                    {"cost": 0.25}, {"prompt_tokens": 1000, "cost": 0.25},
+                                    {"prompt_tokens": "1000", "completion_tokens": 100, "cost": 0.25},
+                                    {"prompt_tokens": 1000.0, "completion_tokens": 100, "cost": 0.25},
+                                    {"prompt_tokens": True, "completion_tokens": 100, "cost": 0.25},
+                                    {"prompt_tokens": -1, "completion_tokens": 100, "cost": 0.25},
+                                    {"prompt_tokens": 1000, "completion_tokens": 0, "cost": 0.25})]
+      + [cost_of(priced({"prompt_tokens": 1000, "completion_tokens": 100, "cost": 0.25}), price=None)]
+      + [cost_of(priced({"prompt_tokens": 1000, "completion_tokens": 100, "cost": c})) for c in (0.0002, 0.25)],
+      [(None, 0), (None, 0.0001)] + [(None, 0.25)] * 8 + [(0.0002, 0.0002), (0.25, 0.25)])
+ERROR_TWICE_THEN_401 = sse_ok(b'data: {"id":"g11","error":null,"error":null,"choices":[{"delta":{"content":"h"}}]}\n\n'
+                              b'data: {"id":"g11","usage":{"cost":0.02},"error":{"code":401,"message":"no"}}\n\ndata: [DONE]\n\n')
+ERROR_TWICE = sse_ok(b'data: {"id":"g12","usage":{"prompt_tokens":10,"completion_tokens":1,"cost":0.01},"error":{"code":401},'
+                     b'"error":null,"choices":[{"delta":{"content":"h"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+check("an error that one event gives more than once fails the reading of its event, never takes the place of the first"
+      " error event: a later 401 still stops the turn at once, with its ID and its cost seen, and a reply with no other"
+      " error is tried again, its cost unknown (#5610 N15 of GPT-6.1 Terra)",
+      (turn([ERROR_TWICE_THEN_401]), turn([ERROR_TWICE, TEXT_COST])),
+      ((("Stopped", 'Permanent: API error in the stream: {"code": 401, "message": "no"}'),
+        [('Permanent: API error in the stream: {"code": 401, "message": "no"}', None, "g11", None, 0.02)], [], True),
+       (("reply", "hi"), [("Transient: the reply gives its error more than once", None, "g12", None, 0.01),
+                          ("reply", None, "g1", 0.25, 0.25)], [15], True)))
 def reached(answers):
     """Whether each attempt of a turn on answers may have reached the model."""
     url, _ = serve_many(answers)
     attempts = []
-    try: review.call_model(lambda s: {"model": "m"}, attempts, sleep=lambda s: None, url=url, proxies={})
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={})
     except review.Stopped: pass
     return [a["reached"] for a in attempts]
 check("a refusal whose own body gives an ID and a cost keeps them as the ID and the cost seen, its cost unknown, and may"
@@ -2935,7 +2975,7 @@ def turn_with(patch, answers, cls=None):
     real, attempts = getattr(owner, name), []
     setattr(owner, name, patch(real))
     try:
-        try: review.call_model(lambda seen: {"model": "m"}, attempts, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "returned"
         except KeyboardInterrupt: out = "KeyboardInterrupt"
         except review.Stopped as e: out = str(e)
     finally: setattr(owner, name, real)
@@ -2967,7 +3007,7 @@ check("an interruption after the reply was returned, before it was read, ends it
       " open, and lets go of its output: the attempt is recorded as interrupted (#5610 A2 of GPT-6.1 Terra)",
       turn_with(open_reply, [drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST, then=b"")]),
       ("KeyboardInterrupt", [INTERRUPTED], True))
-OPEN_AFTER_DONE = drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST, then=b"")
+OPEN_AFTER_DONE = drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST_PRICED, then=b"")
 def interrupted_close(real):
     def close(self): raise KeyboardInterrupt()
     return close

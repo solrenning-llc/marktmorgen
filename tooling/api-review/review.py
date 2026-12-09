@@ -1246,6 +1246,12 @@ def read_stream(reply, r):
         nonlocal first, failed
         r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
         err = d.get("error")
+        if isinstance(err, Twice):
+            # An error given more than once is no error the reply can be said to send: which one is meant cannot be
+            # told. It fails the reading of its event, as any field that cannot be read does, and never takes the place
+            # of the first error event, so a later error event that can be read still decides (#5610 N15 of GPT-6.1 Terra).
+            if not quiet: first = first or Transient("the reply gives its error more than once")
+            err = None
         try: (read_line if not failed and (err is not None or not first) else salvage)(d, r, st)
         except Transient as e:
             if err is None and not quiet: first = first or e
@@ -1998,29 +2004,54 @@ class Stopped(Exception):
     attempt failed."""
 
 
-def attempt_of(r, error):
+def priced_floor(usage, price):
+    """The least the call could have cost, from the tokens the reply says it used, each at the cheapest price the model
+    bills it (price: dollars per token, "input" the cheapest of an input token, a cached one included, "output" of an
+    output token, reasoning included), or None when the reply does not give both counts as whole numbers, zero or more."""
+    counts = [usage.get("prompt_tokens"), usage.get("completion_tokens")]
+    if not all(type(n) is int and n >= 0 for n in counts): return None
+    return counts[0] * price["input"] + counts[1] * price["output"]
+
+
+def known_cost(r, price):
+    """The cost of a reply read whole, taken as known only when it holds against the reply's own tokens: given, and not
+    below the least those tokens could have cost (priced_floor), with at least one output token when the reply brings
+    text or a tool call. Otherwise None, unknown, and the run counts the attempt at the most it could have cost, never at
+    what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
+    no tokens, is read as wrong, whether by mistake or by a change on the way. Without price nothing can be checked, so
+    no cost is known. What this cannot see is a reply whose tokens and cost were both lowered on the way, consistently:
+    only what holds the stream's TLS between OpenRouter and this program could do that, and it holds the key's header
+    too, so it could spend the key without this program at all; only the key's own limit, set by the owner, bounds that
+    (RA (c))."""
+    usage = r.get("usage") or {}
+    cost = usage.get("cost")
+    if cost is None or price is None: return None
+    floor = priced_floor(usage, price)
+    if floor is None: return None
+    if (r["text"].strip() or r["calls"]) and usage["completion_tokens"] < 1: return None
+    # The floor is a sum of floats; a cost that misses it only by the float's own error still holds.
+    return cost if cost >= floor * (1 - 1e-9) else None
+
+
+def attempt_of(r, error, price=None):
     """An attempt's record, from the reply read whole (r) or from the error it ended with and what had arrived of it (the
-    error's own partial). The cost is known only from a reply read whole that gives it; otherwise it is None, unknown,
-    never zero, and cost_seen keeps what had arrived of it, a claim of the reply or of the refusal's own body, not a
-    proof of what was paid (#5609 A1). The cost of a reply read whole is OpenRouter's own account of the charge, which it
-    adds to the usage of the reply it streams, with a 200, once a provider accepted the request ("The total amount charged
-    to your account", in its usage accounting): no other account of it reaches this program, and the hard bound on the
-    spending is the key's own limit, set by the owner (RA (c)). Only what holds the stream's TLS between OpenRouter and
-    this program could change that cost: the network of the machine, which also adds the key, and so could spend it
-    without this program at all; no count here bounds that, only the key's limit (#5610 A1 of GPT-6.1 Terra). A cost
-    that one event gives more than once is not read (Twice), so the reply fails and its cost is unknown. An attempt that failed may have reached the model, whatever had arrived of it:
-    a refusal (#5608 A1), a cut reply, a call past its end, a dropped connection."""
+    error's own partial). The cost is known only from a reply read whole whose cost holds against its own tokens
+    (known_cost); otherwise it is None, unknown, never zero, and cost_seen keeps what had arrived of it, a claim of the
+    reply or of the refusal's own body, not a proof of what was paid (#5609 A1, #5610 N1 of GPT-6.1 Terra). A cost that
+    one event gives more than once is not read (Twice), so the reply fails and its cost is unknown. An attempt that failed
+    may have reached the model, whatever had arrived of it: a refusal (#5608 A1), a cut reply, a call past its end, a
+    dropped connection."""
     got = r if r is not None else getattr(error, "partial", None) or {}
     usage = got.get("usage") or {}
     if error is None: outcome = "reply" if (r["text"].strip() or r["calls"]) else "empty"
     else: outcome = safe_text(f"{type(error).__name__}: {error}")
     return {"outcome": outcome, "status": getattr(error, "status", None), "gen": got.get("gen"),
-            "cost": usage.get("cost") if error is None else None, "cost_seen": usage.get("cost"),
+            "cost": known_cost(r, price) if error is None else None, "cost_seen": usage.get("cost"),
             "served": got.get("served"), "provider": got.get("provider"), "finish": got.get("finish"),
             "reached": bool(got.get("reached")) if error is None else True}
 
 
-def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None):
+def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):
     """One turn of a review: a body sent to the API (open_reply) and its reply read (parse_stream). Returns the reply, as
     parse_stream gives it, once it brings text or a tool call.
 
@@ -2029,7 +2060,9 @@ def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None)
     body (a limit notice) and may stop the turn by raising, before anything is sent. call_model itself checks no cap.
     The run counts an attempt whose cost is None at the most that call could have cost, never at zero: call_model tries
     again an attempt whose cost is unknown, and only the run's check, before the next one, keeps the spending under its
-    cap.
+    cap. price is the model's cheapest price per token, input and output (priced_floor), which the run takes from the
+    model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
+    (known_cost); with price None no cost is known (#5610 N1 of GPT-6.1 Terra).
 
     Each attempt is appended to attempts as it is sent, as "interrupted", its cost unknown, and completed as it ends
     (attempt_of): how it ended ("reply", "empty" or the error), the refusal's status, the generation ID, the cost, the
@@ -2054,7 +2087,7 @@ def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None)
                              "served": None, "provider": None, "finish": None, "reached": True})
             try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own))
             except (Permanent, Transient, TimeoutError) as e: error = e
-            attempts[-1] = attempt_of(r, error)
+            attempts[-1] = attempt_of(r, error, price)
         finally:
             for proc in own:
                 try: end_child(proc)   # it always lets go of the child's pipes; a failure here hides nothing of the attempt

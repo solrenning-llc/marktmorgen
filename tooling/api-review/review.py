@@ -970,7 +970,8 @@ def parse_stream(reply):
     cost alone, up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
     the reading goes on after it in the same way, so a cost sent after it is kept. reached says whether the model was
     reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
-    and the reply is closed (when it can be) however the reading ends."""
+    and the reply is closed (when it can be) however the reading ends. A reply read past its call's end (a Call gone
+    late) is never whole, even with its [DONE]: it fails as a cut, with what had arrived (#5591 A2)."""
     r = {"text": "", "calls": [], "reasoning": [], "thinking": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
     try:
         read_stream(reply, r)
@@ -1220,8 +1221,12 @@ def read_stream(reply, r):
         if err is not None: failed = failed or api_error(err)
 
     def finish():
-        """The [DONE]: the reply ends, with the first error event's error or else the first failure, if there was one."""
+        """The [DONE]: the reply ends, with the first error event's error or else the first failure, if there was one. A
+        [DONE] read past the call's end (a reply gone late, Call.go_late) is no end of the reply: it fails as a cut, with
+        what had arrived, the cost included (#5591 A2)."""
         if failed or first: raise failed or first
+        if getattr(reply, "late", False) is True:
+            raise Transient("the reply could not be read: TimeoutError: the call passed its deadline")
 
     def gathered():
         """The data of the event gathered so far, its values joined with "\n"."""
@@ -1655,32 +1660,51 @@ def child_ended(proc, end):
 
 class Call:
     """The reply of one call, read from its child: status, reason and headers (a list of pairs), and read1 and close,
-    as parse_stream reads it. Each read waits at most until the call's end, which ends the child: a reading cut by the
-    deadline fails with TimeoutError, and an end of the reply is the child's own end, with code 0."""
+    as parse_stream reads it. Each read waits at most until the call's end, and the clock is read again after each wait,
+    before anything is given (#5591 A1). An end of the reply is the child's own end, with code 0. At the call's end,
+    the reply goes late (go_late): its child is ended, and what it had already written is still given, so the
+    identifier and the cost it carries are kept (#5591 A2), but nothing read from then on ends the reply: a [DONE] read
+    late fails as a cut (parse_stream), and once that is all read, the next read fails with TimeoutError (#5589 A1)."""
     def __init__(self, proc, end, kept, head):
-        self.proc, self.end, self.kept, self.done = proc, end, kept, False
+        self.proc, self.end, self.kept, self.done, self.late = proc, end, bytes(kept), False, False
         self.status, self.reason, self.headers = head["status"], head["reason"], head["headers"]
+    def go_late(self):
+        """The call's end has passed: the child is ended, then what it had written and not yet been read (at most a
+        pipe's buffer, since the child is gone) is kept to be given."""
+        if self.late: return
+        self.late = True
+        try:
+            if self.proc.poll() is None: self.proc.kill()
+            self.proc.wait()
+            out = self.proc.stdout
+            if out is not None and not out.closed:
+                while chunk := os.read(out.fileno(), READ_BYTES): self.kept += chunk
+        finally:
+            end_child(self.proc)
+            self.done = True
     def read1(self, n=-1):
         n = READ_BYTES if n is None or n <= 0 else n
-        try: time_left(self.end)   # past the end, nothing more is given, not even what had already arrived (#5589 A1)
-        except BaseException:
-            end_child(self.proc)
-            raise
-        if self.kept:
-            out, self.kept = self.kept[:n], self.kept[n:]
-            return out
-        if self.done: return b""
-        fd = self.proc.stdout.fileno()
         try:
-            wait_on(fd, self.end)
-            chunk = os.read(fd, n)
-            if not chunk:
-                child_ended(self.proc, self.end)
+            while True:
+                if not self.late and time.monotonic() >= self.end: self.go_late()
+                if self.kept:
+                    out, self.kept = self.kept[:n], self.kept[n:]
+                    return out
+                if self.late: raise TimeoutError("the call passed its deadline")
+                if self.done: return b""
+                fd = self.proc.stdout.fileno()
+                try: wait_on(fd, self.end)
+                except TimeoutError: continue   # the end: the reply goes late, above
+                chunk = os.read(fd, n)
+                if chunk:
+                    self.kept = chunk   # given above, once the clock has been read again after the wait
+                    continue
+                try: child_ended(self.proc, self.end)
+                except TimeoutError: continue
                 self.done = True
         except BaseException:
             end_child(self.proc)
             raise
-        return chunk
     def close(self):
         end_child(self.proc)
 
@@ -1690,8 +1714,10 @@ def open_call(url, headers, body, end=None, proxies=None):
     Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, but
     never later than CALL_SECONDS from now, the most one call may take, which is also its end without one; an end of 0
     is an end. An end already past fails it at once, with no child. Each wait (to give the child the call, and for the
-    reply) waits only until the end, which ends the child, and the call fails with TimeoutError; a read of the reply
-    past the end fails so too, even of what had already arrived. The child is given the same end, as its last
+    reply) waits only until the end, which ends the child, and the call fails with TimeoutError. A reply read past the
+    end, its headers included (the clock is read again after each wait), goes late (Call.go_late): what had already
+    arrived is still read, for its identifier and its cost, but it never ends the reply, which fails as a cut, with
+    them (#5589 A1, #5591 A1 and A2). The child is given the same end, as its last
     argument, and ends itself then (arm_deadline). A call that could not reach any reply (no address, a refused
     connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or a
     dict as ProxyHandler takes it. Whatever ends the call before its reply is returned, an interruption too, ends the
@@ -1734,7 +1760,9 @@ def open_call(url, headers, body, end=None, proxies=None):
               and isinstance(head.get("headers"), list)
               and all(isinstance(h, list) and len(h) == 2 and all(isinstance(x, str) for x in h) for h in head["headers"]))
         if not ok: raise Transient("the child's first line is not a status, a reason and headers")
-        return Call(proc, end, kept, head)
+        call = Call(proc, end, kept, head)
+        if time.monotonic() >= end: call.go_late()   # the headers came, but read past the end (#5591 A1)
+        return call
     except BaseException:
         if proc is not None: end_child(proc)
         raise

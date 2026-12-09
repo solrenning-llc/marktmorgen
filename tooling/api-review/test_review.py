@@ -2226,17 +2226,62 @@ def complete_done():
     return out
 check("but a [DONE] whole, its empty line included, ends the reply, whatever follows it (#5589 A5)", complete_done(),
       ("complete", "hi"))
+COST = b'data: {"id":"g1","usage":{"cost":0.25},"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+COST_OK = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(COST) + COST
+LATE_CUT = "the reply could not be read: TimeoutError: the call passed its deadline"
+def outcome(reply):
+    """How parse_stream ends on reply: complete, or the error with the generation ID and the cost it keeps."""
+    try: review.parse_stream(reply); return ("complete", None, None)
+    except review.Transient as e: return (str(e), e.partial["gen"], e.partial["usage"].get("cost"))
+    except Exception as e: return (type(e).__name__, None, None)
 def kept_past_end():
     """A reply whose body had already arrived with its headers, read only after the call's end."""
     proc = subprocess_.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], stdin=subprocess_.PIPE,
                              stdout=subprocess_.PIPE)
-    reply = review.Call(proc, time_.monotonic() - 0.01, SSE, {"status": 200, "reason": "OK", "headers": []})
-    try: review.parse_stream(reply); out = "complete"
-    except review.Transient as e: out = str(e)
-    except Exception as e: out = type(e).__name__
-    return out, proc.returncode is not None
-check("a reply read after its call's end fails, even what had already arrived, and its child has ended (#5589 A1)",
-      kept_past_end(), ("the reply could not be read: TimeoutError: the call passed its deadline", True))
+    reply = review.Call(proc, time_.monotonic() - 0.01, COST, {"status": 200, "reason": "OK", "headers": []})
+    return outcome(reply), proc.returncode is not None
+check("a reply read after its call's end is never taken as whole, its [DONE] included, but keeps the ID and the cost"
+      " that had arrived, and its child has ended (#5589 A1, #5591 A2)", kept_past_end(), ((LATE_CUT, "g1", 0.25), True))
+def read_late():
+    """A whole reply with its cost, opened in time and read only after the call's end: what the child had written,
+    kept by the parent or still in the pipe, gives its ID and its cost; the [DONE] does not end the reply."""
+    url, _ = serve(sends(COST_OK))
+    reply = call(url, end=1.0)
+    time_.sleep(1.2)
+    return outcome(reply), children[-1].returncode is not None
+check("a reply read only after its call's end keeps the ID and the cost the child had written, and is never whole"
+      " (#5591 A2)", read_late(), ((LATE_CUT, "g1", 0.25), True))
+def paused_after_wait(reading):
+    """The parent paused right after a wait for the reply returned (the poll made slow once, past the call's end): on
+    reading, while it opens otherwise. The body comes 0.3 s after the headers, so the reading waits for it."""
+    head = COST_OK[:COST_OK.index(b"\r\n\r\n") + 4]
+    url, _ = serve(lambda conn: (conn.sendall(head), time_.sleep(0.3), conn.sendall(COST)))
+    real, start = review.select.poll, time_.monotonic()
+    end = start + 1.0
+    class Slow:
+        """A poll that, once, returns and then sleeps past the end, as a paused process would."""
+        def __init__(self): self.inner, self.reading = real(), False
+        def register(self, fd, events): self.reading = events == review.select.POLLIN; self.inner.register(fd, events)
+        def poll(self, ms):
+            ready = self.inner.poll(ms)
+            if self.reading and ready and not done:
+                done.append(1); time_.sleep(max(0, end - time_.monotonic()) + 0.1)
+            return ready
+    done = []
+    try:
+        if reading:
+            reply = review.open_call(url, {}, b"{}", end=end, proxies={})
+            review.select.poll = Slow
+        else:
+            review.select.poll = Slow
+            reply = review.open_call(url, {}, b"{}", end=end, proxies={})
+            review.select.poll = real
+        out = outcome(reply)
+    finally: review.select.poll = real
+    return out, children[-1].returncode is not None
+check("a parent paused past the call's end right after its wait reads the clock again: the reply, opened or still"
+      " opening, is never whole, and keeps its ID and its cost (#5591 A1)", (paused_after_wait(True), paused_after_wait(False)),
+      (((LATE_CUT, "g1", 0.25), True),) * 2)
 def beyond_cap():
     """A call whose end is past CALL_SECONDS (set to 0.3 s here): it ends at CALL_SECONDS, in the parent as in the
     child, as a TimeoutError."""

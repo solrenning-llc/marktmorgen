@@ -2931,15 +2931,6 @@ def priced_delta(usage, delta):
     """A 200 reply whose one event brings this delta and this usage."""
     return sse_ok(b'data: {"id":"g13","usage":' + json.dumps(usage).encode() + b',"choices":[{"delta":' + json.dumps(delta).encode()
                   + b',"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
-check("a reply that brings anything the model wrote, reasoning or blanks too, with no output token, has its cost unknown;"
-      " so has one that says it reasoned with more tokens than it put out, or whose detail of the output cannot be read; a"
-      " reasoning count within the output is known (#5611 A2, N2 of GPT-6.1 Terra and of Gemini 4 Neon)",
-      [cost_of(priced_delta(counted(completion_tokens=0, cost=0.0001), d))
-       for d in ({"reasoning": "thinking"}, {"reasoning_details": [{"type": "reasoning.text", "text": "thinking"}]}, {"content": "  \n"})]
-      + [cost_of(priced_delta(counted(completion_tokens=0, cost=0.0001), {}))]
-      + [cost_of(priced(counted(completion_tokens_details=d, cost=0.25))) for d in ({"reasoning_tokens": 101}, {"reasoning_tokens": "5"}, 5,
-                                                                                    {"reasoning_tokens": 100}, {})],
-      [(None, 0.0001)] * 3 + [(0.0001, 0.0001)] + [(None, 0.25)] * 3 + [(0.25, 0.25)] * 2)
 def attempt_on(answer):
     """The one attempt a turn on answer records: outcome, ID, cost, cost seen."""
     url, _ = serve_many([answer])
@@ -2948,6 +2939,16 @@ def attempt_on(answer):
     except review.Stopped: pass
     a = attempts[0]
     return a["outcome"], a["gen"], a["cost"], a["cost_seen"]
+check("a reply that brings anything the model wrote, reasoning or blanks too, with no output token, has its cost unknown;"
+      " so has one that says it reasoned with more tokens than it put out, or whose detail of the output cannot be read; a"
+      " reasoning count within the output is known; each reply is read whole, with no error, so its cost is the one known_cost"
+      " gives (#5611 A2, N2 of GPT-6.1 Terra and of Gemini 4 Neon; N8 of GPT-6.1 Terra's and N1 of Gemini 4 Neon's conference)",
+      [attempt_on(priced_delta(counted(completion_tokens=0, cost=0.0001), d))
+       for d in ({"reasoning": "thinking"}, {"reasoning_details": [{"index": 0, "type": "reasoning.text", "text": "thinking"}]},
+                 {"content": "  \n"}, {})]
+      + [cost_of(priced(counted(completion_tokens_details=d, cost=0.25))) for d in ({"reasoning_tokens": 101}, {"reasoning_tokens": "5"}, 5,
+                                                                                    {"reasoning_tokens": 100}, {})],
+      [("empty", "g13", None, 0.0001)] * 3 + [("empty", "g13", 0.0001, 0.0001)] + [(None, 0.25)] * 3 + [(0.25, 0.25)] * 2)
 check("a token count too large for a float leaves the cost unknown and the attempt recorded as it ended, with its ID and"
       " its cost seen, never a turn that falls over (#5611 A4, N4 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
       [attempt_on(priced(counted(**{k: 10 ** 309}, cost=0.25))) for k in ("prompt_tokens", "completion_tokens")]

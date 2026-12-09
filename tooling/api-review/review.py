@@ -10,8 +10,10 @@ read, and parse_stream reads the text, the tool calls, the reasoning and the cos
 the API. open_call sends one call in a child process (fetch), which ends itself at the call's deadline, and which the
 parent ends at its first wait, read or close after it (a stopped child, while the caller does something else, only
 then); open_reply sends the request to the API through it, its body written as JSON within the call's end (json_body),
-and handles the reply's status. The run of one reviewer (its turns, its caps and its record) comes in the next PRs, in
-this same file. README.md lists what these parts guarantee and what they do not.
+and handles the reply's status; call_model makes one turn of a review, with a point before each attempt where the run
+checks its caps (next_body), each attempt in the record with its cost, or with its cost unknown. The run of one reviewer
+(its loop of turns, its caps and its record) comes in the next PRs, in this same file. README.md lists what these parts
+guarantee and what they do not.
 """
 import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -1032,6 +1034,7 @@ def whole(v, name):
 def piece(d, name, kind):
     """A field of the stream that must be of a kind, or absent (None): anything else makes the reply unreadable."""
     v = d.get(name)
+    if isinstance(v, Twice): raise Transient(f"the reply gives its {name} more than once")
     if v is not None and not isinstance(v, kind): raise Transient(f"the reply's {name} is not a {kind.__name__}")
     return v
 
@@ -1173,15 +1176,34 @@ def exact_float(text):
     return v if same else Inexact(text)
 
 
+class Twice:
+    """The value of a name that its JSON object, in an event of the reply, gives more than once (names_once): which of
+    the values is meant cannot be told, as which of two costs was paid. As with an Inexact, the event is still read, so
+    its other fields (the ID, the cost, an error) are kept; only the field that carries it is refused, when it is read
+    (piece, usage, inexact) (#5610 A1 and N13 of GPT-6.1 Terra)."""
+    __slots__ = ("name",)
+    def __init__(self, name): self.name = name
+
+
+def names_once(pairs):
+    """A JSON object of an event, with a Twice as the value of each name that it gives more than once."""
+    d = {}
+    for k, v in pairs: d[k] = Twice(k) if k in d else v
+    return d
+
+
 def inexact(o):
-    """json.dumps's default: an Inexact found in a field being kept refuses that field."""
+    """json.dumps's default: an Inexact or a Twice found in a field being kept refuses that field."""
     if isinstance(o, Inexact): raise Transient(f"the reply carries the number {o.text[:40]}, which no float holds exactly")
+    if isinstance(o, Twice): raise Transient(f"the reply gives the name {json.dumps(o.name[:40])} more than once")
     raise TypeError(f"{type(o).__name__} is not JSON")
 
 
 def event_of(data):
-    """The data of one event, its lines joined: its JSON object. An event that cannot be read is a Transient."""
-    try: d = json.loads(data, parse_constant=not_json, parse_float=exact_float)
+    """The data of one event, its lines joined: its JSON object, in which a name given more than once, at any depth, has
+    a Twice as its value (names_once), so that field is refused when it is read and the others are still read (#5610 A1
+    and N13 of GPT-6.1 Terra). An event that cannot be read is a Transient."""
+    try: d = json.loads(data, parse_constant=not_json, parse_float=exact_float, object_pairs_hook=names_once)
     except (ValueError, RecursionError) as e: raise Transient(f"an unreadable event in the reply: {str(e)[:200]}") from None
     if not isinstance(d, dict): raise Transient("an event of the reply is not a JSON object")
     return d
@@ -1190,8 +1212,9 @@ def event_of(data):
 def api_error(err):
     """The error an error line of the stream sends: Permanent when the same call would only repeat it, else Transient."""
     code = err.get("code") if isinstance(err, dict) else None
-    # A number no float holds exactly is written as its text, in quotes: this is the message, not the reply.
-    try: said = json.dumps(err, default=lambda o: o.text if isinstance(o, Inexact) else str(o))[:400]
+    # A number no float holds exactly is written as its text, in quotes, and a value given more than once as a note:
+    # this is the message, not the reply. A code given more than once is not a code, so the error is Transient.
+    try: said = json.dumps(err, default=lambda o: o.text if isinstance(o, Inexact) else "(given more than once)" if isinstance(o, Twice) else str(o))[:400]
     except (RecursionError, ValueError): said = "(nested too deeply to be written)"
     return (Permanent if permanent(code) else Transient)(f"API error in the stream: {said}")
 
@@ -1222,8 +1245,16 @@ def read_stream(reply, r):
         ends. quiet: a failure of its fields is not kept (the reading ends for another reason, which decides)."""
         nonlocal first, failed
         r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
-        err = d.get("error")
-        try: (read_line if not failed and (err is not None or not first) else salvage)(d, r, st)
+        had_first, err = first, d.get("error")
+        if isinstance(err, Twice):
+            # An error given more than once is no error the reply can be said to send: which one is meant cannot be
+            # told. It fails the reading of its event, as any field that cannot be read does, and never takes the place
+            # of the first error event, so a later error event that can be read still decides (#5610 N15 of GPT-6.1 Terra).
+            # The other fields of its event are read as they would be without it: whole, unless a failure came before
+            # this event (had_first), and only the error is refused (#5611 A3, N3 of GPT-6.1 Terra and of Gemini 4 Neon).
+            if not quiet: first = first or Transient("the reply gives its error more than once")
+            err = None
+        try: (read_line if not failed and (err is not None or not had_first) else salvage)(d, r, st)
         except Transient as e:
             if err is None and not quiet: first = first or e
         if err is not None: failed = failed or api_error(err)
@@ -1398,13 +1429,15 @@ def meta(d, r, st, name, key):
 def usage(d, r, st, cost_only=False):
     """The usage of an event, merged into what earlier events gave. The cost is read first and is never counted against a
     cap, so no other field, of this event or an earlier one, ever leaves it out; it must be a number of dollars: finite,
-    zero or more (true is not a number here), held exactly by a float (exact_float). A cost that is not is never kept. Each other field is kept if it fits
-    its cap, whatever failed before it, and the first failure (the cost's, or a field's that did not fit) is raised only
+    zero or more (true is not a number here), held exactly by a float (exact_float). A cost that is not is never kept,
+    nor does it take away a cost an earlier event gave: the reply then fails, so its attempt's cost is unknown, and the
+    earlier cost stays as the attempt's cost seen (call_model, #5598 N4). Each other field is kept if it fits its cap, whatever failed before it, and the first failure (the cost's, or a field's that did not fit) is raised only
     once every field was tried, so the fields that fit still go with the error."""
     u = piece(d, "usage", dict) or {}
     cost, bad = u.get("cost"), None
     if cost is not None:
         if isinstance(cost, Inexact): bad = Transient(f"the reply's cost {cost.text[:40]} is a number no float holds exactly")
+        elif isinstance(cost, Twice): bad = Transient("the reply gives its cost more than once")
         else:
             try: ok = type(cost) in (int, float) and math.isfinite(float(cost)) and cost >= 0
             except OverflowError: ok = False
@@ -1743,7 +1776,7 @@ def call_end(end):
     return end
 
 
-def open_call(url, headers, body, end=None, proxies=None):
+def open_call(url, headers, body, end=None, proxies=None, own=None):
     """Sends one call (a POST of body, bytes, to url, with headers, a dict) in a child (fetch), and returns its reply, a
     Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, but
     never later than CALL_SECONDS from now, the most one call may take, which is also its end without one; an end of 0
@@ -1756,7 +1789,9 @@ def open_call(url, headers, body, end=None, proxies=None):
     argument, and ends itself then (arm_deadline). A call that could not reach any reply (no address, a refused
     connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or {} for
     none: the child refuses any other value, as an error. Whatever ends the call before its reply is returned, an interruption too, ends the
-    child."""
+    child. own, a list, gets the child as soon as it is started, so whoever gave it ends the child on its own way out,
+    also when an interruption comes after the reply was returned and before it was kept (#5610 A2 of GPT-6.1 Terra);
+    the child also ends itself at the call's end, whatever happens here."""
     end = call_end(end)
     call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "length": len(body)}).encode()
     call += b"\n" + body
@@ -1765,6 +1800,7 @@ def open_call(url, headers, body, end=None, proxies=None):
     try:
         proc = subprocess.Popen(CHILD + [repr(end)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
+        if own is not None: own.append(proc)
         fd = proc.stdin.fileno()
         os.set_blocking(fd, False)
         sent = 0
@@ -1881,7 +1917,7 @@ def json_body(body, end):
         out += piece.encode("ascii")   # ASCII only, as json.dumps writes it
 
 
-def open_reply(body, end=None, url=API_URL, proxies=None):
+def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
     """POST body, as JSON, to the API (open_call: by default its one address, with the environment's proxies) and return
     its streamed reply, a Call, for parse_stream to read and close. The key is never here: the request says "Bearer
     placeholder", and the network of the machine that runs the review adds the key (RA (d)). A status other than 2xx
@@ -1893,10 +1929,10 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
     MAX_CALL_BYTES, without waiting for the whole of it, a long text included (json_body, #5595 A4). A 4xx other
     than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient; either error
     carries its status (status) and, as its partial, what its own body says of the model (error_trace). A call that
-    could not be sent or answered is Transient, and one past its end a TimeoutError (open_call)."""
+    could not be sent or answered is Transient, and one past its end a TimeoutError (open_call). own goes to open_call."""
     end = call_end(end)
     reply = open_call(url, {"Authorization": "Bearer placeholder", "Content-Type": "application/json"},
-                      json_body(body, end), end=end, proxies=proxies)
+                      json_body(body, end), end=end, proxies=proxies, own=own)
     if 200 <= reply.status < 300: return reply
     got, unclosed, whole = b"", None, False
     try:
@@ -1931,9 +1967,10 @@ def error_trace(body, whole):
     whether the call may have reached the model (reached). The ID and the cost are read only from a body read whole, all
     UTF-8 (a byte order mark that may begin it dropped, as json.loads drops it), that is one JSON object, each of whose
     names, at any depth, is given once (unique_names); the cost is the usage's (usage.cost), as in a reply: what the body
-    says was paid, not a proof of it, since a gateway may send any body (#5609 A1 of GPT-6.1 Terra); the turn of a
-    review, in a later PR, decides how it is counted. A body sent as an event stream is not read for them yet: a later PR
-    reads it. Every refusal may have reached the model, so none is ever taken as free, and its cost is unknown when the
+    says was paid, not a proof of it, since a gateway may send any body (#5609 A1 of GPT-6.1 Terra); call_model keeps
+    it as the attempt's cost seen, and the run counts the attempt at the most it could have cost. A body sent as an event
+    stream is not read for them: OpenRouter streams only with a 200, once a provider accepted the request, so such a
+    body with another status could only come from a gateway, and its cost would prove nothing either. Every refusal may have reached the model, so none is ever taken as free, and its cost is unknown when the
     body gives none: nothing in a response proves that the request was refused before a provider accepted it, since a
     gateway between this machine and the API may send any status and any body, also one shaped as OpenRouter's own
     error, after the provider accepted the request (#5608 A1 of GPT-6.1 Terra, kept open in its conference, which also
@@ -1951,11 +1988,140 @@ def error_trace(body, whole):
 
 
 def unique_names(pairs):
-    """A JSON object read from an error's body, each of whose names, at any depth, is given once: one that gives a name
-    twice cannot say which value is the one meant, as which of two costs was paid, so it is not read (ValueError)."""
+    """A JSON object read from an error's body (error_trace), each of whose names, at any depth, is given once: one that
+    gives a name twice cannot say which value is the one meant, as which of two costs was paid, so it is not read
+    (ValueError). The whole body is left unread, since what it gives is only the ID and the cost seen, and the status
+    decides the error; an event of a reply, whose fields decide the turn, refuses only the field given twice (names_once)."""
     d = dict(pairs)
     if len(d) < len(pairs): raise ValueError("a name given twice")
     return d
+
+
+WAITS = (15, 45, 90, 150, 240, 300, 300, 300)   # seconds before each attempt after the first: about 24 minutes in all
+MAX_EMPTY = 2                    # empty replies of one turn tried again, at most
+
+
+class Stopped(Exception):
+    """The turn stops: an error the same call would only repeat, an empty reply that cannot be asked for again, or every
+    attempt failed."""
+
+
+def whole_count(v):
+    """Whether v is a count of tokens: a whole number, zero or more (true is not a number here)."""
+    return type(v) is int and v >= 0
+
+
+def priced_floor(usage, price):
+    """The least the call could have cost, from the tokens the reply says it used, each kind at the cheapest price the
+    model bills it (price: dollars per token; "input" the cheapest of an input token read from no cache, "cached" of one
+    read from the cache, "output" of an output token, reasoning included). The input tokens read from the cache are those
+    the reply gives in prompt_tokens_details.cached_tokens, and only those are priced at "cached" (#5611 A1, N1 of GPT-6.1
+    Terra). None when the reply does not give the counts as whole numbers, zero or more, with the cached ones no more than
+    the input ones, nor the reasoning ones (completion_tokens_details.reasoning_tokens, when given) more than the output
+    ones (#5611 A2), or when a count is too large for a float (#5611 A4): the floor then cannot be told, and the cost is
+    unknown."""
+    prompt, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    pd, od = usage.get("prompt_tokens_details"), usage.get("completion_tokens_details")
+    cached = pd.get("cached_tokens") if isinstance(pd, dict) else None
+    if not (whole_count(prompt) and whole_count(out) and whole_count(cached) and cached <= prompt): return None
+    if od is not None:
+        if not isinstance(od, dict): return None
+        reasoning = od.get("reasoning_tokens")
+        if reasoning is not None and not (whole_count(reasoning) and reasoning <= out): return None
+    try: return (prompt - cached) * price["input"] + cached * price["cached"] + out * price["output"]
+    except OverflowError: return None
+
+
+def known_cost(r, price):
+    """The cost of a reply read whole, taken as known only when it holds against the reply's own tokens: given, and not
+    below the least those tokens could have cost (priced_floor), with at least one output token when the reply brings
+    anything the model wrote: text (blanks too), a tool call or reasoning (#5611 A2). Otherwise None, unknown, and the
+    run counts the attempt at the most it could have cost, never at what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
+    no tokens, is read as wrong, whether by mistake or by a change on the way. Without price nothing can be checked, so
+    no cost is known. What this cannot see is a reply whose tokens and cost were both lowered on the way, consistently:
+    only what holds the stream's TLS between OpenRouter and this program could do that, and it holds the key's header
+    too, so it could spend the key without this program at all; only the key's own limit, set by the owner, bounds that
+    (RA (c))."""
+    usage = r.get("usage") or {}
+    cost = usage.get("cost")
+    if cost is None or price is None: return None
+    floor = priced_floor(usage, price)
+    if floor is None: return None
+    if (r["text"] or r["calls"] or r["thinking"] or r["reasoning"]) and usage["completion_tokens"] < 1: return None
+    # The floor is a sum of floats; a cost that misses it only by the float's own error still holds.
+    return cost if cost >= floor * (1 - 1e-9) else None
+
+
+def attempt_of(r, error, price=None):
+    """An attempt's record, from the reply read whole (r) or from the error it ended with and what had arrived of it (the
+    error's own partial). The cost is known only from a reply read whole whose cost holds against its own tokens
+    (known_cost); otherwise it is None, unknown, never zero, and cost_seen keeps what had arrived of it, a claim of the
+    reply or of the refusal's own body, not a proof of what was paid (#5609 A1, #5610 N1 of GPT-6.1 Terra). A cost that
+    one event gives more than once is not read (Twice), so the reply fails and its cost is unknown. An attempt that failed
+    may have reached the model, whatever had arrived of it: a refusal (#5608 A1), a cut reply, a call past its end, a
+    dropped connection."""
+    got = r if r is not None else getattr(error, "partial", None) or {}
+    usage = got.get("usage") or {}
+    if error is None: outcome = "reply" if (r["text"].strip() or r["calls"]) else "empty"
+    else: outcome = safe_text(f"{type(error).__name__}: {error}")
+    return {"outcome": outcome, "status": getattr(error, "status", None), "gen": got.get("gen"),
+            "cost": known_cost(r, price) if error is None else None, "cost_seen": usage.get("cost"),
+            "served": got.get("served"), "provider": got.get("provider"), "finish": got.get("finish"),
+            "reached": bool(got.get("reached")) if error is None else True}
+
+
+def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):
+    """One turn of a review: a body sent to the API (open_reply) and its reply read (parse_stream). Returns the reply, as
+    parse_stream gives it, once it brings text or a tool call.
+
+    Before each attempt, the first included, next_body(attempts) is asked for the body to send: it is the run's point of
+    check, where the run (which gives it) checks its caps, its spending and its number of calls (RA (c)), may change the
+    body (a limit notice) and may stop the turn by raising, before anything is sent. call_model itself checks no cap.
+    The run counts an attempt whose cost is None at the most that call could have cost, never at zero: call_model tries
+    again an attempt whose cost is unknown, and only the run's check, before the next one, keeps the spending under its
+    cap. price is the model's cheapest price per token, input, cached input and output (priced_floor), which the run
+    takes from the model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
+    (known_cost); with price None no cost is known (#5610 N1 of GPT-6.1 Terra).
+
+    Each attempt is appended to attempts as it is sent, as "interrupted", its cost unknown, and completed as it ends
+    (attempt_of): how it ended ("reply", "empty" or the error), the refusal's status, the generation ID, the cost, the
+    cost seen, the model and provider that served it, how it finished and whether it may have reached the model. An
+    interruption (KeyboardInterrupt, SystemExit) before the attempt ended leaves it "interrupted", its cost unknown, and
+    goes on; one that comes once the attempt's record is complete, while its child is being ended, leaves the record as
+    the attempt ended: what was sent and read does not change (#5611 A5). All of it is in one try, so the attempt is in
+    the record whenever anything of it was sent, and the reply's child, if it still runs, is ended on every way out of
+    the attempt (#5600 A8, A4 and A5): open_call gives it to call_model as soon as it starts
+    (own), so an interruption after the reply was returned, before parse_stream has it, ends it too (#5610 A2).
+
+    Tried again, after the next wait of WAITS: an empty reply, and an attempt that failed with an error that the same
+    call might not repeat (Transient, or a call past its end). The turn stops (Stopped) on an error that the same call
+    would only repeat (Permanent), on an empty reply that ended for length, on the third empty reply, and once WAITS is
+    spent."""
+    empties, last = 0, None
+    for n in range(len(WAITS) + 1):
+        if n: sleep(WAITS[n - 1])
+        body = next_body(attempts)
+        r = error = None
+        own = []   # the attempt's child, given by open_call as soon as it starts (#5610 A2)
+        try:
+            attempts.append({"outcome": "interrupted", "status": None, "gen": None, "cost": None, "cost_seen": None,
+                             "served": None, "provider": None, "finish": None, "reached": True})
+            try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own))
+            except (Permanent, Transient, TimeoutError) as e: error = e
+            attempts[-1] = attempt_of(r, error, price)
+        finally:
+            for proc in own:
+                try: end_child(proc)   # it always lets go of the child's pipes; a failure here hides nothing of the attempt
+                except Exception: pass
+        outcome = attempts[-1]["outcome"]
+        if isinstance(error, Permanent): raise Stopped(outcome)
+        if error is None and outcome == "reply": return r
+        if error is None:
+            if r["finish"] == "length": raise Stopped("an empty reply that ended for length")
+            empties += 1
+            if empties > MAX_EMPTY: raise Stopped(safe_text(f"three empty replies (finish={r['finish']})"))
+        last = outcome
+    raise Stopped(safe_text(f"every attempt failed, after {len(WAITS) + 1}: {last}"))
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

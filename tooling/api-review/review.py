@@ -1802,8 +1802,9 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
     """POST body, as JSON, to the API (open_call: by default its one address, with the environment's proxies) and return
     its streamed reply, a Call, for parse_stream to read and close. The key is never here: the request says "Bearer
     placeholder", and the network of the machine that runs the review adds the key (RA (d)). A status other than 2xx is
-    an error: at most ERROR_BYTES of its own body are read, within the call's end, the reply is closed (its child ended)
-    however that reading ends, and a failure to read it never hides the status. A 4xx other than 408 and 429 is
+    an error: at most ERROR_BYTES of its own body are kept, read within the call's end (the child, ended right after,
+    may have read a little more from the network: what fitted in its pipe, #5595 A2), the reply is closed (its child
+    ended) however that reading ends, and a failure to read it, or to close the reply, never hides the status. A 4xx other than 408 and 429 is
     Permanent; any other status, a 3xx too (no redirect is followed), is Transient. A call that could not be sent or
     answered is Transient, and one past its end a TimeoutError (open_call)."""
     reply = open_call(url, {"Authorization": "Bearer placeholder", "Content-Type": "application/json"},
@@ -1814,7 +1815,10 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
         while len(got) < ERROR_BYTES and (chunk := reply.read1(ERROR_BYTES - len(got))): got += chunk
         detail = got[:ERROR_BYTES].decode("utf-8", "replace")
     except Exception: detail = "(the body of the error could not be read)"
-    finally: reply.close()
+    finally:
+        # A failure to close the reply never hides the status: end_child ends the child before it closes the pipes (#5595 A3).
+        try: reply.close()
+        except Exception: pass
     if permanent(reply.status): raise Permanent(safe_text(f"HTTP {reply.status}: {detail}"))
     raise Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}"))
 

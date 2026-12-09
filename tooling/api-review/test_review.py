@@ -2522,13 +2522,17 @@ def nothing_left():
     opened_whole(b"{}"); timed(b"HTTP/1.1 200 OK\r\nX-Slow: "); opened_refused_status(); opened_no_server()
     return fds(before), [c.returncode is None for c in children].count(True)
 check("no call leaves a file open or a child running", nothing_left(), (0, 0))
-review.subprocess.Popen = real_popen
 
-# The request to the API (open_reply): its headers, its body as JSON, and the status of its reply.
+# The request to the API (open_reply): its headers, its body as JSON, and the status of its reply. The children are
+# still counted (Kept), so each check sees the child its own call started (#5595 A1 and A5).
+def new_child(before):
+    """Whether the call started exactly one child since before (the number of children then), and it has ended."""
+    return len(children) == before + 1 and children[-1].returncode is not None
 def replied(answer, body={"model": "m", "stream": True}):
     """open_reply on a local server that answers with answer: how it ends, what the server got, and whether the
-    child has ended once it returned or failed."""
+    call started one child, which has ended once it returned or failed."""
     url, got = serve(sends(answer))
+    before = len(children)
     try:
         reply = review.open_reply(body, end=time_.monotonic() + 5, url=url, proxies={})
         r = review.parse_stream(reply); out = ("complete", r["text"])
@@ -2536,7 +2540,7 @@ def replied(answer, body={"model": "m", "stream": True}):
     except Exception as e: out = (type(e).__name__, None)
     head = got[0][0] if got else b""
     return (out, b"\r\nAuthorization: Bearer placeholder" in head, b"\r\nContent-Type: application/json" in head,
-            json.loads(got[0][1]) == body if got else None, children[-1].returncode is not None)
+            json.loads(got[0][1]) == body if got else None, new_child(before))
 def status(code, reason, body=b"no"):
     return b"HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n%s" % (code, reason, len(body), body)
 check("the request to the API says Bearer placeholder, sends its body as JSON, and a 200 reply is read whole; the"
@@ -2550,22 +2554,39 @@ check("a 4xx other than 408 and 429 is Permanent, with its body; 408, 429, 5xx a
 def long_error():
     """An error whose body is long and never ends: only ERROR_BYTES of it are read, and the child is ended."""
     url, _ = serve(drips(b"HTTP/1.1 400 Bad\r\nContent-Length: 100000\r\n\r\n" + b"e" * 700))
-    start = time_.monotonic()
+    before, start = len(children), time_.monotonic()
     try: review.open_reply({}, end=start + 5, url=url, proxies={}); out = "returned"
     except review.Permanent as e: out = str(e)
-    return out, time_.monotonic() - start < 2, children[-1].returncode is not None
+    return out, time_.monotonic() - start < 2, new_child(before)
 check("of an error's own body only ERROR_BYTES are read, at once, and the reply is closed (#5589 A6)", long_error(),
       ("HTTP 400: " + "e" * review.ERROR_BYTES, True, True))
 def cut_error():
     """An error whose body breaks off: the status is still the error's."""
     url, _ = serve(sends(b"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\nzz"))
+    before = len(children)
     try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
     except review.Permanent as e: out = str(e)
-    return out, children[-1].returncode is not None
+    return out, new_child(before)
 check("an error whose body cannot be read keeps its status, and its child has ended (#5589 A6)", cut_error(),
       ("HTTP 403: (the body of the error could not be read)", True))
+def close_fails():
+    """An error whose reply fails to close: the status still decides, and the child has ended (#5595 A3)."""
+    url, _ = serve(sends(status(403, b"Forbidden")))
+    real = review.Call.close
+    def failing(self):
+        real(self); raise OSError("the reply could not be closed")
+    review.Call.close, before = failing, len(children)
+    try:
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        except review.Permanent as e: out = str(e)
+        except Exception as e: out = type(e).__name__
+    finally: review.Call.close = real
+    return out, new_child(before)
+check("an error whose reply fails to close keeps its status, and its child has ended (#5595 A3)", close_fails(),
+      ("HTTP 403: no", True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
+review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

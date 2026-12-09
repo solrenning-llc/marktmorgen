@@ -1196,6 +1196,13 @@ def api_error(err):
     return (Permanent if permanent(code) else Transient)(f"API error in the stream: {said}")
 
 
+def new_state():
+    """What read_stream keeps while it reads one reply: the pieces of its text, its tool calls and its reasoning, and
+    what has been counted against the caps."""
+    return {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
+            "size": 0, "meta": 0, "held": {}}
+
+
 def read_stream(reply, r):
     """The lines of one reply, read into r, event by event, as the event stream defines it: the values of an event's
     data fields are joined with "\n" and read as one JSON object at the empty line that ends the event; other fields
@@ -1203,8 +1210,7 @@ def read_stream(reply, r):
     is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
-    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
-          "size": 0, "meta": 0, "held": {}}
+    st = new_state()
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
@@ -1885,15 +1891,17 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
     the status: when the close fails, the child is ended once more, and a child that still runs is said in the
     error's message (#5595 A3 and N11). The body is made into JSON within the call's end and refused once it passes
     MAX_CALL_BYTES, without waiting for the whole of it, a long text included (json_body, #5595 A4). A 4xx other
-    than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient. A call that
+    than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient; either error
+    carries its status (status) and, as its partial, what its own body says of the model (error_trace). A call that
     could not be sent or answered is Transient, and one past its end a TimeoutError (open_call)."""
     end = call_end(end)
     reply = open_call(url, {"Authorization": "Bearer placeholder", "Content-Type": "application/json"},
                       json_body(body, end), end=end, proxies=proxies)
     if 200 <= reply.status < 300: return reply
-    got, unclosed = b"", None
+    got, unclosed, whole = b"", None, False
     try:
         while len(got) < ERROR_BYTES and (chunk := reply.read1(ERROR_BYTES - len(got))): got += chunk
+        whole = len(got) < ERROR_BYTES
         detail = got[:ERROR_BYTES].decode("utf-8", "replace")
     except Exception: detail = "(the body of the error could not be read)"
     finally:
@@ -1911,8 +1919,46 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
         # a child that still runs is said in the error, never kept quiet (#5595 N11)
         if reply.proc.poll() is None:
             note = f" (the reply could not be closed, and its child still runs: {type(unclosed).__name__}: {str(unclosed)[:200]})"
-    if permanent(reply.status): raise Permanent(safe_text(f"HTTP {reply.status}: {detail}{note}"))
-    raise Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}"))
+    error = (Permanent(safe_text(f"HTTP {reply.status}: {detail}{note}")) if permanent(reply.status)
+             else Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}")))
+    error.status = reply.status   # the API's own answer, before any reply was streamed
+    error.partial = error_trace(got, whole)
+    raise error
+
+
+MODEL_MARKS = re.compile(rb'(?i)cost|usage|"id"|"choices"|\\u')
+
+
+def error_trace(body, whole):
+    """What an error's own body says of the model, as a reply's partial: its generation ID and its cost (salvage), and
+    whether the call may have reached the model (reached). The ID and the cost are read only from a body read whole, all
+    UTF-8 (a byte order mark that may begin it dropped, as json.loads drops it), that is one JSON object, each of whose
+    names, at any depth, is given once (unique_names); the cost is the
+    usage's (usage.cost), as in a reply, and, when given, the least that was paid (#5600 A1). A body sent as an event
+    stream is not read for them yet: a later PR reads it. The call may have reached the model, and so its refusal is
+    never taken as free, its cost unknown when the body gives none, whenever the body was not read whole (cut at
+    ERROR_BYTES, or its reading failed), is not all UTF-8, or has anywhere, in any case, the letters "cost" or "usage"
+    (inside another word too, as "costume"), "id" or "choices" in quotes, or an escape \\u, which may hide any of them.
+    A rate limit that says "usage" is then one whose cost is unknown, never zero, since no reading of its words can tell
+    the two apart. This replaces the reading of the members of a cut body of #5606, closed by DC (i) with A6, A8 and A9
+    of GPT-6.1 Terra open: each rule for reading less than a whole body brought new edge cases."""
+    data = body[3:] if body.startswith(b"\xef\xbb\xbf") else body
+    try: text = data.decode("utf-8")
+    except UnicodeDecodeError: text = None
+    trace = {"gen": None, "usage": {}, "reached": not whole or text is None or bool(MODEL_MARKS.search(body))}
+    if whole and text is not None:
+        try: d = json.loads(text, parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
+        except (ValueError, RecursionError): d = None
+        if isinstance(d, dict): salvage(d, trace, new_state())
+    return trace
+
+
+def unique_names(pairs):
+    """A JSON object read from an error's body, each of whose names, at any depth, is given once: one that gives a name
+    twice cannot say which value is the one meant, as which of two costs was paid, so it is not read (ValueError)."""
+    d = dict(pairs)
+    if len(d) < len(pairs): raise ValueError("a name given twice")
+    return d
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

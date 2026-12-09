@@ -2724,6 +2724,62 @@ def close_interrupted():
     return out, ended
 check("an interrupted close of an error's reply still ends the child, and the interruption goes on (#5597 A1)",
       close_interrupted(), ("KeyboardInterrupt", True))
+def refusal(body, code=429, reason=b"Busy", answer=None):
+    """A refusal of the API with its own body: the error's kind, its status, and what its partial says of the model
+    (error_trace): the ID, the cost, and whether the call may have reached it."""
+    url, _ = serve(answer or sends(status(code, reason, body)))
+    try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); return "returned"
+    except (review.Permanent, review.Transient) as e:
+        p = e.partial
+        return (type(e).__name__, e.status, p["gen"], p["usage"].get("cost"), p["reached"])
+GEN_COST = b'{"id":"g1","usage":{"cost":0.25}}'
+check("a refusal carries its status, and the ID and the cost its own body gives, as one that reached the model: a 429 and"
+      " a 401 (#5600 A1)", (refusal(b'{"error":{"message":"busy"},"id":"g1","usage":{"cost":0.25}}'),
+      refusal(GEN_COST, 401, b"No")), (("Transient", 429, "g1", 0.25, True), ("Permanent", 401, "g1", 0.25, True)))
+check("a refusal whose body says nothing of the model, read whole, did not reach it: plain text and JSON with no ID,"
+      " usage, cost or choices", (refusal(b"Slow down"), refusal(b'{"error":{"message":"busy","code":429}}')),
+      (("Transient", 429, None, None, False),) * 2)
+check("a refusal whose body names an ID, a usage, a cost or choices, even with no value or as a word of its message,"
+      " may have reached the model (#5603 N12 of GPT-6.1 Terra)",
+      [refusal(b)[4] for b in [b'{"error":{"message":"x"},%s:null}' % k for k in (b'"id"', b'"usage"', b'"cost"', b'"choices"')]
+       + [b'{"error":{"message":"cost"}}']], [True] * 5)
+check("a refusal whose body was not read whole may have reached the model, whatever it starts with: cut at ERROR_BYTES,"
+      " or its reading failed", (refusal(b"x" * review.ERROR_BYTES), refusal(b"x" * (review.ERROR_BYTES - 1)),
+      refusal(b"", answer=sends(b"HTTP/1.1 429 Busy\r\nTransfer-Encoding: chunked\r\n\r\nzz"))),
+      (("Transient", 429, None, None, True), ("Transient", 429, None, None, False), ("Transient", 429, None, None, True)))
+CUT = b'{"id":"g1","usage":{"cost":0.25},"error":{"message":"' + b"x" * 700 + b'"}}'
+check("a body cut at ERROR_BYTES gives no ID and no cost, even ones before the cut, and may have reached the model: its"
+      " cost is unknown, never zero (#5606 closed by DC (i), A8 of GPT-6.1 Terra)", refusal(CUT),
+      ("Transient", 429, None, None, True))
+check("a body read whole that is not one JSON object gives no ID and no cost: a list, a comma before a brace, a cut"
+      " object (#5606 A4 of Gemini 4 Neon)", [refusal(b)[2:] for b in (b'[{"id":"g1","usage":{"cost":0.25}}]',
+      b'{"id":"g1","usage":{"cost":0.25},}', b'{"id":"g1","usage":{"cost":0.25}')], [(None, None, True)] * 3)
+check("a body that gives a name twice, at any depth, gives no ID and no cost, since it cannot say which cost was paid:"
+      " a cost then another, a cost then false, an ID then another (#5606 N26 of GPT-6.1 Terra, A8)",
+      [refusal(b)[2:] for b in (b'{"id":"g1","usage":{"cost":0.25},"usage":{"cost":2.0}}',
+                                b'{"id":"g1","usage":{"cost":0.25,"cost":false}}', b'{"id":"g1","id":"g2","usage":{"cost":0.25}}')],
+      [(None, None, True)] * 3)
+check("a cost that is not a number of a cost (false, -1, a string) is not taken, and the call may have reached the model",
+      [refusal(b'{"id":"g1","usage":{"cost":%s}}' % c)[2:] for c in (b"false", b"-1", b'"0.25"')], [("g1", None, True)] * 3)
+check("a refusal whose body has the letters cost or usage, in any case, even inside another word or a message, may have"
+      " reached the model, its cost unknown; a body without them does not (#5606 A1 of GPT-6.1 Terra, A6 kept open)",
+      [refusal(b)[4] for b in (b'{"error":{"message":"generation cost: $0.25"}}', b'{"error":{"message":"USAGE limit"}}',
+                               b'{"error":{"message":"a costume"}}', b'{"error":{"message":"a cost\\u0075me"}}',
+                               b'{"error":{"message":"misusage"}}', b'Costs apply', b'{"error":{"message":"Rate limit exceeded"}}')],
+      [True] * 6 + [False])
+check("a refusal whose body has an escape \\u anywhere, a name or a string, may have reached the model, since it may hide"
+      " any of those letters (#5603 N2 of GPT-6.1 Terra, #5606 N27 of GPT-6.1 Terra)",
+      [refusal(b)[4] for b in (b'{"\\u0063ost":0.25}', b'{"error":{"meta":{"\\u0069d":null}}}',
+                               b'{"error":{"message":{"generation \\u0063ost: $0.25":null}}}', b'{"error":{"message":"caf\\u00e9"}}')],
+      [True] * 4)
+check("an escaped name is read as JSON reads it: an escaped usage and cost give the cost", refusal(
+      b'{"\\u0069d":"g1","\\u0075sage":{"\\u0063ost":0.25}}'), ("Transient", 429, "g1", 0.25, True))
+check("a refusal's body that is not all UTF-8 gives no ID and no cost and may have reached the model, also a word in"
+      " Latin-1 at the end of a body read whole (#5603 N8 of GPT-6.1 Terra and N3 of Gemini 4 Neon)",
+      (refusal(GEN_COST + b"\xff"), refusal(b"Refus\xe9"), refusal(b"D\xe9sol\xe9")),
+      (("Transient", 429, None, None, True),) * 3)
+check("a body that starts with a byte order mark is read as one without it", refusal(b"\xef\xbb\xbf" + GEN_COST),
+      ("Transient", 429, "g1", 0.25, True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 review.subprocess.Popen = real_popen

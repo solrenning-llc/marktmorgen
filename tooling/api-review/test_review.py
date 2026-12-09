@@ -2721,6 +2721,81 @@ check("an interrupted close of an error's reply still ends the child, and the in
       close_interrupted(), ("KeyboardInterrupt", True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
+
+# One turn's call (call_model): tried again after a wait, each attempt recorded with its ID and its cost.
+def serve_many(answers):
+    """A local server for len(answers) connections, one after another: each request is read whole and kept, and the
+    connection gets the next answer."""
+    srv, got = socket_.create_server(("127.0.0.1", 0)), []
+    def run():
+        try:
+            for answer in answers:
+                conn, _ = srv.accept()
+                try:
+                    data = b""
+                    while b"\r\n\r\n" not in data:
+                        more = conn.recv(65536)
+                        if not more: break
+                        data += more
+                    head, _, rest = data.partition(b"\r\n\r\n")
+                    m = re_.search(rb"(?i)\r\ncontent-length: *([0-9]+)", head)
+                    while len(rest) < (int(m.group(1)) if m else 0):
+                        more = conn.recv(65536)
+                        if not more: break
+                        rest += more
+                    got.append(rest)
+                    answer(conn)
+                except OSError: pass
+                finally: conn.close()
+        finally: srv.close()
+    threading_.Thread(target=run, daemon=True).start()
+    return f"http://127.0.0.1:{srv.getsockname()[1]}/", got
+def sse_ok(events):
+    """A 200 reply carrying events, an event stream whole."""
+    return sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(events) + events)
+TEXT_COST = sse_ok(COST)
+EMPTY_COST = sse_ok(b'data: {"id":"g2","usage":{"cost":0.01},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+EMPTY_LENGTH = sse_ok(b'data: {"id":"g2","usage":{"cost":0.01},"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')
+TEXT_NO_COST = sse_ok(SSE)
+CUT_PART = b'data: {"id":"g3","usage":{"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'
+CUT_WITH_COST = sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n" + CUT_PART)
+CUT_NO_COST = sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n" + FIRST)
+def turn(answers, body={"model": "m", "stream": True}):
+    """call_model on a local server that gives answers, one per attempt, with a sleep that only notes its waits: how it
+    ends, the attempts it recorded (outcome, generation ID, cost), the waits, and whether each attempt sent the same
+    body."""
+    url, got = serve_many(answers)
+    waits, attempts = [], []
+    try: r = review.call_model(body, attempts, sleep=waits.append, url=url, proxies={}); out = ("reply", r["text"])
+    except review.Stopped as e: out = ("Stopped", str(e))
+    rows = [(a["outcome"], a["gen"], a["cost"]) for a in attempts]
+    return out, rows, waits, all(json.loads(b) == body for b in got) and len(got) == len(answers)
+check("a reply with its text and its cost is returned at the first attempt, recorded with its ID and its cost",
+      turn([TEXT_COST]), (("reply", "hi"), [("reply", "g1", 0.25)], [], True))
+check("a 5xx is tried again after the first wait, with the same body", turn([sends(status(503, b"Busy")), TEXT_COST]),
+      (("reply", "hi"), [("Transient: HTTP 503: no", None, None), ("reply", "g1", 0.25)], [15], True))
+check("a 4xx other than 408 and 429 stops the run at once, never tried again", turn([sends(status(401, b"No"))]),
+      (("Stopped", "Permanent: HTTP 401: no"), [("Permanent: HTTP 401: no", None, None)], [], True))
+check("a reply that reached the model with no cost stops the run: the spending cap cannot be applied",
+      turn([TEXT_NO_COST]), (("Stopped", "the cost of a call that reached the model is unknown: the spending cap cannot"
+      " be applied"), [("reply", "g1", None)], [], True))
+check("an empty reply is paid for, recorded and tried again, twice at most", turn([EMPTY_COST, EMPTY_COST, TEXT_COST]),
+      (("reply", "hi"), [("empty", "g2", 0.01), ("empty", "g2", 0.01), ("reply", "g1", 0.25)], [15, 45], True))
+check("a third empty reply stops the run", turn([EMPTY_COST] * 3),
+      (("Stopped", "three empty replies (finish=stop)"), [("empty", "g2", 0.01)] * 3, [15, 45], True))
+check("an empty reply that ended for length stops the run: the same request would only repeat it", turn([EMPTY_LENGTH]),
+      (("Stopped", "an empty reply that ended for length"), [("empty", "g2", 0.01)], [], True))
+check("a reply cut after its cost arrived is tried again, its ID and its cost recorded", turn([CUT_WITH_COST, TEXT_COST]),
+      (("reply", "hi"), [("Transient: the call's child ended with code 3, before its reply ended", "g3", 0.05), ("reply", "g1", 0.25)], [15], True))
+check("a reply cut after it reached the model, with no cost, stops the run", turn([CUT_NO_COST]),
+      (("Stopped", "the cost of a call that reached the model is unknown: the spending cap cannot be applied"),
+       [("Transient: the call's child ended with code 3, before its reply ended", "g1", None)], [], True))
+def worn():
+    """A server that always answers 500: every wait of WAITS is taken, then the run stops."""
+    out, rows, waits, same = turn([sends(status(500, b"Err"))] * (len(review.WAITS) + 1))
+    return out[0], len(rows), waits == list(review.WAITS), same
+check("a call refused every time is tried after each wait of WAITS, and then the run stops", worn(),
+      ("Stopped", len(review.WAITS) + 1, True, True))
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

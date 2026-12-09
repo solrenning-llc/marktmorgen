@@ -1915,5 +1915,50 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
     raise Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}"))
 
 
+
+WAITS = (15, 45, 90, 150, 240, 300, 300, 300)   # seconds before each attempt after the first: about 24 minutes in all
+MAX_EMPTY = 2                    # empty replies of one turn tried again, at most
+
+
+class Stopped(Exception):
+    """The run stops: an error the same call would only repeat, a cost that cannot be known, a reply that cannot be
+    asked for again, or every attempt refused."""
+
+
+def call_model(body, attempts, sleep=time.sleep, url=API_URL, proxies=None):
+    """One turn of a review: body sent to the API (open_reply) and its reply read (parse_stream). Returns the reply (as
+    parse_stream gives it) once it brings text or a tool call. Each attempt is appended to attempts, as it ends, with its
+    outcome ("reply", "empty", or the error), the generation ID, the cost (None when none came), the model and the
+    provider that served it, how it finished and whether it reached the model, so the cost of every paid call is in the
+    record, whatever happens next. A refused or dropped call (Transient, or one past its end) and an empty reply are
+    tried again with the same body, after the next wait of WAITS, keeping the turns already paid for. The run stops
+    (Stopped) on an error that the same call would only repeat (Permanent), on an empty reply that ended for length,
+    which the same call would only repeat, on the third empty reply, once WAITS is spent, and on any attempt that
+    reached the model without a cost: an unknown cost is never taken as zero, and without it the spending cap cannot be
+    applied (RA (c))."""
+    empties, last = 0, None
+    for n in range(len(WAITS) + 1):
+        if n: sleep(WAITS[n - 1])
+        r, error = None, None
+        try: r = parse_stream(open_reply(body, url=url, proxies=proxies))
+        except (Permanent, Transient, TimeoutError) as e:
+            error = e
+        got = r if r is not None else getattr(error, "partial", None) or {}
+        usage = got.get("usage") or {}
+        empty = r is not None and not (r["text"].strip() or r["calls"])
+        outcome = ("empty" if empty else "reply") if r is not None else safe_text(f"{type(error).__name__}: {error}")
+        attempts.append({"outcome": outcome, "gen": got.get("gen"), "cost": usage.get("cost"), "served": got.get("served"),
+                         "provider": got.get("provider"), "finish": got.get("finish"), "reached": bool(got.get("reached"))})
+        if attempts[-1]["reached"] and attempts[-1]["cost"] is None:
+            raise Stopped("the cost of a call that reached the model is unknown: the spending cap cannot be applied")
+        if isinstance(error, Permanent): raise Stopped(outcome)
+        if r is not None and not empty: return r
+        if empty:
+            if r["finish"] == "length": raise Stopped("an empty reply that ended for length")
+            empties += 1
+            if empties > MAX_EMPTY: raise Stopped(safe_text(f"three empty replies (finish={r['finish']})"))
+        last = outcome
+    raise Stopped(safe_text(f"every attempt refused, after {len(WAITS) + 1}: {last}"))
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)

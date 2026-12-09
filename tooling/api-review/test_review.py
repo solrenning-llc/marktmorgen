@@ -2378,10 +2378,11 @@ check("a reply read past its call's end with an error event: the event decides, 
       late_error_event(), (("Permanent", "g1", 0.25), True))
 def read_late():
     """A whole reply with its cost, opened in time and read only after the call's end: what the child had written,
-    kept by the parent or still in the pipe, gives its ID and its cost; the [DONE] does not end the reply."""
+    kept by the parent or still in the pipe, gives its ID and its cost; the [DONE] does not end the reply. The call ends
+    START away, so a slow start of the child does not end it before the reply opens (#5602)."""
     url, _ = serve(sends(COST_OK))
-    reply = call(url, end=1.0)
-    time_.sleep(1.2)
+    reply = call(url, end=START)
+    time_.sleep(START + 0.2)
     return outcome(reply), children[-1].returncode is not None
 check("a reply read only after its call's end keeps the ID and the cost the child had written, and is never whole"
       " (#5591 A2)", read_late(), ((LATE_CUT, "g1", 0.25), True))

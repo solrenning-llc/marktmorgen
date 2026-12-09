@@ -1958,6 +1958,8 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
 import re as re_, signal, socket as socket_, subprocess as subprocess_, threading as threading_, time as time_
 import urllib.parse as urllib_parse
 SOON, LATE, HOLD = 0.25, 6.0, 10
+START = 2.0  # how far a child's deadline is given, where the child must reach it: a loaded runner may take more than
+             # 0.3 s just to start the child's Python, which then finds its deadline past and sends nothing (#5599)
 MARGIN = 0.25  # the time a loaded machine may take to schedule a process that its timer ended, and to reap it: at most
                # 5 ms measured with the machine's 4 cores run by 12 busy processes (#5590 A5)
 def on_time(start, after):
@@ -2073,7 +2075,7 @@ def bad_deadline():
 check("a child whose deadline has passed, as when it starts late, is more than CALL_SECONDS away or is no finite"
       " number, sends nothing (#5589 A1)", bad_deadline(), ([2] * 7, []))
 def child_alone(ignored=False):
-    """The child given a deadline 0.3 s away, its call to a server that sends its headers one byte at a time: it ends
+    """The child given a deadline START away, its call to a server that sends its headers one byte at a time: it ends
     itself, by SIGALRM, at its deadline; ignored, it is started with SIGALRM ignored and blocked, as a parent may
     leave it."""
     def ignore():
@@ -2081,18 +2083,18 @@ def child_alone(ignored=False):
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
     url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nX-Slow: "))
     start = time_.monotonic()
-    code = child(call_bytes(url), start + 0.3, ignore if ignored else None)[0]
-    return code, on_time(start, 0.3)
+    code = child(call_bytes(url), start + START, ignore if ignored else None)[0]
+    return code, on_time(start, START)
 check("a child ends itself at its call's end, even started with SIGALRM ignored and blocked (#5589 A2)",
       (child_alone(), child_alone(ignored=True)), ((-signal.SIGALRM, True),) * 2)
 def never_given():
     """The child whose parent never gives it the call, nor closes its input: it ends at its deadline all the same."""
     start = time_.monotonic()
-    p = subprocess_.Popen(review.CHILD + [repr(start + 0.3)], stdin=subprocess_.PIPE, stdout=subprocess_.PIPE)
+    p = subprocess_.Popen(review.CHILD + [repr(start + START)], stdin=subprocess_.PIPE, stdout=subprocess_.PIPE)
     try: code = p.wait(timeout=LATE)
     except subprocess_.TimeoutExpired: p.kill(); p.wait(); code = "running"
     finally: p.stdin.close(); p.stdout.close()
-    return code, on_time(start, 0.3)
+    return code, on_time(start, START)
 check("a child given nothing to read ends at its deadline, its timer set before it reads (#5589 A1)", never_given(),
       (-signal.SIGALRM, True))
 def stopped_before_setting():
@@ -2237,16 +2239,16 @@ check("a call is sent by its child as a POST with its headers and its whole body
       " the child has ended", (opened_whole(b'{"a": 1}'), opened_whole(b"x" * 3_000_000)),
       ((200, "hi", "g1", b"POST / HTTP/1.1", True, True, True),) * 2)
 def timed(first, then=b"x", body=False):
-    """A call that ends in 0.3 s on a server that drips: how it fails, when, and whether its child has ended."""
+    """A call that ends in START on a server that drips: how it fails, when, and whether its child has ended."""
     url, _ = serve(drips(first, then))
     start, gen = time_.monotonic(), None
     try:
-        reply = call(url, end=0.3)
+        reply = call(url, end=START)
         out = "opened"
         if body: review.parse_stream(reply); out = "complete"
     except review.Transient as e: out, gen = str(e), e.partial["gen"] if hasattr(e, "partial") else None
     except Exception as e: out = type(e).__name__
-    return out, gen, on_time(start, 0.3), children[-1].returncode is not None
+    return out, gen, on_time(start, START), children[-1].returncode is not None
 check("a call whose headers arrive one byte at a time, or whose body stops after its first event, ends after its end:"
       " as a TimeoutError while it opens, as a cut reply that keeps what had arrived once it is read; its child has ended",
       (timed(b"HTTP/1.1 200 OK\r\nX-Slow: "),

@@ -2242,6 +2242,19 @@ def kept_past_end():
     return outcome(reply), proc.returncode is not None
 check("a reply read after its call's end is never taken as whole, its [DONE] included, but keeps the ID and the cost"
       " that had arrived, and its child has ended (#5589 A1, #5591 A2)", kept_past_end(), ((LATE_CUT, "g1", 0.25), True))
+def late_error_event():
+    """A reply read past its call's end whose bytes hold an error event (400): the event decides, as for any reply,
+    and the ID and the cost are kept (#5591 N10)."""
+    body = (b'data: {"id":"g1","usage":{"cost":0.25},"error":{"code":400,"message":"bad"}}\n\ndata: [DONE]\n\n')
+    proc = subprocess_.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], stdin=subprocess_.PIPE,
+                             stdout=subprocess_.PIPE)
+    reply = review.Call(proc, time_.monotonic() - 0.01, body, {"status": 200, "reason": "OK", "headers": []})
+    try: review.parse_stream(reply); out = "complete"
+    except review.Permanent as e: out = ("Permanent", e.partial["gen"], e.partial["usage"].get("cost"))
+    except Exception as e: out = type(e).__name__
+    return out, proc.returncode is not None
+check("a reply read past its call's end with an error event: the event decides, with the ID and the cost (#5591 N10)",
+      late_error_event(), (("Permanent", "g1", 0.25), True))
 def read_late():
     """A whole reply with its cost, opened in time and read only after the call's end: what the child had written,
     kept by the parent or still in the pipe, gives its ID and its cost; the [DONE] does not end the reply."""
@@ -2253,9 +2266,11 @@ check("a reply read only after its call's end keeps the ID and the cost the chil
       " (#5591 A2)", read_late(), ((LATE_CUT, "g1", 0.25), True))
 def paused_after_wait(reading):
     """The parent paused right after a wait for the reply returned (the poll made slow once, past the call's end): on
-    reading, while it opens otherwise. The body comes 0.3 s after the headers, so the reading waits for it."""
-    head = COST_OK[:COST_OK.index(b"\r\n\r\n") + 4]
-    url, _ = serve(lambda conn: (conn.sendall(head), time_.sleep(0.3), conn.sendall(COST)))
+    reading, while it opens otherwise. The server sends the body only once the slow poll waits for the reply, so on
+    reading it never comes with the headers (#5591 N11). On opening, the reply comes back already late, its child
+    ended, before anything of it is read (#5591 N1 of Gemini 4 Neon)."""
+    head, go = COST_OK[:COST_OK.index(b"\r\n\r\n") + 4], threading_.Event()
+    url, _ = serve(lambda conn: (conn.sendall(head), go.wait(LATE), conn.sendall(COST)))
     real, start = review.select.poll, time_.monotonic()
     end = start + 1.0
     class Slow:
@@ -2263,6 +2278,7 @@ def paused_after_wait(reading):
         def __init__(self): self.inner, self.reading = real(), False
         def register(self, fd, events): self.reading = events == review.select.POLLIN; self.inner.register(fd, events)
         def poll(self, ms):
+            if self.reading: go.set()
             ready = self.inner.poll(ms)
             if self.reading and ready and not done:
                 done.append(1); time_.sleep(max(0, end - time_.monotonic()) + 0.1)
@@ -2276,12 +2292,13 @@ def paused_after_wait(reading):
             review.select.poll = Slow
             reply = review.open_call(url, {}, b"{}", end=end, proxies={})
             review.select.poll = real
+        opened = (reply.late, children[-1].returncode is not None) if not reading else (False, False)
         out = outcome(reply)
-    finally: review.select.poll = real
-    return out, children[-1].returncode is not None
+    finally: go.set(); review.select.poll = real
+    return out, children[-1].returncode is not None, opened
 check("a parent paused past the call's end right after its wait reads the clock again: the reply, opened or still"
       " opening, is never whole, and keeps its ID and its cost (#5591 A1)", (paused_after_wait(True), paused_after_wait(False)),
-      (((LATE_CUT, "g1", 0.25), True),) * 2)
+      (((LATE_CUT, "g1", 0.25), True, (False, False)), ((LATE_CUT, "g1", 0.25), True, (True, True))))
 def beyond_cap():
     """A call whose end is past CALL_SECONDS (set to 0.3 s here): it ends at CALL_SECONDS, in the parent as in the
     child, as a TimeoutError."""

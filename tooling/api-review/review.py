@@ -971,7 +971,8 @@ def parse_stream(reply):
     the reading goes on after it in the same way, so a cost sent after it is kept. reached says whether the model was
     reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
     and the reply is closed (when it can be) however the reading ends. A reply read past its call's end (a Call gone
-    late) is never whole, even with its [DONE]: it fails as a cut, with what had arrived (#5591 A2)."""
+    late) is never whole, even with its [DONE]: it fails as a cut, with what had arrived, unless an error event among
+    what had arrived decides first, as above (#5591 A2 and N10)."""
     r = {"text": "", "calls": [], "reasoning": [], "thinking": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
     try:
         read_stream(reply, r)

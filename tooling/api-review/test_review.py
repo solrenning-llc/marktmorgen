@@ -3090,29 +3090,32 @@ GEMINI_LIKE = listing(
              input_cache_write="0.0000000833333333333333", request="0.0001", discount=0))
 def rounded(prices): return {k: round(v, 18) for k, v in prices.items()}
 check("the model's prices are read for the endpoints the run lets serve it, every tier counted: the cheapest of each kind"
-      " of token for the floor (a token written to the cache at the least of the prompt price and the write price, the"
-      " ordinary output, the reasoning and a request each apart), the dearest of any for the bound, and the dearest"
-      " price of a request; an endpoint the run does not name is left out",
+      " of token for the floor (an input token at the prompt price, one written to the cache at the write price, the"
+      " ordinary output, the reasoning and a request each apart), the dearest of any for the bound, a token written to"
+      " the cache at the prompt and the write price together, and the dearest price of a request; an endpoint the run"
+      " does not name is left out (#5613 A4, N2 of Gemini 4 Neon)",
       [tuple(map(rounded, review.prices_of(TERRA_LIKE, ["openai/flex", "openai"]))),
        tuple(map(rounded, review.prices_of(GEMINI_LIKE, ["google-ai-studio/flex", "google-ai-studio"])))],
-      [({"input": 5e-07, "cached": 2.5e-08, "output": 2.5e-06, "reasoning": 2.5e-06, "request": 0.0}, {"input": 2.5e-06, "output": 7.5e-06, "request": 0.0}),
-       ({"input": round(float("0.0000000416666666666667"), 18), "cached": 7.5e-08, "output": 7.5e-06, "reasoning": 7.5e-06, "request": 0.0},
-        {"input": 3e-06, "output": 1.6e-05, "request": 0.0001})])
+      [({"input": 5e-07, "written": 6.25e-07, "cached": 2.5e-08, "output": 2.5e-06, "reasoning": 2.5e-06, "request": 0.0},
+        {"input": 4.5e-06, "output": 7.5e-06, "request": 0.0}),
+       ({"input": 1.5e-06, "written": round(float("0.0000000416666666666667"), 18), "cached": 7.5e-08, "output": 7.5e-06, "reasoning": 7.5e-06, "request": 0.0},
+        {"input": round(3e-06 + float("0.0000000833333333333333"), 18), "output": 1.6e-05, "request": 0.0001})])
 CHEAP_THINKING = listing(endpoint("p", prompt="0.000001", completion="0.0001", internal_reasoning="0.000001", request="0.01", discount=0),
                          endpoint("q", prompt="0.000002", completion="0.0002", request="0.02", discount=0))
 check("the cheapest prices keep the output, the reasoning and the request apart: the least of each kind over the endpoints"
       " (#5612 A1 and A2)", rounded(review.prices_of(CHEAP_THINKING, ["p", "q"])[0]),
-      {"input": 1e-06, "cached": 1e-06, "output": 0.0001, "reasoning": 1e-06, "request": 0.01})
+      {"input": 1e-06, "written": 1e-06, "cached": 1e-06, "output": 0.0001, "reasoning": 1e-06, "request": 0.01})
 FLOOR_PRICE = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-6, "request": 0.01}
 check("the floor counts the cheapest price of a request, and prices the output tokens the reply says were reasoning at the"
-      " reasoning price and the others at the output price, all of them at the least of the two when it does not say: a"
+      " reasoning price and the others at the output price, all of them at the least of the two when it does not say,"
+      " save one at the output price for a reply that wrote text (#5613 A1): a"
       " cost below the request's price, or ordinary output priced as reasoning, is unknown (#5612 A1, N1 of GPT-6.1 Terra;"
       " A2, N2 of GPT-6.1 Terra)",
       [cost_of(priced(counted(prompt_tokens=100, completion_tokens=10, cost=c)), price=FLOOR_PRICE) for c in (0.00011, 0.0112)]
       + [cost_of(priced(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": t}, cost=c)), price=FLOOR_PRICE)
          for t, c in ((0, 0.0103), (0, 0.0202), (100, 0.0101), (100, 0.0103))]
-      + [cost_of(priced(counted(prompt_tokens=100, completion_tokens=100, cost=0.0102)), price=FLOOR_PRICE)],
-      [(None, 0.00011), (0.0112, 0.0112), (None, 0.0103), (0.0202, 0.0202), (None, 0.0101), (0.0103, 0.0103), (0.0102, 0.0102)])
+      + [cost_of(priced(counted(prompt_tokens=100, completion_tokens=100, cost=c)), price=FLOOR_PRICE) for c in (0.0102, 0.0103)],
+      [(None, 0.00011), (0.0112, 0.0112), (None, 0.0103), (0.0202, 0.0202), (None, 0.0101), (0.0103, 0.0103), (None, 0.0102), (0.0103, 0.0103)])
 def price_refused(lst, tags=("p",)):
     try: review.prices_of(lst, list(tags)); return "read"
     except review.PriceError as e: return str(e)
@@ -3145,33 +3148,48 @@ DEAR = {"input": 1e-6, "output": 1e-5, "request": 0.001}
 def most_or_error(*args):
     try: return round(review.call_most(*args), 12)
     except ValueError as e: return f"ValueError: {e}"
+def sent(text, **more):
+    """A body as sent, with max_tokens 100 unless more says otherwise, holding text."""
+    return json.dumps({"max_tokens": 100, "messages": [{"role": "user", "content": text}], **more}, ensure_ascii=False)
 check("the most one call can cost: one input token for each byte of the body as sent, UTF-8, and for each token of"
-      " reasoning sent back that the bytes do not hold, every output token up to max_tokens, all at the dearest prices,"
-      " and the price of the request; carried and max_tokens must be counts of tokens",
-      [most_or_error("x" * 1000, 0, 100, DEAR), most_or_error("é" * 500, 0, 100, DEAR), most_or_error("x" * 1000, 500, 100, DEAR),
-       most_or_error("x", -1, 100, DEAR), most_or_error("x", 0, 0, DEAR), most_or_error("x", True, 100, DEAR)],
-      [0.003, 0.003, 0.0035] + ["ValueError: carried and max_tokens are counts of tokens"] * 3)
+      " reasoning sent back that the bytes do not hold, every output token up to the body's own max_tokens, all at the"
+      " dearest prices, and the price of the request; carried must be a count of tokens, and the body must give"
+      " max_tokens as a count of tokens and ask for one choice only (#5613 A3, N3 of GPT-6.1 Terra)",
+      [most_or_error(sent("x" * 1000), 0, DEAR), most_or_error(sent("é" * 500), 0, DEAR), most_or_error(sent("x" * 1000), 500, DEAR),
+       most_or_error(sent("x" * 1000, max_tokens=200), 0, DEAR), most_or_error(sent("x", n=1), 0, DEAR),
+       most_or_error(sent("x"), -1, DEAR), most_or_error(sent("x"), True, DEAR),
+       most_or_error(sent("x", max_tokens=0), 0, DEAR), most_or_error(sent("x", max_tokens=100.0), 0, DEAR),
+       most_or_error(json.dumps({"messages": []}), 0, DEAR), most_or_error(json.dumps([1]), 0, DEAR),
+       most_or_error(sent("x", n=4), 0, DEAR), most_or_error(sent("x", n=True), 0, DEAR)],
+      [round(len(sent("x" * 1000).encode()) * 1e-6 + 0.001 + 0.001, 12), round(len(sent("é" * 500).encode()) * 1e-6 + 0.001 + 0.001, 12),
+       round((len(sent("x" * 1000).encode()) + 500) * 1e-6 + 0.001 + 0.001, 12),
+       round(len(sent("x" * 1000, max_tokens=200).encode()) * 1e-6 + 0.002 + 0.001, 12), round(len(sent("x", n=1).encode()) * 1e-6 + 0.002, 12)]
+      + ["ValueError: carried is a count of tokens"] * 2 + ["ValueError: the body gives no max_tokens as a count of tokens"] * 4
+      + ["ValueError: the body asks for more than one choice"] * 2)
 def reply_of(usage, **wrote):
     """A reply read whole with this usage and what the model wrote (none by default)."""
     return {"text": "", "calls": [], "thinking": "", "reasoning": [], "usage": usage, **wrote}
 BLOCK = [{"index": 0, "type": "reasoning.encrypted", "data": "x"}]
 def carried_or_error(r, max_tokens):
     try: return review.carried_most(r, max_tokens, PRICE)
-    except ValueError as e: return f"ValueError: {e}"
+    except (ValueError, review.Overran) as e: return f"{type(e).__name__}: {e}"
 check("the reasoning a reply sent back can bring is bounded by the output tokens it said it used only when its cost holds"
       " against its own tokens, and by max_tokens otherwise: no cost, counts that are not whole numbers, a cost below its"
-      " tokens, reasoning brought with no output token, more reasoning tokens than output ones, more output tokens than"
-      " max_tokens, or a block of reasoning brought by a reply that says it used no reasoning token, which a reply with no"
-      " block may say (#5612 A3, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon); max_tokens must be a count of tokens (#5612 A4,"
-      " N2 of Gemini 4 Neon)",
+      " tokens, reasoning brought with no output token, more reasoning tokens than output ones, or a block of reasoning brought by a reply that says it used no reasoning token, which a reply with no"
+      " block may say (#5612 A3, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon); a reply that says it used more output"
+      " tokens than max_tokens, its cost known or not, means no bound holds, and is refused (#5613 A2, N2 of GPT-6.1"
+      " Terra); max_tokens must be a count of tokens (#5612 A4, N2 of Gemini 4 Neon)",
       [carried_or_error(reply_of(counted(completion_tokens=50, cost=0.25), reasoning=BLOCK), 100)]
       + [carried_or_error(reply_of(u, reasoning=BLOCK), 100)
          for u in (counted(completion_tokens=50), counted(completion_tokens="5", cost=0.25), counted(completion_tokens=50, cost=0.00001),
                    counted(completion_tokens=0, cost=0.25), counted(completion_tokens=10, completion_tokens_details={"reasoning_tokens": 8000}, cost=0.25),
-                   counted(completion_tokens=101, cost=0.25), counted(completion_tokens=1, completion_tokens_details={"reasoning_tokens": 0}, cost=0.25))]
+                   counted(completion_tokens=1, completion_tokens_details={"reasoning_tokens": 0}, cost=0.25))]
+      + [carried_or_error(reply_of(u, reasoning=BLOCK), 100) for u in (counted(completion_tokens=10000, cost=0.25), counted(completion_tokens=101))]
       + [carried_or_error(reply_of(counted(completion_tokens=50, completion_tokens_details={"reasoning_tokens": 0}, cost=0.25), text="hi"), 100)]
       + [carried_or_error({}, 100)] + [carried_or_error(reply_of(counted(completion_tokens=50, cost=0.25)), m) for m in (0, -10, True, 10.5, None)],
-      [50] + [100] * 7 + [50] + [100] + ["ValueError: max_tokens is a count of tokens"] * 5)
+      [50] + [100] * 6 + ["Overran: the reply says it used 10000 output tokens, more than the call's max_tokens 100",
+                          "Overran: the reply says it used 101 output tokens, more than the call's max_tokens 100"]
+      + [50] + [100] + ["ValueError: max_tokens is a count of tokens"] * 5)
 def spent_or_error(attempts, bounds):
     try: return round(review.spent(attempts, bounds), 12)
     except ValueError as e: return f"ValueError: {e}"
@@ -3186,17 +3204,40 @@ def spent_on(answers):
     attempts, bounds = [], []
     def give(seen):
         body = {"model": "m", "stream": True, "max_tokens": 100}
-        bounds.append(review.call_most(json.dumps(body), 0, 100, DEAR))
+        bounds.append(review.call_most(json.dumps(body), 0, DEAR))
         return body
     try: review.call_model(give, attempts, PRICE, sleep=lambda s: None, url=url, proxies={})
     except review.Stopped: pass
     return [a["cost"] for a in attempts], round(review.spent(attempts, bounds), 12), round(bounds[0], 12)
-BODY_MOST = round(review.call_most(json.dumps({"model": "m", "stream": True, "max_tokens": 100}), 0, 100, DEAR), 12)
+BODY_MOST = round(review.call_most(json.dumps({"model": "m", "stream": True, "max_tokens": 100}), 0, DEAR), 12)
 check("in a turn, a refusal and a reply whose cost does not hold against its tokens are counted at the most their calls"
       " could cost, and a reply whose cost holds at its cost; the reply whose cost does not hold is still the turn's reply",
       [spent_on([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.0}}')), TEXT_COST]),
        spent_on([priced(counted(cost=0.0001)), TEXT_COST])],
       [([None, 0.25], round(BODY_MOST + 0.25, 12), BODY_MOST), ([None], BODY_MOST, BODY_MOST)])
+ORDINARY_DEAR = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-6}
+def floor_of(r): return review.known_cost(r, ORDINARY_DEAR)
+check("a reply that wrote text or called a tool made at least one output token other than reasoning: when it says all"
+      " were reasoning, or does not say, one is priced at the output price and the others at the least price, so a"
+      " cost below that is unknown; a reply that only reasoned is priced as it says (#5613 A1, N1 of GPT-6.1 Terra and"
+      " N1 of Gemini 4 Neon)",
+      [floor_of(reply_of(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": 100}, cost=c), text="hi"))
+       for c in (0.0002, 0.000199, 0.0002 + 0.0000990)]
+      + [floor_of(reply_of(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": 100}, cost=0.0002),
+                           calls=[{"id": "c1", "name": "read_file", "args": "{}"}]))]
+      + [floor_of(reply_of(counted(prompt_tokens=100, completion_tokens=100, cost=c), text="hi")) for c in (0.0002, 0.000299)]
+      + [floor_of(reply_of(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": 100}, cost=0.0002), reasoning=BLOCK))],
+      [None, None, 0.000299, None, None, 0.000299, 0.0002])
+check("the input tokens a reply says were written to the cache are priced at the write price and the others read from"
+      " no cache at the prompt price; when it does not say how many were written, all of them at the least of the two;"
+      " a count of written tokens that is not a whole number, or that with the cached ones passes the input ones, makes"
+      " the cost unknown (#5613 A4, N2 of Gemini 4 Neon)",
+      [review.known_cost(reply_of({"prompt_tokens": 100000, "prompt_tokens_details": {"cached_tokens": c, "cache_write_tokens": w},
+                                   "completion_tokens": 0, "cost": cost}), {"input": 1.5e-6, "written": 4e-8, "cached": 7.5e-8, "output": 7.5e-6})
+       for c, w, cost in ((0, 0, 0.0042), (0, 0, 0.15), (0, 100000, 0.004), (0, 50000, 0.077), (0, 60000, 0.077), (50000, 60000, 1.0), (0, -1, 1.0), (0, "5", 1.0))]
+      + [review.known_cost(reply_of({"prompt_tokens": 100000, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens": 0, "cost": 0.004}),
+                           {"input": 1.5e-6, "written": 4e-8, "cached": 7.5e-8, "output": 7.5e-6})],
+      [None, 0.15, 0.004, 0.077, 0.077, None, None, None, 0.004])
 DEAR_THINKING = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-3}
 def one_token(said, cost):
     """A usage of 100 input tokens, none from the cache, and one output token, of which said were reasoning (not said: None)."""

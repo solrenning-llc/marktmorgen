@@ -1196,6 +1196,13 @@ def api_error(err):
     return (Permanent if permanent(code) else Transient)(f"API error in the stream: {said}")
 
 
+def new_state():
+    """What read_stream keeps while it reads one reply: the pieces of its text, its tool calls and its reasoning, and
+    what has been counted against the caps."""
+    return {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
+            "size": 0, "meta": 0, "held": {}}
+
+
 def read_stream(reply, r):
     """The lines of one reply, read into r, event by event, as the event stream defines it: the values of an event's
     data fields are joined with "\n" and read as one JSON object at the empty line that ends the event; other fields
@@ -1203,8 +1210,7 @@ def read_stream(reply, r):
     is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
-    st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
-          "size": 0, "meta": 0, "held": {}}
+    st = new_state()
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
@@ -1885,15 +1891,17 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
     the status: when the close fails, the child is ended once more, and a child that still runs is said in the
     error's message (#5595 A3 and N11). The body is made into JSON within the call's end and refused once it passes
     MAX_CALL_BYTES, without waiting for the whole of it, a long text included (json_body, #5595 A4). A 4xx other
-    than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient. A call that
+    than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient; either error
+    carries its status (status) and, as its partial, what its own body says of the model (error_trace). A call that
     could not be sent or answered is Transient, and one past its end a TimeoutError (open_call)."""
     end = call_end(end)
     reply = open_call(url, {"Authorization": "Bearer placeholder", "Content-Type": "application/json"},
                       json_body(body, end), end=end, proxies=proxies)
     if 200 <= reply.status < 300: return reply
-    got, unclosed = b"", None
+    got, unclosed, whole = b"", None, False
     try:
         while len(got) < ERROR_BYTES and (chunk := reply.read1(ERROR_BYTES - len(got))): got += chunk
+        whole = len(got) < ERROR_BYTES
         detail = got[:ERROR_BYTES].decode("utf-8", "replace")
     except Exception: detail = "(the body of the error could not be read)"
     finally:
@@ -1911,8 +1919,102 @@ def open_reply(body, end=None, url=API_URL, proxies=None):
         # a child that still runs is said in the error, never kept quiet (#5595 N11)
         if reply.proc.poll() is None:
             note = f" (the reply could not be closed, and its child still runs: {type(unclosed).__name__}: {str(unclosed)[:200]})"
-    if permanent(reply.status): raise Permanent(safe_text(f"HTTP {reply.status}: {detail}{note}"))
-    raise Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}"))
+    error = (Permanent(safe_text(f"HTTP {reply.status}: {detail}{note}")) if permanent(reply.status)
+             else Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}")))
+    error.status = reply.status   # the API's own answer, before any reply was streamed
+    error.partial = error_trace(got, whole)
+    raise error
+
+
+def error_text(body, whole):
+    """An error's own body as text, and whether it is all UTF-8: the byte order mark that may begin it dropped, as
+    json.loads drops it; read up to its first byte that is not UTF-8, so what came before it is kept (#5603 N8 of
+    GPT-6.1 Terra and N4 of Gemini 4 Neon). Only a body not read whole may end in a character cut short by the cut, and
+    that end is UTF-8 (#5603 N2 and N3 of Gemini 4 Neon)."""
+    data = body[3:] if body.startswith(b"\xef\xbb\xbf") else body
+    try: return data.decode("utf-8"), True
+    except UnicodeDecodeError as e:
+        cut = not whole and e.end == len(data) and "unexpected end" in e.reason
+        return data[:e.start].decode("utf-8"), cut
+
+
+MODEL_NAMES = ("id", "usage", "cost", "choices")
+ERROR_KEYS = tuple(b'"%s"' % k.encode() for k in MODEL_NAMES)
+JSON_SPACE = re.compile(r"[ \t\n\r]*")
+JSON_AFTER_VALUE = (" ", "\t", "\n", "\r", ",", "}")
+JSON = json.JSONDecoder(parse_constant=not_json, parse_float=exact_float)
+
+
+def names_model(v):
+    """Whether a JSON value has, as a key at any depth, an ID, a usage, a cost or choices, whatever its value and however
+    its name was written (an escaped name too, once read: #5603 N2 of GPT-6.1 Terra)."""
+    if isinstance(v, dict): return any(k in MODEL_NAMES for k in v) or any(names_model(x) for x in v.values())
+    if isinstance(v, list): return any(names_model(x) for x in v)
+    return False
+
+
+def whole_members(text):
+    """The members that arrived whole of the JSON object text begins with, when the object cannot be read whole (cut at
+    ERROR_BYTES, or followed by something else): in order, up to the first that did not. A member whose value is an
+    object keeps that object's members that arrived whole, at any depth, so a cost in a usage cut after it is kept; an
+    object cut short never takes away what the same key gave whole before it (#5603 N13 of GPT-6.1 Terra). A string,
+    an object or an array counts once it is closed; a number, true, false or null only once a space, a comma or a brace
+    follows it, so neither 0.2 of 0.25 nor 0 of 0.25 or 5 of 5e-5 is ever taken (#5603 N1, A1 and N10 of GPT-6.1 Terra,
+    N5 of Gemini 4 Neon); a literal also at the very end. A text that does not begin with an object has none."""
+    i = JSON_SPACE.match(text).end()
+    return members_of(text, i)[0] if text[i:i + 1] == "{" else {}
+
+
+def members_of(text, i):
+    """The object that begins at text[i] ("{"): its members that arrived whole, and the index after its closing brace,
+    or None when it was cut or cannot be read further."""
+    out, i = {}, JSON_SPACE.match(text, i + 1).end()
+    while text[i:i + 1] == '"':
+        try: k, i = JSON.raw_decode(text, i)
+        except (ValueError, RecursionError): return out, None
+        i = JSON_SPACE.match(text, i).end()
+        if text[i:i + 1] != ":": return out, None
+        i = JSON_SPACE.match(text, i + 1).end()
+        if text[i:i + 1] == "{":
+            sub, i = members_of(text, i)
+            if i is None:
+                out[k] = {**out[k], **sub} if isinstance(out.get(k), dict) else sub
+                return out, None
+            out[k] = sub
+        else:
+            try: v, j = JSON.raw_decode(text, i)
+            except (ValueError, RecursionError): return out, None
+            if not isinstance(v, (str, list)):
+                number = type(v) in (int, float) or isinstance(v, Inexact)
+                if (j >= len(text) and number) or (j < len(text) and text[j] not in JSON_AFTER_VALUE): return out, None
+            out[k], i = v, j
+        i = JSON_SPACE.match(text, i).end()
+        if text[i:i + 1] != ",": break
+        i = JSON_SPACE.match(text, i + 1).end()
+    return (out, i + 1) if text[i:i + 1] == "}" else (out, None)
+
+
+def error_trace(body, whole):
+    """What an error's own body says of the model, as a reply's partial: its generation ID and its cost (salvage), and
+    whether the call may have reached the model (reached). The body is read as text (error_text) and then as one JSON
+    object, whether or not it was read whole; a body that cannot be read whole gives the members that arrived whole
+    (whole_members), so a cost that came before the cut is kept (#5603 N1). A body sent as an event stream is not read
+    for its ID and its cost yet: a later PR reads it. The call may have reached the model, and so its refusal is never
+    taken as free, when its body was not read whole (cut at ERROR_BYTES, or its reading failed), whatever it starts
+    with, since what was not read may give a cost; when the body names an ID, a usage, a cost or choices, as written,
+    anywhere in it (ERROR_KEYS, #5603 N12 of GPT-6.1 Terra), or once read, at any depth, an escaped name too
+    (names_model, #5603 N2); when it cannot be read whole and escapes a character, which may hide such a name; and when
+    it is not all UTF-8 (#5603 N8 of GPT-6.1 Terra, N1 and N3 of Gemini 4 Neon). Its cost, when it gives one, is the
+    least that was paid (#5600 A1, and A10 and N2 of Gemini 4 Neon's conference there)."""
+    text, utf8 = error_text(body, whole)
+    trace, st = {"gen": None, "usage": {}, "reached": not whole or not utf8 or any(k in body for k in ERROR_KEYS)}, new_state()
+    try: d = event_of(text)
+    except Transient:
+        if "\\u" in text: trace["reached"] = True
+        d = whole_members(text)
+    trace["reached"] = trace["reached"] or names_model(d)
+    salvage(d, trace, st)
+    return trace
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

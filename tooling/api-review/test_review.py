@@ -2724,6 +2724,70 @@ def close_interrupted():
     return out, ended
 check("an interrupted close of an error's reply still ends the child, and the interruption goes on (#5597 A1)",
       close_interrupted(), ("KeyboardInterrupt", True))
+def refusal(body, code=429, reason=b"Busy", answer=None):
+    """A refusal of the API with its own body: the error's kind, its status, and what its partial says of the model
+    (error_trace): the ID, the cost, and whether the call may have reached it."""
+    url, _ = serve(answer or sends(status(code, reason, body)))
+    try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); return "returned"
+    except (review.Permanent, review.Transient) as e:
+        p = e.partial
+        return (type(e).__name__, e.status, p["gen"], p["usage"].get("cost"), p["reached"])
+GEN_COST = b'{"id":"g1","usage":{"cost":0.25}}'
+check("a refusal carries its status, and the ID and the cost its own body gives, as one that reached the model: a 429 and"
+      " a 401 (#5600 A1)", (refusal(b'{"error":{"message":"busy"},"id":"g1","usage":{"cost":0.25}}'),
+      refusal(GEN_COST, 401, b"No")), (("Transient", 429, "g1", 0.25, True), ("Permanent", 401, "g1", 0.25, True)))
+check("a refusal whose body says nothing of the model, read whole, did not reach it: plain text and JSON with no ID,"
+      " usage, cost or choices", (refusal(b"Slow down"), refusal(b'{"error":{"message":"busy","code":429}}')),
+      (("Transient", 429, None, None, False),) * 2)
+check("a refusal whose body names an ID, a usage, a cost or choices, even with no value or as a word of its message,"
+      " may have reached the model (#5603 N12 of GPT-6.1 Terra)",
+      [refusal(b)[4] for b in [b'{"error":{"message":"x"},%s:null}' % k for k in (b'"id"', b'"usage"', b'"cost"', b'"choices"')]
+       + [b'{"error":{"message":"cost"}}']], [True] * 5)
+check("a refusal whose body was not read whole may have reached the model, whatever it starts with: cut at ERROR_BYTES,"
+      " or its reading failed", (refusal(b"x" * review.ERROR_BYTES), refusal(b"x" * (review.ERROR_BYTES - 1)),
+      refusal(b"", answer=sends(b"HTTP/1.1 429 Busy\r\nTransfer-Encoding: chunked\r\n\r\nzz"))),
+      (("Transient", 429, None, None, True), ("Transient", 429, None, None, False), ("Transient", 429, None, None, True)))
+check("a body cut at ERROR_BYTES keeps the members that arrived whole, the ID and the cost before the cut (#5603 N1 of"
+      " GPT-6.1 Terra)", refusal(b'{"id":"g1","usage":{"cost":0.25},"error":{"message":"' + b"x" * 700 + b'"}}'),
+      ("Transient", 429, "g1", 0.25, True))
+def at_cut(lead, head, tail):
+    """A JSON body that starts with lead, whose bytes up to ERROR_BYTES end with head, padded inside a string before
+    it, and that goes on with tail."""
+    body = b"{" + lead + b'"pad":"' + b"x" * (review.ERROR_BYTES - len(b'{"pad":"",') - len(lead) - len(head)) + b'",' + head
+    assert len(body) == review.ERROR_BYTES
+    return body + tail
+check("a member whose value closes at the last byte read is kept: a usage and an ID; a cost closed inside a usage cut"
+      " after it is kept (#5603 A1 of GPT-6.1 Terra)",
+      (refusal(at_cut(b'"id":"g1",', b'"usage":{"cost":0.25}', b',"error":"busy"}')),
+       refusal(at_cut(b"", b'"id":"g1"', b',"usage":{"cost":0.25}}')),
+       refusal(b'{"id":"g1","usage":{"cost":0.25,"msg":"' + b"x" * 700 + b'"}}')),
+      (("Transient", 429, "g1", 0.25, True), ("Transient", 429, "g1", None, True), ("Transient", 429, "g1", 0.25, True)))
+check("a number is taken only once a space, a comma or a brace follows it: a cost cut at the last byte read, or after"
+      " its point, its exponent or its sign, or followed by more digits or by a byte that is not UTF-8, is never taken"
+      " (#5603 N10 of GPT-6.1 Terra and N5 of Gemini 4 Neon)",
+      [refusal(at_cut(b'"id":"g1",', b'"usage":{"cost":' + c, b'25}}'))[3] for c in (b"0.2", b"0.", b"5e", b"5e-", b"5e+")]
+      + [refusal(b'{"id":"g1","usage":{"cost":' + c)[3:] for c in (b"01}}", b"0.\xff}}", b"0.25 }}")],
+      [None] * 5 + [(None, True), (None, True), (0.25, True)])
+check("a usage cut short never takes away the cost a whole usage gave before it under the same key (#5603 N13 of"
+      " GPT-6.1 Terra)", refusal(b'{"id":"g1","usage":{"cost":0.25},"usage":{"tokens":1,"msg":"' + b"x" * 700),
+      ("Transient", 429, "g1", 0.25, True))
+check("a refusal whose body names an ID, a usage, a cost or choices with an escaped name, at any depth, or that cannot"
+      " be read and escapes a character, may have reached the model (#5603 N2 of GPT-6.1 Terra)",
+      [refusal(b)[4] for b in (b'{"\\u0063ost":0.25}', b'{"error":{"meta":{"\\u0069d":null}}}', b'{"\\u0063hoices":[]}',
+                               b'{"\\u0075sage":{}}', b'{"\\u0063ost":')], [True] * 5)
+check("a refusal's body is read up to its first byte that is not UTF-8: what came before it is kept, and the call may"
+      " have reached the model, also with a word in Latin-1 at the end of a body read whole (#5603 N8 of GPT-6.1 Terra"
+      " and N3 of Gemini 4 Neon)", (refusal(GEN_COST + b"\xff"), refusal(b"Refus\xe9"), refusal(b"D\xe9sol\xe9")),
+      (("Transient", 429, "g1", 0.25, True), ("Transient", 429, None, None, True), ("Transient", 429, None, None, True)))
+MID_CHAR = b'{"id":"g1","usage":{"cost":0.25},"error":{"message":"'
+MID_CHAR += b"x" * (review.ERROR_BYTES - 1 - len(MID_CHAR)) + b'\xc3\xa9"}}'
+assert MID_CHAR[review.ERROR_BYTES - 1:review.ERROR_BYTES + 1] == b"\xc3\xa9"   # the cut falls inside the character
+check("a body cut at ERROR_BYTES in the middle of a character keeps the members before it (#5603 N6 of Gemini 4 Neon:"
+      " the cut does fall inside it)", refusal(MID_CHAR), ("Transient", 429, "g1", 0.25, True))
+check("a body that starts with a byte order mark is read as one without it, whole or cut at ERROR_BYTES (#5603 N4 of"
+      " Gemini 4 Neon)", (refusal(b"\xef\xbb\xbf" + GEN_COST),
+      refusal(b'\xef\xbb\xbf{"id":"g1","usage":{"cost":0.25},"error":"' + b"x" * 700 + b'"}')),
+      (("Transient", 429, "g1", 0.25, True),) * 2)
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 review.subprocess.Popen = real_popen

@@ -1956,8 +1956,10 @@ check("a reply whose reasoning and tool call both fail in one event ends with th
 # The child that sends one call (fetch): it ends itself at the call's deadline, given as its last argument (RA (c)).
 # Local servers on the loopback only; no network outside this machine.
 import re as re_, signal, socket as socket_, subprocess as subprocess_, threading as threading_, time as time_
+import urllib.parse as urllib_parse
 SOON, LATE, HOLD = 0.25, 6.0, 10
-MARGIN = 0.6   # the time a loaded machine may take to schedule a process that its timer ended, and to reap it
+MARGIN = 0.25  # the time a loaded machine may take to schedule a process that its timer ended, and to reap it: at most
+               # 5 ms measured with the machine's 4 cores run by 12 busy processes (#5590 A5)
 def on_time(start, after):
     """Whether what started at start ended after SOON and no later than after seconds, its timer's slack and MARGIN."""
     return SOON < time_.monotonic() - start < after + review.TIMER_SLACK + MARGIN
@@ -2005,8 +2007,8 @@ def drips(first, then=b"x"):
 FIRST = b'data: {"id":"g1","choices":[{"delta":{"content":"hi"}}]}\n\n'
 SSE = FIRST + b"data: [DONE]\n\n"
 OK = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(SSE) + SSE
-def call_bytes(url, body=b"{}", length=None, proxies=None):
-    return (json.dumps({"url": url, "headers": [["Content-Type", "application/json"]], "proxies": proxies or {},
+def call_bytes(url, body=b"{}", length=None, proxies={}):
+    return (json.dumps({"url": url, "headers": [["Content-Type", "application/json"]], "proxies": proxies,
                         "length": len(body) if length is None else length}).encode() + b"\n" + body)
 def child(call, deadline=None, preexec=None, env=None):
     """Runs the child on call with its deadline (5 s from now without one): its exit code, its first line read as JSON
@@ -2113,15 +2115,23 @@ def stopped_before_setting():
     return p.stdout.split()
 check("a child stopped between reading the clock and setting its timer sets it again, never later than its deadline"
       " (#5589 A2)", stopped_before_setting(), ["2", "True"])
-def through_proxy():
-    """A proxy given, with the destination in the environment's no_proxy: the call goes through the proxy."""
+def release(url):
+    """Lets a local server that got no call end: one connection that sends nothing."""
+    socket_.create_connection((urllib_parse.urlsplit(url).hostname, urllib_parse.urlsplit(url).port)).close()
+def through_proxy(proxies):
+    """The environment names a proxy, and no no_proxy: with null, the call goes through it; with {}, straight."""
     url, got = serve(sends(OK))
     proxy, via = serve(sends(OK))
-    env = dict(os.environ, no_proxy="127.0.0.1,localhost", NO_PROXY="127.0.0.1,localhost")
-    code, head, _ = child(call_bytes(url, proxies={"http": proxy}), env=env)
-    time_.sleep(0.3)
-    return code, head["status"], bool(via) and via[0][0].split(b"\r\n")[0] == b"POST %s HTTP/1.1" % url.encode(), got
-check("a proxy given is never bypassed by the environment's no_proxy (#5590)", through_proxy(), (0, 200, True, []))
+    env = {k: v for k, v in os.environ.items() if k.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy")}
+    env.update(http_proxy=proxy, HTTP_PROXY=proxy)
+    code, head, _ = child(call_bytes(url, proxies=proxies), env=env)
+    time_.sleep(0.2)
+    through, other = (via, got) if proxies is None else (got, via)
+    skipped = list(other)
+    release(url if proxies is None else proxy)
+    return code, head["status"], bool(through) and through[0][0].split(b"\r\n")[0].startswith(b"POST "), skipped
+check("with null, the call goes through the environment's proxy; with {}, straight to its address", (through_proxy(None),
+      through_proxy({})), ((0, 200, True, []),) * 2)
 def input_open():
     """The parent writes the whole call and keeps its end of the input open while it waits for the reply."""
     url, got = serve(sends(OK))
@@ -2178,15 +2188,19 @@ def armed(pause):
         fires = signal.getitimer(signal.ITIMER_REAL)[0] + time_.monotonic()
     finally:
         signal.setitimer = real; real(signal.ITIMER_REAL, 0); signal.signal(signal.SIGALRM, old)
-    return abs(fires - deadline) <= review.TIMER_SLACK, len(calls) == (2 if pause else 1)
+    return abs(fires - deadline) <= review.TIMER_SLACK, len(calls) >= (2 if pause else 1)   # more, when paused (#5590 N6)
 check("the timer arm_deadline sets fires within its slack of the deadline, set again after a pause past the slack"
       " (#5590 A5)", (armed(0), armed(0.3)), ((True, True), (True, True)))
-def proxy_without_scheme():
-    """An http URL with a proxy only for https: sent straight, it would fail on the closed port instead."""
-    code, head, rest = child(call_bytes("http://127.0.0.1:9/", proxies={"https": "http://127.0.0.1:9"}))
-    return code, (head or {}).get("error"), rest
-check("a map of proxies given without the URL's scheme is refused, never sent straight to the URL (#5590 N3)",
-      proxy_without_scheme(), (0, "ValueError: no proxy is given for the URL's scheme", b""))
+def proxies_refused(proxies):
+    """Proxies other than null and {}, the URL's own server listening: it receives nothing (#5590 N7)."""
+    url, got = serve(sends(OK))
+    code, head, rest = child(call_bytes(url, proxies=proxies))
+    time_.sleep(0.2); seen = list(got)
+    release(url)
+    return code, (head or {}).get("error"), rest, seen
+check("proxies other than null and {} are refused, and the URL's server receives nothing (#5590 A1, N3, N7)",
+      [proxies_refused(p) for p in ({"http": "http://127.0.0.1:9"}, {"https": "http://127.0.0.1:9"}, [], "x", False)],
+      [(0, "ValueError: proxies must be null (the environment's) or {} (none)", b"", [])] * 5)
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

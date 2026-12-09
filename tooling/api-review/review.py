@@ -1595,8 +1595,8 @@ def fetch(deadline, stdin, stdout):
     and N7) and the body's length,
     then exactly that many bytes of body, without waiting for the end of its input, and sends it as a POST that follows
     no redirect. It writes to stdout a line of JSON with the reply's status, reason and headers (an error status
-    included), or with the error that kept the call from any reply (a URL that cannot be read included), and then the
-    reply's body as it arrives, flushed at each read. A call cut short of its length is never sent. A reply read to its
+    included), or with the error that kept the call from any reply (a URL that cannot be read, or that is not http or
+    https, included: nothing is opened for it), and then the reply's body as it arrives, flushed at each read. A call cut short of its length is never sent. A reply read to its
     end short of its Content-Length ends the child with code 3, and a connection that breaks mid-reply with code 1
     (#5588, GPT-6.1 Terra and Gemini 4 Neon, PREEXISTENTE): only code 0 ends a reply."""
     try: deadline = float(deadline)
@@ -1614,6 +1614,7 @@ def fetch(deadline, stdin, stdout):
         if type(meta["proxies"]) is dict and not meta["proxies"]: handlers.append(urllib.request.ProxyHandler({}))
         elif meta["proxies"] is not None: raise ValueError("proxies must be null (the environment's) or {} (none)")
         req = urllib.request.Request(meta["url"], data=body, method="POST")
+        if req.type not in ("http", "https"): raise ValueError("the URL must be http or https")   # no file, data, ftp
         for k, v in meta["headers"]: req.add_header(k, v)
         reply = urllib.request.build_opener(*handlers).open(req, timeout=CALL_SECONDS)
     except urllib.error.HTTPError as e: reply = e

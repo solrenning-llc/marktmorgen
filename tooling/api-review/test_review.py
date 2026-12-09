@@ -2109,12 +2109,12 @@ def stopped_before_setting():
             "review.arm_deadline(deadline)\n"
             "rest = review.signal.getitimer(review.signal.ITIMER_REAL)[0]; fire = time.monotonic() + rest\n"
             "real(review.signal.ITIMER_REAL, 0)\n"
-            "print(len(calls), fire - deadline <= review.TIMER_SLACK)\n")
+            "print(len(calls) >= 2, abs(fire - deadline) <= review.TIMER_SLACK)\n")   # more settings after a pause (#5592)
     p = subprocess_.run([sys.executable, "-I", "-c", code, os.path.dirname(os.path.abspath(review.__file__))],
                         capture_output=True, text=True, timeout=60)
     return p.stdout.split()
 check("a child stopped between reading the clock and setting its timer sets it again, never later than its deadline"
-      " (#5589 A2)", stopped_before_setting(), ["2", "True"])
+      " (#5589 A2)", stopped_before_setting(), ["True", "True"])
 def release(url):
     """Lets a local server that got no call end: one connection that sends nothing."""
     socket_.create_connection((urllib_parse.urlsplit(url).hostname, urllib_parse.urlsplit(url).port)).close()
@@ -2201,6 +2201,23 @@ def proxies_refused(proxies):
 check("proxies other than null and {} are refused, and the URL's server receives nothing (#5590 A1, N3, N7)",
       [proxies_refused(p) for p in ({"http": "http://127.0.0.1:9"}, {"https": "http://127.0.0.1:9"}, [], "x", False)],
       [(0, "ValueError: proxies must be null (the environment's) or {} (none)", b"", [])] * 5)
+def other_scheme(url, listener=None):
+    """A URL that is not http or https (a file, data, ftp to a local port that listens): refused before anything is
+    opened or sent, and nothing connects to the port (#5592, Gemini 4 Neon)."""
+    code, head, rest = child(call_bytes(url))
+    connected = None
+    if listener:
+        listener.settimeout(0.3)
+        try: listener.accept()[0].close(); connected = True
+        except socket_.timeout: connected = False
+        finally: listener.close()
+    return code, (head or {}).get("error"), rest, connected
+LISTENER = socket_.create_server(("127.0.0.1", 0))
+check("a URL that is not http or https is refused as an error, and nothing is opened or sent (#5592)",
+      [other_scheme("file://" + os.path.abspath(__file__)), other_scheme("data:text/plain,hi"),
+       other_scheme("ftp://127.0.0.1:%d/x" % LISTENER.getsockname()[1], LISTENER)],
+      [(0, "ValueError: the URL must be http or https", b"", None)] * 2
+      + [(0, "ValueError: the URL must be http or https", b"", False)])
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

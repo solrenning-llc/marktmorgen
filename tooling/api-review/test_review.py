@@ -2947,7 +2947,7 @@ check("a reply that brings anything the model wrote, reasoning or blanks too, wi
        for d in ({"reasoning": "thinking"}, {"reasoning_details": [{"index": 0, "type": "reasoning.text", "text": "thinking"}]},
                  {"content": "  \n"}, {})]
       + [cost_of(priced(counted(completion_tokens_details=d, cost=0.25))) for d in ({"reasoning_tokens": 101}, {"reasoning_tokens": "5"}, 5,
-                                                                                    {"reasoning_tokens": 100}, {})],
+                                                                                    {"reasoning_tokens": 99}, {})],
       [("empty", "g13", None, 0.0001)] * 3 + [("empty", "g13", 0.0001, 0.0001)] + [(None, 0.25)] * 3 + [(0.25, 0.25)] * 2)
 check("a token count too large for a float leaves the cost unknown and the attempt recorded as it ended, with its ID and"
       " its cost seen, never a turn that falls over (#5611 A4, N4 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
@@ -3113,7 +3113,7 @@ check("the floor counts the cheapest price of a request, and prices the output t
       " A2, N2 of GPT-6.1 Terra)",
       [cost_of(priced(counted(prompt_tokens=100, completion_tokens=10, cost=c)), price=FLOOR_PRICE) for c in (0.00011, 0.0112)]
       + [cost_of(priced(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": t}, cost=c)), price=FLOOR_PRICE)
-         for t, c in ((0, 0.0103), (0, 0.0202), (100, 0.0101), (100, 0.0103))]
+         for t, c in ((0, 0.0103), (0, 0.0202), (99, 0.0101), (99, 0.0103))]
       + [cost_of(priced(counted(prompt_tokens=100, completion_tokens=100, cost=c)), price=FLOOR_PRICE) for c in (0.0102, 0.0103)],
       [(None, 0.00011), (0.0112, 0.0112), (None, 0.0103), (0.0202, 0.0202), (None, 0.0101), (0.0103, 0.0103), (None, 0.0102), (0.0103, 0.0103)])
 def price_refused(lst, tags=("p",)):
@@ -3215,19 +3215,24 @@ check("in a turn, a refusal and a reply whose cost does not hold against its tok
       [spent_on([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.0}}')), TEXT_COST]),
        spent_on([priced(counted(cost=0.0001)), TEXT_COST])],
       [([None, 0.25], round(BODY_MOST + 0.25, 12), BODY_MOST), ([None], BODY_MOST, BODY_MOST)])
+DEAR_THINKING = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-3}
 ORDINARY_DEAR = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-6}
 def floor_of(r): return review.known_cost(r, ORDINARY_DEAR)
-check("a reply that wrote text or called a tool made at least one output token other than reasoning: when it says all"
-      " were reasoning, or does not say, one is priced at the output price and the others at the least price, so a"
-      " cost below that is unknown; a reply that only reasoned is priced as it says (#5613 A1, N1 of GPT-6.1 Terra and"
-      " N1 of Gemini 4 Neon)",
+check("a reply that wrote text or called a tool made at least one output token other than reasoning: when it does not"
+      " say how many were reasoning, one is priced at the output price and the others at the least price, so a cost"
+      " below that is unknown; when it says all were, it contradicts itself and its cost is unknown, whichever price is"
+      " the dearer; a reply that only reasoned is priced as it says, and a reply that wrote and reasoned as it splits"
+      " them (#5613 A1, N1 of GPT-6.1 Terra and N1 of Gemini 4 Neon; A6, N10 of GPT-6.1 Terra and N1 of Gemini 4 Neon)",
       [floor_of(reply_of(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": 100}, cost=c), text="hi"))
        for c in (0.0002, 0.000199, 0.0002 + 0.0000990)]
       + [floor_of(reply_of(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": 100}, cost=0.0002),
                            calls=[{"id": "c1", "name": "read_file", "args": "{}"}]))]
       + [floor_of(reply_of(counted(prompt_tokens=100, completion_tokens=100, cost=c), text="hi")) for c in (0.0002, 0.000299)]
-      + [floor_of(reply_of(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": 100}, cost=0.0002), reasoning=BLOCK))],
-      [None, None, 0.000299, None, None, 0.000299, 0.0002])
+      + [floor_of(reply_of(counted(prompt_tokens=100, completion_tokens=100, completion_tokens_details={"reasoning_tokens": 100}, cost=0.0002), reasoning=BLOCK))]
+      + [review.known_cost(reply_of(counted(prompt_tokens=100, completion_tokens=o, completion_tokens_details={"reasoning_tokens": t}, cost=c),
+                                    text="hi", reasoning=BLOCK), DEAR_THINKING)
+         for o, t, c in ((100, 99, 0.0101), (100, 100, 0.0101), (100, 100, 1.0), (1, 1, 0.0002), (1, 1, 1.0), (2, 1, 0.0011), (2, 1, 0.0012))],
+      [None, None, None, None, None, 0.000299, 0.0002, None, None, None, None, None, None, 0.0012])
 check("the input tokens a reply says were written to the cache are priced at the write price and the others read from"
       " no cache at the prompt price; when it does not say how many were written, all of them at the least of the two;"
       " a count of written tokens that is not a whole number, or that with the cached ones passes the input ones, makes"
@@ -3238,7 +3243,6 @@ check("the input tokens a reply says were written to the cache are priced at the
       + [review.known_cost(reply_of({"prompt_tokens": 100000, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens": 0, "cost": 0.004}),
                            {"input": 1.5e-6, "written": 4e-8, "cached": 7.5e-8, "output": 7.5e-6})],
       [None, 0.15, 0.004, 0.077, 0.077, None, None, None, 0.004])
-DEAR_THINKING = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-3}
 def one_token(said, cost):
     """A usage of 100 input tokens, none from the cache, and one output token, of which said were reasoning (not said: None)."""
     return {"prompt_tokens": 100, "prompt_tokens_details": NO_CACHE, "completion_tokens": 1, "cost": cost,

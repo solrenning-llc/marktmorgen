@@ -2020,9 +2020,10 @@ def priced_floor(usage, price, wrote=False):
     when not given; and "request", the cheapest price of a request by itself, none when not given, #5612 A1). The output
     tokens the reply says were reasoning (completion_tokens_details.reasoning_tokens) are priced at "reasoning", and the
     others at "output"; when the reply does not say how many were reasoning, every output token is priced at the least
-    of the two (#5612 A2). A reply that wrote anything (wrote: text, blanks too, or a tool call) made at least one output
-    token other than reasoning: when it says that none was, or does not say, one is priced at "output" and the others
-    at the least of the two prices (#5613 A1, N1 of GPT-6.1 Terra and N1 of Gemini 4 Neon). The input tokens the reply
+    of the two (#5612 A2), save one at "output" when the reply wrote anything (wrote: text, blanks too, or a tool
+    call), which made at least one output token other than reasoning (#5613 A1, N1 of GPT-6.1 Terra and N1 of Gemini
+    4 Neon). A reply that wrote anything and says that none of its output tokens was other than reasoning contradicts
+    itself, and known_cost leaves its cost unknown (#5613 A6). The input tokens the reply
     says were written to the cache (prompt_tokens_details.cache_write_tokens) are priced at "written", the cheapest
     price of a token written to the cache, and the others read from no cache at "input"; when the reply does not say
     how many were written, all of them at the least of the two (#5613 A4, N2 of Gemini 4 Neon). The input tokens read from the cache are those
@@ -2044,9 +2045,8 @@ def priced_floor(usage, price, wrote=False):
     reasoning = od.get("reasoning_tokens") if od is not None else None
     think, write = price.get("reasoning", price["output"]), price.get("written", price["input"])
     try:
-        if reasoning is not None and out - reasoning >= 1: made = (out - reasoning) * price["output"] + reasoning * think
+        if reasoning is not None: made = (out - reasoning) * price["output"] + reasoning * think
         elif wrote and out >= 1: made = price["output"] + (out - 1) * min(price["output"], think)
-        elif reasoning is not None: made = reasoning * think
         else: made = out * min(price["output"], think)
         fresh = (prompt - cached - written) * price["input"] + written * write if written is not None else (prompt - cached) * min(price["input"], write)
         return fresh + cached * price["cached"] + made + price.get("request", 0.0)
@@ -2058,7 +2058,10 @@ def known_cost(r, price):
     below the least those tokens could have cost (priced_floor), with at least one output token when the reply brings
     anything the model wrote: text (blanks too), a tool call or reasoning (#5611 A2), and with at least one reasoning token,
     when the reply says how many, when it brings reasoning, as text or as a block (#5612 A8, N4 of GPT-6.1 Terra: a reply
-    that brings reasoning and says it used no reasoning token could have its tokens priced below what it made). Otherwise None, unknown, and the
+    that brings reasoning and says it used no reasoning token could have its tokens priced below what it made), and,
+    the other way round, with at least one output token other than reasoning, when it says how many were reasoning,
+    when it wrote text or a tool call (#5613 A6, N10 of GPT-6.1 Terra and N1 of Gemini 4 Neon: the split it gives
+    cannot be priced, whichever price is the dearer). Otherwise None, unknown, and the
     run counts the attempt at the most it could have cost, never at what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
     no tokens, is read as wrong, whether by mistake or by a change on the way. Without price nothing can be checked, so
     no cost is known. What this cannot see is a reply whose tokens and cost were both lowered on the way, consistently:
@@ -2073,6 +2076,7 @@ def known_cost(r, price):
     if (r["text"] or r["calls"] or r["thinking"] or r["reasoning"]) and usage["completion_tokens"] < 1: return None
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
     if (r["thinking"] or r["reasoning"]) and said is not None and said < 1: return None
+    if (r["text"] or r["calls"]) and said is not None and usage["completion_tokens"] - said < 1: return None
     # The floor is a sum of floats; a cost that misses it only by the float's own error still holds.
     return cost if cost >= floor * (1 - 1e-9) else None
 
@@ -2254,7 +2258,9 @@ def call_most(body, carried, dearest):
 
 class Overran(Exception):
     """A reply that says it used more output tokens than its call's max_tokens: the provider did not keep to the cap,
-    so no bound of the run (call_most) holds, and the run stops (#5613 A2, N2 of GPT-6.1 Terra)."""
+    so no bound of the run (call_most) holds, and the run is to stop (#5613 A2, N2 of GPT-6.1 Terra). carried_most
+    raises it for a reply sent back to the model; checking every attempt the same way is the run's, which comes in a
+    later PR (#5613 A7, N11 of GPT-6.1 Terra)."""
 
 
 def carried_most(r, max_tokens, price):

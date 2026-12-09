@@ -2797,8 +2797,9 @@ check("a third empty reply stops the run", turn([EMPTY_COST] * 3),
       (("Stopped", "three empty replies (finish=stop)"), [("empty", "g2", 0.01)] * 3, [15, 45], True))
 check("an empty reply that ended for length stops the run: the same request would only repeat it", turn([EMPTY_LENGTH]),
       (("Stopped", "an empty reply that ended for length"), [("empty", "g2", 0.01)], [], True))
-check("a reply cut after its cost arrived is tried again, its ID and its cost recorded", turn([CUT_WITH_COST, TEXT_COST]),
-      (("reply", "hi"), [("Transient: the call's child ended with code 3, before its reply ended", "g3", 0.05), ("reply", "g1", 0.25)], [15], True))
+check("a reply cut after a cost arrived stops the run: a later cost may not have come, so its cost is unknown (#5598 A10)",
+      turn([CUT_WITH_COST, TEXT_COST]),
+      (("Stopped", UNKNOWN), [("Transient: the call's child ended with code 3, before its reply ended", "g3", None)], [], True))
 check("a reply cut after it reached the model, with no cost, stops the run", turn([CUT_NO_COST]),
       (("Stopped", UNKNOWN), [("Transient: the call's child ended with code 3, before its reply ended", "g1", None)], [], True))
 BAD_LAST_COST = sse_ok(b'data: {"id":"g4","usage":{"cost":0.01},"choices":[{"delta":{"content":"h"}}]}\n\n'
@@ -2806,6 +2807,25 @@ BAD_LAST_COST = sse_ok(b'data: {"id":"g4","usage":{"cost":0.01},"choices":[{"del
 check("a cost sent after another that cannot be read leaves the cost unknown: the run stops, never sent again (#5598 A3)",
       turn([BAD_LAST_COST, TEXT_COST]),
       (("Stopped", UNKNOWN), [("Transient: the reply's cost is not a number of dollars, zero or more", "g4", None)], [], True))
+NAN_LAST_COST = sse_ok(b'data: {"id":"g5","usage":{"cost":0.01},"choices":[{"delta":{"content":"h"}}]}\n\n'
+                       b'data: {"id":"g5","usage":{"cost":NaN},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+BAD_LAST_USAGE = sse_ok(b'data: {"id":"g6","usage":{"cost":0.01},"choices":[{"delta":{"content":"h"}}]}\n\n'
+                        b'data: {"id":"g6","usage":"oops","choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+def seen(answers):
+    """call_model on answers: how it ends, and each attempt's generation ID, cost and cost seen."""
+    url, _ = serve_many(answers)
+    attempts = []
+    try: review.call_model(lambda s: {"model": "m"}, attempts, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+    except review.Stopped as e: out = str(e)
+    return out, [(a["gen"], a["cost"], a["cost_seen"]) for a in attempts]
+check("an event that cannot be read after a cost leaves the cost unknown, the cost seen kept: the run stops (#5598 A3)",
+      seen([NAN_LAST_COST, TEXT_COST]), (UNKNOWN, [("g5", None, 0.01)]))
+check("a usage that cannot be read after a cost leaves the cost unknown, the cost seen kept: the run stops (#5598 A10)",
+      seen([BAD_LAST_USAGE, TEXT_COST]), (UNKNOWN, [("g6", None, 0.01)]))
+check("a reply cut after a cost arrived keeps it as the cost seen, never as the cost (#5598 A10)",
+      seen([CUT_WITH_COST, TEXT_COST]), (UNKNOWN, [("g3", None, 0.05)]))
+check("a 408, which a gateway may send once the request came and the model ran, stops the run: its cost is unknown (#5598 A9)",
+      turn([sends(status(408, b"Late")), TEXT_COST]), (("Stopped", UNKNOWN), [("Transient: HTTP 408: no", None, None)], [], True))
 def worn():
     """A server that always answers 503: every wait of WAITS is taken, then the run stops."""
     out, rows, waits, same = turn([sends(status(503, b"Busy"))] * (len(review.WAITS) + 1))
@@ -2835,9 +2855,24 @@ def interrupted():
         try: review.call_model(lambda seen: {"model": "m"}, attempts, sleep=lambda s: None, url=url, proxies={}); out = "returned"
         except KeyboardInterrupt: out = "KeyboardInterrupt"
     finally: review.whole_unicode = real
-    return out, [(a["outcome"], a["gen"], a["cost"]) for a in attempts]
-check("an interruption after the cost arrived is recorded with the ID and the cost, and goes on (#5598 A4)",
-      interrupted(), ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", 0.25)]))
+    return out, [(a["outcome"], a["gen"], a["cost"], a["cost_seen"]) for a in attempts]
+check("an interruption after the cost arrived is recorded with the ID and the cost seen, and goes on (#5598 A4)",
+      interrupted(), ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", None, 0.25)]))
+def close_interrupted_turn():
+    """A reply read whole, whose close is interrupted: the attempt is recorded with the ID and the cost seen, and the
+    interruption goes on (#5598 A4)."""
+    url, _ = serve_many([TEXT_COST])
+    real, attempts = review.Call.close, []
+    def interrupt(self):
+        real(self); raise KeyboardInterrupt()
+    review.Call.close = interrupt
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+        except KeyboardInterrupt: out = "KeyboardInterrupt"
+    finally: review.Call.close = real
+    return out, [(a["outcome"], a["gen"], a["cost_seen"]) for a in attempts]
+check("an interruption while the reply closes is recorded with the ID and the cost seen, and goes on (#5598 A4)",
+      close_interrupted_turn(), ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", 0.25)]))
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

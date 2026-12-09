@@ -10,8 +10,8 @@ read, and parse_stream reads the text, the tool calls, the reasoning and the cos
 the API. open_call sends one call in a child process (fetch), which ends itself at the call's deadline, and which the
 parent ends at its first wait, read or close after it (a stopped child, while the caller does something else, only
 then); open_reply sends the request to the API through it, its body written as JSON within the call's end (json_body),
-and handles the reply's status; call_model makes one turn of a review, the run's caps checked before each attempt, tried
-again only when the attempt's cost is known, each attempt in the record. The run of one reviewer (its loop of turns, its
+and handles the reply's status; call_model makes one turn of a review, with a point before each attempt where the run
+checks its caps, tried again only when the attempt's cost is known, each attempt in the record. The run of one reviewer (its loop of turns, its
 caps and its record) comes in the next PRs, in this same file. README.md lists what these parts guarantee and what they do not.
 """
 import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
@@ -967,7 +967,7 @@ def parse_stream(reply):
     the model and provider that served it, the generation ID and how it finished. An error in the stream is Permanent
     when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; an event that cannot
     be read, a failure of the reply itself (a dropped connection) and a stream that ends before its [DONE] are Transient
-    too. The error carries what had arrived (partial), as an interruption does, so the cost and the generation ID of a call that did reach the
+    too. The error carries what had arrived (partial), as an interruption does, while the reply is read or closed, so the cost and the generation ID of a call that did reach the
     model are never lost: after an event that cannot be read, the events that follow are still read for the ID and the
     cost alone, up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
     the reading goes on after it in the same way, so a cost sent after it is kept. reached says whether the model was
@@ -994,10 +994,14 @@ def parse_stream(reply):
     finally:
         # Closing what is left of the reply cannot change what was read, nor the error the reading ended with: a failure
         # to close it is not an error of the call, whatever error the reply raises for it.
+        # An interruption while it closes goes on, with what had arrived (partial), as one while it was read (#5598 A4).
         close = getattr(reply, "close", None)
         try:
             if close: close()
         except Exception: pass
+        except BaseException as e:
+            e.partial = r
+            raise
     return r
 
 
@@ -1933,32 +1937,36 @@ class Stopped(Exception):
 
 def costs_nothing(error, got):
     """Whether an attempt that failed is known to have cost nothing: the API answered it with a status that says the
-    request was not served (a 4xx, which refuses the request, or a 503, which says the server could not take it), before
-    any reply was streamed, and nothing of the model came. Any other failure (no status, a cut or late reply, a 5xx
-    other than 503, which may come after the model ran, as a 504 from a gateway does) may have been paid for."""
+    request was not served (a 4xx other than 408, which refuses the request, or a 503, which says the server could not
+    take it), before any reply was streamed, and nothing of the model came. Any other failure (no status, a cut or late
+    reply, a 408 or a 504, which a gateway may send once the whole request came and the model ran, a 5xx other than
+    503) may have been paid for (#5598 A1 and A9)."""
     code = getattr(error, "status", None)
-    return type(code) is int and (400 <= code <= 499 or code == 503) and not got.get("reached")
+    return type(code) is int and ((400 <= code <= 499 and code != 408) or code == 503) and not got.get("reached")
 
 
 def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None):
     """One turn of a review: a body sent to the API (open_reply) and its reply read (parse_stream). Returns the reply
     (as parse_stream gives it) once it brings text or a tool call.
 
-    Before each attempt, the first included, next_body(attempts) gives the body to send, so the run checks its caps
-    (its spending and its number of calls, RA (c)) before every call, and may change the body (a limit notice) or stop
-    the turn by raising, before anything is sent (#5598 A2). Each attempt is appended to attempts as it ends, with its
-    outcome ("reply", "empty", the error, or the interruption), the generation ID, the cost (None when none came, or
-    when the last cost sent could not be read), the model and the provider that served it, how it finished and whether
-    it reached the model, so the cost of every paid call is in the record, whatever happens next; an interruption, too,
-    is recorded with what had arrived, and then goes on (#5598 A4).
+    Before each attempt, the first included, next_body(attempts) is asked for the body to send: it is the run's point
+    of check, where the run (which gives it) checks its caps, its spending and its number of calls (RA (c)), and may
+    change the body (a limit notice) or stop the turn by raising, before anything is sent (#5598 A2). call_model itself
+    checks no cap. Each attempt is appended to attempts as it ends, with its outcome ("reply", "empty", the error, or
+    the interruption), the generation ID, the cost, the cost seen, the model and the provider that served it, how it
+    finished and whether it reached the model. The cost is known only from a reply read whole: any failure while the
+    reply was read (an event that cannot be read, a usage or a cost that cannot be read, a cut) may have kept a later
+    cost from it, so the cost is then None, and cost_seen keeps the last cost that did arrive, at least what was paid
+    (#5598 A3 and A10). An interruption, while the reply is read or closed, is recorded with what had arrived, and then
+    goes on (#5598 A4).
 
     An attempt is tried again, after the next wait of WAITS, only when its cost is known, or known to be nothing
-    (costs_nothing): an empty reply with its cost, a reply cut after its cost came, and a refusal that the API answered
-    with a status (a 408, a 429 or a 503). The run stops (Stopped) on any attempt whose cost is unknown, whether or not it
-    reached the model, since a call with no answer may still have been served and paid for: an unknown cost is never
-    taken as zero, and a call is never sent again over one (#5598 A1 and A3). It stops, too, on an error that the same
-    call would only repeat (Permanent), on an empty reply that ended for length, which the same call would only repeat,
-    on the third empty reply, and once WAITS is spent."""
+    (costs_nothing): an empty reply read whole with its cost, and a refusal that the API answered with a status (a 429,
+    a 503). The run stops (Stopped) on any attempt whose cost is unknown, whether or not it reached the model, since a
+    call with no answer may still have been served and paid for: an unknown cost is never taken as zero, and a call is
+    never sent again over one (#5598 A1). It stops, too, on an error that the same call would only repeat (Permanent),
+    on an empty reply that ended for length, which the same call would only repeat, on the third empty reply, and once
+    WAITS is spent."""
     empties, last = 0, None
     for n in range(len(WAITS) + 1):
         if n: sleep(WAITS[n - 1])
@@ -1971,7 +1979,8 @@ def call_model(next_body, attempts, sleep=time.sleep, url=API_URL, proxies=None)
         usage = got.get("usage") or {}
         empty = r is not None and not (r["text"].strip() or r["calls"])
         outcome = ("empty" if empty else "reply") if r is not None else safe_text(f"{type(error).__name__}: {error}")
-        attempts.append({"outcome": outcome, "gen": got.get("gen"), "cost": usage.get("cost"), "served": got.get("served"),
+        attempts.append({"outcome": outcome, "gen": got.get("gen"), "cost": usage.get("cost") if r is not None else None,
+                         "cost_seen": usage.get("cost"), "served": got.get("served"),
                          "provider": got.get("provider"), "finish": got.get("finish"), "reached": bool(got.get("reached"))})
         if stop is not None: raise stop
         if isinstance(error, Permanent): raise Stopped(outcome)

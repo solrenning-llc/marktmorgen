@@ -2747,10 +2747,17 @@ check("every refusal may have reached the model, its cost unknown when its body 
       + [refusal(b"Bad Gateway", 502, b"Bad Gateway")[2:], refusal(b"Slow down")[2:], refusal(own(429), 400, b"No")[2:],
          refusal(own(429, b"The model generated 85 tokens before failing"))[2:]],
       [(None, None, True)] * 14)
-check("a refusal whose body was not read whole may have reached the model: cut at ERROR_BYTES, or its reading failed",
-      (refusal(own(429, b"x" * (review.ERROR_BYTES - len(own(429, b""))))),
-       refusal(b"", answer=sends(b"HTTP/1.1 429 Busy\r\nTransfer-Encoding: chunked\r\n\r\nzz"))),
-      (("Transient", 429, None, None, True),) * 2)
+def at_bytes(n):
+    """A valid JSON body of exactly n bytes that gives an ID and a cost."""
+    body = b'{"id":"g1","usage":{"cost":0.25},"pad":"' + b"x" * (n - len(b'{"id":"g1","usage":{"cost":0.25},"pad":""}')) + b'"}'
+    assert len(body) == n and json.loads(body)["usage"]["cost"] == 0.25
+    return body
+check("a body not read whole gives no ID and no cost, even when what was read is valid JSON, and may have reached the"
+      " model: a body of exactly ERROR_BYTES, and a chunked body whose reading failed after a whole JSON chunk; one byte"
+      " less is read whole and gives both (#5608 N1 of Gemini 4 Neon's second conference)",
+      (refusal(at_bytes(review.ERROR_BYTES)), refusal(at_bytes(review.ERROR_BYTES - 1)),
+       refusal(b"", answer=sends(b"HTTP/1.1 429 Busy\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\nzz" % (len(GEN_COST), GEN_COST)))),
+      (("Transient", 429, None, None, True), ("Transient", 429, "g1", 0.25, True), ("Transient", 429, None, None, True)))
 CUT = b'{"id":"g1","usage":{"cost":0.25},"error":{"message":"' + b"x" * 700 + b'"}}'
 check("a body cut at ERROR_BYTES gives no ID and no cost, even ones before the cut, and may have reached the model: its"
       " cost is unknown, never zero (#5606 closed by DC (i), A8 of GPT-6.1 Terra)", refusal(CUT),

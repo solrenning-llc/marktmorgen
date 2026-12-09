@@ -2789,6 +2789,66 @@ check("a close interrupted, or failed, of a reply whose server keeps it open aft
       (read_with(interrupted_close, OPEN_AFTER_DONE, cls="close"), read_with(failed_close, OPEN_AFTER_DONE, cls="close")),
       (("KeyboardInterrupt", ("g1", 0.25, True), ("g1", 0.25, True), True, True),
        ("returned", None, ("g1", 0.25, True), True, True)))
+def read1_interrupted_once(marker):
+    """Call.read1, interrupted at the first read after one whose bytes held marker: the reading waits for more."""
+    def patch(real):
+        seen = []
+        def read1(self, n=-1):
+            if any(marker in s for s in seen): raise KeyboardInterrupt()
+            out = real(self, n); seen.append(out); return out
+        return read1
+    return patch
+check("an interruption while the reading waits for more reads the event whose data line had arrived whole with no end"
+      " yet, for its ID and its cost (#5605 A1 of GPT-6.1 Terra)",
+      read_with(read1_interrupted_once(b'0.25}}'), drips(SSE200 + b'data: {"id":"g1","usage":{"cost":0.25}}', then=b""),
+                cls="read1"),
+      ("KeyboardInterrupt", ("g1", 0.25, True), ("g1", 0.25, True), True, True))
+check("an interruption reads the lines that had arrived and were not read yet, up to the [DONE]: an event after the"
+      " line being read when it came, and nothing after a [DONE] (#5605 A1)",
+      (read_with(field_of, drips(SSE200 + b'event: x\ndata: {"id":"g2","usage":{"cost":0.5}}\n\n', then=b"")),
+       read_with(field_of, drips(SSE200 + b'data: {"id":"g1","usage":{"cost":0.25}}\n\nevent: x\ndata: [DONE]\n\n'
+                                 b'data: {"id":"g2","usage":{"cost":0}}\n\n', then=b""))),
+      (("KeyboardInterrupt", ("g2", 0.5, True), ("g2", 0.5, True), True, True),
+       ("KeyboardInterrupt", ("g1", 0.25, True), ("g1", 0.25, True), True, True)))
+def read_line(real):
+    def interrupted_while_read(d, r, st): raise KeyboardInterrupt()
+    return interrupted_while_read
+check("an interruption while an event whose empty line has come is read reads that event for its ID and its cost (#5605"
+      " A1)", read_with(read_line, sends(COST_OK)), ("KeyboardInterrupt", ("g1", 0.25, True), ("g1", 0.25, True), True, True))
+def joined_interrupted():
+    """An interruption while the pieces read are joined into r: the text of r, and of the partial."""
+    url, _ = serve(sends(COST_OK))
+    reply, r, real, calls = review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}), review.new_reply(), review.joined, []
+    def joined(parts):
+        calls.append(1)
+        if len(calls) == 1: raise KeyboardInterrupt()
+        return real(parts)
+    review.joined = joined
+    try: review.parse_stream(reply, r); return "returned"
+    except KeyboardInterrupt as e: return r["text"], e.partial["text"], e.partial["gen"], e.partial["usage"].get("cost")
+    finally: review.joined = real
+check("an interruption while the pieces read are joined lets them be joined before it goes on: the reply given keeps"
+      " its text (#5605 A2 of GPT-6.1 Terra)", joined_interrupted(), ("hi", "hi", "g1", 0.25))
+def close_failed_end_interrupted():
+    """A close that fails, then an interruption while the child is ended: what goes on, with its trace, and whether
+    the child has ended and its output been let go."""
+    url, _ = serve(OPEN_AFTER_DONE)
+    reply = review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={})
+    real_close, real_end, calls = review.Call.close, review.end_child, []
+    def close(self): raise OSError("close failed")
+    def end_child(proc):
+        calls.append(1)
+        if len(calls) == 1: raise KeyboardInterrupt()
+        return real_end(proc)
+    review.Call.close, review.end_child = close, end_child
+    try:
+        try: review.parse_stream(reply); out, p = "returned", None
+        except BaseException as e: out, p = type(e).__name__, getattr(e, "partial", None)
+    finally: review.Call.close, review.end_child = real_close, real_end
+    return out, p and (p["gen"], p["usage"].get("cost")), children[-1].poll() is not None and children[-1].stdout.closed
+check("an interruption while the child of a reply whose close failed is ended carries what had arrived, and the child"
+      " is ended before it goes on (#5605 A3 of GPT-6.1 Terra)", close_failed_end_interrupted(),
+      ("KeyboardInterrupt", ("g1", 0.25), True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 review.subprocess.Popen = real_popen

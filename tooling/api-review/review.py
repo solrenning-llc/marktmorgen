@@ -994,7 +994,8 @@ def parse_stream(reply, r=None):
     text read is being made so, an interruption that comes carries the reply's trace (trace_of), its text left out,
     never a text not yet made valid (#5600 N6); one that comes at the very moment the partial is put may carry none.
     After an interruption, r as the caller holds it may still hold half of a character in its text; its trace never
-    does. A close that fails, or is interrupted, ends the reply's child (end_child_of) before it goes on."""
+    does. A close that fails, or is interrupted, ends the reply's child before it goes on (end_child_after): an
+    interruption while the child is ended carries what had arrived too."""
     r = new_reply() if r is None else r
     ready = False   # r holds valid Unicode only: read whole, or its text made so
     try:
@@ -1026,12 +1027,26 @@ def parse_stream(reply, r=None):
         close = getattr(reply, "close", None)
         try:
             if close: close()
-        except Exception: end_child_of(reply)
         except BaseException as e:
-            e.partial = r if ready else trace_of(r)
-            end_child_of(reply)
-            raise
+            kept = r if ready else trace_of(r)
+            if not isinstance(e, Exception): e.partial = kept
+            end_child_after(reply, kept)
+            if not isinstance(e, Exception): raise
     return r
+
+
+def end_child_after(reply, kept):
+    """The child of a reply whose close failed or was interrupted ended (end_child_of). An interruption while it is
+    ended carries what had arrived (kept), and the child is ended once more before the interruption goes on (#5605 A3
+    of GPT-6.1 Terra)."""
+    try: end_child_of(reply)
+    except BaseException as stop:
+        stop.partial = kept
+        try: end_child_of(reply)
+        except BaseException as again:
+            again.partial = kept
+            raise
+        raise
 
 
 def end_child_of(reply):
@@ -1115,7 +1130,7 @@ def dumped(v):
 LINE_END = re.compile(rb"[\r\n]")
 
 
-def stream_lines(reply):
+def stream_lines(reply, held=None):
     """The lines of the stream, as bytes without their ends, as the event stream defines them: a line ends with "\r\n",
     "\n" or "\r", and the last one may have no end. The reply is read with read1, which gives what has already arrived
     (at most READ_BYTES), so the reading never waits for more than the [DONE] that ends it. A "\r" that ends what was
@@ -1124,10 +1139,13 @@ def stream_lines(reply):
     their ends, are counted one at a time as they are given, so every line that fits in MAX_STREAM_BYTES is given before
     the cap is raised, and the bytes after the [DONE] are never counted. A failure of the reading is a Transient (a
     Permanent or Transient it raises is kept as it is), and it carries, as pending, what had arrived of the line it
-    cut."""
+    cut. held, when given, is a dict that always shows what has arrived and was not given yet: held["buf"] from
+    held["start"] on, so an interruption, wherever it comes, can still read it (#5605 A1)."""
     read1 = getattr(reply, "read1", None)
     if read1 is None: raise Transient("the reply cannot be read: it has no read1")
     buf, total, after_cr = bytearray(), 0, False
+    held = {} if held is None else held
+    held["buf"], held["start"] = buf, 0
     while True:
         try: chunk = read1(READ_BYTES)
         except (Permanent, Transient) as e:
@@ -1138,7 +1156,9 @@ def stream_lines(reply):
             cut.pending = bytes(buf)
             raise cut from None
         if not chunk:
-            if buf: yield bytes(buf)
+            if buf:
+                held["start"] = len(buf)
+                yield bytes(buf)
             return
         if after_cr and chunk[:1] == b"\n": chunk, total = chunk[1:], total + 1
         after_cr, start, scan = False, 0, len(buf)
@@ -1155,9 +1175,10 @@ def stream_lines(reply):
                 else: after_cr = True
             total += end + 1 - start
             if total > MAX_STREAM_BYTES: raise Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
-            start = scan = end + 1
+            start = scan = held["start"] = end + 1
             yield line
         del buf[:start]
+        held["start"] = 0
         if len(buf) > MAX_SSE_LINE: raise Transient(f"a line of the reply passes {MAX_SSE_LINE} bytes")
         if total + len(buf) > MAX_STREAM_BYTES: raise Transient(f"the lines of the reply pass {MAX_STREAM_BYTES} bytes")
 
@@ -1243,13 +1264,15 @@ def read_stream(reply, r):
     """The lines of one reply, read into r, event by event, as the event stream defines it: the values of an event's
     data fields are joined with "\n" and read as one JSON object at the empty line that ends the event; other fields
     are skipped (the first line of one is kept in r["odd"]), and an event with no data is not read. The event whose data
-    is [DONE] ends the reply. An interruption reads the event gathered so far, whose empty line had not come, for its
-    ID and its cost alone, and goes on (#5600 A3). What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
+    is [DONE] ends the reply. An interruption reads, for their ID and their cost alone, what had arrived and was not read
+    yet, and goes on (after_interruption, #5600 A3, #5605 A1). What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
     (count and put)."""
     st = {"text": [], "thinking": [], "slots": {}, "order": [], "by_index": {}, "by_id": {}, "blocks": [], "by_block": {}, "shut": False,
           "size": 0, "meta": 0, "held": {}}
-    lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
+    held = {}   # what has arrived and stream_lines has not given yet
+    lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply, held), None, None, [], 0, False, True
+    closing = None   # the data of the event whose empty line has come, until it is read
 
     def take(d, quiet=False):
         """One event's object, read into r: its ID and its cost alone after a failure (first) or an error event
@@ -1277,6 +1300,40 @@ def read_stream(reply, r):
     def gathered():
         """The data of the event gathered so far, its values joined with "\n"."""
         return "\n".join(values)
+
+    def salvaged(data):
+        """The data of one event read for its ID and its cost alone, as after a failure; False when it is the [DONE],
+        which ends the reply. Data that is not JSON gives nothing."""
+        if is_done(data): return False
+        try: d = event_of(data)
+        except Transient: return True
+        r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
+        salvage(d, r, st)
+        return True
+
+    def after_interruption():
+        """An interruption (not an error of the reply) reads what had arrived for its ID and its cost alone, as after a
+        failure, so what it brought of the model is not lost (#5600 A3 and #5605 A1 of GPT-6.1 Terra): the event whose
+        empty line had come and that was being read (closing), which the reading may have left half read; then the
+        event gathered so far, whose empty line had not come, with the lines that had arrived and stream_lines had not
+        given yet (held), the last one even with no end; each event up to the [DONE]. A line that is not UTF-8 spoils
+        its event, as in the reading. An interruption that comes at the very moment a line passes from stream_lines to
+        the reading may leave that line out."""
+        nonlocal at_start
+        if closing is not None and not salvaged(closing): return
+        rest = bytes(held["buf"][held["start"]:]) if "buf" in held else b""
+        gathering = None if spoiled else list(values)
+        raws = re.split(rb"\r\n|\r|\n", rest)
+        for i, raw in enumerate(raws):
+            line, at_start = stream_text(raw, at_start), False
+            if isinstance(line, Transient): gathering = None; continue
+            if line == "" and i < len(raws) - 1:
+                if gathering and not salvaged("\n".join(gathering)): return
+                gathering = []
+                continue
+            f = field_of(line)
+            if f is not None and f[0] == "data" and gathering is not None: gathering.append(f[1])
+        if gathering: salvaged("\n".join(gathering))
 
     def reset():
         nonlocal values, data_bytes, spoiled
@@ -1339,6 +1396,7 @@ def read_stream(reply, r):
             try: raw = next(lines)
             except StopIteration: return ended(Transient("the reply ended before its [DONE]"), eof=True)
             except (Permanent, Transient) as e:
+                held.clear()   # what had arrived of the line cut is read here, never again
                 cut_line(getattr(e, "pending", b""))
                 return ended(e)
             line, at_start = stream_text(raw, at_start), False
@@ -1350,15 +1408,16 @@ def read_stream(reply, r):
                 if spoiled or not values:
                     reset()
                     continue
-                data = gathered()
+                closing = data = gathered()
                 reset()
-                if data == "": continue
+                if data == "": closing = None; continue
                 if is_done(data): return finish()
                 try: d = event_of(data)
                 except Transient as e:
-                    first, st["shut"] = first or e, True
+                    closing, first, st["shut"] = None, first or e, True
                     continue
                 take(d)
+                closing = None
                 continue
             f = field_of(line)
             if f is None or spoiled: continue
@@ -1373,22 +1432,26 @@ def read_stream(reply, r):
                 continue
             values.append(value)
     except BaseException as e:
-        # An interruption (not an error of the reply) reads the event gathered so far, whose empty line had not come,
-        # for its ID and its cost alone, as after a failure, so what it brought of the model is not lost (#5600 A3).
-        if not isinstance(e, Exception) and values and not spoiled:
-            data = gathered()
-            if not is_done(data):
-                try:
-                    d = event_of(data)
-                    r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
-                    salvage(d, r, st)
-                except Exception: pass
+        if not isinstance(e, Exception):
+            try: after_interruption()
+            except Exception: pass
         raise
     finally:
-        r["text"] = joined(st["text"])
-        r["calls"] = [{"id": c["id"], "name": joined(c["name"]), "args": joined(c["args"])} for c in (st["slots"][k] for k in st["order"])]
-        r["thinking"] = joined(st["thinking"])
-        r["reasoning"] = [{k: (joined(v) if k in TEXT_FIELDS else v) for k, v in b.items()} for b in st["blocks"]]
+        # An interruption while the pieces are joined into r lets them be joined once more before it goes on, so the
+        # reply given (r) is not left with what was read missing (#5605 A2 of GPT-6.1 Terra).
+        try: assemble(r, st)
+        except Exception: raise
+        except BaseException:
+            assemble(r, st)
+            raise
+
+
+def assemble(r, st):
+    """The pieces read of a reply joined into r, once: its text, its tool calls, its thinking and its reasoning."""
+    r["text"] = joined(st["text"])
+    r["calls"] = [{"id": c["id"], "name": joined(c["name"]), "args": joined(c["args"])} for c in (st["slots"][k] for k in st["order"])]
+    r["thinking"] = joined(st["thinking"])
+    r["reasoning"] = [{k: (joined(v) if k in TEXT_FIELDS else v) for k, v in b.items()} for b in st["blocks"]]
 
 
 def salvage(d, r, st):

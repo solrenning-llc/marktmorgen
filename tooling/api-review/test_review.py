@@ -2785,6 +2785,20 @@ check("a refusal whose message says a cost or a usage as a word, in any case, ma
       [refusal(b)[4] for b in (b'{"error":{"message":"generation cost: $0.25"}}', b'{"error":{"message":"USAGE limit"}}',
                                b'{"error":{"message":"Costs apply"}}', b'{"error":{"message":"Rate limit exceeded"}}',
                                b'{"error":{"message":"no accost or misusage"}}')], [True, True, True, False, False])
+check("a cost or a usage said as a word in a string written with escapes also may have reached the model, and a word"
+      " that only begins with one does not (#5606 A1 kept open and N14 of GPT-6.1 Terra)",
+      [refusal(b)[4] for b in (b'{"error":{"message":"generation \\u0063ost: $0.25"}}',
+                               b'{"error":{"message":"\\u0055sage limit"}}', b'{"error":{"message":"a costume"}}',
+                               b'{"error":{"message":"usageful"}}', b'{"error":{"message":"two costs"}}')],
+      [True, True, False, False, True])
+check("a cut object fills only a member that was missing or null: a cost of -1 or false in a cut usage leaves the"
+      " cost given before, and a usage that was null takes the cut usage's cost (#5606 A2 kept open and N13 of GPT-6.1"
+      " Terra, N1 of Gemini 4 Neon)",
+      [refusal(b)[2:5] for b in (b'{"id":"g1","usage":{"cost":0.25},"usage":{"cost":-1,"msg":"' + b"x" * 700,
+                                 b'{"id":"g1","usage":{"cost":0.25},"usage":{"cost":false,"msg":"' + b"x" * 700,
+                                 b'{"id":"g1","usage":null,"usage":{"cost":0.25,"msg":"' + b"x" * 700,
+                                 b'{"id":"g1","usage":null,"usage":{"cost":0.25,}}')],
+      [("g1", 0.25, True)] * 4)
 check("a refusal whose body names an ID, a usage, a cost or choices with an escaped name, at any depth, or that cannot"
       " be read and escapes a character, may have reached the model (#5603 N2 of GPT-6.1 Terra)",
       [refusal(b)[4] for b in (b'{"\\u0063ost":0.25}', b'{"error":{"meta":{"\\u0069d":null}}}', b'{"\\u0063hoices":[]}',

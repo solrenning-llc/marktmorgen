@@ -1940,27 +1940,31 @@ def error_text(body, whole):
 
 MODEL_NAMES = ("id", "usage", "cost", "choices")
 ERROR_KEYS = tuple(b'"%s"' % k.encode() for k in MODEL_NAMES)
-ERROR_WORDS = re.compile(rb"(?i)\b(cost|usage)")   # a word of a body that may report what was paid (#5606 A1)
+ERROR_WORDS = re.compile(rb"(?i)\b(costs?|usage)\b")   # a word of a body that may report what was paid (#5606 A1)
+TEXT_WORDS = re.compile(r"(?i)\b(costs?|usage)\b")     # the same, in a string read from the JSON, escapes decoded
 JSON_SPACE = re.compile(r"[ \t\n\r]*")
 JSON_AFTER_VALUE = (" ", "\t", "\n", "\r", ",", "}")
 JSON = json.JSONDecoder(parse_constant=not_json, parse_float=exact_float)
 
 
 def names_model(v):
-    """Whether a JSON value has, as a key at any depth, an ID, a usage, a cost or choices, whatever its value and however
-    its name was written (an escaped name too, once read: #5603 N2 of GPT-6.1 Terra)."""
+    """Whether a JSON value has, as a key at any depth, an ID, a usage, a cost or choices, whatever its value and
+    however its name was written (an escaped name too, once read: #5603 N2 of GPT-6.1 Terra); or a string, at any
+    depth, that says a cost or a usage as a word, also one written with escapes, as "generation \\u0063ost" (#5606 A1
+    of GPT-6.1 Terra, kept open in its conference)."""
     if isinstance(v, dict): return any(k in MODEL_NAMES for k in v) or any(names_model(x) for x in v.values())
     if isinstance(v, list): return any(names_model(x) for x in v)
-    return False
+    return isinstance(v, str) and bool(TEXT_WORDS.search(v))
 
 
 def whole_members(text):
     """The members that arrived whole of the JSON object text begins with, when the object cannot be read whole (cut at
     ERROR_BYTES, or followed by something else): in order, up to the first that did not. A member whose value is an
     object keeps that object's members that arrived whole, at any depth, so a cost in a usage cut after it is kept; an
-    object cut short never takes away what the same key gave whole before it: a value that is not an object stays, and
-    an object keeps its members, each replaced only by one the cut object gave whole and not null (#5603 N13, #5606 A2
-    of GPT-6.1 Terra). A comma before a brace is not JSON: the object ends there, as cut (#5606 A4). A string,
+    object cut short never takes away what the same key gave whole before it: a value that is neither an object nor
+    null stays, and an object keeps each member it has that is not null; the cut object only fills a member that was
+    missing or null, with one it gave whole and not null (#5603 N13, #5606 A2 and N13 of GPT-6.1 Terra, N1 of Gemini 4
+    Neon's conference). A comma before a brace is not JSON: the object ends there, as cut (#5606 A4). A string,
     an object or an array counts once it is closed; a number, true, false or null only once a space, a comma or a brace
     follows it, so neither 0.2 of 0.25 nor 0 of 0.25 or 5 of 5e-5 is ever taken (#5603 N1, A1 and N10 of GPT-6.1 Terra,
     N5 of Gemini 4 Neon); a literal also at the very end. A text that does not begin with an object has none."""
@@ -1981,8 +1985,9 @@ def members_of(text, i):
         if text[i:i + 1] == "{":
             sub, i = members_of(text, i)
             if i is None:
-                if k not in out: out[k] = sub
-                elif isinstance(out[k], dict): out[k] = {**out[k], **{n: v for n, v in sub.items() if v is not None}}
+                if out.get(k) is None: out[k] = sub
+                elif isinstance(out[k], dict):
+                    out[k] = {**out[k], **{n: v for n, v in sub.items() if v is not None and out[k].get(n) is None}}
                 return out, None
             out[k] = sub
         else:
@@ -2009,15 +2014,17 @@ def error_trace(body, whole):
     with, since what was not read may give a cost; when the body names an ID, a usage, a cost or choices as a JSON name
     is written, in quotes, anywhere in it, a message's text too (ERROR_KEYS, #5603 N12 of GPT-6.1 Terra); when it says
     a cost or a usage as a word, in any case, also in a message's text, as "generation cost: $0.25" (ERROR_WORDS, #5606
-    A1 of GPT-6.1 Terra): a refusal for a rate limit that says "usage" is then also one whose cost is unknown, never
-    zero, since a word cannot tell the two apart; or once read, at any depth, an escaped name too
-    (names_model, #5603 N2); when it cannot be read whole and escapes a character, which may hide such a name; and when
-    it is not all UTF-8 (#5603 N8 of GPT-6.1 Terra, N1 and N3 of Gemini 4 Neon). The cost is the usage's (usage.cost),
+    A1 of GPT-6.1 Terra), "costs" too but no other word that begins with one, as "costume"; a refusal for a rate limit
+    that says "usage" is then also one whose cost is unknown, never zero, since a word cannot tell the two apart; or
+    once read, at any depth, an escaped name too (names_model, #5603 N2), and such a word in a string written with
+    escapes; when it cannot be read whole and escapes a character, which may hide such a name; and when it is not all
+    UTF-8 (#5603 N8 of GPT-6.1 Terra, N1 and N3 of Gemini 4 Neon). The cost is the usage's (usage.cost),
     as in a reply: any other field said to be a cost is not taken, and the call stays one that may have reached the
     model, so its cost is unknown, never zero (#5606 A3). Its cost, when it gives one, is the least that was paid
     (#5600 A1, and A10 and N2 of Gemini 4 Neon's conference there)."""
     text, utf8 = error_text(body, whole)
-    trace, st = {"gen": None, "usage": {}, "reached": not whole or not utf8 or any(k in body for k in ERROR_KEYS) or bool(ERROR_WORDS.search(body))}, new_state()
+    said = any(k in body for k in ERROR_KEYS) or bool(ERROR_WORDS.search(body))
+    trace, st = {"gen": None, "usage": {}, "reached": not whole or not utf8 or said}, new_state()
     try: d = event_of(text)
     except Transient:
         if "\\u" in text: trace["reached"] = True

@@ -2760,25 +2760,37 @@ TEXT_NO_COST = sse_ok(SSE)
 CUT_PART = b'data: {"id":"g3","usage":{"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'
 CUT_WITH_COST = sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n" + CUT_PART)
 CUT_NO_COST = sends(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n" + FIRST)
-def turn(answers, body={"model": "m", "stream": True}):
+def turn(answers, body={"model": "m", "stream": True}, next_body=None):
     """call_model on a local server that gives answers, one per attempt, with a sleep that only notes its waits: how it
-    ends, the attempts it recorded (outcome, generation ID, cost), the waits, and whether each attempt sent the same
-    body."""
+    ends, the attempts it recorded (outcome, generation ID, cost), the waits, and whether each attempt sent the body
+    next_body gave it (by default, always body), and no request came that was not an attempt."""
     url, got = serve_many(answers)
-    waits, attempts = [], []
-    try: r = review.call_model(body, attempts, sleep=waits.append, url=url, proxies={}); out = ("reply", r["text"])
+    waits, attempts, sent = [], [], []
+    def give(seen):
+        sent.append((next_body or (lambda seen: body))(seen)); return sent[-1]
+    try: r = review.call_model(give, attempts, sleep=waits.append, url=url, proxies={}); out = ("reply", r["text"])
     except review.Stopped as e: out = ("Stopped", str(e))
     rows = [(a["outcome"], a["gen"], a["cost"]) for a in attempts]
-    return out, rows, waits, all(json.loads(b) == body for b in got) and len(got) == len(answers)
+    time_.sleep(0.2)   # a request the server took after the run would show here
+    return out, rows, waits, [json.loads(b) for b in got] == sent[:len(got)] and len(got) == len(attempts)
+UNKNOWN = "the cost of this call is unknown: it may have been paid for, so it is not sent again"
 check("a reply with its text and its cost is returned at the first attempt, recorded with its ID and its cost",
       turn([TEXT_COST]), (("reply", "hi"), [("reply", "g1", 0.25)], [], True))
-check("a 5xx is tried again after the first wait, with the same body", turn([sends(status(503, b"Busy")), TEXT_COST]),
+check("a 503 is tried again after the first wait, with the body asked for again", turn([sends(status(503, b"Busy")), TEXT_COST]),
       (("reply", "hi"), [("Transient: HTTP 503: no", None, None), ("reply", "g1", 0.25)], [15], True))
+check("a 429 is tried again after the first wait", turn([sends(status(429, b"Slow")), TEXT_COST]),
+      (("reply", "hi"), [("Transient: HTTP 429: no", None, None), ("reply", "g1", 0.25)], [15], True))
 check("a 4xx other than 408 and 429 stops the run at once, never tried again", turn([sends(status(401, b"No"))]),
       (("Stopped", "Permanent: HTTP 401: no"), [("Permanent: HTTP 401: no", None, None)], [], True))
+check("a 500, which may come after the model ran, stops the run: its cost is unknown (#5598 A1)",
+      turn([sends(status(500, b"Err")), TEXT_COST]),
+      (("Stopped", UNKNOWN), [("Transient: HTTP 500: no", None, None)], [], True))
+check("a request read whole and then dropped with no answer stops the run, never sent again (#5598 A1)",
+      turn([lambda conn: None, TEXT_COST]),
+      (("Stopped", UNKNOWN), [("Transient: the call could not be sent: RemoteDisconnected: Remote end closed connection"
+                               " without response", None, None)], [], True))
 check("a reply that reached the model with no cost stops the run: the spending cap cannot be applied",
-      turn([TEXT_NO_COST]), (("Stopped", "the cost of a call that reached the model is unknown: the spending cap cannot"
-      " be applied"), [("reply", "g1", None)], [], True))
+      turn([TEXT_NO_COST]), (("Stopped", UNKNOWN), [("reply", "g1", None)], [], True))
 check("an empty reply is paid for, recorded and tried again, twice at most", turn([EMPTY_COST, EMPTY_COST, TEXT_COST]),
       (("reply", "hi"), [("empty", "g2", 0.01), ("empty", "g2", 0.01), ("reply", "g1", 0.25)], [15, 45], True))
 check("a third empty reply stops the run", turn([EMPTY_COST] * 3),
@@ -2788,14 +2800,44 @@ check("an empty reply that ended for length stops the run: the same request woul
 check("a reply cut after its cost arrived is tried again, its ID and its cost recorded", turn([CUT_WITH_COST, TEXT_COST]),
       (("reply", "hi"), [("Transient: the call's child ended with code 3, before its reply ended", "g3", 0.05), ("reply", "g1", 0.25)], [15], True))
 check("a reply cut after it reached the model, with no cost, stops the run", turn([CUT_NO_COST]),
-      (("Stopped", "the cost of a call that reached the model is unknown: the spending cap cannot be applied"),
-       [("Transient: the call's child ended with code 3, before its reply ended", "g1", None)], [], True))
+      (("Stopped", UNKNOWN), [("Transient: the call's child ended with code 3, before its reply ended", "g1", None)], [], True))
+BAD_LAST_COST = sse_ok(b'data: {"id":"g4","usage":{"cost":0.01},"choices":[{"delta":{"content":"h"}}]}\n\n'
+                       b'data: {"id":"g4","usage":{"cost":"lots"},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+check("a cost sent after another that cannot be read leaves the cost unknown: the run stops, never sent again (#5598 A3)",
+      turn([BAD_LAST_COST, TEXT_COST]),
+      (("Stopped", UNKNOWN), [("Transient: the reply's cost is not a number of dollars, zero or more", "g4", None)], [], True))
 def worn():
-    """A server that always answers 500: every wait of WAITS is taken, then the run stops."""
-    out, rows, waits, same = turn([sends(status(500, b"Err"))] * (len(review.WAITS) + 1))
+    """A server that always answers 503: every wait of WAITS is taken, then the run stops."""
+    out, rows, waits, same = turn([sends(status(503, b"Busy"))] * (len(review.WAITS) + 1))
     return out[0], len(rows), waits == list(review.WAITS), same
 check("a call refused every time is tried after each wait of WAITS, and then the run stops", worn(),
       ("Stopped", len(review.WAITS) + 1, True, True))
+def capped():
+    """next_body is asked before every attempt, the first included, with the attempts so far: it changes the body of
+    the second attempt, and stops the turn before a third, so nothing more is sent (#5598 A2)."""
+    seen = []
+    def next_body(attempts):
+        seen.append(len(attempts))
+        if len(attempts) == 2: raise review.Stopped("the spending cap is reached")
+        return {"model": "m", "n": len(attempts)}
+    out, rows, waits, same = turn([EMPTY_COST, EMPTY_COST, TEXT_COST], next_body=next_body)
+    return out, len(rows), waits, same, seen
+check("the run's check comes before every attempt, may change its body, and stops the turn before a call (#5598 A2)",
+      capped(), (("Stopped", "the spending cap is reached"), 2, [15, 45], True, [0, 1, 2]))
+def interrupted():
+    """An interruption after the reply's ID and cost arrived: the attempt is recorded with them, and the interruption
+    goes on (#5598 A4)."""
+    url, _ = serve_many([TEXT_COST])
+    real, attempts = review.whole_unicode, []
+    def interrupt(r): raise KeyboardInterrupt()
+    review.whole_unicode = interrupt
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+        except KeyboardInterrupt: out = "KeyboardInterrupt"
+    finally: review.whole_unicode = real
+    return out, [(a["outcome"], a["gen"], a["cost"]) for a in attempts]
+check("an interruption after the cost arrived is recorded with the ID and the cost, and goes on (#5598 A4)",
+      interrupted(), ("KeyboardInterrupt", [("KeyboardInterrupt: ", "g1", 0.25)]))
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

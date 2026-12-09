@@ -2584,6 +2584,63 @@ def close_fails():
     return out, new_child(before)
 check("an error whose reply fails to close keeps its status, and its child has ended (#5595 A3)", close_fails(),
       ("HTTP 403: no", True))
+def unsent(body, end=None, limit=None, jump=None):
+    """open_reply with a body that cannot be written as JSON at its very end (an object()), with MAX_CALL_BYTES set to
+    limit, or with the clock moved an hour ahead after its jump-th reading: how it ends, and whether no child started.
+    Ending as the TypeError of that last value means the whole body was written before anything else was checked."""
+    real_max, real_time, reads = review.MAX_CALL_BYTES, review.time, [0]
+    class Clock:
+        def __getattr__(self, name): return getattr(real_time, name)
+        def monotonic(self):
+            reads[0] += 1
+            return real_time.monotonic() + (3600 if jump is not None and reads[0] > jump else 0)
+    if limit is not None: review.MAX_CALL_BYTES = limit
+    if jump is not None: review.time = Clock()
+    before = len(children)
+    try:
+        try: review.open_reply(body, end=end, url="http://127.0.0.1:9/", proxies={}); out = "returned"
+        except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.MAX_CALL_BYTES, review.time = real_max, real_time
+    return out, len(children) == before
+check("a body sent past its call's end is not written as JSON first: TimeoutError, with no child (#5595 A4)",
+      unsent({"x": object()}, end=time_.monotonic() - 1), ("TimeoutError: the call passed its deadline", True))
+check("a body is refused at the first piece past MAX_CALL_BYTES, before the rest is written, with no child (#5595 A4)",
+      unsent(["a" * 100] * 200 + [object()], limit=10_000), ("ValueError: the call passes 10000 bytes", True))
+check("the call's end is checked while the body is written, every SERIALIZE_PIECES pieces (#5595 A4)",
+      unsent(["a"] * 5000 + [object()], jump=3), ("TimeoutError: the call passed its deadline", True))
+ERRS = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 100000\r\n\r\n" + b"e" * 700
+def close_fails_first():
+    """An error whose reply's close fails before it ends anything, its child still waiting for the rest of the body:
+    the child is ended once more, and the status decides (#5595 N11)."""
+    url, _ = serve(drips(ERRS, then=b""))
+    real = review.Call.close
+    def failing(self): raise OSError("the reply could not be closed")
+    review.Call.close, before = failing, len(children)
+    try:
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        except review.Permanent as e: out = str(e)
+        except Exception as e: out = type(e).__name__
+    finally: review.Call.close = real
+    return out, new_child(before)
+check("a close that fails before it ends the child: the child is ended once more, and the status decides (#5595 N11)",
+      close_fails_first(), ("HTTP 403: " + "e" * review.ERROR_BYTES, True))
+def never_closes():
+    """An error whose child cannot be ended at all: the status decides, and the error says the child still runs."""
+    url, _ = serve(drips(ERRS, then=b""))
+    real = review.end_child
+    def failing(proc): raise OSError("no end")
+    review.end_child, before = failing, len(children)
+    try:
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        except review.Permanent as e: out = str(e)
+        except Exception as e: out = type(e).__name__
+    finally:
+        review.end_child = real
+        if len(children) > before: real(children[-1])
+    return out, len(children) == before + 1
+check("a child that cannot be ended is said in the error, which keeps its status (#5595 N11)", never_closes(),
+      ("HTTP 403: " + "e" * review.ERROR_BYTES + " (the reply could not be closed, and its child still runs: OSError: no end)",
+       True))
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 review.subprocess.Popen = real_popen

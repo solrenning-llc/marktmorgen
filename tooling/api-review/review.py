@@ -1725,6 +1725,18 @@ class Call:
         end_child(self.proc)
 
 
+def call_end(end):
+    """The end of one call: the caller's end (a time.monotonic), never more than CALL_SECONDS from now, which is also the
+    end without one, so the parent and the child have the same end (#5589 N8). An end that is not a number, or is NaN,
+    is a ValueError (NaN passes every comparison, #5593 N1), and one already past, 0 included, a TimeoutError."""
+    if end is not None and (type(end) not in (int, float) or end != end):
+        raise ValueError("the call's end must be a number, and not NaN")
+    cap = time.monotonic() + CALL_SECONDS
+    end = cap if end is None else min(end, cap)
+    time_left(end)
+    return end
+
+
 def open_call(url, headers, body, end=None, proxies=None):
     """Sends one call (a POST of body, bytes, to url, with headers, a dict) in a child (fetch), and returns its reply, a
     Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, but
@@ -1739,11 +1751,7 @@ def open_call(url, headers, body, end=None, proxies=None):
     connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or {} for
     none: the child refuses any other value, as an error. Whatever ends the call before its reply is returned, an interruption too, ends the
     child."""
-    if end is not None and (type(end) not in (int, float) or end != end):   # NaN passes every comparison (#5593 N1)
-        raise ValueError("the call's end must be a number, and not NaN")
-    cap = time.monotonic() + CALL_SECONDS
-    end = cap if end is None else min(end, cap)   # the parent and the child have the same end (#5589 N8)
-    time_left(end)
+    end = call_end(end)
     call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "length": len(body)}).encode()
     call += b"\n" + body
     if len(call) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
@@ -1798,29 +1806,57 @@ API_URL = "https://openrouter.ai/api/v1/chat/completions"   # the one address a 
 ERROR_BYTES = 600                # what is read, at most, of an error's own body
 
 
+SERIALIZE_PIECES = 1024         # pieces of a body written as JSON between two readings of the clock
+
+
+def json_body(body, end):
+    """body as the bytes json.dumps writes, made a piece at a time (a JSON value's text, or part of it): the call's end
+    (call_end) is checked before the first piece and then every SERIALIZE_PIECES pieces, and the body is refused, as a
+    ValueError, at the first piece that takes it past MAX_CALL_BYTES, so neither the end nor the limit waits for the
+    whole body (#5595 A4). One string is one piece, written whole."""
+    parts, size = [], 0
+    for n, piece in enumerate(json.JSONEncoder().iterencode(body)):
+        if n % SERIALIZE_PIECES == 0: time_left(end)
+        size += len(piece)   # ASCII only (ensure_ascii), so one character is one byte
+        if size > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
+        parts.append(piece)
+    return "".join(parts).encode()
+
+
 def open_reply(body, end=None, url=API_URL, proxies=None):
     """POST body, as JSON, to the API (open_call: by default its one address, with the environment's proxies) and return
     its streamed reply, a Call, for parse_stream to read and close. The key is never here: the request says "Bearer
     placeholder", and the network of the machine that runs the review adds the key (RA (d)). A status other than 2xx is
     an error: at most ERROR_BYTES of its own body are kept, read within the call's end (the child, ended right after,
-    may have read a little more from the network: what fitted in its pipe, #5595 A2), the reply is closed (its child
-    ended) however that reading ends, and a failure to read it, or to close the reply, never hides the status. A 4xx other than 408 and 429 is
+    may have read more from the network: what fitted in its pipe, and the piece it was reading before writing it there,
+    #5595 A2 and N10), and the reply is closed however that reading ends. A failure to read the body, or to close the
+    reply, never hides the status: when the close fails, the child is ended once more, and a child that still runs is
+    said in the error's message (#5595 A3 and N11). The body is made into JSON within the call's end and refused once
+    it passes MAX_CALL_BYTES, without waiting for the whole of it (json_body, #5595 A4). A 4xx other than 408 and 429 is
     Permanent; any other status, a 3xx too (no redirect is followed), is Transient. A call that could not be sent or
     answered is Transient, and one past its end a TimeoutError (open_call)."""
+    end = call_end(end)
     reply = open_call(url, {"Authorization": "Bearer placeholder", "Content-Type": "application/json"},
-                      json.dumps(body).encode(), end=end, proxies=proxies)
+                      json_body(body, end), end=end, proxies=proxies)
     if 200 <= reply.status < 300: return reply
-    got = b""
+    got, unclosed = b"", None
     try:
         while len(got) < ERROR_BYTES and (chunk := reply.read1(ERROR_BYTES - len(got))): got += chunk
         detail = got[:ERROR_BYTES].decode("utf-8", "replace")
     except Exception: detail = "(the body of the error could not be read)"
     finally:
-        # A failure to close the reply never hides the status: end_child ends the child before it closes the pipes (#5595 A3).
+        # A failure to close the reply never hides the status (#5595 A3)
         try: reply.close()
+        except Exception as e: unclosed = e
+    note = ""
+    if unclosed is not None:
+        # the child is ended once more, and a child that still runs is said in the error, never kept quiet (#5595 N11)
+        try: end_child(reply.proc)
         except Exception: pass
-    if permanent(reply.status): raise Permanent(safe_text(f"HTTP {reply.status}: {detail}"))
-    raise Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}"))
+        if reply.proc.poll() is None:
+            note = f" (the reply could not be closed, and its child still runs: {type(unclosed).__name__}: {str(unclosed)[:200]})"
+    if permanent(reply.status): raise Permanent(safe_text(f"HTTP {reply.status}: {detail}{note}"))
+    raise Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}"))
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

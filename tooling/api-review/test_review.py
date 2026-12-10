@@ -4101,11 +4101,12 @@ check("an interruption raised twice while the fetch's child is being ended, the 
       [("SystemExit: 3", [LEFT.format("SystemExit: 3"),
                           "another interruption came while the listing's child was being ended (number 2 to come: SystemExit: 3)"], False, 2),
        ("KeyboardInterrupt: own", ["another interruption came while the listing's child was being ended (number 1 to come: KeyboardInterrupt: own)"], True, 2)])
-def two_interruptions():
+def two_interruptions(second=None):
     """fetch_listing of a listing answered 404 whose child's ending is cut first by KeyboardInterrupt and then by
-    SystemExit(3), so the child is not ended: what the fetch raised and its notes. The child is ended here."""
+    second (SystemExit(3) when not given), so the child is not ended: what the fetch raised and its notes. The child
+    is ended here."""
     url, _ = serve(sends(status(404, b"Not Found")))
-    real_end, cuts = review.end_child, [KeyboardInterrupt(), SystemExit(3)]
+    real_end, cuts = review.end_child, [KeyboardInterrupt(), SystemExit(3) if second is None else second]
     def cut(proc):
         if cuts: raise cuts.pop(0)
         real_end(proc)
@@ -4121,6 +4122,11 @@ check("every interruption that comes while the fetch's child is being ended, not
       two_interruptions(),
       ("KeyboardInterrupt", [LEFT.format("KeyboardInterrupt: ; then SystemExit: 3"),
                              "another interruption came while the listing's child was being ended (number 2 to come: SystemExit: 3)"]))
+check("an interruption that comes while the fetch's child is being ended, its message holding half of a character, is"
+      " said in the notes as valid Unicode, the half written as its escape (#5638 achado 2 of Gemini 4 Neon)",
+      two_interruptions(SystemExit("bad \udcff")),
+      ("KeyboardInterrupt", [LEFT.format("KeyboardInterrupt: ; then SystemExit: bad \\udcff"),
+                             "another interruption came while the listing's child was being ended (number 2 to come: SystemExit: bad \\udcff)"]))
 class Sticky(KeyboardInterrupt):
     """An interruption to which giving a note with add_note is itself cut by another interruption, its first 50 times."""
     gave = [0]
@@ -4380,7 +4386,8 @@ check("a child the fetch cannot end says each different failure of the two tries
       [listing_left([OSError("first"), PermissionError("again")]), listing_left([OSError("same"), OSError("same")]),
        listing_left([OSError("bad \udcff"), OSError("bad \udcff")]),
        listing_left([OSError("first"), OSError("again")], cut_note),
-       listing_left([OSError("bad \udcff"), OSError("bad \udcff")], KeyboardInterrupt())],
+       listing_left([OSError("bad \udcff"), OSError("bad \udcff")], KeyboardInterrupt()),
+       listing_left([OSError("first"), OSError("again")], review.Transient("cut \udcff"))],
       [("ChildLeft: " + SAID.format("OSError: first; then PermissionError: again")
         + ", after Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra", [], 1, True),
        ("ChildLeft: " + SAID.format("OSError: same") + ", after Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra",
@@ -4389,7 +4396,8 @@ check("a child the fetch cannot end says each different failure of the two tries
         " openai/gpt-6.1-terra", [], 1, True),
        ("ChildLeft: " + SAID.format("OSError: first; then OSError: again") + ", after Transient: cut",
         ["the call's child could not be ended (OSError: in open_call)"], 1, True),
-       ("KeyboardInterrupt: ", [SAID.format("OSError: bad \\udcff")], None, True)])
+       ("KeyboardInterrupt: ", [SAID.format("OSError: bad \\udcff")], None, True),
+       ("ChildLeft: " + SAID.format("OSError: first; then OSError: again") + ", after Transient: cut \\udcff", [], 1, True)])
 class LateListing(Lines, review.Call):
     """A listing gone late (Call.go_late), a Call, with the given status, whose child could not be ended there."""
     late, failures = True, ((LATE_END, OSError("cannot end")),)

@@ -2442,6 +2442,14 @@ LISTING_NOTES_CUT = ("what was to be said of the ending of the listing's child, 
 LISTING_NOTES_CUT_RUNS = LISTING_NOTES_CUT + "; the child may still run"
 
 
+def with_late(reply, error):
+    """error, with a note for each failure of the ending at the call's end (late_notes) when reply is a Call, so an
+    error raised on a reply gone late says them, as open_reply's does (#5638 achado 1 of Gemini 4 Neon)."""
+    if isinstance(reply, Call):
+        for note in late_notes(reply.failures): noted(error, note)
+    return error
+
+
 def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
     """The OpenRouter listing of the model's endpoints, read as JSON, for prices_of: a GET of url, with the model's name
     in it, sent with open_call, in its child, within the call's end, with no key (the listing is public). The name must
@@ -2455,7 +2463,11 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
     Terra). The child is ended on every way out of the fetch, an interruption right after open_call returned too, whether
     or not own is given (#5622 A1 of GPT-6.1 Terra and Gemini 4 Neon); own, a list, also gets it, as from open_call, but
     the fetch ends only its own child, never one that another fetch sharing own started (#5622 A4). A child that cannot
-    be ended, tried twice, raises ChildLeft, which says what had ended the fetch, such as its HTTP status (#5622 A5).
+    be ended, tried twice, raises ChildLeft, which says each different failure of the two tries, in order, the last its
+    cause, and what had ended the fetch, such as its HTTP status, with the notes on it (#5622 A5; #5638 achado 3 of
+    Gemini 4 Neon); every note and message of the ending is valid Unicode (safe_text, #5638 achado 2). The error of a
+    status other than 200, or of a listing too long, on a reply gone late, says the failures of the ending at the call's
+    end (with_late, #5638 achado 1).
     An interruption (KeyboardInterrupt, SystemExit), of the fetch or of the ending, is never turned into ChildLeft: the
     ending is still tried twice, the interruption goes on once it is done, and a child that could not be ended is said
     in a note on it (#5622 N5 and N7 of GPT-6.1 Terra). All of the ending is in one try, its state kept outside it, so
@@ -2482,15 +2494,16 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
     got, error = bytearray(), None
     # the ending's state, set before the fetch, so that the ending, below, starts inside its own try (#5624 A1 of
     # GPT-6.1 Terra): the child being ended (at) and its failed tries, the interruption kept (late), the children not
-    # ended (unended, by their place in mine) with the last error of each, and what is raised (stop, left)
-    at, tries, last, late, unended, stop, left, passes, came, own, ended, cut, said = 0, 0, None, None, {}, None, None, 0, (), None, False, False, None
+    # ended (unended, by their place in mine) with every failure of each, in order (fails: those of the child being
+    # ended), and what is raised (stop, left)
+    at, tries, fails, late, unended, stop, left, passes, came, own, ended, cut, said = 0, 0, (), None, {}, None, None, 0, (), None, False, False, None
     try:
         reply = open_call(url.format(model), {"Accept": "application/json"}, b"", end=end, proxies=proxies, own=mine, method="GET")
         if reply.status != 200:
-            raise (Permanent if permanent(reply.status) else Transient)(f"HTTP {reply.status} for the listing of {model}")
+            raise with_late(reply, (Permanent if permanent(reply.status) else Transient)(f"HTTP {reply.status} for the listing of {model}"))
         while chunk := reply.read1(READ_BYTES):
             got += chunk
-            if len(got) > MAX_LISTING_BYTES: raise PriceError(f"the listing passes {MAX_LISTING_BYTES} bytes")
+            if len(got) > MAX_LISTING_BYTES: raise with_late(reply, PriceError(f"the listing passes {MAX_LISTING_BYTES} bytes"))
     except Exception as e:
         error = e
         raise
@@ -2515,21 +2528,22 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
                 if passes > 2 * ENDING_PASSES: break
                 if not ended and passes > ENDING_PASSES: ended = cut = True
                 # each step is safe to do again, should an interruption come before the next one is kept
+                # every failure of a child's tries is kept, in order, with no call (#5638 achado 3 of Gemini 4 Neon)
                 while not ended and at < len(mine):
                     if tries == 2:
-                        unended[at] = last
-                        at, tries = at + 1, 0
+                        unended[at] = fails
+                        at, tries, fails = at + 1, 0, ()
                         continue
                     try: end_child(mine[at])
                     except Exception as e:
-                        last, tries = e, tries + 1
+                        fails, tries = fails + (e,), tries + 1
                         continue
                     except BaseException as e:
                         came += (e,)   # kept with no call before it (#5627 N1 of Gemini 4 Neon)
-                        last, tries = e, tries + 1
+                        fails, tries = fails + (e,), tries + 1
                         if late is None: late = e
                         continue
-                    at, tries = at + 1, 0
+                    at, tries, fails = at + 1, 0, ()
                 ended = True
                 # what is raised is worked out again on every pass, so an interruption that comes while it is, or once
                 # it was, is still kept and said (#5624 N3 of GPT-6.1 Terra): the fetch's own interruption, or else the
@@ -2538,13 +2552,24 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
                 # them all again, the interruption that cut it included (#5624 N1 of Gemini 4 Neon); they are given
                 # only below, out of every try, with no call
                 stop = own if own is not None else late
-                failed = unended[min(unended)] if unended else None
+                # the first child not ended says each different failure of its tries, in order, the last its cause,
+                # and ChildLeft also says what had ended the fetch with the notes on it; every text is valid Unicode
+                # (safe_text) (#5638 achados 2 and 3 of Gemini 4 Neon)
+                failed = unended[min(unended)] if unended else ()
                 left, notes = None, []
-                if failed is not None:
-                    text = f"the listing's child could not be ended ({told(failed)})"
+                if failed:
+                    # each different failure once, in order, by a loop with no if in it: CPython 3.13 leaves the jump
+                    # back of a loop's if out of the try around it, so an interruption there would escape the ending
+                    distinct = {}
+                    for f in failed: distinct.setdefault(told(f), f)
+                    text = safe_text(f"the listing's child could not be ended ({'; then '.join(distinct)})")
                     if stop is None:
-                        left = ChildLeft(text + (f", after {told(error)}" if error is not None else ""))
-                        left.__cause__ = failed
+                        left = ChildLeft(safe_text(text + (f", after {told(error)}" if error is not None else "")))
+                        left.__cause__ = failed[-1]
+                        try: before = error.__notes__
+                        except AttributeError: before = []
+                        if isinstance(before, (list, tuple)):
+                            for note in before: noted(left, note)
                     else: notes.append(text)
                 if cut: notes.append(LISTING_ENDING_CUT)
                 # every interruption that came, other than the arrival of the one raised, is said with its number in
@@ -2552,7 +2577,7 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
                 # Terra, A1, kept open in its conferences)
                 for number, other in enumerate(came, 1):
                     if number == 1 and own is None: continue
-                    notes.append(f"another interruption came while the listing's child was being ended (number {number} to come: {told(other)})")
+                    notes.append(safe_text(f"another interruption came while the listing's child was being ended (number {number} to come: {told(other)})"))
                 said = notes
                 break
             except BaseException as e:

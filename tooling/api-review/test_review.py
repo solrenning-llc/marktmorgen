@@ -3814,7 +3814,8 @@ check("an interruption of the fetch, or of the ending of its child, stays an int
        ("KeyboardInterrupt: ", [], True, 2),
        # the second interruption is said too (#5627 achado 1 of GPT-6.1 Terra)
        ("KeyboardInterrupt: ", [LEFT.format("KeyboardInterrupt: "), "another interruption came while the listing's child was being ended (number 2 to come: KeyboardInterrupt: )"], False, 2),
-       ("KeyboardInterrupt: ", [LEFT.format("OSError: cannot end")], False, 2)])
+       # both failures are said, in order (#5638 achado 3 of Gemini 4 Neon)
+       ("KeyboardInterrupt: ", [LEFT.format("KeyboardInterrupt: ; then OSError: cannot end")], False, 2)])
 import dis as dis_, inspect as inspect_
 def ending_points():
     """The offsets in fetch_listing of the instructions of its ending (its finally) at which CPython raises an
@@ -4115,8 +4116,11 @@ def two_interruptions():
     real_end(children[-1])
     return out, notes
 check("every interruption that comes while the fetch's child is being ended, not only the first, is said once on the"
-      " interruption raised (#5627 achado 1 of GPT-6.1 Terra)", two_interruptions(),
-      ("KeyboardInterrupt", [LEFT.format("SystemExit: 3"), "another interruption came while the listing's child was being ended (number 2 to come: SystemExit: 3)"]))
+      " interruption raised, and the note that the child could not be ended says the failure of each try, in order, the"
+      " interruption that cut the first one included (#5627 achado 1 of GPT-6.1 Terra; #5638 achado 3 of Gemini 4 Neon)",
+      two_interruptions(),
+      ("KeyboardInterrupt", [LEFT.format("KeyboardInterrupt: ; then SystemExit: 3"),
+                             "another interruption came while the listing's child was being ended (number 2 to come: SystemExit: 3)"]))
 class Sticky(KeyboardInterrupt):
     """An interruption to which giving a note with add_note is itself cut by another interruption, its first 50 times."""
     gave = [0]
@@ -4343,6 +4347,65 @@ def unended_note(error):
 check("a failure to end the child whose message holds half of a character is said in a note as valid Unicode, the half"
       " written as its escape, so whoever writes the notes out never fails on it (#5636 LEVE 2 of GPT-6.1 Terra)",
       unended_note(OSError("bad \udcff")), ["the call's child could not be ended (OSError: bad \\udcff)"])
+def listing_left(errors, open_error=None):
+    """fetch_listing of a listing answered 404, with end_child raising, at each call, the next of errors, and, when
+    open_error is given, open_call raising it right after it returned: what the fetch raised, the notes on it, which of
+    errors is its cause (None when none is) and whether its message and notes are valid Unicode. A child left running
+    is ended here."""
+    url, _ = serve(sends(status(404, b"Not Found")))
+    real_end, real_open, calls = review.end_child, review.open_call, []
+    def failing(proc):
+        calls.append(proc)
+        if len(calls) <= len(errors): raise errors[len(calls) - 1]
+        real_end(proc)
+    def opened(*a, **k):
+        real_open(*a, **k)
+        raise open_error
+    review.end_child = failing
+    if open_error is not None: review.open_call = opened
+    try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints"); return "read"
+    except BaseException as e:
+        notes = list(getattr(e, "__notes__", None) or [])
+        try: valid = all(isinstance(t.encode("utf-8"), bytes) for t in [str(e)] + notes)
+        except UnicodeEncodeError: valid = False
+        return (f"{type(e).__name__}: {e}", notes, next((n for n, x in enumerate(errors) if x is e.__cause__), None), valid)
+    finally:
+        review.end_child, review.open_call = real_end, real_open
+        real_end(children[-1])
+cut_note = review.Transient("cut"); cut_note.add_note("the call's child could not be ended (OSError: in open_call)")
+SAID = "the listing's child could not be ended ({})"
+check("a child the fetch cannot end says each different failure of the two tries, in order, the last its cause, and"
+      " ChildLeft says what had ended the fetch with the notes on it; every message and note of the ending is valid"
+      " Unicode, half of a character written as its escape (#5638 achados 2 and 3 of Gemini 4 Neon)",
+      [listing_left([OSError("first"), PermissionError("again")]), listing_left([OSError("same"), OSError("same")]),
+       listing_left([OSError("bad \udcff"), OSError("bad \udcff")]),
+       listing_left([OSError("first"), OSError("again")], cut_note),
+       listing_left([OSError("bad \udcff"), OSError("bad \udcff")], KeyboardInterrupt())],
+      [("ChildLeft: " + SAID.format("OSError: first; then PermissionError: again")
+        + ", after Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra", [], 1, True),
+       ("ChildLeft: " + SAID.format("OSError: same") + ", after Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra",
+        [], 1, True),
+       ("ChildLeft: " + SAID.format("OSError: bad \\udcff") + ", after Permanent: HTTP 404 for the listing of"
+        " openai/gpt-6.1-terra", [], 1, True),
+       ("ChildLeft: " + SAID.format("OSError: first; then OSError: again") + ", after Transient: cut",
+        ["the call's child could not be ended (OSError: in open_call)"], 1, True),
+       ("KeyboardInterrupt: ", [SAID.format("OSError: bad \\udcff")], None, True)])
+class LateListing(Lines, review.Call):
+    """A listing gone late (Call.go_late), a Call, with the given status, whose child could not be ended there."""
+    late, failures = True, ((LATE_END, OSError("cannot end")),)
+    def __init__(self, status, items): super().__init__(items); self.status = status
+def late_listing(status, items):
+    """fetch_listing over a reply gone late, with status and items: what it raised and the notes on it."""
+    real_open = review.open_call
+    review.open_call = lambda *a, **k: LateListing(status, items)
+    try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}); return "read"
+    except Exception as e: return f"{type(e).__name__}: {e}", list(getattr(e, "__notes__", []))
+    finally: review.open_call = real_open
+check("on a reply gone late, the error of a status other than 200, and the error of a listing too long, say the failures"
+      " of the ending at the call's end, as open_reply's does (#5638 achado 1 of Gemini 4 Neon)",
+      [late_listing(503, []), late_listing(200, [b"x" * (review.MAX_LISTING_BYTES + 1)])],
+      [("Transient: HTTP 503 for the listing of openai/gpt-6.1-terra", [UNENDED]),
+       (f"PriceError: the listing passes {review.MAX_LISTING_BYTES} bytes", [UNENDED])])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

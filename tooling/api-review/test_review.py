@@ -1514,8 +1514,8 @@ check("a dropped connection, a reader out of memory and a line nested too deeply
       (partial_of(Lines([paid, ConnectionResetError("reset")])), partial_of(Lines([paid, MemoryError()])), too_deep,
        stream_error_named(Lines([paid, ConnectionResetError("reset")])), partial_of([paid, deep, DONE]) in (None, ("Transient", "g", 0.3, None, True))),
       (("Transient", "g", 0.3, None, True),) * 3 + ("Transient: the reply could not be read: ConnectionResetError: reset", True))
-# After a line that cannot be read, the lines that follow are read for the ID and the cost alone, so the cost sent at
-# the end is kept, and the first failure is raised; an error line that follows decides (#5573 A2, GPT-6.1 Terra 2).
+# After a line that cannot be read, the lines that follow are read for the ID, the cost and the counts of tokens alone,
+# so the cost sent at the end is kept, and the first failure is raised; an error line that follows decides (#5573 A2, GPT-6.1 Terra 2).
 bad = ev(id="g", choices=[{"delta": {"content": 5}}])
 check("the cost sent after a line that cannot be read is kept; the first failure is raised, or the error line that follows",
       (partial_of([bad, ev(choices=[{"delta": {"content": "x"}}]), ev(usage={"cost": 0.3}), DONE]), stream_error_named([bad, ev(usage={"cost": 0.3}), DONE]),
@@ -1661,7 +1661,8 @@ e2 = error_with([b'data: {"id": "g", "model": ["bad"], "usage": {"cost": 0.1}}\n
 check("at the end of the reply, the event not yet ended keeps everything it carries; a field of it that cannot be read never replaces the error that ended the reading",
       ((str(e), e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), (str(e2), e2.partial["usage"])),
       (("the reply ended before its [DONE]", "hi", "m", "P", "length", {"prompt_tokens": 7, "cost": 0.1}), ("the connection dropped", {"cost": 0.1})))
-# The start of a spoiled event is read for its ID and cost alone, and its error never ends the reading (#5574 A9).
+# The start of a spoiled event is read for its ID, cost and counts of tokens alone, and its error never ends the
+# reading (#5574 A9).
 check("a 402 at the start of an event spoiled by a line that is not UTF-8 does not end the reading: the next event's ID and cost are kept",
       partial_of([b'data: {"id": "g1", "error": {"code": 402, "message": "credit"}}\n', bad_line, b"\n", ev(id="g2", usage={"cost": 0.3}), DONE]),
       ("Transient", "g2", 0.3, None, True))
@@ -1695,7 +1696,8 @@ check("the cost sent after an error event is kept, and the error decides: at the
       ([partial_of([ev(id="g", error={"code": 402, "message": "credit"}), ev(usage={"cost": 0.3}), end]) for end in (DONE, b"", review.Transient("dropped"))],
        stream_error_named([ev(id="g", error={"code": 402, "message": "credit"}), ev(error={"code": 500, "message": "later"}), DONE])),
       ([("Permanent", "g", 0.3, None, True)] * 3, 'Permanent: API error in the stream: {"code": 402, "message": "credit"}'))
-check("after an error event, the events that follow are read for their ID and cost alone: their text and their own failures are not kept",
+check("after an error event, the events that follow are read for their ID, cost and counts of tokens alone: their text and"
+      " their own failures are not kept",
       (lambda e: (e.partial["text"], type(e).__name__))(error_with([ev(error={"code": 402, "message": "credit"}), ev(id="g" * (review.MAX_ID_CHARS + 1), choices=[{"delta": {"content": "late"}}]), DONE])),
       ("", "Permanent"))
 # An error event after a failure is read whole: the model, the provider and how the reply finished it brings are kept
@@ -1740,7 +1742,8 @@ check("a \\r that ends the reply ends its last line: a [DONE] there ends the rep
 # alone (#5575 N3 of GPT-6.1 Terra's conference = N2 of Gemini 4 Neon's).
 e = error_with([ev(id="g", model="m1", provider="P1", error={"code": 402, "message": "credit"}, choices=[{"delta": {"content": "before"}, "finish_reason": "error"}]),
                 ev(model="m2", provider="P2", usage={"cost": 0.3, "extra": 9}, error={"code": 500, "message": "later"}, choices=[{"delta": {"content": " AFTER"}, "finish_reason": "stop"}]), DONE])
-check("a second error event is read for its ID and cost alone: its text, model, provider, finish and other usage are not kept, and the first error decides",
+check("a second error event is read for its ID, cost and counts of tokens alone: its text, model, provider, finish and"
+      " other usage are not kept, and the first error decides",
       (type(e).__name__, e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), ("Permanent", "before", "m1", "P1", "error", {"cost": 0.3}))
 # The name of a usage field is checked too, and the error never carries half of a character, in its message or in what
 # goes with it (#5575 A5, GPT-6.1 Terra 5, kept open; N4 of its conference = N3 of Gemini 4 Neon's).
@@ -1911,8 +1914,8 @@ check("1,060 reasoning blocks at indexes of 4,300 digits pass the cap, and 400 t
       (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", True))
 # Whatever may leave a piece of the reasoning unread shuts it too, as a refused piece does, so no later piece joins a
 # block across the piece left unread: choices that fail (reasoning_details not a list, a reasoning text that is not
-# text), an event that cannot be read (not JSON, a line that is not UTF-8) and an event read for its ID and cost alone
-# (#5581 A1: GPT-6.1 Terra N1 = Gemini 4 Neon N1).
+# text), an event that cannot be read (not JSON, a line that is not UTF-8) and an event read for its ID, cost and counts
+# of tokens alone (#5581 A1: GPT-6.1 Terra N1 = Gemini 4 Neon N1).
 first_piece = ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "t", "text": "A"}]}}])
 later = err402({"index": 0, "type": "t", "text": "C"}, {"index": 1, "type": "t", "text": "b"})
 piece_b = [{"index": 0, "type": "t", "text": "B"}]
@@ -1926,7 +1929,7 @@ check("after anything that may leave a piece of the reasoning unread, no later p
 check("a field that fails beside choices read whole leaves the reasoning open, since no piece of it was left unread",
       reasoning_partial(first_piece, ev(model=["m"], choices=[{"delta": {"reasoning_details": piece_b}}]), later),
       ("Permanent", [{"index": 0, "type": "t", "text": "ABC"}, {"index": 1, "type": "t", "text": "b"}]))
-# An event read for its ID and cost alone shuts the pieces only when its choices may carry a piece of the reasoning or
+# An event read for its ID, cost and counts of tokens alone shuts the pieces only when its choices may carry a piece of the reasoning or
 # of a tool call: then no later piece of either is kept, so a tool call is never joined across a piece left unread
 # (#5581 A3: GPT-6.1 Terra N4; issue #5582); when they carry none, nothing was left unread, and the pieces of the
 # first error event are joined to their block and their call (#5581 A2: GPT-6.1 Terra N2), also when they carry empty
@@ -1938,7 +1941,8 @@ call_start = ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "
                                              "tool_calls": [{"index": 0, "id": "c", "type": "function", "function": {"name": "f", "arguments": '{"x":'}}]}}])
 call_end = ev(id="g", error={"code": 402, "message": "credit"},
               choices=[{"delta": {"reasoning_details": [{}, {"index": 0, "text": "C"}], "tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]}}])
-check("an event read for its ID and cost alone shuts the reasoning and the tool calls only when its choices may carry a piece of them",
+check("an event read for its ID, cost and counts of tokens alone shuts the reasoning and the tool calls only when its"
+      " choices may carry a piece of them",
       [pieces_partial(call_start, ev(model=["m"]), ev(choices=chs), call_end)
        for chs in ([{"delta": {}}], [{"delta": {"content": "t", "reasoning": "r"}}], [{"delta": {"reasoning_details": [], "tool_calls": []}}],
                    [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "123"}}]}}],

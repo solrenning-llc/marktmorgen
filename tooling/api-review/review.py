@@ -973,8 +973,8 @@ def parse_stream(reply):
     when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; an event that cannot
     be read, a failure of the reply itself (a dropped connection) and a stream that ends before its [DONE] are Transient
     too. The error carries what had arrived (partial), so the cost and the generation ID of a call that did reach the
-    model are never lost: after an event that cannot be read, the events that follow are still read for the ID and the
-    cost alone, up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
+    model are never lost: after an event that cannot be read, the events that follow are still read for the ID, the
+    cost and the counts of tokens alone (salvage), up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
     the reading goes on after it in the same way, so a cost sent after it is kept. reached says whether the model was
     reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
     and the reply is closed (when it can be) however the reading ends. A reply read past its call's end (a Call gone
@@ -1330,7 +1330,8 @@ def read_stream(reply, r):
     try:
         while True:
             # The first error event's error (failed), or else the first failure of an event that can be read past
-            # (first), is raised at the end, after the events that follow it were read for the ID and the cost alone;
+            # (first), is raised at the end, after the events that follow it were read for the ID, the cost and the
+            # counts of tokens alone (salvage);
             # what ends the reading (a failure of the reply, the caps on a line and on all of them, the end of the
             # stream) raises it too, if there is one.
             try: raw = next(lines)
@@ -1541,8 +1542,8 @@ def reasoning_block(rd, st):
 
 def shut_pieces(read, p, st):
     """One piece of the reasoning or of a tool call, read by read, while the pieces are open. Once a piece is refused,
-    or anything else may have left one unread (choices that fail, an event that cannot be read, an event read for its ID
-    and cost alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
+    or anything else may have left one unread (choices that fail, an event that cannot be read, an event read for its ID,
+    cost and counts of tokens alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
     call is skipped, with nothing kept or counted and no error of its own, so the first failure, already raised or kept,
     is the one the reply ends with. What goes with the error is what was kept before it: a refused piece of the
     reasoning keeps nothing, and a piece of a tool call that passes the cap keeps what of it was counted before the
@@ -2012,7 +2013,7 @@ def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
 def error_trace(body, whole):
     """What an error's own body says of the model, as a reply's partial: its generation ID, its cost and the counts of
     tokens it says (salvage), and
-    whether the call may have reached the model (reached). The ID and the cost are read only from a body read whole, all
+    whether the call may have reached the model (reached). The ID, the cost and the counts are read only from a body read whole, all
     UTF-8 (a byte order mark that may begin it dropped, as json.loads drops it), that is one JSON object, each of whose
     names, at any depth, is given once (unique_names); the cost is the usage's (usage.cost), as in a reply: what the body
     says was paid, not a proof of it, since a gateway may send any body (#5609 A1 of GPT-6.1 Terra); call_model keeps
@@ -2038,7 +2039,7 @@ def error_trace(body, whole):
 def unique_names(pairs):
     """A JSON object read from an error's body (error_trace), each of whose names, at any depth, is given once: one that
     gives a name twice cannot say which value is the one meant, as which of two costs was paid, so it is not read
-    (ValueError). The whole body is left unread, since what it gives is only the ID and the cost seen, and the status
+    (ValueError). The whole body is left unread, since what it gives is only the ID, the cost seen and the counts of tokens, and the status
     decides the error; an event of a reply, whose fields decide the turn, refuses only the field given twice (names_once)."""
     d = dict(pairs)
     if len(d) < len(pairs): raise ValueError("a name given twice")

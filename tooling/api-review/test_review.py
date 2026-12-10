@@ -2792,7 +2792,8 @@ check("a body that starts with a byte order mark is read as one without it", ref
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 # One turn's call (call_model): each attempt in the record with its cost, or with its cost unknown, tried again after a
-# wait; the run counts an unknown cost at the most that call could have cost, in its check before each attempt.
+# wait; the run counts an unknown cost at the most that call could have cost, or at the cost its reply said when that
+# is more (spent), in its check before each attempt.
 def serve_many(answers):
     """A local server for len(answers) connections, one after another: each request is read whole and kept, and the
     connection gets the next answer."""
@@ -3358,8 +3359,9 @@ check("in a turn, a streamed reply's cost is held to the prices of the provider 
       [streamed_by("q", 0.0302), streamed_by("q", 0.0402), streamed_by("p", 0.0201), streamed_by(None, 0.0402)],
       [(None, 0.0302), (0.0402, 0.0402), (0.0201, 0.0201), (None, 0.0402)])
 def spent_or_error(attempts, bounds):
+    """What the run spent, rounded, or the error it raised, by its type."""
     try: return round(review.spent(attempts, bounds), 12)
-    except ValueError as e: return f"ValueError: {e}"
+    except (ValueError, OverflowError) as e: return f"{type(e).__name__}: {e}"
 check("what the run spent counts each attempt at its known cost, and an attempt whose cost is unknown at the most its"
       " call could cost, never at zero; attempts and bounds that do not match are refused",
       [spent_or_error([{"cost": 0.1}, {"cost": None}, {"cost": 0.2}], [1.0, 2.0, 3.0]), spent_or_error([{"cost": 0}], [1.0]),
@@ -3385,6 +3387,13 @@ check("in a turn, a refusal and a reply whose cost does not hold against its tok
 DEAR_THINKING = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-3}
 ORDINARY_DEAR = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-6}
 def floor_of(r): return review.known_cost(r, ORDINARY_DEAR)
+check("every call sends a body, so a reply that says it read no input token has an unknown cost, whatever it claims, and the"
+      " run counts it at the most its call could cost, or at the cost it said when that is more (spent); one input token"
+      " or more is priced as before (#5619, #5617 A4 of"
+      " GPT-6.1 Terra)",
+      [floor_of(reply_of(counted(prompt_tokens=p, completion_tokens=1, cost=0.01), text="hi")) for p in (0, 1, 1000)]
+      + [floor_of(reply_of(counted(prompt_tokens=0, completion_tokens=0, cost=0.01)))],
+      [None, 0.01, 0.01, None])
 check("a reply that wrote text or called a tool made at least one output token other than reasoning: when it says all"
       " were reasoning, it contradicts itself and its cost is unknown, whichever price is the dearer; when it does not say"
       " how many were, its cost is unknown too (#5614 A1); a reply that only reasoned is priced as it says, and a reply that wrote and reasoned as it splits"
@@ -3426,7 +3435,8 @@ def one_token(said, cost):
     return {"prompt_tokens": 100, "prompt_tokens_details": NO_CACHE, "completion_tokens": 1, "cost": cost,
             **({} if said is None else {"completion_tokens_details": {"reasoning_tokens": said}})}
 check("a reply that brings reasoning, as a block or as text, and says it used no reasoning token has an unknown cost, so"
-      " the run counts it at the most its call could cost; a reply with no reasoning may say so, and a reply with reasoning"
+      " the run counts it at the most its call could cost, or at the cost it said when that is more (spent); a reply with"
+      " no reasoning may say so, and a reply with reasoning"
       " that says how many tokens were reasoning is priced as before, and one that does not say has an unknown cost, even at a"
       " cost that would pay its token as reasoning (#5612 A8, N4 of GPT-6.1 Terra; #5613 A8, N23 of GPT-6.1 Terra; #5614 A1)",
       [review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING),
@@ -3443,7 +3453,8 @@ def body_for(notice, tools):
             "messages": [{"role": "user", "content": "go"}] + ([{"role": "user", "content": "notice"}] if notice else []),
             **({"tools": [{"type": "function", "function": {"name": "read_file"}}]} if tools else {})}
 def drive(steps, budget=20.0, max_turns=45, build=body_for):
-    """A RunCheck at DEAR driven by steps: ("turn", carried, tools) starts a turn; ("call", cost, output, reasoning) asks
+    """A RunCheck at DEAR driven by steps: ("turn", carried, tools) starts a turn; ("call", cost, output, reasoning), with
+    the cost the reply said after it if given, asks
     it for a body and then records the attempt that call ended with; ("check",) asks for what was spent. What each step
     gave (for a call, whether the notice and the tools were in its body), up to the first error, and the run's notice."""
     run = review.RunCheck(budget, max_turns, DEAR, build)
@@ -3454,7 +3465,7 @@ def drive(steps, budget=20.0, max_turns=45, build=body_for):
             if step[0] == "check": out.append(round(run.check(attempts), 12)); continue
             sent = run(attempts)
             out.append((len(sent["messages"]) == 2, "tools" in sent))
-            attempts.append({"cost": step[1], "output": step[2], "reasoning": step[3]})
+            attempts.append({"cost": step[1], "output": step[2], "reasoning": step[3], **({"cost_seen": step[4]} if len(step) > 4 else {})})
         except (ValueError, review.Overran, review.Stopped) as e:
             out.append(f"{type(e).__name__}: {e}"); break
     return out, run.notice
@@ -3584,7 +3595,7 @@ check("in a turn, each attempt records the output and reasoning tokens it said i
       [(round(ONE_MOST + 0.25, 12), [(None, None), (100, 0)], 2, 2),
        ("Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100", [(500, 400)], 1, 1),
        ("Overran: the reply says it used 100 output tokens, more than the call's max_tokens 50", [(100, 0)], 1, 1),
-       (round(ONE_MOST, 12), [(None, None)], 1, 1)])
+       (0.25, [(None, None)], 1, 1)])   # its cost unknown, counted at the 0.25 it said, more than its bound (#5629)
 check("an attempt that says, as a decimal number, that it used more output or more reasoning tokens than max_tokens stops"
       " the run too, and the attempt records the decimal count it said; a bool is not a count (#5615 A2, N2 of GPT-6.1"
       " Terra)",
@@ -3715,6 +3726,38 @@ check("a count whose exponent decimal cannot hold is read as a float at or above
       + [huge_turn(sse_ok(b'data: {"id":"g5","usage":{"completion_tokens":' + HUGE + b',"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n')),
          huge_turn(sends(status(503, b"Busy", b'{"error":{"code":503},"usage":{"completion_tokens":' + HUGE + b',"cost":0.05}}')))],
       [float("inf"), -sys.float_info.max, 5e-324, 0.0, ("Overran", [(float("inf"), None, 0.05)]), ("Overran", [(float("inf"), 503, 0.05)])])
+def said_cost(cost):
+    """What a turn spent on a reply that says it read no input token (its cost unknown, #5619) and costs cost, with text."""
+    usage = json.dumps(counted(prompt_tokens=0, completion_tokens=1, cost=cost)).encode()
+    return spent_on([sse_ok(b'data: {"id":"g13","usage":' + usage + b',"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')])
+check("an attempt whose cost is unknown counts at the most its call could cost, or at the cost its reply said when that is"
+      " more, never below either: in what the run spent, in a turn, and in the run's check, which then sends the limit"
+      " notice; a cost said that is no number, or less, leaves the bound (#5629 achado of GPT-6.1 Terra)",
+      [spent_or_error([{"cost": None, "cost_seen": c}], [1.0]) for c in (5.0, 0.5, True, "9", None)]
+      + [spent_or_error([{"cost": 0.25, "cost_seen": 9.0}], [1.0]), said_cost(5.0)[1:], said_cost(0.000001)[1:],
+         drive([TURN, ("call", None, 10, 0, 2 * BOUND), one()], budget=1.5 * BOUND)],
+      [5.0, 1.0, 1.0, 1.0, 1.0, 0.25, (5.0, BODY_MOST), (BODY_MOST, BODY_MOST), ([(False, True), (True, True)], "cost")])
+check("a cost said as a whole number too large to sum with a float is summed as a float, infinite past the largest, so"
+      " the spending never raises: two said 10**308 and a known one, one said 10**400, and one said -10**400, which"
+      " leaves the bound (#5634 A2 of Gemini 4 Neon and GPT-6.1 Terra)",
+      [spent_or_error([{"cost": None, "cost_seen": 10**308}, {"cost": None, "cost_seen": 10**308}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0, 1.0]),
+       spent_or_error([{"cost": None, "cost_seen": 10**400}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0]),
+       spent_or_error([{"cost": None, "cost_seen": -10**400}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0])],
+      [review.math.inf, review.math.inf, 1.5])
+def never_below(attempts, bounds, said):
+    """Whether what the run spent is at least said, a whole number no float holds exactly, or the error it raised."""
+    try: return review.spent(attempts, bounds) >= said
+    except (ValueError, OverflowError) as e: return f"{type(e).__name__}: {e}"
+check("a cost said or known as a whole number that no float holds exactly is summed as the float above it, never below,"
+      " so the spending reaches the limit notice it said; and known costs said as large whole numbers sum with a cost"
+      " said, as infinite, never raising (#5634 N2 and N3 of GPT-6.1 Terra); and costs that each a float holds sum to"
+      " no less than their sum, which a float does not hold (#5634 N5 of GPT-6.1 Terra)",
+      [never_below([{"cost": None, "cost_seen": 2**53 + 1}], [1.0], 2**53 + 1),
+       never_below([{"cost": 2**53 + 1}], [1.0], 2**53 + 1),
+       never_below([{"cost": 2**53}, {"cost": 1}], [1.0, 1.0], 2**53 + 1),
+       never_below([{"cost": 2**53}, {"cost": None, "cost_seen": 1}], [1.0, 0.5], 2**53 + 1),
+       spent_or_error([{"cost": 10**308}, {"cost": 10**308}, {"cost": None, "cost_seen": 10**308}], [1.0, 1.0, 1.0])],
+      [True, True, True, True, review.math.inf])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

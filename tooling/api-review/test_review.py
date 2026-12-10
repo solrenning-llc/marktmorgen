@@ -4158,28 +4158,116 @@ def first_note(notes):
     """The first note plain_notes gives of notes, taken as from an iterator, or what raised."""
     try: return next(review.plain_notes(notes))
     except Exception as e: return f"raised {type(e).__name__}"
-class ReadTrap:
-    """A note that raises as soon as anything asks what it is: a search that reads it has gone past the note it looked for."""
-    @property
-    def __class__(self): raise RuntimeError("a note after the one searched for was read")
+class ReadTrap(str):
+    """A note of ten million characters, a subclass of str, which reading writes out anew (note_text): a search that reads
+    it has gone past the note it looked for, and takes ten megabytes doing so."""
 def noted_peak(count):
     """noted of a note already first on an error, followed by a ReadTrap and count other notes: whether the search
     raised, whether it took less than 100 kB by tracemalloc, and how many notes the error then holds."""
     import tracemalloc
-    error = OSError("cut"); error.__notes__ = ["held", ReadTrap()] + ["other"] * count
+    error = OSError("cut"); error.__notes__ = ["held", ReadTrap("x" * 10_000_000)] + ["other"] * count
     tracemalloc.start()
     try: review.noted(error, "held"); raised = None
     except Exception as e: raised = f"{type(e).__name__}: {e}"
     finally: peak = tracemalloc.get_traced_memory()[1]; tracemalloc.stop()
     return raised, peak < 100_000, len(error.__notes__)
 check("noted's search for a note already on the error stops at it, reading no note after it, and copies none of the"
-      " notes: with a note that raises when read right after it and a million notes after that, it raises nothing,"
-      " takes less than 100 kB and gives no note (#5645 N10 of GPT-6.1 Terra)",
+      " notes: with a note of ten million characters right after it, which reading would write out anew, and a million"
+      " notes after that, it raises nothing, takes less than 100 kB and gives no note (#5645 N10 of GPT-6.1 Terra)",
       noted_peak(1_000_000), (None, True, 1_000_002))
 check("the notes of a list or a tuple are read with its own type's iterator, never copied, so a search that stops at the"
       " first note reads no further (#5645 N6 of GPT-6.1 Terra)",
       [type(review.plain_notes(IterRaises(["a", "b"]))) is type(iter([])), type(review.plain_notes(TupleRaises(("a",)))) is type(iter(())),
        first_note(IterRaises(["a", "b"]))], [True, True, "a"])
+def said(f):
+    """What f gives, or the error it raised, written out: a check of something that must not raise never stops the suite."""
+    try: return f()
+    except BaseException as e: return f"raised {type(e).__name__}: {e}"
+class TrapNote:
+    """A note that is not text and raises when asked what it is (its __class__)."""
+    @property
+    def __class__(self): raise RuntimeError("asked what the note is")
+class FakeStr:
+    """A note that is not text and says, by its __class__, that it is str."""
+    @property
+    def __class__(self): return str
+class FakeList:
+    """Notes that are not a list and say, by their __class__, that they are one."""
+    @property
+    def __class__(self): return list
+class NotesInterrupt(OSError):
+    """An error whose notes, when read, raise an interruption."""
+    @property
+    def __notes__(self): raise KeyboardInterrupt
+class BadAddNote(OSError):
+    """An error whose own add_note raises."""
+    def add_note(self, note): raise RuntimeError("add_note refused")
+class ReadOnlyNotes(OSError):
+    """An error that has no notes and on which none can be set: BaseException's add_note fails on it."""
+    @property
+    def __notes__(self): raise AttributeError("no notes yet")
+class NotesRaiseTransient(review.Transient):
+    """A Transient whose notes cannot be read: reading __notes__ raises a ValueError."""
+    @property
+    def __notes__(self): raise ValueError("no notes")
+class Status500Raise:
+    """A reply of status 500, not a Call, whose body read fails with an error whose notes cannot be read."""
+    status, proc = 500, None
+    def read1(self, n): raise NotesRaise("read failed")
+    def close(self): pass
+def status_notes_raise():
+    """open_reply over Status500Raise: what it raised."""
+    real_open = review.open_call
+    review.open_call = lambda *a, **k: Status500Raise()
+    try: review.open_reply({"model": "m"}, url="http://127.0.0.1:9/", proxies={}); return "returned"
+    except Exception as e: return f"{type(e).__name__}: {e}"
+    finally: review.open_call = real_open
+def noted_on(error, note="new"):
+    """noted of note on error: what it raised, if anything, and the notes error then holds, read past any __notes__ that
+    raises (BaseException keeps them in the error's own dictionary)."""
+    out = said(lambda: review.noted(error, note))
+    held = vars(error).get("__notes__", [])
+    return out, [n if type(n) is str or type(n) is review.Written else type(n).__name__ for n in list.__iter__(held)] if type(held) is list else type(held).__name__
+def ending_notes_raise():
+    """end_under, with ending the child failing, while the error in hand is one whose notes cannot be read: what it raised."""
+    real_end = review.end_child
+    def failing(proc): raise OSError("cannot end")
+    review.end_child = failing
+    try: return said(lambda: review.end_under(None, NotesRaiseTransient("cut")))
+    finally: review.end_child = real_end
+check("text_notes reads no notes from an error whose __notes__ raises anything but an interruption, and lets an"
+      " interruption through (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
+      [said(lambda: review.text_notes(NotesRaise("cut"))), said(lambda: review.text_notes(NotesInterrupt("cut")))],
+      [[], "raised KeyboardInterrupt: "])
+trapped = OSError("cut"); trapped.__notes__ = ["a", TrapNote(), FakeStr(), "b"]
+lying = OSError("cut"); lying.__notes__ = FakeList()
+check("text_notes tells a note, and the notes, by their type, never by a __class__ that a note overrides: a note that"
+      " raises when asked what it is, or says it is str, is left out, and notes that say they are a list are not read"
+      " (#5647 A1 of Gemini 4 Neon)",
+      [said(lambda: review.text_notes(trapped)), said(lambda: review.text_notes(lying))], [["a", "b"], []])
+held_trap = OSError("cut"); held_trap.__notes__ = [TrapNote(), FakeStr(), "new"]
+held_lying = OSError("cut"); held_lying.__notes__ = FakeList()
+check("noted gives no note, and raises nothing, on an error whose __notes__ raises anything but an interruption, lets an"
+      " interruption through, never asks a note there what it is by its __class__, reads no notes that only say, by"
+      " their __class__, that they are a list, and gives no note that only says, by its __class__, that it is str"
+      " (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
+      [noted_on(NotesRaise("cut")), said(lambda: review.noted(NotesInterrupt("cut"), "new")), noted_on(held_trap),
+       noted_on(held_lying), noted_on(OSError("cut"), FakeStr())],
+      [(None, []), "raised KeyboardInterrupt: ", (None, ["TrapNote", "FakeStr", "new"]), (None, "FakeList"), (None, [])])
+check("noted gives the note with BaseException's own add_note, never the one a subclass overrides, and an add_note that"
+      " fails leaves the error as it is, raising nothing (#5647 A1 of Gemini 4 Neon)",
+      [noted_on(BadAddNote("cut")), noted_on(ReadOnlyNotes("cut"))], [(None, ["new"]), (None, [])])
+check("an error whose notes cannot be read takes no other error's place: a read cut after the ID and the cost arrived"
+      " keeps them (#5647 A1 of GPT-6.1 Terra); a Transient after an error event keeps that event's Permanent; a status"
+      " 500 whose body cannot be read keeps its status; the attempt's record says the error; and ending a child that"
+      " cannot be ended leaves it in hand (#5647 A1 of Gemini 4 Neon)",
+      [said(lambda: cut_of([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', NotesRaise("cut")])),
+       said(lambda: cut_of([b'data: {"id":"g2","error":{"code":401,"message":"no"}}\n\n', NotesRaiseTransient("x")])),
+       said(status_notes_raise), said(lambda: review.attempt_of(None, NotesRaise("cut"))["outcome"]),
+       ending_notes_raise()],
+      [("Transient: the reply could not be read: NotesRaise: cut", [], "g1", 0.25),
+       ('Permanent: API error in the stream: {"code": 401, "message": "no"}', [], "g2", None),
+       "Transient: HTTP 500: (the body of the error could not be read)", "NotesRaise: cut", None])
 def noted_beside(present, note):
     """noted of note on an error that already holds the note present, given by add_note: its notes as text_notes says them."""
     error = OSError("cut"); error.add_note(present)

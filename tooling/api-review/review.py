@@ -1832,13 +1832,20 @@ def noted(error, note):
     is compared as note_text says it, so the same note, already there, is not given again (#5641 MÍNIMO of GPT-6.1
     Terra), and with plain text, so a method that a subclass of str there overrides is never called (#5636 N30 of
     GPT-6.1 Terra); the notes there are read with plain_notes, so an iterator that a subclass of list overrides is never
-    called either (#5645 LEVE 1 of GPT-6.1 Terra)."""
-    if not isinstance(note, str): return
+    called either (#5645 LEVE 1 of GPT-6.1 Terra). Nothing an error does while its notes are read or given raises in
+    place of it, only an interruption (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon): notes that cannot be read
+    (__notes__ raises) give none, and the note is then not given, since add_note would read them too; what a note is,
+    and what the notes are, is read from its type, never from a __class__ that a note may override; and the note is
+    given with BaseException's own add_note, so an add_note that a subclass overrides is never called, and a failure
+    of it leaves the error as it is."""
+    if not issubclass(type(note), str): return
     note = note_text(note)
     try: notes = error.__notes__
     except AttributeError: notes = []
-    if isinstance(notes, list) and not any(isinstance(n, str) and note_text(n) == note for n in plain_notes(notes)):
-        error.add_note(Written(note))
+    except Exception: return
+    if issubclass(type(notes), list) and not any(issubclass(type(n), str) and note_text(n) == note for n in plain_notes(notes)):
+        try: BaseException.add_note(error, Written(note))
+        except Exception: pass
 
 
 def plain_notes(notes):
@@ -1855,10 +1862,13 @@ def text_notes(error):
     of GPT-6.1 Terra), and a note copied to another error with noted is never written twice. Notes set to something
     that is not a list or a tuple (None, for one) give none, and a list or a tuple whose own iterator is overridden is
     read with plain_notes, so reading what an error said never raises in place of the error (#5636 N11 of GPT-6.1
-    Terra, #5645 LEVE 1 of GPT-6.1 Terra)."""
+    Terra, #5645 LEVE 1 of GPT-6.1 Terra). Notes that cannot be read (__notes__ raises anything but an interruption)
+    give none, and what a note is, and what the notes are, is read from its type, never from a __class__ that a note
+    may override, so reading what an error said never raises in place of the error (#5647 A1 of GPT-6.1 Terra and
+    Gemini 4 Neon)."""
     try: notes = error.__notes__
-    except AttributeError: return []
-    return [Written(note_text(note)) for note in plain_notes(notes) if isinstance(note, str)] if isinstance(notes, (list, tuple)) else []
+    except Exception: return []
+    return [Written(note_text(note)) for note in plain_notes(notes) if issubclass(type(note), str)] if issubclass(type(notes), (list, tuple)) else []
 
 
 def wait_on(fd, end, write=False):

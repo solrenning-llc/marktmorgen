@@ -3947,8 +3947,9 @@ LONG = "x" * 200
 check("a child the turn cannot end, tried twice with two different failures, stops the turn with both said, the first"
       " before the last, so the first is never hidden by the last, and the last as the cause; the record keeps how the"
       " attempt ended and lists both; failures told apart by their whole text, also past 200 characters, are both kept"
-      " and said whole, so they are never said alike; the same text twice, or two texts said alike as valid Unicode,"
-      " are said once, the second the cause (#5636 LEVE 1, A1 and N10 of GPT-6.1 Terra; #5641 LEVE and A1 of GPT-6.1"
+      " and said whole, so they are never said alike; the same text twice is said once, the second the cause; two"
+      " different texts (half of a character, and its escape written out) are both said, as valid Unicode that reads"
+      " back as it was, each backslash doubled (#5636 LEVE 1, A1 and N10 of GPT-6.1 Terra; #5641 LEVE and A1 of GPT-6.1"
       " Terra)",
       [turn_two_failures(), turn_two_failures([OSError(LONG + "a"), OSError(LONG + "b")]),
        turn_two_failures([OSError("same"), OSError("same")]),
@@ -3958,8 +3959,8 @@ check("a child the turn cannot end, tried twice with two different failures, sto
        (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}a; then OSError: {LONG}b), after reply",
         ["reply"], [[f"OSError: {LONG}a", f"OSError: {LONG}b"]], 1),
        ("ChildLeft: the attempt's child could not be ended (OSError: same), after reply", ["reply"], [["OSError: same"]], 1),
-       (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}\\udcff), after reply", ["reply"],
-        [[f"OSError: {LONG}\\udcff"]], 1)])
+       (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}\\udcff; then OSError: {LONG}\\\\udcff),"
+        " after reply", ["reply"], [[f"OSError: {LONG}\\udcff", f"OSError: {LONG}\\\\udcff"]], 1)])
 class Status500:
     """A reply of status 500, not a Call, whose body cannot be read: read1 raises an error with the given notes."""
     status, proc = 500, None
@@ -4053,8 +4054,29 @@ def noted_again(note):
     review.noted(error, note)
     return [review.safe_text(n) for n in error.__notes__]
 check("a note with half of a character already on an error is not given again, the same text given as valid Unicode,"
-      " so the record never says it twice (#5641 MÍNIMO of GPT-6.1 Terra)",
-      [noted_again("half \udcff"), noted_again("other")], [["half \\udcff"], ["half \\udcff", "other"]])
+      " so the record never says it twice; a different text said alike by safe_text (the escape written out) is given,"
+      " each backslash doubled, so the two are never said alike (#5641 MÍNIMO and A6 of GPT-6.1 Terra)",
+      [noted_again("half \udcff"), noted_again("other"), noted_again("half \\udcff")],
+      [["half \\udcff"], ["half \\udcff", "other"], ["half \\udcff", "half \\\\udcff"]])
+def noted_beside(present, note):
+    """noted of note on an error that already holds the note present, given by add_note: its notes as text_notes says them."""
+    error = OSError("cut"); error.add_note(present)
+    review.noted(error, note)
+    return review.text_notes(error)
+def noted_twice(note):
+    """noted of note twice on one error, then of each of its notes on another: the notes of each, as text_notes says them."""
+    first, second = OSError("one"), OSError("two")
+    review.noted(first, note); review.noted(first, note)
+    for n in first.__notes__: review.noted(second, n)
+    for n in first.__notes__: review.noted(second, n)
+    return review.text_notes(first), review.text_notes(second), [type(n).__name__ for n in second.__notes__]
+check("noted gives a note as valid Unicode that reads back as it was: a literal escape beside a half of a character, in"
+      " either order, are both kept and said apart; the same note given twice is given once; a note copied from one"
+      " error to another, twice, is the same text there, once, never written twice (#5641 A1 and A6 of GPT-6.1 Terra)",
+      [noted_beside("x \udcff", "x \\udcff"), noted_beside("x \\udcff", "x \udcff"),
+       noted_twice("c:\\dir \udcff"), noted_twice("plain")],
+      [["x \\udcff", "x \\\\udcff"], ["x \\\\udcff", "x \\udcff"],
+       (["c:\\\\dir \\udcff"], ["c:\\\\dir \\udcff"], ["Written"]), (["plain"], ["plain"], ["Written"])])
 class SlicedAlike(str):
     """A message, a subclass of str, whose own slicing gives itself back and whose formatting raises."""
     def __getitem__(self, key): return self

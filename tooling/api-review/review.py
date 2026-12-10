@@ -1141,6 +1141,18 @@ def safe_text(text):
     return str.encode(text, "utf-8", "backslashreplace").decode("utf-8")
 
 
+HALF_OR_BACKSLASH = re.compile("[\\\\\ud800-\udfff]")   # a backslash, or half of a character
+
+
+def exact_text(text):
+    """text as valid Unicode that reads back as it was: each backslash doubled and half of a character written as its
+    escape (\\udcff), so two different texts are never written alike, as safe_text may write them (half of a character,
+    and its escape written out); for the notes and the failures that the record keeps, written once (#5641 A1 and A6
+    of GPT-6.1 Terra). A subclass of str is written as the text it holds, with no method of its own called."""
+    plain = str.__getitem__(text, slice(None))
+    return HALF_OR_BACKSLASH.sub(lambda m: "\\\\" if m.group() == "\\" else f"\\u{ord(m.group()):04x}", plain)
+
+
 def stream_text(raw, first):
     """One line of the stream as text, the byte order mark that may begin the stream dropped from the first; a line
     that is not UTF-8 is a Transient in its place."""
@@ -1797,32 +1809,46 @@ def end_under(proc, active):
         noted(active, f"the ending of the call's child was interrupted ({told(e)})")
 
 
+class Written(str):
+    """A note as noted gave it, already written as exact_text: compared and given as it is, never written twice, so a
+    note copied from one error to another stays the same text (#5641 A1 and A6 of GPT-6.1 Terra)."""
+
+
+def note_text(note):
+    """A note as the record says it: one that noted gave (Written) as it is, any other written as exact_text, so two
+    different notes are never said alike, and the same note always is."""
+    return str.__getitem__(note, slice(None)) if type(note) is Written else exact_text(note)
+
+
 def noted(error, note):
     """Gives error the note, once: a note already on it is not given again, so an ending tried again, or an error that
     passes through two endings, says each failure once (#5626 achado 2 of Gemini 4 Neon). The note is given as valid
-    Unicode, half of a character written as its escape (safe_text), so whoever writes the notes out never fails on one
-    (#5636 LEVE 2 of GPT-6.1 Terra); a note that is not text, which another error may carry, is not given (#5636
-    achado 2 of Gemini 4 Neon). An error whose notes are set to something that is not a list, which add_note would
-    refuse with a TypeError, is left as it is, so giving a note never raises in place of the error (#5636 N11 of
-    GPT-6.1 Terra). A note already on it is compared as valid Unicode too (safe_text), so a note with half of a
-    character, already there, is not given again (#5641 MÍNIMO of GPT-6.1 Terra), and by str's own equality, so a
-    subclass of str there whose __eq__ raises is never called (#5636 N30 of GPT-6.1 Terra)."""
+    Unicode that reads back as it was (note_text, exact_text: each backslash doubled, half of a character written as
+    its escape), so whoever writes the notes out never fails on one (#5636 LEVE 2 of GPT-6.1 Terra) and two different
+    notes are never given alike (#5641 A1 and A6 of GPT-6.1 Terra); it is given as Written, so it is never written
+    twice. A note that is not text, which another error may carry, is not given (#5636 achado 2 of Gemini 4 Neon). An
+    error whose notes are set to something that is not a list, which add_note would refuse with a TypeError, is left
+    as it is, so giving a note never raises in place of the error (#5636 N11 of GPT-6.1 Terra). A note already on it
+    is compared as note_text says it, so the same note, already there, is not given again (#5641 MÍNIMO of GPT-6.1
+    Terra), and with plain text, so a method that a subclass of str there overrides is never called (#5636 N30 of
+    GPT-6.1 Terra)."""
     if not isinstance(note, str): return
-    note = safe_text(note)
+    note = note_text(note)
     try: notes = error.__notes__
     except AttributeError: notes = []
-    if isinstance(notes, list) and not any(isinstance(n, str) and str.__eq__(safe_text(n), note) is True for n in notes):
-        error.add_note(note)
+    if isinstance(notes, list) and not any(isinstance(n, str) and note_text(n) == note for n in notes):
+        error.add_note(Written(note))
 
 
 def text_notes(error):
-    """The notes on error that are text, in order, each as the plain text it holds (safe_text), so formatting or
-    comparing one never calls a method that a subclass of str overrides (#5636 N30 of GPT-6.1 Terra). Notes set to
-    something that is not a list or a tuple (None, for one) give none, so reading what an error said never raises in
-    place of the error (#5636 N11 of GPT-6.1 Terra)."""
+    """The notes on error that are text, in order, each as note_text says it, given as Written, a subclass of str that
+    overrides nothing, so formatting or comparing one never calls a method that a subclass of str overrides (#5636 N30
+    of GPT-6.1 Terra), and a note copied to another error with noted is never written twice. Notes set to something
+    that is not a list or a tuple (None, for one) give none, so reading what an error said never raises in place of
+    the error (#5636 N11 of GPT-6.1 Terra)."""
     try: notes = error.__notes__
     except AttributeError: return []
-    return [safe_text(note) for note in notes if isinstance(note, str)] if isinstance(notes, (list, tuple)) else []
+    return [Written(note_text(note)) for note in notes if isinstance(note, str)] if isinstance(notes, (list, tuple)) else []
 
 
 def wait_on(fd, end, write=False):
@@ -2339,10 +2365,10 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # tried twice, stops the turn below, never on the way out of an interruption (#5624 N2)
             # each different failure of the two tries is kept, so a first one is never hidden by the last (#5636 LEVE 1
             # of GPT-6.1 Terra), told apart by their whole text, the last kept as the cause (#5636 N10), and each is said
-            # whole, so two told apart past 200 characters are never said alike (#5641 LEVE of GPT-6.1 Terra). They are
-            # told apart by the text that is said, as valid Unicode (safe_text), so two whose texts are said alike (half
-            # of a character, and its escape written out) are said once, as noted gives a note once (#5641 A1 of GPT-6.1
-            # Terra, kept open in its conference); the last, as it was, stays the cause
+            # whole, so two told apart past 200 characters are never said alike (#5641 LEVE of GPT-6.1 Terra). Each is
+            # said as valid Unicode that reads back as it was (exact_text), so two different texts (half of a character,
+            # and its escape written out) are never said alike (#5641 A1 and A6 of GPT-6.1 Terra); the last, as it was,
+            # stays the cause
             left = None
             for proc in own:
                 failed, last = [], None
@@ -2351,12 +2377,12 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                         end_child(proc); failed, last = [], None; break
                     except Exception as e:
                         last = e
-                        if all(safe_text(told(e)) != safe_text(told(f)) for f in failed): failed.append(e)
+                        if all(told(e) != told(f) for f in failed): failed.append(e)
                 if left is None and failed: left = (failed, last)
         outcome = attempts[-1]["outcome"]
         if left is not None:
             failed, last = left
-            said = [safe_text(told(f)) for f in failed]
+            said = [exact_text(told(f)) for f in failed]
             attempts[-1]["unended"] = said   # the record says them too, its outcome as it was (#5636 A1)
             raise ChildLeft(safe_text(f"the attempt's child could not be ended ({'; then '.join(said)}), after {outcome}")) from last
         if isinstance(error, Permanent): raise Stopped(outcome)

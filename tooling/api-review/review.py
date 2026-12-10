@@ -996,12 +996,12 @@ def parse_stream(reply):
             for k in TEXT_FIELDS:
                 if k in b: b[k] = mended(b[k])
         e.partial = r
-        # the failure to end the child at the call's end (Call.go_late) goes with the error the reading ends with,
-        # whatever it is, a cut after a late [DONE] too (#5624 N4 of GPT-6.1 Terra)
-        unended = getattr(reply, "unended", None)
-        if isinstance(unended, BaseException):
-            said = f"the call's child could not be ended ({told(unended)})"
-            if said not in getattr(e, "__notes__", ()): e.add_note(said)
+        # each failure of the ending at the call's end (Call.go_late, open_call), with its step, goes with the error
+        # the reading ends with, whatever it is, a cut after a late [DONE] too (#5624 N4, #5626 N5 of GPT-6.1 Terra);
+        # only a Call's are read, so a reply of another kind with a field of that name never takes the error's place
+        # (#5626 N11 of GPT-6.1 Terra)
+        if isinstance(reply, Call):
+            for note in late_notes(reply.failures): noted(e, note)
         raise
     finally:
         # Closing what is left of the reply cannot change what was read, nor the error the reading ended with: a failure
@@ -1105,7 +1105,7 @@ def stream_lines(reply):
             e.pending = bytes(buf)
             raise
         except Exception as e:
-            cut = Transient(safe_text(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}"))
+            cut = Transient(safe_text(f"the reply could not be read: {told(e, 200)}"))   # never raising (#5626 achado 1 of GPT-6.1 Terra)
             cut.pending = bytes(buf)
             for note in getattr(e, "__notes__", ()): cut.add_note(note)   # what the read's error said goes with it (#5624 N4)
             raise cut from None
@@ -1333,7 +1333,11 @@ def read_stream(reply, r):
                 try: d = event_of(data)
                 except Transient: d = None
                 if d is not None: take(d, quiet=True)
-        raise failed or first or e
+        out = failed or first or e
+        if out is not e:   # what the reading's own error said (a child that could not be ended) goes with what is raised (#5626)
+            for note in getattr(e, "__notes__", ()):
+                if isinstance(note, str): noted(out, note)
+        raise out
 
     try:
         while True:
@@ -1714,12 +1718,25 @@ class ChildLeft(Exception):
     """A call's child that could not be ended, so it may still run: the run stops, and what had ended the call is said."""
 
 
-def told(e):
-    """An error as text, its type and its message: an error's own message may fail to be written (its __str__ raising),
-    and then it is said so, so writing what an error was never raises in its place (#5624 N7 of GPT-6.1 Terra)."""
-    try: said = str(e)
+def told(e, most=None):
+    """An error as text, its type and its message, cut at most characters when most is given: an error's own message may
+    fail to be written (its __str__ raising), and then it is said so, so writing what an error was never raises in its
+    place (#5624 N7 of GPT-6.1 Terra, #5626 achado 1 of GPT-6.1 Terra)."""
+    try: said = str(e)[:most]
     except Exception: said = "(its message could not be written)"
     return f"{type(e).__name__}: {said}"
+
+
+KILL_FAILED = "killing the call's child at the call's end, or waiting for it, failed"
+READ_FAILED = "what the call's child had written could not all be read"
+UNENDED = "the call's child could not be ended"
+
+
+def late_notes(failures):
+    """The notes for the ordinary errors of the ending at the call's end (Call.go_late, open_call): failures holds each
+    with its step (KILL_FAILED, READ_FAILED or UNENDED), and each note says the step and the error, written with told,
+    so a note never says a step that did not fail (#5626 N5 and N6 of GPT-6.1 Terra)."""
+    return [f"{what} ({told(error)})" for what, error in failures]
 
 
 def end_under(proc, active):
@@ -1727,13 +1744,19 @@ def end_under(proc, active):
     A3 of GPT-6.1 Terra and Gemini 4 Neon): an ordinary error while ending is said in a note on active, never raised in
     its place (whoever holds the child in own ends it once more); an interruption (KeyboardInterrupt, SystemExit) while
     ending is raised in place of an ordinary error, with it as its context, so it reaches the caller as an interruption,
-    and is said in a note on an interruption already raised."""
+    and is said in a note on an interruption already raised. A note already on active is not given again (noted)."""
     try: end_child(proc)
     except Exception as e:
-        active.add_note(f"the call's child could not be ended ({told(e)})")
+        noted(active, f"{UNENDED} ({told(e)})")
     except BaseException as e:
         if isinstance(active, Exception): raise
-        active.add_note(f"the ending of the call's child was interrupted ({told(e)})")
+        noted(active, f"the ending of the call's child was interrupted ({told(e)})")
+
+
+def noted(error, note):
+    """Gives error the note, once: a note already on it is not given again, so an ending tried again, or an error that
+    passes through two endings, says each failure once (#5626 achado 2 of Gemini 4 Neon)."""
+    if note not in getattr(error, "__notes__", ()): error.add_note(note)
 
 
 def wait_on(fd, end, write=False):
@@ -1761,29 +1784,39 @@ class Call:
     late fails as a cut (parse_stream), and once that is all read, the next read fails with TimeoutError (#5589 A1)."""
     def __init__(self, proc, end, kept, head):
         self.proc, self.end, self.kept, self.done, self.late = proc, end, bytes(kept), False, False
-        self.unended = None   # an ordinary error that ending the child at the call's end raised (go_late)
+        self.failures = ()   # each ordinary error of the ending at the call's end, with its step (go_late, open_call)
         self.status, self.reason, self.headers = head["status"], head["reason"], head["headers"]
     def go_late(self):
         """The call's end has passed: the child is ended, then what it had written and not yet been read (at most a
         pipe's buffer, since the child is gone) is kept to be given. The reply is done however this ends. An error
         while doing it is raised, the child then ended with end_under, so a failure to end it never takes the error's
-        place; an ordinary error of the last ending, once all else is done, is kept (unended) and said in a note on
-        the TimeoutError that ends the reply, and on whatever error parse_stream ends with, a cut after a late [DONE]
-        too, never raised in its place (#5624 A3 of Gemini 4 Neon, N4 of GPT-6.1 Terra)."""
+        place. An ordinary error is never raised in place of the call's end (#5626 achado 1 of Gemini 4 Neon): each one
+        is kept in failures with its step, kept with no call, so no interruption comes between catching and keeping it,
+        and said with it (late_notes) in a note on the TimeoutError that ends the reply, on whatever error
+        parse_stream ends with, a cut after a late [DONE] too (#5624 A3 of Gemini 4 Neon, N4 of GPT-6.1 Terra), and on the
+        error open_reply raises for a status other than 2xx (#5626 N10 of GPT-6.1 Terra), also when
+        the ending tried again then succeeds (#5626 N5 of GPT-6.1 Terra): killing the child or waiting for it
+        (KILL_FAILED), after which what it wrote is not read, since it may still write; reading what it had written
+        (READ_FAILED), after which what had been kept is still given; and the ending tried again at the end (UNENDED)."""
         if self.late: return
         self.late = True
         try:
-            if self.proc.poll() is None: self.proc.kill()
-            self.proc.wait()
-            out = self.proc.stdout
-            if out is not None and not out.closed:
-                while chunk := os.read(out.fileno(), READ_BYTES): self.kept += chunk
+            try:
+                if self.proc.poll() is None: self.proc.kill()
+                self.proc.wait()
+            except Exception as e: self.failures += ((KILL_FAILED, e),)
+            else:
+                try:
+                    out = self.proc.stdout
+                    if out is not None and not out.closed:
+                        while chunk := os.read(out.fileno(), READ_BYTES): self.kept += chunk
+                except Exception as e: self.failures += ((READ_FAILED, e),)
         except BaseException as e:
             self.done = True
             end_under(self.proc, e)
             raise
         try: end_child(self.proc)
-        except Exception as e: self.unended = e
+        except Exception as e: self.failures += ((UNENDED, e),)
         finally: self.done = True
     def read1(self, n=-1):
         n = READ_BYTES if n is None or n <= 0 else n
@@ -1795,8 +1828,7 @@ class Call:
                     return out
                 if self.late:
                     late = TimeoutError("the call passed its deadline")
-                    if self.unended is not None:
-                        late.add_note(f"the call's child could not be ended ({told(self.unended)})")
+                    for note in late_notes(self.failures): noted(late, note)
                     raise late
                 if self.done: return b""
                 fd = self.proc.stdout.fileno()
@@ -1842,7 +1874,9 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
     argument, and ends itself then (arm_deadline). A call that could not reach any reply (no address, a refused
     connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or {} for
     none: the child refuses any other value, as an error. Whatever ends the call before its reply is returned, an interruption too, ends the
-    child, with end_under: the error that ended it stays the one raised (#5624 A2 and A3). own, a list, gets the child
+    child, with end_under: the error that ended it stays the one raised (#5624 A2 and A3), and a failure to read what
+    the child wrote at the call's end goes in a note on it, the child's own error in its first line included (late_notes,
+    #5626 N10 of GPT-6.1 Terra); with the reply returned, that failure goes with it (Call.failures). own, a list, gets the child
     as soon as it is started, so whoever gave it ends the child on its own way out,
     also when an interruption comes after the reply was returned and before it was kept (#5610 A2 of GPT-6.1 Terra);
     the child also ends itself at the call's end, whatever happens here."""
@@ -1851,7 +1885,7 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
     call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "method": method, "length": len(body)}).encode()
     call += b"\n" + body
     if len(call) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
-    proc = None
+    proc, failures = None, ()
     try:
         proc = subprocess.Popen(CHILD + [repr(end)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
@@ -1869,12 +1903,28 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
         while b"\n" not in got:
             if len(got) > MAX_HEAD_BYTES: raise Transient(f"the child's first line passes {MAX_HEAD_BYTES} bytes")
             try: wait_on(out, end)
-            except TimeoutError:
+            except TimeoutError as late:
                 # the end, with the first line read in part: the child is ended and what it had written is read, so a
-                # reply whose headers had come goes late with its identifier and its cost (#5593 A1)
-                if proc.poll() is None: proc.kill()
-                proc.wait()
-                while chunk := os.read(out, READ_BYTES): got += chunk
+                # reply whose headers had come goes late with its identifier and its cost (#5593 A1). An ordinary error
+                # while doing it is never raised itself (#5626 achado 1 of Gemini 4 Neon), and is said with its step
+                # (late_notes, #5626 N6 of GPT-6.1 Terra): killing the child or waiting for it, after which nothing is
+                # read and the TimeoutError is raised with the note; reading what it wrote, after which a reply whose
+                # headers came whole still goes late, the failure kept for it (Call.failures, or a note on the error
+                # raised before the reply is given, #5626 N10 of GPT-6.1 Terra), and otherwise the TimeoutError is
+                # raised with the note. The child is then ended once more below
+                try:
+                    if proc.poll() is None: proc.kill()
+                    proc.wait()
+                except Exception as e:
+                    noted(late, late_notes(((KILL_FAILED, e),))[0])
+                    raise late from None
+                try:
+                    while chunk := os.read(out, READ_BYTES): got += chunk
+                except Exception as e:
+                    failures = ((READ_FAILED, e),)
+                    if b"\n" not in got:
+                        noted(late, late_notes(failures)[0])
+                        raise late from None
                 if b"\n" not in got: raise
                 break
             chunk = os.read(out, READ_BYTES)
@@ -1893,10 +1943,14 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
               and all(isinstance(h, list) and len(h) == 2 and all(isinstance(x, str) for x in h) for h in head["headers"]))
         if not ok: raise Transient("the child's first line is not a status, a reason and headers")
         call = Call(proc, end, kept, head)
+        call.failures = failures   # a failure to read what the child wrote at the call's end, said when the reply ends
         if time.monotonic() >= end: call.go_late()   # the headers came, but read past the end (#5591 A1)
         return call
     except BaseException as e:
         if proc is not None: end_under(proc, e)   # the error raised stays the one raised (#5624 A2 and A3)
+        # a failure to read what the child wrote at the call's end goes with any error raised before the reply is
+        # given, the child's own error in its first line too, once the child is ended (#5626 N10 of GPT-6.1 Terra)
+        for note in late_notes(failures): noted(e, note)
         raise
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"   # the one address a review calls (RA (c))
@@ -1980,7 +2034,8 @@ def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
     bounded: the child, ended right after, may have read more than that from the network, #5595 A2, N10 and A8), and
     the reply is closed however that reading ends. A failure to read the body, or to close the reply, never hides
     the status: when the close fails, the child is ended once more, and a child that still runs is said in the
-    error's message (#5595 A3 and N11). The body is made into JSON within the call's end and refused once it passes
+    error's message (#5595 A3 and N11); a failure of the ending at the call's end (Call.failures) goes in a note on the
+    status's error (#5626 N10 of GPT-6.1 Terra). The body is made into JSON within the call's end and refused once it passes
     MAX_CALL_BYTES, without waiting for the whole of it, a long text included (json_body, #5595 A4). A 4xx other
     than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient; either error
     carries its status (status) and, as its partial, what its own body says of the model (error_trace). A call that
@@ -2014,6 +2069,9 @@ def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
              else Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}")))
     error.status = reply.status   # the API's own answer, before any reply was streamed
     error.partial = error_trace(got, whole)
+    # a failure of the ending at the call's end goes with the status's error too (#5626 N10 of GPT-6.1 Terra)
+    if isinstance(reply, Call):
+        for note in late_notes(reply.failures): noted(error, note)
     raise error
 
 

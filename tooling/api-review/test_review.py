@@ -3981,13 +3981,29 @@ check("a turn whose child cannot be ended, tried twice, stops (ChildLeft) once t
       " attempt ended with the notes on its error, so the first failure to end the child is kept with the last (#5624 A4"
       " of GPT-6.1 Terra)",
       turn_unended(), (f"ChildLeft: the attempt's child could not be ended (PermissionError: again), after {FIRST}", [FIRST], 1))
-class Unended(Lines):
-    """Lines of a reply gone late (Call.go_late) whose child could not be ended there."""
-    late, unended = True, OSError("cannot end")
+# the steps of the ending at the call's end, as the notes say them (late_notes), written here so a review.py without
+# them fails these checks rather than the file
+LATE_KILL = "killing the call's child at the call's end, or waiting for it, failed"
+LATE_READ = "what the call's child had written could not all be read"
+LATE_END = "the call's child could not be ended"
+class Unended(Lines, review.Call):
+    """Lines of a reply gone late (Call.go_late), a Call, whose child could not be ended there."""
+    late, failures = True, ((LATE_END, OSError("cannot end")),)
+class Foreign(Lines):
+    """Lines of a reply that is not a Call, with a field named failures holding no pair of a step and an error."""
+    failures = (OSError("not a step"),)
 def noted_error(items, reply_class=Lines):
-    """parse_stream over items read as one reply of reply_class: its error and the notes on it."""
+    """parse_stream over items read as one reply of reply_class: its error, any error, and the notes on it."""
     try: review.parse_stream(reply_class(items)); return "read", []
-    except (review.Transient, review.Permanent) as e: return f"{type(e).__name__}: {e}", list(getattr(e, "__notes__", []))
+    except BaseException as e:
+        try: said = str(e)
+        except Exception: said = "(its message could not be written)"
+        return f"{type(e).__name__}: {said}", list(getattr(e, "__notes__", []))
+check("a reply that is not a Call has no failures read, so a field of that name never takes the error's place: the cut"
+      " is raised as it is, with its ID and cost (#5626 N11 of GPT-6.1 Terra)",
+      [noted_error([b'data: {"id":"g1","usage":{"cost":0.01}}\n\ndata: {', OSError("cut")], Foreign),
+       noted_error([b'data: {"id":"g1","usage":{"cost":0.01}}\n\ndata: {', OSError("cut")])],
+      [("Transient: the reply could not be read: OSError: cut", [])] * 2)
 said_err = TimeoutError("the call passed its deadline"); said_err.add_note("the call's child could not be ended (OSError: x)")
 check("the failure to end a late reply's child (Call.go_late) goes with the error the reading ends with, a cut after a"
       " late [DONE] too; the notes of an error of the read itself stay on the cut it becomes (#5624 N4 of GPT-6.1 Terra)",
@@ -4147,6 +4163,112 @@ check("a number of the listing that no float holds exactly is not read as anothe
       " as zero, so prices_of refuses it; a discount of 0 is read (#5622 A2 of GPT-6.1 Terra)",
       [prices_or_error(listing_or_error(json_ok(discounted(d)))[0]) for d in (b"1e-400", b"0")],
       ["PriceError: the endpoint openai/flex gives a discount, and how it applies is not written", "openai/gpt-6.1-terra"])
+def unkillable(where, refusals=None, read_fails=False):
+    """A call at whose end, 1 second from now, the ending of its child fails, its child one that never ends by itself
+    (so the call's end, not the child's own end at it, is what the parent meets): where "headers", while it waits for
+    the reply's headers, which never come; where "body", while it reads a reply whose headers and a part of its body
+    came, the rest never. Kept.kill raises PermissionError("no kill") each time when refusals is None, and otherwise
+    raises refusals' errors, one per kill, then kills; with read_fails, every read of the child's output after its first
+    kill raises OSError("read failed"). What was read, what was raised and its notes. The child is ended here, with
+    kill, os and the child given back."""
+    first = b'{"status": 200, "reason": "OK", "headers": []}\n{"a":' if where == "body" else b""
+    code = "import sys, time; sys.stdin.buffer.read(); o = sys.stdout.buffer; o.write(%r); o.flush(); time.sleep(30)" % (first,)
+    left, killed, real_os, real_child = list(refusals or ()), [], review.os, review.CHILD
+    def kill(self):
+        if refusals is None: raise PermissionError("no kill")
+        if left: raise left.pop(0)
+        killed.append(self); real_popen.kill(self)
+    class Os:
+        """review's os module: a read fails once a child was killed, with read_fails."""
+        def __getattr__(self, name): return getattr(real_os, name)
+        def read(self, fd, n):
+            if read_fails and killed: raise OSError("read failed")
+            return real_os.read(fd, n)
+    before, got = len(children), bytearray()
+    Kept.kill, review.os, review.CHILD = kill, Os(), [sys.executable, "-I", "-c", code]
+    try:
+        reply = review.open_call("http://127.0.0.1:9/", {"Accept": "application/json"}, b"", end=time_.monotonic() + 1.0,
+                                 proxies={}, method="GET")
+        while chunk := reply.read1(): got += chunk
+        out, notes = "read", []
+    except BaseException as e: out, notes = type(e).__name__, list(getattr(e, "__notes__", []))
+    finally: del Kept.kill; review.os, review.CHILD = real_os, real_child
+    for proc in children[before:]: review.end_child(proc)
+    return bytes(got), out, notes
+KILL_REFUSED = f"{LATE_KILL} (PermissionError: no kill)"
+NO_KILL = "the call's child could not be ended (PermissionError: no kill)"
+check("a call whose child cannot be killed at its end keeps its TimeoutError, while it waits for the headers and while"
+      " it reads the body, what had come still read, and each failure is said once, with its step, in a note on it,"
+      " never raised in its place (#5626 achados 1 and 2 of Gemini 4 Neon, N5 of GPT-6.1 Terra)",
+      [unkillable("headers"), unkillable("body")],
+      [(b"", "TimeoutError", [KILL_REFUSED, NO_KILL]), (b'{"a":', "TimeoutError", [KILL_REFUSED, NO_KILL])])
+check("the first failure to kill a call's child at its end is said, with its step, also when the ending tried again"
+      " then ends it, and a later failure is said apart from it (#5626 N5 of GPT-6.1 Terra)",
+      [unkillable("headers", [PermissionError("first")]), unkillable("body", [PermissionError("first")]),
+       unkillable("body", [PermissionError("first"), PermissionError("last")])],
+      [(b"", "TimeoutError", [f"{LATE_KILL} (PermissionError: first)"]),
+       (b'{"a":', "TimeoutError", [f"{LATE_KILL} (PermissionError: first)"]),
+       (b'{"a":', "TimeoutError", [f"{LATE_KILL} (PermissionError: first)",
+                                   "the call's child could not be ended (PermissionError: last)"])])
+READ_CUT = f"{LATE_READ} (OSError: read failed)"
+check("a failure to read what a call's child wrote, once it was killed at the call's end, is said as a failure to read,"
+      " never as one to end the child, which was ended, while the call waits for its headers and while it reads the body"
+      " (#5626 N6 of GPT-6.1 Terra)",
+      [unkillable("headers", [], True), unkillable("body", [], True)],
+      [(b"", "TimeoutError", [READ_CUT]), (b'{"a":', "TimeoutError", [READ_CUT])])
+def head_then_read_fails(head=b'{"status": 200, "reason": "OK", "headers": []}\n', how="stream"):
+    """A child that writes head, the reply's headers whole by default, and its cost, then waits; the parent's wait for
+    the headers ends at the call's end, 1 second from now, before reading them (wait_on), the child is killed, and its
+    output is read once, then the next read fails (os.read), and the ones after it are read (the child gone, they find
+    its end, so the reply's ending later fails nothing itself): how parse_stream ends on the reply, and the notes on its
+    error; with how "reply", the call is made by open_reply, and what it raised and the notes on it are given. The
+    child is ended here."""
+    code = "import sys, time; sys.stdin.buffer.read(); o = sys.stdout.buffer; o.write(%r); o.flush(); time.sleep(30)" % (head + COST,)
+    real_child, real_wait, real_os, reads = review.CHILD, review.wait_on, review.os, [0]
+    end = time_.monotonic() + 1.0
+    def waited(fd, until, write=False):
+        if write: return real_wait(fd, until, write)
+        while time_.monotonic() < end: time_.sleep(0.01)
+        raise TimeoutError("the call passed its deadline")
+    class Os:
+        """review's os module: the second read of the child's output fails, and the others are read."""
+        def __getattr__(self, name): return getattr(real_os, name)
+        def read(self, fd, n):
+            reads[0] += 1
+            if reads[0] == 2: raise OSError("read failed")
+            return real_os.read(fd, n)
+    before = len(children)
+    review.CHILD, review.wait_on, review.os = [sys.executable, "-I", "-c", code], waited, Os()
+    try:
+        if how == "reply":
+            try: review.open_reply({"model": "m"}, end=end, url="http://127.0.0.1:9/", proxies={}); out = ("returned", [])
+            except BaseException as e: out = (f"{type(e).__name__}: {e}", list(getattr(e, "__notes__", [])))
+        else:
+            reply = review.open_call("http://127.0.0.1:9/", {}, b"{}", end=end, proxies={})
+            try: review.parse_stream(reply); out = ("complete", None, None, [])
+            except review.Transient as e: out = (str(e), e.partial["gen"], e.partial["usage"].get("cost"), list(getattr(e, "__notes__", [])))
+    except BaseException as e: out = (f"{type(e).__name__}: {e}", None, None, list(getattr(e, "__notes__", [])))
+    finally: review.CHILD, review.wait_on, review.os = real_child, real_wait, real_os
+    for proc in children[before:]: review.end_child(proc)
+    return out
+check("a reply whose headers came whole by the call's end, though the read of what the child wrote then fails, still"
+      " goes late with its ID and its cost, and the failure to read is said on the error the reading ends with (#5626 N6"
+      " of GPT-6.1 Terra)", head_then_read_fails(), (LATE_CUT, "g1", 0.25, [READ_CUT]))
+check("the failure to read what the child wrote at the call's end is said on the error raised before the reply is given,"
+      " the child's own error in its first line, and on the error of a status other than 2xx (#5626 N10 of GPT-6.1"
+      " Terra)",
+      [head_then_read_fails(b'{"error": "no route"}\n'),
+       head_then_read_fails(b'{"status": 500, "reason": "Server Error", "headers": []}\n', "reply")],
+      [("Transient: the call could not be sent: no route", None, None, [READ_CUT]),
+       ("Transient: HTTP 500: (the body of the error could not be read)", [READ_CUT])])
+noted_read = OSError("cut"); noted_read.add_note("the call's child could not be ended (OSError: no end)")
+check("a read whose error cannot be written becomes a cut that says its type, never raising in its place; and what a"
+      " read's error said goes with an error event read before it, which is what the reading raises (#5626 achado 1 and"
+      " achado 2 of GPT-6.1 Terra, achado 3 of Gemini 4 Neon)",
+      [noted_error([b'data: {"id":"g1"', Unwritable()]),
+       noted_error([b'data: {"id":"g2","error":{"code":401,"message":"no"}}\n\n', noted_read])],
+      [("Transient: the reply could not be read: Unwritable: (its message could not be written)", []),
+       ('Permanent: API error in the stream: {"code": 401, "message": "no"}', ["the call's child could not be ended (OSError: no end)"])])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

@@ -3359,8 +3359,9 @@ check("in a turn, a streamed reply's cost is held to the prices of the provider 
       [streamed_by("q", 0.0302), streamed_by("q", 0.0402), streamed_by("p", 0.0201), streamed_by(None, 0.0402)],
       [(None, 0.0302), (0.0402, 0.0402), (0.0201, 0.0201), (None, 0.0402)])
 def spent_or_error(attempts, bounds):
+    """What the run spent, rounded, or the error it raised, by its type."""
     try: return round(review.spent(attempts, bounds), 12)
-    except ValueError as e: return f"ValueError: {e}"
+    except (ValueError, OverflowError) as e: return f"{type(e).__name__}: {e}"
 check("what the run spent counts each attempt at its known cost, and an attempt whose cost is unknown at the most its"
       " call could cost, never at zero; attempts and bounds that do not match are refused",
       [spent_or_error([{"cost": 0.1}, {"cost": None}, {"cost": 0.2}], [1.0, 2.0, 3.0]), spent_or_error([{"cost": 0}], [1.0]),
@@ -3736,6 +3737,13 @@ check("an attempt whose cost is unknown counts at the most its call could cost, 
       + [spent_or_error([{"cost": 0.25, "cost_seen": 9.0}], [1.0]), said_cost(5.0)[1:], said_cost(0.000001)[1:],
          drive([TURN, ("call", None, 10, 0, 2 * BOUND), one()], budget=1.5 * BOUND)],
       [5.0, 1.0, 1.0, 1.0, 1.0, 0.25, (5.0, BODY_MOST), (BODY_MOST, BODY_MOST), ([(False, True), (True, True)], "cost")])
+check("a cost said as a whole number too large to sum with a float is summed as a float, infinite past the largest, so"
+      " the spending never raises: two said 10**308 and a known one, one said 10**400, and one said -10**400, which"
+      " leaves the bound (#5634 A2 of Gemini 4 Neon and GPT-6.1 Terra)",
+      [spent_or_error([{"cost": None, "cost_seen": 10**308}, {"cost": None, "cost_seen": 10**308}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0, 1.0]),
+       spent_or_error([{"cost": None, "cost_seen": 10**400}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0]),
+       spent_or_error([{"cost": None, "cost_seen": -10**400}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0])],
+      [review.math.inf, review.math.inf, 1.5])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

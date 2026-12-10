@@ -2437,13 +2437,18 @@ def carried_most(r, max_tokens, price):
 def spent(attempts, bounds):
     """What the run has spent, at the most: each attempt at its cost when it is known (known_cost), and at the most its
     call could cost (call_most, bounds, one for each attempt, in order) when it is not, never at zero, nor below the
-    cost the reply itself said (cost_seen, read as said_value reads a number), which may be more than that bound when
-    the cost is unknown because it does not hold against the tokens (#5629 achado of GPT-6.1 Terra). An attempt with
-    no bound, or a bound with no attempt, is a mistake of the run, refused."""
+    cost the reply itself said as usage kept it (cost_seen: the last cost a usage gave that usage could read, read as
+    said_value reads a number), which may be more than that bound when the cost is unknown because it does not hold
+    against the tokens (#5629 achado of GPT-6.1 Terra). That cost is summed as a float, one too large for a float as
+    infinite, so a sum of large costs said as whole numbers never raises (#5634 A2 of Gemini 4 Neon and GPT-6.1 Terra).
+    An attempt with no bound, or a bound with no attempt, is a mistake of the run, refused."""
     if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
     def unknown(a, bound):
         seen = said_value(a.get("cost_seen"))
-        return bound if seen is None else max(bound, seen)
+        if seen is None: return bound
+        try: seen = float(seen)
+        except OverflowError: seen = math.inf if seen > 0 else -math.inf
+        return max(bound, seen)
     return sum(a["cost"] if a["cost"] is not None else unknown(a, b) for a, b in zip(attempts, bounds))
 
 

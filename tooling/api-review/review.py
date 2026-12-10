@@ -2501,7 +2501,11 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
         reply = open_call(url.format(model), {"Accept": "application/json"}, b"", end=end, proxies=proxies, own=mine, method="GET")
         if reply.status != 200:
             raise with_late(reply, (Permanent if permanent(reply.status) else Transient)(f"HTTP {reply.status} for the listing of {model}"))
-        while chunk := reply.read1(READ_BYTES):
+        # a loop with no condition of its own: CPython 3.13 leaves the jump back of a loop that tests its condition
+        # at its end out of the try around it, so an interruption there would skip the ending of the child (#5638)
+        while True:
+            chunk = reply.read1(READ_BYTES)
+            if not chunk: break
             got += chunk
             if len(got) > MAX_LISTING_BYTES: raise with_late(reply, PriceError(f"the listing passes {MAX_LISTING_BYTES} bytes"))
     except Exception as e:
@@ -2528,8 +2532,10 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
                 if passes > 2 * ENDING_PASSES: break
                 if not ended and passes > ENDING_PASSES: ended = cut = True
                 # each step is safe to do again, should an interruption come before the next one is kept
-                # every failure of a child's tries is kept, in order, with no call (#5638 achado 3 of Gemini 4 Neon)
-                while not ended and at < len(mine):
+                # every failure of a child's tries is kept, in order, with no call (#5638 achado 3 of Gemini 4 Neon), by
+                # a loop with no condition of its own, for the same reason as the read's above (#5638)
+                while True:
+                    if ended or at >= len(mine): break
                     if tries == 2:
                         unended[at] = fails
                         at, tries, fails = at + 1, 0, ()

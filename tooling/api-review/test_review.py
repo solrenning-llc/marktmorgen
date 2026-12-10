@@ -3830,6 +3830,20 @@ def ending_points():
         if i.opname.startswith("CALL") or i.opname == "JUMP_BACKWARD": points.add(i.offset)
         if i.opname.startswith("CALL") and k + 1 < len(ins): points.add(ins[k + 1].offset)
     return points
+def jumps_out_of_try(function):
+    """The lines of function's jumps back that lie inside one of its trys (its body, or that of a with) and that the
+    exception table leaves out, so an interruption raised at one skips every except and finally around it: CPython 3.13
+    leaves out the jump back of a loop that tests its condition at its end (#5638)."""
+    import ast as ast_, textwrap as textwrap_
+    src, first = inspect_.getsourcelines(function)
+    spans = [(n.body[0].lineno + first - 1, n.body[-1].end_lineno + first - 1)
+             for n in ast_.walk(ast_.parse(textwrap_.dedent("".join(src)))) if isinstance(n, (ast_.Try, ast_.With))]
+    table = dis_._parse_exception_table(function.__code__)
+    return sorted({i.positions.lineno for i in dis_.get_instructions(function) if i.opname == "JUMP_BACKWARD"
+                   and not any(e.start <= i.offset < e.end for e in table)
+                   and any(lo <= i.positions.lineno <= hi for lo, hi in spans)})
+check("no jump back of the listing's fetch, inside one of its trys, is out of the try around it, so an interruption"
+      " there cannot skip the ending of its child (#5638)", jumps_out_of_try(review.fetch_listing), [])
 def ending_interrupted(answer, n, end_fails=False):
     """fetch_listing from a local server that answers with answer, a KeyboardInterrupt raised once, before the n-th of
     those instructions its ending runs, and end_child, with end_fails, always failing: whether it was raised, what the

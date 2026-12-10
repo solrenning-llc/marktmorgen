@@ -2925,11 +2925,11 @@ check("only the input tokens the reply says came from the cache are priced at th
       " is unknown (#5611 A1, N1 of GPT-6.1 Terra)",
       [cost_of(priced(counted(cost=0.00011)))]
       + [cost_of(priced(counted(prompt_tokens_details={"cached_tokens": 1000, "cache_write_tokens": 0}, cost=c))) for c in (0.00011, 0.000109)]
-      + [cost_of(priced(counted(cost=0.25, prompt_tokens_details=d))) for d in ({}, {"cached_tokens": "0", "cache_write_tokens": 0},
+      + [cost_of(priced(counted(cost=0.25, prompt_tokens_details=d))) for d in ({}, {"cache_write_tokens": 0}, {"cached_tokens": "0", "cache_write_tokens": 0},
                                                                                   {"cached_tokens": -1, "cache_write_tokens": 0},
                                                                                   {"cached_tokens": 1001, "cache_write_tokens": 0}, [0])]
       + [cost_of(priced({"prompt_tokens": 1000, "completion_tokens": 100, "cost": 0.25}))],
-      [(None, 0.00011), (0.00011, 0.00011), (None, 0.000109)] + [(None, 0.25)] * 6)
+      [(None, 0.00011), (0.00011, 0.00011), (None, 0.000109)] + [(None, 0.25)] * 7)
 def priced_delta(usage, delta):
     """A 200 reply whose one event brings this delta and this usage."""
     return sse_ok(b'data: {"id":"g13","usage":' + json.dumps(usage).encode() + b',"choices":[{"delta":' + json.dumps(delta).encode()

@@ -1703,6 +1703,20 @@ def end_child(proc):
             if f is not None: f.close()
 
 
+def end_under(proc, active):
+    """Ends proc while active, an exception, is being raised, so the error the caller gets is still active (#5624 A2 and
+    A3 of GPT-6.1 Terra and Gemini 4 Neon): an ordinary error while ending is said in a note on active, never raised in
+    its place (whoever holds the child in own ends it once more); an interruption (KeyboardInterrupt, SystemExit) while
+    ending is raised in place of an ordinary error, with it as its context, so it reaches the caller as an interruption,
+    and is said in a note on an interruption already raised."""
+    try: end_child(proc)
+    except Exception as e:
+        active.add_note(f"the call's child could not be ended ({type(e).__name__}: {e})")
+    except BaseException as e:
+        if isinstance(active, Exception): raise
+        active.add_note(f"the ending of the call's child was interrupted ({type(e).__name__}: {e})")
+
+
 def wait_on(fd, end, write=False):
     """Waits until fd can be written (write) or read, or has been closed at its other end, or raises TimeoutError at
     end. It uses poll, which takes any file number (select takes none above 1023)."""
@@ -1728,10 +1742,14 @@ class Call:
     late fails as a cut (parse_stream), and once that is all read, the next read fails with TimeoutError (#5589 A1)."""
     def __init__(self, proc, end, kept, head):
         self.proc, self.end, self.kept, self.done, self.late = proc, end, bytes(kept), False, False
+        self.unended = None   # an ordinary error that ending the child at the call's end raised (go_late)
         self.status, self.reason, self.headers = head["status"], head["reason"], head["headers"]
     def go_late(self):
         """The call's end has passed: the child is ended, then what it had written and not yet been read (at most a
-        pipe's buffer, since the child is gone) is kept to be given."""
+        pipe's buffer, since the child is gone) is kept to be given. The reply is done however this ends. An error
+        while doing it is raised, the child then ended with end_under, so a failure to end it never takes the error's
+        place; an ordinary error of the last ending, once all else is done, is kept (unended) and said in a note on
+        the TimeoutError that ends the reply, never raised in its place (#5624 A3 of Gemini 4 Neon)."""
         if self.late: return
         self.late = True
         try:
@@ -1740,9 +1758,13 @@ class Call:
             out = self.proc.stdout
             if out is not None and not out.closed:
                 while chunk := os.read(out.fileno(), READ_BYTES): self.kept += chunk
-        finally:
-            end_child(self.proc)
+        except BaseException as e:
             self.done = True
+            end_under(self.proc, e)
+            raise
+        try: end_child(self.proc)
+        except Exception as e: self.unended = e
+        finally: self.done = True
     def read1(self, n=-1):
         n = READ_BYTES if n is None or n <= 0 else n
         try:
@@ -1751,7 +1773,11 @@ class Call:
                 if self.kept:
                     out, self.kept = self.kept[:n], self.kept[n:]
                     return out
-                if self.late: raise TimeoutError("the call passed its deadline")
+                if self.late:
+                    late = TimeoutError("the call passed its deadline")
+                    if self.unended is not None:
+                        late.add_note(f"the call's child could not be ended ({type(self.unended).__name__}: {self.unended})")
+                    raise late
                 if self.done: return b""
                 fd = self.proc.stdout.fileno()
                 try: wait_on(fd, self.end)
@@ -1763,8 +1789,8 @@ class Call:
                 try: child_ended(self.proc, self.end)
                 except TimeoutError: continue
                 self.done = True
-        except BaseException:
-            end_child(self.proc)
+        except BaseException as e:
+            end_under(self.proc, e)   # the error the read raised stays the one raised (#5624 A2 and A3)
             raise
     def close(self):
         end_child(self.proc)
@@ -1796,7 +1822,8 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
     argument, and ends itself then (arm_deadline). A call that could not reach any reply (no address, a refused
     connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or {} for
     none: the child refuses any other value, as an error. Whatever ends the call before its reply is returned, an interruption too, ends the
-    child. own, a list, gets the child as soon as it is started, so whoever gave it ends the child on its own way out,
+    child, with end_under: the error that ended it stays the one raised (#5624 A2 and A3). own, a list, gets the child
+    as soon as it is started, so whoever gave it ends the child on its own way out,
     also when an interruption comes after the reply was returned and before it was kept (#5610 A2 of GPT-6.1 Terra);
     the child also ends itself at the call's end, whatever happens here."""
     if method not in ("POST", "GET") or (method == "GET" and body): raise ValueError('the method is "POST", or "GET" with no body')
@@ -1848,8 +1875,8 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
         call = Call(proc, end, kept, head)
         if time.monotonic() >= end: call.go_late()   # the headers came, but read past the end (#5591 A1)
         return call
-    except BaseException:
-        if proc is not None: end_child(proc)
+    except BaseException as e:
+        if proc is not None: end_under(proc, e)   # the error raised stays the one raised (#5624 A2 and A3)
         raise
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"   # the one address a review calls (RA (c))
@@ -2318,13 +2345,21 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
     be ended, tried twice, raises ChildLeft, which says what had ended the fetch, such as its HTTP status (#5622 A5).
     An interruption (KeyboardInterrupt, SystemExit), of the fetch or of the ending, is never turned into ChildLeft: the
     ending is still tried twice, the interruption goes on once it is done, and a child that could not be ended is said
-    in a note on it (#5622 N5 and N7 of GPT-6.1 Terra). A listing read here proves only what the listing says at that
-    moment: prices_of reads it."""
+    in a note on it (#5622 N5 and N7 of GPT-6.1 Terra). All of the ending is in one try, its state kept outside it, so
+    an interruption anywhere in it, before its first try too, is kept, and the ending goes on where it was (#5624 A1 of
+    GPT-6.1 Terra); an error raised inside open_call or a reply's read1 stays the one raised when ending the child there
+    fails (end_under, #5624 A2 and A3). A listing read here proves only what the listing says at that moment: prices_of
+    reads it."""
     if not (isinstance(model, str) and MODEL_NAME.match(model)): raise PriceError("the model's name is not an owner and a model, lower case, with no variant")
     # this fetch's own child, also given to own as soon as it starts; only it is ended here, never a child another
     # fetch sharing own started (#5622 A4)
     mine = Given(own)
     got, error = bytearray(), None
+    # the ending's state, set before the fetch, so that the ending, below, starts inside its own try (#5624 A1 of
+    # GPT-6.1 Terra): the child being ended (at) and its failed tries, the interruption kept (late), the children not
+    # ended (unended, by their place in mine) with the last error of each, what is raised (stop, left) and whether that
+    # is decided
+    at, tries, last, late, unended, stop, left, decided = 0, 0, None, None, {}, None, None, False
     try:
         reply = open_call(url.format(model), {"Accept": "application/json"}, b"", end=end, proxies=proxies, own=mine, method="GET")
         if reply.status != 200:
@@ -2339,23 +2374,37 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
         # the child is ended on every way out, an interruption right after open_call returned too (#5622 A1); one that
         # cannot be ended, tried twice, is said, with what had ended the fetch (#5622 A5). An interruption, of the fetch
         # or of the ending, stays an interruption, never an ordinary error: the ending is still tried twice, and its
-        # failure is said in a note (#5622 N5 and N7 of GPT-6.1 Terra)
-        stop = error if error is not None and not isinstance(error, Exception) else None
-        for proc in mine:
-            failed = None
-            for _ in range(2):
-                try:
-                    end_child(proc); failed = None; break
-                except BaseException as e:
-                    failed = e
-                    if stop is None and not isinstance(e, Exception): stop = e
-            if failed is not None:
-                said = f"the listing's child could not be ended ({type(failed).__name__}: {failed})"
-                if stop is not None:
-                    stop.add_note(said)
-                    raise stop
-                raise ChildLeft(said + (f", after {type(error).__name__}: {error}" if error is not None else "")) from failed
-        if stop is not None and stop is not error: raise stop   # an interruption while ending, once the child is ended
+        # failure is said in a note (#5622 N5 and N7 of GPT-6.1 Terra). All of the ending is in one try, its state kept
+        # outside it: an interruption anywhere in it, before the first try too, is kept and the ending goes on where it
+        # was, so it is raised only once the child is ended, or its failure said (#5624 A1 of GPT-6.1 Terra)
+        while True:
+            try:
+                # each step is safe to do again, should an interruption come before the next one is kept
+                while at < len(mine):
+                    if tries == 2:
+                        unended[at] = last
+                        at, tries = at + 1, 0
+                        continue
+                    try: end_child(mine[at])
+                    except BaseException as e:
+                        last, tries = e, tries + 1
+                        if late is None and not isinstance(e, Exception): late = e
+                        continue
+                    at, tries = at + 1, 0
+                if not decided:
+                    stop = error if error is not None and not isinstance(error, Exception) else late
+                    failed = unended[min(unended)] if unended else None
+                    said = f"the listing's child could not be ended ({type(failed).__name__}: {failed})"
+                    if failed is not None and stop is None:
+                        left = ChildLeft(said + (f", after {type(error).__name__}: {error}" if error is not None else ""))
+                        left.__cause__ = failed
+                    decided = True   # before the note, so the note is never given twice
+                    if failed is not None and stop is not None: stop.add_note(said)
+                break
+            except BaseException as e:
+                if late is None: late = e
+        if stop is not None and (unended or stop is not error): raise stop
+        if left is not None: raise left
     try: listing = json.loads(bytes(got).decode("utf-8"), parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
     except (ValueError, RecursionError) as e: raise PriceError(f"the listing is not JSON as read here: {str(e)[:200]}") from None
     data = listing.get("data") if isinstance(listing, dict) else None

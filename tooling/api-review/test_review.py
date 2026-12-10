@@ -3733,9 +3733,12 @@ check("a turn whose child cannot be ended, tried twice, stops (ChildLeft) once t
 LATE_KILL = "killing the call's child at the call's end, or waiting for it, failed"
 LATE_READ = "what the call's child had written could not all be read"
 LATE_END = "the call's child could not be ended"
-class Unended(Lines):
-    """Lines of a reply gone late (Call.go_late) whose child could not be ended there."""
+class Unended(Lines, review.Call):
+    """Lines of a reply gone late (Call.go_late), a Call, whose child could not be ended there."""
     late, failures = True, ((LATE_END, OSError("cannot end")),)
+class Foreign(Lines):
+    """Lines of a reply that is not a Call, with a field named failures holding no pair of a step and an error."""
+    failures = (OSError("not a step"),)
 def noted_error(items, reply_class=Lines):
     """parse_stream over items read as one reply of reply_class: its error, any error, and the notes on it."""
     try: review.parse_stream(reply_class(items)); return "read", []
@@ -3743,6 +3746,11 @@ def noted_error(items, reply_class=Lines):
         try: said = str(e)
         except Exception: said = "(its message could not be written)"
         return f"{type(e).__name__}: {said}", list(getattr(e, "__notes__", []))
+check("a reply that is not a Call has no failures read, so a field of that name never takes the error's place: the cut"
+      " is raised as it is, with its ID and cost (#5626 N11 of GPT-6.1 Terra)",
+      [noted_error([b'data: {"id":"g1","usage":{"cost":0.01}}\n\ndata: {', OSError("cut")], Foreign),
+       noted_error([b'data: {"id":"g1","usage":{"cost":0.01}}\n\ndata: {', OSError("cut")])],
+      [("Transient: the reply could not be read: OSError: cut", [])] * 2)
 said_err = TimeoutError("the call passed its deadline"); said_err.add_note("the call's child could not be ended (OSError: x)")
 check("the failure to end a late reply's child (Call.go_late) goes with the error the reading ends with, a cut after a"
       " late [DONE] too; the notes of an error of the read itself stay on the cut it becomes (#5624 N4 of GPT-6.1 Terra)",
@@ -3825,13 +3833,13 @@ check("a failure to read what a call's child wrote, once it was killed at the ca
       " (#5626 N6 of GPT-6.1 Terra)",
       [unkillable("headers", [], True), unkillable("body", [], True)],
       [(b"", "TimeoutError", [READ_CUT]), (b'{"a":', "TimeoutError", [READ_CUT])])
-def head_then_read_fails():
-    """A child that writes the reply's headers whole and its cost, then waits; the parent's wait for the headers ends at
-    the call's end, 1 second from now, before reading them (wait_on), the child is killed, and its output is read
-    once, then the next read fails (os.read), and the ones after it are read (the child gone, they find its end, so the
-    reply's ending later fails nothing itself): how parse_stream ends on the reply, and the notes on its error. The
+def head_then_read_fails(head=b'{"status": 200, "reason": "OK", "headers": []}\n', how="stream"):
+    """A child that writes head, the reply's headers whole by default, and its cost, then waits; the parent's wait for
+    the headers ends at the call's end, 1 second from now, before reading them (wait_on), the child is killed, and its
+    output is read once, then the next read fails (os.read), and the ones after it are read (the child gone, they find
+    its end, so the reply's ending later fails nothing itself): how parse_stream ends on the reply, and the notes on its
+    error; with how "reply", the call is made by open_reply, and what it raised and the notes on it are given. The
     child is ended here."""
-    head = b'{"status": 200, "reason": "OK", "headers": []}\n'
     code = "import sys, time; sys.stdin.buffer.read(); o = sys.stdout.buffer; o.write(%r); o.flush(); time.sleep(30)" % (head + COST,)
     real_child, real_wait, real_os, reads = review.CHILD, review.wait_on, review.os, [0]
     end = time_.monotonic() + 1.0
@@ -3849,16 +3857,27 @@ def head_then_read_fails():
     before = len(children)
     review.CHILD, review.wait_on, review.os = [sys.executable, "-I", "-c", code], waited, Os()
     try:
-        reply = review.open_call("http://127.0.0.1:9/", {}, b"{}", end=end, proxies={})
-        try: review.parse_stream(reply); out = ("complete", None, None, [])
-        except review.Transient as e: out = (str(e), e.partial["gen"], e.partial["usage"].get("cost"), list(getattr(e, "__notes__", [])))
-    except BaseException as e: out = (type(e).__name__, None, None, list(getattr(e, "__notes__", [])))
+        if how == "reply":
+            try: review.open_reply({"model": "m"}, end=end, url="http://127.0.0.1:9/", proxies={}); out = ("returned", [])
+            except BaseException as e: out = (f"{type(e).__name__}: {e}", list(getattr(e, "__notes__", [])))
+        else:
+            reply = review.open_call("http://127.0.0.1:9/", {}, b"{}", end=end, proxies={})
+            try: review.parse_stream(reply); out = ("complete", None, None, [])
+            except review.Transient as e: out = (str(e), e.partial["gen"], e.partial["usage"].get("cost"), list(getattr(e, "__notes__", [])))
+    except BaseException as e: out = (f"{type(e).__name__}: {e}", None, None, list(getattr(e, "__notes__", [])))
     finally: review.CHILD, review.wait_on, review.os = real_child, real_wait, real_os
     for proc in children[before:]: review.end_child(proc)
     return out
 check("a reply whose headers came whole by the call's end, though the read of what the child wrote then fails, still"
       " goes late with its ID and its cost, and the failure to read is said on the error the reading ends with (#5626 N6"
       " of GPT-6.1 Terra)", head_then_read_fails(), (LATE_CUT, "g1", 0.25, [READ_CUT]))
+check("the failure to read what the child wrote at the call's end is said on the error raised before the reply is given,"
+      " the child's own error in its first line, and on the error of a status other than 2xx (#5626 N10 of GPT-6.1"
+      " Terra)",
+      [head_then_read_fails(b'{"error": "no route"}\n'),
+       head_then_read_fails(b'{"status": 500, "reason": "Server Error", "headers": []}\n', "reply")],
+      [("Transient: the call could not be sent: no route", None, None, [READ_CUT]),
+       ("Transient: HTTP 500: (the body of the error could not be read)", [READ_CUT])])
 noted_read = OSError("cut"); noted_read.add_note("the call's child could not be ended (OSError: no end)")
 check("a read whose error cannot be written becomes a cut that says its type, never raising in its place; and what a"
       " read's error said goes with an error event read before it, which is what the reading raises (#5626 achado 1 and"

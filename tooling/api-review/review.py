@@ -996,10 +996,11 @@ def parse_stream(reply):
                 if k in b: b[k] = mended(b[k])
         e.partial = r
         # each failure of the ending at the call's end (Call.go_late, open_call), with its step, goes with the error
-        # the reading ends with, whatever it is, a cut after a late [DONE] too (#5624 N4, #5626 N5 of GPT-6.1 Terra)
-        failures = getattr(reply, "failures", ())
-        if isinstance(failures, tuple):
-            for note in late_notes(failures): noted(e, note)
+        # the reading ends with, whatever it is, a cut after a late [DONE] too (#5624 N4, #5626 N5 of GPT-6.1 Terra);
+        # only a Call's are read, so a reply of another kind with a field of that name never takes the error's place
+        # (#5626 N11 of GPT-6.1 Terra)
+        if isinstance(reply, Call):
+            for note in late_notes(reply.failures): noted(e, note)
         raise
     finally:
         # Closing what is left of the reply cannot change what was read, nor the error the reading ended with: a failure
@@ -1790,8 +1791,9 @@ class Call:
         while doing it is raised, the child then ended with end_under, so a failure to end it never takes the error's
         place. An ordinary error is never raised in place of the call's end (#5626 achado 1 of Gemini 4 Neon): each one
         is kept in failures with its step, kept with no call, so no interruption comes between catching and keeping it,
-        and said with it (late_notes) in a note on the TimeoutError that ends the reply, and on whatever error
-        parse_stream ends with, a cut after a late [DONE] too (#5624 A3 of Gemini 4 Neon, N4 of GPT-6.1 Terra), also when
+        and said with it (late_notes) in a note on the TimeoutError that ends the reply, on whatever error
+        parse_stream ends with, a cut after a late [DONE] too (#5624 A3 of Gemini 4 Neon, N4 of GPT-6.1 Terra), and on the
+        error open_reply raises for a status other than 2xx (#5626 N10 of GPT-6.1 Terra), also when
         the ending tried again then succeeds (#5626 N5 of GPT-6.1 Terra): killing the child or waiting for it
         (KILL_FAILED), after which what it wrote is not read, since it may still write; reading what it had written
         (READ_FAILED), after which what had been kept is still given; and the ending tried again at the end (UNENDED)."""
@@ -1871,7 +1873,9 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
     argument, and ends itself then (arm_deadline). A call that could not reach any reply (no address, a refused
     connection, a TLS error) is Transient, as a reply the child broke off. proxies is None for the environment's, or {} for
     none: the child refuses any other value, as an error. Whatever ends the call before its reply is returned, an interruption too, ends the
-    child, with end_under: the error that ended it stays the one raised (#5624 A2 and A3). own, a list, gets the child
+    child, with end_under: the error that ended it stays the one raised (#5624 A2 and A3), and a failure to read what
+    the child wrote at the call's end goes in a note on it, the child's own error in its first line included (late_notes,
+    #5626 N10 of GPT-6.1 Terra); with the reply returned, that failure goes with it (Call.failures). own, a list, gets the child
     as soon as it is started, so whoever gave it ends the child on its own way out,
     also when an interruption comes after the reply was returned and before it was kept (#5610 A2 of GPT-6.1 Terra);
     the child also ends itself at the call's end, whatever happens here."""
@@ -1880,7 +1884,7 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
     call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "method": method, "length": len(body)}).encode()
     call += b"\n" + body
     if len(call) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
-    proc = None
+    proc, failures = None, ()
     try:
         proc = subprocess.Popen(CHILD + [repr(end)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
@@ -1894,7 +1898,7 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
             except BlockingIOError: pass
             except BrokenPipeError: break   # the child is gone: its end tells why
         proc.stdin.close()
-        out, got, failures = proc.stdout.fileno(), bytearray(), ()
+        out, got = proc.stdout.fileno(), bytearray()
         while b"\n" not in got:
             if len(got) > MAX_HEAD_BYTES: raise Transient(f"the child's first line passes {MAX_HEAD_BYTES} bytes")
             try: wait_on(out, end)
@@ -1904,8 +1908,9 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
                 # while doing it is never raised itself (#5626 achado 1 of Gemini 4 Neon), and is said with its step
                 # (late_notes, #5626 N6 of GPT-6.1 Terra): killing the child or waiting for it, after which nothing is
                 # read and the TimeoutError is raised with the note; reading what it wrote, after which a reply whose
-                # headers came whole still goes late, the failure kept for it (Call.failures), and otherwise the
-                # TimeoutError is raised with the note. The child is then ended once more below
+                # headers came whole still goes late, the failure kept for it (Call.failures, or a note on the error
+                # raised before the reply is given, #5626 N10 of GPT-6.1 Terra), and otherwise the TimeoutError is
+                # raised with the note. The child is then ended once more below
                 try:
                     if proc.poll() is None: proc.kill()
                     proc.wait()
@@ -1942,6 +1947,9 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
         return call
     except BaseException as e:
         if proc is not None: end_under(proc, e)   # the error raised stays the one raised (#5624 A2 and A3)
+        # a failure to read what the child wrote at the call's end goes with any error raised before the reply is
+        # given, the child's own error in its first line too, once the child is ended (#5626 N10 of GPT-6.1 Terra)
+        for note in late_notes(failures): noted(e, note)
         raise
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"   # the one address a review calls (RA (c))
@@ -2025,7 +2033,8 @@ def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
     bounded: the child, ended right after, may have read more than that from the network, #5595 A2, N10 and A8), and
     the reply is closed however that reading ends. A failure to read the body, or to close the reply, never hides
     the status: when the close fails, the child is ended once more, and a child that still runs is said in the
-    error's message (#5595 A3 and N11). The body is made into JSON within the call's end and refused once it passes
+    error's message (#5595 A3 and N11); a failure of the ending at the call's end (Call.failures) goes in a note on the
+    status's error (#5626 N10 of GPT-6.1 Terra). The body is made into JSON within the call's end and refused once it passes
     MAX_CALL_BYTES, without waiting for the whole of it, a long text included (json_body, #5595 A4). A 4xx other
     than 408 and 429 is Permanent; any other status, a 3xx too (no redirect is followed), is Transient; either error
     carries its status (status) and, as its partial, what its own body says of the model (error_trace). A call that
@@ -2059,6 +2068,9 @@ def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
              else Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}")))
     error.status = reply.status   # the API's own answer, before any reply was streamed
     error.partial = error_trace(got, whole)
+    # a failure of the ending at the call's end goes with the status's error too (#5626 N10 of GPT-6.1 Terra)
+    if isinstance(reply, Call):
+        for note in late_notes(reply.failures): noted(error, note)
     raise error
 
 

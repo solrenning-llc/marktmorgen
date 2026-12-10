@@ -3800,13 +3800,17 @@ check("an interruption of the fetch, or of the ending of its child, stays an int
 import dis as dis_, inspect as inspect_
 def ending_points():
     """The offsets in fetch_listing of the instructions of its ending (its finally) at which CPython raises an
-    interruption that came meanwhile: a call, and a jump back."""
+    interruption that came meanwhile: before a call (the start of the called function), right after it (once it has
+    returned), and at a jump back."""
     src, first = inspect_.getsourcelines(review.fetch_listing)
     lo = first + next(i for i, line in enumerate(src) if line.strip() == "finally:")
     hi = first + next(i for i, line in enumerate(src) if line.strip().startswith("try: listing = json.loads"))
-    return {i.offset for i in dis_.get_instructions(review.fetch_listing)
-            if i.positions and i.positions.lineno and lo <= i.positions.lineno < hi
-            and (i.opname.startswith("CALL") or i.opname == "JUMP_BACKWARD")}
+    ins, points = list(dis_.get_instructions(review.fetch_listing)), set()
+    for k, i in enumerate(ins):
+        if not (i.positions and i.positions.lineno and lo <= i.positions.lineno < hi): continue
+        if i.opname.startswith("CALL") or i.opname == "JUMP_BACKWARD": points.add(i.offset)
+        if i.opname.startswith("CALL") and k + 1 < len(ins): points.add(ins[k + 1].offset)
+    return points
 def ending_interrupted(answer, n, end_fails=False):
     """fetch_listing from a local server that answers with answer, a KeyboardInterrupt raised once, before the n-th of
     those instructions its ending runs, and end_child, with end_fails, always failing: whether it was raised, what the
@@ -3895,6 +3899,83 @@ check("an error raised in open_call or in a reply's read1, while the fetch waits
        ("TimeoutError", [UNENDED], True)] * 2
       + [("KeyboardInterrupt", [], True),
          ("KeyboardInterrupt", ["the ending of the call's child was interrupted (KeyboardInterrupt: )"], True)])
+def stopped_ending_interrupted(n):
+    """fetch_listing of a listing answered 404, the fetch itself stopped by SystemExit(0) right after open_call returned,
+    end_child always failing, and a KeyboardInterrupt raised once, before the n-th instruction of the ending at which
+    CPython raises one (as ending_interrupted): whether it was raised, what the fetch raised, and its notes. The child
+    is ended here."""
+    url, _ = serve(sends(status(404, b"Not Found")))
+    points, seen, fired, code = ending_points(), [0], [], review.fetch_listing.__code__
+    def local(frame, event, arg):
+        if event == "line": frame.f_trace_opcodes = True
+        if event == "opcode" and frame.f_lasti in points and not fired:
+            if seen[0] == n: fired.append(n); raise KeyboardInterrupt
+            seen[0] += 1
+        return local
+    def tracer(frame, event, arg):
+        if frame.f_code is not code: return None
+        frame.f_trace_opcodes = True
+        return local
+    real_end, real_open = review.end_child, review.open_call
+    def failing(proc): raise OSError("cannot end")
+    def stopped(*a, **k): real_open(*a, **k); raise SystemExit(0)
+    review.end_child, review.open_call = failing, stopped
+    sys.settrace(tracer)
+    try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints"); out, notes = "read", []
+    except BaseException as e: out, notes = type(e).__name__, list(getattr(e, "__notes__", []))
+    finally: sys.settrace(None); review.end_child, review.open_call = real_end, real_open
+    real_end(children[-1])
+    return bool(fired), out, notes
+def every_stopped_ending_interrupted():
+    """stopped_ending_interrupted at each instruction in turn, until one run reaches none: whether at least three runs
+    were interrupted; whether in each the fetch raised its own SystemExit, with one note that the child could not be
+    ended and one that another interruption came, and no note twice; and the run with no interruption."""
+    runs = []
+    for n in range(200):
+        runs.append(stopped_ending_interrupted(n))
+        if not runs[-1][0]: break
+    def said(notes):
+        return (len(notes) == len(set(notes)) and sum(x.startswith("the listing's child could not be ended") for x in notes) == 1
+                and sum(x.startswith("another interruption came while the listing's child was being ended") for x in notes) == 1)
+    return len(runs) - 1 >= 3, all(r[1] == "SystemExit" and said(r[2]) for r in runs[:-1]), runs[-1][1:]
+check("a fetch stopped by an interruption whose child cannot be ended keeps its interruption, says once that the child"
+      " could not be ended and once that another interruption came, wherever in the ending that one comes, also as the"
+      " note is given or once what is raised was worked out (#5624 N1 of Gemini 4 Neon, N3 of GPT-6.1 Terra)",
+      every_stopped_ending_interrupted(), (True, True, ("SystemExit", [LEFT.format("OSError: cannot end")])))
+def turn_unended():
+    """A turn whose first attempt fails while it waits for the reply's headers (a Transient raised there) and whose
+    child cannot be ended (end_child always failing): what the turn raised, the outcomes recorded, and how many children
+    were started. The children are ended here."""
+    url, _ = serve_many([drips(b"", then=None), TEXT_COST])
+    real_wait, real_end, armed, before, attempts = review.wait_on, review.end_child, [True], len(children), []
+    def wait(fd, end, write=False):
+        if armed[0] and not write:
+            armed[0] = False
+            raise review.Transient("cut")
+        return real_wait(fd, end, write)
+    def failing(proc): raise OSError("cannot end")
+    review.wait_on, review.end_child = wait, failing
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.wait_on, review.end_child = real_wait, real_end
+    for proc in children[before:]: real_end(proc)
+    return out, [a["outcome"] for a in attempts], len(children) - before
+check("a turn whose child cannot be ended, tried twice, stops (ChildLeft) once the attempt is in the record, with how it"
+      " ended: no other attempt is sent while that child may still run (#5624 N2 of GPT-6.1 Terra)",
+      turn_unended(), ("ChildLeft: the attempt's child could not be ended (OSError: cannot end), after Transient: cut", ["Transient: cut"], 1))
+class Unended(Lines):
+    """Lines of a reply gone late (Call.go_late) whose child could not be ended there."""
+    late, unended = True, OSError("cannot end")
+def noted_error(items, reply_class=Lines):
+    """parse_stream over items read as one reply of reply_class: its error and the notes on it."""
+    try: review.parse_stream(reply_class(items)); return "read", []
+    except (review.Transient, review.Permanent) as e: return f"{type(e).__name__}: {e}", list(getattr(e, "__notes__", []))
+said_err = TimeoutError("the call passed its deadline"); said_err.add_note("the call's child could not be ended (OSError: x)")
+check("the failure to end a late reply's child (Call.go_late) goes with the error the reading ends with, a cut after a"
+      " late [DONE] too; the notes of an error of the read itself stay on the cut it becomes (#5624 N4 of GPT-6.1 Terra)",
+      [noted_error([COST_PRICED], Unended), noted_error([b"data: {", said_err])],
+      [("Transient: the reply could not be read: TimeoutError: the call passed its deadline", [UNENDED]),
+       ("Transient: the reply could not be read: TimeoutError: the call passed its deadline", ["the call's child could not be ended (OSError: x)"])])
 check("a number of the listing that no float holds exactly is not read as another number: a discount of 1e-400 is not read"
       " as zero, so prices_of refuses it; a discount of 0 is read (#5622 A2 of GPT-6.1 Terra)",
       [prices_or_error(listing_or_error(json_ok(discounted(d)))[0]) for d in (b"1e-400", b"0")],

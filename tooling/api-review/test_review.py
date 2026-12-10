@@ -3288,8 +3288,28 @@ check("a reply's cost is held to the tier of its provider's prices that applies 
 check("priced_floor takes one set of prices, never prices_of's tiers by provider; known_cost picks the tier out of them"
       " (#5615 A5, N3 of GPT-6.1 Terra in its conference)",
       [type(review.prices_of(TIERED, ["t"])[0]["t"]) is tuple,
-       round(review.priced_floor(counted(prompt_tokens=200, completion_tokens=10), review.tier_floor(review.prices_of(TIERED, ["t"])[0]["t"], 200)), 12)],
+       round(review.priced_floor(counted(prompt_tokens=200, completion_tokens=10), review.tiers_for(review.prices_of(TIERED, ["t"])[0]["t"], 200)[0]), 12)],
       [True, 0.021])
+CROSSED = listing(endpoint("c", prompt="0.0001", completion="0.000001", discount=0,
+                           overrides=[{"min_prompt_tokens": 100, "prompt": "0.000001", "completion": "0.0001"}]))
+TIED = listing(endpoint("c", prompt="0.000001", completion="0.000001", discount=0,
+                        overrides=[{"min_prompt_tokens": 100, "prompt": "0.0001", "completion": "0.000001"},
+                                   {"min_prompt_tokens": 100, "prompt": "0.000001", "completion": "0.0001"}]))
+def crossed(lst, prompt, cost, out=100):
+    """known_cost, at lst's prices for provider c, of a reply with text served by c that used prompt input and out output
+    tokens (none from the cache, none reasoning)."""
+    r = reply_of(counted(prompt_tokens=prompt, completion_tokens=out, cost=cost), text="hi", provider="c")
+    return review.known_cost(r, review.prices_of(lst, ["c"])[0])
+check("when more than one tier may have billed a reply (at exactly the number from which an override applies, or two"
+      " overrides from the same number), its cost is held to the least of their whole floors, never to a mix of the"
+      " cheapest kinds of the tiers, which no tier bills; tiers_for gives each tier that may apply (#5615 A4, kept open"
+      " by GPT-6.1 Terra in its round-2 conference)",
+      [crossed(CROSSED, 100, 0.0002), crossed(CROSSED, 100, 0.0101), crossed(CROSSED, 100, 0.0100),
+       crossed(TIED, 200, 0.0003), crossed(TIED, 200, 0.0102), crossed(TIED, 200, 0.0101), crossed(TIED, 50, 0.00015),
+       [round(p["input"], 12) for p in review.tiers_for(review.prices_of(CROSSED, ["c"])[0]["c"], 100)],
+       [round(p["input"], 12) for p in review.tiers_for(review.prices_of(TIED, ["c"])[0]["c"], 200)],
+       review.tiers_for(review.prices_of(TIED, ["c"])[0]["c"], 200.0)],
+      [None, 0.0101, None, None, 0.0102, None, 0.00015, [0.0001, 1e-06], [0.0001, 1e-06], None])
 def streamed_by(provider, cost):
     """The cost and the cost seen recorded for a turn whose reply, served by provider, used 100 input and 100 output
     tokens, at CHEAP_THINKING's prices by provider."""

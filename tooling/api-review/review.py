@@ -2016,7 +2016,7 @@ def whole_count(v):
 def priced_floor(usage, price):
     """The least the call could have cost, from the tokens the reply says it used, each kind at the cheapest price the
     model bills it (price: one set of prices, never prices_of's ProviderPrices, from which known_cost takes those of
-    the provider and the tier that apply, tier_floor, #5615 A5, N3 of GPT-6.1 Terra; dollars per token; "input" the cheapest of an input token read from no cache, "written" of
+    the provider and each tier that may apply, tiers_for, #5615 A5, N3 of GPT-6.1 Terra; dollars per token; "input" the cheapest of an input token read from no cache, "written" of
     one written to the cache, "input" when not given, "cached" of one read from the cache, "output" of an output token
     other than reasoning, "reasoning" of a reasoning token, "output" when not given; and "request", the cheapest price
     of a request by itself, none when not given, #5612 A1). The reply must split its tokens: the input tokens read
@@ -2051,7 +2051,7 @@ def known_cost(r, price):
     when it wrote text or a tool call (#5613 A6, N10 of GPT-6.1 Terra and N1 of Gemini 4 Neon: the split it gives
     cannot be priced, whichever price is the dearer). price is the cheapest price of each kind (priced_floor), or the
     prices of the provider that served the reply, by its name, out of ProviderPrices (prices_of), at the tier that
-    applies to the input tokens the reply says it used (tier_floor, #5615 A4): a reply that names no provider, or one
+    applies to the input tokens the reply says it used, the least of the whole floors of the tiers that may apply (tiers_for, #5615 A4): a reply that names no provider, or one
     the listing does not give, has an unknown cost, since the floor of another provider could be below what it paid
     (#5615 A1, N1 of GPT-6.1 Terra). Otherwise None, unknown, and the
     run counts the attempt at the most it could have cost, never at what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
@@ -2064,10 +2064,12 @@ def known_cost(r, price):
     cost = usage.get("cost")
     if isinstance(price, ProviderPrices):
         tiers = price.get(r.get("provider")) if isinstance(r.get("provider"), str) else None
-        price = tier_floor(tiers, usage.get("prompt_tokens")) if tiers is not None else None
-    if cost is None or price is None: return None
-    floor = priced_floor(usage, price)
-    if floor is None: return None
+        sets = tiers_for(tiers, usage.get("prompt_tokens")) if tiers is not None else None
+    else: sets = None if price is None else [price]
+    if cost is None or not sets: return None
+    floors = [priced_floor(usage, p) for p in sets]
+    if None in floors: return None
+    floor = min(floors)
     if (r["text"] or r["calls"] or r["thinking"] or r["reasoning"]) and usage["completion_tokens"] < 1: return None
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
     if (r["thinking"] or r["reasoning"]) and said is not None and said < 1: return None
@@ -2185,21 +2187,22 @@ class ProviderPrices(dict):
     price of each kind of token, as priced_floor takes them (#5615 A1 and A4, N1 of GPT-6.1 Terra in its review and N2 in its conference)."""
 
 
-def tier_floor(tiers, prompt):
-    """The prices priced_floor takes for a reply that says it used prompt input tokens, out of one provider's tiers
-    (ProviderPrices): those of the tier that applies to that number, the override with the greatest number of input
-    tokens below it, or the base prices when there is none (#5615 A4, N2 of GPT-6.1 Terra: the least over every tier
-    would hold a call above an override to the cheaper base prices). Two tiers that apply from the same number are both
-    taken, each kind at the least of them; and when prompt is exactly the number from which an override applies, it is
-    not written whether that override applies, so it is taken too. None when prompt is not a count of tokens. If a
-    provider compares to that number some other count of input tokens, a cost billed at a cheaper tier than the one
-    taken here is refused and the attempt counted at its call's bound: more than was spent, never less."""
+def tiers_for(tiers, prompt):
+    """The sets of prices that may have billed a reply that says it used prompt input tokens, out of one provider's
+    tiers (ProviderPrices), each as priced_floor takes it: the tier that applies to that number, the override with the
+    greatest number of input tokens below it, or the base prices when there is none (#5615 A4, N2 of GPT-6.1 Terra in
+    its round-1 conference: the least over every tier would hold a call above an override to the cheaper base prices);
+    two tiers that apply from the same number, each; and, when prompt is exactly the number from which an override
+    applies, that override too, since it is not written whether it applies. known_cost takes the least of their whole
+    floors, never a mix of the cheapest kinds of two tiers, which no tier bills (#5615 A4, kept open by GPT-6.1 Terra
+    in its round-2 conference). None when prompt is not a count of tokens. If a provider compares to that number some
+    other count of input tokens, the floor taken here may be that of a dearer tier than the one that billed: a cost
+    below it is then unknown and counted at its call's bound, never at less; a cost that holds against it is taken as
+    known, as the reply's own tokens price it (#5615 A6, N6 of GPT-6.1 Terra in its round-2 conference)."""
     if not whole_count(prompt): return None
     at = lambda f: -1 if f is None else f
     applies = max(at(f) for f, _ in tiers if at(f) < prompt) if any(at(f) < prompt for f, _ in tiers) else None
-    taken = [p for f, p in tiers if at(f) == applies or at(f) == prompt]
-    if not taken: return None
-    return {k: min(p[k] for p in taken) for k in taken[0]}
+    return [p for f, p in tiers if at(f) == applies or at(f) == prompt] or None
 
 
 def prices_of(listing, tags):
@@ -2212,7 +2215,7 @@ def prices_of(listing, tags):
     the name the listing gives it (provider_name), which is the name a reply gives of the provider that served it, the
     prices of each kind in each tier of its endpoint, so a reply is held to the prices of the provider that served it,
     never to a cheaper one's (#5615 A1, N1 of GPT-6.1 Terra), and to the tier that applies to its input tokens
-    (tier_floor, #5615 A4, N2 of GPT-6.1 Terra); known_cost hands priced_floor the prices of that tier (#5615 A5). Two endpoints of the run that share a
+    (tiers_for, #5615 A4, N2 of GPT-6.1 Terra); known_cost hands priced_floor the prices of each tier that may apply (#5615 A5). Two endpoints of the run that share a
     provider's name are refused, since a reply could not say which of them served it (measured on 09/12/2026: the
     "flex" and the standard endpoints of OpenAI and of Google AI Studio share the name, and the standard ones served
     about 1% of 4,190 calls, at twice the price); so is an endpoint with no provider's name. Each kind: "input", an input token

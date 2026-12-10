@@ -2404,7 +2404,8 @@ class RunCheck:
     the hard stop of spending is the key's own limit, set by the owner (RA (c)). It bounds each call before it is sent
     (call_most, at the dearest prices) and keeps the bounds, one for each attempt, in order; the body is read by
     text_body, so a body that asks for what the bound does not count is refused before anything is sent. After a turn,
-    the run calls check, which checks the turn's last attempt too and gives what the run has spent."""
+    the run calls check, which checks the turn's last attempt too and gives what the run has spent, a body given with
+    no attempt after it counted at its call's bound."""
 
     def __init__(self, budget, max_turns, dearest, build):
         if not (type(budget) in (int, float) and math.isfinite(budget) and budget > 0): raise ValueError("budget is a number of dollars above zero")
@@ -2424,13 +2425,18 @@ class RunCheck:
         self.carried, self.tools = carried, tools
 
     def check(self, attempts):
-        """What the run has spent at the most (spent), once every attempt is checked against its call's max_tokens."""
-        if len(attempts) != len(self.bounds): raise ValueError(f"{len(attempts)} attempts and {len(self.bounds)} bounds")
+        """What the run has spent at the most (spent), once every attempt is checked against its call's max_tokens. A
+        body given with no attempt after it (the turn stopped, by an interruption, between the body and the attempt's
+        entry in the record, which call_model makes before anything is sent) is counted at its call's bound, never at
+        zero; any other mismatch between the attempts and the bodies given is refused."""
+        given = len(self.bounds)
+        if len(attempts) not in (given, given - 1): raise ValueError(f"{len(attempts)} attempts and {given} bounds")
         for a, cap in zip(attempts, self.caps): over_cap(a["output"], a["reasoning"], cap)
-        return spent(attempts, self.bounds)
+        return spent(list(attempts) + [{"cost": None}] * (given - len(attempts)), self.bounds)
 
     def __call__(self, attempts):
         if self.turn < 1: raise ValueError("no turn was started")
+        if len(attempts) != len(self.bounds): raise ValueError(f"{len(attempts)} attempts and {len(self.bounds)} bounds")
         spending = self.check(attempts)
         if self.notice is None:
             if spending > NOTICE_SHARE * self.budget: self.notice = "cost"

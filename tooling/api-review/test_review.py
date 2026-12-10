@@ -3524,6 +3524,26 @@ check("an attempt that says, as a decimal number, that it used more output or mo
        ([(False, True), "Overran: the reply says it used 150.5 reasoning tokens, more than the call's max_tokens 100"], None),
        ([(False, True), (False, True), round(BOUND, 12)], None),
        ("Overran: the reply says it used 500.0 output tokens, more than the call's max_tokens 100", [(500.0, 400.0)], 1, 1)])
+def unsent(shown):
+    """A RunCheck at DEAR after two bodies given, each followed by its attempt (cost 0.01 each), asked with only the first
+    shown of three such attempts: what check gives, or its error, and what the next body gives."""
+    run = review.RunCheck(20.0, 45, DEAR, body_for); run.start_turn(0)
+    attempts = []
+    for _ in range(2):
+        run(attempts); attempts.append({"cost": 0.01, "output": 10, "reasoning": 0})
+    attempts = (attempts + [{"cost": 0.01, "output": 10, "reasoning": 0}])[:shown]
+    out = []
+    for f in (lambda: round(run.check(attempts), 12), lambda: run(attempts) and "body"):
+        try: out.append(f())
+        except ValueError as e: out.append(f"ValueError: {e}")
+    return out
+check("a body given with no attempt after it (the turn stopped between the body and the attempt's entry in the record) is"
+      " counted at its call's bound when the run asks what it spent, never at zero; asking for another body then, or any"
+      " other mismatch, is refused",
+      [unsent(2), unsent(1), unsent(0), unsent(3)],
+      [[0.02, "body"], [round(0.01 + BOUND, 12), "ValueError: 1 attempts and 2 bounds"],
+       ["ValueError: 0 attempts and 2 bounds", "ValueError: 0 attempts and 2 bounds"],
+       ["ValueError: 3 attempts and 2 bounds", "ValueError: 3 attempts and 2 bounds"]])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

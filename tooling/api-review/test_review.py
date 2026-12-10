@@ -4439,6 +4439,62 @@ check("the notes are found, and given, without comparing any key of the error's 
        said(lambda: cut_of([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', colliding(OSError("cut"))])),
        said(interrupt_kept)],
       [["a", "new"], [], ("Transient: the reply could not be read: OSError: cut", [], "g1", 0.25), True])
+class StrKey(str):
+    """A key that is a subclass of str, hashed as str, whose own __eq__ raises."""
+    __hash__ = str.__hash__
+    def __eq__(self, other): raise RuntimeError("a key was compared its own way")
+class ComparedType(type):
+    """A metaclass whose classes raise when compared (their __eq__)."""
+    __hash__ = type.__hash__
+    def __eq__(cls, other): raise RuntimeError("a key's type was compared")
+class OddKey(metaclass=ComparedType):
+    """A key whose type raises when compared."""
+def with_key(key, *notes):
+    """An error with key in its own dictionary and, when notes are given, those notes kept under the key "__notes__"."""
+    error = OSError("cut"); own = OWN_DICT.__get__(error); dict.__setitem__(own, key, 1)
+    if notes: dict.__setitem__(own, "__notes__", list(notes))
+    return error
+def under_str_key(*notes):
+    """An error whose notes are kept under a StrKey whose text is "__notes__"."""
+    error = OSError("cut"); dict.__setitem__(OWN_DICT.__get__(error), StrKey("__notes__"), list(notes)); return error
+def ended_with_key(key):
+    """A read's error with key in its own dictionary, on which end_under, with ending the child failing, puts its note:
+    the cut parse_stream makes of it, as cut_of says it."""
+    real_end, error = review.end_child, with_key(key)
+    def failing(proc): raise OSError("cannot end")
+    review.end_child = failing
+    try: review.end_under(None, error)
+    finally: review.end_child = real_end
+    return cut_of([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', error])
+class DiffersKey(str):
+    """A key that is a subclass of str, hashed as str, whose own __eq__ says it differs from everything."""
+    __hash__ = str.__hash__
+    def __eq__(self, other): return False
+def two_notes_keys():
+    """An error whose own dictionary holds notes ["sub"] under a DiffersKey whose text is "__notes__", put first, and notes
+    ["str"] under the key "__notes__" that is str itself: its notes as text_notes reads them."""
+    error = OSError("cut"); own = OWN_DICT.__get__(error)
+    dict.__setitem__(own, DiffersKey("__notes__"), ["sub"]); dict.__setitem__(own, "__notes__", ["str"])
+    return review.text_notes(error)
+held_object = object()
+def object_notes():
+    """noted on an error whose notes are an object that is neither a list nor a tuple: whether they are still that object."""
+    error = OSError("cut"); dict.__setitem__(OWN_DICT.__get__(error), "__notes__", held_object)
+    review.noted(error, "new")
+    return dict.get(OWN_DICT.__get__(error), "__notes__") is held_object
+check("the note is given to an error with no notes whose own dictionary holds a key of a type whose hash and comparison"
+      " are the interpreter's own (0, 1.5, b'x', None), and the cut keeps it (#5648 A6 of GPT-6.1 Terra, its own probe);"
+      " a key whose type raises when compared keeps the note away, with nothing raised; notes kept under a key that is a"
+      " subclass of str whose text is \"__notes__\" are found, read and given to, without that key's own __eq__ (#5648"
+      " A7 of GPT-6.1 Terra, its own probe), and, beside a key that is str itself saying \"__notes__\", that one is"
+      " taken; and notes set to an object that is not a list are left as that object"
+      " (#5648 A8 of GPT-6.1 Terra)",
+      [said(lambda: [noted_both(with_key(k), "new") for k in (0, 1.5, b"x", None)]),
+       said(lambda: noted_both(with_key(OddKey()), "new")), said(lambda: ended_with_key(0)),
+       said(lambda: noted_both(under_str_key("a"), "new")), said(two_notes_keys), said(object_notes)],
+      [[["new"]] * 4, [], ("Transient: the reply could not be read: OSError: cut",
+                            ["the call's child could not be ended (OSError: cannot end)"], "g1", 0.25),
+       ["a", "new"], ["str"], True])
 class SaysException(KeyboardInterrupt):
     """An interruption that says, by its __class__, that it is an ordinary error (an Exception)."""
     @property

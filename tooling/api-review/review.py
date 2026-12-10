@@ -1827,29 +1827,36 @@ ERROR_DICT = BaseException.__dict__["__dict__"]   # the descriptor of an error's
 
 def kept_notes(error):
     """The notes error keeps in its own dictionary, where add_note keeps them: read through BaseException's own __dict__
-    descriptor (ERROR_DICT) and with dict's own get, so no code of the error's class runs, neither a __notes__, a
+    descriptor (ERROR_DICT) and found with own_notes, so no code of the error's class runs, neither a __notes__, a
     __dict__, an add_note nor a __class__ it overrides, and reading them can neither raise in place of the error, nor
     change it, nor lose a note it kept (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon, A3, A5 and A6 of GPT-6.1 Terra).
     None when it keeps none, and when error is not an exception, by its type. Notes that an error shows only through a
-    __notes__ of its own class are not read: noted never gives a note there, so no note given here is missed. The notes
-    are found by going through the dictionary's items, with dict's own items, and taking the one whose key is plain
-    text, by its type, equal to "__notes__", so no key there is ever compared in its own way: a key whose own __eq__
-    raises never raises in place of the error (#5648 A2 of GPT-6.1 Terra)."""
+    __notes__ of its own class are not read: noted never gives a note there, so no note given here is missed. A key
+    whose own __eq__ raises never raises in place of the error (#5648 A2 of GPT-6.1 Terra)."""
     if not issubclass(type(error), BaseException): return None
-    notes = own_notes(ERROR_DICT.__get__(error))
-    return None if notes is NO_NOTES else notes
-
-
-NO_NOTES = object()   # what own_notes gives for a dictionary that holds no notes, told from notes set to None
+    found, notes = own_notes(ERROR_DICT.__get__(error))
+    return notes if found else None
 
 
 def own_notes(own):
-    """The notes in own, an error's own dictionary, or NO_NOTES when it holds none: the value whose key is plain text, by
-    its type, equal to "__notes__", found going through own's items with dict's own items, so no key is compared in its
-    own way."""
+    """Whether own, an error's own dictionary, holds notes, and the notes: the value whose key is text, by its type (str
+    or a subclass of it), whose text is "__notes__", compared with str's own __eq__, found going through own's items
+    with dict's own items, so no key is ever compared in its own way (#5648 A2 of GPT-6.1 Terra), and notes kept under a
+    key that is a subclass of str are found too (#5648 A7 of GPT-6.1 Terra); when both a key that is str itself and one
+    of a subclass say "__notes__" (the subclass's own __eq__ saying they differ), the one that is str itself is taken,
+    as the interpreter takes it. Whether there are notes is said apart from what they are, so no value there is taken
+    for their absence (#5648 A8 of GPT-6.1 Terra)."""
+    found = False
     for key, value in dict.items(own):
-        if type(key) is str and key == "__notes__": return value
-    return NO_NOTES
+        if issubclass(type(key), str) and str.__eq__(key, "__notes__"):
+            if type(key) is str: return True, value
+            if not found: found, notes = True, value
+    return (True, notes) if found else (False, None)
+
+
+# The types of the keys whose hash and comparison are the interpreter's own, never code of a class: an error's own
+# dictionary whose keys are all of these can take the key "__notes__" without running any code of a key (noted).
+PLAIN_KEY_TYPES = (str, int, float, complex, bool, bytes, type(None))
 
 
 def noted(error, note):
@@ -1869,15 +1876,17 @@ def noted(error, note):
     GPT-6.1 Terra and Gemini 4 Neon, A3, A5 and A6 of GPT-6.1 Terra). An error whose notes there are set to something
     that is not a list, by its type, which add_note would refuse with a TypeError, is left as it is (#5636 N11 of
     GPT-6.1 Terra), and so is one that is not an exception. The notes there are found without comparing any key
-    (own_notes); when there are none, they are set only when every key there is plain text, by its type, since setting
-    a key compares it with the keys there: an error with a key of another type keeps no note, and nothing raises in
-    its place (#5648 A2 of GPT-6.1 Terra)."""
+    (own_notes); when there are none, they are set only when every key there is, by its type itself, one of
+    PLAIN_KEY_TYPES, since setting a key compares it with the keys there that have its hash: a key such as 0 does not
+    keep the note away (#5648 A6 of GPT-6.1 Terra), and an error with a key of any other type keeps no note, with
+    nothing raised in its place (#5648 A2 of GPT-6.1 Terra)."""
     if not (issubclass(type(note), str) and issubclass(type(error), BaseException)): return
     note = note_text(note)
     own = ERROR_DICT.__get__(error)
-    notes = own_notes(own)
-    if notes is NO_NOTES:
-        if all(type(key) is str for key in dict.__iter__(own)): dict.__setitem__(own, "__notes__", [Written(note)])
+    found, notes = own_notes(own)
+    if not found:
+        if all(any(type(key) is kind for kind in PLAIN_KEY_TYPES) for key in dict.__iter__(own)):
+            dict.__setitem__(own, "__notes__", [Written(note)])
         return
     if issubclass(type(notes), list) and not any(issubclass(type(n), str) and note_text(n) == note for n in plain_notes(notes)):
         list.append(notes, Written(note))
@@ -2447,9 +2456,12 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # (#5645 LEVE 2 of GPT-6.1 Terra)
             escaping = e
             if added:
-                # writing the error and its notes runs no code of the error's class (told, text_notes); should it
-                # still fail (a MemoryError), the record says the error alone, so the error is still raised as it was
-                # (#5645 N4 of GPT-6.1 Terra, #5648 A4 of Gemini 4 Neon)
+                # the error is written with told, which runs its own __str__ and, when that fails with an ordinary
+                # error, says its type and that its message could not be written; its notes are read with text_notes,
+                # which runs no code of its class; should writing the outcome still fail with an ordinary error (a
+                # MemoryError), the record says the error alone, so the error is still raised as it was, and an
+                # interruption from its __str__ gets through, as interruptions do (#5645 N4 of GPT-6.1 Terra, #5648 A4
+                # of Gemini 4 Neon, A9 of GPT-6.1 Terra and Gemini 4 Neon)
                 try: attempts[-1]["outcome"] = error_outcome(e)
                 except Exception: attempts[-1]["outcome"] = safe_text(told(e))
             raise

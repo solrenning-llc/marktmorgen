@@ -3377,6 +3377,12 @@ check("in a turn, a refusal and a reply whose cost does not hold against its tok
 DEAR_THINKING = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-3}
 ORDINARY_DEAR = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-6}
 def floor_of(r): return review.known_cost(r, ORDINARY_DEAR)
+check("every call sends a body, so a reply that says it read no input token has an unknown cost, whatever it claims, and the"
+      " run counts it at the most its call could cost; one input token or more is priced as before (#5619, #5617 A4 of"
+      " GPT-6.1 Terra)",
+      [floor_of(reply_of(counted(prompt_tokens=p, completion_tokens=1, cost=0.01), text="hi")) for p in (0, 1, 1000)]
+      + [floor_of(reply_of(counted(prompt_tokens=0, completion_tokens=0, cost=0.01)))],
+      [None, 0.01, 0.01, None])
 check("a reply that wrote text or called a tool made at least one output token other than reasoning: when it says all"
       " were reasoning, it contradicts itself and its cost is unknown, whichever price is the dearer; when it does not say"
       " how many were, its cost is unknown too (#5614 A1); a reply that only reasoned is priced as it says, and a reply that wrote and reasoned as it splits"

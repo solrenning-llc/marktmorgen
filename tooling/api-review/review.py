@@ -2443,20 +2443,23 @@ def at_least(x):
 
 
 EXACT_EXPONENT = 400   # an Inexact cost whose exponent passes this, either way, is not built as a Fraction of its digits
+EXACT_TEXT = 1000   # nor is one written with more characters than this, whatever its exponent
 
 
 def said_exactly(v):
     """A cost a reply said, v, as the exact number it was written as (a Fraction): a float as the decimal of its
     shortest form, which is its text, since exact_float reads no other number as a float; a whole number as it is; an
-    Inexact as its decimal text (#5640 A1 of GPT-6.1 Terra). An Inexact that is not zero and whose exponent passes
-    EXACT_EXPONENT, either way, or is out of decimal's reach, is the float said_value reads, at or above it, never a
-    Fraction built of that many digits, which could take the run's memory and time (#5640 N2 of Gemini 4 Neon); that
+    Inexact as its decimal text (#5640 A1 of GPT-6.1 Terra). An Inexact written with more than EXACT_TEXT characters,
+    or that is not zero and whose exponent passes EXACT_EXPONENT, either way, or is out of decimal's reach, is the float
+    said_value reads, at or above it, never a Fraction built of that many digits, which could take the run's memory and
+    time (#5640 N2 of Gemini 4 Neon; A4, kept open in its conference, for many digits with a small exponent); that
     float, when finite, is given as a Fraction, so the sum stays exact (#5640 N1 of Gemini 4 Neon), and an infinite one
     as it is."""
     if isinstance(v, Inexact):
         try:
-            d = decimal.Decimal(v.text)
-            if d.is_finite() and (d.is_zero() or abs(d.adjusted()) <= EXACT_EXPONENT): return fractions.Fraction(d)
+            d = decimal.Decimal(v.text) if len(v.text) <= EXACT_TEXT else None
+            if d is not None and d.is_finite() and (d.is_zero() or abs(d.adjusted()) <= EXACT_EXPONENT):
+                return fractions.Fraction(d)
         except (decimal.DecimalException, ValueError, OverflowError): pass
         f = said_value(v)
         return fractions.Fraction(f) if math.isfinite(f) else f

@@ -3773,14 +3773,18 @@ check("a cost said out of decimal's reach is counted as the float at or above it
       " it never turns the sum into a float that raises, is rounded down, or stays at 85% exactly (#5640 N1 of Gemini 4"
       " Neon)", tiny_sums(), (review.math.inf, float(2**53 + 2), True, "Fraction"))
 def quick_exactly(text):
-    """said_exactly of the Inexact text: whether it took under half a second, and the float at or above what it gave."""
-    start = time_.monotonic()
+    """said_exactly of the Inexact text: whether it took under half a second of this thread's own time, which a pause
+    of the process does not count (#5640 N18 of GPT-6.1 Terra), and the float at or above what it gave."""
+    start = time_.thread_time()
     got = review.said_exactly(review.Inexact(text))
-    return time_.monotonic() - start < 0.5, review.at_least(got)
-check("a cost said with an exponent far past a float's, either way, is never built as a Fraction of its digits, which"
-      " would take the run's memory and time: it is the float at or above it, at once (#5640 N2 of Gemini 4 Neon)",
-      [quick_exactly(t) for t in ("1e5000000", "1e-5000000", "0.00000000000000000001e5000000", "0e5000000")],
-      [(True, review.math.inf), (True, 5e-324), (True, review.math.inf), (True, 0.0)])
+    return time_.thread_time() - start < 0.5, review.at_least(got)
+check("a cost said with an exponent far past a float's, either way, or with many digits whatever its exponent, is never"
+      " built as a Fraction of its digits, which would take the run's memory and time: it is the float at or above it, at"
+      " once (#5640 N2 of Gemini 4 Neon, A4 kept open in its conference, and N18 of GPT-6.1 Terra)",
+      [quick_exactly(t) for t in ("1e5000000", "1e-5000000", "0.00000000000000000001e5000000", "0e5000000",
+                                  "1" + "0" * 500000 + "1e-500001", "1." + "0" * 500000 + "1")],
+      [(True, review.math.inf), (True, 5e-324), (True, review.math.inf), (True, 0.0),
+       (True, review.math.nextafter(1.0, 2.0)), (True, review.math.nextafter(1.0, 2.0))])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

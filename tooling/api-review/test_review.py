@@ -3453,7 +3453,7 @@ def drive(steps, budget=20.0, max_turns=45, build=body_for):
 def one(cost=0.0, output=10, reasoning=0): return ("call", cost, output, reasoning)
 TURN = ("turn", 0, True)
 BOUND = review.call_most(json.dumps(body_for(False, True)), 0, DEAR)
-check("the run sends the limit notice from the first attempt of the last turn its turn cap allows, and keeps it in every"
+check("the run sends the limit notice from the last call its turn cap allows, a new attempt included, and keeps it in every"
       " body after it; before it, no notice (RA (c))",
       [drive([TURN, one(), TURN, one(), TURN, one(), one()], max_turns=3), drive([TURN, one(), TURN, one()], max_turns=3)],
       [([(False, True), (False, True), (True, True), (True, True)], "turns"), ([(False, True), (False, True)], None)])
@@ -3492,7 +3492,7 @@ check("a run's caps are a number of dollars above zero and a number of turns abo
       + [(["ValueError: no turn was started"], None), (["ValueError: carried is a count of tokens"], None),
          (["ValueError: carried is a count of tokens"], None), (["ValueError: the body asks for what the bound does not count: n"], None)])
 check("a body refused before it is sent leaves nothing in the run, not even the limit notice it would have carried, so a"
-      " body refused at the last turn does not keep the run from a turn with tools; a request built as JSON text, which"
+      " body refused at the last call the turn cap allows does not keep the run from a turn with tools; a request built as JSON text, which"
       " open_reply would send as a JSON string, is refused (#5620 A5 and A1)",
       [drive([TURN, one()], max_turns=1, build=lambda notice, tools: {**body_for(notice, tools), **({"n": 2} if notice else {})}),
        drive([TURN, one()], build=lambda notice, tools: json.dumps(body_for(notice, tools)))],

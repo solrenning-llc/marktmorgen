@@ -2314,8 +2314,9 @@ def call_most(body, carried, dearest):
     tokens that reply said it used, when its cost held against its tokens, or max_tokens (carried_most). The output is bounded by
     max_tokens, which caps the reasoning too, and the request by its own price. The prices bound only the model and the
     providers they are of (prices_of): the body must name that model and ask for exactly those providers, in that order,
-    with no fallback (provider: order and allow_fallbacks false, nothing else), so no provider whose prices were not read
-    can serve the call (#5617 A2, N2 of GPT-6.1 Terra)."""
+    with no fallback (provider: order and allow_fallbacks false, and nothing else but data_collection, "deny" or "allow",
+    which only leaves out some of those providers), so no provider whose prices were not read can serve the call (#5617
+    A2, N2 of GPT-6.1 Terra)."""
     if not whole_count(carried): raise ValueError("carried is a count of tokens")
     max_tokens = text_body(body)
     if not (isinstance(dearest.get("model"), str) and isinstance(dearest.get("order"), tuple) and dearest["order"]):
@@ -2323,8 +2324,9 @@ def call_most(body, carried, dearest):
     sent = json.loads(body)
     if sent["model"] != dearest["model"]: raise ValueError("the body's model is not the one the prices are of")
     provider = sent.get("provider")
-    if not (isinstance(provider, dict) and set(provider) == {"order", "allow_fallbacks"} and provider["allow_fallbacks"] is False
-            and provider["order"] == list(dearest["order"])):
+    if not (isinstance(provider, dict) and set(provider) - {"data_collection"} == {"order", "allow_fallbacks"}
+            and provider["allow_fallbacks"] is False and provider["order"] == list(dearest["order"])
+            and provider.get("data_collection", "deny") in ("deny", "allow")):
         raise ValueError("the body does not ask for the providers the prices are of, in their order, with no fallback")
     return (len(body.encode("utf-8")) + carried) * dearest["input"] + max_tokens * dearest["output"] + dearest["request"]
 

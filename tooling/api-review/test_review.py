@@ -3267,20 +3267,24 @@ check("a reply that says, as a decimal number, that it used more output or more 
        "Overran: the reply says it used inf output tokens, more than the call's max_tokens 100", 100, 100])
 check("the bound holds only for the model and the providers its prices are of: a body that names another model, asks for"
       " no provider, lets the call fall back to another, names other providers or another order, or asks for any other"
-      " option of routing is refused, and so are prices that name no model or order (#5617 A2, N2 of GPT-6.1 Terra)",
+      " option of routing is refused, and so are prices that name no model or order; data_collection, which only leaves out"
+      " some of those providers, is kept (#5617 A2, N2 of GPT-6.1 Terra)",
       [most_or_error(sent("x", model="n"), 0, DEAR), most_or_error(json.dumps({"model": "m", "max_tokens": 100, "messages": []}), 0, DEAR),
        most_or_error(sent("x", provider={"order": ["p"]}), 0, DEAR), most_or_error(sent("x", provider={"order": ["p"], "allow_fallbacks": True}), 0, DEAR),
        most_or_error(sent("x", provider={"order": ["p"], "allow_fallbacks": 0}), 0, DEAR),
        most_or_error(sent("x", provider={"order": ["p", "q"], "allow_fallbacks": False}), 0, DEAR),
        most_or_error(sent("x", provider={"order": ["q"], "allow_fallbacks": False}), 0, DEAR),
        most_or_error(sent("x", provider={"order": ["p"], "allow_fallbacks": False, "sort": "price"}), 0, DEAR),
+       most_or_error(sent("x", provider={"order": ["p"], "allow_fallbacks": False, "data_collection": "maybe"}), 0, DEAR),
        most_or_error(sent("x"), 0, {"input": 1e-6, "output": 1e-5, "request": 0.001}),
        most_or_error(sent("x"), 0, {**DEAR, "order": ["p"]}), most_or_error(sent("x", provider={"order": [], "allow_fallbacks": False}), 0, {**DEAR, "order": ()}),
-       most_or_error(sent("x"), 0, {**review.prices_of(listing(endpoint("p", prompt="0.000001", completion="0.00001", discount=0)), ["p"])[1]})],
+       most_or_error(sent("x"), 0, {**review.prices_of(listing(endpoint("p", prompt="0.000001", completion="0.00001", discount=0)), ["p"])[1]})]
+      + [most_or_error(sent("x", provider={**KEPT, "data_collection": d}), 0, DEAR) for d in ("deny", "allow")],
       ["ValueError: the body's model is not the one the prices are of"]
-      + ["ValueError: the body does not ask for the providers the prices are of, in their order, with no fallback"] * 7
+      + ["ValueError: the body does not ask for the providers the prices are of, in their order, with no fallback"] * 8
       + ["ValueError: the prices name no model and no order of providers"] * 3
-      + [round(len(sent("x").encode()) * 1e-6 + 0.001, 12)])
+      + [round(len(sent("x").encode()) * 1e-6 + 0.001, 12)]
+      + [round(len(sent("x", provider={**KEPT, "data_collection": d}).encode()) * 1e-6 + 0.001 + 0.001, 12) for d in ("deny", "allow")])
 def served_by(provider, cost):
     """known_cost, at CHEAP_THINKING's prices by provider, of a reply of 100 input and 100 output tokens (none from the
     cache, none reasoning) with text, served by provider."""

@@ -2414,10 +2414,15 @@ def carried_most(r, max_tokens, price):
 
 def spent(attempts, bounds):
     """What the run has spent, at the most: each attempt at its cost when it is known (known_cost), and at the most its
-    call could cost (call_most, bounds, one for each attempt, in order) when it is not, never at zero. An attempt with
+    call could cost (call_most, bounds, one for each attempt, in order) when it is not, never at zero, nor below the
+    cost the reply itself said (cost_seen, read as said_value reads a number), which may be more than that bound when
+    the cost is unknown because it does not hold against the tokens (#5629 achado of GPT-6.1 Terra). An attempt with
     no bound, or a bound with no attempt, is a mistake of the run, refused."""
     if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
-    return sum(a["cost"] if a["cost"] is not None else b for a, b in zip(attempts, bounds))
+    def unknown(a, bound):
+        seen = said_value(a.get("cost_seen"))
+        return bound if seen is None else max(bound, seen)
+    return sum(a["cost"] if a["cost"] is not None else unknown(a, b) for a, b in zip(attempts, bounds))
 
 
 NOTICE_SHARE = 0.85   # the share of the cost cap past which the run sends the limit notice (RA (c))

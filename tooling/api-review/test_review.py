@@ -3441,7 +3441,8 @@ def body_for(notice, tools):
             "messages": [{"role": "user", "content": "go"}] + ([{"role": "user", "content": "notice"}] if notice else []),
             **({"tools": [{"type": "function", "function": {"name": "read_file"}}]} if tools else {})}
 def drive(steps, budget=20.0, max_turns=45, build=body_for):
-    """A RunCheck at DEAR driven by steps: ("turn", carried, tools) starts a turn; ("call", cost, output, reasoning) asks
+    """A RunCheck at DEAR driven by steps: ("turn", carried, tools) starts a turn; ("call", cost, output, reasoning), with
+    the cost the reply said after it if given, asks
     it for a body and then records the attempt that call ended with; ("check",) asks for what was spent. What each step
     gave (for a call, whether the notice and the tools were in its body), up to the first error, and the run's notice."""
     run = review.RunCheck(budget, max_turns, DEAR, build)
@@ -3452,7 +3453,7 @@ def drive(steps, budget=20.0, max_turns=45, build=body_for):
             if step[0] == "check": out.append(round(run.check(attempts), 12)); continue
             sent = run(attempts)
             out.append((len(sent["messages"]) == 2, "tools" in sent))
-            attempts.append({"cost": step[1], "output": step[2], "reasoning": step[3]})
+            attempts.append({"cost": step[1], "output": step[2], "reasoning": step[3], **({"cost_seen": step[4]} if len(step) > 4 else {})})
         except (ValueError, review.Overran, review.Stopped) as e:
             out.append(f"{type(e).__name__}: {e}"); break
     return out, run.notice
@@ -3582,7 +3583,7 @@ check("in a turn, each attempt records the output and reasoning tokens it said i
       [(round(ONE_MOST + 0.25, 12), [(None, None), (100, 0)], 2, 2),
        ("Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100", [(500, 400)], 1, 1),
        ("Overran: the reply says it used 100 output tokens, more than the call's max_tokens 50", [(100, 0)], 1, 1),
-       (round(ONE_MOST, 12), [(None, None)], 1, 1)])
+       (0.25, [(None, None)], 1, 1)])   # its cost unknown, counted at the 0.25 it said, more than its bound (#5629)
 check("an attempt that says, as a decimal number, that it used more output or more reasoning tokens than max_tokens stops"
       " the run too, and the attempt records the decimal count it said; a bool is not a count (#5615 A2, N2 of GPT-6.1"
       " Terra)",
@@ -3687,6 +3688,17 @@ def opened_get():
 check("open_call with method \"GET\" and an empty body has its child send a GET with no body, and its reply is read"
       " through read1, the child ending with code 0 (#5623 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
       opened_get(), (200, b"GET / HTTP/1.1", False, True, b"{}", 0))
+def said_cost(cost):
+    """What a turn spent on a reply that says it read no input token (its cost unknown, #5619) and costs cost, with text."""
+    usage = json.dumps(counted(prompt_tokens=0, completion_tokens=1, cost=cost)).encode()
+    return spent_on([sse_ok(b'data: {"id":"g13","usage":' + usage + b',"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')])
+check("an attempt whose cost is unknown counts at the most its call could cost, or at the cost its reply said when that is"
+      " more, never below either: in what the run spent, in a turn, and in the run's check, which then sends the limit"
+      " notice; a cost said that is no number, or less, leaves the bound (#5629 achado of GPT-6.1 Terra)",
+      [spent_or_error([{"cost": None, "cost_seen": c}], [1.0]) for c in (5.0, 0.5, True, "9", None)]
+      + [spent_or_error([{"cost": 0.25, "cost_seen": 9.0}], [1.0]), said_cost(5.0)[1:], said_cost(0.000001)[1:],
+         drive([TURN, ("call", None, 10, 0, 2 * BOUND), one()], budget=1.5 * BOUND)],
+      [5.0, 1.0, 1.0, 1.0, 1.0, 0.25, (5.0, BODY_MOST), (BODY_MOST, BODY_MOST), ([(False, True), (True, True)], "cost")])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

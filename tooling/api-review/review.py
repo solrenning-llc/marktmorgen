@@ -2013,47 +2013,29 @@ def whole_count(v):
     return type(v) is int and v >= 0
 
 
-def priced_floor(usage, price, wrote=False, reasoned=False):
+def priced_floor(usage, price):
     """The least the call could have cost, from the tokens the reply says it used, each kind at the cheapest price the
-    model bills it (price: dollars per token; "input" the cheapest of an input token read from no cache, "cached" of one
-    read from the cache, "output" of an output token other than reasoning, "reasoning" of a reasoning token, "output"
-    when not given; and "request", the cheapest price of a request by itself, none when not given, #5612 A1). The output
-    tokens the reply says were reasoning (completion_tokens_details.reasoning_tokens) are priced at "reasoning", and the
-    others at "output"; when the reply does not say how many were reasoning, every output token is priced at the least
-    of the two (#5612 A2), save one at "output" when the reply wrote anything (wrote: text, blanks too, or a tool
-    call), which made at least one output token other than reasoning (#5613 A1, N1 of GPT-6.1 Terra and N1 of Gemini
-    4 Neon), and one at "reasoning" when it brought reasoning (reasoned: as text or as a block), which made at least one
-    reasoning token (#5613 A8, N23 of GPT-6.1 Terra); a reply that wrote and reasoned with fewer than two output
-    tokens cannot be priced, and the floor is None. A reply that wrote anything and says that none of its output tokens was other than reasoning contradicts
-    itself, and known_cost leaves its cost unknown (#5613 A6). The input tokens the reply
-    says were written to the cache (prompt_tokens_details.cache_write_tokens) are priced at "written", the cheapest
-    price of a token written to the cache, and the others read from no cache at "input"; when the reply does not say
-    how many were written, all of them at the least of the two (#5613 A4, N2 of Gemini 4 Neon). The input tokens read from the cache are those
-    the reply gives in prompt_tokens_details.cached_tokens, and only those are priced at "cached" (#5611 A1, N1 of GPT-6.1
-    Terra). None when the reply does not give the counts as whole numbers, zero or more, with the cached ones no more than
-    the input ones, nor the reasoning ones (completion_tokens_details.reasoning_tokens, when given) more than the output
-    ones (#5611 A2), or when a count is too large for a float (#5611 A4): the floor then cannot be told, and the cost is
-    unknown."""
+    model bills it (price: dollars per token; "input" the cheapest of an input token read from no cache, "written" of
+    one written to the cache, "input" when not given, "cached" of one read from the cache, "output" of an output token
+    other than reasoning, "reasoning" of a reasoning token, "output" when not given; and "request", the cheapest price
+    of a request by itself, none when not given, #5612 A1). The reply must split its tokens: the input tokens read
+    from the cache (prompt_tokens_details.cached_tokens, #5611 A1), those written to it (cache_write_tokens), and the
+    output tokens that were reasoning (completion_tokens_details.reasoning_tokens, #5612 A2); each part is priced at
+    its own price. A reply that does not give the whole split could have been billed at any of the prices it leaves
+    open, so no floor would tell a cost below what it paid: the floor is None, and the cost unknown (#5614 A1, N1 of
+    GPT-6.1 Terra; every reply of GPT-6.1 Terra and Gemini 4 Neon measured so far, 4,134, gives the whole split). None
+    also when the counts are not whole numbers, zero or more, with the cached and written ones together no more than
+    the input ones and the reasoning ones no more than the output ones (#5611 A2), or when a count is too large for a
+    float (#5611 A4)."""
     prompt, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
     pd, od = usage.get("prompt_tokens_details"), usage.get("completion_tokens_details")
-    cached = pd.get("cached_tokens") if isinstance(pd, dict) else None
-    if not (whole_count(prompt) and whole_count(out) and whole_count(cached) and cached <= prompt): return None
-    written = pd.get("cache_write_tokens")
-    if written is not None and not (whole_count(written) and cached + written <= prompt): return None
-    if od is not None:
-        if not isinstance(od, dict): return None
-        reasoning = od.get("reasoning_tokens")
-        if reasoning is not None and not (whole_count(reasoning) and reasoning <= out): return None
-    reasoning = od.get("reasoning_tokens") if od is not None else None
-    think, write = price.get("reasoning", price["output"]), price.get("written", price["input"])
+    if not (isinstance(pd, dict) and isinstance(od, dict)): return None
+    cached, written, reasoning = pd.get("cached_tokens"), pd.get("cache_write_tokens"), od.get("reasoning_tokens")
+    if not all(whole_count(n) for n in (prompt, out, cached, written, reasoning)): return None
+    if cached + written > prompt or reasoning > out: return None
     try:
-        if reasoning is not None: made = (out - reasoning) * price["output"] + reasoning * think
-        else:
-            plain, thought = int(bool(wrote)), int(bool(reasoned))
-            if out < plain + thought: return None
-            made = plain * price["output"] + thought * think + (out - plain - thought) * min(price["output"], think)
-        fresh = (prompt - cached - written) * price["input"] + written * write if written is not None else (prompt - cached) * min(price["input"], write)
-        return fresh + cached * price["cached"] + made + price.get("request", 0.0)
+        return ((prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
+                + (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"]) + price.get("request", 0.0))
     except OverflowError: return None
 
 
@@ -2075,7 +2057,7 @@ def known_cost(r, price):
     usage = r.get("usage") or {}
     cost = usage.get("cost")
     if cost is None or price is None: return None
-    floor = priced_floor(usage, price, bool(r["text"] or r["calls"]), bool(r["thinking"] or r["reasoning"]))
+    floor = priced_floor(usage, price)
     if floor is None: return None
     if (r["text"] or r["calls"] or r["thinking"] or r["reasoning"]) and usage["completion_tokens"] < 1: return None
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
@@ -2242,21 +2224,49 @@ def prices_of(listing, tags):
     return cheapest, dearest
 
 
+BODY_KEYS = {"model", "messages", "stream", "provider", "usage", "reasoning", "max_tokens", "tools", "tool_choice"}
+MESSAGE_KEYS = {"role", "content", "tool_calls", "reasoning_details", "tool_call_id"}
+
+
+def text_body(body):
+    """The max_tokens of a request's JSON (body, as sent) that asks only for what call_most counts, or ValueError. The
+    body is read as JSON with each name given once at any depth, and with no NaN or Infinity (#5614 A4, N2 of Gemini 4
+    Neon). It is an object with only the keys of BODY_KEYS: no second choice (n), no other cap on the output than
+    max_tokens (max_completion_tokens), no plugin, modality or other option that a price this program does not count
+    could bill, such as web search, images or audio (#5614 A2, N2 of GPT-6.1 Terra); max_tokens is a count of tokens;
+    the model's name has no variant (a ":" such as ":online", which adds a web search); the reasoning gives only its
+    effort; each message has only the keys of MESSAGE_KEYS and text, or no content, never a list of parts, which could
+    hold an image, a file or audio; each tool is a function."""
+    sent = json.loads(body, parse_constant=not_json, object_pairs_hook=unique_names) if isinstance(body, str) else None
+    if not isinstance(sent, dict): raise ValueError("the body is not a JSON object")
+    odd = sorted(set(sent) - BODY_KEYS)
+    if odd: raise ValueError(f"the body asks for what the bound does not count: {', '.join(odd)[:200]}")
+    max_tokens = sent.get("max_tokens")
+    if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("the body gives no max_tokens as a count of tokens")
+    if not (isinstance(sent.get("model"), str) and ":" not in sent["model"]): raise ValueError("the body's model is not a name with no variant")
+    if "reasoning" in sent and not (isinstance(sent["reasoning"], dict) and set(sent["reasoning"]) <= {"effort"}):
+        raise ValueError("the body's reasoning gives more than its effort")
+    messages = sent.get("messages")
+    if not (isinstance(messages, list) and all(isinstance(m, dict) and set(m) <= MESSAGE_KEYS and (m.get("content") is None or isinstance(m["content"], str))
+                                               for m in messages)):
+        raise ValueError("the body's messages are not text only")
+    tools = sent.get("tools", [])
+    if not (isinstance(tools, list) and all(isinstance(t, dict) and t.get("type") == "function" for t in tools)):
+        raise ValueError("the body's tools are not functions only")
+    return max_tokens
+
+
 def call_most(body, carried, dearest):
     """The most one call can cost, before it is sent, at the dearest prices (prices_of). body: the request's JSON, as
-    sent, an object that gives max_tokens, a count of tokens, and asks for one choice only (n absent or 1): the bound
-    reads both from the body itself, so it cannot be given another max_tokens than the one sent, and a body that asks
-    for more choices, each billed, is refused (#5613 A3, N3 of GPT-6.1 Terra). Its input tokens are bounded by its bytes: a tokenizer gives at most one token per byte of the text, and the
+    sent, which must be a body of text only, as text_body checks: the bound reads max_tokens from the body itself, so it
+    cannot be given another max_tokens than the one sent (#5613 A3, N3 of GPT-6.1 Terra). Its input tokens are bounded by its bytes: a tokenizer gives at most one token per byte of the text, and the
     JSON around each message and tool is more bytes than the tokens a chat template adds around it. carried: the tokens
     of reasoning sent back to the model that the body's bytes do not hold (a block of reasoning sent back encrypted is
     read by the provider as the reasoning it encrypts), for which the run counts, for each reply sent back, the output
     tokens that reply said it used, when its cost held against its tokens, or max_tokens (carried_most). The output is bounded by
     max_tokens, which caps the reasoning too, and the request by its own price."""
     if not whole_count(carried): raise ValueError("carried is a count of tokens")
-    sent = json.loads(body) if isinstance(body, str) else None
-    max_tokens = sent.get("max_tokens") if isinstance(sent, dict) else None
-    if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("the body gives no max_tokens as a count of tokens")
-    if sent.get("n", 1) != 1 or type(sent.get("n", 1)) is not int: raise ValueError("the body asks for more than one choice")
+    max_tokens = text_body(body)
     return (len(body.encode("utf-8")) + carried) * dearest["input"] + max_tokens * dearest["output"] + dearest["request"]
 
 
@@ -2274,10 +2284,13 @@ def carried_most(r, max_tokens, price):
     (#5612 A3, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon), and a reply that brings a block of reasoning while it says
     it used no reasoning token (completion_tokens_details.reasoning_tokens 0), whose output tokens cannot be taken to
     hold that block (#5612 A3, as GPT-6.1 Terra kept it open). max_tokens must be a count of tokens (#5612 A4). A reply
-    that says it used more output tokens than max_tokens, whether its cost is known or not, raises Overran (#5613 A2)."""
+    that says it used more output tokens, or more reasoning tokens, than max_tokens, whether its cost is known or not,
+    raises Overran (#5613 A2; #5614 A3, N1 of Gemini 4 Neon)."""
     if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("max_tokens is a count of tokens")
-    out = (r.get("usage") or {}).get("completion_tokens")
-    if whole_count(out) and out > max_tokens: raise Overran(f"the reply says it used {out} output tokens, more than the call's max_tokens {max_tokens}")
+    usage = r.get("usage") or {}
+    od = usage.get("completion_tokens_details")
+    for what, n in (("output", usage.get("completion_tokens")), ("reasoning", od.get("reasoning_tokens") if isinstance(od, dict) else None)):
+        if whole_count(n) and n > max_tokens: raise Overran(f"the reply says it used {n} {what} tokens, more than the call's max_tokens {max_tokens}")
     if known_cost(r, price) is None: return max_tokens
     usage = r["usage"]
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")

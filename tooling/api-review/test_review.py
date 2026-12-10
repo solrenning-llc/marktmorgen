@@ -2237,7 +2237,7 @@ class Kept(real_popen):
     def __init__(self, *a, **k): super().__init__(*a, **k); children.append(self)
 review.subprocess.Popen = Kept
 def call(url, end=5.0, body=b"{}"):
-    return review.open_call(url, {"Content-Type": "application/json"}, body, end=time_.monotonic() + end, proxies={})
+    return review.open_call(url, {"Content-Type": "application/json"}, body, end=time_.monotonic() + end, proxies={}, ending_failures=[])
 def opened_whole(body):
     url, got = serve(sends(OK))
     reply = call(url, body=body)
@@ -2291,7 +2291,7 @@ check("a call that reaches no server is Transient, and its child has ended", ope
 def past(end):
     url, got = serve(sends(OK))
     before = len(children)
-    try: review.open_call(url, {}, b"{}", end=end, proxies={}); out = "opened"
+    try: review.open_call(url, {}, b"{}", end=end, proxies={}, ending_failures=[]); out = "opened"
     except Exception as e: out = type(e).__name__
     time_.sleep(0.3)
     return out, len(children) - before, got
@@ -2299,7 +2299,7 @@ check("a call whose end has already passed, 0 included, fails at once as a Timeo
       (past(time_.monotonic() - 1), past(0.0)), (("TimeoutError", 0, []),) * 2)
 def bad_end(end):
     before = len(children)
-    try: review.open_call("http://127.0.0.1:9/", {}, b"{}", end=end, proxies={}); out = "opened"
+    try: review.open_call("http://127.0.0.1:9/", {}, b"{}", end=end, proxies={}, ending_failures=[]); out = "opened"
     except Exception as e: out = f"{type(e).__name__}: {e}"
     return out, len(children) - before
 check("a call whose end is NaN, or is not a number, fails at once as a ValueError, with no child (#5593 N1)",
@@ -2366,7 +2366,7 @@ def kept_past_end():
     """A reply whose body had already arrived with its headers, read only after the call's end."""
     proc = subprocess_.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], stdin=subprocess_.PIPE,
                              stdout=subprocess_.PIPE)
-    reply = review.Call(proc, time_.monotonic() - 0.01, COST, {"status": 200, "reason": "OK", "headers": []})
+    reply = review.Call(proc, time_.monotonic() - 0.01, COST, {"status": 200, "reason": "OK", "headers": []}, [])
     return outcome(reply), proc.returncode is not None
 check("a reply read after its call's end is never taken as whole, its [DONE] included, but keeps the ID and the cost"
       " that had arrived, and its child has ended (#5589 A1, #5591 A2)", kept_past_end(), ((LATE_CUT, "g1", 0.25), True))
@@ -2376,7 +2376,7 @@ def late_error_event():
     body = (b'data: {"id":"g1","usage":{"cost":0.25},"error":{"code":400,"message":"bad"}}\n\ndata: [DONE]\n\n')
     proc = subprocess_.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], stdin=subprocess_.PIPE,
                              stdout=subprocess_.PIPE)
-    reply = review.Call(proc, time_.monotonic() - 0.01, body, {"status": 200, "reason": "OK", "headers": []})
+    reply = review.Call(proc, time_.monotonic() - 0.01, body, {"status": 200, "reason": "OK", "headers": []}, [])
     try: review.parse_stream(reply); out = "complete"
     except review.Permanent as e: out = ("Permanent", e.partial["gen"], e.partial["usage"].get("cost"))
     except Exception as e: out = type(e).__name__
@@ -2422,11 +2422,11 @@ def paused_after_wait(reading):
     review.time = Clock()
     try:
         if reading:
-            reply = review.open_call(url, {}, b"{}", end=end, proxies={})
+            reply = review.open_call(url, {}, b"{}", end=end, proxies={}, ending_failures=[])
             review.select.poll = Slow
         else:
             review.select.poll = Slow
-            reply = review.open_call(url, {}, b"{}", end=end, proxies={})
+            reply = review.open_call(url, {}, b"{}", end=end, proxies={}, ending_failures=[])
             review.select.poll = real_poll
         opened = (reply.late, children[-1].returncode is not None) if not reading else (False, False)
         out = outcome(reply)
@@ -2482,7 +2482,7 @@ def head_in_parts():
     review.CHILD = [sys.executable, "-I", "-c", code]
     review.select.poll, review.time, review.os = Once, Clock(), Os()
     try:
-        try: reply = review.open_call("http://127.0.0.1:9/", {}, b"{}", end=real_time.monotonic() + 30, proxies={})
+        try: reply = review.open_call("http://127.0.0.1:9/", {}, b"{}", end=real_time.monotonic() + 30, proxies={}, ending_failures=[])
         except Exception as e: return type(e).__name__, reads[:1], synced, children[-1].returncode is not None
         review.select.poll, review.os = real_poll, os
         out = reply.late, outcome(reply)
@@ -2509,7 +2509,7 @@ def odd_child(code):
     real = review.CHILD
     review.CHILD = [sys.executable, "-I", "-c", "import sys; sys.stdin.buffer.read(); " + code]
     try:
-        try: review.open_call("http://127.0.0.1:9/", {}, b"{}", end=time_.monotonic() + 5, proxies={}); out = "opened"
+        try: review.open_call("http://127.0.0.1:9/", {}, b"{}", end=time_.monotonic() + 5, proxies={}, ending_failures=[]); out = "opened"
         except review.Transient as e: out = str(e)
     finally: review.CHILD = real
     return out
@@ -2546,7 +2546,7 @@ def replied(answer, body={"model": "m", "stream": True}):
     url, got = serve(sends(answer))
     before = len(children)
     try:
-        reply = review.open_reply(body, end=time_.monotonic() + 5, url=url, proxies={})
+        reply = review.open_reply(body, end=time_.monotonic() + 5, url=url, proxies={}, ending_failures=[])
         r = review.parse_stream(reply); out = ("complete", r["text"])
     except (review.Permanent, review.Transient) as e: out = (type(e).__name__, str(e))
     except Exception as e: out = (type(e).__name__, None)
@@ -2567,7 +2567,7 @@ def long_error():
     """An error whose body is long and never ends: only ERROR_BYTES of it are read, and the child is ended."""
     url, _ = serve(drips(b"HTTP/1.1 400 Bad\r\nContent-Length: 100000\r\n\r\n" + b"e" * 700))
     before, start = len(children), time_.monotonic()
-    try: review.open_reply({}, end=start + 5, url=url, proxies={}); out = "returned"
+    try: review.open_reply({}, end=start + 5, url=url, proxies={}, ending_failures=[]); out = "returned"
     except review.Permanent as e: out = str(e)
     return out, time_.monotonic() - start < 2, new_child(before)
 check("of an error's own body only ERROR_BYTES are read, at once, and the reply is closed (#5589 A6)", long_error(),
@@ -2576,7 +2576,7 @@ def cut_error():
     """An error whose body breaks off: the status is still the error's."""
     url, _ = serve(sends(b"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\nzz"))
     before = len(children)
-    try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+    try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}, ending_failures=[]); out = "returned"
     except review.Permanent as e: out = str(e)
     return out, new_child(before)
 check("an error whose body cannot be read keeps its status, and its child has ended (#5589 A6)", cut_error(),
@@ -2589,7 +2589,7 @@ def close_fails():
         real(self); raise OSError("the reply could not be closed")
     review.Call.close, before = failing, len(children)
     try:
-        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}, ending_failures=[]); out = "returned"
         except review.Permanent as e: out = str(e)
         except Exception as e: out = type(e).__name__
     finally: review.Call.close = real
@@ -2610,7 +2610,7 @@ def unsent(body, end=None, limit=None, jump=None):
     if jump is not None: review.time = Clock()
     before = len(children)
     try:
-        try: review.open_reply(body, end=end, url="http://127.0.0.1:9/", proxies={}); out = "returned"
+        try: review.open_reply(body, end=end, url="http://127.0.0.1:9/", proxies={}, ending_failures=[]); out = "returned"
         except Exception as e: out = f"{type(e).__name__}: {e}"
     finally: review.MAX_CALL_BYTES, review.time = real_max, real_time
     return out, len(children) == before
@@ -2629,7 +2629,7 @@ def close_fails_first():
     def failing(self): raise OSError("the reply could not be closed")
     review.Call.close, before = failing, len(children)
     try:
-        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}, ending_failures=[]); out = "returned"
         except review.Permanent as e: out = str(e)
         except Exception as e: out = type(e).__name__
     finally: review.Call.close = real
@@ -2643,7 +2643,7 @@ def never_closes():
     def failing(proc): raise OSError("no end")
     review.end_child, before = failing, len(children)
     try:
-        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}, ending_failures=[]); out = "returned"
         except review.Permanent as e: out = str(e)
         except Exception as e: out = type(e).__name__
     finally:
@@ -2705,7 +2705,7 @@ def read_interrupted():
     def failing(self): raise OSError("the reply could not be closed")
     review.Call.read1, review.Call.close, before = interrupted, failing, len(children)
     try:
-        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}, ending_failures=[]); out = "returned"
         except KeyboardInterrupt: out = "KeyboardInterrupt"
         except Exception as e: out = type(e).__name__
     finally: review.Call.read1, review.Call.close = real_read, real_close
@@ -2722,7 +2722,7 @@ def close_interrupted():
     def interrupted(self): raise KeyboardInterrupt()
     review.Call.close, before = interrupted, len(children)
     try:
-        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); out = "returned"
+        try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}, ending_failures=[]); out = "returned"
         except KeyboardInterrupt: out = "KeyboardInterrupt"
         except Exception as e: out = type(e).__name__
     finally: review.Call.close = real
@@ -2735,7 +2735,7 @@ def refusal(body, code=429, reason=b"Busy", answer=None):
     """A refusal of the API with its own body: the error's kind, its status, and what its partial says of the model
     (error_trace): the ID, the cost, and whether the call may have reached it."""
     url, _ = serve(answer or sends(status(code, reason, body)))
-    try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}); return "returned"
+    try: review.open_reply({}, end=time_.monotonic() + 5, url=url, proxies={}, ending_failures=[]); return "returned"
     except (review.Permanent, review.Transient) as e:
         p = e.partial
         return (type(e).__name__, e.status, p["gen"], p["usage"].get("cost"), p["reached"])
@@ -3062,13 +3062,13 @@ def parse_stream(real):
 check("an interruption before the reply is read, its child already ended, still lets go of the child's output (N3 of"
       " Gemini 4 Neon's conference on #5600)", turn_with(parse_stream, [TEXT_COST]), ("KeyboardInterrupt", [INTERRUPTED], True))
 def open_reply(real):
-    def interrupted_before_sending(body, end=None, url=None, proxies=None, own=None): raise KeyboardInterrupt()
+    def interrupted_before_sending(body, end=None, url=None, proxies=None, own=None, ending_failures=None): raise KeyboardInterrupt()
     return interrupted_before_sending
 check("an interruption as the attempt is sent leaves it in the record as interrupted, its cost unknown",
       turn_with(open_reply, [TEXT_COST])[:2], ("KeyboardInterrupt", [INTERRUPTED]))
 def open_reply(real):
-    def returned_then_interrupted(body, end=None, url=None, proxies=None, own=None):
-        real(body, end=end, url=url, proxies=proxies, own=own); raise KeyboardInterrupt()
+    def returned_then_interrupted(body, end=None, url=None, proxies=None, own=None, ending_failures=None):
+        real(body, end=end, url=url, proxies=proxies, own=own, ending_failures=ending_failures); raise KeyboardInterrupt()
     return returned_then_interrupted
 check("an interruption after the reply was returned, before it was read, ends its child, whose server keeps the reply"
       " open, and lets go of its output: the attempt is recorded as interrupted (#5610 A2 of GPT-6.1 Terra)",
@@ -3686,7 +3686,7 @@ check("the child sends a GET with no body when its call says so, and refuses a m
 def open_or_error(*args, **kw):
     """open_call's reply closed, or its error, and how many children it started."""
     before = len(children)
-    try: review.open_call(*args, **kw).close(); out = "opened"
+    try: review.open_call(*args, ending_failures=[], **kw).close(); out = "opened"
     except (ValueError, review.Transient, review.Permanent, TimeoutError) as e: out = f"{type(e).__name__}: {e}"
     return out, len(children) - before
 check("open_call refuses a method other than POST and GET, and a GET with a body, before any child is started (#5622 A3 of"
@@ -3697,7 +3697,7 @@ def opened_get():
     """open_call with method "GET" and no body, against a local server: the request line and Content-Length the server
     got, whether the body it got was empty, the reply read through read1, and the child's exit code once it is closed."""
     url, got = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"))
-    reply = review.open_call(url, {"Accept": "application/json"}, b"", end=time_.monotonic() + 5.0, proxies={}, method="GET")
+    reply = review.open_call(url, {"Accept": "application/json"}, b"", end=time_.monotonic() + 5.0, proxies={}, method="GET", ending_failures=[])
     read = b""
     while chunk := reply.read1(): read += chunk
     reply.close()
@@ -3707,6 +3707,511 @@ def opened_get():
 check("open_call with method \"GET\" and an empty body has its child send a GET with no body, and its reply is read"
       " through read1, the child ending with code 0 (#5623 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
       opened_get(), (200, b"GET / HTTP/1.1", False, True, b"{}", 0))
+# A failure to end a call's child goes in the call's own list (ending_failures), never on an error: the error the call
+# ends with stays the one raised, with its call ID and its cost, and the attempt's record says each failure once.
+def got_or_raised(f):
+    """What f gives, or the error it raised, written out, its message too when it can be: a check of something that must
+    not raise never stops the suite."""
+    try: return f()
+    except BaseException as e:
+        try: return f"raised {type(e).__name__}: {e}"
+        except BaseException: return f"raised {type(e).__name__}"
+def raised_inside(where, error, end_fails, end=None, answer=None):
+    """A GET by open_call, its reply read with read1 to its end, with error raised in where, while the call waits
+    ("open_call": for the reply's headers; "read1": for its body, once the reply was returned), or none, with error None,
+    the call's end (end seconds from now) passing while it waits, and end_child raising, at each of its calls, the next
+    error of end_fails (then ending the child): what was raised and the call's list of failures to end its child. With
+    answer, a POST by open_reply to a server giving answer. The child, given to own, is ended here, as the caller that
+    holds own ends it."""
+    url, _ = serve(answer or drips(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"a\":", then=None))
+    real_wait, real_init, real_end, armed, calls, own, ending = review.wait_on, review.Call.__init__, review.end_child, [where == "open_call" and error is not None], [], [], []
+    def wait(fd, end, write=False):
+        if armed[0] and not write:
+            armed[0] = False
+            raise error
+        return real_wait(fd, end, write)
+    def init(self, *a, **k):
+        real_init(self, *a, **k)
+        if where == "read1" and error is not None: armed[0] = True
+    def failing(proc):
+        calls.append(proc)
+        if len(calls) <= len(end_fails): raise end_fails[len(calls) - 1]
+        real_end(proc)
+    review.wait_on, review.Call.__init__, review.end_child = wait, init, failing
+    try:
+        if answer:
+            review.open_reply({"model": "m"}, end=time_.monotonic() + 5.0, url=url, proxies={}, own=own, ending_failures=ending)
+            out = "returned"
+        else:
+            reply = review.open_call(url, {"Accept": "application/json"}, b"", end=time_.monotonic() + (5.0 if end is None else end),
+                                     proxies={}, own=own, method="GET", ending_failures=ending)
+            while reply.read1(): pass
+            out = "read"
+    except BaseException as e: out = f"{type(e).__name__}: {e}" if answer else type(e).__name__
+    finally: review.wait_on, review.Call.__init__, review.end_child = real_wait, real_init, real_end
+    for proc in own: real_end(proc)
+    return out, ending
+UNENDED = "the call's child could not be ended (OSError: cannot end)"
+check("an error raised in open_call or in a reply's read1, while the call waits, an interruption too, stays the error"
+      " raised when ending the child there fails, and so does the TimeoutError of a call whose end passed while it read the"
+      " body (go_late): the failure is put in the call's list of failures to end its child, never raised in its place;"
+      " an interruption while ending there takes the place of an ordinary error, and is put in that list when the error"
+      " in hand is an interruption (#5624 A2 of GPT-6.1 Terra, A3 of Gemini 4 Neon)",
+      [raised_inside("open_call", e, [OSError("cannot end")])
+       for e in (KeyboardInterrupt(), SystemExit(3), review.Transient("cut"), TimeoutError("late"))]
+      + [raised_inside("read1", e, [OSError("cannot end")]) for e in (KeyboardInterrupt(), SystemExit(3), review.Transient("cut"))]
+      + [raised_inside("read1", None, [OSError("cannot end")], end=1.0),
+         raised_inside("open_call", review.Transient("cut"), [KeyboardInterrupt()]),
+         raised_inside("read1", KeyboardInterrupt(), [KeyboardInterrupt()])],
+      [("KeyboardInterrupt", [UNENDED]), ("SystemExit", [UNENDED]), ("Transient", [UNENDED]), ("TimeoutError", [UNENDED])] * 2
+      + [("KeyboardInterrupt", []), ("KeyboardInterrupt", ["the ending of the call's child was interrupted (KeyboardInterrupt: )"])])
+check("the failure to end the child as the body of a status other than 2xx failed to be read is in the call's list, and"
+      " the status's error is still raised (#5636 achado 1 of Gemini 4 Neon)",
+      raised_inside("read1", OSError("cut"), [OSError("cannot end")],
+                    answer=drips(b"HTTP/1.1 500 Server Error\r\nContent-Length: 100\r\n\r\nx", then=None)),
+      ("Transient: HTTP 500: (the body of the error could not be read)", [UNENDED]))
+def without_list():
+    """open_call and open_reply called without a list of failures to end the child: what each raised, and how many
+    children were started."""
+    before = len(children)
+    return (got_or_raised(lambda: review.open_call("http://127.0.0.1:9/", {}, b"{}", proxies={})).split(":")[0],
+            got_or_raised(lambda: review.open_reply({}, url="http://127.0.0.1:9/", proxies={})).split(":")[0],
+            len(children) - before)
+check("a call made without a list of failures to end its child is refused before any child is started, so no failure"
+      " can be dropped", without_list(), ("raised TypeError", "raised TypeError", 0))
+def turn_unended(error):
+    """A turn whose first attempt fails while it waits for the reply's headers (error raised there) and whose child
+    cannot be ended (end_child failing first with OSError("first"), then always with PermissionError("again")): what the
+    turn raised, the outcomes recorded, and how many children were started. The children are ended here."""
+    url, _ = serve_many([drips(b"", then=None), TEXT_COST])
+    real_wait, real_end, armed, before, attempts, calls = review.wait_on, review.end_child, [True], len(children), [], []
+    def wait(fd, end, write=False):
+        if armed[0] and not write:
+            armed[0] = False
+            raise error
+        return real_wait(fd, end, write)
+    def failing(proc):
+        calls.append(proc)
+        raise OSError("first") if len(calls) == 1 else PermissionError("again")
+    review.wait_on, review.end_child = wait, failing
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
+    except BaseException as e: out = f"{type(e).__name__}: {e}"
+    finally: review.wait_on, review.end_child = real_wait, real_end
+    for proc in children[before:]: real_end(proc)
+    return out, [a["outcome"] for a in attempts], len(children) - before
+FIRST = "Transient: cut (the call's child could not be ended (OSError: first))"
+check("a turn whose child cannot be ended, tried twice, stops (ChildLeft) once the attempt is in the record: no other"
+      " attempt is sent while that child may still run (#5624 N2 of GPT-6.1 Terra); the record and ChildLeft say how the"
+      " attempt ended with each failure to end the child within the call, so the first failure is kept with the last"
+      " (#5624 A4 of GPT-6.1 Terra); an interruption leaves as itself, never as ChildLeft, its record saying"
+      " \"interrupted\" and those failures",
+      [turn_unended(review.Transient("cut")), turn_unended(KeyboardInterrupt())],
+      [(f"ChildLeft: the attempt's child could not be ended (PermissionError: again), after {FIRST}", [FIRST], 1),
+       ("KeyboardInterrupt: ", ["interrupted (the call's child could not be ended (OSError: first))"], 1)])
+# the steps of the ending at the call's end, as the list says them, written here so a review.py without them fails
+# these checks rather than the file
+LATE_KILL = "killing the call's child at the call's end, or waiting for it, failed"
+LATE_READ = "what the call's child had written could not all be read"
+class Unwritable(Exception):
+    """An error whose own message cannot be written."""
+    def __str__(self): raise ValueError("no text")
+def cut_message(items):
+    """The message of the cut parse_stream raises over items read as one reply."""
+    try: review.parse_stream(Lines(items)); return "read"
+    except review.Transient as e: return str(e)
+def ended_with(error):
+    """The list end_under fills when ending the child fails with error, while a Transient is in hand."""
+    real_end, ending = review.end_child, []
+    def failing(proc): raise error
+    review.end_child = failing
+    try: review.end_under(None, review.Transient("cut"), ending)
+    finally: review.end_child = real_end
+    return ending
+check("an error whose own message cannot be written is said by its type and that its message could not be written, so"
+      " writing it never raises in place of what was being said: by told, in the list of failures to end the child, in"
+      " the attempt's record and in the cut a read's error becomes (#5624 N7 of GPT-6.1 Terra, #5626 achado 1 of GPT-6.1"
+      " Terra)",
+      [got_or_raised(lambda: review.told(Unwritable())), got_or_raised(lambda: ended_with(Unwritable())),
+       got_or_raised(lambda: review.attempt_of(None, Unwritable())["outcome"]),
+       got_or_raised(lambda: cut_message([b'data: {"id":"g1"', Unwritable()]))],
+      ["Unwritable: (its message could not be written)", ["the call's child could not be ended (Unwritable: (its message could not be written))"],
+       "Unwritable: (its message could not be written)", "the reply could not be read: Unwritable: (its message could not be written)"])
+class SlicedAlike(str):
+    """A message, a subclass of str, whose own slicing gives itself back and whose formatting raises."""
+    def __getitem__(self, key): return self
+    def __format__(self, spec): raise ValueError("no format")
+class SlicedError(Exception):
+    """An error whose message is a SlicedAlike."""
+    def __str__(self): return SlicedAlike("a sliced message")
+check("an error whose message is a subclass of str with its own slicing and formatting is said by str's own, as the"
+      " text it holds, so writing it never raises in place of what was being said (#5641 achado of Gemini 4 Neon)",
+      [got_or_raised(lambda: review.told(SlicedError())), got_or_raised(lambda: review.told(SlicedError(), 3)),
+       got_or_raised(lambda: ended_with(SlicedError()))],
+      ["SlicedError: a sliced message", "SlicedError: a s", ["the call's child could not be ended (SlicedError: a sliced message)"]])
+def ended_twice(*errors):
+    """The list end_under fills when ending the child fails with each of errors in turn, on the same call."""
+    real_end, ending, left = review.end_child, [], list(errors)
+    def failing(proc): raise left.pop(0)
+    review.end_child = failing
+    try:
+        for _ in errors: review.end_under(None, review.Transient("cut"), ending)
+    finally: review.end_child = real_end
+    return ending
+check("each failure to end the child is put in the list as valid Unicode that reads back as it was, each backslash"
+      " doubled and half of a character written as its escape: a half of a character and its escape written out, in"
+      " either order, are both put and never said alike, and the same failure twice is put once (#5636 LEVE 2 of GPT-6.1"
+      " Terra, #5641 MÍNIMO and A6 of GPT-6.1 Terra)",
+      [got_or_raised(lambda: ended_twice(OSError("x \udcff"), OSError("x \\udcff"))),
+       got_or_raised(lambda: ended_twice(OSError("x \\udcff"), OSError("x \udcff"))),
+       got_or_raised(lambda: ended_twice(OSError("c:\\dir \udcff"), OSError("c:\\dir \udcff")))],
+      [["the call's child could not be ended (OSError: x \\udcff)", "the call's child could not be ended (OSError: x \\\\udcff)"],
+       ["the call's child could not be ended (OSError: x \\\\udcff)", "the call's child could not be ended (OSError: x \\udcff)"],
+       ["the call's child could not be ended (OSError: c:\\\\dir \\udcff)"]])
+class SaysException(KeyboardInterrupt):
+    """An interruption that says, by its __class__, that it is an ordinary error (an Exception)."""
+    @property
+    def __class__(self): return Exception
+class AskedInterrupt(KeyboardInterrupt):
+    """An interruption that raises an ordinary error when asked what it is (its __class__)."""
+    @property
+    def __class__(self): raise RuntimeError("asked what the interruption is")
+def interrupted_ending(kind):
+    """end_under on an interruption of kind, with ending the child interrupted: what it raised, if anything, and the list
+    of failures to end the child then."""
+    real_end, ending = review.end_child, []
+    def interrupted(proc): raise KeyboardInterrupt
+    review.end_child = interrupted
+    try: return got_or_raised(lambda: review.end_under(None, kind(), ending)), ending
+    finally: review.end_child = real_end
+check("end_under tells an interruption in hand from an ordinary error by its type, never by a __class__ it overrides: an"
+      " interruption that says it is an Exception, or raises when asked, is still the one in hand, with the"
+      " interruption of the ending put in the list (#5648 A3 of Gemini 4 Neon)",
+      [interrupted_ending(SaysException), interrupted_ending(AskedInterrupt)],
+      [(None, ["the ending of the call's child was interrupted (KeyboardInterrupt: )"])] * 2)
+def late_unended():
+    """A reply read past its call's end, its [DONE] included, whose child cannot be ended there (end_child failing
+    once): how parse_stream ends on it, and the call's list of failures to end the child."""
+    proc = subprocess_.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], stdin=subprocess_.PIPE,
+                             stdout=subprocess_.PIPE)
+    real_end, ending, calls = review.end_child, [], []
+    def failing(p):
+        calls.append(p)
+        if len(calls) == 1: raise OSError("cannot end")
+        real_end(p)
+    review.end_child = failing
+    try: out = outcome(review.Call(proc, time_.monotonic() - 0.01, COST, {"status": 200, "reason": "OK", "headers": []}, ending))
+    finally: review.end_child = real_end
+    real_end(proc)
+    return out, ending
+check("the failure to end a late reply's child (Call.go_late) is in the call's list, and the reading still ends with its"
+      " cut after a late [DONE], with the ID and the cost (#5624 N4 of GPT-6.1 Terra)",
+      late_unended(), ((LATE_CUT, "g1", 0.25), [UNENDED]))
+def unkillable(where, refusals=None, read_fails=False):
+    """A call at whose end, 1 second from now, the ending of its child fails, its child one that never ends by itself
+    (so the call's end, not the child's own end at it, is what the parent meets): where "headers", while it waits for
+    the reply's headers, which never come; where "body", while it reads a reply whose headers and a part of its body
+    came, the rest never. Kept.kill raises PermissionError("no kill") each time when refusals is None, and otherwise
+    raises refusals' errors, one per kill, then kills; with read_fails, every read of the child's output after its first
+    kill raises OSError("read failed"). What was read, what was raised and the call's list of failures to end the child.
+    The child is ended here, with kill, os and the child given back."""
+    first = b'{"status": 200, "reason": "OK", "headers": []}\n{"a":' if where == "body" else b""
+    code = "import sys, time; sys.stdin.buffer.read(); o = sys.stdout.buffer; o.write(%r); o.flush(); time.sleep(30)" % (first,)
+    left, killed, real_os, real_child, ending = list(refusals or ()), [], review.os, review.CHILD, []
+    def kill(self):
+        if refusals is None: raise PermissionError("no kill")
+        if left: raise left.pop(0)
+        killed.append(self); real_popen.kill(self)
+    class Os:
+        """review's os module: a read fails once a child was killed, with read_fails."""
+        def __getattr__(self, name): return getattr(real_os, name)
+        def read(self, fd, n):
+            if read_fails and killed: raise OSError("read failed")
+            return real_os.read(fd, n)
+    before, got = len(children), bytearray()
+    Kept.kill, review.os, review.CHILD = kill, Os(), [sys.executable, "-I", "-c", code]
+    try:
+        reply = review.open_call("http://127.0.0.1:9/", {"Accept": "application/json"}, b"", end=time_.monotonic() + 1.0,
+                                 proxies={}, method="GET", ending_failures=ending)
+        while chunk := reply.read1(): got += chunk
+        out = "read"
+    except BaseException as e: out = type(e).__name__
+    finally: del Kept.kill; review.os, review.CHILD = real_os, real_child
+    for proc in children[before:]: review.end_child(proc)
+    return bytes(got), out, ending
+KILL_REFUSED = f"{LATE_KILL} (PermissionError: no kill)"
+NO_KILL = "the call's child could not be ended (PermissionError: no kill)"
+check("a call whose child cannot be killed at its end keeps its TimeoutError, while it waits for the headers and while"
+      " it reads the body, what had come still read, and each failure is put once, with its step, in the call's list,"
+      " never raised in its place (#5626 achados 1 and 2 of Gemini 4 Neon, N5 of GPT-6.1 Terra)",
+      [unkillable("headers"), unkillable("body")],
+      [(b"", "TimeoutError", [KILL_REFUSED, NO_KILL]), (b'{"a":', "TimeoutError", [KILL_REFUSED, NO_KILL])])
+check("the first failure to kill a call's child at its end is put in the list, with its step, also when the ending"
+      " tried again then ends it, and a later failure is put apart from it (#5626 N5 of GPT-6.1 Terra)",
+      [unkillable("headers", [PermissionError("first")]), unkillable("body", [PermissionError("first")]),
+       unkillable("body", [PermissionError("first"), PermissionError("last")])],
+      [(b"", "TimeoutError", [f"{LATE_KILL} (PermissionError: first)"]),
+       (b'{"a":', "TimeoutError", [f"{LATE_KILL} (PermissionError: first)"]),
+       (b'{"a":', "TimeoutError", [f"{LATE_KILL} (PermissionError: first)",
+                                   "the call's child could not be ended (PermissionError: last)"])])
+READ_CUT = f"{LATE_READ} (OSError: read failed)"
+check("a failure to read what a call's child wrote, once it was killed at the call's end, is put as a failure to read,"
+      " never as one to end the child, which was ended, while the call waits for its headers and while it reads the body"
+      " (#5626 N6 of GPT-6.1 Terra)",
+      [unkillable("headers", [], True), unkillable("body", [], True)],
+      [(b"", "TimeoutError", [READ_CUT]), (b'{"a":', "TimeoutError", [READ_CUT])])
+def head_then_read_fails(head=b'{"status": 200, "reason": "OK", "headers": []}\n', how="stream"):
+    """A child that writes head, the reply's headers whole by default, and its cost, then waits; the parent's wait for
+    the headers ends at the call's end, 1 second from now, before reading them (wait_on), the child is killed, and its
+    output is read once, then the next read fails (os.read), and the ones after it are read (the child gone, they find
+    its end, so the reply's ending later fails nothing itself): how parse_stream ends on the reply, and the call's list
+    of failures to end the child; with how "reply", the call is made by open_reply, and what it raised is given. The
+    child is ended here."""
+    code = "import sys, time; sys.stdin.buffer.read(); o = sys.stdout.buffer; o.write(%r); o.flush(); time.sleep(30)" % (head + COST,)
+    real_child, real_wait, real_os, reads, ending = review.CHILD, review.wait_on, review.os, [0], []
+    end = time_.monotonic() + 1.0
+    def waited(fd, until, write=False):
+        if write: return real_wait(fd, until, write)
+        while time_.monotonic() < end: time_.sleep(0.01)
+        raise TimeoutError("the call passed its deadline")
+    class Os:
+        """review's os module: the second read of the child's output fails, and the others are read."""
+        def __getattr__(self, name): return getattr(real_os, name)
+        def read(self, fd, n):
+            reads[0] += 1
+            if reads[0] == 2: raise OSError("read failed")
+            return real_os.read(fd, n)
+    before = len(children)
+    review.CHILD, review.wait_on, review.os = [sys.executable, "-I", "-c", code], waited, Os()
+    try:
+        if how == "reply":
+            try: review.open_reply({"model": "m"}, end=end, url="http://127.0.0.1:9/", proxies={}, ending_failures=ending); out = "returned"
+            except BaseException as e: out = f"{type(e).__name__}: {e}"
+        else:
+            reply = review.open_call("http://127.0.0.1:9/", {}, b"{}", end=end, proxies={}, ending_failures=ending)
+            try: review.parse_stream(reply); out = ("complete", None, None)
+            except review.Transient as e: out = (str(e), e.partial["gen"], e.partial["usage"].get("cost"))
+    except BaseException as e: out = (f"{type(e).__name__}: {e}", None, None)
+    finally: review.CHILD, review.wait_on, review.os = real_child, real_wait, real_os
+    for proc in children[before:]: review.end_child(proc)
+    return out, ending
+check("a reply whose headers came whole by the call's end, though the read of what the child wrote then fails, still"
+      " goes late with its ID and its cost, and the failure to read is in the call's list (#5626 N6 of GPT-6.1 Terra)",
+      head_then_read_fails(), ((LATE_CUT, "g1", 0.25), [READ_CUT]))
+check("the failure to read what the child wrote at the call's end is in the call's list also when an error is raised"
+      " before the reply is given, the child's own error in its first line, and with the error of a status other than"
+      " 2xx (#5626 N10 of GPT-6.1 Terra)",
+      [head_then_read_fails(b'{"error": "no route"}\n'),
+       head_then_read_fails(b'{"status": 500, "reason": "Server Error", "headers": []}\n', "reply")],
+      [(("Transient: the call could not be sent: no route", None, None), [READ_CUT]),
+       ("Transient: HTTP 500: (the body of the error could not be read)", [READ_CUT])])
+class Foreign(Lines):
+    """Lines of a reply that is not a Call, with a field named ending_failures holding what is no failure."""
+    ending_failures = [OSError("not a failure")]
+class SaysCall(Lines):
+    """A reply that is not a Call and says, by its __class__, that it is one."""
+    @property
+    def __class__(self): return review.Call
+class TrapClass(Lines):
+    """A reply that is not a Call and raises when asked what it is (its __class__)."""
+    @property
+    def __class__(self): raise RuntimeError("asked what the reply is")
+def cut_by_kind(kind):
+    """parse_stream over a reply of kind cut after its ID and cost arrived: the cut, its generation ID and its cost."""
+    try: review.parse_stream(kind([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', OSError("cut")])); return "read"
+    except (review.Permanent, review.Transient) as e: return f"{type(e).__name__}: {e}", e.partial["gen"], e.partial["usage"].get("cost")
+    except Exception as e: return f"raised {type(e).__name__}: {e}"
+def status_500(kind):
+    """open_reply over a reply of status 500, of kind, with an empty body: what it raised, and the status it keeps."""
+    class Status500(kind):
+        status, proc = 500, None
+    real_open = review.open_call
+    review.open_call = lambda *a, **k: Status500([])
+    try: review.open_reply({"model": "m"}, url="http://127.0.0.1:9/", proxies={}, ending_failures=[]); return "returned"
+    except Exception as e: return f"{type(e).__name__}: {e}", getattr(e, "status", None)
+    finally: review.open_call = real_open
+check("a reply's fields and class are never read for the failures to end its child: a reply that is not a Call, with a"
+      " field of that name, one that says it is a Call, or one that raises when asked, still has its cut keep the ID and"
+      " the cost that arrived, and its status 500 kept (#5626 N11 of GPT-6.1 Terra, #5648 A1 of GPT-6.1 Terra and"
+      " Gemini 4 Neon)",
+      [cut_by_kind(Foreign), cut_by_kind(SaysCall), cut_by_kind(TrapClass), status_500(SaysCall), status_500(TrapClass)],
+      [("Transient: the reply could not be read: OSError: cut", "g1", 0.25)] * 3 + [("Transient: HTTP 500: ", 500)] * 2)
+class ErasingRead(review.Transient):
+    """A read's error whose own add_note drops what the read had kept (partial) and raises."""
+    def add_note(self, note): self.partial = None; raise ValueError("refused")
+class CastRead(review.Transient):
+    """A read's error whose own add_note keeps the note as plain str, with BaseException's own add_note."""
+    def add_note(self, note): BaseException.add_note(self, str.__str__(note))
+class NotesRaise(OSError):
+    """An error whose __notes__ raises."""
+    @property
+    def __notes__(self): raise ValueError("no notes")
+class NotesRaiseRead(NotesRaise, review.Transient):
+    """A read's error whose __notes__ raises."""
+class Collision:
+    """A key of an error's own dictionary with the hash of "__notes__", whose own __eq__ raises once it is armed."""
+    armed = False
+    def __hash__(self): return hash("__notes__")
+    def __eq__(self, other):
+        if self.armed: raise RuntimeError("a key was compared")
+        return False
+class StrKey(str):
+    """A key that is a subclass of str, hashed as str, whose own __eq__ says it differs from everything."""
+    __hash__ = str.__hash__
+    def __eq__(self, other): return False
+class IterRaising(list):
+    """Notes in a subclass of list whose own iterator raises."""
+    def __iter__(self): raise RuntimeError("notes iterated")
+class ClassRaising(tuple):
+    """Notes, or a note, whose own __class__ raises when asked."""
+    @property
+    def __class__(self): raise RuntimeError("asked what the notes are")
+class ClassRaisingNote(str):
+    """A note whose own __class__ raises when asked."""
+    @property
+    def __class__(self): raise RuntimeError("asked what the note is")
+class CopiedNotes(review.Transient):
+    """A read's error whose own add_note keeps its notes apart, and whose __notes__ gives a copy of them."""
+    def add_note(self, note): vars(self).setdefault("kept_notes", []).append(note)
+    @property
+    def __notes__(self): return list(vars(self).get("kept_notes", []))
+def keyed(*pairs):
+    """A read's error, a Transient, whose own dictionary holds pairs of a key and a value; a Collision key is armed."""
+    error = review.Transient("cut")
+    for key, value in pairs: vars(error)[key] = value
+    for key, _ in pairs:
+        if type(key) is Collision: key.armed = True
+    return error
+class FailedEnd:
+    """A reply whose first read gives an event, and whose second fails to end its child, put in the call's list as
+    Call.read1 puts it (end_under), and then raises error."""
+    def __init__(self, event, error, ending_failures):
+        self.reads, self.event, self.error, self.ending_failures = 0, event, error, ending_failures
+    def read1(self, n):
+        self.reads += 1
+        if self.reads == 1: return self.event
+        real_end = review.end_child
+        def failing(proc): raise OSError("bad\\path")
+        review.end_child = failing
+        try: review.end_under(None, self.error, self.ending_failures)
+        finally: review.end_child = real_end
+        raise self.error
+    def close(self): pass
+def failed_end_turn(event, error):
+    """A turn of call_model whose one attempt reads event and then fails with error, after a failure to end the child:
+    the attempt's call ID, cost seen and output tokens, how many times its outcome says the failure, and what spent
+    counts for it at a worst of US$ 0.25."""
+    real_open, attempts = review.open_reply, []
+    review.open_reply = lambda *a, **k: FailedEnd(event, error, k["ending_failures"])
+    def body(made):
+        if made: raise review.Stopped("stop after the first")
+        return {}
+    try:
+        try: review.call_model(body, attempts, None, sleep=lambda n: None)
+        except review.Stopped: pass
+    finally: review.open_reply = real_open
+    record = attempts[0]
+    return (record["gen"], record["cost_seen"], record["output"],
+            record["outcome"].count(" (the call's child could not be ended (OSError: bad\\\\path))"), review.spent(attempts, [0.25]))
+COSTED = b'data: {"id":"g1","usage":{"cost":25,"completion_tokens":101}}\n\n'
+check("whatever the read's error is, the attempt's record keeps the call ID, the cost and the tokens that arrived, the"
+      " run counts that cost, and the failure to end the child is said once after the error, since the error is never"
+      " given it nor read for it: one whose own add_note drops what the read kept and raises, or keeps a note as plain"
+      " str (#5647 A5 and A6 of GPT-6.1 Terra, their own probes); one whose __notes__ raises; and one whose own"
+      " dictionary holds a key with the hash of \"__notes__\" whose __eq__ raises, a key 0 or (0,), notes under a"
+      " subclass of str that says it differs, a key b\"__notes__\", or notes that are not a list (#5648 A2, A6, A7, A8,"
+      " A11 and A12); notes in a subclass of list whose iterator raises (#5645 A1 and A6 of GPT-6.1 Terra), notes or a"
+      " note whose __class__ raises (#5647 A1 and A4), and an add_note that keeps the notes apart from a __notes__ that"
+      " gives a copy (#5647 A3 of GPT-6.1 Terra)",
+      [got_or_raised(lambda: failed_end_turn(COSTED, error)) for error in
+       (ErasingRead("cut"), CastRead("cut"), NotesRaiseRead("cut"), keyed((Collision(), 1)), keyed((0, 1)), keyed(((0,), 1)),
+        keyed((StrKey("__notes__"), ["a"])), keyed((b"__notes__", 1)), keyed(("__notes__", object())),
+        keyed(("__notes__", IterRaising(["a"]))), keyed(("__notes__", ClassRaising(("a",)))),
+        keyed(("__notes__", [ClassRaisingNote("a")])), CopiedNotes("cut"))],
+      [("g1", 25, 101, 1, 25.0)] * 13)
+def turn_two_failures(errors=None):
+    """A turn whose one attempt reads its reply whole, and whose child then cannot be ended by the turn (end_child
+    failing from the turn's ending on with errors, one each try, by default OSError("first"), then
+    PermissionError("again")): what the turn raised, the outcomes recorded, the failures the record lists (unended,
+    None when it has none) and which of errors is the cause of what was raised (None when none is). The children are
+    ended here."""
+    errors = errors or [OSError("first"), PermissionError("again")]
+    url, _ = serve_many([TEXT_COST])
+    real_end, real_model, before, attempts, calls, armed = review.end_child, review.parse_stream, len(children), [], [], [False]
+    cause = None
+    def failing(proc):
+        if not armed[0]: return real_end(proc)
+        calls.append(proc)
+        raise errors[min(len(calls), len(errors)) - 1]
+    def read(reply):
+        try: return real_model(reply)
+        finally: armed[0] = True
+    review.end_child, review.parse_stream = failing, read
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
+    except Exception as e:
+        out = f"{type(e).__name__}: {e}"
+        cause = next((n for n, x in enumerate(errors) if x is e.__cause__), None)
+    finally: review.end_child, review.parse_stream = real_end, real_model
+    for proc in children[before:]: real_end(proc)
+    return out, [a["outcome"] for a in attempts], [a.get("unended") for a in attempts], cause
+LONG = "x" * 200
+check("a child the turn cannot end, tried twice with two different failures, stops the turn with both said, the first"
+      " before the last, so the first is never hidden by the last, and the last as the cause; the record keeps how the"
+      " attempt ended and lists both; failures told apart by their whole text, also past 200 characters, are both kept"
+      " and said whole, so they are never said alike; the same text twice is said once, the second the cause; two"
+      " different texts (half of a character, and its escape written out) are both said, as valid Unicode that reads"
+      " back as it was, each backslash doubled (#5636 LEVE 1, A1 and N10 of GPT-6.1 Terra; #5641 LEVE and A1 of GPT-6.1"
+      " Terra)",
+      [turn_two_failures(), turn_two_failures([OSError(LONG + "a"), OSError(LONG + "b")]),
+       turn_two_failures([OSError("same"), OSError("same")]),
+       turn_two_failures([OSError(LONG + "\udcff"), OSError(LONG + "\\udcff")])],
+      [("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after reply",
+        ["reply"], [["OSError: first", "PermissionError: again"]], 1),
+       (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}a; then OSError: {LONG}b), after reply",
+        ["reply"], [[f"OSError: {LONG}a", f"OSError: {LONG}b"]], 1),
+       ("ChildLeft: the attempt's child could not be ended (OSError: same), after reply", ["reply"], [["OSError: same"]], 1),
+       (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}\\udcff; then OSError: {LONG}\\\\udcff),"
+        " after reply", ["reply"], [[f"OSError: {LONG}\\udcff", f"OSError: {LONG}\\\\udcff"]], 1)])
+class InterruptingStr(OSError):
+    """An error whose own message, when written, raises an interruption."""
+    def __str__(self): raise KeyboardInterrupt
+def turn_unexpected(raising, fail_end):
+    """A turn whose one attempt reads its reply whole and then fails with raising, an ordinary error the attempt does not
+    expect; when fail_end, its child then cannot be ended (OSError("first"), then PermissionError("again")): what the
+    turn raised, the error it carries as its context, the outcomes recorded, the failures the record lists and the
+    costs recorded."""
+    url, _ = serve_many([TEXT_COST])
+    real_end, real_model, before, attempts, armed = review.end_child, review.parse_stream, len(children), [], [False]
+    errors, calls = [OSError("first"), PermissionError("again")], []
+    def failing(proc):
+        if not (armed[0] and fail_end): return real_end(proc)
+        calls.append(proc)
+        raise errors[min(len(calls), 2) - 1]
+    def read(reply):
+        try: real_model(reply)
+        finally: armed[0] = True
+        raise raising
+    review.end_child, review.parse_stream = failing, read
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out, context = "reply", None
+    except BaseException as e: out, context = f"{type(e).__name__}: {got_or_raised(lambda: str(e))}", (e.__context__ is raising) if e is not raising else "itself"
+    finally: review.end_child, review.parse_stream = real_end, real_model
+    for proc in children[before:]: real_end(proc)
+    return out, context, [a["outcome"] for a in attempts], [a.get("unended") for a in attempts], [a["cost"] for a in attempts]
+check("an ordinary error that the attempt does not expect is raised as it was, the attempt's record saying it, its cost"
+      " unknown, also one whose __notes__ raises; when the attempt's child then cannot be ended, the turn stops with"
+      " ChildLeft, which says each failure after that error and carries it as its context, and the record lists the"
+      " failures (#5645 LEVE 2 and N4 of GPT-6.1 Terra); an interruption that comes while the error is being recorded"
+      " leaves as the interruption, never as ChildLeft, also when the child cannot be ended (#5645 N5 of GPT-6.1 Terra)",
+      [turn_unexpected(OSError("poll failed"), False), turn_unexpected(OSError("poll failed"), True),
+       turn_unexpected(NotesRaise("poll failed"), True), turn_unexpected(InterruptingStr(), True),
+       turn_unexpected(InterruptingStr(), False)],
+      [("OSError: poll failed", "itself", ["OSError: poll failed"], [None], [None]),
+       ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after OSError:"
+        " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [None]),
+       ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after"
+        " NotesRaise: poll failed", True, ["NotesRaise: poll failed"], [["OSError: first", "PermissionError: again"]],
+        [None]),
+       ("KeyboardInterrupt: ", True, ["interrupted"], [None], [None]),
+       ("KeyboardInterrupt: ", True, ["interrupted"], [None], [None])])
 HUGE = b"1e9999999999999999999"
 def said_or_error(text):
     """said_value of the JSON number text as exact_float reads it, or the type of what it raised."""

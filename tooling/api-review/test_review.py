@@ -3233,6 +3233,18 @@ check("a reply that wrote text or called a tool made at least one output token o
                                     text="hi", reasoning=BLOCK), DEAR_THINKING)
          for o, t, c in ((100, 99, 0.0101), (100, 100, 0.0101), (100, 100, 1.0), (1, 1, 0.0002), (1, 1, 1.0), (2, 1, 0.0011), (2, 1, 0.0012))],
       [None, None, None, None, None, 0.000299, 0.0002, None, None, None, None, None, None, 0.0012])
+def unsaid(out, cost, **wrote):
+    """known_cost at DEAR_THINKING of a reply with 100 input tokens and out output tokens that does not say how many were reasoning."""
+    return review.known_cost(reply_of({"prompt_tokens": 100, "prompt_tokens_details": NO_CACHE, "completion_tokens": out, "cost": cost}, **wrote), DEAR_THINKING)
+check("a reply that does not say how many of its output tokens were reasoning made at least one reasoning token when it"
+      " brought reasoning, as a block or as text, priced at the reasoning price, as it made at least one other when it"
+      " wrote, priced at the output price, the others at the least price; a reply that wrote and reasoned with fewer"
+      " than two output tokens has an unknown cost (#5613 A8, N23 of GPT-6.1 Terra)",
+      [unsaid(2, c, text="hi", reasoning=BLOCK) for c in (0.000201, 0.0011, 0.0012)] + [unsaid(2, 0.0012, text="hi", thinking="t")]
+      + [unsaid(1, 1.0, text="hi", reasoning=BLOCK), unsaid(1, 1.0, calls=[{"id": "c1", "name": "read_file", "args": "{}"}], thinking="t")]
+      + [unsaid(1, c, reasoning=BLOCK) for c in (0.0002, 0.0011)] + [unsaid(1, 0.0011, thinking="t")]
+      + [unsaid(2, c, text="hi") for c in (0.000299, 0.0003)],
+      [None, None, 0.0012, 0.0012, None, None, None, 0.0011, 0.0011, None, 0.0003])
 check("the input tokens a reply says were written to the cache are priced at the write price and the others read from"
       " no cache at the prompt price; when it does not say how many were written, all of them at the least of the two;"
       " a count of written tokens that is not a whole number, or that with the cached ones passes the input ones, makes"
@@ -3249,14 +3261,15 @@ def one_token(said, cost):
             **({} if said is None else {"completion_tokens_details": {"reasoning_tokens": said}})}
 check("a reply that brings reasoning, as a block or as text, and says it used no reasoning token has an unknown cost, so"
       " the run counts it at the most its call could cost; a reply with no reasoning may say so, and a reply with reasoning"
-      " that says how many tokens were reasoning, or does not say, is priced as before (#5612 A8, N4 of GPT-6.1 Terra)",
+      " that says how many tokens were reasoning is priced as before, and one that does not say pays at least one"
+      " reasoning token (#5612 A8, N4 of GPT-6.1 Terra; #5613 A8, N23 of GPT-6.1 Terra)",
       [review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING),
        review.known_cost(reply_of(one_token(0, 0.0002), thinking="x"), DEAR_THINKING),
        review.known_cost(reply_of(one_token(0, 0.0002), text="hi"), DEAR_THINKING),
        review.known_cost(reply_of(one_token(1, 0.0011), reasoning=BLOCK), DEAR_THINKING),
        review.known_cost(reply_of(one_token(None, 0.0002), reasoning=BLOCK), DEAR_THINKING),
        spent_or_error([{"cost": review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING)}], [0.1])],
-      [None, None, 0.0002, 0.0011, 0.0002, 0.1])
+      [None, None, 0.0002, 0.0011, None, 0.1])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

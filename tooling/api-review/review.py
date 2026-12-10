@@ -2013,7 +2013,7 @@ def whole_count(v):
     return type(v) is int and v >= 0
 
 
-def priced_floor(usage, price, wrote=False):
+def priced_floor(usage, price, wrote=False, reasoned=False):
     """The least the call could have cost, from the tokens the reply says it used, each kind at the cheapest price the
     model bills it (price: dollars per token; "input" the cheapest of an input token read from no cache, "cached" of one
     read from the cache, "output" of an output token other than reasoning, "reasoning" of a reasoning token, "output"
@@ -2022,7 +2022,9 @@ def priced_floor(usage, price, wrote=False):
     others at "output"; when the reply does not say how many were reasoning, every output token is priced at the least
     of the two (#5612 A2), save one at "output" when the reply wrote anything (wrote: text, blanks too, or a tool
     call), which made at least one output token other than reasoning (#5613 A1, N1 of GPT-6.1 Terra and N1 of Gemini
-    4 Neon). A reply that wrote anything and says that none of its output tokens was other than reasoning contradicts
+    4 Neon), and one at "reasoning" when it brought reasoning (reasoned: as text or as a block), which made at least one
+    reasoning token (#5613 A8, N23 of GPT-6.1 Terra); a reply that wrote and reasoned with fewer than two output
+    tokens cannot be priced, and the floor is None. A reply that wrote anything and says that none of its output tokens was other than reasoning contradicts
     itself, and known_cost leaves its cost unknown (#5613 A6). The input tokens the reply
     says were written to the cache (prompt_tokens_details.cache_write_tokens) are priced at "written", the cheapest
     price of a token written to the cache, and the others read from no cache at "input"; when the reply does not say
@@ -2046,8 +2048,10 @@ def priced_floor(usage, price, wrote=False):
     think, write = price.get("reasoning", price["output"]), price.get("written", price["input"])
     try:
         if reasoning is not None: made = (out - reasoning) * price["output"] + reasoning * think
-        elif wrote and out >= 1: made = price["output"] + (out - 1) * min(price["output"], think)
-        else: made = out * min(price["output"], think)
+        else:
+            plain, thought = int(bool(wrote)), int(bool(reasoned))
+            if out < plain + thought: return None
+            made = plain * price["output"] + thought * think + (out - plain - thought) * min(price["output"], think)
         fresh = (prompt - cached - written) * price["input"] + written * write if written is not None else (prompt - cached) * min(price["input"], write)
         return fresh + cached * price["cached"] + made + price.get("request", 0.0)
     except OverflowError: return None
@@ -2071,7 +2075,7 @@ def known_cost(r, price):
     usage = r.get("usage") or {}
     cost = usage.get("cost")
     if cost is None or price is None: return None
-    floor = priced_floor(usage, price, bool(r["text"] or r["calls"]))
+    floor = priced_floor(usage, price, bool(r["text"] or r["calls"]), bool(r["thinking"] or r["reasoning"]))
     if floor is None: return None
     if (r["text"] or r["calls"] or r["thinking"] or r["reasoning"]) and usage["completion_tokens"] < 1: return None
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")

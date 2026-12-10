@@ -1842,10 +1842,11 @@ def noted(error, note):
 
 
 def plain_notes(notes):
-    """notes, a list or a tuple, as a plain list of what it holds, read with list's and tuple's own slicing, so an
-    iterator that a subclass of either overrides is never called and reading the notes never raises in place of the
-    error (#5645 LEVE 1 of GPT-6.1 Terra)."""
-    return list.__getitem__(notes, slice(None)) if isinstance(notes, list) else list(tuple.__getitem__(notes, slice(None)))
+    """What notes, a list or a tuple, holds, in order, read with list's and tuple's own iterator, so an iterator that a
+    subclass of either overrides is never called and reading the notes never raises in place of the error (#5645 LEVE 1
+    of GPT-6.1 Terra), and nothing is copied, so a search that stops at the first note reads no further and a long list
+    of notes never costs a copy of it (#5645 N6 of GPT-6.1 Terra)."""
+    return list.__iter__(notes) if isinstance(notes, list) else tuple.__iter__(notes)
 
 
 def text_notes(error):
@@ -2393,7 +2394,11 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # unknown, and is raised as it was, or, when the child cannot be ended, as the context of ChildLeft below
             # (#5645 LEVE 2 of GPT-6.1 Terra)
             escaping = e
-            if added: attempts[-1]["outcome"] = error_outcome(e)
+            if added:
+                # writing the error's notes may itself fail (notes read through a property that raises): the record
+                # then says the error alone, so the error is still raised as it was (#5645 N4 of GPT-6.1 Terra)
+                try: attempts[-1]["outcome"] = error_outcome(e)
+                except Exception: attempts[-1]["outcome"] = safe_text(told(e))
             raise
         finally:
             # it always lets go of the child's pipes; a failure here hides nothing of the attempt, and one that stays,
@@ -2414,9 +2419,11 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                         last = e
                         if all(told(e) != told(f) for f in failed): failed.append(e)
                 if left is None and failed: left = (failed, last)
-            if left is not None and escaping is not None:
+            if left is not None and escaping is not None and sys.exception() is escaping:
                 # on the way out of an ordinary error, a child that cannot be ended stops the turn as below, with that
-                # error as the context; never on the way out of an interruption (#5624 N2, #5645 LEVE 2)
+                # error as the context; never on the way out of an interruption (#5624 N2, #5645 LEVE 2), one that came
+                # while that error was being recorded too: what leaves is the error still on its way out, not the one
+                # first caught (#5645 N5 of GPT-6.1 Terra)
                 child_left(attempts, *left)
         outcome = attempts[-1]["outcome"]
         if left is not None: child_left(attempts, *left)

@@ -3645,6 +3645,20 @@ check("open_call refuses a method other than POST and GET, and a GET with a body
       " Gemini 4 Neon)",
       [open_or_error("http://127.0.0.1:9/", {}, b"x", method="GET"), open_or_error("http://127.0.0.1:9/", {}, b"", method="PUT")],
       [('ValueError: the method is "POST", or "GET" with no body', 0)] * 2)
+def opened_get():
+    """open_call with method "GET" and no body, against a local server: the request line and Content-Length the server
+    got, whether the body it got was empty, the reply read through read1, and the child's exit code once it is closed."""
+    url, got = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"))
+    reply = review.open_call(url, {"Accept": "application/json"}, b"", end=time_.monotonic() + 5.0, proxies={}, method="GET")
+    read = b""
+    while chunk := reply.read1(): read += chunk
+    reply.close()
+    head, body = got[0]
+    return (reply.status, head.split(b"\r\n")[0], re_.search(rb"(?i)\r\ncontent-length: *([0-9]+)", head) is not None,
+            body == b"", read, children[-1].returncode)
+check("open_call with method \"GET\" and an empty body has its child send a GET with no body, and its reply is read"
+      " through read1, the child ending with code 0 (#5623 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
+      opened_get(), (200, b"GET / HTTP/1.1", False, True, b"{}", 0))
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

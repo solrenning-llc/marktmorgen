@@ -3711,6 +3711,55 @@ def prices_or_error(listing):
     """The model's name that prices_of gives from listing for openai/flex, or its error."""
     try: return review.prices_of(listing, ["openai/flex"])[1]["model"]
     except review.PriceError as e: return f"PriceError: {e}"
+def listings_sharing_own():
+    """Two fetches sharing one own list, at once: the first starts, then the second's child starts and its reply waits,
+    then the first's child starts, reads its listing and ends; then the second's reply goes on. What each fetch gave,
+    and how many children own got."""
+    shared, go, second = [], threading_.Event(), {}
+    raw = json.dumps(LISTED).encode()
+    def slow(conn):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(raw))
+        go.wait(10); conn.sendall(raw)
+    url_a, _ = serve(json_ok(raw))
+    url_b, _ = serve(slow)
+    real_open = review.open_call
+    def first_then(*a, **k):
+        if threading_.current_thread() is threading_.main_thread():
+            t = threading_.Thread(target=lambda: second.update(out=listing_out(url_b, shared)))
+            t.start(); second["thread"] = t
+            while not shared: time_.sleep(0.01)   # the second's child has started
+        return real_open(*a, **k)
+    review.open_call = first_then
+    try: first = listing_out(url_a, shared)
+    finally: review.open_call = real_open
+    go.set(); second["thread"].join(10)
+    return first == LISTED, second.get("out") == LISTED or second.get("out"), len(shared)
+def listing_out(url, own):
+    try: return review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints", own=own)
+    except Exception as e: return f"{type(e).__name__}: {e}"
+check("two fetches sharing one own list each end only their own child: one that ends first never ends the other's (#5622"
+      " A4, N2 of GPT-6.1 Terra)", listings_sharing_own(), (True, True, 2))
+def listing_unended(fails):
+    """fetch_listing of a listing answered 404, with end_child failing its first fails calls: what the fetch raised, and
+    how many times end_child was called. A child left running is ended here."""
+    url, _ = serve(sends(status(404, b"Not Found")))
+    real_end, calls = review.end_child, []
+    def failing(proc):
+        calls.append(proc)
+        if len(calls) <= fails: raise OSError("cannot end")
+        real_end(proc)
+    review.end_child = failing
+    try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints"); out = "read"
+    except (review.Permanent, getattr(review, "ChildLeft", review.Permanent)) as e: out = f"{type(e).__name__}: {e}"
+    finally: review.end_child = real_end
+    real_end(children[-1])
+    return out, len(calls)
+check("a child the fetch cannot end, tried twice, is said (ChildLeft), with what had ended the fetch; one ended at the"
+      " second try is not (#5622 A5, N3 of GPT-6.1 Terra)",
+      [listing_unended(2), listing_unended(1), listing_unended(0)],
+      [("ChildLeft: the listing's child could not be ended (OSError: cannot end), after Permanent: HTTP 404 for the listing"
+        " of openai/gpt-6.1-terra", 2), ("Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra", 2),
+       ("Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra", 1)])
 check("a number of the listing that no float holds exactly is not read as another number: a discount of 1e-400 is not read"
       " as zero, so prices_of refuses it; a discount of 0 is read (#5622 A2 of GPT-6.1 Terra)",
       [prices_or_error(listing_or_error(json_ok(discounted(d)))[0]) for d in (b"1e-400", b"0")],

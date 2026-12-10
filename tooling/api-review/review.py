@@ -2285,6 +2285,18 @@ def prices_of(listing, tags):
     return cheapest, dearest
 
 
+class ChildLeft(Exception):
+    """A call's child that could not be ended, so it may still run: the run stops, and what had ended the call is said."""
+
+
+class Given(list):
+    """The list of one call's own children, each also given, as it is added, to another list (own), when there is one."""
+    def __init__(self, own): super().__init__(); self.own = own
+    def append(self, proc):
+        super().append(proc)
+        if self.own is not None: self.own.append(proc)
+
+
 LISTING_URL = "https://openrouter.ai/api/v1/models/{}/endpoints"   # the model's published endpoints and prices, public
 MAX_LISTING_BYTES = 1 << 20     # one listing, read whole: today's are about 8,200 bytes
 MODEL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*\Z")   # a model's name, with no variant (":")
@@ -2301,11 +2313,15 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
     number with a fraction or an exponent that no float holds exactly is kept as an Inexact (exact_float), never read as
     another number, so a discount such as 1e-400 is not read as zero and prices_of refuses it (#5622 A2 of GPT-6.1
     Terra). The child is ended on every way out of the fetch, an interruption right after open_call returned too, whether
-    or not own is given (#5622 A1 of GPT-6.1 Terra and Gemini 4 Neon); own, a list, also gets it, as from open_call. A
+    or not own is given (#5622 A1 of GPT-6.1 Terra and Gemini 4 Neon); own, a list, also gets it, as from open_call, but
+    the fetch ends only its own child, never one that another fetch sharing own started (#5622 A4). A child that cannot
+    be ended, tried twice, raises ChildLeft, which says what had ended the fetch, such as its HTTP status (#5622 A5). A
     listing read here proves only what the listing says at that moment: prices_of reads it."""
     if not (isinstance(model, str) and MODEL_NAME.match(model)): raise PriceError("the model's name is not an owner and a model, lower case, with no variant")
-    mine = [] if own is None else own
-    before, got = len(mine), bytearray()
+    # this fetch's own child, also given to own as soon as it starts; only it is ended here, never a child another
+    # fetch sharing own started (#5622 A4)
+    mine = Given(own)
+    got, error = bytearray(), None
     try:
         reply = open_call(url.format(model), {"Accept": "application/json"}, b"", end=end, proxies=proxies, own=mine, method="GET")
         if reply.status != 200:
@@ -2313,11 +2329,19 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
         while chunk := reply.read1(READ_BYTES):
             got += chunk
             if len(got) > MAX_LISTING_BYTES: raise PriceError(f"the listing passes {MAX_LISTING_BYTES} bytes")
+    except BaseException as e:
+        error = e
+        raise
     finally:
-        # the child open_call started is ended on every way out, an interruption right after it returned too (#5622 A1)
-        for proc in mine[before:]:
+        # the child is ended on every way out, an interruption right after open_call returned too (#5622 A1); one that
+        # cannot be ended, tried twice, is said, with what had ended the fetch (#5622 A5)
+        for proc in mine:
             try: end_child(proc)
-            except Exception: pass
+            except Exception:
+                try: end_child(proc)
+                except Exception as failed:
+                    raise ChildLeft(f"the listing's child could not be ended ({type(failed).__name__}: {failed})"
+                                    + (f", after {type(error).__name__}: {error}" if error is not None else "")) from failed
     try: listing = json.loads(bytes(got).decode("utf-8"), parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
     except (ValueError, RecursionError) as e: raise PriceError(f"the listing is not JSON as read here: {str(e)[:200]}") from None
     data = listing.get("data") if isinstance(listing, dict) else None

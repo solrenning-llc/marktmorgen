@@ -3091,7 +3091,7 @@ GEMINI_LIKE = listing(
              internal_reasoning="0.0000075", input_cache_read="0.000000075", input_cache_write="0.0000000416666666666667", discount=0),
     endpoint("google-ai-studio", prompt="0.000003", completion="0.000015", internal_reasoning="0.000016", input_cache_read="0.00000015",
              input_cache_write="0.0000000833333333333333", request="0.0001", discount=0))
-def rounded(prices): return {k: round(v, 18) for k, v in prices.items()}
+def rounded(prices): return {k: round(v, 18) if type(v) is float else v for k, v in prices.items()}
 def by_provider(prices):
     """prices_of's two results, rounded: the tiers of each provider, by its name, each (from, prices), and the
     dearest; and whether the first are a ProviderPrices."""
@@ -3109,12 +3109,13 @@ check("the model's prices are read for the endpoints the run lets serve it, ever
                          (272000, {"input": 1e-06, "written": 1.25e-06, "cached": 5e-08, "output": 3.75e-06, "reasoning": 3.75e-06, "request": 0.0})],
          "openai": [(None, {"input": 1e-06, "written": 1.25e-06, "cached": 5e-08, "output": 5e-06, "reasoning": 5e-06, "request": 0.0}),
                     (272000, {"input": 2e-06, "written": 2.5e-06, "cached": 1e-07, "output": 7.5e-06, "reasoning": 7.5e-06, "request": 0.0})]},
-        {"input": 4.5e-06, "output": 7.5e-06, "request": 0.0}, True),
+        {"input": 4.5e-06, "output": 7.5e-06, "request": 0.0, "model": "m", "order": ("openai/flex", "openai")}, True),
        ({"google-ai-studio/flex": [(None, {"input": 1.5e-06, "written": round(float("0.0000000416666666666667"), 18), "cached": 7.5e-08,
                                            "output": 7.5e-06, "reasoning": 7.5e-06, "request": 0.0})],
          "google-ai-studio": [(None, {"input": 3e-06, "written": round(float("0.0000000833333333333333"), 18), "cached": 1.5e-07,
                                       "output": 1.5e-05, "reasoning": 1.6e-05, "request": 0.0001})]},
-        {"input": round(3e-06 + float("0.0000000833333333333333"), 18), "output": 1.6e-05, "request": 0.0001}, True)])
+        {"input": round(3e-06 + float("0.0000000833333333333333"), 18), "output": 1.6e-05, "request": 0.0001, "model": "m",
+         "order": ("google-ai-studio/flex", "google-ai-studio")}, True)])
 CHEAP_THINKING = listing(endpoint("p", prompt="0.000001", completion="0.0001", internal_reasoning="0.000001", request="0.01", discount=0),
                          endpoint("q", prompt="0.000002", completion="0.0002", request="0.02", discount=0))
 check("the cheapest prices keep the output, the reasoning and the request apart, each provider's own (#5612 A1 and A2;"
@@ -3148,7 +3149,8 @@ check("two endpoints of the run that share a provider's name are refused, since 
 check("prices that cannot be read as this program needs them are refused, so nothing runs: a kind of price it does not"
       " know, a discount, a price that is not a decimal number of dollars written as text, zero or more, a missing prompt"
       " or completion price, overrides that are not a list or an override with no number of tokens from which it applies,"
-      " a tag missing or listed twice, no tag or a tag named twice, and a listing with no endpoints",
+      " a tag missing or listed twice, no tag or a tag named twice, a listing with no endpoints, and one that names no model"
+      " (#5617 A2)",
       [price_refused(listing(endpoint("p", **P, per_second="0.1"))), price_refused(listing(endpoint("p", **{**P, "discount": 0.1}))),
        price_refused(listing(endpoint("p", **{**P, "discount": False}))),
        price_refused(listing(endpoint("p", **{**P, "prompt": "-0.1"}))), price_refused(listing(endpoint("p", **{**P, "prompt": 1e-6}))),
@@ -3158,7 +3160,8 @@ check("prices that cannot be read as this program needs them are refused, so not
        price_refused(listing(endpoint("p", **P, overrides=[{"min_prompt_tokens": 1, "seconds": "0.1"}]))),
        price_refused(listing(endpoint("q", **P))), price_refused(listing(endpoint("p", **P), endpoint("p", **P))),
        price_refused(listing(endpoint("p", **P)), tags=()), price_refused(listing(endpoint("p", **P)), tags=("p", "p")),
-       price_refused({"data": {}}), price_refused([])],
+       price_refused({"data": {}}), price_refused([]),
+       price_refused({"data": {"endpoints": [endpoint("p", **P)]}}), price_refused({"data": {"id": "", "endpoints": [endpoint("p", **P)]}})],
       ["the endpoint p bills 'per_second', a kind of price this program does not know",
        "the endpoint p gives a discount, and how it applies is not written", "the endpoint p gives a discount, and how it applies is not written",
        "the endpoint p prompt is not a price in dollars: '-0.1'", "the endpoint p prompt is not a price in dollars: 1e-06",
@@ -3168,14 +3171,16 @@ check("prices that cannot be read as this program needs them are refused, so not
        "the endpoint p override bills 'seconds', a kind of price this program does not know",
        "the listing has 0 endpoints tagged p, not one", "the listing has 2 endpoints tagged p, not one",
        "the run names no provider, or names one twice", "the run names no provider, or names one twice",
-       "the listing has no list of endpoints", "the listing has no list of endpoints"])
-DEAR = {"input": 1e-6, "output": 1e-5, "request": 0.001}
+       "the listing has no list of endpoints", "the listing has no list of endpoints",
+       "the listing names no model", "the listing names no model"])
+DEAR = {"input": 1e-6, "output": 1e-5, "request": 0.001, "model": "m", "order": ("p",)}
+KEPT = {"order": ["p"], "allow_fallbacks": False}
 def most_or_error(*args):
     try: return round(review.call_most(*args), 12)
     except ValueError as e: return f"ValueError: {e}"
 def sent(text, **more):
     """A body as sent, with max_tokens 100 unless more says otherwise, holding text."""
-    return json.dumps({"model": "m", "max_tokens": 100, "messages": [{"role": "user", "content": text}], **more}, ensure_ascii=False)
+    return json.dumps({"model": "m", "max_tokens": 100, "messages": [{"role": "user", "content": text}], "provider": KEPT, **more}, ensure_ascii=False)
 BLOCK_SENT = [{"index": 0, "type": "reasoning.encrypted", "data": "x"}]
 check("the most one call can cost: one input token for each byte of the body as sent, UTF-8, and for each token of"
       " reasoning sent back that the bytes do not hold, every output token up to the body's own max_tokens, all at the"
@@ -3205,7 +3210,7 @@ check("the bound takes only a body of text that asks for what it counts: a secon
           json.dumps({"model": "m", "max_tokens": 100, "messages": [{"role": "user", "content": "x", "audio": {}}]}),
           sent("x", tools=[{"type": "web_search"}]), '{"model": "m", "max_tokens": 50000, "max_tokens": 100, "messages": []}',
           '{"model": "m", "max_tokens": 100, "messages": [], "temperature": NaN}', "[]")]
-      + [isinstance(most_or_error(json.dumps({"model": "m", "stream": True, "usage": {"include": True}, "provider": {"order": ["p"]}, "reasoning": {"effort": "high"},
+      + [isinstance(most_or_error(json.dumps({"model": "m", "stream": True, "usage": {"include": True}, "provider": KEPT, "reasoning": {"effort": "high"},
                                               "max_tokens": 100, "tool_choice": "none", "tools": [{"type": "function", "function": {"name": "f"}}],
                                               "messages": [{"role": "user", "content": "x"},
                                                            {"role": "assistant", "content": None, "reasoning_details": BLOCK_SENT,
@@ -3260,6 +3265,22 @@ check("a reply that says, as a decimal number, that it used more output or more 
       ["Overran: the reply says it used 10000.0 output tokens, more than the call's max_tokens 100",
        "Overran: the reply says it used 8000.0 reasoning tokens, more than the call's max_tokens 100",
        "Overran: the reply says it used inf output tokens, more than the call's max_tokens 100", 100, 100])
+check("the bound holds only for the model and the providers its prices are of: a body that names another model, asks for"
+      " no provider, lets the call fall back to another, names other providers or another order, or asks for any other"
+      " option of routing is refused, and so are prices that name no model or order (#5617 A2, N2 of GPT-6.1 Terra)",
+      [most_or_error(sent("x", model="n"), 0, DEAR), most_or_error(json.dumps({"model": "m", "max_tokens": 100, "messages": []}), 0, DEAR),
+       most_or_error(sent("x", provider={"order": ["p"]}), 0, DEAR), most_or_error(sent("x", provider={"order": ["p"], "allow_fallbacks": True}), 0, DEAR),
+       most_or_error(sent("x", provider={"order": ["p"], "allow_fallbacks": 0}), 0, DEAR),
+       most_or_error(sent("x", provider={"order": ["p", "q"], "allow_fallbacks": False}), 0, DEAR),
+       most_or_error(sent("x", provider={"order": ["q"], "allow_fallbacks": False}), 0, DEAR),
+       most_or_error(sent("x", provider={"order": ["p"], "allow_fallbacks": False, "sort": "price"}), 0, DEAR),
+       most_or_error(sent("x"), 0, {"input": 1e-6, "output": 1e-5, "request": 0.001}),
+       most_or_error(sent("x"), 0, {**DEAR, "order": ["p"]}), most_or_error(sent("x", provider={"order": [], "allow_fallbacks": False}), 0, {**DEAR, "order": ()}),
+       most_or_error(sent("x"), 0, {**review.prices_of(listing(endpoint("p", prompt="0.000001", completion="0.00001", discount=0)), ["p"])[1]})],
+      ["ValueError: the body's model is not the one the prices are of"]
+      + ["ValueError: the body does not ask for the providers the prices are of, in their order, with no fallback"] * 7
+      + ["ValueError: the prices name no model and no order of providers"] * 3
+      + [round(len(sent("x").encode()) * 1e-6 + 0.001, 12)])
 def served_by(provider, cost):
     """known_cost, at CHEAP_THINKING's prices by provider, of a reply of 100 input and 100 output tokens (none from the
     cache, none reasoning) with text, served by provider."""
@@ -3279,16 +3300,18 @@ def tiered(prompt, cost, out=10):
     r = reply_of(counted(prompt_tokens=prompt, completion_tokens=out, cost=cost), text="hi", provider="t")
     return review.known_cost(r, review.prices_of(TIERED, ["t"])[0])
 check("a reply's cost is held to the tier of its provider's prices that applies to the input tokens it says it used: the"
-      " override from the greatest number of input tokens below them, the base prices below the first; at exactly the"
-      " number from which an override applies, whether it applies is not written, so the lesser of the two holds; a"
-      " count that is not a whole number leaves the cost unknown (#5615 A4, N2 of GPT-6.1 Terra in its conference)",
-      [tiered(200, 0.0003), tiered(200, 0.021), tiered(50, 0.00006), tiered(100, 0.00011), tiered(100, 0.0001),
-       tiered(400, 0.0041), tiered(400, 0.0040), tiered(300, 0.0031), tiered(300, 0.0030), tiered(200.0, 1.0)],
-      [None, 0.021, 0.00006, 0.00011, None, 0.0041, None, 0.0031, None, None])
+      " override from the greatest number of input tokens below them, the base prices below the first; and, since which"
+      " count a provider compares with that number is not written, every tier that applies to a count from zero to"
+      " them, the one from exactly that number too: the cost is known only at or above the greatest of their floors;"
+      " a count that is not a whole number leaves the cost unknown (#5615 A4, N2 of GPT-6.1 Terra in its conference;"
+      " #5617 A1, N1 of GPT-6.1 Terra)",
+      [tiered(200, 0.0003), tiered(200, 0.021), tiered(50, 0.00006), tiered(100, 0.00011), tiered(100, 0.0001), tiered(100, 0.011),
+       tiered(400, 0.0041), tiered(400, 0.0040), tiered(400, 0.041), tiered(300, 0.0031), tiered(300, 0.0030), tiered(300, 0.031), tiered(200.0, 1.0)],
+      [None, 0.021, 0.00006, None, None, 0.011, None, None, 0.041, None, None, 0.031, None])
 check("priced_floor takes one set of prices, never prices_of's tiers by provider; known_cost picks the tier out of them"
       " (#5615 A5, N3 of GPT-6.1 Terra in its conference)",
       [type(review.prices_of(TIERED, ["t"])[0]["t"]) is tuple,
-       round(review.priced_floor(counted(prompt_tokens=200, completion_tokens=10), review.tiers_for(review.prices_of(TIERED, ["t"])[0]["t"], 200)[0]), 12)],
+       round(review.priced_floor(counted(prompt_tokens=200, completion_tokens=10), review.tiers_for(review.prices_of(TIERED, ["t"])[0]["t"], 200)[-1]), 12)],
       [True, 0.021])
 CROSSED = listing(endpoint("c", prompt="0.0001", completion="0.000001", discount=0,
                            overrides=[{"min_prompt_tokens": 100, "prompt": "0.000001", "completion": "0.0001"}]))
@@ -3301,15 +3324,15 @@ def crossed(lst, prompt, cost, out=100):
     r = reply_of(counted(prompt_tokens=prompt, completion_tokens=out, cost=cost), text="hi", provider="c")
     return review.known_cost(r, review.prices_of(lst, ["c"])[0])
 check("when more than one tier may have billed a reply (at exactly the number from which an override applies, or two"
-      " overrides from the same number), its cost is held to the least of their whole floors, never to a mix of the"
+      " overrides from the same number), its cost is held to the greatest of their whole floors, never to a mix of the"
       " cheapest kinds of the tiers, which no tier bills; tiers_for gives each tier that may apply (#5615 A4, kept open"
       " by GPT-6.1 Terra in its round-2 conference)",
       [crossed(CROSSED, 100, 0.0002), crossed(CROSSED, 100, 0.0101), crossed(CROSSED, 100, 0.0100),
-       crossed(TIED, 200, 0.0003), crossed(TIED, 200, 0.0102), crossed(TIED, 200, 0.0101), crossed(TIED, 50, 0.00015),
+       crossed(TIED, 200, 0.0003), crossed(TIED, 200, 0.0102), crossed(TIED, 200, 0.0201), crossed(TIED, 200, 0.0101), crossed(TIED, 50, 0.00015),
        [round(p["input"], 12) for p in review.tiers_for(review.prices_of(CROSSED, ["c"])[0]["c"], 100)],
        [round(p["input"], 12) for p in review.tiers_for(review.prices_of(TIED, ["c"])[0]["c"], 200)],
        review.tiers_for(review.prices_of(TIED, ["c"])[0]["c"], 200.0)],
-      [None, 0.0101, None, None, 0.0102, None, 0.00015, [0.0001, 1e-06], [0.0001, 1e-06], None])
+      [None, 0.0101, None, None, None, 0.0201, None, 0.00015, [0.0001, 1e-06], [1e-06, 0.0001, 1e-06], None])
 def streamed_by(provider, cost):
     """The cost and the cost seen recorded for a turn whose reply, served by provider, used 100 input and 100 output
     tokens, at CHEAP_THINKING's prices by provider."""
@@ -3335,13 +3358,13 @@ def spent_on(answers):
     url, _ = serve_many(answers)
     attempts, bounds = [], []
     def give(seen):
-        body = {"model": "m", "stream": True, "max_tokens": 100, "messages": []}
+        body = {"model": "m", "stream": True, "max_tokens": 100, "messages": [], "provider": KEPT}
         bounds.append(review.call_most(json.dumps(body), 0, DEAR))
         return body
     try: review.call_model(give, attempts, PRICE, sleep=lambda s: None, url=url, proxies={})
     except review.Stopped: pass
     return [a["cost"] for a in attempts], round(review.spent(attempts, bounds), 12), round(bounds[0], 12)
-BODY_MOST = round(review.call_most(json.dumps({"model": "m", "stream": True, "max_tokens": 100, "messages": []}), 0, DEAR), 12)
+BODY_MOST = round(review.call_most(json.dumps({"model": "m", "stream": True, "max_tokens": 100, "messages": [], "provider": KEPT}), 0, DEAR), 12)
 check("in a turn, a refusal and a reply whose cost does not hold against its tokens are counted at the most their calls"
       " could cost, and a reply whose cost holds at its cost; the reply whose cost does not hold is still the turn's reply",
       [spent_on([sends(status(503, b"Busy", b'{"id":"g9","usage":{"cost":0.0}}')), TEXT_COST]),

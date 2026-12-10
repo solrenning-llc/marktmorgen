@@ -5,7 +5,8 @@
  * For now review.py holds the read-only copies, the diff, the read tools, the requests, the form of the answers and the
  * reading of the text, the tool calls, the reasoning and the cost of one call's streamed reply, and the sending of one
  * call by a child process that its deadline ends, the request to the API with the status of its reply, and one turn's
- * call to the model, each attempt in the record with its cost or with its cost unknown; the run of one reviewer comes
+ * call to the model, each attempt in the record with its cost or with its cost unknown, and the count of what a run
+ * spends, an attempt whose cost is unknown at the most its call could cost; the run of one reviewer comes
  * in the next PRs. The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
@@ -31,6 +32,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000));
-is("and runs at least 375 checks", Number(total ?? 0) >= 375, true);
+is("and runs at least 396 checks", Number(total ?? 0) >= 396, true);
 
 done();

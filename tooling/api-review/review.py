@@ -11,8 +11,10 @@ the API. open_call sends one call in a child process (fetch), which ends itself 
 parent ends at its first wait, read or close after it (a stopped child, while the caller does something else, only
 then); open_reply sends the request to the API through it, its body written as JSON within the call's end (json_body),
 and handles the reply's status; call_model makes one turn of a review, with a point before each attempt where the run
-checks its caps (next_body), each attempt in the record with its cost, or with its cost unknown. The run of one reviewer
-(its loop of turns, its caps and its record) comes in the next PRs, in this same file. README.md lists what these parts
+checks its caps (next_body), each attempt in the record with its cost, or with its cost unknown; prices_of, call_most,
+carried_most and spent count what a run spends, from the model's published prices, an attempt whose cost is unknown at
+the most its call could cost. The run of one reviewer (its loop of turns, the caps it checks and its record) comes in
+the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
 """
 import codecs, decimal, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
@@ -2013,29 +2015,45 @@ def whole_count(v):
 
 def priced_floor(usage, price):
     """The least the call could have cost, from the tokens the reply says it used, each kind at the cheapest price the
-    model bills it (price: dollars per token; "input" the cheapest of an input token read from no cache, "cached" of one
-    read from the cache, "output" of an output token, reasoning included). The input tokens read from the cache are those
-    the reply gives in prompt_tokens_details.cached_tokens, and only those are priced at "cached" (#5611 A1, N1 of GPT-6.1
-    Terra). None when the reply does not give the counts as whole numbers, zero or more, with the cached ones no more than
-    the input ones, nor the reasoning ones (completion_tokens_details.reasoning_tokens, when given) more than the output
-    ones (#5611 A2), or when a count is too large for a float (#5611 A4): the floor then cannot be told, and the cost is
-    unknown."""
+    model bills it (price: one set of prices, never prices_of's ProviderPrices, from which known_cost takes those of
+    the provider and each tier that may apply, tiers_for, #5615 A5, N3 of GPT-6.1 Terra; dollars per token; "input" the cheapest of an input token read from no cache, "written" of
+    one written to the cache, "input" when not given, "cached" of one read from the cache, "output" of an output token
+    other than reasoning, "reasoning" of a reasoning token, "output" when not given; and "request", the cheapest price
+    of a request by itself, none when not given, #5612 A1). The reply must split its tokens: the input tokens read
+    from the cache (prompt_tokens_details.cached_tokens, #5611 A1), those written to it (cache_write_tokens), and the
+    output tokens that were reasoning (completion_tokens_details.reasoning_tokens, #5612 A2); each part is priced at
+    its own price. A reply that does not give the whole split could have been billed at any of the prices it leaves
+    open, so no floor would tell a cost below what it paid: the floor is None, and the cost unknown (#5614 A1, N1 of
+    GPT-6.1 Terra; every reply of GPT-6.1 Terra and Gemini 4 Neon measured so far, 4,134, gives the whole split). None
+    also when the counts are not whole numbers, zero or more, with the cached and written ones together no more than
+    the input ones and the reasoning ones no more than the output ones (#5611 A2), or when a count is too large for a
+    float (#5611 A4)."""
     prompt, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
     pd, od = usage.get("prompt_tokens_details"), usage.get("completion_tokens_details")
-    cached = pd.get("cached_tokens") if isinstance(pd, dict) else None
-    if not (whole_count(prompt) and whole_count(out) and whole_count(cached) and cached <= prompt): return None
-    if od is not None:
-        if not isinstance(od, dict): return None
-        reasoning = od.get("reasoning_tokens")
-        if reasoning is not None and not (whole_count(reasoning) and reasoning <= out): return None
-    try: return (prompt - cached) * price["input"] + cached * price["cached"] + out * price["output"]
+    if not (isinstance(pd, dict) and isinstance(od, dict)): return None
+    cached, written, reasoning = pd.get("cached_tokens"), pd.get("cache_write_tokens"), od.get("reasoning_tokens")
+    if not all(whole_count(n) for n in (prompt, out, cached, written, reasoning)): return None
+    if cached + written > prompt or reasoning > out: return None
+    try:
+        return ((prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
+                + (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"]) + price.get("request", 0.0))
     except OverflowError: return None
 
 
 def known_cost(r, price):
     """The cost of a reply read whole, taken as known only when it holds against the reply's own tokens: given, and not
-    below the least those tokens could have cost (priced_floor), with at least one output token when the reply brings
-    anything the model wrote: text (blanks too), a tool call or reasoning (#5611 A2). Otherwise None, unknown, and the
+    below the least those tokens could have cost (priced_floor, which needs the whole split of its tokens the reply
+    gives: how many input tokens were read from the cache and written to it, and how many output tokens were reasoning;
+    #5614 A1), with at least one output token when the reply brings anything the model wrote: text (blanks too), a tool
+    call or reasoning (#5611 A2), with at least one reasoning token when it brings reasoning, as text or as a block
+    (#5612 A8, N4 of GPT-6.1 Terra: a reply that brings reasoning and says it used no reasoning token could have its
+    tokens priced below what it made), and, the other way round, with at least one output token other than reasoning
+    when it wrote text or a tool call (#5613 A6, N10 of GPT-6.1 Terra and N1 of Gemini 4 Neon: the split it gives
+    cannot be priced, whichever price is the dearer). price is the cheapest price of each kind (priced_floor), or the
+    prices of the provider that served the reply, by its name, out of ProviderPrices (prices_of), at every tier that
+    may apply to the input tokens the reply says it used: the greatest of their whole floors (tiers_for, #5615 A4; #5617 A1). A reply that names no provider, or one
+    the listing does not give, has an unknown cost, since the floor of another provider could be below what it paid
+    (#5615 A1, N1 of GPT-6.1 Terra). Otherwise None, unknown, and the
     run counts the attempt at the most it could have cost, never at what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
     no tokens, is read as wrong, whether by mistake or by a change on the way. Without price nothing can be checked, so
     no cost is known. What this cannot see is a reply whose tokens and cost were both lowered on the way, consistently:
@@ -2044,10 +2062,18 @@ def known_cost(r, price):
     (RA (c))."""
     usage = r.get("usage") or {}
     cost = usage.get("cost")
-    if cost is None or price is None: return None
-    floor = priced_floor(usage, price)
-    if floor is None: return None
+    if isinstance(price, ProviderPrices):
+        tiers = price.get(r.get("provider")) if isinstance(r.get("provider"), str) else None
+        sets = tiers_for(tiers, usage.get("prompt_tokens")) if tiers is not None else None
+    else: sets = None if price is None else [price]
+    if cost is None or not sets: return None
+    floors = [priced_floor(usage, p) for p in sets]
+    if None in floors: return None
+    floor = max(floors)
     if (r["text"] or r["calls"] or r["thinking"] or r["reasoning"]) and usage["completion_tokens"] < 1: return None
+    said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    if (r["thinking"] or r["reasoning"]) and said is not None and said < 1: return None
+    if (r["text"] or r["calls"]) and said is not None and usage["completion_tokens"] - said < 1: return None
     # The floor is a sum of floats; a cost that misses it only by the float's own error still holds.
     return cost if cost >= floor * (1 - 1e-9) else None
 
@@ -2079,8 +2105,9 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     body (a limit notice) and may stop the turn by raising, before anything is sent. call_model itself checks no cap.
     The run counts an attempt whose cost is None at the most that call could have cost, never at zero: call_model tries
     again an attempt whose cost is unknown, and only the run's check, before the next one, keeps the spending under its
-    cap. price is the model's cheapest price per token, input, cached input and output (priced_floor), which the run
-    takes from the model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
+    cap. price is the model's cheapest price of each kind (priced_floor: an input token read from no cache, one written
+    to the cache, one read from it, an output token other than reasoning, a reasoning token, and a request by itself), or
+    those of each provider by its name, in tiers (ProviderPrices, #5615 A1; known_cost holds a cost to every tier that may apply, #5615 A4, #5617 A1), which the run takes from the model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
     (known_cost); with price None no cost is known (#5610 N1 of GPT-6.1 Terra).
 
     Each attempt is appended to attempts as it is sent, as "interrupted", its cost unknown, and completed as it ends
@@ -2122,6 +2149,225 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             if empties > MAX_EMPTY: raise Stopped(safe_text(f"three empty replies (finish={r['finish']})"))
         last = outcome
     raise Stopped(safe_text(f"every attempt failed, after {len(WAITS) + 1}: {last}"))
+
+
+class PriceError(ValueError):
+    """The model's published prices cannot be read as this program needs them: the run cannot bound what it spends."""
+
+
+PRICE_KINDS = ("prompt", "completion", "input_cache_read", "input_cache_write", "internal_reasoning", "request")
+UNSENT_KINDS = ("web_search", "image", "audio", "input_audio_cache")   # billed only for what the run never sends
+PRICE_TEXT = re.compile(r"[0-9]{1,12}(\.[0-9]{1,30})?")
+
+
+def dollars(v, what):
+    """A price of the listing: a decimal number of dollars, written as text, zero or more. Anything else is unknown."""
+    if not (isinstance(v, str) and PRICE_TEXT.fullmatch(v)): raise PriceError(f"{what} is not a price in dollars: {safe_text(repr(v))[:80]}")
+    return float(v)
+
+
+def tier_prices(tier, base, where):
+    """The prices of one tier of an endpoint (its base prices, or an override, which gives only what it changes): each
+    kind this program counts, as dollars per token (per request for "request")."""
+    known = PRICE_KINDS + UNSENT_KINDS + (("discount", "overrides") if base is None else ("min_prompt_tokens",))
+    for k in tier:
+        if k not in known: raise PriceError(f"{where} bills {safe_text(repr(k))[:80]}, a kind of price this program does not know")
+    got = dict(base or {})
+    for k in PRICE_KINDS:
+        if k in tier: got[k] = dollars(tier[k], f"{where} {k}")
+    for k in ("prompt", "completion"):
+        if k not in got: raise PriceError(f"{where} gives no {k} price")
+    return got
+
+
+class ProviderPrices(dict):
+    """The prices of each provider the run lets serve the model, by the provider's name, as a reply names the provider
+    that served it (prices_of, known_cost): for each, its tiers, a tuple of (from, prices) pairs, from None for the base
+    prices and otherwise the number of input tokens above which an override applies (min_prompt_tokens), prices the
+    price of each kind of token, as priced_floor takes them (#5615 A1 and A4, N1 of GPT-6.1 Terra in its review and N2 in its conference)."""
+
+
+def tiers_for(tiers, prompt):
+    """The sets of prices that may have billed a reply that says it used prompt input tokens, out of one provider's
+    tiers (ProviderPrices), each as priced_floor takes it. Which count of input tokens a provider compares with the
+    number from which an override applies is not written: it may be prompt, or a smaller one, such as the tokens not
+    read from the cache (#5617 A1, N1 of GPT-6.1 Terra). So every tier that applies to some count from zero to prompt
+    may have billed it: the base prices, each override from a number below prompt and, since it is not written whether
+    an override applies at exactly its number, an override from prompt itself (#5615 A4). known_cost holds the cost to
+    the greatest of their whole floors, never to a mix of the cheapest kinds of two tiers, which no tier bills (#5615
+    A4, kept open by GPT-6.1 Terra in its round-2 conference): a cost below the floor of any tier that may have billed
+    it is unknown and counted at its call's bound, never at less, so a cost is never taken as known below what its
+    tokens could cost (#5615 A6; #5617 A1). None when prompt is not a count of tokens."""
+    if not whole_count(prompt): return None
+    return [p for f, p in tiers if f is None or f <= prompt] or None
+
+
+def prices_of(listing, tags):
+    """The cheapest and the dearest price per token of the model, from the endpoints of the OpenRouter listing of the
+    model (GET /api/v1/models/{model}/endpoints, read as JSON) whose tags are those the run lets serve it (its provider
+    order, with no fallback). Each tag must be listed exactly once. Every tier counts: the base prices and each override
+    (a dearer price above some number of input tokens).
+
+    cheapest, for known_cost (the least a reply's tokens could have cost), is a ProviderPrices: for each provider, by
+    the name the listing gives it (provider_name), which is the name a reply gives of the provider that served it, the
+    prices of each kind in each tier of its endpoint, so a reply is held to the prices of the provider that served it,
+    never to a cheaper one's (#5615 A1, N1 of GPT-6.1 Terra), and to every tier that may apply to its input tokens
+    (tiers_for, #5615 A4, N2 of GPT-6.1 Terra; #5617 A1, N1 of GPT-6.1 Terra); known_cost hands priced_floor the prices of each tier that may apply (#5615 A5). Two endpoints of the run that share a
+    provider's name are refused, since a reply could not say which of them served it (measured on 09/12/2026: the
+    "flex" and the standard endpoints of OpenAI and of Google AI Studio share the name, and the standard ones served
+    about 1% of 4,190 calls, at twice the price); so is an endpoint with no provider's name. Each kind: "input", an input token
+    read from no cache, at the prompt price; "written", one written to the cache, at the price of writing to the cache,
+    the least it pays whether that price is billed instead of the prompt price (as measured for OpenAI on 2,072 calls,
+    09/12/2026) or on top of it, or at the prompt price where none is given (#5613 A4, N2 of Gemini 4 Neon); "cached", one read from the cache; "output", an output token other than
+    reasoning, at the completion price; "reasoning", a reasoning token, at the reasoning price, or the completion price
+    where none is given; "request", one request by itself (#5612 A1 and A2). dearest, for call_most (the most a call could cost): "input", the most any input token can
+    cost, read, written or neither, a token written to the cache counted at the prompt price and the price of writing
+    together, which holds whether that price is billed instead of the other or on top of it (#5613 A4); "output", the most an output token can cost, reasoning or not; "request", the most
+    one request is billed by itself; "model", the model the listing is of (its id), and "order", the tags, in order, so
+    call_most bounds only a body sent to that model and to those providers, in that order, with no fallback (#5617 A2,
+    N2 of GPT-6.1 Terra).
+
+    The listing is refused (PriceError), so nothing is run, when a kind of price is unknown to this program (it could
+    bill what nothing here counts), when a price is not a number of dollars, zero or more, when a discount other than
+    zero is given (how it applies is not written), or when a tag is missing or listed twice. The kinds billed only for
+    what the run never sends (web search, images, audio) are let be."""
+    data = listing.get("data") if isinstance(listing, dict) else None
+    eps = data.get("endpoints") if isinstance(data, dict) else None
+    if not isinstance(eps, list): raise PriceError("the listing has no list of endpoints")
+    model = data.get("id")
+    if not (isinstance(model, str) and model): raise PriceError("the listing names no model")
+    if not (isinstance(tags, (list, tuple)) and tags and all(isinstance(t, str) and t for t in tags) and len(set(tags)) == len(tags)):
+        raise PriceError("the run names no provider, or names one twice")
+    kind = lambda t, k, other: t.get(k, t[other])
+    tiers, cheapest = [], ProviderPrices()
+    for tag in tags:
+        found = [e for e in eps if isinstance(e, dict) and e.get("tag") == tag]
+        if len(found) != 1: raise PriceError(f"the listing has {len(found)} endpoints tagged {safe_text(tag)[:80]}, not one")
+        pricing = found[0].get("pricing")
+        where = f"the endpoint {safe_text(tag)[:80]}"
+        name = found[0].get("provider_name")
+        if not (isinstance(name, str) and name): raise PriceError(f"{where} gives no provider's name")
+        if name in cheapest: raise PriceError(f"{where} shares its provider's name with another endpoint of the run, so a reply could not say which served it")
+        cheapest[name] = None   # its prices, below, once its tiers are read
+        own = len(tiers)
+        if not isinstance(pricing, dict): raise PriceError(f"{where} gives no prices")
+        disc = pricing.get("discount", 0)
+        if not (type(disc) in (int, float) and disc == 0): raise PriceError(f"{where} gives a discount, and how it applies is not written")
+        base = tier_prices(pricing, None, where)
+        tiers.append(base)
+        overrides = pricing.get("overrides", [])
+        if not isinstance(overrides, list): raise PriceError(f"{where} gives overrides that are not a list")
+        for o in overrides:
+            if not (isinstance(o, dict) and whole_count(o.get("min_prompt_tokens"))):
+                raise PriceError(f"{where} gives an override with no number of input tokens from which it applies")
+            tiers.append(tier_prices(o, base, f"{where} override"))
+        froms = [None] + [o["min_prompt_tokens"] for o in overrides]
+        cheapest[name] = tuple((f, {"input": t["prompt"], "written": kind(t, "input_cache_write", "prompt"),
+                                    "cached": kind(t, "input_cache_read", "prompt"), "output": t["completion"],
+                                    "reasoning": kind(t, "internal_reasoning", "completion"), "request": t.get("request", 0.0)})
+                               for f, t in zip(froms, tiers[own:]))
+    dearest = {"input": max(max(t["prompt"] + t.get("input_cache_write", 0.0), kind(t, "input_cache_read", "prompt")) for t in tiers),
+               "output": max(max(t["completion"], kind(t, "internal_reasoning", "completion")) for t in tiers),
+               "request": max(t.get("request", 0.0) for t in tiers), "model": model, "order": tuple(tags)}
+    return cheapest, dearest
+
+
+BODY_KEYS = {"model", "messages", "stream", "provider", "usage", "reasoning", "max_tokens", "tools", "tool_choice"}
+MESSAGE_KEYS = {"role", "content", "tool_calls", "reasoning_details", "tool_call_id"}
+
+
+def text_body(body):
+    """The max_tokens of a request's JSON (body, as sent) that asks only for what call_most counts, or ValueError. The
+    body is read as JSON with each name given once at any depth, and with no NaN or Infinity (#5614 A4, N2 of Gemini 4
+    Neon). It is an object with only the keys of BODY_KEYS: no second choice (n), no other cap on the output than
+    max_tokens (max_completion_tokens), no plugin, modality or other option that a price this program does not count
+    could bill, such as web search, images or audio (#5614 A2, N2 of GPT-6.1 Terra); max_tokens is a count of tokens;
+    the model's name has no variant (a ":" such as ":online", which adds a web search); the reasoning gives only its
+    effort; each message has only the keys of MESSAGE_KEYS and text, or no content, never a list of parts, which could
+    hold an image, a file or audio; each tool is a function."""
+    sent = json.loads(body, parse_constant=not_json, object_pairs_hook=unique_names) if isinstance(body, str) else None
+    if not isinstance(sent, dict): raise ValueError("the body is not a JSON object")
+    odd = sorted(set(sent) - BODY_KEYS)
+    if odd: raise ValueError(f"the body asks for what the bound does not count: {', '.join(odd)[:200]}")
+    max_tokens = sent.get("max_tokens")
+    if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("the body gives no max_tokens as a count of tokens")
+    if not (isinstance(sent.get("model"), str) and ":" not in sent["model"]): raise ValueError("the body's model is not a name with no variant")
+    if "reasoning" in sent and not (isinstance(sent["reasoning"], dict) and set(sent["reasoning"]) <= {"effort"}):
+        raise ValueError("the body's reasoning gives more than its effort")
+    messages = sent.get("messages")
+    if not (isinstance(messages, list) and all(isinstance(m, dict) and set(m) <= MESSAGE_KEYS and (m.get("content") is None or isinstance(m["content"], str))
+                                               for m in messages)):
+        raise ValueError("the body's messages are not text only")
+    tools = sent.get("tools", [])
+    if not (isinstance(tools, list) and all(isinstance(t, dict) and t.get("type") == "function" for t in tools)):
+        raise ValueError("the body's tools are not functions only")
+    return max_tokens
+
+
+def call_most(body, carried, dearest):
+    """The most one call can cost, before it is sent, at the dearest prices (prices_of). body: the request's JSON, as
+    sent, which must be a body of text only, as text_body checks: the bound reads max_tokens from the body itself, so it
+    cannot be given another max_tokens than the one sent (#5613 A3, N3 of GPT-6.1 Terra). Its input tokens are bounded by its bytes: a tokenizer gives at most one token per byte of the text, and the
+    JSON around each message and tool is more bytes than the tokens a chat template adds around it. carried: the tokens
+    of reasoning sent back to the model that the body's bytes do not hold (a block of reasoning sent back encrypted is
+    read by the provider as the reasoning it encrypts), for which the run counts, for each reply sent back, the output
+    tokens that reply said it used, when its cost held against its tokens, or max_tokens (carried_most). The output is bounded by
+    max_tokens, which caps the reasoning too, and the request by its own price. The prices bound only the model and the
+    providers they are of (prices_of): the body must name that model and ask for exactly those providers, in that order,
+    with no fallback (provider: order and allow_fallbacks false, and nothing else but data_collection, "deny" or "allow",
+    which only leaves out some of those providers), so no provider whose prices were not read can serve the call (#5617
+    A2, N2 of GPT-6.1 Terra)."""
+    if not whole_count(carried): raise ValueError("carried is a count of tokens")
+    max_tokens = text_body(body)
+    if not (isinstance(dearest.get("model"), str) and isinstance(dearest.get("order"), tuple) and dearest["order"]):
+        raise ValueError("the prices name no model and no order of providers")
+    sent = json.loads(body)
+    if sent["model"] != dearest["model"]: raise ValueError("the body's model is not the one the prices are of")
+    provider = sent.get("provider")
+    if not (isinstance(provider, dict) and set(provider) - {"data_collection"} == {"order", "allow_fallbacks"}
+            and provider["allow_fallbacks"] is False and provider["order"] == list(dearest["order"])
+            and provider.get("data_collection", "deny") in ("deny", "allow")):
+        raise ValueError("the body does not ask for the providers the prices are of, in their order, with no fallback")
+    return (len(body.encode("utf-8")) + carried) * dearest["input"] + max_tokens * dearest["output"] + dearest["request"]
+
+
+class Overran(Exception):
+    """A reply that says it used more output tokens than its call's max_tokens: the provider did not keep to the cap,
+    so no bound of the run (call_most) holds, and the run is to stop (#5613 A2, N2 of GPT-6.1 Terra). carried_most
+    raises it for a reply sent back to the model; checking every attempt the same way is the run's, which comes in a
+    later PR (#5613 A7, N11 of GPT-6.1 Terra)."""
+
+
+def carried_most(r, max_tokens, price):
+    """The most reasoning a reply sent back to the model can bring with it, in tokens: the output tokens the reply said
+    it used, when its cost holds against its own tokens (known_cost, at price), so its counts agree with what it brought,
+    and no more than max_tokens; max_tokens otherwise, a reply whose counts contradict it or are not given included
+    (#5612 A3, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon), and a reply that brings a block of reasoning while it says
+    it used no reasoning token (completion_tokens_details.reasoning_tokens 0), whose output tokens cannot be taken to
+    hold that block (#5612 A3, as GPT-6.1 Terra kept it open). max_tokens must be a count of tokens (#5612 A4). A reply
+    that says it used more output tokens, or more reasoning tokens, than max_tokens, whether its cost is known or not,
+    raises Overran (#5613 A2; #5614 A3, N1 of Gemini 4 Neon), whether the count is a whole number or a decimal one
+    (#5615 A2, N2 of GPT-6.1 Terra)."""
+    if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("max_tokens is a count of tokens")
+    usage = r.get("usage") or {}
+    od = usage.get("completion_tokens_details")
+    for what, n in (("output", usage.get("completion_tokens")), ("reasoning", od.get("reasoning_tokens") if isinstance(od, dict) else None)):
+        # any number, a decimal one too (10000.0), counts here: a count that is not a whole number still says the
+        # provider passed the cap (#5615 A2, N2 of GPT-6.1 Terra)
+        if type(n) in (int, float) and n > max_tokens: raise Overran(f"the reply says it used {n} {what} tokens, more than the call's max_tokens {max_tokens}")
+    if known_cost(r, price) is None: return max_tokens
+    usage = r["usage"]
+    said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    if r["reasoning"] and said is not None and said < 1: return max_tokens
+    return usage["completion_tokens"]
+
+
+def spent(attempts, bounds):
+    """What the run has spent, at the most: each attempt at its cost when it is known (known_cost), and at the most its
+    call could cost (call_most, bounds, one for each attempt, in order) when it is not, never at zero. An attempt with
+    no bound, or a bound with no attempt, is a mistake of the run, refused."""
+    if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
+    return sum(a["cost"] if a["cost"] is not None else b for a, b in zip(attempts, bounds))
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

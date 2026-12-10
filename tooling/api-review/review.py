@@ -2085,15 +2085,19 @@ def attempt_of(r, error, price=None):
     reply or of the refusal's own body, not a proof of what was paid (#5609 A1, #5610 N1 of GPT-6.1 Terra). A cost that
     one event gives more than once is not read (Twice), so the reply fails and its cost is unknown. An attempt that failed
     may have reached the model, whatever had arrived of it: a refusal (#5608 A1), a cut reply, a call past its end, a
-    dropped connection."""
+    dropped connection. output and reasoning keep the output and reasoning tokens that had arrived as said, when each is
+    a count of tokens (None otherwise), so the run can check each attempt against its call's max_tokens (RunCheck)."""
     got = r if r is not None else getattr(error, "partial", None) or {}
     usage = got.get("usage") or {}
+    od = usage.get("completion_tokens_details")
+    output, reasoning = usage.get("completion_tokens"), od.get("reasoning_tokens") if isinstance(od, dict) else None
     if error is None: outcome = "reply" if (r["text"].strip() or r["calls"]) else "empty"
     else: outcome = safe_text(f"{type(error).__name__}: {error}")
     return {"outcome": outcome, "status": getattr(error, "status", None), "gen": got.get("gen"),
             "cost": known_cost(r, price) if error is None else None, "cost_seen": usage.get("cost"),
             "served": got.get("served"), "provider": got.get("provider"), "finish": got.get("finish"),
-            "reached": bool(got.get("reached")) if error is None else True}
+            "reached": bool(got.get("reached")) if error is None else True,
+            "output": output if said_count(output) else None, "reasoning": reasoning if said_count(reasoning) else None}
 
 
 def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):
@@ -2132,7 +2136,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         own = []   # the attempt's child, given by open_call as soon as it starts (#5610 A2)
         try:
             attempts.append({"outcome": "interrupted", "status": None, "gen": None, "cost": None, "cost_seen": None,
-                             "served": None, "provider": None, "finish": None, "reached": True})
+                             "served": None, "provider": None, "finish": None, "reached": True, "output": None, "reasoning": None})
             try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own))
             except (Permanent, Transient, TimeoutError) as e: error = e
             attempts[-1] = attempt_of(r, error, price)
@@ -2332,10 +2336,23 @@ def call_most(body, carried, dearest):
 
 
 class Overran(Exception):
-    """A reply that says it used more output tokens than its call's max_tokens: the provider did not keep to the cap,
-    so no bound of the run (call_most) holds, and the run is to stop (#5613 A2, N2 of GPT-6.1 Terra). carried_most
-    raises it for a reply sent back to the model; checking every attempt the same way is the run's, which comes in a
-    later PR (#5613 A7, N11 of GPT-6.1 Terra)."""
+    """A reply that says it used more output tokens, or more reasoning tokens, than its call's max_tokens: the provider
+    did not keep to the cap, so no bound of the run (call_most) holds, and the run is to stop (#5613 A2, N2 of GPT-6.1
+    Terra). over_cap raises it; carried_most checks a reply sent back to the model, and RunCheck every attempt (#5613
+    A7, N11 of GPT-6.1 Terra)."""
+
+
+def said_count(n):
+    """Whether a reply's count of tokens is a number, a decimal one too (10000.0), bool aside: a count that is not a
+    whole number still says how many tokens the provider used (#5615 A2, N2 of GPT-6.1 Terra)."""
+    return type(n) in (int, float)
+
+
+def over_cap(output, reasoning, max_tokens):
+    """Overran when the output or the reasoning tokens a reply says it used (each counted when it is a number, a
+    decimal one too, said_count) pass its call's max_tokens."""
+    for what, n in (("output", output), ("reasoning", reasoning)):
+        if said_count(n) and n > max_tokens: raise Overran(f"the reply says it used {n} {what} tokens, more than the call's max_tokens {max_tokens}")
 
 
 def carried_most(r, max_tokens, price):
@@ -2351,10 +2368,7 @@ def carried_most(r, max_tokens, price):
     if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("max_tokens is a count of tokens")
     usage = r.get("usage") or {}
     od = usage.get("completion_tokens_details")
-    for what, n in (("output", usage.get("completion_tokens")), ("reasoning", od.get("reasoning_tokens") if isinstance(od, dict) else None)):
-        # any number, a decimal one too (10000.0), counts here: a count that is not a whole number still says the
-        # provider passed the cap (#5615 A2, N2 of GPT-6.1 Terra)
-        if type(n) in (int, float) and n > max_tokens: raise Overran(f"the reply says it used {n} {what} tokens, more than the call's max_tokens {max_tokens}")
+    over_cap(usage.get("completion_tokens"), od.get("reasoning_tokens") if isinstance(od, dict) else None, max_tokens)
     if known_cost(r, price) is None: return max_tokens
     usage = r["usage"]
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
@@ -2368,6 +2382,63 @@ def spent(attempts, bounds):
     no bound, or a bound with no attempt, is a mistake of the run, refused."""
     if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
     return sum(a["cost"] if a["cost"] is not None else b for a, b in zip(attempts, bounds))
+
+
+NOTICE_SHARE = 0.85   # the share of the cost cap past which the run sends the limit notice (RA (c))
+
+
+class RunCheck:
+    """The run's point of check (RA (c)), given to call_model as next_body and asked before every attempt, the first
+    included: it checks the caps of the run and gives the body to send. A run makes one RunCheck, with its cost cap
+    (budget, dollars), its turn cap (max_turns, calls of the model), the model's dearest prices (prices_of) and build,
+    the run's own maker of a body: build(notice, tools) gives the request's JSON as sent, with the limit notice in it when
+    notice is true and with no tools when tools is false. Before each turn the run calls start_turn, with the reasoning
+    it sends back that the body's bytes do not hold (carried_most).
+
+    Before each attempt it checks every attempt so far against its call's max_tokens (over_cap: Overran stops the run)
+    and sums what the run has spent (spent), each attempt at its known cost or at its call's bound, never at zero. The
+    limit notice goes from the attempt at which the spending has passed NOTICE_SHARE of budget, or from the first attempt
+    of the last turn the turn cap allows, and stays in every body after it. After the notice, one turn more may come,
+    with no tools: for a reply to the notice that still calls a tool. These two caps are the notice's triggers, not a
+    stop: a call's cost is known only after it, so a call can pass the cost cap, and the call with no tools can pass both;
+    the hard stop of spending is the key's own limit, set by the owner (RA (c)). It bounds each call before it is sent
+    (call_most, at the dearest prices) and keeps the bounds, one for each attempt, in order; the body is read by
+    text_body, so a body that asks for what the bound does not count is refused before anything is sent. After a turn,
+    the run calls check, which checks the turn's last attempt too and gives what the run has spent."""
+
+    def __init__(self, budget, max_turns, dearest, build):
+        if not (type(budget) in (int, float) and math.isfinite(budget) and budget > 0): raise ValueError("budget is a number of dollars above zero")
+        if not (type(max_turns) is int and max_turns > 0): raise ValueError("max_turns is a number of turns above zero")
+        self.budget, self.max_turns, self.dearest, self.build = budget, max_turns, dearest, build
+        self.bounds, self.caps = [], []   # for each attempt, in order: its call's bound and its max_tokens
+        self.turn, self.carried, self.tools = 0, 0, True
+        self.notice = None   # why the limit notice went: "cost" or "turns"; None before it
+
+    def start_turn(self, carried, tools=True):
+        """A new turn, with the reasoning it sends back that the body's bytes do not hold (carried, a count of tokens). After
+        the limit notice, only one turn more, with no tools."""
+        if not whole_count(carried): raise ValueError("carried is a count of tokens")
+        if self.notice is not None and (tools or not self.tools):
+            raise ValueError("after the limit notice only one turn more may come, with no tools")
+        self.turn += 1
+        self.carried, self.tools = carried, tools
+
+    def check(self, attempts):
+        """What the run has spent at the most (spent), once every attempt is checked against its call's max_tokens."""
+        if len(attempts) != len(self.bounds): raise ValueError(f"{len(attempts)} attempts and {len(self.bounds)} bounds")
+        for a, cap in zip(attempts, self.caps): over_cap(a["output"], a["reasoning"], cap)
+        return spent(attempts, self.bounds)
+
+    def __call__(self, attempts):
+        if self.turn < 1: raise ValueError("no turn was started")
+        spending = self.check(attempts)
+        if self.notice is None:
+            if spending > NOTICE_SHARE * self.budget: self.notice = "cost"
+            elif self.turn >= self.max_turns: self.notice = "turns"
+        body = self.build(self.notice is not None, self.tools)
+        cap, bound = text_body(body), call_most(body, self.carried, self.dearest)
+        self.bounds.append(bound); self.caps.append(cap)
+        return body
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

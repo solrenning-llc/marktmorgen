@@ -3429,6 +3429,101 @@ check("a reply that brings reasoning, as a block or as text, and says it used no
        review.known_cost(reply_of(one_token(None, 0.0011), reasoning=BLOCK), DEAR_THINKING),
        spent_or_error([{"cost": review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING)}], [0.1])],
       [None, None, 0.0002, 0.0011, None, None, 0.1])
+def body_for(notice, tools):
+    """A run's body: the request, the limit notice after it when notice, and one tool when tools."""
+    return json.dumps({"model": "m", "stream": True, "max_tokens": 100, "provider": KEPT,
+                       "messages": [{"role": "user", "content": "go"}] + ([{"role": "user", "content": "notice"}] if notice else []),
+                       **({"tools": [{"type": "function", "function": {"name": "read_file"}}]} if tools else {})})
+def drive(steps, budget=20.0, max_turns=45, build=body_for):
+    """A RunCheck at DEAR driven by steps: ("turn", carried, tools) starts a turn; ("call", cost, output, reasoning) asks
+    it for a body and then records the attempt that call ended with; ("check",) asks for what was spent. What each step
+    gave (for a call, whether the notice and the tools were in its body), up to the first error, and the run's notice."""
+    run = review.RunCheck(budget, max_turns, DEAR, build)
+    attempts, out = [], []
+    for step in steps:
+        try:
+            if step[0] == "turn": run.start_turn(step[1], tools=step[2]); continue
+            if step[0] == "check": out.append(round(run.check(attempts), 12)); continue
+            sent = json.loads(run(attempts))
+            out.append((len(sent["messages"]) == 2, "tools" in sent))
+            attempts.append({"cost": step[1], "output": step[2], "reasoning": step[3]})
+        except (ValueError, review.Overran) as e:
+            out.append(f"{type(e).__name__}: {e}"); break
+    return out, run.notice
+def one(cost=0.0, output=10, reasoning=0): return ("call", cost, output, reasoning)
+TURN = ("turn", 0, True)
+BOUND = review.call_most(body_for(False, True), 0, DEAR)
+check("the run sends the limit notice from the first attempt of the last turn its turn cap allows, and keeps it in every"
+      " body after it; before it, no notice (RA (c))",
+      [drive([TURN, one(), TURN, one(), TURN, one(), one()], max_turns=3), drive([TURN, one(), TURN, one()], max_turns=3)],
+      [([(False, True), (False, True), (True, True), (True, True)], "turns"), ([(False, True), (False, True)], None)])
+check("the run sends the limit notice from the attempt at which its spending has passed 85% of its cost cap, not at 85%"
+      " exactly; an attempt whose cost is unknown counts at its call's bound, never at zero, so a retry in the same turn can"
+      " bring the notice (RA (c))",
+      [drive([TURN, one(16.0), TURN, one(1.0), TURN, one(0.5), TURN, one()]),
+       drive([TURN, one(None), one()], budget=BOUND), drive([TURN, one(0.0), one()], budget=BOUND)],
+      [([(False, True)] * 3 + [(True, True)], "cost"), ([(False, True), (True, True)], "cost"), ([(False, True)] * 2, None)])
+check("after the limit notice, one turn more may come, with no tools, for a reply to the notice that still called a tool;"
+      " a turn with tools after the notice, or a second turn more, is refused (RA (c))",
+      [drive([TURN, one(), TURN, one(), ("turn", 0, False), one(), ("turn", 0, False)], max_turns=2),
+       drive([TURN, one(), TURN, one(), TURN], max_turns=2)],
+      [([(False, True), (True, True), (True, False), "ValueError: after the limit notice only one turn more may come, with no tools"], "turns"),
+       ([(False, True), (True, True), "ValueError: after the limit notice only one turn more may come, with no tools"], "turns")])
+check("every attempt is checked against its call's max_tokens before the next attempt and when the run asks what it spent:"
+      " an attempt that says it used more output or more reasoning tokens than max_tokens stops the run (Overran); at"
+      " max_tokens, or with no count, it goes on (#5613 A7, N11 of GPT-6.1 Terra)",
+      [drive([TURN, one(output=101), one()]), drive([TURN, one(output=None, reasoning=101), ("check",)]),
+       drive([TURN, one(output=100, reasoning=100), one(cost=None, output=None, reasoning=None), ("check",)])],
+      [([(False, True), "Overran: the reply says it used 101 output tokens, more than the call's max_tokens 100"], None),
+       ([(False, True), "Overran: the reply says it used 101 reasoning tokens, more than the call's max_tokens 100"], None),
+       ([(False, True), (False, True), round(BOUND, 12)], None)])
+def made_or_error(*args):
+    try: review.RunCheck(*args); return "made"
+    except ValueError as e: return f"ValueError: {e}"
+check("a run's caps are a number of dollars above zero and a number of turns above zero; an attempt asked for before a turn"
+      " started, reasoning carried that is not a count of tokens, and a body that asks for what the bound does not count"
+      " are refused, and a refused body gets no bound (RA (c))",
+      [made_or_error(b, 3, DEAR, body_for) for b in (0, -1.0, float("nan"), float("inf"), True, "1", 1)]
+      + [made_or_error(1.0, t, DEAR, body_for) for t in (0, 1.0, True)]
+      + [drive([one()]), drive([("turn", -1, True)]), drive([("turn", 1.5, True)]),
+         drive([TURN, one(), ("check",)], build=lambda notice, tools: json.dumps({"model": "m", "max_tokens": 100, "messages": [], "n": 2}))],
+      ["ValueError: budget is a number of dollars above zero"] * 6 + ["made"]
+      + ["ValueError: max_turns is a number of turns above zero"] * 3
+      + [(["ValueError: no turn was started"], None), (["ValueError: carried is a count of tokens"], None),
+         (["ValueError: carried is a count of tokens"], None), (["ValueError: the body asks for what the bound does not count: n"], None)])
+def run_turn(answers, max_tokens=100):
+    """One turn of call_model on a local server, with a RunCheck as its next_body: how it ended, the output and reasoning
+    tokens each attempt recorded, the bounds, what the run spent, and how many requests the server took."""
+    url, got = serve_many(answers)
+    run = review.RunCheck(20.0, 45, DEAR, lambda notice, tools: json.dumps({"model": "m", "stream": True, "max_tokens": max_tokens, "messages": [], "provider": KEPT}))
+    run.start_turn(0)
+    attempts = []
+    try: review.call_model(run, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = round(run.check(attempts), 12)
+    except (review.Stopped, review.Overran) as e: out = f"{type(e).__name__}: {e}"
+    time_.sleep(0.2)
+    return out, [(a["output"], a["reasoning"]) for a in attempts], len(run.bounds), len(got)
+ONE_MOST = review.call_most(json.dumps({"model": "m", "stream": True, "max_tokens": 100, "messages": [], "provider": KEPT}), 0, DEAR)
+check("in a turn, each attempt records the output and reasoning tokens it said it used (None when not a count), each call"
+      " gets its bound before it is sent, and an attempt that passed max_tokens stops the run before the next attempt is"
+      " sent, or, when it was the turn's last, when the run asks what it spent (#5613 A7, N11 of GPT-6.1 Terra)",
+      [run_turn([sends(status(503, b"Busy")), TEXT_COST]),
+       run_turn([priced(counted(completion_tokens=500, completion_tokens_details={"reasoning_tokens": 400}, cost=0.25), text=b'""'), TEXT_COST]),
+       run_turn([TEXT_COST], max_tokens=50),
+       run_turn([priced(counted(completion_tokens="100", completion_tokens_details={"reasoning_tokens": True}, cost=0.25))])],
+      [(round(ONE_MOST + 0.25, 12), [(None, None), (100, 0)], 2, 2),
+       ("Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100", [(500, 400)], 1, 1),
+       ("Overran: the reply says it used 100 output tokens, more than the call's max_tokens 50", [(100, 0)], 1, 1),
+       (round(ONE_MOST, 12), [(None, None)], 1, 1)])
+check("an attempt that says, as a decimal number, that it used more output or more reasoning tokens than max_tokens stops"
+      " the run too, and the attempt records the decimal count it said; a bool is not a count (#5615 A2, N2 of GPT-6.1"
+      " Terra)",
+      [drive([TURN, one(output=101.0), one()]), drive([TURN, one(output=None, reasoning=150.5), ("check",)]),
+       drive([TURN, one(output=True, reasoning=True), one(cost=None, output=50.0, reasoning=0.0), ("check",)]),
+       run_turn([priced(counted(completion_tokens=500.0, completion_tokens_details={"reasoning_tokens": 400.0}, cost=0.25), text=b'""'), TEXT_COST])],
+      [([(False, True), "Overran: the reply says it used 101.0 output tokens, more than the call's max_tokens 100"], None),
+       ([(False, True), "Overran: the reply says it used 150.5 reasoning tokens, more than the call's max_tokens 100"], None),
+       ([(False, True), (False, True), round(BOUND, 12)], None),
+       ("Overran: the reply says it used 500.0 output tokens, more than the call's max_tokens 100", [(500.0, 400.0)], 1, 1)])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

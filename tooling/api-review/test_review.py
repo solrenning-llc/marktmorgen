@@ -3744,6 +3744,17 @@ check("a cost said as a whole number too large to sum with a float is summed as 
        spent_or_error([{"cost": None, "cost_seen": 10**400}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0]),
        spent_or_error([{"cost": None, "cost_seen": -10**400}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0])],
       [review.math.inf, review.math.inf, 1.5])
+def never_below(attempts, bounds, said):
+    """Whether what the run spent is at least said, a whole number no float holds exactly, or the error it raised."""
+    try: return review.spent(attempts, bounds) >= said
+    except (ValueError, OverflowError) as e: return f"{type(e).__name__}: {e}"
+check("a cost said or known as a whole number that no float holds exactly is summed as the float above it, never below,"
+      " so the spending reaches the limit notice it said; and known costs said as large whole numbers sum with a cost"
+      " said, as infinite, never raising (#5634 N2 and N3 of GPT-6.1 Terra)",
+      [never_below([{"cost": None, "cost_seen": 2**53 + 1}], [1.0], 2**53 + 1),
+       never_below([{"cost": 2**53 + 1}], [1.0], 2**53 + 1),
+       spent_or_error([{"cost": 10**308}, {"cost": 10**308}, {"cost": None, "cost_seen": 10**308}], [1.0, 1.0, 1.0])],
+      [True, True, review.math.inf])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

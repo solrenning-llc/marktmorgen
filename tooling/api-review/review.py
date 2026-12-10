@@ -13,7 +13,7 @@ then); open_reply sends the request to the API through it, its body written as J
 and handles the reply's status; call_model makes one turn of a review, with a point before each attempt where the run
 checks its caps (next_body), each attempt in the record with its cost, or with its cost unknown; prices_of, call_most,
 carried_most and spent count what a run spends, from the model's published prices, an attempt whose cost is unknown at
-the most its call could cost; RunCheck is the run's point of check before each attempt: it checks each attempt against
+the most its call could cost, or at the cost its reply said when that is more (#5629); RunCheck is the run's point of check before each attempt: it checks each attempt against
 its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6). The run of
 one reviewer (its loop of turns, the sending of the limit notice, the tools tied to the model and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
@@ -2018,7 +2018,8 @@ def error_trace(body, whole):
     UTF-8 (a byte order mark that may begin it dropped, as json.loads drops it), that is one JSON object, each of whose
     names, at any depth, is given once (unique_names); the cost is the usage's (usage.cost), as in a reply: what the body
     says was paid, not a proof of it, since a gateway may send any body (#5609 A1 of GPT-6.1 Terra); call_model keeps
-    it as the attempt's cost seen, and the run counts the attempt at the most it could have cost. A body sent as an event
+    it as the attempt's cost seen, and the run counts the attempt at the most it could have cost, or at that cost seen
+    when it is more (spent, #5629). A body sent as an event
     stream is not read for them: OpenRouter streams only with a 200, once a provider accepted the request, so such a
     body with another status could only come from a gateway, and its cost would prove nothing either. Every refusal may have reached the model, so none is ever taken as free, and its cost is unknown when the
     body gives none: nothing in a response proves that the request was refused before a provider accepted it, since a
@@ -2097,12 +2098,15 @@ def known_cost(r, price):
     (#5612 A8, N4 of GPT-6.1 Terra: a reply that brings reasoning and says it used no reasoning token could have its
     tokens priced below what it made), and, the other way round, with at least one output token other than reasoning
     when it wrote text or a tool call (#5613 A6, N10 of GPT-6.1 Terra and N1 of Gemini 4 Neon: the split it gives
-    cannot be priced, whichever price is the dearer). price is the cheapest price of each kind (priced_floor), or the
+    cannot be priced, whichever price is the dearer), and with at least one input token, since every call sends a body
+    (#5619, #5617 A4 of GPT-6.1 Terra: a reply that says it read none could have its cost known below what the call
+    cost). price is the cheapest price of each kind (priced_floor), or the
     prices of the provider that served the reply, by its name, out of ProviderPrices (prices_of), at every tier that
     may apply to the input tokens the reply says it used: the greatest of their whole floors (tiers_for, #5615 A4; #5617 A1). A reply that names no provider, or one
     the listing does not give, has an unknown cost, since the floor of another provider could be below what it paid
     (#5615 A1, N1 of GPT-6.1 Terra). Otherwise None, unknown, and the
-    run counts the attempt at the most it could have cost, never at what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
+    run counts the attempt at the most it could have cost, never below that for a lower cost the reply claims (#5610 N1
+    of GPT-6.1 Terra), and at the cost the reply claims when that is more (spent, #5629). A reply that claims less than its own tokens cost, or a cost with
     no tokens, is read as wrong, whether by mistake or by a change on the way. Without price nothing can be checked, so
     no cost is known. What this cannot see is a reply whose tokens and cost were both lowered on the way, consistently:
     only what holds the stream's TLS between OpenRouter and this program could do that, and it holds the key's header
@@ -2118,6 +2122,8 @@ def known_cost(r, price):
     floors = [priced_floor(usage, p) for p in sets]
     if None in floors: return None
     floor = max(floors)
+    # every call sends a body, so a reply that says it read no input token cannot be priced from its tokens (#5619)
+    if usage["prompt_tokens"] < 1: return None
     if (r["text"] or r["calls"] or r["thinking"] or r["reasoning"]) and usage["completion_tokens"] < 1: return None
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
     if (r["thinking"] or r["reasoning"]) and said is not None and said < 1: return None
@@ -2156,9 +2162,10 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     Before each attempt, the first included, next_body(attempts) is asked for the body to send: it is the run's point of
     check, where the run (which gives it) checks its caps, its spending and its number of calls (RA (c)), may change the
     body (a limit notice) and may stop the turn by raising, before anything is sent. call_model itself checks no cap.
-    The run counts an attempt whose cost is None at the most that call could have cost, never at zero: call_model tries
+    The run counts an attempt whose cost is None at the most that call could have cost, or at the cost its reply said
+    when that is more (spent, #5629), never at zero: call_model tries
     again an attempt whose cost is unknown, and it is the run's check, before the next one (RunCheck), that counts that
-    bound in the spending and decides the limit notice; the cost cap triggers the notice, it does not stop the run, and
+    attempt so in the spending and decides the limit notice; the cost cap triggers the notice, it does not stop the run, and
     the hard stop of spending is the key's own limit (RA (c), #5621 N3 of GPT-6.1 Terra). price is the model's cheapest price of each kind (priced_floor: an input token read from no cache, one written
     to the cache, one read from it, an output token other than reasoning, a reasoning token, and a request by itself), or
     those of each provider by its name, in tiers (ProviderPrices, #5615 A1; known_cost holds a cost to every tier that may apply, #5615 A4, #5617 A1), which the run takes from the model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
@@ -2250,7 +2257,8 @@ def tiers_for(tiers, prompt):
     an override applies at exactly its number, an override from prompt itself (#5615 A4). known_cost holds the cost to
     the greatest of their whole floors, never to a mix of the cheapest kinds of two tiers, which no tier bills (#5615
     A4, kept open by GPT-6.1 Terra in its round-2 conference): a cost below the floor of any tier that may have billed
-    it is unknown and counted at its call's bound, never at less, so a cost is never taken as known below what its
+    it is unknown and counted at its call's bound, or at the cost it said when that is more (spent), never at less, so
+    a cost is never taken as known below what its
     tokens could cost (#5615 A6; #5617 A1). None when prompt is not a count of tokens."""
     if not whole_count(prompt): return None
     return [p for f, p in tiers if f is None or f <= prompt] or None
@@ -2428,10 +2436,15 @@ def carried_most(r, max_tokens, price):
 
 def spent(attempts, bounds):
     """What the run has spent, at the most: each attempt at its cost when it is known (known_cost), and at the most its
-    call could cost (call_most, bounds, one for each attempt, in order) when it is not, never at zero. An attempt with
+    call could cost (call_most, bounds, one for each attempt, in order) when it is not, never at zero, nor below the
+    cost the reply itself said (cost_seen, read as said_value reads a number), which may be more than that bound when
+    the cost is unknown because it does not hold against the tokens (#5629 achado of GPT-6.1 Terra). An attempt with
     no bound, or a bound with no attempt, is a mistake of the run, refused."""
     if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
-    return sum(a["cost"] if a["cost"] is not None else b for a, b in zip(attempts, bounds))
+    def unknown(a, bound):
+        seen = said_value(a.get("cost_seen"))
+        return bound if seen is None else max(bound, seen)
+    return sum(a["cost"] if a["cost"] is not None else unknown(a, b) for a, b in zip(attempts, bounds))
 
 
 NOTICE_SHARE = 0.85   # the share of the cost cap past which the run sends the limit notice (RA (c))
@@ -2450,7 +2463,8 @@ class RunCheck:
     it sends back that the body's bytes do not hold (carried_most).
 
     Before each attempt it checks every attempt so far against its call's max_tokens (over_cap: Overran stops the run)
-    and sums what the run has spent (spent), each attempt at its known cost or at its call's bound, never at zero. The
+    and sums what the run has spent (spent), each attempt at its known cost or, when that is unknown, at its call's bound
+    or at the cost its reply said, whichever is more (#5629), never at zero. The
     limit notice goes from the attempt at which the spending has passed NOTICE_SHARE of budget, or from the last call the turn
     cap allows, and stays in every body after it. After the notice, one turn more may come,
     with no tools: for a reply to the notice that still calls a tool. A call with the notice is never tried again: when

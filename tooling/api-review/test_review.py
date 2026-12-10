@@ -3524,6 +3524,10 @@ check("an attempt that says, as a decimal number, that it used more output or mo
        ([(False, True), "Overran: the reply says it used 150.5 reasoning tokens, more than the call's max_tokens 100"], None),
        ([(False, True), (False, True), round(BOUND, 12)], None),
        ("Overran: the reply says it used 500.0 output tokens, more than the call's max_tokens 100", [(500.0, 400.0)], 1, 1)])
+check("an attempt that said it passed max_tokens and then was cut keeps the count that had arrived, so the run stops"
+      " before the next attempt is sent, which call_model would otherwise send (#5618, #5617 A3, N3 of GPT-6.1 Terra)",
+      run_turn([sse_ok(b'data: {"id":"g4","usage":{"completion_tokens":500,"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'), TEXT_COST]),
+      ("Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100", [(500, None)], 1, 1))
 def unsent(shown):
     """A RunCheck at DEAR after two bodies given, each followed by its attempt (cost 0.01 each), asked with only the first
     shown of three such attempts: what check gives, or its error, and what the next body gives."""

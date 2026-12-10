@@ -3093,10 +3093,11 @@ GEMINI_LIKE = listing(
              input_cache_write="0.0000000833333333333333", request="0.0001", discount=0))
 def rounded(prices): return {k: round(v, 18) for k, v in prices.items()}
 def by_provider(prices):
-    """prices_of's two results, rounded: the cheapest of each provider, by its name, and the dearest; and whether the
-    cheapest are a ProviderPrices."""
+    """prices_of's two results, rounded: the tiers of each provider, by its name, each (from, prices), and the
+    dearest; and whether the first are a ProviderPrices."""
     cheapest, dearest = prices
-    return {k: rounded(v) for k, v in cheapest.items()}, rounded(dearest), type(cheapest) is review.ProviderPrices
+    return ({k: [(f, rounded(v)) for f, v in tiers] for k, tiers in cheapest.items()}, rounded(dearest),
+            type(cheapest) is review.ProviderPrices)
 check("the model's prices are read for the endpoints the run lets serve it, every tier counted: the cheapest of each kind"
       " of token for the floor, for each provider by its name (an input token at the prompt price, one written to the"
       " cache at the write price, the ordinary output, the reasoning and a request each apart), the dearest of any for"
@@ -3104,20 +3105,22 @@ check("the model's prices are read for the endpoints the run lets serve it, ever
       " request; an endpoint the run does not name is left out (#5613 A4, N2 of Gemini 4 Neon; #5615 A1)",
       [by_provider(review.prices_of(TERRA_LIKE, ["openai/flex", "openai"])),
        by_provider(review.prices_of(GEMINI_LIKE, ["google-ai-studio/flex", "google-ai-studio"]))],
-      [({"openai/flex": {"input": 5e-07, "written": 6.25e-07, "cached": 2.5e-08, "output": 2.5e-06, "reasoning": 2.5e-06, "request": 0.0},
-         "openai": {"input": 1e-06, "written": 1.25e-06, "cached": 5e-08, "output": 5e-06, "reasoning": 5e-06, "request": 0.0}},
+      [({"openai/flex": [(None, {"input": 5e-07, "written": 6.25e-07, "cached": 2.5e-08, "output": 2.5e-06, "reasoning": 2.5e-06, "request": 0.0}),
+                         (272000, {"input": 1e-06, "written": 1.25e-06, "cached": 5e-08, "output": 3.75e-06, "reasoning": 3.75e-06, "request": 0.0})],
+         "openai": [(None, {"input": 1e-06, "written": 1.25e-06, "cached": 5e-08, "output": 5e-06, "reasoning": 5e-06, "request": 0.0}),
+                    (272000, {"input": 2e-06, "written": 2.5e-06, "cached": 1e-07, "output": 7.5e-06, "reasoning": 7.5e-06, "request": 0.0})]},
         {"input": 4.5e-06, "output": 7.5e-06, "request": 0.0}, True),
-       ({"google-ai-studio/flex": {"input": 1.5e-06, "written": round(float("0.0000000416666666666667"), 18), "cached": 7.5e-08,
-                                   "output": 7.5e-06, "reasoning": 7.5e-06, "request": 0.0},
-         "google-ai-studio": {"input": 3e-06, "written": round(float("0.0000000833333333333333"), 18), "cached": 1.5e-07,
-                              "output": 1.5e-05, "reasoning": 1.6e-05, "request": 0.0001}},
+       ({"google-ai-studio/flex": [(None, {"input": 1.5e-06, "written": round(float("0.0000000416666666666667"), 18), "cached": 7.5e-08,
+                                           "output": 7.5e-06, "reasoning": 7.5e-06, "request": 0.0})],
+         "google-ai-studio": [(None, {"input": 3e-06, "written": round(float("0.0000000833333333333333"), 18), "cached": 1.5e-07,
+                                      "output": 1.5e-05, "reasoning": 1.6e-05, "request": 0.0001})]},
         {"input": round(3e-06 + float("0.0000000833333333333333"), 18), "output": 1.6e-05, "request": 0.0001}, True)])
 CHEAP_THINKING = listing(endpoint("p", prompt="0.000001", completion="0.0001", internal_reasoning="0.000001", request="0.01", discount=0),
                          endpoint("q", prompt="0.000002", completion="0.0002", request="0.02", discount=0))
 check("the cheapest prices keep the output, the reasoning and the request apart, each provider's own (#5612 A1 and A2;"
       " #5615 A1)", by_provider(review.prices_of(CHEAP_THINKING, ["p", "q"]))[0],
-      {"p": {"input": 1e-06, "written": 1e-06, "cached": 1e-06, "output": 0.0001, "reasoning": 1e-06, "request": 0.01},
-       "q": {"input": 2e-06, "written": 2e-06, "cached": 2e-06, "output": 0.0002, "reasoning": 0.0002, "request": 0.02}})
+      {"p": [(None, {"input": 1e-06, "written": 1e-06, "cached": 1e-06, "output": 0.0001, "reasoning": 1e-06, "request": 0.01})],
+       "q": [(None, {"input": 2e-06, "written": 2e-06, "cached": 2e-06, "output": 0.0002, "reasoning": 0.0002, "request": 0.02})]})
 FLOOR_PRICE = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-6, "request": 0.01}
 check("the floor counts the cheapest price of a request, and prices the output tokens the reply says were reasoning at the"
       " reasoning price and the others at the output price; a reply that does not say how many were reasoning has an"
@@ -3267,6 +3270,26 @@ check("a reply's cost is held to the prices of the provider that served it, by t
       " let serve it, has an unknown cost (#5615 A1, N1 of GPT-6.1 Terra)",
       [served_by("q", 0.0302), served_by("q", 0.0402), served_by("p", 0.0201), served_by(None, 1.0), served_by("r", 1.0), served_by(["q"], 1.0)],
       [None, 0.0402, 0.0201, None, None, None])
+TIERED = listing(endpoint("t", prompt="0.000001", completion="0.000001", discount=0,
+                          overrides=[{"min_prompt_tokens": 100, "prompt": "0.0001", "completion": "0.0001"},
+                                     {"min_prompt_tokens": 300, "prompt": "0.00001", "completion": "0.00001"}]))
+def tiered(prompt, cost, out=10):
+    """known_cost, at TIERED's prices (base 1e-6 a token; from 100 input tokens 1e-4; from 300, 1e-5), of a reply with
+    text served by t that used prompt input tokens and out output tokens (none from the cache, none reasoning)."""
+    r = reply_of(counted(prompt_tokens=prompt, completion_tokens=out, cost=cost), text="hi", provider="t")
+    return review.known_cost(r, review.prices_of(TIERED, ["t"])[0])
+check("a reply's cost is held to the tier of its provider's prices that applies to the input tokens it says it used: the"
+      " override from the greatest number of input tokens below them, the base prices below the first; at exactly the"
+      " number from which an override applies, whether it applies is not written, so the lesser of the two holds; a"
+      " count that is not a whole number leaves the cost unknown (#5615 A4, N2 of GPT-6.1 Terra in its conference)",
+      [tiered(200, 0.0003), tiered(200, 0.021), tiered(50, 0.00006), tiered(100, 0.00011), tiered(100, 0.0001),
+       tiered(400, 0.0041), tiered(400, 0.0040), tiered(300, 0.0031), tiered(300, 0.0030), tiered(200.0, 1.0)],
+      [None, 0.021, 0.00006, 0.00011, None, 0.0041, None, 0.0031, None, None])
+check("priced_floor takes one set of prices, never prices_of's tiers by provider; known_cost picks the tier out of them"
+      " (#5615 A5, N3 of GPT-6.1 Terra in its conference)",
+      [type(review.prices_of(TIERED, ["t"])[0]["t"]) is tuple,
+       round(review.priced_floor(counted(prompt_tokens=200, completion_tokens=10), review.tier_floor(review.prices_of(TIERED, ["t"])[0]["t"], 200)), 12)],
+      [True, 0.021])
 def streamed_by(provider, cost):
     """The cost and the cost seen recorded for a turn whose reply, served by provider, used 100 input and 100 output
     tokens, at CHEAP_THINKING's prices by provider."""

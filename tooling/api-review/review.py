@@ -2015,7 +2015,8 @@ def whole_count(v):
 
 def priced_floor(usage, price):
     """The least the call could have cost, from the tokens the reply says it used, each kind at the cheapest price the
-    model bills it (price: dollars per token; "input" the cheapest of an input token read from no cache, "written" of
+    model bills it (price: one set of prices, never prices_of's ProviderPrices, from which known_cost takes those of
+    the provider and the tier that apply, tier_floor, #5615 A5, N3 of GPT-6.1 Terra; dollars per token; "input" the cheapest of an input token read from no cache, "written" of
     one written to the cache, "input" when not given, "cached" of one read from the cache, "output" of an output token
     other than reasoning, "reasoning" of a reasoning token, "output" when not given; and "request", the cheapest price
     of a request by itself, none when not given, #5612 A1). The reply must split its tokens: the input tokens read
@@ -2049,9 +2050,10 @@ def known_cost(r, price):
     tokens priced below what it made), and, the other way round, with at least one output token other than reasoning
     when it wrote text or a tool call (#5613 A6, N10 of GPT-6.1 Terra and N1 of Gemini 4 Neon: the split it gives
     cannot be priced, whichever price is the dearer). price is the cheapest price of each kind (priced_floor), or the
-    prices of the provider that served the reply, by its name, out of ProviderPrices (prices_of): a reply that names
-    no provider, or one the listing does not give, has an unknown cost, since the floor of another provider could be
-    below what it paid (#5615 A1, N1 of GPT-6.1 Terra). Otherwise None, unknown, and the
+    prices of the provider that served the reply, by its name, out of ProviderPrices (prices_of), at the tier that
+    applies to the input tokens the reply says it used (tier_floor, #5615 A4): a reply that names no provider, or one
+    the listing does not give, has an unknown cost, since the floor of another provider could be below what it paid
+    (#5615 A1, N1 of GPT-6.1 Terra). Otherwise None, unknown, and the
     run counts the attempt at the most it could have cost, never at what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with
     no tokens, is read as wrong, whether by mistake or by a change on the way. Without price nothing can be checked, so
     no cost is known. What this cannot see is a reply whose tokens and cost were both lowered on the way, consistently:
@@ -2061,7 +2063,8 @@ def known_cost(r, price):
     usage = r.get("usage") or {}
     cost = usage.get("cost")
     if isinstance(price, ProviderPrices):
-        price = price.get(r.get("provider")) if isinstance(r.get("provider"), str) else None
+        tiers = price.get(r.get("provider")) if isinstance(r.get("provider"), str) else None
+        price = tier_floor(tiers, usage.get("prompt_tokens")) if tiers is not None else None
     if cost is None or price is None: return None
     floor = priced_floor(usage, price)
     if floor is None: return None
@@ -2102,7 +2105,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     again an attempt whose cost is unknown, and only the run's check, before the next one, keeps the spending under its
     cap. price is the model's cheapest price of each kind (priced_floor: an input token read from no cache, one written
     to the cache, one read from it, an output token other than reasoning, a reasoning token, and a request by itself), or
-    those of each provider by its name (ProviderPrices, #5615 A1), which the run takes from the model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
+    those of each provider by its name, in tiers (ProviderPrices, #5615 A1; known_cost takes the tier that applies, #5615 A4), which the run takes from the model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
     (known_cost); with price None no cost is known (#5610 N1 of GPT-6.1 Terra).
 
     Each attempt is appended to attempts as it is sent, as "interrupted", its cost unknown, and completed as it ends
@@ -2176,8 +2179,27 @@ def tier_prices(tier, base, where):
 
 
 class ProviderPrices(dict):
-    """The cheapest prices of each provider the run lets serve the model, by the provider's name, as a reply names the
-    provider that served it (prices_of, known_cost)."""
+    """The prices of each provider the run lets serve the model, by the provider's name, as a reply names the provider
+    that served it (prices_of, known_cost): for each, its tiers, a tuple of (from, prices) pairs, from None for the base
+    prices and otherwise the number of input tokens above which an override applies (min_prompt_tokens), prices the
+    price of each kind of token, as priced_floor takes them (#5615 A1 and A4, N1 of GPT-6.1 Terra in its review and N2 in its conference)."""
+
+
+def tier_floor(tiers, prompt):
+    """The prices priced_floor takes for a reply that says it used prompt input tokens, out of one provider's tiers
+    (ProviderPrices): those of the tier that applies to that number, the override with the greatest number of input
+    tokens below it, or the base prices when there is none (#5615 A4, N2 of GPT-6.1 Terra: the least over every tier
+    would hold a call above an override to the cheaper base prices). Two tiers that apply from the same number are both
+    taken, each kind at the least of them; and when prompt is exactly the number from which an override applies, it is
+    not written whether that override applies, so it is taken too. None when prompt is not a count of tokens. If a
+    provider compares to that number some other count of input tokens, a cost billed at a cheaper tier than the one
+    taken here is refused and the attempt counted at its call's bound: more than was spent, never less."""
+    if not whole_count(prompt): return None
+    at = lambda f: -1 if f is None else f
+    applies = max(at(f) for f, _ in tiers if at(f) < prompt) if any(at(f) < prompt for f, _ in tiers) else None
+    taken = [p for f, p in tiers if at(f) == applies or at(f) == prompt]
+    if not taken: return None
+    return {k: min(p[k] for p in taken) for k in taken[0]}
 
 
 def prices_of(listing, tags):
@@ -2186,10 +2208,11 @@ def prices_of(listing, tags):
     order, with no fallback). Each tag must be listed exactly once. Every tier counts: the base prices and each override
     (a dearer price above some number of input tokens).
 
-    cheapest, for priced_floor and known_cost (the least a reply's tokens could have cost), is a ProviderPrices: for
-    each provider, by the name the listing gives it (provider_name), which is the name a reply gives of the provider
-    that served it, the least of each kind over its endpoint's tiers, so a reply is held to the prices of the provider
-    that served it, never to a cheaper one's (#5615 A1, N1 of GPT-6.1 Terra). Two endpoints of the run that share a
+    cheapest, for known_cost (the least a reply's tokens could have cost), is a ProviderPrices: for each provider, by
+    the name the listing gives it (provider_name), which is the name a reply gives of the provider that served it, the
+    prices of each kind in each tier of its endpoint, so a reply is held to the prices of the provider that served it,
+    never to a cheaper one's (#5615 A1, N1 of GPT-6.1 Terra), and to the tier that applies to its input tokens
+    (tier_floor, #5615 A4, N2 of GPT-6.1 Terra); known_cost hands priced_floor the prices of that tier (#5615 A5). Two endpoints of the run that share a
     provider's name are refused, since a reply could not say which of them served it (measured on 09/12/2026: the
     "flex" and the standard endpoints of OpenAI and of Google AI Studio share the name, and the standard ones served
     about 1% of 4,190 calls, at twice the price); so is an endpoint with no provider's name. Each kind: "input", an input token
@@ -2234,13 +2257,11 @@ def prices_of(listing, tags):
             if not (isinstance(o, dict) and whole_count(o.get("min_prompt_tokens"))):
                 raise PriceError(f"{where} gives an override with no number of input tokens from which it applies")
             tiers.append(tier_prices(o, base, f"{where} override"))
-        mine = tiers[own:]
-        cheapest[name] = {"input": min(t["prompt"] for t in mine),
-                          "written": min(kind(t, "input_cache_write", "prompt") for t in mine),
-                          "cached": min(kind(t, "input_cache_read", "prompt") for t in mine),
-                          "output": min(t["completion"] for t in mine),
-                          "reasoning": min(kind(t, "internal_reasoning", "completion") for t in mine),
-                          "request": min(t.get("request", 0.0) for t in mine)}
+        froms = [None] + [o["min_prompt_tokens"] for o in overrides]
+        cheapest[name] = tuple((f, {"input": t["prompt"], "written": kind(t, "input_cache_write", "prompt"),
+                                    "cached": kind(t, "input_cache_read", "prompt"), "output": t["completion"],
+                                    "reasoning": kind(t, "internal_reasoning", "completion"), "request": t.get("request", 0.0)})
+                               for f, t in zip(froms, tiers[own:]))
     dearest = {"input": max(max(t["prompt"] + t.get("input_cache_write", 0.0), kind(t, "input_cache_read", "prompt")) for t in tiers),
                "output": max(max(t["completion"], kind(t, "internal_reasoning", "completion")) for t in tiers),
                "request": max(t.get("request", 0.0) for t in tiers)}

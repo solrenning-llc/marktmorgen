@@ -973,8 +973,8 @@ def parse_stream(reply):
     when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; an event that cannot
     be read, a failure of the reply itself (a dropped connection) and a stream that ends before its [DONE] are Transient
     too. The error carries what had arrived (partial), so the cost and the generation ID of a call that did reach the
-    model are never lost: after an event that cannot be read, the events that follow are still read for the ID and the
-    cost alone, up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
+    model are never lost: after an event that cannot be read, the events that follow are still read for the ID, the
+    cost and the counts of tokens alone (salvage), up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
     the reading goes on after it in the same way, so a cost sent after it is kept. reached says whether the model was
     reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
     and the reply is closed (when it can be) however the reading ends. A reply read past its call's end (a Call gone
@@ -1250,11 +1250,11 @@ def read_stream(reply, r):
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
-        """One event's object, read into r: its ID and its cost alone after a failure (first) or an error event
-        (failed), otherwise all of it. The first error event is read whole, even after a failure, so the ID, the cost,
+        """One event's object, read into r: its ID, its cost and the counts of tokens it says (salvage) alone after a
+        failure (first) or an error event (failed), otherwise all of it. The first error event is read whole, even after a failure, so the ID, the cost,
         the model, the provider or how the reply finished that it brings are kept; a field of it that cannot be read
         never hides its error. It decides, but the reading goes on, every event after it (another error event too) read
-        for its ID and cost alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
+        for its ID, its cost and its counts of tokens alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
         ends. quiet: a failure of its fields is not kept (the reading ends for another reason, which decides)."""
         nonlocal first, failed
         r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
@@ -1290,7 +1290,7 @@ def read_stream(reply, r):
 
     def spoil(e):
         """An event that cannot be read (a line that is not UTF-8, data over the cap): what was gathered of it before is
-        read for its ID and its cost alone, and its error, if it sends one, is not raised (the event is broken, and its
+        read for its ID, its cost and its counts of tokens alone, and its error, if it sends one, is not raised (the event is broken, and its
         failure decides); the rest of it, up to its empty line, [DONE] included, is never read, and the next event is."""
         nonlocal first, spoiled
         data = gathered()
@@ -1342,7 +1342,8 @@ def read_stream(reply, r):
     try:
         while True:
             # The first error event's error (failed), or else the first failure of an event that can be read past
-            # (first), is raised at the end, after the events that follow it were read for the ID and the cost alone;
+            # (first), is raised at the end, after the events that follow it were read for the ID, the cost and the
+            # counts of tokens alone (salvage);
             # what ends the reading (a failure of the reply, the caps on a line and on all of them, the end of the
             # stream) raises it too, if there is one.
             try: raw = next(lines)
@@ -1389,8 +1390,8 @@ def read_stream(reply, r):
 
 
 def salvage(d, r, st):
-    """An event after the first failure or an error event: only its ID and its cost are read, so the cost of the call is
-    not lost. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
+    """An event after the first failure or an error event: only its ID, its cost and the counts of tokens it says
+    (said_counts, #5628 achado leve of Gemini 4 Neon) are read, so the cost of the call is not lost. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
     pieces are shut."""
     if pieces_in(d): st["shut"] = True
     for read in (lambda: meta(d, r, st, "id", "gen"), lambda: usage(d, r, st, cost_only=True)):
@@ -1448,8 +1449,10 @@ def usage(d, r, st, cost_only=False):
     zero or more (true is not a number here), held exactly by a float (exact_float). A cost that is not is never kept,
     nor does it take away a cost an earlier event gave: the reply then fails, so its attempt's cost is unknown, and the
     earlier cost stays as the attempt's cost seen (call_model, #5598 N4). Each other field is kept if it fits its cap, whatever failed before it, and the first failure (the cost's, or a field's that did not fit) is raised only
-    once every field was tried, so the fields that fit still go with the error."""
+    once every field was tried, so the fields that fit still go with the error. The counts of tokens it says are kept
+    first, in r["said"] (said_counts), in every case; with cost_only (salvage), only they and the cost are read."""
     u = piece(d, "usage", dict) or {}
+    said_counts(u, r)
     cost, bad = u.get("cost"), None
     if cost is not None:
         if isinstance(cost, Inexact): bad = Transient(f"the reply's cost {cost.text[:40]} is a number no float holds exactly")
@@ -1465,6 +1468,45 @@ def usage(d, r, st, cost_only=False):
             try: put(st, r["usage"], k, v, meta=True)
             except Transient as e: bad = bad or e
     if bad: raise bad
+
+
+def said_counts(u, r):
+    """Keeps in r["said"] the most output and the most reasoning tokens that any usage of the reply said, read from every
+    event, also after a failure of the stream (salvage) and from a refusal's own body (error_trace), and whatever cap
+    the rest of the usage passed, so a reply that once said it passed its call's max_tokens is never taken as within it
+    because a later count was lower, or because the count came after a failure (#5618; #5620 A3, A4). A count is a number
+    (said_value); anything else is not read here."""
+    od = u.get("completion_tokens_details")
+    said = r.setdefault("said", {})
+    for key, v in (("output", u.get("completion_tokens")), ("reasoning", od.get("reasoning_tokens") if isinstance(od, dict) else None)):
+        n = said_value(v)
+        if n is not None and (key not in said or n > said[key]): said[key] = n
+
+
+def said_value(v):
+    """A count of tokens as a reply said it: a number, a decimal one too, bool aside (said_count); a number that no float
+    holds exactly (Inexact) is read as the least float at or above it, so it is over a whole max_tokens that a float
+    holds exactly (any up to 2**53) exactly when the number is, and over a larger one whenever the number is (#5617 A3,
+    part of #5618; #5628 achado mínimo of Gemini 4 Neon); one whose exponent is out of decimal's reach is read as a float
+    above it (above), never raising (#5628 achado of GPT-6.1 Terra and Gemini 4 Neon); None for anything else."""
+    if isinstance(v, Inexact):
+        try:
+            d = decimal.Decimal(v.text)
+            f = float(d)
+            return f if decimal.Decimal(f) >= d else math.nextafter(f, math.inf)
+        except decimal.DecimalException: return above(v.text)
+    return v if said_count(v) else None
+
+
+def above(text):
+    """A float at or above the JSON number text, whose exponent decimal cannot hold: an infinite one past the largest
+    float, the largest negative float below the least one, zero for a zero, and otherwise the float next above the
+    nearest, so a count read from it is never below what it says."""
+    f = float(text)
+    if f == -math.inf: return -sys.float_info.max
+    if f == math.inf: return f
+    if not re.search(r"[1-9]", re.split(r"[eE]", text)[0]): return 0.0
+    return math.nextafter(f, math.inf)
 
 
 def choices(d, r, st):
@@ -1513,8 +1555,8 @@ def reasoning_block(rd, st):
 
 def shut_pieces(read, p, st):
     """One piece of the reasoning or of a tool call, read by read, while the pieces are open. Once a piece is refused,
-    or anything else may have left one unread (choices that fail, an event that cannot be read, an event read for its ID
-    and cost alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
+    or anything else may have left one unread (choices that fail, an event that cannot be read, an event read for its ID,
+    cost and counts of tokens alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
     call is skipped, with nothing kept or counted and no error of its own, so the first failure, already raised or kept,
     is the one the reply ends with. What goes with the error is what was kept before it: a refused piece of the
     reasoning keeps nothing, and a piece of a tool call that passes the cap keeps what of it was counted before the
@@ -2098,8 +2140,9 @@ def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
 
 
 def error_trace(body, whole):
-    """What an error's own body says of the model, as a reply's partial: its generation ID and its cost (salvage), and
-    whether the call may have reached the model (reached). The ID and the cost are read only from a body read whole, all
+    """What an error's own body says of the model, as a reply's partial: its generation ID, its cost and the counts of
+    tokens it says (salvage), and
+    whether the call may have reached the model (reached). The ID, the cost and the counts are read only from a body read whole, all
     UTF-8 (a byte order mark that may begin it dropped, as json.loads drops it), that is one JSON object, each of whose
     names, at any depth, is given once (unique_names); the cost is the usage's (usage.cost), as in a reply: what the body
     says was paid, not a proof of it, since a gateway may send any body (#5609 A1 of GPT-6.1 Terra); call_model keeps
@@ -2125,7 +2168,7 @@ def error_trace(body, whole):
 def unique_names(pairs):
     """A JSON object read from an error's body (error_trace), each of whose names, at any depth, is given once: one that
     gives a name twice cannot say which value is the one meant, as which of two costs was paid, so it is not read
-    (ValueError). The whole body is left unread, since what it gives is only the ID and the cost seen, and the status
+    (ValueError). The whole body is left unread, since what it gives is only the ID, the cost seen and the counts of tokens, and the status
     decides the error; an event of a reply, whose fields decide the turn, refuses only the field given twice (names_once)."""
     d = dict(pairs)
     if len(d) < len(pairs): raise ValueError("a name given twice")
@@ -2218,16 +2261,15 @@ def attempt_of(r, error, price=None):
     reply or of the refusal's own body, not a proof of what was paid (#5609 A1, #5610 N1 of GPT-6.1 Terra). A cost that
     one event gives more than once is not read (Twice), so the reply fails and its cost is unknown. An attempt that failed
     may have reached the model, whatever had arrived of it: a refusal (#5608 A1), a cut reply, a call past its end, a
-    dropped connection. output and reasoning keep the output and reasoning tokens that had arrived as said, when each is
-    a count of tokens (None otherwise), so the run can check each attempt against its call's max_tokens (RunCheck):
-    they are those the usage of what was read holds at its end, so a count given after a failure in the stream, or in
-    a refusal's own body, is not read, and a later event's count takes the place of an earlier one (#5618; #5620 A3, A4).
-    The outcome of an error says, after it, each note on it, such as a failure to end the call's child, which end_under
-    puts there (#5624 A4 of GPT-6.1 Terra)."""
+    dropped connection. output and reasoning keep the most output and reasoning tokens that any event of what had arrived
+    said, also after a failure of the stream and in a refusal's own body (said_counts), each when it is a number (None
+    otherwise), so the run can check each attempt against its call's max_tokens (RunCheck; #5618). The outcome of an
+    error says, after it, each note on it, such as a failure to end the call's child, which end_under puts there (#5624
+    A4 of GPT-6.1 Terra)."""
     got = r if r is not None else getattr(error, "partial", None) or {}
     usage = got.get("usage") or {}
-    od = usage.get("completion_tokens_details")
-    output, reasoning = usage.get("completion_tokens"), od.get("reasoning_tokens") if isinstance(od, dict) else None
+    said = got.get("said") or {}
+    output, reasoning = said.get("output"), said.get("reasoning")
     if error is None: outcome = "reply" if (r["text"].strip() or r["calls"]) else "empty"
     else:
         # the notes on the error, such as a failure to end the call's child (end_under), go into the record with it
@@ -2237,7 +2279,7 @@ def attempt_of(r, error, price=None):
             "cost": known_cost(r, price) if error is None else None, "cost_seen": usage.get("cost"),
             "served": got.get("served"), "provider": got.get("provider"), "finish": got.get("finish"),
             "reached": bool(got.get("reached")) if error is None else True,
-            "output": output if said_count(output) else None, "reasoning": reasoning if said_count(reasoning) else None}
+            "output": output, "reasoning": reasoning}
 
 
 def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):

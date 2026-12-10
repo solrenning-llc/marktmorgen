@@ -1514,8 +1514,8 @@ check("a dropped connection, a reader out of memory and a line nested too deeply
       (partial_of(Lines([paid, ConnectionResetError("reset")])), partial_of(Lines([paid, MemoryError()])), too_deep,
        stream_error_named(Lines([paid, ConnectionResetError("reset")])), partial_of([paid, deep, DONE]) in (None, ("Transient", "g", 0.3, None, True))),
       (("Transient", "g", 0.3, None, True),) * 3 + ("Transient: the reply could not be read: ConnectionResetError: reset", True))
-# After a line that cannot be read, the lines that follow are read for the ID and the cost alone, so the cost sent at
-# the end is kept, and the first failure is raised; an error line that follows decides (#5573 A2, GPT-6.1 Terra 2).
+# After a line that cannot be read, the lines that follow are read for the ID, the cost and the counts of tokens alone,
+# so the cost sent at the end is kept, and the first failure is raised; an error line that follows decides (#5573 A2, GPT-6.1 Terra 2).
 bad = ev(id="g", choices=[{"delta": {"content": 5}}])
 check("the cost sent after a line that cannot be read is kept; the first failure is raised, or the error line that follows",
       (partial_of([bad, ev(choices=[{"delta": {"content": "x"}}]), ev(usage={"cost": 0.3}), DONE]), stream_error_named([bad, ev(usage={"cost": 0.3}), DONE]),
@@ -1661,7 +1661,8 @@ e2 = error_with([b'data: {"id": "g", "model": ["bad"], "usage": {"cost": 0.1}}\n
 check("at the end of the reply, the event not yet ended keeps everything it carries; a field of it that cannot be read never replaces the error that ended the reading",
       ((str(e), e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), (str(e2), e2.partial["usage"])),
       (("the reply ended before its [DONE]", "hi", "m", "P", "length", {"prompt_tokens": 7, "cost": 0.1}), ("the connection dropped", {"cost": 0.1})))
-# The start of a spoiled event is read for its ID and cost alone, and its error never ends the reading (#5574 A9).
+# The start of a spoiled event is read for its ID, cost and counts of tokens alone, and its error never ends the
+# reading (#5574 A9).
 check("a 402 at the start of an event spoiled by a line that is not UTF-8 does not end the reading: the next event's ID and cost are kept",
       partial_of([b'data: {"id": "g1", "error": {"code": 402, "message": "credit"}}\n', bad_line, b"\n", ev(id="g2", usage={"cost": 0.3}), DONE]),
       ("Transient", "g2", 0.3, None, True))
@@ -1695,9 +1696,10 @@ check("the cost sent after an error event is kept, and the error decides: at the
       ([partial_of([ev(id="g", error={"code": 402, "message": "credit"}), ev(usage={"cost": 0.3}), end]) for end in (DONE, b"", review.Transient("dropped"))],
        stream_error_named([ev(id="g", error={"code": 402, "message": "credit"}), ev(error={"code": 500, "message": "later"}), DONE])),
       ([("Permanent", "g", 0.3, None, True)] * 3, 'Permanent: API error in the stream: {"code": 402, "message": "credit"}'))
-check("after an error event, the events that follow are read for their ID and cost alone: their text and their own failures are not kept",
-      (lambda e: (e.partial["text"], type(e).__name__))(error_with([ev(error={"code": 402, "message": "credit"}), ev(id="g" * (review.MAX_ID_CHARS + 1), choices=[{"delta": {"content": "late"}}]), DONE])),
-      ("", "Permanent"))
+check("after an error event, the events that follow are read for their ID, cost and counts of tokens alone: their text and"
+      " their own failures are not kept, the counts they say are",
+      (lambda e: (e.partial["text"], type(e).__name__, e.partial.get("said")))(error_with([ev(error={"code": 402, "message": "credit"}), ev(id="g" * (review.MAX_ID_CHARS + 1), usage={"completion_tokens": 9}, choices=[{"delta": {"content": "late"}}]), DONE])),
+      ("", "Permanent", {"output": 9}))
 # An error event after a failure is read whole: the model, the provider and how the reply finished it brings are kept
 # (#5575 A4, GPT-6.1 Terra 4).
 e = error_with([b"data: {broken}\n\n", ev(id="g", model="m", provider="P", usage={"cost": 0.4}, error={"code": 402, "message": "credit"}, choices=[{"delta": {}, "finish_reason": "error"}]), DONE])
@@ -1736,12 +1738,16 @@ check("by read1, a line of 16 MiB with no end is refused within its first 4 MiB 
 check("a \\r that ends the reply ends its last line: a [DONE] there ends the reply, and another event is read before the end is raised",
       (parse(said + [b"data: [DONE]\r"])["text"], partial_of([b'data: {"id": "g", "usage": {"cost": 0.1}, "choices": [{"delta": {"content": "x"}}]}\r'])),
       ("partial", ("Transient", "g", 0.1, None, True)))
-# Only the first error event is read whole: every event after it, another error event too, is read for its ID and cost
-# alone (#5575 N3 of GPT-6.1 Terra's conference = N2 of Gemini 4 Neon's).
+# Only the first error event is read whole: every event after it, another error event too, is read for its ID, cost and
+# counts of tokens alone (#5575 N3 of GPT-6.1 Terra's conference = N2 of Gemini 4 Neon's; #5628).
 e = error_with([ev(id="g", model="m1", provider="P1", error={"code": 402, "message": "credit"}, choices=[{"delta": {"content": "before"}, "finish_reason": "error"}]),
-                ev(model="m2", provider="P2", usage={"cost": 0.3, "extra": 9}, error={"code": 500, "message": "later"}, choices=[{"delta": {"content": " AFTER"}, "finish_reason": "stop"}]), DONE])
-check("a second error event is read for its ID and cost alone: its text, model, provider, finish and other usage are not kept, and the first error decides",
-      (type(e).__name__, e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"]), ("Permanent", "before", "m1", "P1", "error", {"cost": 0.3}))
+                ev(model="m2", provider="P2", usage={"cost": 0.3, "extra": 9, "completion_tokens": 7, "completion_tokens_details": {"reasoning_tokens": 3}},
+                   error={"code": 500, "message": "later"}, choices=[{"delta": {"content": " AFTER"}, "finish_reason": "stop"}]), DONE])
+check("a second error event is read for its ID, cost and counts of tokens alone: its text, model, provider, finish and"
+      " other usage are not kept, the counts it says are, and the first error decides",
+      (type(e).__name__, e.partial["text"], e.partial["served"], e.partial["provider"], e.partial["finish"], e.partial["usage"],
+       e.partial.get("said")),
+      ("Permanent", "before", "m1", "P1", "error", {"cost": 0.3}, {"output": 7, "reasoning": 3}))
 # The name of a usage field is checked too, and the error never carries half of a character, in its message or in what
 # goes with it (#5575 A5, GPT-6.1 Terra 5, kept open; N4 of its conference = N3 of Gemini 4 Neon's).
 def utf8(e): return json.dumps({"message": str(e), "partial": e.partial}, ensure_ascii=False).encode("utf-8") is not None
@@ -1911,8 +1917,8 @@ check("1,060 reasoning blocks at indexes of 4,300 digits pass the cap, and 400 t
       (f"Transient: the reply passes {review.MAX_REPLY_CHARS} characters", True))
 # Whatever may leave a piece of the reasoning unread shuts it too, as a refused piece does, so no later piece joins a
 # block across the piece left unread: choices that fail (reasoning_details not a list, a reasoning text that is not
-# text), an event that cannot be read (not JSON, a line that is not UTF-8) and an event read for its ID and cost alone
-# (#5581 A1: GPT-6.1 Terra N1 = Gemini 4 Neon N1).
+# text), an event that cannot be read (not JSON, a line that is not UTF-8) and an event read for its ID, cost and counts
+# of tokens alone (#5581 A1: GPT-6.1 Terra N1 = Gemini 4 Neon N1).
 first_piece = ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "type": "t", "text": "A"}]}}])
 later = err402({"index": 0, "type": "t", "text": "C"}, {"index": 1, "type": "t", "text": "b"})
 piece_b = [{"index": 0, "type": "t", "text": "B"}]
@@ -1926,7 +1932,7 @@ check("after anything that may leave a piece of the reasoning unread, no later p
 check("a field that fails beside choices read whole leaves the reasoning open, since no piece of it was left unread",
       reasoning_partial(first_piece, ev(model=["m"], choices=[{"delta": {"reasoning_details": piece_b}}]), later),
       ("Permanent", [{"index": 0, "type": "t", "text": "ABC"}, {"index": 1, "type": "t", "text": "b"}]))
-# An event read for its ID and cost alone shuts the pieces only when its choices may carry a piece of the reasoning or
+# An event read for its ID, cost and counts of tokens alone shuts the pieces only when its choices may carry a piece of the reasoning or
 # of a tool call: then no later piece of either is kept, so a tool call is never joined across a piece left unread
 # (#5581 A3: GPT-6.1 Terra N4; issue #5582); when they carry none, nothing was left unread, and the pieces of the
 # first error event are joined to their block and their call (#5581 A2: GPT-6.1 Terra N2), also when they carry empty
@@ -1938,7 +1944,8 @@ call_start = ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "
                                              "tool_calls": [{"index": 0, "id": "c", "type": "function", "function": {"name": "f", "arguments": '{"x":'}}]}}])
 call_end = ev(id="g", error={"code": 402, "message": "credit"},
               choices=[{"delta": {"reasoning_details": [{}, {"index": 0, "text": "C"}], "tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]}}])
-check("an event read for its ID and cost alone shuts the reasoning and the tool calls only when its choices may carry a piece of them",
+check("an event read for its ID, cost and counts of tokens alone shuts the reasoning and the tool calls only when its"
+      " choices may carry a piece of them",
       [pieces_partial(call_start, ev(model=["m"]), ev(choices=chs), call_end)
        for chs in ([{"delta": {}}], [{"delta": {"content": "t", "reasoning": "r"}}], [{"delta": {"reasoning_details": [], "tool_calls": []}}],
                    [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "123"}}]}}],
@@ -2976,16 +2983,17 @@ def twice_event(error_twice, after=b""):
                     b'"usage":{"prompt_tokens":100,"completion_tokens":5,"cost":0.01},' + (b'"error":{"code":401},"error":null,' if error_twice else b"")
                     + b'"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n', DONE])
     p = e.partial
-    return str(e), p["gen"], p["served"], p["provider"], p["finish"], p["usage"], p["text"]
+    return str(e), p["gen"], p["served"], p["provider"], p["finish"], p["usage"], p["text"], p.get("said")
 check("an event whose error is given twice keeps its other fields, as an event with another field that cannot be read"
-      " does: the model, the provider, how it finished, the token counts and the text; after an earlier failure, only its ID"
-      " and its cost, as any event after a failure (#5611 A3, N3 of GPT-6.1 Terra and of Gemini 4 Neon)",
+      " does: the model, the provider, how it finished, the token counts and the text; after an earlier failure, only its"
+      " ID, its cost and the counts of tokens it says, as any event after a failure (#5611 A3, N3 of GPT-6.1 Terra and of"
+      " Gemini 4 Neon; #5628)",
       (twice_event(True), twice_event(False)[2:],
        twice_event(True, b'data: {"id":"g14","model":["x"]}\n\n')),
       (("the reply gives its error more than once", "g14", "m", "P", "stop",
-        {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi"),
-       (None, "P", "stop", {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi"),
-       ("the reply's model is not a str", "g14", None, None, None, {"cost": 0.01}, "")))
+        {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi", {"output": 5}),
+       (None, "P", "stop", {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi", {"output": 5}),
+       ("the reply's model is not a str", "g14", None, None, None, {"cost": 0.01}, "", {"output": 5})))
 def reached(answers):
     """Whether each attempt of a turn on answers may have reached the model."""
     url, _ = serve_many(answers)
@@ -3600,6 +3608,30 @@ check("an attempt with the limit notice that said it passed max_tokens and then 
       [([(True, True), "Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100"], "turns"),
        ([(True, True), (True, False), "Overran: the reply says it used 500 reasoning tokens, more than the call's max_tokens 100"], "turns"),
        ("Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100", [(500, None)], 1, 1)])
+OVER = "Overran: the reply says it used {} output tokens, more than the call's max_tokens 100"
+check("an attempt keeps the most output and reasoning tokens any event said, also when the count comes after a failure of"
+      " the stream, at the start of an event a line that is not UTF-8 spoiled, or in a refusal's own body, or before a lower"
+      " count, so the run stops before the next attempt is sent (#5618; #5620 A3 of GPT-6.1 Terra and Gemini 4 Neon, A4 of"
+      " GPT-6.1 Terra)",
+      [run_turn([sends(status(503, b"Busy", b'{"error":{"code":503},"usage":{"completion_tokens":500,"cost":0.05}}')), TEXT_COST]),
+       run_turn([sse_ok(b'data: {"id":"g1","error":{"code":500,"message":"x"}}\n\ndata: {"id":"g1","usage":{"completion_tokens":500,'
+                        b'"completion_tokens_details":{"reasoning_tokens":450},"cost":0.05}}\n\ndata: [DONE]\n\n'), TEXT_COST]),
+       run_turn([sse_ok(b'data: {"id":"g1","choices":[{"delta":{"content":"a"}}],"bad":' + b"[" * 2000 + b'}\n\ndata: {"id":"g1",'
+                        b'"usage":{"completion_tokens":500,"cost":0.05}}\n\ndata: [DONE]\n\n'), TEXT_COST]),
+       run_turn([sse_ok(b'data: {"id":"g1","usage":{"prompt_tokens":10,"completion_tokens":500,"completion_tokens_details":{"reasoning_tokens":5},'
+                        b'"cost":0.05},"choices":[{"delta":{"content":"a"}}]}\n\ndata: {"id":"g1","usage":{"prompt_tokens":10,"completion_tokens":50,'
+                        b'"completion_tokens_details":{"reasoning_tokens":7},"cost":0.05},"choices":[{"delta":{"content":""},"finish_reason":"stop"}]}\n\n'
+                        b'data: [DONE]\n\n')]),
+       run_turn([sse_ok(b'data: {"id":"g1","usage":{"completion_tokens":500,"cost":0.05}}\n' + bad_line + b'\n\ndata: [DONE]\n\n'), TEXT_COST])],
+      [(OVER.format(500), [(500, None)], 1, 1), (OVER.format(500), [(500, 450)], 1, 1), (OVER.format(500), [(500, None)], 1, 1),
+       (OVER.format(500), [(500, 7)], 1, 1), (OVER.format(500), [(500, None)], 1, 1)])
+check("a count that no float holds exactly is read as the least float at or above it, so it passes a whole max_tokens"
+      " that a float holds exactly when the number does (#5618, #5617 A3); a count that is not a number is not read",
+      [review.said_value(review.exact_float(x)) for x in ("100.00000000000000001", "99.999999999999999999", "1e400", "-1e400", "100.5", "1e2")]
+      + [review.said_value(v) for v in (True, "5", None, 7, review.Twice("completion_tokens"))]
+      + [run_turn([sse_ok(b'data: {"id":"g4","usage":{"completion_tokens":100.00000000000000001,"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'), TEXT_COST])[0]],
+      [review.math.nextafter(100.0, review.math.inf), 100.0, review.math.inf, -1.7976931348623157e308, 100.5, 100.0, None, None, None, 7, None,
+       OVER.format(review.math.nextafter(100.0, review.math.inf))])
 def unsent(shown):
     """A RunCheck at DEAR after two bodies given, each followed by its attempt (cost 0.01 each), asked with only the first
     shown of three such attempts: what check gives, or its error, and what the next body gives."""
@@ -3989,6 +4021,30 @@ check("an error whose notes are set to None, or hold a subclass of str whose own
        ("Transient: the reply could not be read: OSError: cut", []),
        ("Transient: the reply could not be read: OSError: cut", ["sly \\udcff"]),
        ("SystemExit", None)])
+HUGE = b"1e9999999999999999999"
+def said_or_error(text):
+    """said_value of the JSON number text as exact_float reads it, or the type of what it raised."""
+    try: return review.said_value(review.exact_float(text))
+    except BaseException as e: return type(e).__name__
+def huge_turn(answer):
+    """A turn of call_model with a RunCheck, on answer then a reply: what stopped it (any error, by its type), and the
+    output count, the status and the cost seen of each attempt recorded."""
+    url, got = serve_many([answer, TEXT_COST])
+    run = review.RunCheck(20.0, 45, DEAR, lambda notice, tools: {"model": "m", "stream": True, "max_tokens": 100, "messages": [], "provider": KEPT})
+    run.start_turn(0)
+    attempts = []
+    try: review.call_model(run, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); run.check(attempts); out = "reply"
+    except BaseException as e: out = type(e).__name__
+    time_.sleep(0.2)
+    return out, [(a["output"], a["status"], a["cost_seen"]) for a in attempts]
+check("a count whose exponent decimal cannot hold is read as a float at or above it, never raising: past the largest"
+      " float, infinite; below the least, the largest negative float; a tiny one, the least float above zero; a zero,"
+      " zero; and a turn whose stream or refusal says such a count stops the run as one over its max_tokens, the"
+      " attempt in the record with its status and its cost seen (#5628 achado of GPT-6.1 Terra and Gemini 4 Neon)",
+      [said_or_error(x) for x in (HUGE.decode(), "-" + HUGE.decode(), "1e-9999999999999999999", "0e9999999999999999999")]
+      + [huge_turn(sse_ok(b'data: {"id":"g5","usage":{"completion_tokens":' + HUGE + b',"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n')),
+         huge_turn(sends(status(503, b"Busy", b'{"error":{"code":503},"usage":{"completion_tokens":' + HUGE + b',"cost":0.05}}')))],
+      [float("inf"), -sys.float_info.max, 5e-324, 0.0, ("Overran", [(float("inf"), None, 0.05)]), ("Overran", [(float("inf"), 503, 0.05)])])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

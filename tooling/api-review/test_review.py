@@ -3620,6 +3620,68 @@ check("a body given with no attempt after it (the turn stopped between the body 
       [[0.02, "body"], [round(0.01 + BOUND, 12), "ValueError: 1 attempts and 2 bounds"],
        ["ValueError: 0 attempts and 2 bounds", "ValueError: 0 attempts and 2 bounds"],
        ["ValueError: 3 attempts and 2 bounds", "ValueError: 3 attempts and 2 bounds"]])
+def get_call(url, length=0, method="GET", body=b""):
+    return json.dumps({"url": url, "headers": [["Accept", "application/json"]], "proxies": {}, "method": method, "length": length}).encode() + b"\n" + body
+def got_get(call):
+    """The child on call, against a local server: its exit code, the request line and Content-Length the server got
+    (None when no request came), and whether the body it got was empty."""
+    url, got = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"))
+    code, _, _ = child(call(url))
+    time_.sleep(0.1)
+    if not got: return code, None
+    head, body = got[0]
+    return code, head.split(b"\r\n")[0], re_.search(rb"(?i)\r\ncontent-length: *([0-9]+)", head) is not None, body == b""
+check("the child sends a GET with no body when its call says so, and refuses a method other than GET and POST, or a GET"
+      " with a body, before anything is sent (exit code 2)",
+      [got_get(lambda u: get_call(u)), got_get(lambda u: get_call(u, method="PUT")), got_get(lambda u: get_call(u, length=3, body=b"abc"))],
+      [(0, b"GET / HTTP/1.1", False, True), (2, None), (2, None)])
+def open_or_error(*args, **kw):
+    try: review.open_call(*args, **kw).close(); return "opened"
+    except ValueError as e: return f"ValueError: {e}"
+check("open_call refuses a method other than POST and GET, and a GET with a body, before any child is started",
+      [open_or_error("http://127.0.0.1:9/", {}, b"x", method="GET"), open_or_error("http://127.0.0.1:9/", {}, b"", method="PUT")],
+      ['ValueError: the method is "POST", or "GET" with no body'] * 2)
+LISTED = {"data": {**TERRA_LIKE["data"], "id": "openai/gpt-6.1-terra"}}
+def json_ok(raw, length=None):
+    return sends(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % (len(raw) if length is None else length) + raw)
+def listing_or_error(answer, model="openai/gpt-6.1-terra"):
+    """fetch_listing of model, from a local server that answers with answer: the listing, or its error, and the request
+    line the server got (None when none came)."""
+    url, got = serve(answer)
+    try: out = review.fetch_listing(model, proxies={}, url=url + "{}/endpoints")
+    except (review.PriceError, review.Transient, review.Permanent) as e: out = f"{type(e).__name__}: {e}"
+    time_.sleep(0.1)
+    return out, got[0][0].split(b"\r\n")[0] if got else None
+check("the listing of a model's endpoints is read with a GET of its address, with the model's name in it, and its prices"
+      " are read from it, the model's name with them (#5617 A2)",
+      [listing_or_error(json_ok(json.dumps(LISTED).encode())),
+       review.prices_of(listing_or_error(json_ok(json.dumps(LISTED).encode()))[0], ["openai/flex"])[1]["model"]],
+      [(LISTED, b"GET /openai/gpt-6.1-terra/endpoints HTTP/1.1"), "openai/gpt-6.1-terra"])
+check("a model's name that is not an owner and a model, lower case, with no variant, is refused before anything is sent",
+      [listing_or_error(json_ok(b"{}"), m) for m in ("openai/gpt-6.1-terra:online", "../etc/passwd", "openai/..x", "OpenAI/gpt",
+                                                     "openai", "openai/gpt/x", "openai/gpt?x=1", "openai/gpt\n", "", None, "openai/ gpt")],
+      [("PriceError: the model's name is not an owner and a model, lower case, with no variant", None)] * 11)
+check("a listing answered with a status other than 200 is an error, Permanent or Transient as a reply's, with the status",
+      [listing_or_error(sends(status(c, r)))[0] for c, r in ((404, b"Not Found"), (401, b"No"), (429, b"Busy"), (503, b"Err"), (302, b"Found"), (204, b"Empty"))],
+      ["Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra", "Permanent: HTTP 401 for the listing of openai/gpt-6.1-terra",
+       "Transient: HTTP 429 for the listing of openai/gpt-6.1-terra", "Transient: HTTP 503 for the listing of openai/gpt-6.1-terra",
+       "Transient: HTTP 302 for the listing of openai/gpt-6.1-terra", "Transient: HTTP 204 for the listing of openai/gpt-6.1-terra"])
+check("a listing of exactly its size is read, and one byte more is refused",
+      [listing_or_error(json_ok(b" " * (review.MAX_LISTING_BYTES - len(json.dumps(LISTED).encode())) + json.dumps(LISTED).encode()))[0] == LISTED,
+       listing_or_error(json_ok(b" " * (review.MAX_LISTING_BYTES + 1 - len(json.dumps(LISTED).encode())) + json.dumps(LISTED).encode()))[0]],
+      [True, f"PriceError: the listing passes {review.MAX_LISTING_BYTES} bytes"])
+check("a listing is refused when it passes its size, is not UTF-8, is not a JSON object with each name once and no NaN,"
+      " or is the listing of another model; one cut short of its length is a Transient",
+      [listing_or_error(json_ok(b" " * review.MAX_LISTING_BYTES + json.dumps(LISTED).encode()))[0],
+       listing_or_error(json_ok(b"\xff{}"))[0][:53], listing_or_error(json_ok(b"not json"))[0][:43],
+       listing_or_error(json_ok(b'{"data": {"id": "openai/gpt-6.1-terra", "id": "x"}}'))[0],
+       listing_or_error(json_ok(b'{"data": {"id": "openai/gpt-6.1-terra", "uptime": NaN}}'))[0],
+       listing_or_error(json_ok(b"[]"))[0], listing_or_error(json_ok(json.dumps({"data": {**LISTED["data"], "id": "openai/gpt-6.1-sol"}}).encode()))[0],
+       listing_or_error(json_ok(b'{"data": {}}', length=100))[0]],
+      [f"PriceError: the listing passes {review.MAX_LISTING_BYTES} bytes", "PriceError: the listing is not JSON as read here: 'ut",
+       "PriceError: the listing is not JSON as read", "PriceError: the listing is not JSON as read here: a name given twice",
+       "PriceError: the listing is not JSON as read here: NaN is not JSON", "PriceError: the listing is not that of the model asked for",
+       "PriceError: the listing is not that of the model asked for", "Transient: the call's child ended with code 3, before its reply ended"])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

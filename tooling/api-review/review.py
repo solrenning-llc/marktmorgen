@@ -14,7 +14,8 @@ and handles the reply's status; call_model makes one turn of a review, with a po
 checks its caps (next_body), each attempt in the record with its cost, or with its cost unknown; prices_of, call_most,
 carried_most and spent count what a run spends, from the model's published prices, an attempt whose cost is unknown at
 the most its call could cost; RunCheck is the run's point of check before each attempt: it checks each attempt against
-its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6). The run of
+its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6);
+fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of. The run of
 one reviewer (its loop of turns, the sending of the limit notice, the tools tied to the model and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
@@ -1645,9 +1646,9 @@ def fetch(deadline, stdin, stdout):
     and A2). Then it reads the call from stdin, a line of JSON with the URL, the headers, the proxies (null: the
     environment's, as urllib reads them, its no_proxy included; {}: none, the call goes straight to its address; any
     other value is refused as an error, so no proxy given here can be bypassed or lack the URL's scheme, #5590 A1, N3
-    and N7) and the body's length,
-    then exactly that many bytes of body, without waiting for the end of its input, and sends it as a POST that follows
-    no redirect. It writes to stdout a line of JSON with the reply's status, reason and headers (an error status
+    and N7), the method ("POST", also when none is given, or "GET", which takes no body) and the body's length,
+    then exactly that many bytes of body, without waiting for the end of its input, and sends it, as a POST of that
+    body or a GET with none, following no redirect. It writes to stdout a line of JSON with the reply's status, reason and headers (an error status
     included), or with the error that kept the call from any reply (a URL that cannot be read, or that is not http or
     https, included: nothing is opened for it), and then the reply's body as it arrives, flushed at each read. A call cut short of its length is never sent. A reply read to its
     end short of its Content-Length ends the child with code 3, and a connection that breaks mid-reply with code 1
@@ -1658,15 +1659,16 @@ def fetch(deadline, stdin, stdout):
     line = stdin.readline(MAX_CALL_BYTES + 1)
     if not line.endswith(b"\n") or len(line) > MAX_CALL_BYTES: raise SystemExit(2)
     meta = json.loads(line)
-    length = meta["length"]
+    length, method = meta["length"], meta.get("method", "POST")
     if type(length) is not int or not 0 <= length <= MAX_CALL_BYTES - len(line): raise SystemExit(2)
+    if method not in ("POST", "GET") or (method == "GET" and length): raise SystemExit(2)
     body = stdin.read(length)   # exactly the body: the parent need not close its end (#5590)
     if len(body) != length: raise SystemExit(2)
     handlers = [NoRedirect]
     try:
         if type(meta["proxies"]) is dict and not meta["proxies"]: handlers.append(urllib.request.ProxyHandler({}))
         elif meta["proxies"] is not None: raise ValueError("proxies must be null (the environment's) or {} (none)")
-        req = urllib.request.Request(meta["url"], data=body, method="POST")
+        req = urllib.request.Request(meta["url"], data=body if method == "POST" else None, method=method)
         if req.type not in ("http", "https"): raise ValueError("the URL must be http or https")   # no file, data, ftp
         for k, v in meta["headers"]: req.add_header(k, v)
         reply = urllib.request.build_opener(*handlers).open(req, timeout=CALL_SECONDS)
@@ -1780,8 +1782,9 @@ def call_end(end):
     return end
 
 
-def open_call(url, headers, body, end=None, proxies=None, own=None):
-    """Sends one call (a POST of body, bytes, to url, with headers, a dict) in a child (fetch), and returns its reply, a
+def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST"):
+    """Sends one call (a POST of body, bytes, to url, with headers, a dict, or, with method "GET", a GET with no body,
+    body then empty) in a child (fetch), and returns its reply, a
     Call, once its status and headers have arrived. The call ends at end (a time.monotonic), set by its sender, but
     never later than CALL_SECONDS from now, the most one call may take, which is also its end without one; an end of 0
     is an end. An end already past fails it at once, with no child, as an end that is not a number, or is NaN, fails as a
@@ -1796,8 +1799,9 @@ def open_call(url, headers, body, end=None, proxies=None, own=None):
     child. own, a list, gets the child as soon as it is started, so whoever gave it ends the child on its own way out,
     also when an interruption comes after the reply was returned and before it was kept (#5610 A2 of GPT-6.1 Terra);
     the child also ends itself at the call's end, whatever happens here."""
+    if method not in ("POST", "GET") or (method == "GET" and body): raise ValueError('the method is "POST", or "GET" with no body')
     end = call_end(end)
-    call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "length": len(body)}).encode()
+    call = json.dumps({"url": url, "headers": list(headers.items()), "proxies": proxies, "method": method, "length": len(body)}).encode()
     call += b"\n" + body
     if len(call) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
     proc = None
@@ -2279,6 +2283,37 @@ def prices_of(listing, tags):
                "output": max(max(t["completion"], kind(t, "internal_reasoning", "completion")) for t in tiers),
                "request": max(t.get("request", 0.0) for t in tiers), "model": model, "order": tuple(tags)}
     return cheapest, dearest
+
+
+LISTING_URL = "https://openrouter.ai/api/v1/models/{}/endpoints"   # the model's published endpoints and prices, public
+MAX_LISTING_BYTES = 1 << 20     # one listing, read whole: today's are about 8,200 bytes
+MODEL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*\Z")   # a model's name, with no variant (":")
+
+
+def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
+    """The OpenRouter listing of the model's endpoints, read as JSON, for prices_of: a GET of url, with the model's name
+    in it, sent with open_call, in its child, within the call's end, with no key (the listing is public). The name must
+    be a model's name with no variant, lower case, its owner and its model, so the address holds nothing else; one that
+    is not is refused (PriceError) before anything is sent. A status other than 200 is an error, Permanent or
+    Transient as for a reply (permanent), with the status. The body is read whole (the child's own end, with code 0)
+    and refused (PriceError) when it passes MAX_LISTING_BYTES, is not UTF-8, is not a JSON object read with each name
+    given once at any depth (unique_names) and no NaN or Infinity, or is the listing of another model (data.id). A
+    listing read here proves only what the listing says at that moment: prices_of reads it. own goes to open_call."""
+    if not (isinstance(model, str) and MODEL_NAME.match(model)): raise PriceError("the model's name is not an owner and a model, lower case, with no variant")
+    reply = open_call(url.format(model), {"Accept": "application/json"}, b"", end=end, proxies=proxies, own=own, method="GET")
+    got = bytearray()
+    try:
+        if reply.status != 200:
+            raise (Permanent if permanent(reply.status) else Transient)(f"HTTP {reply.status} for the listing of {model}")
+        while chunk := reply.read1(READ_BYTES):
+            got += chunk
+            if len(got) > MAX_LISTING_BYTES: raise PriceError(f"the listing passes {MAX_LISTING_BYTES} bytes")
+    finally: reply.close()
+    try: listing = json.loads(bytes(got).decode("utf-8"), parse_constant=not_json, object_pairs_hook=unique_names)
+    except (ValueError, RecursionError) as e: raise PriceError(f"the listing is not JSON as read here: {str(e)[:200]}") from None
+    data = listing.get("data") if isinstance(listing, dict) else None
+    if not (isinstance(data, dict) and data.get("id") == model): raise PriceError("the listing is not that of the model asked for")
+    return listing
 
 
 BODY_KEYS = {"model", "messages", "stream", "provider", "usage", "reasoning", "max_tokens", "tools", "tool_choice"}

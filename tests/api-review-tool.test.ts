@@ -7,7 +7,8 @@
  * call by a child process that its deadline ends, the request to the API with the status of its reply, and one turn's
  * call to the model, each attempt in the record with its cost or with its cost unknown, and the count of what a run
  * spends, an attempt whose cost is unknown at the most its call could cost, and the run's point of check before every
- * attempt (RunCheck); the run of one reviewer comes in the next PRs. The program's tests run them on throwaway git repositories and folders,
+ * attempt (RunCheck), and the fetch of the model's public price listing (fetch_listing); the run of one reviewer
+ * comes in the next PRs. The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
 import { spawnSync } from "node:child_process";
@@ -32,6 +33,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000));
-is("and runs at least 414 checks", Number(total ?? 0) >= 414, true);
+is("and runs at least 424 checks", Number(total ?? 0) >= 424, true);
 
 done();

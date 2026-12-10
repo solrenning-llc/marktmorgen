@@ -1835,25 +1835,39 @@ def noted(error, note):
     called either (#5645 LEVE 1 of GPT-6.1 Terra). Nothing an error does while its notes are read or given raises in
     place of it, only an interruption (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon): notes that cannot be read
     (__notes__ raises) give none, and the note is then not given, since add_note would read them too; what a note is,
-    and what the notes are, is read from its type, never from a __class__ that a note may override; and the note is
-    given with BaseException's own add_note, so an add_note that a subclass overrides is never called, and a failure
-    of it leaves the error as it is."""
+    and what the notes are, is read from its type, never from a __class__ that a note may override (lacks_note). The
+    note is given with the error's own add_note, so an error that keeps its notes its own way keeps this one too
+    (#5647 A3 of GPT-6.1 Terra); when the note is then still not among its notes (that add_note raised, or kept the
+    note where its notes do not show it), it is given with BaseException's own add_note (#5647 A1 of Gemini 4 Neon),
+    and a failure of that too leaves the error as it is. The notes are read again before each of the two, so a note
+    is never given twice, not even by an add_note that kept it and then raised."""
     if not issubclass(type(note), str): return
     note = note_text(note)
-    try: notes = error.__notes__
-    except AttributeError: notes = []
-    except Exception: return
-    if issubclass(type(notes), list) and not any(issubclass(type(n), str) and note_text(n) == note for n in plain_notes(notes)):
+    if not lacks_note(error, note): return
+    try: error.add_note(Written(note))
+    except Exception: pass
+    if lacks_note(error, note):
         try: BaseException.add_note(error, Written(note))
         except Exception: pass
+
+
+def lacks_note(error, note):
+    """Whether error can be given note, written as note_text says it, and does not hold it yet: its notes, none counting
+    as an empty list, can be read (reading them raises nothing but an interruption, which gets through), are a list by
+    their type, never by a __class__ they may override, and hold no note that is text, by its type, and says note."""
+    try: notes = error.__notes__
+    except AttributeError: notes = []
+    except Exception: return False
+    return issubclass(type(notes), list) and not any(issubclass(type(n), str) and note_text(n) == note for n in plain_notes(notes))
 
 
 def plain_notes(notes):
     """What notes, a list or a tuple, holds, in order, read with list's and tuple's own iterator, so an iterator that a
     subclass of either overrides is never called and reading the notes never raises in place of the error (#5645 LEVE 1
     of GPT-6.1 Terra), and nothing is copied, so a search that stops at the first note reads no further and a long list
-    of notes never costs a copy of it (#5645 N6 of GPT-6.1 Terra)."""
-    return list.__iter__(notes) if isinstance(notes, list) else tuple.__iter__(notes)
+    of notes never costs a copy of it (#5645 N6 of GPT-6.1 Terra). Which of the two notes is, is read from its type,
+    never from a __class__ that notes may override (#5647 A4 of GPT-6.1 Terra and Gemini 4 Neon)."""
+    return list.__iter__(notes) if issubclass(type(notes), list) else tuple.__iter__(notes)
 
 
 def text_notes(error):

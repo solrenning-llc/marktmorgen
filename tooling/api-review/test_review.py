@@ -4254,9 +4254,66 @@ check("noted gives no note, and raises nothing, on an error whose __notes__ rais
       [noted_on(NotesRaise("cut")), said(lambda: review.noted(NotesInterrupt("cut"), "new")), noted_on(held_trap),
        noted_on(held_lying), noted_on(OSError("cut"), FakeStr())],
       [(None, []), "raised KeyboardInterrupt: ", (None, ["TrapNote", "FakeStr", "new"]), (None, "FakeList"), (None, [])])
-check("noted gives the note with BaseException's own add_note, never the one a subclass overrides, and an add_note that"
-      " fails leaves the error as it is, raising nothing (#5647 A1 of Gemini 4 Neon)",
-      [noted_on(BadAddNote("cut")), noted_on(ReadOnlyNotes("cut"))], [(None, ["new"]), (None, [])])
+class CopyNotes(OSError):
+    """An error that keeps its notes its own way: add_note keeps them, and __notes__ gives a copy of them."""
+    def __init__(self, *a): super().__init__(*a); self.kept = []
+    @property
+    def __notes__(self): return list(self.kept)
+    def add_note(self, note): self.kept.append(note)
+class NoOpAddNote(OSError):
+    """An error whose own add_note keeps nothing and raises nothing."""
+    def add_note(self, note): pass
+class AddThenRaise(OSError):
+    """An error whose own add_note gives the note and then raises."""
+    def add_note(self, note): BaseException.add_note(self, note); raise RuntimeError("raised after adding")
+class InterruptAddNote(OSError):
+    """An error whose own add_note raises an interruption."""
+    def add_note(self, note): raise KeyboardInterrupt
+copied = CopyNotes("cut")
+check("noted gives the note with the error's own add_note, so an error that keeps its notes its own way keeps it (#5647"
+      " A3 of GPT-6.1 Terra); when the note is then still not among its notes (that add_note raised, or kept nothing),"
+      " with BaseException's own add_note (#5647 A1 of Gemini 4 Neon); never twice, not even after an add_note that"
+      " kept the note and then raised; an add_note that fails both ways leaves the error as it is, raising nothing; and"
+      " an interruption from add_note gets through",
+      [said(lambda: (review.noted(copied, "new"), review.text_notes(copied))[1]), noted_on(BadAddNote("cut")),
+       noted_on(NoOpAddNote("cut")), noted_on(AddThenRaise("cut")), noted_on(ReadOnlyNotes("cut")),
+       said(lambda: review.noted(InterruptAddNote("cut"), "new"))],
+      [["new"], (None, ["new"]), (None, ["new"]), (None, ["new"]), (None, []), "raised KeyboardInterrupt: "])
+class CopyNotesTransient(review.Transient):
+    """A Transient that keeps its notes its own way: add_note keeps them, and __notes__ gives a copy of them."""
+    def __init__(self, *a): super().__init__(*a); self.kept = []
+    @property
+    def __notes__(self): return list(self.kept)
+    def add_note(self, note): self.kept.append(note)
+def ending_copied():
+    """end_under, with ending the child failing, while the error in hand keeps its notes its own way: its notes then."""
+    real_end, active = review.end_child, CopyNotesTransient("cut")
+    def failing(proc): raise OSError("cannot end")
+    review.end_child = failing
+    try: return said(lambda: (review.end_under(None, active), review.text_notes(active))[1])
+    finally: review.end_child = real_end
+check("a failure to end the child stays on the error in hand when that error keeps its notes its own way, so the"
+      " attempt's record still says it (#5647 A3 of GPT-6.1 Terra)",
+      ending_copied(), ["the call's child could not be ended (OSError: cannot end)"])
+class TrapTuple(tuple):
+    """Notes, a subclass of tuple, that raise when asked what they are (their __class__)."""
+    @property
+    def __class__(self): raise RuntimeError("asked what the notes are")
+class LyingTuple(tuple):
+    """Notes, a subclass of tuple, that say, by their __class__, that they are a list."""
+    @property
+    def __class__(self): return list
+def tuple_notes(kind):
+    """An error whose notes are kind(("a",)), set past any check of the notes' type."""
+    error = OSError("cut"); vars(error)["__notes__"] = kind(("a",)); return error
+check("notes that are a subclass of tuple are told from a list by their type, never by a __class__ that raises or says"
+      " list, so reading them gives their notes and a read's error that holds them still becomes the cut with its ID"
+      " and its cost (#5647 A4 of GPT-6.1 Terra and Gemini 4 Neon)",
+      [said(lambda: review.text_notes(tuple_notes(TrapTuple))), said(lambda: review.text_notes(tuple_notes(LyingTuple))),
+       said(lambda: cut_of([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', tuple_notes(TrapTuple)])),
+       said(lambda: cut_of([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', tuple_notes(LyingTuple)]))],
+      [["a"], ["a"], ("Transient: the reply could not be read: OSError: cut", ["a"], "g1", 0.25),
+       ("Transient: the reply could not be read: OSError: cut", ["a"], "g1", 0.25)])
 check("an error whose notes cannot be read takes no other error's place: a read cut after the ID and the cost arrived"
       " keeps them (#5647 A1 of GPT-6.1 Terra); a Transient after an error event keeps that event's Permanent; a status"
       " 500 whose body cannot be read keeps its status; the attempt's record says the error; and ending a child that"

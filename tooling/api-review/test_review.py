@@ -3886,6 +3886,69 @@ check("a read whose error cannot be written becomes a cut that says its type, ne
        noted_error([b'data: {"id":"g2","error":{"code":401,"message":"no"}}\n\n', noted_read])],
       [("Transient: the reply could not be read: Unwritable: (its message could not be written)", []),
        ('Permanent: API error in the stream: {"code": 401, "message": "no"}', ["the call's child could not be ended (OSError: no end)"])])
+def turn_two_failures():
+    """A turn whose one attempt reads its reply whole, and whose child then cannot be ended by the turn (end_child
+    failing from the turn's ending on, first with OSError("first"), then with PermissionError("again")): what the turn
+    raised and the outcomes recorded. The children are ended here."""
+    url, _ = serve_many([TEXT_COST])
+    real_end, real_model, before, attempts, calls, armed = review.end_child, review.parse_stream, len(children), [], [], [False]
+    def failing(proc):
+        if not armed[0]: return real_end(proc)
+        calls.append(proc)
+        raise OSError("first") if len(calls) == 1 else PermissionError("again")
+    def read(reply):
+        try: return real_model(reply)
+        finally: armed[0] = True
+    review.end_child, review.parse_stream = failing, read
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.end_child, review.parse_stream = real_end, real_model
+    for proc in children[before:]: real_end(proc)
+    return out, [a["outcome"] for a in attempts]
+check("a child the turn cannot end, tried twice with two different failures, stops the turn with both said, the first"
+      " before the last, so the first is never hidden by the last; the record keeps how the attempt ended (#5636 LEVE 1"
+      " of GPT-6.1 Terra)",
+      turn_two_failures(),
+      ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after reply", ["reply"]))
+class Status500:
+    """A reply of status 500, not a Call, whose body cannot be read: read1 raises an error with the given notes."""
+    status, proc = 500, None
+    def __init__(self, notes): self.notes = notes
+    def read1(self, n):
+        e = OSError("read failed"); e.__notes__ = list(self.notes)
+        raise e
+    def close(self): pass
+def status_unread(notes):
+    """open_reply over a reply of status 500 whose body read fails with an error carrying notes: what it raised and the
+    notes on it."""
+    real_open = review.open_call
+    review.open_call = lambda *a, **k: Status500(notes)
+    try: review.open_reply({"model": "m"}, url="http://127.0.0.1:9/", proxies={}); return ("returned", [])
+    except Exception as e: return (f"{type(e).__name__}: {e}", list(getattr(e, "__notes__", [])))
+    finally: review.open_call = real_open
+UNENDED_FIRST = "the call's child could not be ended (OSError: first)"
+check("the notes of a failed read of the body of a status other than 2xx, such as a failure to end the child as it"
+      " failed, go with the status's error, each text note once and as valid Unicode (#5636 achado 1 of Gemini 4 Neon,"
+      " LEVE 2 of GPT-6.1 Terra)",
+      status_unread([UNENDED_FIRST, 5, UNENDED_FIRST, "half \udcff"]),
+      ("Transient: HTTP 500: (the body of the error could not be read)", [UNENDED_FIRST, "half \\udcff"]))
+odd_read = OSError("cut"); odd_read.__notes__ = ["said", 123, "said", "half \udcff"]
+check("a read's error whose notes hold one that is not text, or one twice, becomes the cut with its ID and its cost, and"
+      " with each text note once, as valid Unicode, never a TypeError in its place (#5636 achado 2 of Gemini 4 Neon, LEVE"
+      " 2 of GPT-6.1 Terra)",
+      noted_error([b'data: {"id":"g1","usage":{"cost":0.01}}\n\ndata: {', odd_read]),
+      ("Transient: the reply could not be read: OSError: cut", ["said", "half \\udcff"]))
+def unended_note(error):
+    """The notes end_under puts on a Transient when ending the child fails with error."""
+    real_end, active = review.end_child, review.Transient("cut")
+    def failing(proc): raise error
+    review.end_child = failing
+    try: review.end_under(None, active)
+    finally: review.end_child = real_end
+    return list(getattr(active, "__notes__", []))
+check("a failure to end the child whose message holds half of a character is said in a note as valid Unicode, the half"
+      " written as its escape, so whoever writes the notes out never fails on it (#5636 LEVE 2 of GPT-6.1 Terra)",
+      unended_note(OSError("bad \udcff")), ["the call's child could not be ended (OSError: bad \\udcff)"])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

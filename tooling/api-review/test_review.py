@@ -2925,8 +2925,9 @@ check("only the input tokens the reply says came from the cache are priced at th
       " is unknown (#5611 A1, N1 of GPT-6.1 Terra)",
       [cost_of(priced(counted(cost=0.00011)))]
       + [cost_of(priced(counted(prompt_tokens_details={"cached_tokens": 1000, "cache_write_tokens": 0}, cost=c))) for c in (0.00011, 0.000109)]
-      + [cost_of(priced(counted(cost=0.25, prompt_tokens_details=d))) for d in ({}, {"cached_tokens": "0"}, {"cached_tokens": -1},
-                                                                                  {"cached_tokens": 1001}, [0])]
+      + [cost_of(priced(counted(cost=0.25, prompt_tokens_details=d))) for d in ({}, {"cached_tokens": "0", "cache_write_tokens": 0},
+                                                                                  {"cached_tokens": -1, "cache_write_tokens": 0},
+                                                                                  {"cached_tokens": 1001, "cache_write_tokens": 0}, [0])]
       + [cost_of(priced({"prompt_tokens": 1000, "completion_tokens": 100, "cost": 0.25}))],
       [(None, 0.00011), (0.00011, 0.00011), (None, 0.000109)] + [(None, 0.25)] * 6)
 def priced_delta(usage, delta):
@@ -2954,7 +2955,7 @@ check("a reply that brings anything the model wrote, reasoning or blanks too, wi
 check("a token count too large for a float leaves the cost unknown and the attempt recorded as it ended, with its ID and"
       " its cost seen, never a turn that falls over (#5611 A4, N4 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
       [attempt_on(priced(counted(**{k: 10 ** 309}, cost=0.25))) for k in ("prompt_tokens", "completion_tokens")]
-      + [attempt_on(priced(counted(prompt_tokens=10 ** 309, prompt_tokens_details={"cached_tokens": 10 ** 309}, cost=0.25)))],
+      + [attempt_on(priced(counted(prompt_tokens=10 ** 309, prompt_tokens_details={"cached_tokens": 10 ** 309, "cache_write_tokens": 0}, cost=0.25)))],
       [("reply", "g10", None, 0.25)] * 3)
 ERROR_TWICE_THEN_401 = sse_ok(b'data: {"id":"g11","error":null,"error":null,"choices":[{"delta":{"content":"h"}}]}\n\n'
                               b'data: {"id":"g11","usage":{"cost":0.02},"error":{"code":401,"message":"no"}}\n\ndata: [DONE]\n\n')
@@ -3296,15 +3297,16 @@ def one_token(said, cost):
             **({} if said is None else {"completion_tokens_details": {"reasoning_tokens": said}})}
 check("a reply that brings reasoning, as a block or as text, and says it used no reasoning token has an unknown cost, so"
       " the run counts it at the most its call could cost; a reply with no reasoning may say so, and a reply with reasoning"
-      " that says how many tokens were reasoning is priced as before, and one that does not say pays at least one"
-      " reasoning token (#5612 A8, N4 of GPT-6.1 Terra; #5613 A8, N23 of GPT-6.1 Terra)",
+      " that says how many tokens were reasoning is priced as before, and one that does not say has an unknown cost, even at a"
+      " cost that would pay its token as reasoning (#5612 A8, N4 of GPT-6.1 Terra; #5613 A8, N23 of GPT-6.1 Terra; #5614 A1)",
       [review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING),
        review.known_cost(reply_of(one_token(0, 0.0002), thinking="x"), DEAR_THINKING),
        review.known_cost(reply_of(one_token(0, 0.0002), text="hi"), DEAR_THINKING),
        review.known_cost(reply_of(one_token(1, 0.0011), reasoning=BLOCK), DEAR_THINKING),
        review.known_cost(reply_of(one_token(None, 0.0002), reasoning=BLOCK), DEAR_THINKING),
+       review.known_cost(reply_of(one_token(None, 0.0011), reasoning=BLOCK), DEAR_THINKING),
        spent_or_error([{"cost": review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING)}], [0.1])],
-      [None, None, 0.0002, 0.0011, None, 0.1])
+      [None, None, 0.0002, 0.0011, None, None, 0.1])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

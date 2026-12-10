@@ -2041,11 +2041,12 @@ def priced_floor(usage, price):
 
 def known_cost(r, price):
     """The cost of a reply read whole, taken as known only when it holds against the reply's own tokens: given, and not
-    below the least those tokens could have cost (priced_floor), with at least one output token when the reply brings
-    anything the model wrote: text (blanks too), a tool call or reasoning (#5611 A2), and with at least one reasoning token,
-    when the reply says how many, when it brings reasoning, as text or as a block (#5612 A8, N4 of GPT-6.1 Terra: a reply
-    that brings reasoning and says it used no reasoning token could have its tokens priced below what it made), and,
-    the other way round, with at least one output token other than reasoning, when it says how many were reasoning,
+    below the least those tokens could have cost (priced_floor, which needs the whole split of its tokens the reply
+    gives: how many input tokens were read from the cache and written to it, and how many output tokens were reasoning;
+    #5614 A1), with at least one output token when the reply brings anything the model wrote: text (blanks too), a tool
+    call or reasoning (#5611 A2), with at least one reasoning token when it brings reasoning, as text or as a block
+    (#5612 A8, N4 of GPT-6.1 Terra: a reply that brings reasoning and says it used no reasoning token could have its
+    tokens priced below what it made), and, the other way round, with at least one output token other than reasoning
     when it wrote text or a tool call (#5613 A6, N10 of GPT-6.1 Terra and N1 of Gemini 4 Neon: the split it gives
     cannot be priced, whichever price is the dearer). Otherwise None, unknown, and the
     run counts the attempt at the most it could have cost, never at what the reply claims (#5610 N1 of GPT-6.1 Terra). A reply that claims less than its own tokens cost, or a cost with

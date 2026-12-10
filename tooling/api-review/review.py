@@ -1913,9 +1913,11 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
     end, whatever happens here.
 
     ending_failures, a list that the caller makes for the call and reads once it is over (call_model makes one per
-    attempt), gets each failure to end the child, here and in the Call returned, as text with its step (put_failure): the
-    failure is never raised in place of the error the call ends with, nor kept on that error, so it is never lost
-    whichever error is raised, nor said twice. It has no default: a call made without it is refused, before any child is
+    attempt), gets each failure to end the child while the call waits, reads or passes its end, here and in the Call
+    returned (end_under, go_late), as text with its step (put_failure): the failure is never raised in place of the error
+    the call ends with, nor kept on that error, so it is never lost whichever error is raised, nor said twice. A failure
+    of the Call's close is not put there: close raises it to whoever closes the reply, and the turn then ends the child
+    itself (call_model) (#5649 MÍNIMO of GPT-6.1 Terra). It has no default: a call made without it is refused, before any child is
     started, so a failure to end a child can never be dropped by a caller that did not ask for it."""
     if method not in ("POST", "GET") or (method == "GET" and body): raise ValueError('the method is "POST", or "GET" with no body')
     end = call_end(end)
@@ -2334,11 +2336,12 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                         last = e
                         if all(told(e) != told(f) for f in tries): tries.append(e)
                 if left is None and tries: left = (tries, last)
-            if left is not None and escaping is not None and sys.exception() is escaping:
+            if left is not None and escaping is not None and sys.exc_info()[1] is escaping:
                 # on the way out of an ordinary error, a child that cannot be ended stops the turn as below, with that
                 # error as the context; never on the way out of an interruption (#5624 N2, #5645 LEVE 2), one that came
                 # while that error was being recorded too: what leaves is the error still on its way out, not the one
-                # first caught (#5645 N5 of GPT-6.1 Terra)
+                # first caught (#5645 N5 of GPT-6.1 Terra), read with sys.exc_info, which Python 3.10 has too (#5649
+                # LEVE of GPT-6.1 Terra)
                 child_left(attempts, *left)
         if left is not None: child_left(attempts, *left)
         outcome = attempts[-1]["outcome"]

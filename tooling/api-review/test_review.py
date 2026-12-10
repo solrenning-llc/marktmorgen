@@ -3723,7 +3723,10 @@ def raised_inside(where, error, end_fails, end=None, answer=None):
     error of end_fails (then ending the child): what was raised and the call's list of failures to end its child. With
     answer, a POST by open_reply to a server giving answer. The child, given to own, is ended here, as the caller that
     holds own ends it."""
-    url, _ = serve(answer or drips(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"a\":", then=None))
+    # waiting for the headers, the server sends none, so no first line can arrive however late the error comes (#5649
+    # LEVE of Gemini 4 Neon)
+    url, _ = serve(answer or (drips(b"", then=None) if where == "open_call"
+                              else drips(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"a\":", then=None)))
     real_wait, real_init, real_end, armed, calls, own, ending = review.wait_on, review.Call.__init__, review.end_child, [where == "open_call" and error is not None], [], [], []
     def wait(fd, end, write=False):
         if armed[0] and not write:
@@ -4212,6 +4215,22 @@ check("an ordinary error that the attempt does not expect is raised as it was, t
         [None]),
        ("KeyboardInterrupt: ", True, ["interrupted"], [None], [None]),
        ("KeyboardInterrupt: ", True, ["interrupted"], [None], [None])])
+class SysWithoutException:
+    """The sys module as Python 3.10 has it: without sys.exception, which came in 3.11."""
+    def __getattr__(self, name):
+        if name == "exception": raise AttributeError("module 'sys' has no attribute 'exception'")
+        return getattr(sys, name)
+def on_python_310(run):
+    """run(), with review's sys as Python 3.10 has it."""
+    real_sys, review.sys = review.sys, SysWithoutException()
+    try: return run()
+    finally: review.sys = real_sys
+check("on Python 3.10, which has no sys.exception, a turn whose child cannot be ended after an ordinary error the attempt"
+      " did not expect still stops with ChildLeft, never with an AttributeError, and the record still lists the failures"
+      " (#5649 LEVE of GPT-6.1 Terra)",
+      on_python_310(lambda: turn_unexpected(OSError("poll failed"), True)),
+      ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after OSError:"
+       " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [None]))
 HUGE = b"1e9999999999999999999"
 def said_or_error(text):
     """said_value of the JSON number text as exact_float reads it, or the type of what it raised."""

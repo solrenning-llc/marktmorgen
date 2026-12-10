@@ -2785,7 +2785,8 @@ check("a body that starts with a byte order mark is read as one without it", ref
 check("the request goes by default to the API's one address", review.open_reply.__defaults__[1],
       "https://openrouter.ai/api/v1/chat/completions")
 # One turn's call (call_model): each attempt in the record with its cost, or with its cost unknown, tried again after a
-# wait; the run counts an unknown cost at the most that call could have cost, in its check before each attempt.
+# wait; the run counts an unknown cost at the most that call could have cost, or at the cost its reply said when that
+# is more (spent), in its check before each attempt.
 def serve_many(answers):
     """A local server for len(answers) connections, one after another: each request is read whole and kept, and the
     connection gets the next answer."""
@@ -3378,7 +3379,8 @@ DEAR_THINKING = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-
 ORDINARY_DEAR = {"input": 1e-6, "cached": 1e-7, "output": 1e-4, "reasoning": 1e-6}
 def floor_of(r): return review.known_cost(r, ORDINARY_DEAR)
 check("every call sends a body, so a reply that says it read no input token has an unknown cost, whatever it claims, and the"
-      " run counts it at the most its call could cost; one input token or more is priced as before (#5619, #5617 A4 of"
+      " run counts it at the most its call could cost, or at the cost it said when that is more (spent); one input token"
+      " or more is priced as before (#5619, #5617 A4 of"
       " GPT-6.1 Terra)",
       [floor_of(reply_of(counted(prompt_tokens=p, completion_tokens=1, cost=0.01), text="hi")) for p in (0, 1, 1000)]
       + [floor_of(reply_of(counted(prompt_tokens=0, completion_tokens=0, cost=0.01)))],
@@ -3424,7 +3426,8 @@ def one_token(said, cost):
     return {"prompt_tokens": 100, "prompt_tokens_details": NO_CACHE, "completion_tokens": 1, "cost": cost,
             **({} if said is None else {"completion_tokens_details": {"reasoning_tokens": said}})}
 check("a reply that brings reasoning, as a block or as text, and says it used no reasoning token has an unknown cost, so"
-      " the run counts it at the most its call could cost; a reply with no reasoning may say so, and a reply with reasoning"
+      " the run counts it at the most its call could cost, or at the cost it said when that is more (spent); a reply with"
+      " no reasoning may say so, and a reply with reasoning"
       " that says how many tokens were reasoning is priced as before, and one that does not say has an unknown cost, even at a"
       " cost that would pay its token as reasoning (#5612 A8, N4 of GPT-6.1 Terra; #5613 A8, N23 of GPT-6.1 Terra; #5614 A1)",
       [review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING),

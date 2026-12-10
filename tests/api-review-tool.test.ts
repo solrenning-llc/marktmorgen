@@ -6,7 +6,8 @@
  * reading of the text, the tool calls, the reasoning and the cost of one call's streamed reply, and the sending of one
  * call by a child process that its deadline ends, the request to the API with the status of its reply, and one turn's
  * call to the model, each attempt in the record with its cost or with its cost unknown, and the count of what a run
- * spends, an attempt whose cost is unknown at the most its call could cost, and the run's point of check before every
+ * spends, an attempt whose cost is unknown at the most its call could cost, or at the cost its reply said when that is
+ * more, and the run's point of check before every
  * attempt (RunCheck); the run of one reviewer comes in the next PRs. The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */

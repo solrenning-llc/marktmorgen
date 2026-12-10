@@ -1107,7 +1107,7 @@ def stream_lines(reply):
             cut = Transient(safe_text(f"the reply could not be read: {told(e, 200)}"))   # never raising (#5626 achado 1 of GPT-6.1 Terra)
             cut.pending = bytes(buf)
             # what the read's error said goes with it, each text note once (#5624 N4; #5636 achado 2 of Gemini 4 Neon)
-            for note in getattr(e, "__notes__", ()): noted(cut, note)
+            for note in text_notes(e): noted(cut, note)
             raise cut from None
         if not chunk:
             if buf: yield bytes(buf)
@@ -1136,8 +1136,9 @@ def stream_lines(reply):
 
 def safe_text(text):
     """A message made of text from outside (an exception's), with half of a character written as its escape, so the
-    message is always valid Unicode."""
-    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+    message is always valid Unicode. A subclass of str is written as the text it holds, with str's own encode, so a
+    method it overrides is never called (#5636 N12 of GPT-6.1 Terra)."""
+    return str.encode(text, "utf-8", "backslashreplace").decode("utf-8")
 
 
 def stream_text(raw, first):
@@ -1335,8 +1336,7 @@ def read_stream(reply, r):
                 if d is not None: take(d, quiet=True)
         out = failed or first or e
         if out is not e:   # what the reading's own error said (a child that could not be ended) goes with what is raised (#5626)
-            for note in getattr(e, "__notes__", ()):
-                if isinstance(note, str): noted(out, note)
+            for note in text_notes(e): noted(out, note)
         raise out
 
     try:
@@ -1758,10 +1758,22 @@ def noted(error, note):
     passes through two endings, says each failure once (#5626 achado 2 of Gemini 4 Neon). The note is given as valid
     Unicode, half of a character written as its escape (safe_text), so whoever writes the notes out never fails on one
     (#5636 LEVE 2 of GPT-6.1 Terra); a note that is not text, which another error may carry, is not given (#5636
-    achado 2 of Gemini 4 Neon)."""
+    achado 2 of Gemini 4 Neon). An error whose notes are set to something that is not a list, which add_note would
+    refuse with a TypeError, is left as it is, so giving a note never raises in place of the error (#5636 N11 of
+    GPT-6.1 Terra)."""
     if not isinstance(note, str): return
     note = safe_text(note)
-    if note not in getattr(error, "__notes__", ()): error.add_note(note)
+    try: notes = error.__notes__
+    except AttributeError: notes = []
+    if isinstance(notes, list) and note not in notes: error.add_note(note)
+
+
+def text_notes(error):
+    """The notes on error that are text, in order. Notes set to something that is not a list or a tuple (None, for
+    one) give none, so reading what an error said never raises in place of the error (#5636 N11 of GPT-6.1 Terra)."""
+    try: notes = error.__notes__
+    except AttributeError: return []
+    return [note for note in notes if isinstance(note, str)] if isinstance(notes, (list, tuple)) else []
 
 
 def wait_on(fd, end, write=False):
@@ -2081,7 +2093,7 @@ def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
         for note in late_notes(reply.failures): noted(error, note)
     # and so do the notes of a failed read of the body, such as a failure to end the child as it failed (end_under)
     # (#5636 achado 1 of Gemini 4 Neon)
-    for note in getattr(unread, "__notes__", ()): noted(error, note)
+    for note in text_notes(unread): noted(error, note)
     raise error
 
 
@@ -2220,7 +2232,7 @@ def attempt_of(r, error, price=None):
     else:
         # the notes on the error, such as a failure to end the call's child (end_under), go into the record with it
         # (#5624 A4 of GPT-6.1 Terra)
-        outcome = safe_text(told(error) + "".join(f" ({note})" for note in getattr(error, "__notes__", ()) if isinstance(note, str)))
+        outcome = safe_text(told(error) + "".join(f" ({note})" for note in text_notes(error)))
     return {"outcome": outcome, "status": getattr(error, "status", None), "gen": got.get("gen"),
             "cost": known_cost(r, price) if error is None else None, "cost_seen": usage.get("cost"),
             "served": got.get("served"), "provider": got.get("provider"), "finish": got.get("finish"),
@@ -2253,8 +2265,9 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     the attempt (#5600 A8, A4 and A5): open_call gives it to call_model as soon as it starts
     (own), so an interruption after the reply was returned, before parse_stream has it, ends it too (#5610 A2). A child
     that cannot be ended, tried twice, stops the turn (ChildLeft), once the attempt is in the record, with how the
-    attempt ended and each different failure of the two tries, so the first is never hidden by the last (#5636 LEVE 1
-    of GPT-6.1 Terra): no other attempt is sent while it may still run (#5624 N2 of GPT-6.1 Terra).
+    attempt ended and each different failure of the two tries, so the first is never hidden by the last, the last its
+    cause; the attempt's record keeps how it ended and lists those failures (unended) (#5636 LEVE 1, A1 and N10 of
+    GPT-6.1 Terra): no other attempt is sent while it may still run (#5624 N2 of GPT-6.1 Terra).
 
     Tried again, after the next wait of WAITS: an empty reply, and an attempt that failed with an error that the same
     call might not repeat (Transient, or a call past its end). The turn stops (Stopped) on an error that the same call
@@ -2276,20 +2289,23 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # it always lets go of the child's pipes; a failure here hides nothing of the attempt, and one that stays,
             # tried twice, stops the turn below, never on the way out of an interruption (#5624 N2)
             # each different failure of the two tries is kept, so a first one is never hidden by the last (#5636 LEVE 1
-            # of GPT-6.1 Terra)
+            # of GPT-6.1 Terra), told apart by their whole text, the last kept as the cause (#5636 N10)
             left = None
             for proc in own:
-                failed = []
+                failed, last = [], None
                 for _ in range(2):
                     try:
-                        end_child(proc); failed = []; break
+                        end_child(proc); failed, last = [], None; break
                     except Exception as e:
-                        if all(told(e, 200) != told(f, 200) for f in failed): failed.append(e)
-                left = left or failed
+                        last = e
+                        if all(told(e) != told(f) for f in failed): failed.append(e)
+                if left is None and failed: left = (failed, last)
         outcome = attempts[-1]["outcome"]
-        if left:
-            raise ChildLeft(safe_text(f"the attempt's child could not be ended ({'; then '.join(told(f, 200) for f in left)}),"
-                                      f" after {outcome}")) from left[-1]
+        if left is not None:
+            failed, last = left
+            said = [safe_text(told(f, 200)) for f in failed]
+            attempts[-1]["unended"] = said   # the record says them too, its outcome as it was (#5636 A1)
+            raise ChildLeft(safe_text(f"the attempt's child could not be ended ({'; then '.join(said)}), after {outcome}")) from last
         if isinstance(error, Permanent): raise Stopped(outcome)
         if error is None and outcome == "reply": return r
         if error is None:

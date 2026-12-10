@@ -1820,45 +1820,44 @@ def note_text(note):
     return str.__getitem__(note, slice(None)) if type(note) is Written else exact_text(note)
 
 
+ERROR_DICT = BaseException.__dict__["__dict__"]   # the descriptor of an error's own dictionary, BaseException's own
+
+
+def kept_notes(error):
+    """The notes error keeps in its own dictionary, where add_note keeps them: read through BaseException's own __dict__
+    descriptor (ERROR_DICT) and with dict's own get, so no code of the error's class runs, neither a __notes__, a
+    __dict__, an add_note nor a __class__ it overrides, and reading them can neither raise in place of the error, nor
+    change it, nor lose a note it kept (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon, A3, A5 and A6 of GPT-6.1 Terra).
+    None when it keeps none, and when error is not an exception, by its type. Notes that an error shows only through a
+    __notes__ of its own class are not read: noted never gives a note there, so no note given here is missed."""
+    if not issubclass(type(error), BaseException): return None
+    return dict.get(ERROR_DICT.__get__(error), "__notes__")
+
+
 def noted(error, note):
     """Gives error the note, once: a note already on it is not given again, so an ending tried again, or an error that
     passes through two endings, says each failure once (#5626 achado 2 of Gemini 4 Neon). The note is given as valid
     Unicode that reads back as it was (note_text, exact_text: each backslash doubled, half of a character written as
     its escape), so whoever writes the notes out never fails on one (#5636 LEVE 2 of GPT-6.1 Terra) and two different
     notes are never given alike (#5641 A1 and A6 of GPT-6.1 Terra); it is given as Written, so it is never written
-    twice. A note that is not text, which another error may carry, is not given (#5636 achado 2 of Gemini 4 Neon). An
-    error whose notes are set to something that is not a list, which add_note would refuse with a TypeError, is left
-    as it is, so giving a note never raises in place of the error (#5636 N11 of GPT-6.1 Terra). A note already on it
+    twice. A note that is not text, by its type, is not given (#5636 achado 2 of Gemini 4 Neon). A note already on it
     is compared as note_text says it, so the same note, already there, is not given again (#5641 MÍNIMO of GPT-6.1
     Terra), and with plain text, so a method that a subclass of str there overrides is never called (#5636 N30 of
     GPT-6.1 Terra); the notes there are read with plain_notes, so an iterator that a subclass of list overrides is never
-    called either (#5645 LEVE 1 of GPT-6.1 Terra). Nothing an error does while its notes are read or given raises in
-    place of it, only an interruption (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon): notes that cannot be read
-    (__notes__ raises) give none, and the note is then not given, since add_note would read them too; what a note is,
-    and what the notes are, is read from its type, never from a __class__ that a note may override (lacks_note). The
-    note is given with the error's own add_note, so an error that keeps its notes its own way keeps this one too
-    (#5647 A3 of GPT-6.1 Terra); when the note is then still not among its notes (that add_note raised, or kept the
-    note where its notes do not show it), it is given with BaseException's own add_note (#5647 A1 of Gemini 4 Neon),
-    and a failure of that too leaves the error as it is. The notes are read again before each of the two, so a note
-    is never given twice, not even by an add_note that kept it and then raised."""
-    if not issubclass(type(note), str): return
+    called either (#5645 LEVE 1 of GPT-6.1 Terra). The notes are read and given only in the error's own dictionary
+    (kept_notes, ERROR_DICT), as add_note keeps them, with dict's and list's own methods, so no code of the error's
+    class runs (an add_note, a __notes__, a __dict__ or a __class__ it overrides): giving a note never raises in place
+    of the error, never changes anything else on it, and always leaves the note where text_notes reads it (#5647 A1 of
+    GPT-6.1 Terra and Gemini 4 Neon, A3, A5 and A6 of GPT-6.1 Terra). An error whose notes there are set to something
+    that is not a list, by its type, which add_note would refuse with a TypeError, is left as it is (#5636 N11 of
+    GPT-6.1 Terra), and so is one that is not an exception."""
+    if not (issubclass(type(note), str) and issubclass(type(error), BaseException)): return
     note = note_text(note)
-    if not lacks_note(error, note): return
-    try: error.add_note(Written(note))
-    except Exception: pass
-    if lacks_note(error, note):
-        try: BaseException.add_note(error, Written(note))
-        except Exception: pass
-
-
-def lacks_note(error, note):
-    """Whether error can be given note, written as note_text says it, and does not hold it yet: its notes, none counting
-    as an empty list, can be read (reading them raises nothing but an interruption, which gets through), are a list by
-    their type, never by a __class__ they may override, and hold no note that is text, by its type, and says note."""
-    try: notes = error.__notes__
-    except AttributeError: notes = []
-    except Exception: return False
-    return issubclass(type(notes), list) and not any(issubclass(type(n), str) and note_text(n) == note for n in plain_notes(notes))
+    own = ERROR_DICT.__get__(error)
+    if not dict.__contains__(own, "__notes__"): dict.__setitem__(own, "__notes__", [Written(note)]); return
+    notes = dict.__getitem__(own, "__notes__")
+    if issubclass(type(notes), list) and not any(issubclass(type(n), str) and note_text(n) == note for n in plain_notes(notes)):
+        list.append(notes, Written(note))
 
 
 def plain_notes(notes):
@@ -1873,15 +1872,13 @@ def plain_notes(notes):
 def text_notes(error):
     """The notes on error that are text, in order, each as note_text says it, given as Written, a subclass of str that
     overrides nothing, so formatting or comparing one never calls a method that a subclass of str overrides (#5636 N30
-    of GPT-6.1 Terra), and a note copied to another error with noted is never written twice. Notes set to something
-    that is not a list or a tuple (None, for one) give none, and a list or a tuple whose own iterator is overridden is
-    read with plain_notes, so reading what an error said never raises in place of the error (#5636 N11 of GPT-6.1
-    Terra, #5645 LEVE 1 of GPT-6.1 Terra). Notes that cannot be read (__notes__ raises anything but an interruption)
-    give none, and what a note is, and what the notes are, is read from its type, never from a __class__ that a note
-    may override, so reading what an error said never raises in place of the error (#5647 A1 of GPT-6.1 Terra and
-    Gemini 4 Neon)."""
-    try: notes = error.__notes__
-    except Exception: return []
+    of GPT-6.1 Terra), and a note copied to another error with noted is never written twice. The notes are those the
+    error keeps in its own dictionary (kept_notes), so no code of the error's class runs and reading what an error said
+    never raises in place of the error (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon); notes there set to something that
+    is not a list or a tuple (None, for one) give none, and a list or a tuple whose own iterator is overridden is read
+    with plain_notes (#5636 N11 of GPT-6.1 Terra, #5645 LEVE 1 of GPT-6.1 Terra); what a note is, and what the notes
+    are, is read from its type, never from a __class__ that a note may override."""
+    notes = kept_notes(error)
     return [Written(note_text(note)) for note in plain_notes(notes) if issubclass(type(note), str)] if issubclass(type(notes), (list, tuple)) else []
 
 

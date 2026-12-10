@@ -4009,13 +4009,14 @@ check("an ordinary error that the attempt does not expect is raised as it was, t
        ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after OSError:"
         " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [None])])
 class NotesRaise(OSError):
-    """An error whose notes cannot be read: reading __notes__ raises a ValueError."""
+    """An error whose __notes__ raises a ValueError (its own class's property; the notes it keeps in its own dictionary
+    are read past it)."""
     @property
     def __notes__(self): raise ValueError("no notes")
 def interrupted_record(error):
     """In error_outcome's place: an interruption that comes while the error is being written into the record."""
     raise KeyboardInterrupt
-check("an ordinary error whose notes cannot be read is still raised as it was, its record saying the error alone, its"
+check("an ordinary error whose __notes__ raises is still raised as it was, its record saying the error alone, its"
       " cost unknown, and is still ChildLeft's context when the child cannot be ended (#5645 N4 of GPT-6.1 Terra); an"
       " interruption that comes while the error is being recorded leaves as the interruption, never as ChildLeft, also"
       " when the child cannot be ended (#5645 N5 of GPT-6.1 Terra)",
@@ -4207,11 +4208,11 @@ class ReadOnlyNotes(OSError):
     @property
     def __notes__(self): raise AttributeError("no notes yet")
 class NotesRaiseTransient(review.Transient):
-    """A Transient whose notes cannot be read: reading __notes__ raises a ValueError."""
+    """A Transient whose __notes__ raises a ValueError."""
     @property
     def __notes__(self): raise ValueError("no notes")
 class Status500Raise:
-    """A reply of status 500, not a Call, whose body read fails with an error whose notes cannot be read."""
+    """A reply of status 500, not a Call, whose body read fails with an error whose __notes__ raises."""
     status, proc = 500, None
     def read1(self, n): raise NotesRaise("read failed")
     def close(self): pass
@@ -4222,23 +4223,44 @@ def status_notes_raise():
     try: review.open_reply({"model": "m"}, url="http://127.0.0.1:9/", proxies={}); return "returned"
     except Exception as e: return f"{type(e).__name__}: {e}"
     finally: review.open_call = real_open
+OWN_DICT = BaseException.__dict__["__dict__"]
+class Sealed(OSError):
+    """An error all of whose own class code that touches notes raises an interruption: its __notes__, its add_note, its
+    __dict__ and its __class__."""
+    @property
+    def __notes__(self): raise KeyboardInterrupt
+    def add_note(self, note): raise KeyboardInterrupt
+    @property
+    def __dict__(self): raise KeyboardInterrupt
+    @property
+    def __class__(self): raise KeyboardInterrupt
+def sealed_with(*notes):
+    """A Sealed error that keeps notes, a list, in its own dictionary."""
+    error = Sealed("cut"); dict.__setitem__(OWN_DICT.__get__(error), "__notes__", list(notes)); return error
 def noted_on(error, note="new"):
     """noted of note on error: what it raised, if anything, and the notes error then holds, read past any __notes__ that
-    raises (BaseException keeps them in the error's own dictionary)."""
+    raises (BaseException keeps them in the error's own dictionary, read here through BaseException's own __dict__
+    descriptor, so a __dict__ that the error's class overrides is not asked)."""
     out = said(lambda: review.noted(error, note))
-    held = vars(error).get("__notes__", [])
+    held = dict.get(OWN_DICT.__get__(error), "__notes__", [])
     return out, [n if type(n) is str or type(n) is review.Written else type(n).__name__ for n in list.__iter__(held)] if type(held) is list else type(held).__name__
 def ending_notes_raise():
-    """end_under, with ending the child failing, while the error in hand is one whose notes cannot be read: what it raised."""
+    """end_under, with ending the child failing, while the error in hand is one whose __notes__ raises: what it raised."""
     real_end = review.end_child
     def failing(proc): raise OSError("cannot end")
     review.end_child = failing
     try: return said(lambda: review.end_under(None, NotesRaiseTransient("cut")))
     finally: review.end_child = real_end
-check("text_notes reads no notes from an error whose __notes__ raises anything but an interruption, and lets an"
-      " interruption through (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
-      [said(lambda: review.text_notes(NotesRaise("cut"))), said(lambda: review.text_notes(NotesInterrupt("cut")))],
-      [[], "raised KeyboardInterrupt: "])
+check("noted and text_notes give and read the notes only in the error's own dictionary, so no code of the error's class"
+      " runs: an error whose __notes__, add_note, __dict__ and __class__ all raise an interruption gets the note, and its"
+      " notes are read, with nothing raised; an error whose __notes__ raises, even an interruption, gets the note and is"
+      " read as the notes in its own dictionary; something that is not an exception gets none and has none (#5647 A1 of"
+      " GPT-6.1 Terra and Gemini 4 Neon, A5 of GPT-6.1 Terra)",
+      [noted_on(Sealed("cut")), said(lambda: review.text_notes(sealed_with("a", "b"))),
+       said(lambda: review.text_notes(NotesRaise("cut"))), said(lambda: review.text_notes(NotesInterrupt("cut"))),
+       noted_on(NotesRaise("cut")), noted_on(NotesInterrupt("cut")), said(lambda: review.noted("not an error", "new")),
+       said(lambda: review.text_notes("not an error"))],
+      [(None, ["new"]), ["a", "b"], [], [], (None, ["new"]), (None, ["new"]), None, []])
 trapped = OSError("cut"); trapped.__notes__ = ["a", TrapNote(), FakeStr(), "b"]
 lying = OSError("cut"); lying.__notes__ = FakeList()
 check("text_notes tells a note, and the notes, by their type, never by a __class__ that a note overrides: a note that"
@@ -4247,13 +4269,11 @@ check("text_notes tells a note, and the notes, by their type, never by a __class
       [said(lambda: review.text_notes(trapped)), said(lambda: review.text_notes(lying))], [["a", "b"], []])
 held_trap = OSError("cut"); held_trap.__notes__ = [TrapNote(), FakeStr(), "new"]
 held_lying = OSError("cut"); held_lying.__notes__ = FakeList()
-check("noted gives no note, and raises nothing, on an error whose __notes__ raises anything but an interruption, lets an"
-      " interruption through, never asks a note there what it is by its __class__, reads no notes that only say, by"
-      " their __class__, that they are a list, and gives no note that only says, by its __class__, that it is str"
-      " (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
-      [noted_on(NotesRaise("cut")), said(lambda: review.noted(NotesInterrupt("cut"), "new")), noted_on(held_trap),
-       noted_on(held_lying), noted_on(OSError("cut"), FakeStr())],
-      [(None, []), "raised KeyboardInterrupt: ", (None, ["TrapNote", "FakeStr", "new"]), (None, "FakeList"), (None, [])])
+check("noted never asks a note what it is by its __class__, leaves as they are notes that only say, by their __class__,"
+      " that they are a list, and gives no note that only says, by its __class__, that it is str (#5647 A1 of GPT-6.1"
+      " Terra and Gemini 4 Neon)",
+      [noted_on(held_trap), noted_on(held_lying), noted_on(OSError("cut"), FakeStr())],
+      [(None, ["TrapNote", "FakeStr", "new"]), (None, "FakeList"), (None, [])])
 class CopyNotes(OSError):
     """An error that keeps its notes its own way: add_note keeps them, and __notes__ gives a copy of them."""
     def __init__(self, *a): super().__init__(*a); self.kept = []
@@ -4269,16 +4289,87 @@ class AddThenRaise(OSError):
 class InterruptAddNote(OSError):
     """An error whose own add_note raises an interruption."""
     def add_note(self, note): raise KeyboardInterrupt
+class ClearingAddNote(OSError):
+    """An error whose own add_note drops the notes it kept and then raises."""
+    def add_note(self, note): dict.pop(OWN_DICT.__get__(self), "__notes__", None); raise RuntimeError("cleared")
+class PlainAddNote(OSError):
+    """An error whose own add_note keeps the note as plain str, with BaseException's own add_note."""
+    def add_note(self, note): BaseException.add_note(self, str.__str__(note))
+def noted_both(error, *notes):
+    """noted of each of notes, in order, on error: its notes then, as text_notes says them."""
+    for note in notes: review.noted(error, note)
+    return review.text_notes(error)
 copied = CopyNotes("cut")
-check("noted gives the note with the error's own add_note, so an error that keeps its notes its own way keeps it (#5647"
-      " A3 of GPT-6.1 Terra); when the note is then still not among its notes (that add_note raised, or kept nothing),"
-      " with BaseException's own add_note (#5647 A1 of Gemini 4 Neon); never twice, not even after an add_note that"
-      " kept the note and then raised; an add_note that fails both ways leaves the error as it is, raising nothing; and"
-      " an interruption from add_note gets through",
+check("noted gives the note in the error's own dictionary, never with the error's own add_note, so the note is where"
+      " text_notes reads it whatever that add_note does: an error that keeps its notes its own way (#5647 A3 of GPT-6.1"
+      " Terra); an add_note that raises, keeps nothing, gives the note and then raises, or raises an interruption; an"
+      " add_note that drops the notes kept before, which stay (#5647 A5 of GPT-6.1 Terra); an add_note that keeps a"
+      " note as plain str, so the same note given twice is still given once (#5647 A6 of GPT-6.1 Terra); and an error"
+      " on which BaseException's own add_note fails, its __notes__ raising (#5647 A1 of Gemini 4 Neon)",
       [said(lambda: (review.noted(copied, "new"), review.text_notes(copied))[1]), noted_on(BadAddNote("cut")),
-       noted_on(NoOpAddNote("cut")), noted_on(AddThenRaise("cut")), noted_on(ReadOnlyNotes("cut")),
-       said(lambda: review.noted(InterruptAddNote("cut"), "new"))],
-      [["new"], (None, ["new"]), (None, ["new"]), (None, ["new"]), (None, []), "raised KeyboardInterrupt: "])
+       noted_on(NoOpAddNote("cut")), noted_on(AddThenRaise("cut")), noted_on(InterruptAddNote("cut")),
+       said(lambda: noted_both(ClearingAddNote("cut"), "first", "new")),
+       said(lambda: noted_both(PlainAddNote("cut"), "c:\\dir", "c:\\dir")), noted_on(ReadOnlyNotes("cut"))],
+      [["new"], (None, ["new"]), (None, ["new"]), (None, ["new"]), (None, ["new"]), ["first", "new"], ["c:\\\\dir"],
+       (None, ["new"])])
+class LyingDict(dict):
+    """An error's own dictionary, a subclass of dict, whose get, membership, item reading and item setting all raise an
+    interruption."""
+    def get(self, *a): raise KeyboardInterrupt
+    def __contains__(self, key): raise KeyboardInterrupt
+    def __getitem__(self, key): raise KeyboardInterrupt
+    def __setitem__(self, key, value): raise KeyboardInterrupt
+class AppendTrapList(list):
+    """Notes, a subclass of list, whose append and iterator raise an interruption."""
+    def append(self, item): raise KeyboardInterrupt
+    def __iter__(self): raise KeyboardInterrupt
+def lying_own(**kept):
+    """An error whose own dictionary is a LyingDict holding kept."""
+    error = OSError("cut"); OWN_DICT.__set__(error, LyingDict(kept)); return error
+check("noted and text_notes give and read the notes with dict's own get, membership, item reading and item setting, and"
+      " with list's own append and iterator, so an error whose own dictionary is a subclass of dict, or whose notes are a"
+      " subclass of list, that overrides them gets the note, once, and is read, with nothing raised (#5647 A5 of GPT-6.1"
+      " Terra)",
+      [said(lambda: noted_both(lying_own(), "new", "new")),
+       said(lambda: noted_both(lying_own(__notes__=AppendTrapList(["a"])), "new", "new"))],
+      [["new"], ["a", "new"]])
+class ErasingRead(review.Transient):
+    """A read's error whose own add_note drops what the read had kept (partial) and raises."""
+    def add_note(self, note): self.partial = None; raise ValueError("refused")
+class CastRead(review.Transient):
+    """A read's error whose own add_note keeps the note as plain str, with BaseException's own add_note."""
+    def add_note(self, note): BaseException.add_note(self, str.__str__(note))
+class FailedEnd(review.Call):
+    """A response whose first read gives an event and whose second raises error, after ending its child failed once."""
+    def __init__(self, event, error):
+        self.reads, self.event, self.error, self.failures = 0, event, error, (("end failed", OSError("bad\\path")),)
+    def read1(self, n):
+        self.reads += 1
+        if self.reads == 1: return self.event
+        raise self.error
+    def close(self): pass
+def failed_end_turn(event, error):
+    """A turn of call_model whose one attempt reads event and then fails with error, after a failure to end the child:
+    the attempt's call ID, cost seen, output tokens and outcome, and what spent counts for it at a worst of US$ 0.25."""
+    real_open, attempts = review.open_reply, []
+    review.open_reply = lambda *a, **k: FailedEnd(event, error)
+    def body(made):
+        if made: raise review.Stopped("stop after the first")
+        return {}
+    try:
+        try: review.call_model(body, attempts, None, sleep=lambda n: None)
+        except review.Stopped: pass
+    finally: review.open_reply = real_open
+    record = attempts[0]
+    return record["gen"], record["cost_seen"], record["output"], record["outcome"], review.spent(attempts, [0.25])
+check("a read's error whose own add_note drops what the read kept and raises still keeps, in the attempt's record, the"
+      " call ID, the cost and the tokens that arrived, and the run counts that cost (#5647 A5 of GPT-6.1 Terra, its own"
+      " probe); one whose own add_note keeps the note as plain str says the failure to end the child once (#5647 A6 of"
+      " GPT-6.1 Terra, its own probe)",
+      [said(lambda: (lambda turn: turn[:3] + turn[4:])(failed_end_turn(
+           b'data: {"id":"g1","usage":{"cost":25,"completion_tokens":101}}\n\n', ErasingRead("cut")))),
+       said(lambda: failed_end_turn(b'data: {"id":"g1"}\n\n', CastRead("cut"))[3].count("end failed"))],
+      [("g1", 25, 101, 25.0), 1])
 class CopyNotesTransient(review.Transient):
     """A Transient that keeps its notes its own way: add_note keeps them, and __notes__ gives a copy of them."""
     def __init__(self, *a): super().__init__(*a); self.kept = []
@@ -4314,7 +4405,7 @@ check("notes that are a subclass of tuple are told from a list by their type, ne
        said(lambda: cut_of([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', tuple_notes(LyingTuple)]))],
       [["a"], ["a"], ("Transient: the reply could not be read: OSError: cut", ["a"], "g1", 0.25),
        ("Transient: the reply could not be read: OSError: cut", ["a"], "g1", 0.25)])
-check("an error whose notes cannot be read takes no other error's place: a read cut after the ID and the cost arrived"
+check("an error whose __notes__ raises takes no other error's place: a read cut after the ID and the cost arrived"
       " keeps them (#5647 A1 of GPT-6.1 Terra); a Transient after an error event keeps that event's Permanent; a status"
       " 500 whose body cannot be read keeps its status; the attempt's record says the error; and ending a child that"
       " cannot be ended leaves it in hand (#5647 A1 of Gemini 4 Neon)",

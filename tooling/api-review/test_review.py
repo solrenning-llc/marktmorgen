@@ -3732,9 +3732,12 @@ class Unended(Lines):
     """Lines of a reply gone late (Call.go_late) whose child could not be ended there."""
     late, unended = True, OSError("cannot end")
 def noted_error(items, reply_class=Lines):
-    """parse_stream over items read as one reply of reply_class: its error and the notes on it."""
+    """parse_stream over items read as one reply of reply_class: its error, any error, and the notes on it."""
     try: review.parse_stream(reply_class(items)); return "read", []
-    except (review.Transient, review.Permanent) as e: return f"{type(e).__name__}: {e}", list(getattr(e, "__notes__", []))
+    except BaseException as e:
+        try: said = str(e)
+        except Exception: said = "(its message could not be written)"
+        return f"{type(e).__name__}: {said}", list(getattr(e, "__notes__", []))
 said_err = TimeoutError("the call passed its deadline"); said_err.add_note("the call's child could not be ended (OSError: x)")
 check("the failure to end a late reply's child (Call.go_late) goes with the error the reading ends with, a cut after a"
       " late [DONE] too; the notes of an error of the read itself stay on the cut it becomes (#5624 N4 of GPT-6.1 Terra)",
@@ -3764,6 +3767,39 @@ check("an error whose own message cannot be written is said by its type and that
       " writing it never raises in place of what was being said (#5624 N7 of GPT-6.1 Terra)", told_cases(),
       ("Unwritable: (its message could not be written)", ["the call's child could not be ended (Unwritable: (its message could not be written))"],
        "Unwritable: (its message could not be written)"))
+def unkillable(where):
+    """A call whose child cannot be killed (Kept.kill always raising PermissionError, and Kept.poll saying it still runs,
+    so the ending always tries kill, even once the child has ended itself at the call's end) at the call's end, 1
+    second from now: where "headers", while it waits for the reply's headers, which never come; where "body", while it reads a
+    reply whose headers and a part of its body came, the rest never: what was read, what was raised and its notes.
+    The child is ended here, with kill given back."""
+    first = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"a\":" if where == "body" else b""
+    url, _ = serve(drips(first, then=None))
+    def refused(self): raise PermissionError("no kill")
+    before, got = len(children), bytearray()
+    Kept.kill, Kept.poll = refused, lambda self: None
+    try:
+        reply = review.open_call(url, {"Accept": "application/json"}, b"", end=time_.monotonic() + 1.0, proxies={}, method="GET")
+        while chunk := reply.read1(): got += chunk
+        out, notes = "read", []
+    except BaseException as e: out, notes = type(e).__name__, list(getattr(e, "__notes__", []))
+    finally: del Kept.kill, Kept.poll
+    for proc in children[before:]: review.end_child(proc)
+    return bytes(got), out, notes
+NO_KILL = "the call's child could not be ended (PermissionError: no kill)"
+check("a call whose child cannot be killed at its end keeps its TimeoutError, while it waits for the headers and while"
+      " it reads the body, what had come still read, and the failure is said once in a note on it, never raised in its"
+      " place (#5626 achados 1 and 2 of Gemini 4 Neon)",
+      [unkillable("headers"), unkillable("body")],
+      [(b"", "TimeoutError", [NO_KILL]), (b'{"a":', "TimeoutError", [NO_KILL])])
+noted_read = OSError("cut"); noted_read.add_note("the call's child could not be ended (OSError: no end)")
+check("a read whose error cannot be written becomes a cut that says its type, never raising in its place; and what a"
+      " read's error said goes with an error event read before it, which is what the reading raises (#5626 achado 1 and"
+      " achado 2 of GPT-6.1 Terra, achado 3 of Gemini 4 Neon)",
+      [noted_error([b'data: {"id":"g1"', Unwritable()]),
+       noted_error([b'data: {"id":"g2","error":{"code":401,"message":"no"}}\n\n', noted_read])],
+      [("Transient: the reply could not be read: Unwritable: (its message could not be written)", []),
+       ('Permanent: API error in the stream: {"code": 401, "message": "no"}', ["the call's child could not be ended (OSError: no end)"])])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

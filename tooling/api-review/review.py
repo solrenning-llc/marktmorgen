@@ -1104,7 +1104,7 @@ def stream_lines(reply):
             e.pending = bytes(buf)
             raise
         except Exception as e:
-            cut = Transient(safe_text(f"the reply could not be read: {type(e).__name__}: {str(e)[:200]}"))
+            cut = Transient(safe_text(f"the reply could not be read: {told(e, 200)}"))   # never raising (#5626 achado 1 of GPT-6.1 Terra)
             cut.pending = bytes(buf)
             for note in getattr(e, "__notes__", ()): cut.add_note(note)   # what the read's error said goes with it (#5624 N4)
             raise cut from None
@@ -1332,7 +1332,11 @@ def read_stream(reply, r):
                 try: d = event_of(data)
                 except Transient: d = None
                 if d is not None: take(d, quiet=True)
-        raise failed or first or e
+        out = failed or first or e
+        if out is not e:   # what the reading's own error said (a child that could not be ended) goes with what is raised (#5626)
+            for note in getattr(e, "__notes__", ()):
+                if isinstance(note, str): noted(out, note)
+        raise out
 
     try:
         while True:
@@ -1713,10 +1717,11 @@ class ChildLeft(Exception):
     """A call's child that could not be ended, so it may still run: the run stops, and what had ended the call is said."""
 
 
-def told(e):
-    """An error as text, its type and its message: an error's own message may fail to be written (its __str__ raising),
-    and then it is said so, so writing what an error was never raises in its place (#5624 N7 of GPT-6.1 Terra)."""
-    try: said = str(e)
+def told(e, most=None):
+    """An error as text, its type and its message, cut at most characters when most is given: an error's own message may
+    fail to be written (its __str__ raising), and then it is said so, so writing what an error was never raises in its
+    place (#5624 N7 of GPT-6.1 Terra, #5626 achado 1 of GPT-6.1 Terra)."""
+    try: said = str(e)[:most]
     except Exception: said = "(its message could not be written)"
     return f"{type(e).__name__}: {said}"
 
@@ -1726,13 +1731,19 @@ def end_under(proc, active):
     A3 of GPT-6.1 Terra and Gemini 4 Neon): an ordinary error while ending is said in a note on active, never raised in
     its place (whoever holds the child in own ends it once more); an interruption (KeyboardInterrupt, SystemExit) while
     ending is raised in place of an ordinary error, with it as its context, so it reaches the caller as an interruption,
-    and is said in a note on an interruption already raised."""
+    and is said in a note on an interruption already raised. A note already on active is not given again (noted)."""
     try: end_child(proc)
     except Exception as e:
-        active.add_note(f"the call's child could not be ended ({told(e)})")
+        noted(active, f"the call's child could not be ended ({told(e)})")
     except BaseException as e:
         if isinstance(active, Exception): raise
-        active.add_note(f"the ending of the call's child was interrupted ({told(e)})")
+        noted(active, f"the ending of the call's child was interrupted ({told(e)})")
+
+
+def noted(error, note):
+    """Gives error the note, once: a note already on it is not given again, so an ending tried again, or an error that
+    passes through two endings, says each failure once (#5626 achado 2 of Gemini 4 Neon)."""
+    if note not in getattr(error, "__notes__", ()): error.add_note(note)
 
 
 def wait_on(fd, end, write=False):
@@ -1766,8 +1777,9 @@ class Call:
         """The call's end has passed: the child is ended, then what it had written and not yet been read (at most a
         pipe's buffer, since the child is gone) is kept to be given. The reply is done however this ends. An error
         while doing it is raised, the child then ended with end_under, so a failure to end it never takes the error's
-        place; an ordinary error of the last ending, once all else is done, is kept (unended) and said in a note on
-        the TimeoutError that ends the reply, and on whatever error parse_stream ends with, a cut after a late [DONE]
+        place; an ordinary error while killing the child or reading what it wrote is not raised: what had been kept is
+        still given, and the ending is tried again; an ordinary error of that last ending is kept (unended) and said in
+        a note on the TimeoutError that ends the reply, and on whatever error parse_stream ends with, a cut after a late [DONE]
         too, never raised in its place (#5624 A3 of Gemini 4 Neon, N4 of GPT-6.1 Terra)."""
         if self.late: return
         self.late = True
@@ -1777,6 +1789,8 @@ class Call:
             out = self.proc.stdout
             if out is not None and not out.closed:
                 while chunk := os.read(out.fileno(), READ_BYTES): self.kept += chunk
+        except Exception: pass   # an ordinary failure (the child could not be killed): the ending is tried again below, and
+                                 # its failure kept, never raised in place of the call's end (#5626 achado 1 of Gemini 4 Neon)
         except BaseException as e:
             self.done = True
             end_under(self.proc, e)
@@ -1868,12 +1882,18 @@ def open_call(url, headers, body, end=None, proxies=None, own=None, method="POST
         while b"\n" not in got:
             if len(got) > MAX_HEAD_BYTES: raise Transient(f"the child's first line passes {MAX_HEAD_BYTES} bytes")
             try: wait_on(out, end)
-            except TimeoutError:
+            except TimeoutError as late:
                 # the end, with the first line read in part: the child is ended and what it had written is read, so a
-                # reply whose headers had come goes late with its identifier and its cost (#5593 A1)
-                if proc.poll() is None: proc.kill()
-                proc.wait()
-                while chunk := os.read(out, READ_BYTES): got += chunk
+                # reply whose headers had come goes late with its identifier and its cost (#5593 A1). An ordinary error
+                # while doing it (the child could not be killed) is said in a note on the TimeoutError, raised in its
+                # place, never raised itself (#5626 achado 1 of Gemini 4 Neon); the child is then ended once more below
+                try:
+                    if proc.poll() is None: proc.kill()
+                    proc.wait()
+                    while chunk := os.read(out, READ_BYTES): got += chunk
+                except Exception as e:
+                    noted(late, f"the call's child could not be ended ({told(e)})")
+                    raise late from None
                 if b"\n" not in got: raise
                 break
             chunk = os.read(out, READ_BYTES)

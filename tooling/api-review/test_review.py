@@ -3600,6 +3600,28 @@ check("an attempt with the limit notice that said it passed max_tokens and then 
       [([(True, True), "Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100"], "turns"),
        ([(True, True), (True, False), "Overran: the reply says it used 500 reasoning tokens, more than the call's max_tokens 100"], "turns"),
        ("Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100", [(500, None)], 1, 1)])
+OVER = "Overran: the reply says it used {} output tokens, more than the call's max_tokens 100"
+check("an attempt keeps the most output and reasoning tokens any event said, also when the count comes after a failure of"
+      " the stream or in a refusal's own body, or before a lower count, so the run stops before the next attempt is sent"
+      " (#5618; #5620 A3 of GPT-6.1 Terra and Gemini 4 Neon, A4 of GPT-6.1 Terra)",
+      [run_turn([sends(status(503, b"Busy", b'{"error":{"code":503},"usage":{"completion_tokens":500,"cost":0.05}}')), TEXT_COST]),
+       run_turn([sse_ok(b'data: {"id":"g1","error":{"code":500,"message":"x"}}\n\ndata: {"id":"g1","usage":{"completion_tokens":500,'
+                        b'"completion_tokens_details":{"reasoning_tokens":450},"cost":0.05}}\n\ndata: [DONE]\n\n'), TEXT_COST]),
+       run_turn([sse_ok(b'data: {"id":"g1","choices":[{"delta":{"content":"a"}}],"bad":' + b"[" * 2000 + b'}\n\ndata: {"id":"g1",'
+                        b'"usage":{"completion_tokens":500,"cost":0.05}}\n\ndata: [DONE]\n\n'), TEXT_COST]),
+       run_turn([sse_ok(b'data: {"id":"g1","usage":{"prompt_tokens":10,"completion_tokens":500,"completion_tokens_details":{"reasoning_tokens":5},'
+                        b'"cost":0.05},"choices":[{"delta":{"content":"a"}}]}\n\ndata: {"id":"g1","usage":{"prompt_tokens":10,"completion_tokens":50,'
+                        b'"completion_tokens_details":{"reasoning_tokens":7},"cost":0.05},"choices":[{"delta":{"content":""},"finish_reason":"stop"}]}\n\n'
+                        b'data: [DONE]\n\n')])],
+      [(OVER.format(500), [(500, None)], 1, 1), (OVER.format(500), [(500, 450)], 1, 1), (OVER.format(500), [(500, None)], 1, 1),
+       (OVER.format(500), [(500, 7)], 1, 1)])
+check("a count that no float holds exactly is read as the least float at or above it, so it passes a whole max_tokens"
+      " exactly when the number does (#5618, #5617 A3); a count that is not a number is not read",
+      [review.said_value(review.exact_float(x)) for x in ("100.00000000000000001", "99.999999999999999999", "1e400", "-1e400", "100.5", "1e2")]
+      + [review.said_value(v) for v in (True, "5", None, 7, review.Twice("completion_tokens"))]
+      + [run_turn([sse_ok(b'data: {"id":"g4","usage":{"completion_tokens":100.00000000000000001,"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'), TEXT_COST])[0]],
+      [review.math.nextafter(100.0, review.math.inf), 100.0, review.math.inf, -1.7976931348623157e308, 100.5, 100.0, None, None, None, 7, None,
+       OVER.format(review.math.nextafter(100.0, review.math.inf))])
 def unsent(shown):
     """A RunCheck at DEAR after two bodies given, each followed by its attempt (cost 0.01 each), asked with only the first
     shown of three such attempts: what check gives, or its error, and what the next body gives."""

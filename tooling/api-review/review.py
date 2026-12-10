@@ -1438,6 +1438,7 @@ def usage(d, r, st, cost_only=False):
     earlier cost stays as the attempt's cost seen (call_model, #5598 N4). Each other field is kept if it fits its cap, whatever failed before it, and the first failure (the cost's, or a field's that did not fit) is raised only
     once every field was tried, so the fields that fit still go with the error."""
     u = piece(d, "usage", dict) or {}
+    said_counts(u, r)
     cost, bad = u.get("cost"), None
     if cost is not None:
         if isinstance(cost, Inexact): bad = Transient(f"the reply's cost {cost.text[:40]} is a number no float holds exactly")
@@ -1453,6 +1454,30 @@ def usage(d, r, st, cost_only=False):
             try: put(st, r["usage"], k, v, meta=True)
             except Transient as e: bad = bad or e
     if bad: raise bad
+
+
+def said_counts(u, r):
+    """Keeps in r["said"] the most output and the most reasoning tokens that any usage of the reply said, read from every
+    event, also after a failure of the stream (salvage) and from a refusal's own body (error_trace), and whatever cap
+    the rest of the usage passed, so a reply that once said it passed its call's max_tokens is never taken as within it
+    because a later count was lower, or because the count came after a failure (#5618; #5620 A3, A4). A count is a number
+    (said_value); anything else is not read here."""
+    od = u.get("completion_tokens_details")
+    said = r.setdefault("said", {})
+    for key, v in (("output", u.get("completion_tokens")), ("reasoning", od.get("reasoning_tokens") if isinstance(od, dict) else None)):
+        n = said_value(v)
+        if n is not None and (key not in said or n > said[key]): said[key] = n
+
+
+def said_value(v):
+    """A count of tokens as a reply said it: a number, a decimal one too, bool aside (said_count); a number that no float
+    holds exactly (Inexact) is read as the least float at or above it, so it is over a whole max_tokens exactly when the
+    number is (#5617 A3, part of #5618); None for anything else."""
+    if isinstance(v, Inexact):
+        d = decimal.Decimal(v.text)
+        f = float(d)
+        return f if decimal.Decimal(f) >= d else math.nextafter(f, math.inf)
+    return v if said_count(v) else None
 
 
 def choices(d, r, st):
@@ -2090,21 +2115,20 @@ def attempt_of(r, error, price=None):
     reply or of the refusal's own body, not a proof of what was paid (#5609 A1, #5610 N1 of GPT-6.1 Terra). A cost that
     one event gives more than once is not read (Twice), so the reply fails and its cost is unknown. An attempt that failed
     may have reached the model, whatever had arrived of it: a refusal (#5608 A1), a cut reply, a call past its end, a
-    dropped connection. output and reasoning keep the output and reasoning tokens that had arrived as said, when each is
-    a count of tokens (None otherwise), so the run can check each attempt against its call's max_tokens (RunCheck):
-    they are those the usage of what was read holds at its end, so a count given after a failure in the stream, or in
-    a refusal's own body, is not read, and a later event's count takes the place of an earlier one (#5618; #5620 A3, A4)."""
+    dropped connection. output and reasoning keep the most output and reasoning tokens that any event of what had arrived
+    said, also after a failure of the stream and in a refusal's own body (said_counts), each when it is a number (None
+    otherwise), so the run can check each attempt against its call's max_tokens (RunCheck; #5618)."""
     got = r if r is not None else getattr(error, "partial", None) or {}
     usage = got.get("usage") or {}
-    od = usage.get("completion_tokens_details")
-    output, reasoning = usage.get("completion_tokens"), od.get("reasoning_tokens") if isinstance(od, dict) else None
+    said = got.get("said") or {}
+    output, reasoning = said.get("output"), said.get("reasoning")
     if error is None: outcome = "reply" if (r["text"].strip() or r["calls"]) else "empty"
     else: outcome = safe_text(f"{type(error).__name__}: {error}")
     return {"outcome": outcome, "status": getattr(error, "status", None), "gen": got.get("gen"),
             "cost": known_cost(r, price) if error is None else None, "cost_seen": usage.get("cost"),
             "served": got.get("served"), "provider": got.get("provider"), "finish": got.get("finish"),
             "reached": bool(got.get("reached")) if error is None else True,
-            "output": output if said_count(output) else None, "reasoning": reasoning if said_count(reasoning) else None}
+            "output": output, "reasoning": reasoning}
 
 
 def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):

@@ -2298,18 +2298,27 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
     Transient as for a reply (permanent), with the status. The body is read whole (the child's own end, with code 0)
     and refused (PriceError) when it passes MAX_LISTING_BYTES, is not UTF-8, is not a JSON object read with each name
     given once at any depth (unique_names) and no NaN or Infinity, or is the listing of another model (data.id). A
-    listing read here proves only what the listing says at that moment: prices_of reads it. own goes to open_call."""
+    number with a fraction or an exponent that no float holds exactly is kept as an Inexact (exact_float), never read as
+    another number, so a discount such as 1e-400 is not read as zero and prices_of refuses it (#5622 A2 of GPT-6.1
+    Terra). The child is ended on every way out of the fetch, an interruption right after open_call returned too, whether
+    or not own is given (#5622 A1 of GPT-6.1 Terra and Gemini 4 Neon); own, a list, also gets it, as from open_call. A
+    listing read here proves only what the listing says at that moment: prices_of reads it."""
     if not (isinstance(model, str) and MODEL_NAME.match(model)): raise PriceError("the model's name is not an owner and a model, lower case, with no variant")
-    reply = open_call(url.format(model), {"Accept": "application/json"}, b"", end=end, proxies=proxies, own=own, method="GET")
-    got = bytearray()
+    mine = [] if own is None else own
+    before, got = len(mine), bytearray()
     try:
+        reply = open_call(url.format(model), {"Accept": "application/json"}, b"", end=end, proxies=proxies, own=mine, method="GET")
         if reply.status != 200:
             raise (Permanent if permanent(reply.status) else Transient)(f"HTTP {reply.status} for the listing of {model}")
         while chunk := reply.read1(READ_BYTES):
             got += chunk
             if len(got) > MAX_LISTING_BYTES: raise PriceError(f"the listing passes {MAX_LISTING_BYTES} bytes")
-    finally: reply.close()
-    try: listing = json.loads(bytes(got).decode("utf-8"), parse_constant=not_json, object_pairs_hook=unique_names)
+    finally:
+        # the child open_call started is ended on every way out, an interruption right after it returned too (#5622 A1)
+        for proc in mine[before:]:
+            try: end_child(proc)
+            except Exception: pass
+    try: listing = json.loads(bytes(got).decode("utf-8"), parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
     except (ValueError, RecursionError) as e: raise PriceError(f"the listing is not JSON as read here: {str(e)[:200]}") from None
     data = listing.get("data") if isinstance(listing, dict) else None
     if not (isinstance(data, dict) and data.get("id") == model): raise PriceError("the listing is not that of the model asked for")

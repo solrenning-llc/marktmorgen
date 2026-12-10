@@ -3636,11 +3636,15 @@ check("the child sends a GET with no body when its call says so, and refuses a m
       [got_get(lambda u: get_call(u)), got_get(lambda u: get_call(u, method="PUT")), got_get(lambda u: get_call(u, length=3, body=b"abc"))],
       [(0, b"GET / HTTP/1.1", False, True), (2, None), (2, None)])
 def open_or_error(*args, **kw):
-    try: review.open_call(*args, **kw).close(); return "opened"
-    except ValueError as e: return f"ValueError: {e}"
-check("open_call refuses a method other than POST and GET, and a GET with a body, before any child is started",
+    """open_call's reply closed, or its error, and how many children it started."""
+    before = len(children)
+    try: review.open_call(*args, **kw).close(); out = "opened"
+    except (ValueError, review.Transient, review.Permanent, TimeoutError) as e: out = f"{type(e).__name__}: {e}"
+    return out, len(children) - before
+check("open_call refuses a method other than POST and GET, and a GET with a body, before any child is started (#5622 A3 of"
+      " Gemini 4 Neon)",
       [open_or_error("http://127.0.0.1:9/", {}, b"x", method="GET"), open_or_error("http://127.0.0.1:9/", {}, b"", method="PUT")],
-      ['ValueError: the method is "POST", or "GET" with no body'] * 2)
+      [('ValueError: the method is "POST", or "GET" with no body', 0)] * 2)
 LISTED = {"data": {**TERRA_LIKE["data"], "id": "openai/gpt-6.1-terra"}}
 def json_ok(raw, length=None):
     return sends(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % (len(raw) if length is None else length) + raw)
@@ -3682,6 +3686,35 @@ check("a listing is refused when it passes its size, is not UTF-8, is not a JSON
        "PriceError: the listing is not JSON as read", "PriceError: the listing is not JSON as read here: a name given twice",
        "PriceError: the listing is not JSON as read here: NaN is not JSON", "PriceError: the listing is not that of the model asked for",
        "PriceError: the listing is not that of the model asked for", "Transient: the call's child ended with code 3, before its reply ended"])
+def listing_interrupted(own):
+    """fetch_listing, with own, interrupted right after open_call returned the reply: the interruption, whether the child
+    has ended and its pipes are closed, and how many children own got."""
+    url, got = serve(json_ok(json.dumps(LISTED).encode()))
+    real_open = review.open_call
+    def interrupted(*a, **k): real_open(*a, **k); raise KeyboardInterrupt
+    review.open_call = interrupted
+    try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints", own=own); out = "read"
+    except KeyboardInterrupt: out = "KeyboardInterrupt"
+    finally: review.open_call = real_open
+    time_.sleep(0.1)
+    child = children[-1]
+    return out, child.returncode is not None, child.stdout.closed, None if own is None else len(own)
+check("a fetch interrupted right after open_call returned ends its child and lets go of its pipes, with or without own"
+      " (#5622 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
+      [listing_interrupted(None), listing_interrupted([])], [("KeyboardInterrupt", True, True, None), ("KeyboardInterrupt", True, True, 1)])
+def discounted(d):
+    """LISTED as JSON, with the discount of its endpoint openai/flex written as d."""
+    raw = json.dumps({"data": {**LISTED["data"], "endpoints": [{**e, "pricing": {**e["pricing"], "discount": "@D@"}} if e.get("tag") == "openai/flex" else e
+                                                                for e in LISTED["data"]["endpoints"]]}}).encode()
+    return raw.replace(b'"@D@"', d)
+def prices_or_error(listing):
+    """The model's name that prices_of gives from listing for openai/flex, or its error."""
+    try: return review.prices_of(listing, ["openai/flex"])[1]["model"]
+    except review.PriceError as e: return f"PriceError: {e}"
+check("a number of the listing that no float holds exactly is not read as another number: a discount of 1e-400 is not read"
+      " as zero, so prices_of refuses it; a discount of 0 is read (#5622 A2 of GPT-6.1 Terra)",
+      [prices_or_error(listing_or_error(json_ok(discounted(d)))[0]) for d in (b"1e-400", b"0")],
+      ["PriceError: the endpoint openai/flex gives a discount, and how it applies is not written", "openai/gpt-6.1-terra"])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

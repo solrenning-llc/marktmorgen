@@ -3961,6 +3961,35 @@ check("a child the turn cannot end, tried twice with two different failures, sto
        ("ChildLeft: the attempt's child could not be ended (OSError: same), after reply", ["reply"], [["OSError: same"]], 1),
        (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}\\udcff; then OSError: {LONG}\\\\udcff),"
         " after reply", ["reply"], [[f"OSError: {LONG}\\udcff", f"OSError: {LONG}\\\\udcff"]], 1)])
+def turn_unexpected(raising, fail_end):
+    """A turn whose one attempt reads its reply whole and then fails with raising, an ordinary error the attempt does not
+    expect; when fail_end, its child then cannot be ended (OSError("first"), then PermissionError("again")): what the
+    turn raised, the error it carries as its context, the outcomes recorded and the failures the record lists."""
+    url, _ = serve_many([TEXT_COST])
+    real_end, real_model, before, attempts, armed = review.end_child, review.parse_stream, len(children), [], [False]
+    errors, calls = [OSError("first"), PermissionError("again")], []
+    def failing(proc):
+        if not (armed[0] and fail_end): return real_end(proc)
+        calls.append(proc)
+        raise errors[min(len(calls), 2) - 1]
+    def read(reply):
+        try: real_model(reply)
+        finally: armed[0] = True
+        raise raising
+    review.end_child, review.parse_stream = failing, read
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out, context = "reply", None
+    except Exception as e: out, context = f"{type(e).__name__}: {e}", (e.__context__ is raising) if e is not raising else "itself"
+    finally: review.end_child, review.parse_stream = real_end, real_model
+    for proc in children[before:]: real_end(proc)
+    return out, context, [a["outcome"] for a in attempts], [a.get("unended") for a in attempts]
+check("an ordinary error that the attempt does not expect is raised as it was, the attempt's record saying it, its cost"
+      " unknown; when the attempt's child then cannot be ended, the turn stops with ChildLeft, which says each failure"
+      " after that error and carries it as its context, and the record lists the failures (#5645 LEVE 2 of GPT-6.1"
+      " Terra)",
+      [turn_unexpected(OSError("poll failed"), False), turn_unexpected(OSError("poll failed"), True)],
+      [("OSError: poll failed", "itself", ["OSError: poll failed"], [None]),
+       ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after OSError:"
+        " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]])])
 class Status500:
     """A reply of status 500, not a Call, whose body cannot be read: read1 raises an error with the given notes."""
     status, proc = 500, None
@@ -4058,6 +4087,28 @@ check("a note with half of a character already on an error is not given again, t
       " each backslash doubled, so the two are never said alike (#5641 MÍNIMO and A6 of GPT-6.1 Terra)",
       [noted_again("half \udcff"), noted_again("other"), noted_again("half \\udcff")],
       [["half \\udcff"], ["half \\udcff", "other"], ["half \\udcff", "half \\\\udcff"]])
+class IterRaises(list):
+    """Notes, a subclass of list, whose own iterator raises."""
+    def __iter__(self): raise ValueError("no iter")
+class TupleRaises(tuple):
+    """Notes, a subclass of tuple, whose own iterator raises."""
+    def __iter__(self): raise ValueError("no iter")
+def notes_iter_raises(kind):
+    """An error whose notes are a kind (IterRaises or TupleRaises) holding "held": what text_notes gives, and, for a
+    list, the notes after noted gives "new" and "held", or what raised."""
+    error = OSError("cut"); error.__notes__ = kind(["held"])
+    try:
+        read = review.text_notes(error)
+        if kind is IterRaises: review.noted(error, "new"); review.noted(error, "held")
+        return read, list.__getitem__(error.__notes__, slice(None)) if kind is IterRaises else None
+    except BaseException as e: return f"raised {type(e).__name__}"
+iter_read = OSError("cut"); iter_read.__notes__ = IterRaises(["held"])
+check("notes that are a subclass of list or tuple whose own iterator raises are read with list's and tuple's own"
+      " slicing, so reading or giving a note never raises in place of the error, and a read's error that holds them"
+      " still becomes the cut with its ID and its cost (#5645 LEVE 1 of GPT-6.1 Terra)",
+      [notes_iter_raises(IterRaises), notes_iter_raises(TupleRaises),
+       noted_error([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', iter_read])],
+      [(["held"], ["held", "new"]), (["held"], None), ("Transient: the reply could not be read: OSError: cut", ["held"])])
 def noted_beside(present, note):
     """noted of note on an error that already holds the note present, given by add_note: its notes as text_notes says them."""
     error = OSError("cut"); error.add_note(present)

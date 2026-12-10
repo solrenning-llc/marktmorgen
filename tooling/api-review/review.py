@@ -1831,24 +1831,33 @@ def noted(error, note):
     as it is, so giving a note never raises in place of the error (#5636 N11 of GPT-6.1 Terra). A note already on it
     is compared as note_text says it, so the same note, already there, is not given again (#5641 MÍNIMO of GPT-6.1
     Terra), and with plain text, so a method that a subclass of str there overrides is never called (#5636 N30 of
-    GPT-6.1 Terra)."""
+    GPT-6.1 Terra); the notes there are read with plain_notes, so an iterator that a subclass of list overrides is never
+    called either (#5645 LEVE 1 of GPT-6.1 Terra)."""
     if not isinstance(note, str): return
     note = note_text(note)
     try: notes = error.__notes__
     except AttributeError: notes = []
-    if isinstance(notes, list) and not any(isinstance(n, str) and note_text(n) == note for n in notes):
+    if isinstance(notes, list) and not any(isinstance(n, str) and note_text(n) == note for n in plain_notes(notes)):
         error.add_note(Written(note))
+
+
+def plain_notes(notes):
+    """notes, a list or a tuple, as a plain list of what it holds, read with list's and tuple's own slicing, so an
+    iterator that a subclass of either overrides is never called and reading the notes never raises in place of the
+    error (#5645 LEVE 1 of GPT-6.1 Terra)."""
+    return list.__getitem__(notes, slice(None)) if isinstance(notes, list) else list(tuple.__getitem__(notes, slice(None)))
 
 
 def text_notes(error):
     """The notes on error that are text, in order, each as note_text says it, given as Written, a subclass of str that
     overrides nothing, so formatting or comparing one never calls a method that a subclass of str overrides (#5636 N30
     of GPT-6.1 Terra), and a note copied to another error with noted is never written twice. Notes set to something
-    that is not a list or a tuple (None, for one) give none, so reading what an error said never raises in place of
-    the error (#5636 N11 of GPT-6.1 Terra)."""
+    that is not a list or a tuple (None, for one) give none, and a list or a tuple whose own iterator is overridden is
+    read with plain_notes, so reading what an error said never raises in place of the error (#5636 N11 of GPT-6.1
+    Terra, #5645 LEVE 1 of GPT-6.1 Terra)."""
     try: notes = error.__notes__
     except AttributeError: return []
-    return [Written(note_text(note)) for note in notes if isinstance(note, str)] if isinstance(notes, (list, tuple)) else []
+    return [Written(note_text(note)) for note in plain_notes(notes) if isinstance(note, str)] if isinstance(notes, (list, tuple)) else []
 
 
 def wait_on(fd, end, write=False):
@@ -2287,6 +2296,21 @@ def known_cost(r, price):
     return cost if cost >= floor * (1 - 1e-9) else None
 
 
+def error_outcome(error):
+    """How an attempt ended with error, for its record: the error (told) and, after it, each note on it, such as a
+    failure to end the call's child, which end_under puts there (#5624 A4 of GPT-6.1 Terra)."""
+    return safe_text(told(error) + "".join(f" ({note})" for note in text_notes(error)))
+
+
+def child_left(attempts, failed, last):
+    """Stops the turn for an attempt whose child could not be ended, tried twice: the attempt's record lists each
+    different failure (unended), its outcome as it was (#5636 A1 of GPT-6.1 Terra), and ChildLeft says them after how
+    the attempt ended, the last failure its cause (#5636 N10 of GPT-6.1 Terra)."""
+    said = [exact_text(told(f)) for f in failed]
+    attempts[-1]["unended"] = said
+    raise ChildLeft(safe_text(f"the attempt's child could not be ended ({'; then '.join(said)}), after {attempts[-1]['outcome']}")) from last
+
+
 def attempt_of(r, error, price=None):
     """An attempt's record, from the reply read whole (r) or from the error it ended with and what had arrived of it (the
     error's own partial). The cost is known only from a reply read whole whose cost holds against its own tokens
@@ -2307,7 +2331,7 @@ def attempt_of(r, error, price=None):
     else:
         # the notes on the error, such as a failure to end the call's child (end_under), go into the record with it
         # (#5624 A4 of GPT-6.1 Terra)
-        outcome = safe_text(told(error) + "".join(f" ({note})" for note in text_notes(error)))
+        outcome = error_outcome(error)
     return {"outcome": outcome, "status": getattr(error, "status", None), "gen": got.get("gen"),
             "cost": known_cost(r, price) if error is None else None, "cost_seen": usage.get("cost"),
             "served": got.get("served"), "provider": got.get("provider"), "finish": got.get("finish"),
@@ -2339,7 +2363,9 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     the record whenever anything of it was sent, and the reply's child, if it still runs, is ended on every way out of
     the attempt (#5600 A8, A4 and A5): open_call gives it to call_model as soon as it starts
     (own), so an interruption after the reply was returned, before parse_stream has it, ends it too (#5610 A2). A child
-    that cannot be ended, tried twice, stops the turn (ChildLeft), once the attempt is in the record, with how the
+    that cannot be ended, tried twice, stops the turn (ChildLeft, child_left), once the attempt is in the record, also
+    on the way out of an ordinary error that the attempt did not expect, which the record then says, its cost unknown,
+    and which ChildLeft carries as its context (#5645 LEVE 2 of GPT-6.1 Terra), with how the
     attempt ended and each different failure of the two tries, so the first is never hidden by the last, the last its
     cause; the attempt's record keeps how it ended and lists those failures (unended) (#5636 LEVE 1, A1 and N10 of
     GPT-6.1 Terra): no other attempt is sent while it may still run (#5624 N2 of GPT-6.1 Terra).
@@ -2354,12 +2380,21 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         body = next_body(attempts)
         r = error = None
         own = []   # the attempt's child, given by open_call as soon as it starts (#5610 A2)
+        escaping, added = None, False   # an ordinary error the attempt did not expect, on its way out (#5645 LEVE 2)
         try:
             attempts.append({"outcome": "interrupted", "status": None, "gen": None, "cost": None, "cost_seen": None,
                              "served": None, "provider": None, "finish": None, "reached": True, "output": None, "reasoning": None})
+            added = True
             try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own))
             except (Permanent, Transient, TimeoutError) as e: error = e
             attempts[-1] = attempt_of(r, error, price)
+        except Exception as e:
+            # an ordinary error that the attempt did not expect leaves it with its record saying the error, its cost
+            # unknown, and is raised as it was, or, when the child cannot be ended, as the context of ChildLeft below
+            # (#5645 LEVE 2 of GPT-6.1 Terra)
+            escaping = e
+            if added: attempts[-1]["outcome"] = error_outcome(e)
+            raise
         finally:
             # it always lets go of the child's pipes; a failure here hides nothing of the attempt, and one that stays,
             # tried twice, stops the turn below, never on the way out of an interruption (#5624 N2)
@@ -2379,12 +2414,12 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                         last = e
                         if all(told(e) != told(f) for f in failed): failed.append(e)
                 if left is None and failed: left = (failed, last)
+            if left is not None and escaping is not None:
+                # on the way out of an ordinary error, a child that cannot be ended stops the turn as below, with that
+                # error as the context; never on the way out of an interruption (#5624 N2, #5645 LEVE 2)
+                child_left(attempts, *left)
         outcome = attempts[-1]["outcome"]
-        if left is not None:
-            failed, last = left
-            said = [exact_text(told(f)) for f in failed]
-            attempts[-1]["unended"] = said   # the record says them too, its outcome as it was (#5636 A1)
-            raise ChildLeft(safe_text(f"the attempt's child could not be ended ({'; then '.join(said)}), after {outcome}")) from last
+        if left is not None: child_left(attempts, *left)
         if isinstance(error, Permanent): raise Stopped(outcome)
         if error is None and outcome == "reply": return r
         if error is None:

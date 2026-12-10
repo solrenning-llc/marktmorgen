@@ -2410,7 +2410,8 @@ class RunCheck:
     cap allows, and stays in every body after it. After the notice, one turn more may come,
     with no tools: for a reply to the notice that still calls a tool. A call with the notice is never tried again: when
     it fails or its reply is empty, the next body is refused (Stopped), so after the notice at most two calls are sent,
-    the call with it and the one turn more (RA (c), #5621 N1 of GPT-6.1 Terra). These two caps are the notice's triggers, not a
+    the call with it and the one turn more (RA (c), #5621 N1 of GPT-6.1 Terra); the attempts are checked against max_tokens
+    first, so one that passed it still stops the run as Overran (#5621 A6). These two caps are the notice's triggers, not a
     stop: a call's cost is known only after it, so a call can pass the cost cap, and the call with no tools can pass both;
     the hard stop of spending is the key's own limit, set by the owner (RA (c)). It bounds each call before it is sent
     (call_most, at the dearest prices) and keeps the bounds, one for each attempt, in order; the body is read by
@@ -2450,9 +2451,10 @@ class RunCheck:
     def __call__(self, attempts):
         if self.turn < 1: raise ValueError("no turn was started")
         if len(attempts) != len(self.bounds): raise ValueError(f"{len(attempts)} attempts and {len(self.bounds)} bounds")
+        # every attempt is checked first, so one that passed max_tokens stops the run as Overran (#5621 A6)
+        spending = self.check(attempts)
         # after the call with the limit notice, no new attempt of it: a failed or empty one ends the turn (#5621 N1)
         if self.noticed: raise Stopped("after the limit notice, a call is not tried again (RA (c))")
-        spending = self.check(attempts)
         notice = self.notice
         if notice is None:
             if spending > NOTICE_SHARE * self.budget: notice = "cost"

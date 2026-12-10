@@ -3554,11 +3554,11 @@ def notice_retry():
     return out, len(got), len(attempts), run.check(attempts) == review.call_most(json.dumps(body_for(True, True)), 0, DEAR)
 check("on a real turn, the call with the notice that fails is not sent again: one request, one attempt, counted at its"
       " bound (#5621 N1 of GPT-6.1 Terra)", notice_retry(), (STOP_AFTER, 1, 1, True))
-def run_turn(answers, max_tokens=100):
+def run_turn(answers, max_tokens=100, max_turns=45):
     """One turn of call_model on a local server, with a RunCheck as its next_body: how it ended, the output and reasoning
     tokens each attempt recorded, the bounds, what the run spent, and how many requests the server took."""
     url, got = serve_many(answers)
-    run = review.RunCheck(20.0, 45, DEAR, lambda notice, tools: {"model": "m", "stream": True, "max_tokens": max_tokens, "messages": [], "provider": KEPT})
+    run = review.RunCheck(20.0, max_turns, DEAR, lambda notice, tools: {"model": "m", "stream": True, "max_tokens": max_tokens, "messages": [], "provider": KEPT})
     run.start_turn(0)
     attempts = []
     try: review.call_model(run, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = round(run.check(attempts), 12)
@@ -3591,6 +3591,15 @@ check("an attempt that said it passed max_tokens and then was cut keeps the coun
       " before the next attempt is sent, which call_model would otherwise send (#5618, #5617 A3, N3 of GPT-6.1 Terra)",
       run_turn([sse_ok(b'data: {"id":"g4","usage":{"completion_tokens":500,"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'), TEXT_COST]),
       ("Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100", [(500, None)], 1, 1))
+check("an attempt with the limit notice that said it passed max_tokens and then failed stops the run as Overran, not as"
+      " a refused new attempt: the attempts are checked before the refusal, for the call with the notice and for the one"
+      " turn more with no tools, and on a real turn (#5621 A6, N2 of GPT-6.1 Terra and N1 of Gemini 4 Neon)",
+      [drive([TURN, one(None, 500, None), one()], max_turns=1),
+       drive([TURN, one(), ("turn", 0, False), one(None, None, 500), one()], max_turns=1),
+       run_turn([sse_ok(b'data: {"id":"g4","usage":{"completion_tokens":500,"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'), TEXT_COST], max_turns=1)],
+      [([(True, True), "Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100"], "turns"),
+       ([(True, True), (True, False), "Overran: the reply says it used 500 reasoning tokens, more than the call's max_tokens 100"], "turns"),
+       ("Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100", [(500, None)], 1, 1)])
 def unsent(shown):
     """A RunCheck at DEAR after two bodies given, each followed by its attempt (cost 0.01 each), asked with only the first
     shown of three such attempts: what check gives, or its error, and what the next body gives."""

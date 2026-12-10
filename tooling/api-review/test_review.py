@@ -4158,6 +4158,18 @@ def first_note(notes):
     """The first note plain_notes gives of notes, taken as from an iterator, or what raised."""
     try: return next(review.plain_notes(notes))
     except Exception as e: return f"raised {type(e).__name__}"
+def noted_peak(count):
+    """noted of a note already first among count other notes on an error: the most memory it took, by tracemalloc, and
+    how many notes the error then holds."""
+    import tracemalloc
+    error = OSError("cut"); error.__notes__ = ["held"] + ["other"] * count
+    tracemalloc.start()
+    try: review.noted(error, "held"); peak = tracemalloc.get_traced_memory()[1]
+    finally: tracemalloc.stop()
+    return peak < 100_000, len(error.__notes__)
+check("noted's search for a note already on the error stops at it and copies none of the notes: with a million notes"
+      " after it, it takes less than 100 kB and gives no note (#5645 N10 of GPT-6.1 Terra)",
+      noted_peak(1_000_000), (True, 1_000_001))
 check("the notes of a list or a tuple are read with its own type's iterator, never copied, so a search that stops at the"
       " first note reads no further (#5645 N6 of GPT-6.1 Terra)",
       [type(review.plain_notes(IterRaises(["a", "b"]))) is type(iter([])), type(review.plain_notes(TupleRaises(("a",)))) is type(iter(())),

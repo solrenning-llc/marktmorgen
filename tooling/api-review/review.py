@@ -2381,12 +2381,13 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
     ending is still tried twice, the interruption goes on once it is done, and a child that could not be ended is said
     in a note on it (#5622 N5 and N7 of GPT-6.1 Terra). All of the ending is in one try, its state kept outside it, so
     an interruption anywhere in it, before its first try too, is kept, and the ending goes on where it was (#5624 A1 of
-    GPT-6.1 Terra); what is raised is worked out again on every pass, each note is given once, and an interruption that
-    is not the one raised is said in a note, one that came once that was worked out too (#5624 N1 and N3). An error
+    GPT-6.1 Terra); what is raised is worked out again on every pass, each note is given once, and every interruption
+    that is not the one raised is said in a note, one that came once that was worked out too (#5624 N1 and N3, #5627); once the passes are spent,
+    only how many came is said, since writing each is what may be cut again (#5627). An error
     raised inside open_call or a reply's read1 stays the one raised when ending the child there fails (end_under,
     #5624 A2 and A3). Each error is written in a note with told, so writing it never raises, and the ending stops after
-    ENDING_PASSES passes each cut by an interruption, raising the fetch's own interruption, or else the first that cut
-    the ending, with a note that the child may still run,
+    ENDING_PASSES passes each cut by an interruption, raising, out of the ending's try, the fetch's own interruption, or
+    else the first that cut the ending, with a note that the child may still run (#5627),
     so it never goes round forever (#5624 A7 of GPT-6.1 Terra). A listing read here proves only what the listing says at that moment: prices_of
     reads it."""
     if not (isinstance(model, str) and MODEL_NAME.match(model)): raise PriceError("the model's name is not an owner and a model, lower case, with no variant")
@@ -2397,7 +2398,7 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
     # the ending's state, set before the fetch, so that the ending, below, starts inside its own try (#5624 A1 of
     # GPT-6.1 Terra): the child being ended (at) and its failed tries, the interruption kept (late), the children not
     # ended (unended, by their place in mine) with the last error of each, and what is raised (stop, left)
-    at, tries, last, late, unended, stop, left, passes = 0, 0, None, None, {}, None, None, 0
+    at, tries, last, late, unended, stop, left, passes, came = 0, 0, None, None, {}, None, None, 0, ()
     try:
         reply = open_call(url.format(model), {"Accept": "application/json"}, b"", end=end, proxies=proxies, own=mine, method="GET")
         if reply.status != 200:
@@ -2417,15 +2418,11 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
         # was, so it is raised only once the child is ended, or its failure said (#5624 A1 of GPT-6.1 Terra)
         while True:
             try:
-                # the passes are counted, so an ending cut on every pass stops (#5624 A7 of GPT-6.1 Terra): the
-                # interruption goes on (the fetch's own, or else the first that cut the ending), saying, once, that
-                # the child may still run
+                # the passes are counted, so an ending cut on every pass stops after ENDING_PASSES (#5624 A7 of GPT-6.1
+                # Terra); what it raises then is worked out below, out of this try, so nothing done there can bring the
+                # ending round again (#5627 achado of Gemini 4 Neon, achado 2 of GPT-6.1 Terra)
                 passes += 1
-                if passes > ENDING_PASSES:
-                    stop, left = error if error is not None and not isinstance(error, Exception) else late, None
-                    cut = f"the ending of the listing's child was cut on each of its {ENDING_PASSES} passes and stopped; the child may still run"
-                    if cut not in getattr(stop, "__notes__", ()): stop.add_note(cut)
-                    break
+                if passes > ENDING_PASSES: break
                 # each step is safe to do again, should an interruption come before the next one is kept
                 while at < len(mine):
                     if tries == 2:
@@ -2435,7 +2432,9 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
                     try: end_child(mine[at])
                     except BaseException as e:
                         last, tries = e, tries + 1
-                        if late is None and not isinstance(e, Exception): late = e
+                        if not isinstance(e, Exception):
+                            came += (e,)
+                            if late is None: late = e
                         continue
                     at, tries = at + 1, 0
                 # what is raised is worked out again on every pass, so an interruption that comes while it is, or once
@@ -2450,13 +2449,32 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
                         left = ChildLeft(said + (f", after {told(error)}" if error is not None else ""))
                         left.__cause__ = failed
                     elif said not in getattr(stop, "__notes__", ()): stop.add_note(said)
-                if stop is not None and late is not None and late is not stop:
-                    again = f"another interruption came while the listing's child was being ended ({told(late)})"
-                    if again not in getattr(stop, "__notes__", ()): stop.add_note(again)
+                # every interruption that came while the child was being ended, not only the first, is said once on
+                # what is raised (#5627 achado 1 of GPT-6.1 Terra)
+                if stop is not None:
+                    for other in came:
+                        if other is stop: continue
+                        again = f"another interruption came while the listing's child was being ended ({told(other)})"
+                        if again not in getattr(stop, "__notes__", ()): stop.add_note(again)
                 break
             except BaseException as e:
+                came += (e,)   # kept with no call, so no interruption can come between catching it and keeping it
                 if late is None: late = e
-        if passes > ENDING_PASSES or stop is not None and (unended or stop is not error): raise stop
+        if passes > ENDING_PASSES:
+            # every pass was cut: the ending stops, and the interruption goes on (the fetch's own, or else the first that
+            # cut the ending), saying that the child may still run; an interruption here goes on in its place
+            stop = error if error is not None and not isinstance(error, Exception) else late
+            cut = f"the ending of the listing's child was cut on each of its {ENDING_PASSES} passes and stopped; the child may still run"
+            if cut not in getattr(stop, "__notes__", ()): stop.add_note(cut)
+            # the other interruptions that came in the cut passes are counted, not written with told, which is what
+            # may be cut again; how many came is said once (#5627)
+            others = 0
+            for other in came:
+                if other is not stop: others += 1
+            more = f"other interruptions that came while the listing's child was being ended: {others}"
+            if others and more not in getattr(stop, "__notes__", ()): stop.add_note(more)
+            raise stop
+        if stop is not None and (unended or stop is not error): raise stop
         if left is not None: raise left
     try: listing = json.loads(bytes(got).decode("utf-8"), parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
     except (ValueError, RecursionError) as e: raise PriceError(f"the listing is not JSON as read here: {str(e)[:200]}") from None

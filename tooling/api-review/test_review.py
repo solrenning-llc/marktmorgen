@@ -3809,7 +3809,9 @@ check("an interruption of the fetch, or of the ending of its child, stays an int
        listing_stopped(False, [KeyboardInterrupt()]), listing_stopped(False, [KeyboardInterrupt(), KeyboardInterrupt()]),
        listing_stopped(False, [KeyboardInterrupt(), OSError("cannot end")])],
       [("KeyboardInterrupt: ", [LEFT.format("OSError: cannot end")], False, 2), ("KeyboardInterrupt: ", [], True, 1),
-       ("KeyboardInterrupt: ", [], True, 2), ("KeyboardInterrupt: ", [LEFT.format("KeyboardInterrupt: ")], False, 2),
+       ("KeyboardInterrupt: ", [], True, 2),
+       # the second interruption is said too (#5627 achado 1 of GPT-6.1 Terra)
+       ("KeyboardInterrupt: ", [LEFT.format("KeyboardInterrupt: "), "another interruption came while the listing's child was being ended (KeyboardInterrupt: )"], False, 2),
        ("KeyboardInterrupt: ", [LEFT.format("OSError: cannot end")], False, 2)])
 import dis as dis_, inspect as inspect_
 def ending_points():
@@ -4041,8 +4043,8 @@ check("an interruption whose own message cannot be written is said in the fetch'
 def always_cut(most=500):
     """fetch_listing of a listing answered 404, end_child always failing, and told, which the ending calls on every pass
     to write that failure, raising a KeyboardInterrupt each time, at most most times (then writing it): what the fetch
-    raised, whether its notes say once that the ending stopped and the child may still run, and whether it stopped
-    within ENDING_PASSES passes and one more. The child is ended here."""
+    raised, whether its notes say once that the ending stopped and the child may still run, whether it stopped within
+    ENDING_PASSES passes and one more, and whether its notes say once how many other interruptions came. The child is ended here."""
     url, _ = serve(sends(status(404, b"Not Found")))
     real_end, real_told, raised = review.end_child, review.told, [0]
     def failing(proc): raise OSError("cannot end")
@@ -4055,10 +4057,51 @@ def always_cut(most=500):
     finally: review.end_child, review.told = real_end, real_told
     real_end(children[-1])
     cut = f"the ending of the listing's child was cut on each of its {review.ENDING_PASSES} passes and stopped; the child may still run"
-    return out, notes.count(cut) == 1, raised[0] <= review.ENDING_PASSES + 1
+    more = f"other interruptions that came while the listing's child was being ended: {raised[0] - 1}"
+    return out, notes.count(cut) == 1, raised[0] <= review.ENDING_PASSES + 1, notes.count(more) == 1
 check("an ending cut by an interruption on every pass stops after ENDING_PASSES passes, never going round forever: the"
-      " interruption goes on, saying once that the child may still run (#5624 A7 of GPT-6.1 Terra)", always_cut(),
-      ("KeyboardInterrupt", True, True))
+      " interruption goes on, saying once that the child may still run and how many other interruptions came (#5624 A7"
+      " of GPT-6.1 Terra, #5627)", always_cut(), ("KeyboardInterrupt", True, True, True))
+def two_interruptions():
+    """fetch_listing of a listing answered 404 whose child's ending is cut first by KeyboardInterrupt and then by
+    SystemExit(3), so the child is not ended: what the fetch raised and its notes. The child is ended here."""
+    url, _ = serve(sends(status(404, b"Not Found")))
+    real_end, cuts = review.end_child, [KeyboardInterrupt(), SystemExit(3)]
+    def cut(proc):
+        if cuts: raise cuts.pop(0)
+        real_end(proc)
+    review.end_child = cut
+    try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints"); out, notes = "read", []
+    except BaseException as e: out, notes = type(e).__name__, list(getattr(e, "__notes__", []))
+    finally: review.end_child = real_end
+    real_end(children[-1])
+    return out, notes
+check("every interruption that comes while the fetch's child is being ended, not only the first, is said once on the"
+      " interruption raised (#5627 achado 1 of GPT-6.1 Terra)", two_interruptions(),
+      ("KeyboardInterrupt", [LEFT.format("SystemExit: 3"), "another interruption came while the listing's child was being ended (SystemExit: 3)"]))
+class Sticky(KeyboardInterrupt):
+    """An interruption to which giving a note is itself cut by another interruption, its first 50 times."""
+    gave = [0]
+    def add_note(self, note):
+        self.gave[0] += 1
+        if self.gave[0] <= 50: raise KeyboardInterrupt("cut as the note is given")
+        super().add_note(note)
+def cut_at_the_note():
+    """always_cut, with told raising a Sticky each time: what the fetch raised and its message, and how many times a
+    note was given to a Sticky: once, as the ending stopped, and never again in a pass. The child is ended here."""
+    url, _ = serve(sends(status(404, b"Not Found")))
+    real_end, real_told = review.end_child, review.told
+    def failing(proc): raise OSError("cannot end")
+    def cutting(e): raise Sticky()
+    review.end_child, review.told, Sticky.gave[0] = failing, cutting, 0
+    try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints"); out = "read"
+    except BaseException as e: out = f"{type(e).__name__}: {e}"
+    finally: review.end_child, review.told = real_end, real_told
+    real_end(children[-1])
+    return out, Sticky.gave[0]
+check("once its passes are spent, the ending stops out of its own try: an interruption while it says so goes on, and"
+      " never brings the ending round again (#5627 achado of Gemini 4 Neon, achado 2 of GPT-6.1 Terra)",
+      cut_at_the_note(), ("KeyboardInterrupt: cut as the note is given", 1))
 check("a number of the listing that no float holds exactly is not read as another number: a discount of 1e-400 is not read"
       " as zero, so prices_of refuses it; a discount of 0 is read (#5622 A2 of GPT-6.1 Terra)",
       [prices_or_error(listing_or_error(json_ok(discounted(d)))[0]) for d in (b"1e-400", b"0")],

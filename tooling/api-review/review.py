@@ -2112,8 +2112,9 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     check, where the run (which gives it) checks its caps, its spending and its number of calls (RA (c)), may change the
     body (a limit notice) and may stop the turn by raising, before anything is sent. call_model itself checks no cap.
     The run counts an attempt whose cost is None at the most that call could have cost, never at zero: call_model tries
-    again an attempt whose cost is unknown, and only the run's check, before the next one, keeps the spending under its
-    cap. price is the model's cheapest price of each kind (priced_floor: an input token read from no cache, one written
+    again an attempt whose cost is unknown, and it is the run's check, before the next one (RunCheck), that counts that
+    bound in the spending and decides the limit notice; the cost cap triggers the notice, it does not stop the run, and
+    the hard stop of spending is the key's own limit (RA (c), #5621 N3 of GPT-6.1 Terra). price is the model's cheapest price of each kind (priced_floor: an input token read from no cache, one written
     to the cache, one read from it, an output token other than reasoning, a reasoning token, and a request by itself), or
     those of each provider by its name, in tiers (ProviderPrices, #5615 A1; known_cost holds a cost to every tier that may apply, #5615 A4, #5617 A1), which the run takes from the model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
     (known_cost); with price None no cost is known (#5610 N1 of GPT-6.1 Terra).
@@ -2407,7 +2408,9 @@ class RunCheck:
     and sums what the run has spent (spent), each attempt at its known cost or at its call's bound, never at zero. The
     limit notice goes from the attempt at which the spending has passed NOTICE_SHARE of budget, or from the last call the turn
     cap allows, and stays in every body after it. After the notice, one turn more may come,
-    with no tools: for a reply to the notice that still calls a tool. These two caps are the notice's triggers, not a
+    with no tools: for a reply to the notice that still calls a tool. A call with the notice is never tried again: when
+    it fails or its reply is empty, the next body is refused (Stopped), so after the notice at most two calls are sent,
+    the call with it and the one turn more (RA (c), #5621 N1 of GPT-6.1 Terra). These two caps are the notice's triggers, not a
     stop: a call's cost is known only after it, so a call can pass the cost cap, and the call with no tools can pass both;
     the hard stop of spending is the key's own limit, set by the owner (RA (c)). It bounds each call before it is sent
     (call_most, at the dearest prices) and keeps the bounds, one for each attempt, in order; the body is read by
@@ -2422,6 +2425,7 @@ class RunCheck:
         self.budget, self.max_turns, self.dearest, self.build = budget, max_turns, dearest, build
         self.bounds, self.caps = [], []   # for each attempt, in order: its call's bound and its max_tokens
         self.turn, self.carried, self.tools = 0, 0, True
+        self.noticed = False   # whether a body with the limit notice was given in this turn
         self.notice = None   # why the limit notice went: "cost" or "turns"; None before it
 
     def start_turn(self, carried, tools=True):
@@ -2431,7 +2435,7 @@ class RunCheck:
         if self.notice is not None and (tools or not self.tools):
             raise ValueError("after the limit notice only one turn more may come, with no tools")
         self.turn += 1
-        self.carried, self.tools = carried, tools
+        self.carried, self.tools, self.noticed = carried, tools, False
 
     def check(self, attempts):
         """What the run has spent at the most (spent), once every attempt is checked against its call's max_tokens. A
@@ -2446,6 +2450,8 @@ class RunCheck:
     def __call__(self, attempts):
         if self.turn < 1: raise ValueError("no turn was started")
         if len(attempts) != len(self.bounds): raise ValueError(f"{len(attempts)} attempts and {len(self.bounds)} bounds")
+        # after the call with the limit notice, no new attempt of it: a failed or empty one ends the turn (#5621 N1)
+        if self.noticed: raise Stopped("after the limit notice, a call is not tried again (RA (c))")
         spending = self.check(attempts)
         notice = self.notice
         if notice is None:
@@ -2456,7 +2462,7 @@ class RunCheck:
         sent = json_body(self.build(notice is not None, self.tools), call_end(None)).decode("ascii")
         cap, bound = text_body(sent), call_most(sent, self.carried, self.dearest)
         # nothing is kept of a body refused before this point, the notice included (#5620 A5)
-        self.notice = notice
+        self.notice, self.noticed = notice, notice is not None
         self.bounds.append(bound); self.caps.append(cap)
         return json.loads(sent)
 

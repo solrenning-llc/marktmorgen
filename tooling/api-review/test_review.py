@@ -3447,7 +3447,7 @@ def drive(steps, budget=20.0, max_turns=45, build=body_for):
             sent = run(attempts)
             out.append((len(sent["messages"]) == 2, "tools" in sent))
             attempts.append({"cost": step[1], "output": step[2], "reasoning": step[3]})
-        except (ValueError, review.Overran) as e:
+        except (ValueError, review.Overran, review.Stopped) as e:
             out.append(f"{type(e).__name__}: {e}"); break
     return out, run.notice
 def one(cost=0.0, output=10, reasoning=0): return ("call", cost, output, reasoning)
@@ -3455,8 +3455,8 @@ TURN = ("turn", 0, True)
 BOUND = review.call_most(json.dumps(body_for(False, True)), 0, DEAR)
 check("the run sends the limit notice from the last call its turn cap allows, a new attempt included, and keeps it in every"
       " body after it; before it, no notice (RA (c))",
-      [drive([TURN, one(), TURN, one(), TURN, one(), one()], max_turns=3), drive([TURN, one(), TURN, one()], max_turns=3)],
-      [([(False, True), (False, True), (True, True), (True, True)], "turns"), ([(False, True), (False, True)], None)])
+      [drive([TURN, one(), TURN, one(), TURN, one(), ("turn", 0, False), one()], max_turns=3), drive([TURN, one(), TURN, one()], max_turns=3)],
+      [([(False, True), (False, True), (True, True), (True, False)], "turns"), ([(False, True), (False, True)], None)])
 check("the run sends the limit notice from the attempt at which its spending has passed 85% of its cost cap, not at 85%"
       " exactly; an attempt whose cost is unknown counts at its call's bound, never at zero, so a retry in the same turn can"
       " bring the notice (RA (c))",
@@ -3486,7 +3486,7 @@ check("a run's caps are a number of dollars above zero and a number of turns abo
       [made_or_error(b, 3, DEAR, body_for) for b in (0, -1.0, float("nan"), float("inf"), True, "1", 1)]
       + [made_or_error(1.0, t, DEAR, body_for) for t in (0, 1.0, True)]
       + [drive([one()]), drive([("turn", -1, True)]), drive([("turn", 1.5, True)]),
-         drive([TURN, one(), ("check",)], build=lambda notice, tools: {"model": "m", "max_tokens": 100, "messages": [], "n": 2})],
+         drive([TURN, one()], build=lambda notice, tools: {"model": "m", "max_tokens": 100, "messages": [], "n": 2})],
       ["ValueError: budget is a number of dollars above zero"] * 6 + ["made"]
       + ["ValueError: max_turns is a number of turns above zero"] * 3
       + [(["ValueError: no turn was started"], None), (["ValueError: carried is a count of tokens"], None),
@@ -3517,6 +3517,43 @@ def sent_bytes():
     return body == json.dumps(request).encode("ascii"), json.loads(body) == request, run.bounds == [review.call_most(body.decode("ascii"), 0, DEAR)]
 check("the request the run builds is sent as one JSON object, exactly the bytes its call was bounded by, never as a JSON"
       " string of it (#5620 A1, of GPT-6.1 Terra and Gemini 4 Neon)", sent_bytes(), (True, True, True))
+STOP_AFTER = "Stopped: after the limit notice, a call is not tried again (RA (c))"
+check("after the call with the limit notice, a new attempt of it is refused (Stopped), whether the notice came by the turn"
+      " cap or by the cost cap, and so is a new attempt of the one turn more with no tools: after the notice at most two"
+      " calls go (RA (c), #5621 N1 of GPT-6.1 Terra)",
+      [drive([TURN, one(None, None, None), one()], max_turns=1),
+       drive([TURN, one(None, None, None), one(None, None, None), one()], budget=BOUND),
+       drive([TURN, one(), ("turn", 0, False), one(None, None, None), one()], max_turns=1)],
+      [([(True, True), STOP_AFTER], "turns"), ([(False, True), (True, True), STOP_AFTER], "cost"),
+       ([(True, True), (True, False), STOP_AFTER], "turns")])
+def refused_then():
+    """A RunCheck whose build gives a body the bound does not count at the last call the turn cap allows, then a body it
+    counts: what the run keeps after the refusal (bounds, caps, notice, spending) and what the next call gives."""
+    bad = [True]
+    run = review.RunCheck(20.0, 1, DEAR, lambda notice, tools: {**body_for(notice, tools), **({"n": 2} if bad[0] else {})})
+    run.start_turn(0)
+    try: run([]); out = "given"
+    except ValueError as e: out = f"ValueError: {e}"
+    kept = (list(run.bounds), list(run.caps), run.notice, run.noticed, run.check([]))
+    bad[0] = False
+    sent = run([])
+    return out, kept, (len(sent["messages"]) == 2, "tools" in sent), len(run.bounds)
+check("a refused body leaves no bound, no max_tokens, no notice and nothing spent, and the next body is given as if it had"
+      " never been asked for, with its notice and its tools (#5621 N1 of Gemini 4 Neon)",
+      refused_then(), ("ValueError: the body asks for what the bound does not count: n", ([], [], None, False, 0), (True, True), 1))
+def notice_retry():
+    """One turn of call_model on a local server, with a turn cap of 1: the call with the notice fails with a 503, and the
+    server would answer a second request: how the turn ends and how many requests the server took."""
+    url, got = serve_many([sends(status(503, b"Busy")), TEXT_COST])
+    run = review.RunCheck(20.0, 1, DEAR, body_for)
+    run.start_turn(0)
+    attempts = []
+    try: review.call_model(run, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
+    except review.Stopped as e: out = f"Stopped: {e}"
+    time_.sleep(0.2)
+    return out, len(got), len(attempts), run.check(attempts) == review.call_most(json.dumps(body_for(True, True)), 0, DEAR)
+check("on a real turn, the call with the notice that fails is not sent again: one request, one attempt, counted at its"
+      " bound (#5621 N1 of GPT-6.1 Terra)", notice_retry(), (STOP_AFTER, 1, 1, True))
 def run_turn(answers, max_tokens=100):
     """One turn of call_model on a local server, with a RunCheck as its next_body: how it ended, the output and reasoning
     tokens each attempt recorded, the bounds, what the run spent, and how many requests the server took."""

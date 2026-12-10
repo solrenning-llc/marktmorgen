@@ -3947,15 +3947,19 @@ LONG = "x" * 200
 check("a child the turn cannot end, tried twice with two different failures, stops the turn with both said, the first"
       " before the last, so the first is never hidden by the last, and the last as the cause; the record keeps how the"
       " attempt ended and lists both; failures told apart by their whole text, also past 200 characters, are both kept"
-      " and said whole, so they are never said alike; the same text twice is said once, the second the cause (#5636"
-      " LEVE 1, A1 and N10 of GPT-6.1 Terra; #5641 LEVE of GPT-6.1 Terra)",
+      " and said whole, so they are never said alike; the same text twice, or two texts said alike as valid Unicode,"
+      " are said once, the second the cause (#5636 LEVE 1, A1 and N10 of GPT-6.1 Terra; #5641 LEVE and A1 of GPT-6.1"
+      " Terra)",
       [turn_two_failures(), turn_two_failures([OSError(LONG + "a"), OSError(LONG + "b")]),
-       turn_two_failures([OSError("same"), OSError("same")])],
+       turn_two_failures([OSError("same"), OSError("same")]),
+       turn_two_failures([OSError(LONG + "\udcff"), OSError(LONG + "\\udcff")])],
       [("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after reply",
         ["reply"], [["OSError: first", "PermissionError: again"]], 1),
        (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}a; then OSError: {LONG}b), after reply",
         ["reply"], [[f"OSError: {LONG}a", f"OSError: {LONG}b"]], 1),
-       ("ChildLeft: the attempt's child could not be ended (OSError: same), after reply", ["reply"], [["OSError: same"]], 1)])
+       ("ChildLeft: the attempt's child could not be ended (OSError: same), after reply", ["reply"], [["OSError: same"]], 1),
+       (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}\\udcff), after reply", ["reply"],
+        [[f"OSError: {LONG}\\udcff"]], 1)])
 class Status500:
     """A reply of status 500, not a Call, whose body cannot be read: read1 raises an error with the given notes."""
     status, proc = 500, None

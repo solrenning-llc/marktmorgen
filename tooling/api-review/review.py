@@ -2339,7 +2339,10 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # tried twice, stops the turn below, never on the way out of an interruption (#5624 N2)
             # each different failure of the two tries is kept, so a first one is never hidden by the last (#5636 LEVE 1
             # of GPT-6.1 Terra), told apart by their whole text, the last kept as the cause (#5636 N10), and each is said
-            # whole, so two told apart past 200 characters are never said alike (#5641 LEVE of GPT-6.1 Terra)
+            # whole, so two told apart past 200 characters are never said alike (#5641 LEVE of GPT-6.1 Terra). They are
+            # told apart by the text that is said, as valid Unicode (safe_text), so two whose texts are said alike (half
+            # of a character, and its escape written out) are said once, as noted gives a note once (#5641 A1 of GPT-6.1
+            # Terra, kept open in its conference); the last, as it was, stays the cause
             left = None
             for proc in own:
                 failed, last = [], None
@@ -2348,7 +2351,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                         end_child(proc); failed, last = [], None; break
                     except Exception as e:
                         last = e
-                        if all(told(e) != told(f) for f in failed): failed.append(e)
+                        if all(safe_text(told(e)) != safe_text(told(f)) for f in failed): failed.append(e)
                 if left is None and failed: left = (failed, last)
         outcome = attempts[-1]["outcome"]
         if left is not None:

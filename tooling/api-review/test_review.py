@@ -3659,6 +3659,111 @@ def opened_get():
 check("open_call with method \"GET\" and an empty body has its child send a GET with no body, and its reply is read"
       " through read1, the child ending with code 0 (#5623 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
       opened_get(), (200, b"GET / HTTP/1.1", False, True, b"{}", 0))
+def raised_inside(where, error, end_fails, end=None):
+    """A GET by open_call, its reply read with read1 to its end, with error raised in where, while the call waits
+    ("open_call": for the reply's headers; "read1": for its body, once the reply was returned), or none, with error None,
+    the call's end (end seconds from now) passing while it waits, and end_child raising, at each of its calls, the next
+    error of end_fails (then ending the child): what was raised and the notes on it. The child, given to own, is ended
+    here, as the caller that holds own ends it."""
+    url, _ = serve(drips(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"a\":", then=None))
+    real_wait, real_init, real_end, armed, calls, own = review.wait_on, review.Call.__init__, review.end_child, [where == "open_call" and error is not None], [], []
+    def wait(fd, end, write=False):
+        if armed[0] and not write:
+            armed[0] = False
+            raise error
+        return real_wait(fd, end, write)
+    def init(self, *a, **k):
+        real_init(self, *a, **k)
+        if where == "read1" and error is not None: armed[0] = True
+    def failing(proc):
+        calls.append(proc)
+        if len(calls) <= len(end_fails): raise end_fails[len(calls) - 1]
+        real_end(proc)
+    review.wait_on, review.Call.__init__, review.end_child = wait, init, failing
+    try:
+        reply = review.open_call(url, {"Accept": "application/json"}, b"", end=time_.monotonic() + (5.0 if end is None else end),
+                                 proxies={}, own=own, method="GET")
+        while reply.read1(): pass
+        out, notes = "read", []
+    except BaseException as e: out, notes = type(e).__name__, getattr(e, "__notes__", [])
+    finally: review.wait_on, review.Call.__init__, review.end_child = real_wait, real_init, real_end
+    for proc in own: real_end(proc)
+    return out, notes
+UNENDED = "the call's child could not be ended (OSError: cannot end)"
+check("an error raised in open_call or in a reply's read1, while the call waits, an interruption too, stays the error"
+      " raised when ending the child there fails, and so does the TimeoutError of a call whose end passed while it read the"
+      " body (go_late): the failure is said in a note on it, never raised in its place; an interruption while ending there"
+      " takes the place of an ordinary error (#5624 A2 of GPT-6.1 Terra, A3 of Gemini 4 Neon)",
+      [raised_inside("open_call", e, [OSError("cannot end")])
+       for e in (KeyboardInterrupt(), SystemExit(3), review.Transient("cut"), TimeoutError("late"))]
+      + [raised_inside("read1", e, [OSError("cannot end")]) for e in (KeyboardInterrupt(), SystemExit(3), review.Transient("cut"))]
+      + [raised_inside("read1", None, [OSError("cannot end")], end=1.0),
+         raised_inside("open_call", review.Transient("cut"), [KeyboardInterrupt()]),
+         raised_inside("read1", KeyboardInterrupt(), [KeyboardInterrupt()])],
+      [("KeyboardInterrupt", [UNENDED]), ("SystemExit", [UNENDED]), ("Transient", [UNENDED]), ("TimeoutError", [UNENDED])] * 2
+      + [("KeyboardInterrupt", []), ("KeyboardInterrupt", ["the ending of the call's child was interrupted (KeyboardInterrupt: )"])])
+def turn_unended():
+    """A turn whose first attempt fails while it waits for the reply's headers (a Transient raised there) and whose
+    child cannot be ended (end_child failing first with OSError("first"), then always with PermissionError("again")):
+    what the turn raised, the outcomes recorded, and how many children were started. The children are ended here."""
+    url, _ = serve_many([drips(b"", then=None), TEXT_COST])
+    real_wait, real_end, armed, before, attempts, calls = review.wait_on, review.end_child, [True], len(children), [], []
+    def wait(fd, end, write=False):
+        if armed[0] and not write:
+            armed[0] = False
+            raise review.Transient("cut")
+        return real_wait(fd, end, write)
+    def failing(proc):
+        calls.append(proc)
+        raise OSError("first") if len(calls) == 1 else PermissionError("again")
+    review.wait_on, review.end_child = wait, failing
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    finally: review.wait_on, review.end_child = real_wait, real_end
+    for proc in children[before:]: real_end(proc)
+    return out, [a["outcome"] for a in attempts], len(children) - before
+FIRST = "Transient: cut (the call's child could not be ended (OSError: first))"
+check("a turn whose child cannot be ended, tried twice, stops (ChildLeft) once the attempt is in the record: no other"
+      " attempt is sent while that child may still run (#5624 N2 of GPT-6.1 Terra); the record and ChildLeft say how the"
+      " attempt ended with the notes on its error, so the first failure to end the child is kept with the last (#5624 A4"
+      " of GPT-6.1 Terra)",
+      turn_unended(), (f"ChildLeft: the attempt's child could not be ended (PermissionError: again), after {FIRST}", [FIRST], 1))
+class Unended(Lines):
+    """Lines of a reply gone late (Call.go_late) whose child could not be ended there."""
+    late, unended = True, OSError("cannot end")
+def noted_error(items, reply_class=Lines):
+    """parse_stream over items read as one reply of reply_class: its error and the notes on it."""
+    try: review.parse_stream(reply_class(items)); return "read", []
+    except (review.Transient, review.Permanent) as e: return f"{type(e).__name__}: {e}", list(getattr(e, "__notes__", []))
+said_err = TimeoutError("the call passed its deadline"); said_err.add_note("the call's child could not be ended (OSError: x)")
+check("the failure to end a late reply's child (Call.go_late) goes with the error the reading ends with, a cut after a"
+      " late [DONE] too; the notes of an error of the read itself stay on the cut it becomes (#5624 N4 of GPT-6.1 Terra)",
+      [noted_error([COST_PRICED], Unended), noted_error([b"data: {", said_err])],
+      [("Transient: the reply could not be read: TimeoutError: the call passed its deadline", [UNENDED]),
+       ("Transient: the reply could not be read: TimeoutError: the call passed its deadline", ["the call's child could not be ended (OSError: x)"])])
+class Unwritable(Exception):
+    """An error whose own message cannot be written."""
+    def __str__(self): raise ValueError("no text")
+def told_cases():
+    """told of an error whose message cannot be written; the note end_under puts on an error when ending fails with one;
+    and the outcome attempt_of records for one. Each part that raises is said as what it raised."""
+    real_end = review.end_child
+    def failing(proc): raise Unwritable()
+    def noted():
+        active = review.Transient("cut")
+        review.end_child = failing
+        try: review.end_under(None, active)
+        finally: review.end_child = real_end
+        return getattr(active, "__notes__", [])
+    def part(f):
+        try: return f()
+        except BaseException as e: return f"raised {type(e).__name__}"
+    return (part(lambda: review.told(Unwritable())), part(noted),
+            part(lambda: review.attempt_of(None, Unwritable())["outcome"]))
+check("an error whose own message cannot be written is said by its type and that its message could not be written, so"
+      " writing it never raises in place of what was being said (#5624 N7 of GPT-6.1 Terra)", told_cases(),
+      ("Unwritable: (its message could not be written)", ["the call's child could not be ended (Unwritable: (its message could not be written))"],
+       "Unwritable: (its message could not be written)"))
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

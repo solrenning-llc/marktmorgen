@@ -3946,14 +3946,15 @@ def turn_two_failures(errors=None):
 LONG = "x" * 200
 check("a child the turn cannot end, tried twice with two different failures, stops the turn with both said, the first"
       " before the last, so the first is never hidden by the last, and the last as the cause; the record keeps how the"
-      " attempt ended and lists both; failures told apart by their whole text, also past 200 characters, are both kept;"
-      " the same text twice is said once, the second the cause (#5636 LEVE 1, A1 and N10 of GPT-6.1 Terra)",
+      " attempt ended and lists both; failures told apart by their whole text, also past 200 characters, are both kept"
+      " and said whole, so they are never said alike; the same text twice is said once, the second the cause (#5636"
+      " LEVE 1, A1 and N10 of GPT-6.1 Terra; #5641 LEVE of GPT-6.1 Terra)",
       [turn_two_failures(), turn_two_failures([OSError(LONG + "a"), OSError(LONG + "b")]),
        turn_two_failures([OSError("same"), OSError("same")])],
       [("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after reply",
         ["reply"], [["OSError: first", "PermissionError: again"]], 1),
-       (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}; then OSError: {LONG}), after reply",
-        ["reply"], [[f"OSError: {LONG}", f"OSError: {LONG}"]], 1),
+       (f"ChildLeft: the attempt's child could not be ended (OSError: {LONG}a; then OSError: {LONG}b), after reply",
+        ["reply"], [[f"OSError: {LONG}a", f"OSError: {LONG}b"]], 1),
        ("ChildLeft: the attempt's child could not be ended (OSError: same), after reply", ["reply"], [["OSError: same"]], 1)])
 class Status500:
     """A reply of status 500, not a Call, whose body cannot be read: read1 raises an error with the given notes."""
@@ -4041,6 +4042,41 @@ check("a note on an error that is a subclass of str whose own equality or format
       " text it holds (#5636 N30 of GPT-6.1 Terra)",
       [noted_beside_touchy("other"), noted_beside_touchy("touchy"), touchy_outcome()],
       [["touchy", "other"], ["touchy"], "OSError: cut (touchy)"])
+def noted_again(note):
+    """noted of note on an error that already holds the note "half \\udcff", with half of a character, given by add_note:
+    its notes, as valid Unicode."""
+    error = OSError("cut"); error.add_note("half \udcff")
+    review.noted(error, note)
+    return [review.safe_text(n) for n in error.__notes__]
+check("a note with half of a character already on an error is not given again, the same text given as valid Unicode,"
+      " so the record never says it twice (#5641 MÍNIMO of GPT-6.1 Terra)",
+      [noted_again("half \udcff"), noted_again("other")], [["half \\udcff"], ["half \\udcff", "other"]])
+class SlicedAlike(str):
+    """A message, a subclass of str, whose own slicing gives itself back and whose formatting raises."""
+    def __getitem__(self, key): return self
+    def __format__(self, spec): raise ValueError("no format")
+class SlicedError(Exception):
+    """An error whose message is a SlicedAlike."""
+    def __str__(self): return SlicedAlike("a sliced message")
+def sliced_cases():
+    """told of a SlicedError, whole and cut at 3 characters, and the note end_under puts on an error when ending fails
+    with one, each as what it gave or what it raised."""
+    real_end = review.end_child
+    def failing(proc): raise SlicedError()
+    def noted():
+        active = review.Transient("cut")
+        review.end_child = failing
+        try: review.end_under(None, active)
+        finally: review.end_child = real_end
+        return getattr(active, "__notes__", [])
+    def part(f):
+        try: return f()
+        except BaseException as e: return f"raised {type(e).__name__}"
+    return part(lambda: review.told(SlicedError())), part(lambda: review.told(SlicedError(), 3)), part(noted)
+check("an error whose message is a subclass of str with its own slicing and formatting is said by str's own, as the"
+      " text it holds, so writing it never raises in place of what was being said (#5641 achado of Gemini 4 Neon)",
+      sliced_cases(), ("SlicedError: a sliced message", "SlicedError: a s",
+                       ["the call's child could not be ended (SlicedError: a sliced message)"]))
 HUGE = b"1e9999999999999999999"
 def said_or_error(text):
     """said_value of the JSON number text as exact_float reads it, or the type of what it raised."""

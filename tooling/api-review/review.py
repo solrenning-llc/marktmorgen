@@ -1763,8 +1763,10 @@ class ChildLeft(Exception):
 def told(e, most=None):
     """An error as text, its type and its message, cut at most characters when most is given: an error's own message may
     fail to be written (its __str__ raising), and then it is said so, so writing what an error was never raises in its
-    place (#5624 N7 of GPT-6.1 Terra, #5626 achado 1 of GPT-6.1 Terra)."""
-    try: said = str(e)[:most]
+    place (#5624 N7 of GPT-6.1 Terra, #5626 achado 1 of GPT-6.1 Terra). A message that is a subclass of str is cut
+    with str's own slicing, which gives plain text, so a method it overrides is never called, in the cut or in the
+    writing (#5641 achado of Gemini 4 Neon)."""
+    try: said = str.__getitem__(str(e), slice(None, most))
     except Exception: said = "(its message could not be written)"
     return f"{type(e).__name__}: {said}"
 
@@ -1802,13 +1804,14 @@ def noted(error, note):
     (#5636 LEVE 2 of GPT-6.1 Terra); a note that is not text, which another error may carry, is not given (#5636
     achado 2 of Gemini 4 Neon). An error whose notes are set to something that is not a list, which add_note would
     refuse with a TypeError, is left as it is, so giving a note never raises in place of the error (#5636 N11 of
-    GPT-6.1 Terra). A note already on it is compared by str's own equality, so a subclass of str there whose __eq__
-    raises is never called (#5636 N30 of GPT-6.1 Terra)."""
+    GPT-6.1 Terra). A note already on it is compared as valid Unicode too (safe_text), so a note with half of a
+    character, already there, is not given again (#5641 MÍNIMO of GPT-6.1 Terra), and by str's own equality, so a
+    subclass of str there whose __eq__ raises is never called (#5636 N30 of GPT-6.1 Terra)."""
     if not isinstance(note, str): return
     note = safe_text(note)
     try: notes = error.__notes__
     except AttributeError: notes = []
-    if isinstance(notes, list) and not any(isinstance(n, str) and str.__eq__(n, note) is True for n in notes):
+    if isinstance(notes, list) and not any(isinstance(n, str) and str.__eq__(safe_text(n), note) is True for n in notes):
         error.add_note(note)
 
 
@@ -2335,7 +2338,8 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # it always lets go of the child's pipes; a failure here hides nothing of the attempt, and one that stays,
             # tried twice, stops the turn below, never on the way out of an interruption (#5624 N2)
             # each different failure of the two tries is kept, so a first one is never hidden by the last (#5636 LEVE 1
-            # of GPT-6.1 Terra), told apart by their whole text, the last kept as the cause (#5636 N10)
+            # of GPT-6.1 Terra), told apart by their whole text, the last kept as the cause (#5636 N10), and each is said
+            # whole, so two told apart past 200 characters are never said alike (#5641 LEVE of GPT-6.1 Terra)
             left = None
             for proc in own:
                 failed, last = [], None
@@ -2349,7 +2353,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         outcome = attempts[-1]["outcome"]
         if left is not None:
             failed, last = left
-            said = [safe_text(told(f, 200)) for f in failed]
+            said = [safe_text(told(f)) for f in failed]
             attempts[-1]["unended"] = said   # the record says them too, its outcome as it was (#5636 A1)
             raise ChildLeft(safe_text(f"the attempt's child could not be ended ({'; then '.join(said)}), after {outcome}")) from last
         if isinstance(error, Permanent): raise Stopped(outcome)

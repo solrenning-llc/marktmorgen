@@ -4313,8 +4313,10 @@ check("noted gives the note in the error's own dictionary, never with the error'
       [["new"], (None, ["new"]), (None, ["new"]), (None, ["new"]), (None, ["new"]), ["first", "new"], ["c:\\\\dir"],
        (None, ["new"])])
 class LyingDict(dict):
-    """An error's own dictionary, a subclass of dict, whose get, membership, item reading and item setting all raise an
-    interruption."""
+    """An error's own dictionary, a subclass of dict, whose get, membership, item reading, item setting, items and
+    iterator all raise an interruption."""
+    def items(self): raise KeyboardInterrupt
+    def __iter__(self): raise KeyboardInterrupt
     def get(self, *a): raise KeyboardInterrupt
     def __contains__(self, key): raise KeyboardInterrupt
     def __getitem__(self, key): raise KeyboardInterrupt
@@ -4326,8 +4328,8 @@ class AppendTrapList(list):
 def lying_own(**kept):
     """An error whose own dictionary is a LyingDict holding kept."""
     error = OSError("cut"); OWN_DICT.__set__(error, LyingDict(kept)); return error
-check("noted and text_notes give and read the notes with dict's own get, membership, item reading and item setting, and"
-      " with list's own append and iterator, so an error whose own dictionary is a subclass of dict, or whose notes are a"
+check("noted and text_notes find, give and read the notes with dict's own items, iterator and item setting, and with"
+      " list's own append and iterator, so an error whose own dictionary is a subclass of dict, or whose notes are a"
       " subclass of list, that overrides them gets the note, once, and is read, with nothing raised (#5647 A5 of GPT-6.1"
       " Terra)",
       [said(lambda: noted_both(lying_own(), "new", "new")),
@@ -4370,6 +4372,94 @@ check("a read's error whose own add_note drops what the read kept and raises sti
            b'data: {"id":"g1","usage":{"cost":25,"completion_tokens":101}}\n\n', ErasingRead("cut")))),
        said(lambda: failed_end_turn(b'data: {"id":"g1"}\n\n', CastRead("cut"))[3].count("end failed"))],
       [("g1", 25, 101, 25.0), 1])
+class SaysCall(Lines):
+    """A reply that is not a Call and says, by its __class__, that it is one."""
+    @property
+    def __class__(self): return review.Call
+class TrapClass(Lines):
+    """A reply that is not a Call and raises when asked what it is (its __class__)."""
+    @property
+    def __class__(self): raise RuntimeError("asked what the reply is")
+def status_500(kind):
+    """open_reply over a reply of status 500, of kind (SaysCall or TrapClass), with an empty body: what it raised, and
+    the status the error keeps."""
+    class Status500(kind):
+        status, proc = 500, None
+    real_open = review.open_call
+    review.open_call = lambda *a, **k: Status500([])
+    try: review.open_reply({"model": "m"}, url="http://127.0.0.1:9/", proxies={}); return "returned"
+    except Exception as e: return f"{type(e).__name__}: {e}", getattr(e, "status", None)
+    finally: review.open_call = real_open
+def cut_by_kind(kind):
+    """parse_stream over a reply of kind (SaysCall or TrapClass) cut after its ID and cost arrived: as cut_of says it."""
+    try: review.parse_stream(kind([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', OSError("cut")])); return "read"
+    except (review.Permanent, review.Transient) as e:
+        return f"{type(e).__name__}: {e}", review.text_notes(e), e.partial["gen"], e.partial["usage"].get("cost")
+    except Exception as e: return f"raised {type(e).__name__}: {e}"
+check("a reply is told a Call by its type, never by a __class__ it overrides: a reply that says it is a Call, or raises"
+      " when asked, still has its cut keep the ID and the cost that arrived, and its status 500 kept (#5648 A1 of"
+      " GPT-6.1 Terra and Gemini 4 Neon)",
+      [cut_by_kind(SaysCall), cut_by_kind(TrapClass), status_500(SaysCall), status_500(TrapClass)],
+      [("Transient: the reply could not be read: OSError: cut", [], "g1", 0.25),
+       ("Transient: the reply could not be read: OSError: cut", [], "g1", 0.25),
+       ("Transient: HTTP 500: ", 500), ("Transient: HTTP 500: ", 500)])
+class Collision:
+    """A key of an error's own dictionary with the hash of "__notes__", whose own __eq__ raises once it is armed (until
+    then it says it is not equal, so the dictionary can be built)."""
+    armed = False
+    def __hash__(self): return hash("__notes__")
+    def __eq__(self, other):
+        if self.armed: raise RuntimeError("a key was compared")
+        return False
+def colliding(error, *notes):
+    """error, with an armed Collision key in its own dictionary and, when notes are given, those notes kept there."""
+    own, key = OWN_DICT.__get__(error), Collision()
+    dict.__setitem__(own, key, 1)
+    if notes: dict.__setitem__(own, "__notes__", list(notes))
+    key.armed = True
+    return error
+def interrupt_kept():
+    """end_under, with ending the child failing, on an interruption with a Collision key in its own dictionary, as it is
+    being raised: whether the interruption itself is what then gets through."""
+    real_end, active = review.end_child, colliding(KeyboardInterrupt())
+    def failing(proc): raise OSError("cannot end")
+    review.end_child = failing
+    try:
+        try:
+            try: raise active
+            except BaseException as raised: review.end_under(None, raised); raise
+        except BaseException as got: return got is active
+    finally: review.end_child = real_end
+check("the notes are found, and given, without comparing any key of the error's own dictionary in its own way: an error"
+      " with a key whose own __eq__ raises keeps its notes and gets the note when it holds notes, and, when it holds"
+      " none, gets none, with nothing raised; a read's error with such a key still becomes the cut with its ID and its"
+      " cost; and an interruption with such a key is still the one that gets through (#5648 A2 of GPT-6.1 Terra, its"
+      " own probes)",
+      [said(lambda: noted_both(colliding(OSError("cut"), "a"), "new")), said(lambda: noted_both(colliding(OSError("cut")), "new")),
+       said(lambda: cut_of([b'data: {"id":"g1","usage":{"cost":0.25}}\n\ndata: {', colliding(OSError("cut"))])),
+       said(interrupt_kept)],
+      [["a", "new"], [], ("Transient: the reply could not be read: OSError: cut", [], "g1", 0.25), True])
+class SaysException(KeyboardInterrupt):
+    """An interruption that says, by its __class__, that it is an ordinary error (an Exception)."""
+    @property
+    def __class__(self): return Exception
+class AskedInterrupt(KeyboardInterrupt):
+    """An interruption that raises an ordinary error when asked what it is (its __class__)."""
+    @property
+    def __class__(self): raise RuntimeError("asked what the interruption is")
+def interrupted_ending(kind):
+    """end_under on an interruption of kind, with ending the child interrupted: what it raised, if anything, and the notes
+    on the interruption then."""
+    real_end, active = review.end_child, kind()
+    def interrupted(proc): raise KeyboardInterrupt
+    review.end_child = interrupted
+    try: return said(lambda: review.end_under(None, active)), review.text_notes(active)
+    finally: review.end_child = real_end
+check("end_under tells an interruption in hand from an ordinary error by its type, never by a __class__ it overrides: an"
+      " interruption that says it is an Exception, or raises when asked, is still the one in hand, with the"
+      " interruption of the ending in a note on it (#5648 A3 of Gemini 4 Neon)",
+      [interrupted_ending(SaysException), interrupted_ending(AskedInterrupt)],
+      [(None, ["the ending of the call's child was interrupted (KeyboardInterrupt: )"])] * 2)
 class CopyNotesTransient(review.Transient):
     """A Transient that keeps its notes its own way: add_note keeps them, and __notes__ gives a copy of them."""
     def __init__(self, *a): super().__init__(*a); self.kept = []

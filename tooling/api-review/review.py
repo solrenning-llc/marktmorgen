@@ -998,8 +998,9 @@ def parse_stream(reply):
         # each failure of the ending at the call's end (Call.go_late, open_call), with its step, goes with the error
         # the reading ends with, whatever it is, a cut after a late [DONE] too (#5624 N4, #5626 N5 of GPT-6.1 Terra);
         # only a Call's are read, so a reply of another kind with a field of that name never takes the error's place
-        # (#5626 N11 of GPT-6.1 Terra)
-        if isinstance(reply, Call):
+        # (#5626 N11 of GPT-6.1 Terra); a Call is told by the reply's type, never by a __class__ it overrides, which
+        # could raise or say Call (#5648 A1 of GPT-6.1 Terra and Gemini 4 Neon)
+        if issubclass(type(reply), Call):
             for note in late_notes(reply.failures): noted(e, note)
         raise
     finally:
@@ -1800,12 +1801,13 @@ def end_under(proc, active):
     A3 of GPT-6.1 Terra and Gemini 4 Neon): an ordinary error while ending is said in a note on active, never raised in
     its place (whoever holds the child in own ends it once more); an interruption (KeyboardInterrupt, SystemExit) while
     ending is raised in place of an ordinary error, with it as its context, so it reaches the caller as an interruption,
-    and is said in a note on an interruption already raised. A note already on active is not given again (noted)."""
+    and is said in a note on an interruption already raised. Which of the two active is, is read from its type, never
+    from a __class__ it overrides (#5648 A3 of Gemini 4 Neon). A note already on active is not given again (noted)."""
     try: end_child(proc)
     except Exception as e:
         noted(active, f"{UNENDED} ({told(e)})")
     except BaseException as e:
-        if isinstance(active, Exception): raise
+        if issubclass(type(active), Exception): raise
         noted(active, f"the ending of the call's child was interrupted ({told(e)})")
 
 
@@ -1829,9 +1831,25 @@ def kept_notes(error):
     __dict__, an add_note nor a __class__ it overrides, and reading them can neither raise in place of the error, nor
     change it, nor lose a note it kept (#5647 A1 of GPT-6.1 Terra and Gemini 4 Neon, A3, A5 and A6 of GPT-6.1 Terra).
     None when it keeps none, and when error is not an exception, by its type. Notes that an error shows only through a
-    __notes__ of its own class are not read: noted never gives a note there, so no note given here is missed."""
+    __notes__ of its own class are not read: noted never gives a note there, so no note given here is missed. The notes
+    are found by going through the dictionary's items, with dict's own items, and taking the one whose key is plain
+    text, by its type, equal to "__notes__", so no key there is ever compared in its own way: a key whose own __eq__
+    raises never raises in place of the error (#5648 A2 of GPT-6.1 Terra)."""
     if not issubclass(type(error), BaseException): return None
-    return dict.get(ERROR_DICT.__get__(error), "__notes__")
+    notes = own_notes(ERROR_DICT.__get__(error))
+    return None if notes is NO_NOTES else notes
+
+
+NO_NOTES = object()   # what own_notes gives for a dictionary that holds no notes, told from notes set to None
+
+
+def own_notes(own):
+    """The notes in own, an error's own dictionary, or NO_NOTES when it holds none: the value whose key is plain text, by
+    its type, equal to "__notes__", found going through own's items with dict's own items, so no key is compared in its
+    own way."""
+    for key, value in dict.items(own):
+        if type(key) is str and key == "__notes__": return value
+    return NO_NOTES
 
 
 def noted(error, note):
@@ -1850,12 +1868,17 @@ def noted(error, note):
     of the error, never changes anything else on it, and always leaves the note where text_notes reads it (#5647 A1 of
     GPT-6.1 Terra and Gemini 4 Neon, A3, A5 and A6 of GPT-6.1 Terra). An error whose notes there are set to something
     that is not a list, by its type, which add_note would refuse with a TypeError, is left as it is (#5636 N11 of
-    GPT-6.1 Terra), and so is one that is not an exception."""
+    GPT-6.1 Terra), and so is one that is not an exception. The notes there are found without comparing any key
+    (own_notes); when there are none, they are set only when every key there is plain text, by its type, since setting
+    a key compares it with the keys there: an error with a key of another type keeps no note, and nothing raises in
+    its place (#5648 A2 of GPT-6.1 Terra)."""
     if not (issubclass(type(note), str) and issubclass(type(error), BaseException)): return
     note = note_text(note)
     own = ERROR_DICT.__get__(error)
-    if not dict.__contains__(own, "__notes__"): dict.__setitem__(own, "__notes__", [Written(note)]); return
-    notes = dict.__getitem__(own, "__notes__")
+    notes = own_notes(own)
+    if notes is NO_NOTES:
+        if all(type(key) is str for key in dict.__iter__(own)): dict.__setitem__(own, "__notes__", [Written(note)])
+        return
     if issubclass(type(notes), list) and not any(issubclass(type(n), str) and note_text(n) == note for n in plain_notes(notes)):
         list.append(notes, Written(note))
 
@@ -2194,8 +2217,9 @@ def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
              else Transient(safe_text(f"HTTP {reply.status}: {detail[:200]}{note}")))
     error.status = reply.status   # the API's own answer, before any reply was streamed
     error.partial = error_trace(got, whole)
-    # a failure of the ending at the call's end goes with the status's error too (#5626 N10 of GPT-6.1 Terra)
-    if isinstance(reply, Call):
+    # a failure of the ending at the call's end goes with the status's error too (#5626 N10 of GPT-6.1 Terra); a Call
+    # is told by the reply's type, never by a __class__ it overrides (#5648 A1 of GPT-6.1 Terra and Gemini 4 Neon)
+    if issubclass(type(reply), Call):
         for note in late_notes(reply.failures): noted(error, note)
     # and so do the notes of a failed read of the body, such as a failure to end the child as it failed (end_under)
     # (#5636 achado 1 of Gemini 4 Neon)
@@ -2423,8 +2447,9 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # (#5645 LEVE 2 of GPT-6.1 Terra)
             escaping = e
             if added:
-                # writing the error's notes may itself fail (notes read through a property that raises): the record
-                # then says the error alone, so the error is still raised as it was (#5645 N4 of GPT-6.1 Terra)
+                # writing the error and its notes runs no code of the error's class (told, text_notes); should it
+                # still fail (a MemoryError), the record says the error alone, so the error is still raised as it was
+                # (#5645 N4 of GPT-6.1 Terra, #5648 A4 of Gemini 4 Neon)
                 try: attempts[-1]["outcome"] = error_outcome(e)
                 except Exception: attempts[-1]["outcome"] = safe_text(told(e))
             raise

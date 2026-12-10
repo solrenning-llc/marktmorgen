@@ -3497,10 +3497,13 @@ check("a body refused before it is sent leaves nothing in the run, not even the 
       [drive([TURN, one()], max_turns=1, build=lambda notice, tools: {**body_for(notice, tools), **({"n": 2} if notice else {})}),
        drive([TURN, one()], build=lambda notice, tools: json.dumps(body_for(notice, tools)))],
       [(["ValueError: the body asks for what the bound does not count: n"], None), (["ValueError: the body is not a JSON object"], None)])
-check("a new attempt of the same call, after a failure or an empty reply, is the same turn: it counts in the spending, at"
-      " its bound when its cost is unknown, and not in the turns, as in the program measured (#5620 A2)",
-      [drive([TURN, one(None, None, None), one(None, None, None), one(), TURN, one()], max_turns=2)],
-      [([(False, True)] * 3 + [(True, True)], "turns")])
+check("a new attempt of the same call, after a failure or an empty reply, counts as a call of the turn cap: the notice goes"
+      " with the last call the cap allows, also when it is a new attempt in the first turn, and after it only one turn more,"
+      " with no tools (RA (c), #5620 A2 of GPT-6.1 Terra)",
+      [drive([TURN, one(None, None, None), one(None, None, None), one(), TURN], max_turns=3),
+       drive([TURN, one(None, None, None), one(), ("turn", 0, False), one()], max_turns=2)],
+      [([(False, True), (False, True), (True, True), "ValueError: after the limit notice only one turn more may come, with no tools"], "turns"),
+       ([(False, True), (True, True), (True, False)], "turns")])
 def sent_bytes():
     """One turn of call_model on a local server, with a RunCheck as its next_body, whose request has a text outside ASCII:
     whether the server got exactly the bytes the call was bounded by, and that they are a JSON object, the request."""

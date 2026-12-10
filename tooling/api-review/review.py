@@ -2394,9 +2394,9 @@ NOTICE_SHARE = 0.85   # the share of the cost cap past which the run sends the l
 class RunCheck:
     """The run's point of check (RA (c)), given to call_model as next_body and asked before every attempt, the first
     included: it checks the caps of the run and gives the body to send. A run makes one RunCheck, with its cost cap
-    (budget, dollars), its turn cap (max_turns: turns of the run, each a call that the model
-    answers and the run reads; a new attempt of the same call, after a failure or an empty reply, is the same turn, as
-    in the program measured, and counts in the spending, not in the turns, #5620 A2), the model's dearest prices
+    (budget, dollars), its turn cap (max_turns: calls of the model, a new attempt of the same
+    call, after a failure or an empty reply, included, since RA (c) checks the number of the call before each call,
+    #5620 A2), the model's dearest prices
     (prices_of) and build, the run's own maker of a body: build(notice, tools) gives the request, a dict, with the limit
     notice in it when notice is true and with no tools when tools is false. The request is made into JSON as open_reply
     sends it (json_body), read and bounded as those bytes, and given to call_model as the object read back from them,
@@ -2405,8 +2405,8 @@ class RunCheck:
 
     Before each attempt it checks every attempt so far against its call's max_tokens (over_cap: Overran stops the run)
     and sums what the run has spent (spent), each attempt at its known cost or at its call's bound, never at zero. The
-    limit notice goes from the attempt at which the spending has passed NOTICE_SHARE of budget, or from the first attempt
-    of the last turn the turn cap allows, and stays in every body after it. After the notice, one turn more may come,
+    limit notice goes from the attempt at which the spending has passed NOTICE_SHARE of budget, or from the last call the turn
+    cap allows, and stays in every body after it. After the notice, one turn more may come,
     with no tools: for a reply to the notice that still calls a tool. These two caps are the notice's triggers, not a
     stop: a call's cost is known only after it, so a call can pass the cost cap, and the call with no tools can pass both;
     the hard stop of spending is the key's own limit, set by the owner (RA (c)). It bounds each call before it is sent
@@ -2450,7 +2450,8 @@ class RunCheck:
         notice = self.notice
         if notice is None:
             if spending > NOTICE_SHARE * self.budget: notice = "cost"
-            elif self.turn >= self.max_turns: notice = "turns"
+            # the call about to be sent is call number len(self.bounds) + 1, new attempts included (RA (c), #5620 A2)
+            elif len(self.bounds) + 1 >= self.max_turns: notice = "turns"
         # the request as open_reply sends it (json_body), so the bound is of exactly the bytes sent (#5620 A1)
         sent = json_body(self.build(notice is not None, self.tools), call_end(None)).decode("ascii")
         cap, bound = text_body(sent), call_most(sent, self.carried, self.dearest)

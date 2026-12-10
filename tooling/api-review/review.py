@@ -14,7 +14,8 @@ and handles the reply's status; call_model makes one turn of a review, with a po
 checks its caps (next_body), each attempt in the record with its cost, or with its cost unknown; prices_of, call_most,
 carried_most and spent count what a run spends, from the model's published prices, an attempt whose cost is unknown at
 the most its call could cost; RunCheck is the run's point of check before each attempt: it checks each attempt against
-its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6). The run of
+its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6);
+fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of. The run of
 one reviewer (its loop of turns, the sending of the limit notice, the tools tied to the model and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
@@ -2346,6 +2347,122 @@ def prices_of(listing, tags):
                "output": max(max(t["completion"], kind(t, "internal_reasoning", "completion")) for t in tiers),
                "request": max(t.get("request", 0.0) for t in tiers), "model": model, "order": tuple(tags)}
     return cheapest, dearest
+
+
+class Given(list):
+    """The list of one call's own children, each also given, as it is added, to another list (own), when there is one."""
+    def __init__(self, own): super().__init__(); self.own = own
+    def append(self, proc):
+        super().append(proc)
+        if self.own is not None: self.own.append(proc)
+
+
+LISTING_URL = "https://openrouter.ai/api/v1/models/{}/endpoints"   # the model's published endpoints and prices, public
+MAX_LISTING_BYTES = 1 << 20     # one listing, read whole: today's are about 8,200 bytes
+MODEL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*\Z")   # a model's name, with no variant (":")
+ENDING_PASSES = 10      # passes of a fetch's ending cut by an interruption before it stops (#5624 A7)
+
+
+def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL):
+    """The OpenRouter listing of the model's endpoints, read as JSON, for prices_of: a GET of url, with the model's name
+    in it, sent with open_call, in its child, within the call's end, with no key (the listing is public). The name must
+    be a model's name with no variant, lower case, its owner and its model, so the address holds nothing else; one that
+    is not is refused (PriceError) before anything is sent. A status other than 200 is an error, Permanent or
+    Transient as for a reply (permanent), with the status. The body is read whole (the child's own end, with code 0)
+    and refused (PriceError) when it passes MAX_LISTING_BYTES, is not UTF-8, is not a JSON object read with each name
+    given once at any depth (unique_names) and no NaN or Infinity, or is the listing of another model (data.id). A
+    number with a fraction or an exponent that no float holds exactly is kept as an Inexact (exact_float), never read as
+    another number, so a discount such as 1e-400 is not read as zero and prices_of refuses it (#5622 A2 of GPT-6.1
+    Terra). The child is ended on every way out of the fetch, an interruption right after open_call returned too, whether
+    or not own is given (#5622 A1 of GPT-6.1 Terra and Gemini 4 Neon); own, a list, also gets it, as from open_call, but
+    the fetch ends only its own child, never one that another fetch sharing own started (#5622 A4). A child that cannot
+    be ended, tried twice, raises ChildLeft, which says what had ended the fetch, such as its HTTP status (#5622 A5).
+    An interruption (KeyboardInterrupt, SystemExit), of the fetch or of the ending, is never turned into ChildLeft: the
+    ending is still tried twice, the interruption goes on once it is done, and a child that could not be ended is said
+    in a note on it (#5622 N5 and N7 of GPT-6.1 Terra). All of the ending is in one try, its state kept outside it, so
+    an interruption anywhere in it, before its first try too, is kept, and the ending goes on where it was (#5624 A1 of
+    GPT-6.1 Terra); what is raised is worked out again on every pass, each note is given once, and an interruption that
+    is not the one raised is said in a note, one that came once that was worked out too (#5624 N1 and N3). An error
+    raised inside open_call or a reply's read1 stays the one raised when ending the child there fails (end_under,
+    #5624 A2 and A3). Each error is written in a note with told, so writing it never raises, and the ending stops after
+    ENDING_PASSES passes each cut by an interruption, raising the fetch's own interruption, or else the first that cut
+    the ending, with a note that the child may still run,
+    so it never goes round forever (#5624 A7 of GPT-6.1 Terra). A listing read here proves only what the listing says at that moment: prices_of
+    reads it."""
+    if not (isinstance(model, str) and MODEL_NAME.match(model)): raise PriceError("the model's name is not an owner and a model, lower case, with no variant")
+    # this fetch's own child, also given to own as soon as it starts; only it is ended here, never a child another
+    # fetch sharing own started (#5622 A4)
+    mine = Given(own)
+    got, error = bytearray(), None
+    # the ending's state, set before the fetch, so that the ending, below, starts inside its own try (#5624 A1 of
+    # GPT-6.1 Terra): the child being ended (at) and its failed tries, the interruption kept (late), the children not
+    # ended (unended, by their place in mine) with the last error of each, and what is raised (stop, left)
+    at, tries, last, late, unended, stop, left, passes = 0, 0, None, None, {}, None, None, 0
+    try:
+        reply = open_call(url.format(model), {"Accept": "application/json"}, b"", end=end, proxies=proxies, own=mine, method="GET")
+        if reply.status != 200:
+            raise (Permanent if permanent(reply.status) else Transient)(f"HTTP {reply.status} for the listing of {model}")
+        while chunk := reply.read1(READ_BYTES):
+            got += chunk
+            if len(got) > MAX_LISTING_BYTES: raise PriceError(f"the listing passes {MAX_LISTING_BYTES} bytes")
+    except BaseException as e:
+        error = e
+        raise
+    finally:
+        # the child is ended on every way out, an interruption right after open_call returned too (#5622 A1); one that
+        # cannot be ended, tried twice, is said, with what had ended the fetch (#5622 A5). An interruption, of the fetch
+        # or of the ending, stays an interruption, never an ordinary error: the ending is still tried twice, and its
+        # failure is said in a note (#5622 N5 and N7 of GPT-6.1 Terra). All of the ending is in one try, its state kept
+        # outside it: an interruption anywhere in it, before the first try too, is kept and the ending goes on where it
+        # was, so it is raised only once the child is ended, or its failure said (#5624 A1 of GPT-6.1 Terra)
+        while True:
+            try:
+                # the passes are counted, so an ending cut on every pass stops (#5624 A7 of GPT-6.1 Terra): the
+                # interruption goes on (the fetch's own, or else the first that cut the ending), saying, once, that
+                # the child may still run
+                passes += 1
+                if passes > ENDING_PASSES:
+                    stop, left = error if error is not None and not isinstance(error, Exception) else late, None
+                    cut = f"the ending of the listing's child was cut on each of its {ENDING_PASSES} passes and stopped; the child may still run"
+                    if cut not in getattr(stop, "__notes__", ()): stop.add_note(cut)
+                    break
+                # each step is safe to do again, should an interruption come before the next one is kept
+                while at < len(mine):
+                    if tries == 2:
+                        unended[at] = last
+                        at, tries = at + 1, 0
+                        continue
+                    try: end_child(mine[at])
+                    except BaseException as e:
+                        last, tries = e, tries + 1
+                        if late is None and not isinstance(e, Exception): late = e
+                        continue
+                    at, tries = at + 1, 0
+                # what is raised is worked out again on every pass, so an interruption that comes while it is, or once
+                # it was, is still kept and said (#5624 N3 of GPT-6.1 Terra); each note is given once, even when an
+                # interruption comes as it is given and the pass is done again (#5624 N1 of Gemini 4 Neon)
+                stop = error if error is not None and not isinstance(error, Exception) else late
+                failed = unended[min(unended)] if unended else None
+                left = None
+                if failed is not None:
+                    said = f"the listing's child could not be ended ({told(failed)})"
+                    if stop is None:
+                        left = ChildLeft(said + (f", after {told(error)}" if error is not None else ""))
+                        left.__cause__ = failed
+                    elif said not in getattr(stop, "__notes__", ()): stop.add_note(said)
+                if stop is not None and late is not None and late is not stop:
+                    again = f"another interruption came while the listing's child was being ended ({told(late)})"
+                    if again not in getattr(stop, "__notes__", ()): stop.add_note(again)
+                break
+            except BaseException as e:
+                if late is None: late = e
+        if passes > ENDING_PASSES or stop is not None and (unended or stop is not error): raise stop
+        if left is not None: raise left
+    try: listing = json.loads(bytes(got).decode("utf-8"), parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
+    except (ValueError, RecursionError) as e: raise PriceError(f"the listing is not JSON as read here: {str(e)[:200]}") from None
+    data = listing.get("data") if isinstance(listing, dict) else None
+    if not (isinstance(data, dict) and data.get("id") == model): raise PriceError("the listing is not that of the model asked for")
+    return listing
 
 
 BODY_KEYS = {"model", "messages", "stream", "provider", "usage", "reasoning", "max_tokens", "tools", "tool_choice"}

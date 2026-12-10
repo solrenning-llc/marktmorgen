@@ -3616,7 +3616,7 @@ check("an attempt keeps the most output and reasoning tokens any event said, als
       [(OVER.format(500), [(500, None)], 1, 1), (OVER.format(500), [(500, 450)], 1, 1), (OVER.format(500), [(500, None)], 1, 1),
        (OVER.format(500), [(500, 7)], 1, 1)])
 check("a count that no float holds exactly is read as the least float at or above it, so it passes a whole max_tokens"
-      " exactly when the number does (#5618, #5617 A3); a count that is not a number is not read",
+      " that a float holds exactly when the number does (#5618, #5617 A3); a count that is not a number is not read",
       [review.said_value(review.exact_float(x)) for x in ("100.00000000000000001", "99.999999999999999999", "1e400", "-1e400", "100.5", "1e2")]
       + [review.said_value(v) for v in (True, "5", None, 7, review.Twice("completion_tokens"))]
       + [run_turn([sse_ok(b'data: {"id":"g4","usage":{"completion_tokens":100.00000000000000001,"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'), TEXT_COST])[0]],
@@ -3681,6 +3681,30 @@ def opened_get():
 check("open_call with method \"GET\" and an empty body has its child send a GET with no body, and its reply is read"
       " through read1, the child ending with code 0 (#5623 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
       opened_get(), (200, b"GET / HTTP/1.1", False, True, b"{}", 0))
+HUGE = b"1e9999999999999999999"
+def said_or_error(text):
+    """said_value of the JSON number text as exact_float reads it, or the type of what it raised."""
+    try: return review.said_value(review.exact_float(text))
+    except BaseException as e: return type(e).__name__
+def huge_turn(answer):
+    """A turn of call_model with a RunCheck, on answer then a reply: what stopped it (any error, by its type), and the
+    output count, the status and the cost seen of each attempt recorded."""
+    url, got = serve_many([answer, TEXT_COST])
+    run = review.RunCheck(20.0, 45, DEAR, lambda notice, tools: {"model": "m", "stream": True, "max_tokens": 100, "messages": [], "provider": KEPT})
+    run.start_turn(0)
+    attempts = []
+    try: review.call_model(run, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); run.check(attempts); out = "reply"
+    except BaseException as e: out = type(e).__name__
+    time_.sleep(0.2)
+    return out, [(a["output"], a["status"], a["cost_seen"]) for a in attempts]
+check("a count whose exponent decimal cannot hold is read as a float at or above it, never raising: past the largest"
+      " float, infinite; below the least, the largest negative float; a tiny one, the least float above zero; a zero,"
+      " zero; and a turn whose stream or refusal says such a count stops the run as one over its max_tokens, the"
+      " attempt in the record with its status and its cost seen (#5628 achado of GPT-6.1 Terra and Gemini 4 Neon)",
+      [said_or_error(x) for x in (HUGE.decode(), "-" + HUGE.decode(), "1e-9999999999999999999", "0e9999999999999999999")]
+      + [huge_turn(sse_ok(b'data: {"id":"g5","usage":{"completion_tokens":' + HUGE + b',"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n')),
+         huge_turn(sends(status(503, b"Busy", b'{"error":{"code":503},"usage":{"completion_tokens":' + HUGE + b',"cost":0.05}}')))],
+      [float("inf"), -sys.float_info.max, 5e-324, 0.0, ("Overran", [(float("inf"), None, 0.05)]), ("Overran", [(float("inf"), 503, 0.05)])])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

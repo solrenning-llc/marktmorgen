@@ -1241,11 +1241,11 @@ def read_stream(reply, r):
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
-        """One event's object, read into r: its ID and its cost alone after a failure (first) or an error event
-        (failed), otherwise all of it. The first error event is read whole, even after a failure, so the ID, the cost,
+        """One event's object, read into r: its ID, its cost and the counts of tokens it says (salvage) alone after a
+        failure (first) or an error event (failed), otherwise all of it. The first error event is read whole, even after a failure, so the ID, the cost,
         the model, the provider or how the reply finished that it brings are kept; a field of it that cannot be read
         never hides its error. It decides, but the reading goes on, every event after it (another error event too) read
-        for its ID and cost alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
+        for its ID, its cost and its counts of tokens alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
         ends. quiet: a failure of its fields is not kept (the reading ends for another reason, which decides)."""
         nonlocal first, failed
         r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
@@ -1281,7 +1281,7 @@ def read_stream(reply, r):
 
     def spoil(e):
         """An event that cannot be read (a line that is not UTF-8, data over the cap): what was gathered of it before is
-        read for its ID and its cost alone, and its error, if it sends one, is not raised (the event is broken, and its
+        read for its ID, its cost and its counts of tokens alone, and its error, if it sends one, is not raised (the event is broken, and its
         failure decides); the rest of it, up to its empty line, [DONE] included, is never read, and the next event is."""
         nonlocal first, spoiled
         data = gathered()
@@ -1377,8 +1377,8 @@ def read_stream(reply, r):
 
 
 def salvage(d, r, st):
-    """An event after the first failure or an error event: only its ID and its cost are read, so the cost of the call is
-    not lost. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
+    """An event after the first failure or an error event: only its ID, its cost and the counts of tokens it says
+    (said_counts, #5628 achado leve of Gemini 4 Neon) are read, so the cost of the call is not lost. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
     pieces are shut."""
     if pieces_in(d): st["shut"] = True
     for read in (lambda: meta(d, r, st, "id", "gen"), lambda: usage(d, r, st, cost_only=True)):
@@ -1471,13 +1471,28 @@ def said_counts(u, r):
 
 def said_value(v):
     """A count of tokens as a reply said it: a number, a decimal one too, bool aside (said_count); a number that no float
-    holds exactly (Inexact) is read as the least float at or above it, so it is over a whole max_tokens exactly when the
-    number is (#5617 A3, part of #5618); None for anything else."""
+    holds exactly (Inexact) is read as the least float at or above it, so it is over a whole max_tokens that a float
+    holds exactly (any up to 2**53) exactly when the number is, and over a larger one whenever the number is (#5617 A3,
+    part of #5618; #5628 achado mínimo of Gemini 4 Neon); one whose exponent is out of decimal's reach is read as a float
+    above it (above), never raising (#5628 achado of GPT-6.1 Terra and Gemini 4 Neon); None for anything else."""
     if isinstance(v, Inexact):
-        d = decimal.Decimal(v.text)
-        f = float(d)
-        return f if decimal.Decimal(f) >= d else math.nextafter(f, math.inf)
+        try:
+            d = decimal.Decimal(v.text)
+            f = float(d)
+            return f if decimal.Decimal(f) >= d else math.nextafter(f, math.inf)
+        except decimal.DecimalException: return above(v.text)
     return v if said_count(v) else None
+
+
+def above(text):
+    """A float at or above the JSON number text, whose exponent decimal cannot hold: an infinite one past the largest
+    float, the largest negative float below the least one, zero for a zero, and otherwise the float next above the
+    nearest, so a count read from it is never below what it says."""
+    f = float(text)
+    if f == -math.inf: return -sys.float_info.max
+    if f == math.inf: return f
+    if not re.search(r"[1-9]", re.split(r"[eE]", text)[0]): return 0.0
+    return math.nextafter(f, math.inf)
 
 
 def choices(d, r, st):
@@ -1995,7 +2010,8 @@ def open_reply(body, end=None, url=API_URL, proxies=None, own=None):
 
 
 def error_trace(body, whole):
-    """What an error's own body says of the model, as a reply's partial: its generation ID and its cost (salvage), and
+    """What an error's own body says of the model, as a reply's partial: its generation ID, its cost and the counts of
+    tokens it says (salvage), and
     whether the call may have reached the model (reached). The ID and the cost are read only from a body read whole, all
     UTF-8 (a byte order mark that may begin it dropped, as json.loads drops it), that is one JSON object, each of whose
     names, at any depth, is given once (unique_names); the cost is the usage's (usage.cost), as in a reply: what the body

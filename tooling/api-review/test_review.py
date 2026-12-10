@@ -3782,8 +3782,8 @@ check("a child the fetch cannot end, tried twice, is said (ChildLeft), with what
         " of openai/gpt-6.1-terra", 2), ("Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra", 2),
        ("Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra", 1)])
 def listing_stopped(interrupt_fetch, end_fails):
-    """fetch_listing of a listing answered 404, interrupted right after open_call returned when interrupt_fetch, with
-    end_child raising, at each of its calls, the next error of end_fails (then ending the child): what the fetch raised,
+    """fetch_listing of a listing answered 404, interrupted right after open_call returned when interrupt_fetch (by it,
+    when it is an interruption, or else by a new KeyboardInterrupt), with end_child raising, at each of its calls, the next error of end_fails (then ending the child): what the fetch raised,
     the notes on it, whether the child has ended, and how many times end_child was called. A child left running is
     ended here."""
     url, _ = serve(sends(status(404, b"Not Found")))
@@ -3792,7 +3792,9 @@ def listing_stopped(interrupt_fetch, end_fails):
         calls.append(proc)
         if len(calls) <= len(end_fails): raise end_fails[len(calls) - 1]
         real_end(proc)
-    def interrupted(*a, **k): real_open(*a, **k); raise KeyboardInterrupt
+    def interrupted(*a, **k):
+        real_open(*a, **k)
+        raise interrupt_fetch if isinstance(interrupt_fetch, BaseException) else KeyboardInterrupt
     review.end_child = failing
     if interrupt_fetch: review.open_call = interrupted
     try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints"); out, notes = "read", []
@@ -4057,11 +4059,14 @@ check("an interruption whose own message cannot be written is said in the fetch'
       " never raises and the ending never goes round again for it (#5624 A7 of GPT-6.1 Terra)", mute_ending(),
       ("SystemExit", [LEFT.format(MUTE), f"another interruption came while the listing's child was being ended (number 1 to come: {MUTE})",
                       f"another interruption came while the listing's child was being ended (number 2 to come: {MUTE})"]))
+NOTES_CUT = ("what was to be said of the ending of the listing's child, and of the interruptions that came during it, was"
+             " cut on each of its 20 passes")
 def always_cut(most=500):
     """fetch_listing of a listing answered 404, end_child always failing, and told, which the ending calls on every pass
     to write that failure as a note, raising a KeyboardInterrupt each time, at most most times (then writing it): what
-    the fetch raised, whether its notes say once, with no told, that what was to be said was cut on every pass and the
-    child may still run, and whether it stopped within twice ENDING_PASSES passes. The child is ended here."""
+    the fetch raised, whether its notes are only the fixed one, written with no told, that what was to be said was cut
+    on every pass and the child may still run, and whether it stopped within twice ENDING_PASSES passes. The child is
+    ended here."""
     url, _ = serve(sends(status(404, b"Not Found")))
     real_end, real_told, raised = review.end_child, review.told, [0]
     def failing(proc): raise OSError("cannot end")
@@ -4073,12 +4078,10 @@ def always_cut(most=500):
     except BaseException as e: out, notes = type(e).__name__, list(getattr(e, "__notes__", []))
     finally: review.end_child, review.told = real_end, real_told
     real_end(children[-1])
-    cut = (f"what was to be said of the ending of the listing's child was cut on each of its {2 * review.ENDING_PASSES}"
-           " passes; the child may still run")
-    return out, notes == [cut], raised[0] <= 2 * review.ENDING_PASSES
+    return out, notes == [NOTES_CUT + "; the child may still run"], raised[0] <= 2 * review.ENDING_PASSES
 check("an ending whose notes are cut by an interruption on every pass stops after twice ENDING_PASSES passes, never going"
-      " round forever: the interruption goes on, saying once, with no told, that the child may still run (#5624 A7 of"
-      " GPT-6.1 Terra, #5627)", always_cut(), ("KeyboardInterrupt", True, True))
+      " round forever: the interruption goes on, with a fixed note, written with no told, that what was to be said was"
+      " cut and the child may still run (#5624 A7 of GPT-6.1 Terra, #5627)", always_cut(), ("KeyboardInterrupt", True, True))
 def alike_interruptions():
     """listing_stopped, the fetch interrupted, with end_child raising SystemExit(3) on both its tries: the fetch's own
     interruption goes on, and the two alike interruptions are said each in a note of its own (#5627 achado 1 of GPT-6.1
@@ -4089,6 +4092,14 @@ check("two interruptions alike that come while the fetch's child is being ended 
       ("KeyboardInterrupt: ", [LEFT.format("SystemExit: 3"),
                                "another interruption came while the listing's child was being ended (number 1 to come: SystemExit: 3)",
                                "another interruption came while the listing's child was being ended (number 2 to come: SystemExit: 3)"], False, 2))
+ONCE_MORE, OWN = SystemExit(3), KeyboardInterrupt("own")
+check("an interruption raised twice while the fetch's child is being ended, the same one, is said at each arrival other"
+      " than its own as the one raised: raised twice in the ending, once more; the fetch's own raised again in it, at that"
+      " arrival (#5627 A1 of GPT-6.1 Terra, kept open in its conferences)",
+      [listing_stopped(False, [ONCE_MORE, ONCE_MORE]), listing_stopped(OWN, [OWN])],
+      [("SystemExit: 3", [LEFT.format("SystemExit: 3"),
+                          "another interruption came while the listing's child was being ended (number 2 to come: SystemExit: 3)"], False, 2),
+       ("KeyboardInterrupt: own", ["another interruption came while the listing's child was being ended (number 1 to come: KeyboardInterrupt: own)"], True, 2)])
 def two_interruptions():
     """fetch_listing of a listing answered 404 whose child's ending is cut first by KeyboardInterrupt and then by
     SystemExit(3), so the child is not ended: what the fetch raised and its notes. The child is ended here."""
@@ -4107,58 +4118,58 @@ check("every interruption that comes while the fetch's child is being ended, not
       " interruption raised (#5627 achado 1 of GPT-6.1 Terra)", two_interruptions(),
       ("KeyboardInterrupt", [LEFT.format("SystemExit: 3"), "another interruption came while the listing's child was being ended (number 2 to come: SystemExit: 3)"]))
 class Sticky(KeyboardInterrupt):
-    """An interruption to which giving a note is itself cut by another interruption, its first 50 times."""
+    """An interruption to which giving a note with add_note is itself cut by another interruption, its first 50 times."""
     gave = [0]
     def add_note(self, note):
         self.gave[0] += 1
         if self.gave[0] <= 50: raise KeyboardInterrupt("cut as the note is given")
         super().add_note(note)
 def cut_at_the_note():
-    """always_cut, with told raising a Sticky each time: what the fetch raised and its message, and how many times a
-    note was given to a Sticky: once, the last note, given out of the passes, and never again in a pass. The child is
-    ended here."""
+    """always_cut, with told raising a Sticky each time: what the fetch raised and its message, its notes, and how many
+    times add_note was called on a Sticky. The child is ended here."""
     url, _ = serve(sends(status(404, b"Not Found")))
     real_end, real_told = review.end_child, review.told
     def failing(proc): raise OSError("cannot end")
     def cutting(e): raise Sticky()
     review.end_child, review.told, Sticky.gave[0] = failing, cutting, 0
-    try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints"); out = "read"
-    except BaseException as e: out = f"{type(e).__name__}: {e}"
+    try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints"); out, notes = "read", []
+    except BaseException as e: out, notes = f"{type(e).__name__}: {e}", list(getattr(e, "__notes__", []))
     finally: review.end_child, review.told = real_end, real_told
     real_end(children[-1])
-    return out, Sticky.gave[0]
-check("once all its passes are spent, the ending stops out of its own try: an interruption while it gives its last note"
-      " goes on, and never brings the ending round again (#5627 achado of Gemini 4 Neon, achado 2 of GPT-6.1 Terra)",
-      cut_at_the_note(), ("KeyboardInterrupt: cut as the note is given", 1))
+    return out, notes, Sticky.gave[0]
+check("once all its passes are spent, the ending stops out of its own try and gives what is raised its notes with no"
+      " call, so nothing can come in their place: the first interruption goes on with the fixed note, though giving a note"
+      " to it with add_note would be cut, and the ending never goes round again (#5627 achado of Gemini 4 Neon, achado 2"
+      " of GPT-6.1 Terra, A3 of GPT-6.1 Terra, kept open in its conferences)",
+      cut_at_the_note(), ("Sticky: ", [NOTES_CUT + "; the child may still run"], 0))
 class Held(KeyboardInterrupt):
-    """An interruption to which giving a note is itself cut by another interruption, its first three times."""
-    gave = [0]
-    def add_note(self, note):
-        Held.gave[0] += 1
-        if Held.gave[0] <= 3: raise KeyboardInterrupt("cut as the note is given")
-        super().add_note(note)
+    """An interruption that cuts the ending of the listing's child."""
 def cut_note_cut():
     """fetch_listing of a listing answered 404 whose ending is cut on each of its ENDING_PASSES passes (the length of its
-    list of children raising a new Held each time), and the note of that cut, given to the first Held, cut its first
-    three times: what the fetch raised, whether it is that first Held, whether its first note says the cut, how many of
-    its notes say another interruption, and how many of those are the cuts of the note. The child is ended here."""
+    list of children raising a new Held each time), and the notes then written cut their first three times (told raising
+    a KeyboardInterrupt): what the fetch raised, whether it is that first Held, whether its first note says the cut, how
+    many of its notes say another interruption, and how many of those are the cuts of the notes. The child is ended
+    here."""
     url, _ = serve(sends(status(404, b"Not Found")))
-    raised, Held.gave[0] = [], 0
+    raised, real_told, cuts = [], review.told, [0]
     def cut_len(self):
         e = Held(); raised.append(e); raise e
-    review.Given.__len__ = cut_len
+    def cutting(e, *a):
+        if cuts[0] < 3: cuts[0] += 1; raise KeyboardInterrupt("cut as the notes are written")
+        return real_told(e, *a)
+    review.Given.__len__, review.told = cut_len, cutting
     try: review.fetch_listing("openai/gpt-6.1-terra", proxies={}, url=url + "{}/endpoints"); out = None
     except BaseException as e: out = e
-    finally: del review.Given.__len__
+    finally: del review.Given.__len__; review.told = real_told
     review.end_child(children[-1])
     notes = list(getattr(out, "__notes__", []))
     cut = f"the ending of the listing's child was cut on each of its {review.ENDING_PASSES} passes and stopped; the child may still run"
     again = [n for n in notes if n.startswith("another interruption came while the listing's child was being ended")]
     return (type(out).__name__, bool(raised) and out is raised[0], notes[:1] == [cut], len(again),
-            sum("cut as the note is given" in n for n in again))
-check("an interruption while the ending says it was cut becomes one more interruption said, and the note is given again"
-      " on the passes left: what is raised stays the first interruption, with the note of the cut and every other"
-      " interruption said (#5627 N2 of GPT-6.1 Terra)", cut_note_cut(), ("Held", True, True, 12, 3))
+            sum("cut as the notes are written" in n for n in again))
+check("an interruption while the notes are written, the ending's having been cut, becomes one more interruption said,"
+      " and the notes are written again on the passes left: what is raised stays the first interruption, with the note"
+      " of the cut and every other interruption said (#5627 N2 of GPT-6.1 Terra)", cut_note_cut(), ("Held", True, True, 12, 3))
 check("a number of the listing that no float holds exactly is not read as another number: a discount of 1e-400 is not read"
       " as zero, so prices_of refuses it; a discount of 0 is read (#5622 A2 of GPT-6.1 Terra)",
       [prices_or_error(listing_or_error(json_ok(discounted(d)))[0]) for d in (b"1e-400", b"0")],

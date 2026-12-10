@@ -13,7 +13,9 @@ then); open_reply sends the request to the API through it, its body written as J
 and handles the reply's status; call_model makes one turn of a review, with a point before each attempt where the run
 checks its caps (next_body), each attempt in the record with its cost, or with its cost unknown; prices_of, call_most,
 carried_most and spent count what a run spends, from the model's published prices, an attempt whose cost is unknown at
-the most its call could cost. The run of one reviewer (its loop of turns, the caps it checks and its record) comes in
+the most its call could cost; RunCheck is the run's point of check before each attempt: it checks each attempt against
+its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6). The run of
+one reviewer (its loop of turns, the sending of the limit notice, the tools tied to the model and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
 """
@@ -2086,7 +2088,9 @@ def attempt_of(r, error, price=None):
     one event gives more than once is not read (Twice), so the reply fails and its cost is unknown. An attempt that failed
     may have reached the model, whatever had arrived of it: a refusal (#5608 A1), a cut reply, a call past its end, a
     dropped connection. output and reasoning keep the output and reasoning tokens that had arrived as said, when each is
-    a count of tokens (None otherwise), so the run can check each attempt against its call's max_tokens (RunCheck)."""
+    a count of tokens (None otherwise), so the run can check each attempt against its call's max_tokens (RunCheck):
+    they are those the usage of what was read holds at its end, so a count given after a failure in the stream, or in
+    a refusal's own body, is not read, and a later event's count takes the place of an earlier one (#5618; #5620 A3, A4)."""
     got = r if r is not None else getattr(error, "partial", None) or {}
     usage = got.get("usage") or {}
     od = usage.get("completion_tokens_details")
@@ -2390,9 +2394,13 @@ NOTICE_SHARE = 0.85   # the share of the cost cap past which the run sends the l
 class RunCheck:
     """The run's point of check (RA (c)), given to call_model as next_body and asked before every attempt, the first
     included: it checks the caps of the run and gives the body to send. A run makes one RunCheck, with its cost cap
-    (budget, dollars), its turn cap (max_turns, calls of the model), the model's dearest prices (prices_of) and build,
-    the run's own maker of a body: build(notice, tools) gives the request's JSON as sent, with the limit notice in it when
-    notice is true and with no tools when tools is false. Before each turn the run calls start_turn, with the reasoning
+    (budget, dollars), its turn cap (max_turns: turns of the run, each a call that the model
+    answers and the run reads; a new attempt of the same call, after a failure or an empty reply, is the same turn, as
+    in the program measured, and counts in the spending, not in the turns, #5620 A2), the model's dearest prices
+    (prices_of) and build, the run's own maker of a body: build(notice, tools) gives the request, a dict, with the limit
+    notice in it when notice is true and with no tools when tools is false. The request is made into JSON as open_reply
+    sends it (json_body), read and bounded as those bytes, and given to call_model as the object read back from them,
+    so the bytes sent are exactly the bytes bounded (#5620 A1). Before each turn the run calls start_turn, with the reasoning
     it sends back that the body's bytes do not hold (carried_most).
 
     Before each attempt it checks every attempt so far against its call's max_tokens (over_cap: Overran stops the run)
@@ -2403,7 +2411,8 @@ class RunCheck:
     stop: a call's cost is known only after it, so a call can pass the cost cap, and the call with no tools can pass both;
     the hard stop of spending is the key's own limit, set by the owner (RA (c)). It bounds each call before it is sent
     (call_most, at the dearest prices) and keeps the bounds, one for each attempt, in order; the body is read by
-    text_body, so a body that asks for what the bound does not count is refused before anything is sent. After a turn,
+    text_body, so a body that asks for what the bound does not count is refused before anything is sent, and nothing of
+    it is kept, nor the notice it would have carried (#5620 A5). After a turn,
     the run calls check, which checks the turn's last attempt too and gives what the run has spent, a body given with
     no attempt after it counted at its call's bound."""
 
@@ -2438,13 +2447,17 @@ class RunCheck:
         if self.turn < 1: raise ValueError("no turn was started")
         if len(attempts) != len(self.bounds): raise ValueError(f"{len(attempts)} attempts and {len(self.bounds)} bounds")
         spending = self.check(attempts)
-        if self.notice is None:
-            if spending > NOTICE_SHARE * self.budget: self.notice = "cost"
-            elif self.turn >= self.max_turns: self.notice = "turns"
-        body = self.build(self.notice is not None, self.tools)
-        cap, bound = text_body(body), call_most(body, self.carried, self.dearest)
+        notice = self.notice
+        if notice is None:
+            if spending > NOTICE_SHARE * self.budget: notice = "cost"
+            elif self.turn >= self.max_turns: notice = "turns"
+        # the request as open_reply sends it (json_body), so the bound is of exactly the bytes sent (#5620 A1)
+        sent = json_body(self.build(notice is not None, self.tools), call_end(None)).decode("ascii")
+        cap, bound = text_body(sent), call_most(sent, self.carried, self.dearest)
+        # nothing is kept of a body refused before this point, the notice included (#5620 A5)
+        self.notice = notice
         self.bounds.append(bound); self.caps.append(cap)
-        return body
+        return json.loads(sent)
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

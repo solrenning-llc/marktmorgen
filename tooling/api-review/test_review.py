@@ -3430,10 +3430,10 @@ check("a reply that brings reasoning, as a block or as text, and says it used no
        spent_or_error([{"cost": review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING)}], [0.1])],
       [None, None, 0.0002, 0.0011, None, None, 0.1])
 def body_for(notice, tools):
-    """A run's body: the request, the limit notice after it when notice, and one tool when tools."""
-    return json.dumps({"model": "m", "stream": True, "max_tokens": 100, "provider": KEPT,
-                       "messages": [{"role": "user", "content": "go"}] + ([{"role": "user", "content": "notice"}] if notice else []),
-                       **({"tools": [{"type": "function", "function": {"name": "read_file"}}]} if tools else {})})
+    """A run's request, a dict: the request, the limit notice after it when notice, and one tool when tools."""
+    return {"model": "m", "stream": True, "max_tokens": 100, "provider": KEPT,
+            "messages": [{"role": "user", "content": "go"}] + ([{"role": "user", "content": "notice"}] if notice else []),
+            **({"tools": [{"type": "function", "function": {"name": "read_file"}}]} if tools else {})}
 def drive(steps, budget=20.0, max_turns=45, build=body_for):
     """A RunCheck at DEAR driven by steps: ("turn", carried, tools) starts a turn; ("call", cost, output, reasoning) asks
     it for a body and then records the attempt that call ended with; ("check",) asks for what was spent. What each step
@@ -3444,7 +3444,7 @@ def drive(steps, budget=20.0, max_turns=45, build=body_for):
         try:
             if step[0] == "turn": run.start_turn(step[1], tools=step[2]); continue
             if step[0] == "check": out.append(round(run.check(attempts), 12)); continue
-            sent = json.loads(run(attempts))
+            sent = run(attempts)
             out.append((len(sent["messages"]) == 2, "tools" in sent))
             attempts.append({"cost": step[1], "output": step[2], "reasoning": step[3]})
         except (ValueError, review.Overran) as e:
@@ -3452,7 +3452,7 @@ def drive(steps, budget=20.0, max_turns=45, build=body_for):
     return out, run.notice
 def one(cost=0.0, output=10, reasoning=0): return ("call", cost, output, reasoning)
 TURN = ("turn", 0, True)
-BOUND = review.call_most(body_for(False, True), 0, DEAR)
+BOUND = review.call_most(json.dumps(body_for(False, True)), 0, DEAR)
 check("the run sends the limit notice from the first attempt of the last turn its turn cap allows, and keeps it in every"
       " body after it; before it, no notice (RA (c))",
       [drive([TURN, one(), TURN, one(), TURN, one(), one()], max_turns=3), drive([TURN, one(), TURN, one()], max_turns=3)],
@@ -3486,16 +3486,39 @@ check("a run's caps are a number of dollars above zero and a number of turns abo
       [made_or_error(b, 3, DEAR, body_for) for b in (0, -1.0, float("nan"), float("inf"), True, "1", 1)]
       + [made_or_error(1.0, t, DEAR, body_for) for t in (0, 1.0, True)]
       + [drive([one()]), drive([("turn", -1, True)]), drive([("turn", 1.5, True)]),
-         drive([TURN, one(), ("check",)], build=lambda notice, tools: json.dumps({"model": "m", "max_tokens": 100, "messages": [], "n": 2}))],
+         drive([TURN, one(), ("check",)], build=lambda notice, tools: {"model": "m", "max_tokens": 100, "messages": [], "n": 2})],
       ["ValueError: budget is a number of dollars above zero"] * 6 + ["made"]
       + ["ValueError: max_turns is a number of turns above zero"] * 3
       + [(["ValueError: no turn was started"], None), (["ValueError: carried is a count of tokens"], None),
          (["ValueError: carried is a count of tokens"], None), (["ValueError: the body asks for what the bound does not count: n"], None)])
+check("a body refused before it is sent leaves nothing in the run, not even the limit notice it would have carried, so a"
+      " body refused at the last turn does not keep the run from a turn with tools; a request built as JSON text, which"
+      " open_reply would send as a JSON string, is refused (#5620 A5 and A1)",
+      [drive([TURN, one()], max_turns=1, build=lambda notice, tools: {**body_for(notice, tools), **({"n": 2} if notice else {})}),
+       drive([TURN, one()], build=lambda notice, tools: json.dumps(body_for(notice, tools)))],
+      [(["ValueError: the body asks for what the bound does not count: n"], None), (["ValueError: the body is not a JSON object"], None)])
+check("a new attempt of the same call, after a failure or an empty reply, is the same turn: it counts in the spending, at"
+      " its bound when its cost is unknown, and not in the turns, as in the program measured (#5620 A2)",
+      [drive([TURN, one(None, None, None), one(None, None, None), one(), TURN, one()], max_turns=2)],
+      [([(False, True)] * 3 + [(True, True)], "turns")])
+def sent_bytes():
+    """One turn of call_model on a local server, with a RunCheck as its next_body, whose request has a text outside ASCII:
+    whether the server got exactly the bytes the call was bounded by, and that they are a JSON object, the request."""
+    url, got = serve_many([TEXT_COST])
+    request = {"model": "m", "stream": True, "max_tokens": 100, "messages": [{"role": "user", "content": "ação \u2028 \"x\""}], "provider": KEPT}
+    run = review.RunCheck(20.0, 45, DEAR, lambda notice, tools: request)
+    run.start_turn(0)
+    review.call_model(run, [], PRICE, sleep=lambda s: None, url=url, proxies={})
+    time_.sleep(0.2)
+    body = got[0]
+    return body == json.dumps(request).encode("ascii"), json.loads(body) == request, run.bounds == [review.call_most(body.decode("ascii"), 0, DEAR)]
+check("the request the run builds is sent as one JSON object, exactly the bytes its call was bounded by, never as a JSON"
+      " string of it (#5620 A1, of GPT-6.1 Terra and Gemini 4 Neon)", sent_bytes(), (True, True, True))
 def run_turn(answers, max_tokens=100):
     """One turn of call_model on a local server, with a RunCheck as its next_body: how it ended, the output and reasoning
     tokens each attempt recorded, the bounds, what the run spent, and how many requests the server took."""
     url, got = serve_many(answers)
-    run = review.RunCheck(20.0, 45, DEAR, lambda notice, tools: json.dumps({"model": "m", "stream": True, "max_tokens": max_tokens, "messages": [], "provider": KEPT}))
+    run = review.RunCheck(20.0, 45, DEAR, lambda notice, tools: {"model": "m", "stream": True, "max_tokens": max_tokens, "messages": [], "provider": KEPT})
     run.start_turn(0)
     attempts = []
     try: review.call_model(run, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = round(run.check(attempts), 12)

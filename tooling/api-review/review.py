@@ -2436,9 +2436,10 @@ def carried_most(r, max_tokens, price):
 
 def at_least(x):
     """x, a number, as the least float at or above it: the nearest float, or the next one up when the nearest is below
-    x, and infinite when x is too large for a float (#5634 A2, N2 and N3 of GPT-6.1 Terra)."""
+    x; infinite when x is above every float (#5634 A2, N2 and N3 of GPT-6.1 Terra), and the most negative float when
+    x is below every float, never minus infinity, which is below x (#5644 achado of Gemini 4 Neon)."""
     try: f = float(x)
-    except OverflowError: return math.inf if x > 0 else -math.inf
+    except OverflowError: return math.inf if x > 0 else -sys.float_info.max
     return math.nextafter(f, math.inf) if f < x else f
 
 

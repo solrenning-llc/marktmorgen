@@ -3479,12 +3479,14 @@ check("the run sends the limit notice from the last call its turn cap allows, a 
 check("the run sends the limit notice from the attempt at which its spending has passed 85% of its cost cap, not at 85%"
       " exactly; an attempt whose cost is unknown counts at its call's bound, never at zero, so a retry in the same turn can"
       " bring the notice (RA (c)); costs said as decimals count as the decimals they were written as, so US$0.10 and"
-      " US$0.75 of a US$1 cap are at 85% exactly, with no notice (#5640 A1 of GPT-6.1 Terra)",
+      " US$0.75 of a US$1 cap are at 85% exactly, with no notice, and so are US$0.10, US$0.20 and US$0.55, whose sum as"
+      " floats passes 0.85 (#5640 A1 of GPT-6.1 Terra; #5644 achado of GPT-6.1 Terra)",
       [drive([TURN, one(16.0), TURN, one(1.0), TURN, one(0.5), TURN, one()]),
        drive([TURN, one(None), one()], budget=BOUND), drive([TURN, one(0.0), one()], budget=BOUND),
-       drive([TURN, one(0.10), TURN, one(0.75), TURN, one(0.01), TURN, one()], budget=1.0)],
+       drive([TURN, one(0.10), TURN, one(0.75), TURN, one(0.01), TURN, one()], budget=1.0),
+       drive([TURN, one(0.10), TURN, one(0.20), TURN, one(0.55), TURN, one(0.01), TURN, one()], budget=1.0)],
       [([(False, True)] * 3 + [(True, True)], "cost"), ([(False, True), (True, True)], "cost"), ([(False, True)] * 2, None),
-       ([(False, True)] * 3 + [(True, True)], "cost")])
+       ([(False, True)] * 3 + [(True, True)], "cost"), ([(False, True)] * 4 + [(True, True)], "cost")])
 check("after the limit notice, one turn more may come, with no tools, for a reply to the notice that still called a tool;"
       " a turn with tools after the notice, or a second turn more, is refused (RA (c))",
       [drive([TURN, one(), TURN, one(), ("turn", 0, False), one(), ("turn", 0, False)], max_turns=2),
@@ -3785,6 +3787,11 @@ check("a cost said with an exponent far past a float's, either way, or with many
                                   "1" + "0" * 500000 + "1e-500001", "1." + "0" * 500000 + "1")],
       [(True, review.math.inf), (True, 5e-324), (True, review.math.inf), (True, 0.0),
        (True, review.math.nextafter(1.0, 2.0)), (True, review.math.nextafter(1.0, 2.0))])
+check("a number below every float is the most negative float at or above it, never minus infinity, which is below it;"
+      " so the spending of costs below every float is never said below them (#5644 achado of Gemini 4 Neon)",
+      [review.at_least(review.fractions.Fraction(-10**400)), review.at_least(review.said_exactly(review.Inexact("-1e400"))),
+       review.spent([{"cost": -10**400}], [1.0]), review.at_least(-10**400) >= -10**400],
+      [-sys.float_info.max, -sys.float_info.max, -sys.float_info.max, True])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

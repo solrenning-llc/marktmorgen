@@ -2434,30 +2434,52 @@ def carried_most(r, max_tokens, price):
     return usage["completion_tokens"]
 
 
-def spent(attempts, bounds):
-    """What the run has spent, at the most: each attempt at its cost when it is known (known_cost), and at the most its
-    call could cost (call_most, bounds, one for each attempt, in order) when it is not, never at zero, nor below the
-    cost the reply itself said as usage kept it (cost_seen: the last cost a usage gave that usage could read, read as
-    said_value reads a number), which may be more than that bound when the cost is unknown because it does not hold
-    against the tokens (#5629 achado of GPT-6.1 Terra). Every cost, known or said, is summed as a float never below it
-    (the next float up when the nearest one is below it, and infinite when it is too large for a float), so a sum of
-    large costs said as whole numbers never raises, and a cost is never counted below what was said (#5634 A2 of Gemini
-    4 Neon and GPT-6.1 Terra, N2 and N3 of GPT-6.1 Terra); those floats are added exactly, and their sum taken as a
-    float never below it, so adding them never rounds the spending down (#5634 N5 of GPT-6.1 Terra). An attempt with no bound, or a bound with no attempt, is a
-    mistake of the run, refused."""
+def at_least(x):
+    """x, a number, as the least float at or above it: the nearest float, or the next one up when the nearest is below
+    x, and infinite when x is too large for a float (#5634 A2, N2 and N3 of GPT-6.1 Terra)."""
+    try: f = float(x)
+    except OverflowError: return math.inf if x > 0 else -math.inf
+    return math.nextafter(f, math.inf) if f < x else f
+
+
+def said_exactly(v):
+    """A cost a reply said, v, as the exact number it was written as (a Fraction): a float as the decimal of its
+    shortest form, which is its text, since exact_float reads no other number as a float; a whole number as it is; an
+    Inexact as its decimal text. One that no Fraction holds (infinite, or out of decimal's reach) is the float
+    said_value reads, at or above it (#5640 A1 of GPT-6.1 Terra)."""
+    if isinstance(v, Inexact):
+        try: return fractions.Fraction(decimal.Decimal(v.text))
+        except (decimal.DecimalException, ValueError, OverflowError): return said_value(v)
+    if isinstance(v, float): return fractions.Fraction(decimal.Decimal(repr(v))) if math.isfinite(v) else v
+    return fractions.Fraction(v)
+
+
+def spent_exactly(attempts, bounds):
+    """What the run has spent, at the most, as an exact number (a Fraction), or infinite: each attempt at its cost when
+    it is known (known_cost), and at the most its call could cost (call_most, bounds, one for each attempt, in order)
+    when it is not, never at zero, nor below the cost the reply itself said as usage kept it (cost_seen: the last cost
+    a usage gave that usage could read, read as said_value reads a number), which may be more than that bound when the
+    cost is unknown because it does not hold against the tokens (#5629 achado of GPT-6.1 Terra). Each cost said is
+    counted as the exact number it was written as (said_exactly), each bound as the exact value of its float, and they
+    are added exactly, so a sum of large costs said as whole numbers never raises (#5634 A2, N2 and N3 of GPT-6.1 Terra
+    and Gemini 4 Neon), the spending is never rounded down (#5634 N5 of GPT-6.1 Terra), and costs said as decimals sum
+    to their decimal sum, never above it (#5640 A1 of GPT-6.1 Terra). An attempt with no bound, or a bound with no
+    attempt, is a mistake of the run, refused."""
     if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
-    def at_least(x):
-        try: f = float(x)
-        except OverflowError: return math.inf if x > 0 else -math.inf
-        return math.nextafter(f, math.inf) if f < x else f
-    def unknown(a, bound):
-        seen = said_value(a.get("cost_seen"))
-        return bound if seen is None else max(bound, at_least(seen))
-    terms = [at_least(a["cost"]) if a["cost"] is not None else unknown(a, b) for a, b in zip(attempts, bounds)]
-    if any(math.isnan(t) for t in terms): return math.nan
+    def term(a, bound):
+        if a["cost"] is not None: return said_exactly(a["cost"])
+        bound = fractions.Fraction(bound) if math.isfinite(bound) else bound
+        return bound if said_value(a.get("cost_seen")) is None else max(bound, said_exactly(a.get("cost_seen")))
+    terms = [term(a, b) for a, b in zip(attempts, bounds)]
+    if any(isinstance(t, float) and math.isnan(t) for t in terms): return math.nan
     if math.inf in terms: return math.inf
     if -math.inf in terms: return -math.inf
-    return at_least(sum(map(fractions.Fraction, terms), fractions.Fraction(0)))
+    return sum(terms, fractions.Fraction(0))
+
+
+def spent(attempts, bounds):
+    """What the run has spent, at the most (spent_exactly), as a float never below it (at_least)."""
+    return at_least(spent_exactly(attempts, bounds))
 
 
 NOTICE_SHARE = 0.85   # the share of the cost cap past which the run sends the limit notice (RA (c))
@@ -2510,26 +2532,29 @@ class RunCheck:
         self.turn += 1
         self.carried, self.tools, self.noticed = carried, tools, False
 
-    def check(self, attempts):
+    def check(self, attempts, exactly=False):
         """What the run has spent at the most (spent), once every attempt is checked against its call's max_tokens. A
         body given with no attempt after it (the turn stopped, by an interruption, between the body and the attempt's
         entry in the record, which call_model makes before anything is sent) is counted at its call's bound, never at
-        zero; any other mismatch between the attempts and the bodies given is refused."""
+        zero; any other mismatch between the attempts and the bodies given is refused. With exactly, the spending is the
+        exact number (spent_exactly), which the limit notice is checked against (#5640 A1 of GPT-6.1 Terra)."""
         given = len(self.bounds)
         if len(attempts) not in (given, given - 1): raise ValueError(f"{len(attempts)} attempts and {given} bounds")
         for a, cap in zip(attempts, self.caps): over_cap(a["output"], a["reasoning"], cap)
-        return spent(list(attempts) + [{"cost": None}] * (given - len(attempts)), self.bounds)
+        return (spent_exactly if exactly else spent)(list(attempts) + [{"cost": None}] * (given - len(attempts)), self.bounds)
 
     def __call__(self, attempts):
         if self.turn < 1: raise ValueError("no turn was started")
         if len(attempts) != len(self.bounds): raise ValueError(f"{len(attempts)} attempts and {len(self.bounds)} bounds")
         # every attempt is checked first, so one that passed max_tokens stops the run as Overran (#5621 A6)
-        spending = self.check(attempts)
+        spending = self.check(attempts, exactly=True)
         # after the call with the limit notice, no new attempt of it: a failed or empty one ends the turn (#5621 N1)
         if self.noticed: raise Stopped("after the limit notice, a call is not tried again (RA (c))")
         notice = self.notice
         if notice is None:
-            if spending > NOTICE_SHARE * self.budget: notice = "cost"
+            # exactly: the spending, the share and the cap as the numbers they were written as, so a spending at 85%
+            # of the cap exactly sends no notice (#5640 A1 of GPT-6.1 Terra)
+            if spending > said_exactly(NOTICE_SHARE) * said_exactly(self.budget): notice = "cost"
             # the call about to be sent is call number len(self.bounds) + 1, new attempts included (RA (c), #5620 A2)
             elif len(self.bounds) + 1 >= self.max_turns: notice = "turns"
         # the request as open_reply sends it (json_body), so the bound is of exactly the bytes sent (#5620 A1)

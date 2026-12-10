@@ -3478,10 +3478,13 @@ check("the run sends the limit notice from the last call its turn cap allows, a 
       [([(False, True), (False, True), (True, True), (True, False)], "turns"), ([(False, True), (False, True)], None)])
 check("the run sends the limit notice from the attempt at which its spending has passed 85% of its cost cap, not at 85%"
       " exactly; an attempt whose cost is unknown counts at its call's bound, never at zero, so a retry in the same turn can"
-      " bring the notice (RA (c))",
+      " bring the notice (RA (c)); costs said as decimals count as the decimals they were written as, so US$0.10 and"
+      " US$0.75 of a US$1 cap are at 85% exactly, with no notice (#5640 A1 of GPT-6.1 Terra)",
       [drive([TURN, one(16.0), TURN, one(1.0), TURN, one(0.5), TURN, one()]),
-       drive([TURN, one(None), one()], budget=BOUND), drive([TURN, one(0.0), one()], budget=BOUND)],
-      [([(False, True)] * 3 + [(True, True)], "cost"), ([(False, True), (True, True)], "cost"), ([(False, True)] * 2, None)])
+       drive([TURN, one(None), one()], budget=BOUND), drive([TURN, one(0.0), one()], budget=BOUND),
+       drive([TURN, one(0.10), TURN, one(0.75), TURN, one(0.01), TURN, one()], budget=1.0)],
+      [([(False, True)] * 3 + [(True, True)], "cost"), ([(False, True), (True, True)], "cost"), ([(False, True)] * 2, None),
+       ([(False, True)] * 3 + [(True, True)], "cost")])
 check("after the limit notice, one turn more may come, with no tools, for a reply to the notice that still called a tool;"
       " a turn with tools after the notice, or a second turn more, is refused (RA (c))",
       [drive([TURN, one(), TURN, one(), ("turn", 0, False), one(), ("turn", 0, False)], max_turns=2),
@@ -3737,8 +3740,8 @@ check("an attempt whose cost is unknown counts at the most its call could cost, 
       + [spent_or_error([{"cost": 0.25, "cost_seen": 9.0}], [1.0]), said_cost(5.0)[1:], said_cost(0.000001)[1:],
          drive([TURN, ("call", None, 10, 0, 2 * BOUND), one()], budget=1.5 * BOUND)],
       [5.0, 1.0, 1.0, 1.0, 1.0, 0.25, (5.0, BODY_MOST), (BODY_MOST, BODY_MOST), ([(False, True), (True, True)], "cost")])
-check("a cost said as a whole number too large to sum with a float is summed as a float, infinite past the largest, so"
-      " the spending never raises: two said 10**308 and a known one, one said 10**400, and one said -10**400, which"
+check("a cost said as a whole number too large for a float is summed exactly, and the spending past the largest float is"
+      " infinite, so it never raises: two said 10**308 and a known one, one said 10**400, and one said -10**400, which"
       " leaves the bound (#5634 A2 of Gemini 4 Neon and GPT-6.1 Terra)",
       [spent_or_error([{"cost": None, "cost_seen": 10**308}, {"cost": None, "cost_seen": 10**308}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0, 1.0]),
        spent_or_error([{"cost": None, "cost_seen": 10**400}, {"cost": 0.5, "cost_seen": 0.5}], [1.0, 1.0]),
@@ -3748,8 +3751,8 @@ def never_below(attempts, bounds, said):
     """Whether what the run spent is at least said, a whole number no float holds exactly, or the error it raised."""
     try: return review.spent(attempts, bounds) >= said
     except (ValueError, OverflowError) as e: return f"{type(e).__name__}: {e}"
-check("a cost said or known as a whole number that no float holds exactly is summed as the float above it, never below,"
-      " so the spending reaches the limit notice it said; and known costs said as large whole numbers sum with a cost"
+check("a cost said or known as a whole number that no float holds exactly is summed exactly, and the spending is the float"
+      " at or above the sum, never below, so it reaches the limit notice it said; and known costs said as large whole numbers sum with a cost"
       " said, as infinite, never raising (#5634 N2 and N3 of GPT-6.1 Terra); and costs that each a float holds sum to"
       " no less than their sum, which a float does not hold (#5634 N5 of GPT-6.1 Terra)",
       [never_below([{"cost": None, "cost_seen": 2**53 + 1}], [1.0], 2**53 + 1),

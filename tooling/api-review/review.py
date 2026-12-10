@@ -2442,14 +2442,24 @@ def at_least(x):
     return math.nextafter(f, math.inf) if f < x else f
 
 
+EXACT_EXPONENT = 400   # an Inexact cost whose exponent passes this, either way, is not built as a Fraction of its digits
+
+
 def said_exactly(v):
     """A cost a reply said, v, as the exact number it was written as (a Fraction): a float as the decimal of its
     shortest form, which is its text, since exact_float reads no other number as a float; a whole number as it is; an
-    Inexact as its decimal text. One that no Fraction holds (infinite, or out of decimal's reach) is the float
-    said_value reads, at or above it (#5640 A1 of GPT-6.1 Terra)."""
+    Inexact as its decimal text (#5640 A1 of GPT-6.1 Terra). An Inexact that is not zero and whose exponent passes
+    EXACT_EXPONENT, either way, or is out of decimal's reach, is the float said_value reads, at or above it, never a
+    Fraction built of that many digits, which could take the run's memory and time (#5640 N2 of Gemini 4 Neon); that
+    float, when finite, is given as a Fraction, so the sum stays exact (#5640 N1 of Gemini 4 Neon), and an infinite one
+    as it is."""
     if isinstance(v, Inexact):
-        try: return fractions.Fraction(decimal.Decimal(v.text))
-        except (decimal.DecimalException, ValueError, OverflowError): return said_value(v)
+        try:
+            d = decimal.Decimal(v.text)
+            if d.is_finite() and (d.is_zero() or abs(d.adjusted()) <= EXACT_EXPONENT): return fractions.Fraction(d)
+        except (decimal.DecimalException, ValueError, OverflowError): pass
+        f = said_value(v)
+        return fractions.Fraction(f) if math.isfinite(f) else f
     if isinstance(v, float): return fractions.Fraction(decimal.Decimal(repr(v))) if math.isfinite(v) else v
     return fractions.Fraction(v)
 

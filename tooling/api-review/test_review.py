@@ -3761,6 +3761,26 @@ check("a cost said or known as a whole number that no float holds exactly is sum
        never_below([{"cost": 2**53}, {"cost": None, "cost_seen": 1}], [1.0, 0.5], 2**53 + 1),
        spent_or_error([{"cost": 10**308}, {"cost": 10**308}, {"cost": None, "cost_seen": 10**308}], [1.0, 1.0, 1.0])],
       [True, True, True, True, review.math.inf])
+TINY = review.Inexact("1e-9999999999999999999")   # a cost said out of decimal's reach, above zero
+def tiny_sums():
+    """What the run spent with a cost said as TINY beside other costs, or the error it raised; and whether the exact
+    spending with TINY, US$0.10 and US$0.75 has passed 85% of US$1, and is a Fraction."""
+    exact = review.spent_exactly([{"cost": None, "cost_seen": TINY}, {"cost": 0.10}, {"cost": 0.75}], [0.0, 1.0, 1.0])
+    return (spent_or_error([{"cost": None, "cost_seen": TINY}, {"cost": None, "cost_seen": 10**400}], [0.0, 1.0]),
+            spent_or_error([{"cost": None, "cost_seen": TINY}, {"cost": 2**53}, {"cost": 1}], [0.0, 1.0, 1.0]),
+            exact > review.fractions.Fraction(17, 20), type(exact).__name__)
+check("a cost said out of decimal's reach is counted as the float at or above it, as a Fraction, so the sum stays exact:"
+      " it never turns the sum into a float that raises, is rounded down, or stays at 85% exactly (#5640 N1 of Gemini 4"
+      " Neon)", tiny_sums(), (review.math.inf, float(2**53 + 2), True, "Fraction"))
+def quick_exactly(text):
+    """said_exactly of the Inexact text: whether it took under half a second, and the float at or above what it gave."""
+    start = time_.monotonic()
+    got = review.said_exactly(review.Inexact(text))
+    return time_.monotonic() - start < 0.5, review.at_least(got)
+check("a cost said with an exponent far past a float's, either way, is never built as a Fraction of its digits, which"
+      " would take the run's memory and time: it is the float at or above it, at once (#5640 N2 of Gemini 4 Neon)",
+      [quick_exactly(t) for t in ("1e5000000", "1e-5000000", "0.00000000000000000001e5000000", "0e5000000")],
+      [(True, review.math.inf), (True, 5e-324), (True, review.math.inf), (True, 0.0)])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

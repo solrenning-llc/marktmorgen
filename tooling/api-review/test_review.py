@@ -3620,6 +3620,45 @@ check("a body given with no attempt after it (the turn stopped between the body 
       [[0.02, "body"], [round(0.01 + BOUND, 12), "ValueError: 1 attempts and 2 bounds"],
        ["ValueError: 0 attempts and 2 bounds", "ValueError: 0 attempts and 2 bounds"],
        ["ValueError: 3 attempts and 2 bounds", "ValueError: 3 attempts and 2 bounds"]])
+def get_call(url, length=0, method="GET", body=b""):
+    return json.dumps({"url": url, "headers": [["Accept", "application/json"]], "proxies": {}, "method": method, "length": length}).encode() + b"\n" + body
+def got_get(call):
+    """The child on call, against a local server: its exit code, the request line and Content-Length the server got
+    (None when no request came), and whether the body it got was empty."""
+    url, got = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"))
+    code, _, _ = child(call(url))
+    time_.sleep(0.1)
+    if not got: return code, None
+    head, body = got[0]
+    return code, head.split(b"\r\n")[0], re_.search(rb"(?i)\r\ncontent-length: *([0-9]+)", head) is not None, body == b""
+check("the child sends a GET with no body when its call says so, and refuses a method other than GET and POST, or a GET"
+      " with a body, before anything is sent (exit code 2)",
+      [got_get(lambda u: get_call(u)), got_get(lambda u: get_call(u, method="PUT")), got_get(lambda u: get_call(u, length=3, body=b"abc"))],
+      [(0, b"GET / HTTP/1.1", False, True), (2, None), (2, None)])
+def open_or_error(*args, **kw):
+    """open_call's reply closed, or its error, and how many children it started."""
+    before = len(children)
+    try: review.open_call(*args, **kw).close(); out = "opened"
+    except (ValueError, review.Transient, review.Permanent, TimeoutError) as e: out = f"{type(e).__name__}: {e}"
+    return out, len(children) - before
+check("open_call refuses a method other than POST and GET, and a GET with a body, before any child is started (#5622 A3 of"
+      " Gemini 4 Neon)",
+      [open_or_error("http://127.0.0.1:9/", {}, b"x", method="GET"), open_or_error("http://127.0.0.1:9/", {}, b"", method="PUT")],
+      [('ValueError: the method is "POST", or "GET" with no body', 0)] * 2)
+def opened_get():
+    """open_call with method "GET" and no body, against a local server: the request line and Content-Length the server
+    got, whether the body it got was empty, the reply read through read1, and the child's exit code once it is closed."""
+    url, got = serve(sends(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"))
+    reply = review.open_call(url, {"Accept": "application/json"}, b"", end=time_.monotonic() + 5.0, proxies={}, method="GET")
+    read = b""
+    while chunk := reply.read1(): read += chunk
+    reply.close()
+    head, body = got[0]
+    return (reply.status, head.split(b"\r\n")[0], re_.search(rb"(?i)\r\ncontent-length: *([0-9]+)", head) is not None,
+            body == b"", read, children[-1].returncode)
+check("open_call with method \"GET\" and an empty body has its child send a GET with no body, and its reply is read"
+      " through read1, the child ending with code 0 (#5623 A1 of GPT-6.1 Terra and Gemini 4 Neon)",
+      opened_get(), (200, b"GET / HTTP/1.1", False, True, b"{}", 0))
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

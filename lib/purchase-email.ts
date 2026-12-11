@@ -694,6 +694,8 @@ async function confirmOnce(
   const [claimed] = await redisPipeline([["SET", key, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
   if (claimed === null) return "already";
   let sent = false;
+  // True while the course note may have landed with its mark not known to be written.
+  let noteUnmarked = false;
   try {
     // A course in it bought again by a student whose row holds an earlier day: the drip job reads their start once, so
     // the modules open again from this purchase are announced even if the course is not opened (Codex G on #3369).
@@ -701,13 +703,16 @@ async function confirmOnce(
     // is never kept as sent without it and the next pass notes it again (Codex G and Codex L on #3369). Noted under the
     // claim, so two passes at once never both note it, and kept as noted (noteMarkKey), so a pass after a refused email
     // reads one mark instead of noting again (Claude 1's MEDIUM on #5034): once an order, as ORDER_BOUGHT_AGAIN prices it.
-    // Inside the try, so a Redis call that throws here lets the claim go too, never held "sending" (issue #5667).
+    // Inside the try, so a Redis call that throws before the note is started (the read of its mark) has the finally
+    // below try to let the claim go, instead of leaving it "sending" (issue #5667).
     if (buyer && courseIds.length && typeof session.created === "number") {
       const noteMark = noteMarkKey(sessionId);
       const [kept] = await redisPipeline([["GET", noteMark]]);
       if (kept !== "noted") {
+        noteUnmarked = true;
         const noted = kept === null && (await noteBoughtAgain(store, courseIds, buyer, session.created));
         const [marked] = noted ? await redisPipeline([["SET", noteMark, "noted", "EX", NOTE_MARK_SECONDS]]) : [null];
+        noteUnmarked = false;
         // Not sent, so the finally below lets the claim go.
         if (marked !== "OK") return "failed";
       }
@@ -722,8 +727,13 @@ async function confirmOnce(
     });
   } finally {
     // Sent: kept, so nobody sends it again. Not sent: let go, so the next
-    // pass of the job, or the next open of the thanks page, tries again.
-    await redisPipeline(sent ? [["SET", key, "sent", "EX", SENT_MARK_SECONDS]] : [["DEL", key]]);
+    // pass of the job, or the next open of the thanks page, tries again; a
+    // DEL that fails too leaves the claim to end by itself, in its 15 minutes.
+    // A throw with the note started and its mark not known (the mark's write lost) keeps the claim those 15 minutes
+    // too, as before #5667's change: the note may have landed with no mark, and a claim let go would have every pass
+    // note again in that time, not the once an order that ORDER_BOUGHT_AGAIN prices (#5669 A1 of GPT-6.1 Terra; the
+    // note and its mark as one step, which would end that wait: issue #5675).
+    if (sent || !noteUnmarked) await redisPipeline(sent ? [["SET", key, "sent", "EX", SENT_MARK_SECONDS]] : [["DEL", key]]);
   }
   // A paid order confirmed while the store asks for reviews goes on the list
   // to be asked, once (lib/review-ask.ts). Nothing is asked of a trial that

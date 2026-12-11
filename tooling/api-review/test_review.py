@@ -3522,10 +3522,19 @@ check("the cost cap is a stop: a call whose worst cost does not fit what is left
       [([f"Stopped: the call's worst cost, US${NOTICED:.6f}, does not fit what is left of the cost cap of US${float(fractions.Fraction(NOTICED) - fractions.Fraction(1, 10**9))} (RA (c))"], None, 0, True),
        ([(True, True)], "cost", 1, True),
        ([(False, True)] * 5 + [(True, True), f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${3 * ROOM} (RA (c))"], "cost", 6, True)])
-check("no call is sent when what the run spent is not a number: an infinite or a NaN spending stops the run, never sends"
-      " a call (RA (c))",
-      [stopped_run([TURN, one(float("inf")), one()], budget=20.0)[0], stopped_run([TURN, one(float("nan")), one()], budget=20.0)[0]],
-      [[(False, True), f"Stopped: the call's worst cost, US${NOTICED:.6f}, does not fit what is left of the cost cap of US$20.0 (RA (c))"]] * 2)
+check("no call is sent when what the run spent is not a finite number: an infinite spending, either way, or a NaN one"
+      " stops the run, never sends a call (RA (c), #5652 N1 of Gemini 4 Neon)",
+      [stopped_run([TURN, one(c), one()], budget=20.0)[0] for c in (float("inf"), float("-inf"), float("nan"))],
+      [[(False, True), f"Stopped: the call's worst cost, US${NOTICED:.6f}, does not fit what is left of the cost cap of US$20.0 (RA (c))"]] * 3)
+check("fits: calls fit only when the spending is a finite exact number, every bound is finite, and their exact sum is not"
+      " above the cap; a spending past every float with an infinite bound is refused, never an OverflowError (#5652 N2 of"
+      " Gemini 4 Neon)",
+      [review.fits(fractions.Fraction(1), fractions.Fraction(2), 0.5, 0.5), review.fits(fractions.Fraction(1), fractions.Fraction(2), 0.5, 0.75),
+       review.fits(fractions.Fraction(10**400), fractions.Fraction(10**401), math.inf), review.fits(fractions.Fraction(2 * 10**308), fractions.Fraction(10**401), 1.0, math.inf),
+       review.fits(fractions.Fraction(10**400), fractions.Fraction(10**401), 1.0), review.fits(fractions.Fraction(1), fractions.Fraction(2), math.nan),
+       review.fits(-math.inf, fractions.Fraction(2), 0.5), review.fits(math.inf, fractions.Fraction(2), 0.5), review.fits(math.nan, fractions.Fraction(2), 0.5),
+       review.fits(fractions.Fraction(0), fractions.Fraction(0))],
+      [True, False, False, False, True, False, False, False, False, True])
 check("after the limit notice, one turn more may come, with no tools, for a reply to the notice that still called a tool;"
       " a turn with tools after the notice, or a second turn more, is refused (RA (c))",
       [drive([TURN, one(), TURN, one(), ("turn", 0, False), one(), ("turn", 0, False)], max_turns=2),

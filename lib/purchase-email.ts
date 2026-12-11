@@ -693,27 +693,25 @@ async function confirmOnce(
 
   const [claimed] = await redisPipeline([["SET", key, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
   if (claimed === null) return "already";
-  // A course in it bought again by a student whose row holds an earlier day: the drip job reads their start once, so
-  // the modules open again from this purchase are announced even if the course is not opened (Codex G on #3369).
-  // Noted before the email, whatever the email does; a note not known to have landed takes no mark, so this checkout
-  // is never kept as sent without it and the next pass notes it again (Codex G and Codex L on #3369). Noted under the
-  // claim, so two passes at once never both note it, and kept as noted (noteMarkKey), so a pass after a refused email
-  // reads one mark instead of noting again (Claude 1's MEDIUM on #5034): once an order, as ORDER_BOUGHT_AGAIN prices it.
-  if (buyer && courseIds.length && typeof session.created === "number") {
-    const noteMark = noteMarkKey(sessionId);
-    const [kept] = await redisPipeline([["GET", noteMark]]);
-    if (kept !== "noted") {
-      const noted = kept === null && (await noteBoughtAgain(store, courseIds, buyer, session.created));
-      const [marked] = noted ? await redisPipeline([["SET", noteMark, "noted", "EX", NOTE_MARK_SECONDS]]) : [null];
-      if (marked !== "OK") {
-        await redisPipeline([["DEL", key]]);
-        return "failed";
-      }
-    }
-  }
-
   let sent = false;
   try {
+    // A course in it bought again by a student whose row holds an earlier day: the drip job reads their start once, so
+    // the modules open again from this purchase are announced even if the course is not opened (Codex G on #3369).
+    // Noted before the email, whatever the email does; a note not known to have landed takes no mark, so this checkout
+    // is never kept as sent without it and the next pass notes it again (Codex G and Codex L on #3369). Noted under the
+    // claim, so two passes at once never both note it, and kept as noted (noteMarkKey), so a pass after a refused email
+    // reads one mark instead of noting again (Claude 1's MEDIUM on #5034): once an order, as ORDER_BOUGHT_AGAIN prices it.
+    // Inside the try, so a Redis call that throws here lets the claim go too, never held "sending" (issue #5667).
+    if (buyer && courseIds.length && typeof session.created === "number") {
+      const noteMark = noteMarkKey(sessionId);
+      const [kept] = await redisPipeline([["GET", noteMark]]);
+      if (kept !== "noted") {
+        const noted = kept === null && (await noteBoughtAgain(store, courseIds, buyer, session.created));
+        const [marked] = noted ? await redisPipeline([["SET", noteMark, "noted", "EX", NOTE_MARK_SECONDS]]) : [null];
+        // Not sent, so the finally below lets the claim go.
+        if (marked !== "OK") return "failed";
+      }
+    }
     sent = await sendEmail({ meter: { by: "order", store }, tags: stopTags(store),
       from: fromStore(store),
       to: letter.to,

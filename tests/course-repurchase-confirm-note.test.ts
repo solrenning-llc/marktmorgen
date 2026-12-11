@@ -31,8 +31,14 @@ let lost: { match: (command: (string | number)[]) => boolean; reply: unknown } |
 const real = redis.pipeline.bind(redis);
 /** The student rows read, to count how many times a checkout's note ran (its HGETs). */
 let rowReads = 0;
+/** The next pipeline holding a command `broken` picks throws, as Redis lost mid-call (a timeout, a dropped connection). */
+let broken: ((command: (string | number)[]) => boolean) | null = null;
 redis.pipeline = async (commands) => {
   rowReads += commands.filter((c) => c[0] === "HGET" && String(c[1]).endsWith(":students")).length;
+  if (broken && commands.some(broken)) {
+    broken = null;
+    throw new Error("synthetic: Redis lost");
+  }
   const picked = lost;
   const hit = picked ? commands.findIndex(picked.match) : -1;
   if (!picked || hit < 0) return real(commands);
@@ -105,6 +111,18 @@ async function main(): Promise<void> {
   emailsWork = true;
   is("then sent", await confirmPurchase(store, often, checkout(often) as never), "sent");
   is("still read once", rowReads, 1);
+
+  part("Bought again, Redis lost on the note mark's read, then on its write: the claim is let go (issue #5667)");
+  for (const [step, command, id] of [["read", "GET", "cs_test_confirmnote0lostget1"], ["write", "SET", "cs_test_confirmnote0lostset1"]]) {
+    await openedBefore();
+    const noteMark = `${confirmationKey(id)}:noted`;
+    broken = (c) => c[0] === command && c[1] === noteMark;
+    const threw = await confirmPurchase(store, id, checkout(id) as never).then(() => false, () => true);
+    is(`the note mark's ${step} lost: that pass fails`, threw && broken === null, true);
+    is(`the note mark's ${step} lost: its claim is let go, not held "sending" for 15 minutes`, redis.run(["GET", confirmationKey(id)]), null);
+    is(`the note mark's ${step} lost: the next pass sends`, await confirmPurchase(store, id, checkout(id) as never), "sent");
+    is(`the note mark's ${step} lost: and the purchase is noted`, noted(), 1);
+  }
 
   part("Two passes at once: the note runs once");
   await openedBefore();

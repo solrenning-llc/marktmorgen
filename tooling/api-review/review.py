@@ -15,8 +15,9 @@ checks its caps (next_body), each attempt in the record with its cost, or with i
 carried_most and spent count what a run spends, from the model's published prices, an attempt whose cost is unknown at
 the most its call could cost, or at the cost its reply said when that is more (#5629); RunCheck is the run's point of check before each attempt: it checks each attempt against
 its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6);
-fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of. The run of
-one reviewer (its loop of turns, the sending of the limit notice, the tools tied to the model and its record) comes in
+fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of; tool_decls gives the
+model the read tools, and answer_call and answer_calls answer each call of them. The run of
+one reviewer (its loop of turns, the sending of the limit notice and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
 """
@@ -701,6 +702,87 @@ class Tools:
             if len(page_of(page[:mid])) <= MAX_TOOL_CHARS: lo = mid
             else: hi = mid - 1
         return page_of(page[:lo])
+
+
+MAX_ROUND_CHARS = 150_000    # all the results of one round of tool calls, the result that passes it included
+MAX_ERROR_CHARS = 2_000      # the text of a tool's error given to the model
+# what a tool call gets when the round's results have reached MAX_ROUND_CHARS, and after the reading limit
+OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
+REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
+TOOL_PARAMETERS = {   # each read tool's arguments, with their JSON types, and those it cannot go without
+    "read_file": ({"path": "string", "start_line": "integer", "end_line": "integer", "from_char": "integer"}, ("path",)),
+    "search": ({"pattern": "string", "path_glob": "string"}, ("pattern",)),
+    "list_dir": ({"path": "string", "contains": "string", "start": "integer"}, ("path",)),
+}
+
+
+def tool_decls(conference):
+    """The read tools as the model is given them (the tools of a request), each described as Tools does it: head/ is
+    the PR's code in a full review, and the current head, the PR with the author's correction, in a conference."""
+    head_is = "the current head: the PR with the author's correction" if conference else "the PR's code"
+    described = {
+        "read_file": "Read lines of a file, each numbered (number, a tab and the line; a ! after the number marks a line that"
+                     " is not UTF-8). The path starts with head/ (" + head_is + ") or base/ (the code before the PR). Without"
+                     f" end_line, 400 lines from start_line are returned. A result is cut at {MAX_TOOL_CHARS:,} characters, on"
+                     " a line boundary, and then says from which line to continue; a line longer than that comes alone, in"
+                     " pieces, from the character from_char on.",
+        "search": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the"
+                  " pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must"
+                  " start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'; only * and ? are wildcards. At most"
+                  f" {MAX_PER_FILE} matches per file; a binary file is not searched (read_file reads it). A long result"
+                  " is cut and then lists the files whose matches were not shown.",
+        "list_dir": f"List a directory, {MAX_LIST} entries at a time; a folder's name ends in /. The path starts with"
+                    " head/ or base/. contains keeps only the names that contain that text, in capitals or not (useful"
+                    " in large folders such as head/tests); start is the number of the first entry to return.",
+    }
+    return [{"type": "function", "function": {"name": name, "description": described[name], "parameters": {
+        "type": "object", "properties": {k: {"type": t} for k, t in kinds.items()}, "required": list(needed)}}}
+            for name, (kinds, needed) in TOOL_PARAMETERS.items()]
+
+
+def answer_call(tools, name, arguments):
+    """What the model gets for one call of a read tool (Tools): the tool's result, or an error that says what was
+    wrong, never an exception, for anything the model could send. name is the tool's name, a text, arguments the call's
+    arguments as the model wrote them, JSON text (none, or an empty text, is no argument; anything else that is not a
+    text is an error): an object, each of whose
+    names, at any depth, is given once, with no NaN or Infinity, naming only the tool's arguments, with those it cannot
+    go without, each text argument a text (null for one it can go without is left to the tool's default; a number
+    argument is read by the tool, as_int). A ValueError of the tool, as for a path outside the copies, is returned as an
+    error too, its text cut at MAX_ERROR_CHARS; any other failure of the program is raised."""
+    if not isinstance(name, str) or name not in TOOL_PARAMETERS:
+        return f"error: there is no tool {json.dumps(str(name))[:200]}; the tools are {', '.join(TOOL_PARAMETERS)}"
+    kinds, needed = TOOL_PARAMETERS[name]
+    if not (arguments is None or isinstance(arguments, str)): return "error: the arguments are not JSON text"
+    try:
+        given = json.loads(arguments, parse_constant=not_json, object_pairs_hook=unique_names) if arguments else {}
+    except (ValueError, RecursionError) as e:
+        return f"error: the arguments are not JSON as read here: {str(e)[:MAX_ERROR_CHARS]}"
+    if not isinstance(given, dict): return "error: the arguments are not a JSON object"
+    odd = sorted(set(given) - set(kinds))
+    if odd: return f"error: {name} has no argument {json.dumps(odd[0])[:200]}; its arguments are {', '.join(kinds)}"
+    missing = [k for k in needed if k not in given]
+    if missing: return f"error: {name} needs {missing[0]}"
+    for k, v in given.items():
+        if kinds[k] == "string" and not (isinstance(v, str) or (v is None and k not in needed)):
+            return f"error: {k} is a text, not {'null' if v is None else 'a ' + type(v).__name__}"
+    try: return getattr(tools, name)(**given)
+    except ValueError as e: return f"error: {str(e)[:MAX_ERROR_CHARS]}"
+
+
+def answer_calls(tools, calls, wrap=False, refuse=False):
+    """The results of one round of tool calls (answer_call), one for each call, in order: calls are (name, arguments)
+    pairs. Once the results given, as they are given (wrapped, with wrap), reach MAX_ROUND_CHARS, each call after gets
+    OVER_ROUND, and with refuse, past the reading limit, every call gets REFUSED. With wrap, each result is given as the
+    JSON object {"output": result}, whose escapes can make it several times longer than the result: a
+    provider that passes on only the first JSON object found in a tool result's text then passes all of it (measured
+    on 07/12/2026: a test's output holding "statuses: {...}" reached Gemini 4 Neon as that object alone)."""
+    out, used = [], 0
+    for name, arguments in calls:
+        result = REFUSED if refuse else OVER_ROUND if used >= MAX_ROUND_CHARS else answer_call(tools, name, arguments)
+        given = json.dumps({"output": result}, ensure_ascii=False) if wrap else result
+        used += len(given)
+        out.append(given)
+    return out
 
 
 def escaped_prefix(x, limit):

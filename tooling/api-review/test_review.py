@@ -1080,6 +1080,91 @@ Finds.calls = 0; last_spans = review.file_lines(many_lines, (8 << 20) + 1, (8 <<
 check("reading two lines of a file of 8 Mi lines, its first or its last, looks for line breaks only in the piece that holds them, never in the other 7 MiB (#5561 A3, GPT-6.1 Terra 3)",
       (first_spans, last_spans, first_finds <= review.CHUNK + 2, last_finds <= review.CHUNK + 2),
       (([(1, 0, 0), (2, 1, 1)], (8 << 20) + 1), ([((8 << 20) + 1, 8 << 20, (8 << 20) + 4)], (8 << 20) + 1), True, True))
+# The read tools as the model is given them, and its calls of them answered (answer_call, answer_calls).
+import json
+DECLS, CONF_DECLS = review.tool_decls(False), review.tool_decls(True)
+check("the model is given read_file, search and list_dir as functions, each argument with its JSON type and those the"
+      " tool cannot go without required, the same as answer_call reads them",
+      [(d["type"], d["function"]["name"], d["function"]["parameters"]) for d in DECLS],
+      [("function", "read_file", {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "from_char": {"type": "integer"}}, "required": ["path"]}),
+       ("function", "search", {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}),
+       ("function", "list_dir", {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]})])
+check("each description says the tool's own limits, and head/ is the PR's code in a full review and the PR with the"
+      " author's correction in a conference, and nothing else differs",
+      [all(f"{n:,}" in DECLS[i]["function"]["description"] for i, n in ((0, 400), (0, review.MAX_TOOL_CHARS), (1, review.MAX_PER_FILE), (2, review.MAX_LIST))),
+       "head/ (the PR's code)" in DECLS[0]["function"]["description"],
+       "head/ (the current head: the PR with the author's correction)" in CONF_DECLS[0]["function"]["description"],
+       json.dumps(CONF_DECLS).replace("the current head: the PR with the author's correction", "the PR's code") == json.dumps(DECLS)],
+      [True] * 4)
+DROOT = os.path.join(TMP, "tools-described")
+for path, data in (("head/many.txt", "".join(f"m{i}\n" for i in range(1, 402))), ("head/a.txt", "three\n"),
+                   ("head/bin.dat", b"\0three\n"), ("head/sixty.txt", "three\n" * 60), ("base/a.txt", "base\n")):
+    full = os.path.join(DROOT, path); os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "wb").write(data.encode() if isinstance(data, str) else data)
+os.makedirs(os.path.join(DROOT, "head/Dir"))
+D = review.Tools(DROOT)
+check("what the descriptions say the tools do is what they do: read_file returns 400 lines from start_line with no"
+      " end_line; list_dir ends a folder's name in / and keeps the names that contain contains, in capitals or not;"
+      " search does not search a binary file, and returns at most 50 matches of a file",
+      [D.read_file("head/many.txt", 2).split("\n")[0], D.list_dir("head", contains="dIR").split("\n")[1:],
+       [r for r in D.search("three").split("\n") if not r.startswith("head/sixty.txt:")],
+       sum(r.startswith("head/sixty.txt:") for r in D.search("three").split("\n"))],
+      ["head/many.txt lines 2-401 of 401", ["Dir/"], ["head/a.txt:1:three"], review.MAX_PER_FILE])
+class Failing:
+    def read_file(self, **kw): raise OSError("disk")
+class LongError:
+    def read_file(self, **kw): raise ValueError("x" * 10_000)
+ARGS_ODD = [None, "", "[]", '"head/a.txt"', "{", '{"path": "head/a.txt", "path": "head/x"}', '{"path": NaN}',
+            '{"path": "head/a.txt", "line": 1}', '{"start_line": 1}', '{"path": ["head/a.txt"]}', '{"path": null}',
+            "[" * 100_000 + "]" * 100_000, '{"path": "head/../base/a.txt"}', '{"path": "head/a.txt", "start_line": "x"}']
+check("a call of a read tool gets the tool's result, or an error that says what was wrong, for anything the model can"
+      " send: an unknown tool, arguments that are not a JSON object, a name given twice, NaN, an argument the tool does"
+      " not have, one it cannot go without missing, a text argument that is not a text, a nesting too deep to read, and"
+      " a ValueError of the tool",
+      [review.answer_call(T, "read_file", '{"path": "head/a.txt", "end_line": 1}'),
+       review.answer_call(T, "write_file", "{}")]
+      + [review.answer_call(T, "read_file", a).split(":")[0:2] for a in ARGS_ODD],
+      ["head/a.txt lines 1-1 of 3\n1\tone\r", 'error: there is no tool "write_file"; the tools are read_file, search, list_dir',
+       ["error", " read_file needs path"], ["error", " read_file needs path"], ["error", " the arguments are not a JSON object"],
+       ["error", " the arguments are not a JSON object"], ["error", " the arguments are not JSON as read here"],
+       ["error", " the arguments are not JSON as read here"], ["error", " the arguments are not JSON as read here"],
+       ["error", ' read_file has no argument "line"; its arguments are path, start_line, end_line, from_char'],
+       ["error", " read_file needs path"], ["error", " path is a text, not a list"], ["error", " path is a text, not null"],
+       ["error", " the arguments are not JSON as read here"], ["error", " this path leaves the copy it starts with by '..'; give the other copy's path instead"],
+       ["error", " invalid literal for int() with base 10"]])
+check("a name that is not a text is no tool, and arguments that are neither a text nor none are an error, never an"
+      " exception",
+      [review.answer_call(T, ["read_file"], "{}")[:22], review.answer_call(T, None, "{}")[:22],
+       review.answer_call(T, "read_file", {"path": "head/a.txt"}), review.answer_call(T, "read_file", 1)],
+      ["error: there is no too", "error: there is no too", "error: the arguments are not JSON text",
+       "error: the arguments are not JSON text"])
+check("a text argument the tool can go without may be null, and takes the tool's default; a tool's error is cut at"
+      " MAX_ERROR_CHARS",
+      [review.answer_call(T, "search", '{"pattern": "three", "path_glob": null}'),
+       review.answer_call(LongError(), "read_file", '{"path": "head/a.txt"}')],
+      ["head/a.txt:3:three", "error: " + "x" * review.MAX_ERROR_CHARS])
+try: review.answer_call(Failing(), "read_file", '{"path": "head/a.txt"}'); raised = "not raised"
+except OSError as e: raised = f"OSError: {e}"
+check("a failure of the program that is not a ValueError is raised, never given to the model as a result", raised, "OSError: disk")
+BIG = json.dumps({"path": "head/long.txt", "start_line": 2})
+check("a round of calls gets each call's result in order until the results given reach MAX_ROUND_CHARS, then the round's"
+      " limit for each call after; past the reading limit, every call gets the review's limit; wrapped, each result is the"
+      " JSON object {\"output\": result}, the whole text in it",
+      [[r[:40] for r in review.answer_calls(T, [("read_file", BIG)] * 3 + [("list_dir", '{"path": "head"}')])],
+       review.answer_calls(T, [("read_file", BIG), ("nothing", "")], refuse=True),
+       [json.loads(r) for r in review.answer_calls(T, [("search", '{"pattern": "three"}'), ("read_file", '{"path": "head/a.txt", "end_line": 1}')], wrap=True)],
+       review.answer_calls(T, [])],
+      [[f"head/long.txt line 2 of 3, characters 0-{review.BODY_CHARS}"[:40]] * 3 + [review.OVER_ROUND[:40]],
+       [review.REFUSED, review.REFUSED],
+       [{"output": "head/a.txt:3:three"}, {"output": "head/a.txt lines 1-1 of 3\n1\tone\r"}], []])
+class Control:
+    def read_file(self, **kw): return "\x01" * 30_000
+check("the round's limit counts the results as they are given: wrapped, a result whose control characters JSON escapes"
+      " passes MAX_ROUND_CHARS by itself, and the call after it gets the round's limit",
+      [len(json.dumps({"output": "\x01" * 30_000}, ensure_ascii=False)) > review.MAX_ROUND_CHARS > 30_000,
+       [json.loads(r)["output"][:3] for r in review.answer_calls(Control(), [("read_file", '{"path": "head/a.txt"}')] * 2, wrap=True)],
+       review.answer_calls(Control(), [("read_file", '{"path": "head/a.txt"}')] * 2)[1][:3]],
+      [True, ["\x01" * 3, review.OVER_ROUND[:3]], "\x01" * 3])
 # 3. The requests and the form of the answers.
 DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 def doc(name): return open(os.path.join(DOCS, name), encoding="utf-8").read()

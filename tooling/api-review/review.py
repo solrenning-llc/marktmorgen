@@ -2932,8 +2932,10 @@ class RunCheck:
         exact number (spent_exactly), which the limit notice is checked against (#5640 A1 of GPT-6.1 Terra), and with no
         exactly, the least float at or above it (at_least, as spent gives it). With room, exactly or not, each attempt
         counted at its bound counts it BOUND_ROOM above its float, as the stop let that call through (#5654 A4 of Gemini
-        4 Neon); the stop reads the spending with the room, and nothing else does, so the room never sends the notice
-        nor says the cap was passed when it was not (#5652 A6, N7 and N8 of GPT-6.1 Terra)."""
+        4 Neon); the stop, and the check of room for the call with the limit notice before it, read the spending with
+        the room, while the notice's trigger at NOTICE_SHARE of the cap and past_cap read it with no room, so the room
+        never sends the notice by that share nor says the cap was passed when it was not (#5652 A6, N7 and N8 of
+        GPT-6.1 Terra; #5656 A2 and A5 of GPT-6.1 Terra and Gemini 4 Neon)."""
         given = len(self.bounds)
         if len(attempts) not in (given, given - 1): raise ValueError(f"{len(attempts)} attempts and {given} bounds")
         for a, cap in zip(attempts, self.caps): over_cap(a["output"], a["reasoning"], cap)
@@ -2961,15 +2963,21 @@ class RunCheck:
     def notice_most(self):
         """The most the call with the limit notice would cost, as it would go now in this turn: its bound (bounded) when
         its body is within MAX_CALL_BYTES, and, when it is past that size, the most a call of that many bytes can cost
-        (most_of, with json_size and the body's own max_tokens), so a body past it is bounded whatever its size, and
-        never refuses the call with no notice before it (#5652 A7 of GPT-6.1 Terra). The body past that size is never
-        sent (bounded refuses it): this bound only says whether the call with no notice still leaves room for it."""
+        (most_of, with json_size and the body's own max_tokens), so a body past it by the text of its messages is
+        bounded whatever its size, and does not refuse the call with no notice before it (#5652 A7 of GPT-6.1 Terra). The body past that size is never
+        sent (bounded refuses it): this bound only says whether the call with no notice still leaves room for it. That
+        body is checked as call_most checks a body, with the text of each of its messages left out, so a body past
+        that size that asks for what the bound does not count is refused as one within it is (#5656 A4 of Gemini 4
+        Neon); one still past that size with that text left out is refused as too large (json_body)."""
         body = self.build(True, self.tools)
         size = json_size(body, call_end(None))
         if size <= MAX_CALL_BYTES: return self.bounded(True)[1]
-        max_tokens = body.get("max_tokens") if isinstance(body, dict) else None
-        if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("the body gives no max_tokens as a count of tokens")
-        return most_of(size, self.carried, max_tokens, self.dearest)
+        messages = body.get("messages") if isinstance(body, dict) else None
+        short = {**body, "messages": [{**m, "content": ""} if isinstance(m, dict) and isinstance(m.get("content"), str) else m
+                                      for m in messages]} if isinstance(messages, list) else body
+        sent = json_body(short, call_end(None)).decode("ascii")
+        call_most(sent, self.carried, self.dearest)
+        return most_of(size, self.carried, text_body(sent), self.dearest)
 
     def __call__(self, attempts):
         if self.turn < 1: raise ValueError("no turn was started")
@@ -2986,21 +2994,23 @@ class RunCheck:
             # the call about to be sent is call number len(self.bounds) + 1, new attempts included (RA (c), #5620 A2)
             elif len(self.bounds) + 1 >= self.max_turns: notice = "turns"
         cap, bound, sent = self.bounded(notice is not None)
-        # the cap is a stop: a call whose worst cost does not fit what is left of it is never sent, nor is any call
-        # when what was spent is not a finite number; the spending it reads counts each attempt counted at its bound
-        # with the room the stop let that call through with (#5652 A6 of GPT-6.1 Terra)
+        # the spending as the stop reads it: each attempt counted at its bound with the room the stop let that call
+        # through with (#5652 A6 of GPT-6.1 Terra)
         spending, budget = self.check(attempts, exactly=True, room=True), said_exactly(self.budget)
-        if not fits(spending, budget, bound):
-            raise Stopped(f"the call's worst cost, US${bound:.6f}, does not fit what is left of the cost cap of US${self.budget} (RA (c))")
         # a call with no notice goes only when, after it at its worst, the call with the notice, as it would go now,
         # still fits the cap as the stop will read it then, the room included; otherwise this call carries the notice,
         # and a body with it past MAX_CALL_BYTES is refused (bounded), so the call is never sent with no notice where
-        # the notice was due (#5652 N5 of GPT-6.1 Terra)
-        if notice is None and not fits(spending, budget, bound, self.notice_most()):
+        # the notice was due (#5652 N5 of GPT-6.1 Terra). This comes before the stop, so the stop reads the call that
+        # would go: a call with no notice that does not fit leaves no room for the call with it, which goes when it
+        # fits, a smaller max_tokens of its own included (#5656 A1 and A3 of GPT-6.1 Terra and Gemini 4 Neon); a spending that is not a finite
+        # number stops the run with the body it had (fits)
+        if notice is None and isinstance(spending, fractions.Fraction) and not fits(spending, budget, bound, self.notice_most()):
             notice = "cost"
             cap, bound, sent = self.bounded(True)
-            if not fits(spending, budget, bound):
-                raise Stopped(f"the call's worst cost, US${bound:.6f}, does not fit what is left of the cost cap of US${self.budget} (RA (c))")
+        # the cap is a stop: a call whose worst cost does not fit what is left of it is never sent, nor is any call
+        # when what was spent is not a finite number
+        if not fits(spending, budget, bound):
+            raise Stopped(f"the call's worst cost, US${bound:.6f}, does not fit what is left of the cost cap of US${self.budget} (RA (c))")
         # nothing is kept of a body refused before this point, the notice included (#5620 A5)
         self.notice, self.noticed = notice, notice is not None
         self.bounds.append(bound); self.caps.append(cap)

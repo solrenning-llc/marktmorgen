@@ -2625,13 +2625,18 @@ def spent_exactly(attempts, bounds):
     if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
     def term(a, bound):
         if a["cost"] is not None: return said_exactly(a["cost"])
-        bound = fractions.Fraction(bound) if math.isfinite(bound) else bound
+        bound = exact_bound(bound)
         return bound if said_value(a.get("cost_seen")) is None else max(bound, said_exactly(a.get("cost_seen")))
     terms = [term(a, b) for a, b in zip(attempts, bounds)]
     if any(isinstance(t, float) and math.isnan(t) for t in terms): return math.nan
     if math.inf in terms: return math.inf
     if -math.inf in terms: return -math.inf
     return sum(terms, fractions.Fraction(0))
+
+
+def exact_bound(bound):
+    """A call's bound (call_most), a float, as its exact value (a Fraction), or as it is when it is not finite."""
+    return fractions.Fraction(bound) if math.isfinite(bound) else bound
 
 
 def spent(attempts, bounds):
@@ -2662,9 +2667,12 @@ class RunCheck:
     with no tools: for a reply to the notice that still calls a tool. A call with the notice is never tried again: when
     it fails or its reply is empty, the next body is refused (Stopped), so after the notice at most two calls are sent,
     the call with it and the one turn more (RA (c), #5621 N1 of GPT-6.1 Terra); the attempts are checked against max_tokens
-    first, so one that passed it still stops the run as Overran (#5621 A6). These two caps are the notice's triggers, not a
-    stop: a call's cost is known only after it, so a call can pass the cost cap, and the call with no tools can pass both;
-    the hard stop of spending is the key's own limit, set by the owner (RA (c)). It bounds each call before it is sent
+    first, so one that passed it still stops the run as Overran (#5621 A6). The notice also goes from the attempt at which
+    the call with no notice, at its worst, would leave no room for the call with the notice as it would go now. The cost
+    cap is a stop too: a call's cost is known only after it, so a call whose bound, with what was spent, passes the cap is
+    never sent (Stopped), the call with the notice and the turn more with no tools included, nor is any call when what
+    was spent is not a number; so the run never spends past its cost cap. The turn cap stays the notice's trigger, which
+    the turn more with no tools can pass; the key's own limit, set by the owner, still holds above all (RA (c)). It bounds each call before it is sent
     (call_most, at the dearest prices) and keeps the bounds, one for each attempt, in order; the body is read by
     text_body, so a body that asks for what the bound does not count is refused before anything is sent, and nothing of
     it is kept, nor the notice it would have carried (#5620 A5). After a turn,
@@ -2700,6 +2708,13 @@ class RunCheck:
         for a, cap in zip(attempts, self.caps): over_cap(a["output"], a["reasoning"], cap)
         return (spent_exactly if exactly else spent)(list(attempts) + [{"cost": None}] * (given - len(attempts)), self.bounds)
 
+    def bounded(self, notice):
+        """The body this turn would send, with the limit notice when notice: its max_tokens, the most it can cost
+        (call_most) and the body as JSON text, made as open_reply sends it (json_body), so the bound is of exactly the
+        bytes sent (#5620 A1); a body that asks for what the bound does not count is refused (text_body)."""
+        sent = json_body(self.build(notice, self.tools), call_end(None)).decode("ascii")
+        return text_body(sent), call_most(sent, self.carried, self.dearest), sent
+
     def __call__(self, attempts):
         if self.turn < 1: raise ValueError("no turn was started")
         if len(attempts) != len(self.bounds): raise ValueError(f"{len(attempts)} attempts and {len(self.bounds)} bounds")
@@ -2714,9 +2729,18 @@ class RunCheck:
             if spending > said_exactly(NOTICE_SHARE) * said_exactly(self.budget): notice = "cost"
             # the call about to be sent is call number len(self.bounds) + 1, new attempts included (RA (c), #5620 A2)
             elif len(self.bounds) + 1 >= self.max_turns: notice = "turns"
-        # the request as open_reply sends it (json_body), so the bound is of exactly the bytes sent (#5620 A1)
-        sent = json_body(self.build(notice is not None, self.tools), call_end(None)).decode("ascii")
-        cap, bound = text_body(sent), call_most(sent, self.carried, self.dearest)
+        cap, bound, sent = self.bounded(notice is not None)
+        budget = said_exactly(self.budget)
+        if notice is None:
+            # a call with no notice goes only when, after it at its worst, the call with the notice, as it would go
+            # now, still fits the cap; otherwise this call carries the notice
+            cap_n, bound_n, sent_n = self.bounded(True)
+            if not spending + exact_bound(bound) + exact_bound(bound_n) <= budget:
+                notice, cap, bound, sent = "cost", cap_n, bound_n, sent_n
+        # the cap is a stop: a call whose worst cost does not fit what is left of it is never sent, nor is any call
+        # when what was spent is not a number
+        if not spending + exact_bound(bound) <= budget:
+            raise Stopped(f"the call's worst cost, US${bound:.6f}, does not fit what is left of the cost cap of US${self.budget} (RA (c))")
         # nothing is kept of a body refused before this point, the notice included (#5620 A5)
         self.notice, self.noticed = notice, notice is not None
         self.bounds.append(bound); self.caps.append(cap)

@@ -3125,21 +3125,24 @@ class RunCheck:
 # test.py that is a link to a file of a tree beside the copy would run that tree's code as the copy's). A link leads
 # out when the way it names, read part by part as the system reads it, leaves the copy at any point: by a path that
 # starts at / or by a .. above the copy's top. Nothing outside the copy is read, so what the check says depends on the
-# copy alone, not on the process that reads the link or on where the copy is (#5679 A2 of GPT-6.1 Terra: a link to
-# /proc/self/fd/0 led into the copy for the check and out of it for the test). Each part is read with lstat and
-# readlink, by its path from the copy's top, in a loop with no call inside another (#5679 A3: realpath called itself
-# for each link of a chain), and only a name that is not there is taken as it is written: any other error ends the
-# check with an error (#5679 A1 of Gemini 4 Neon: realpath took a path it could not read, one longer than the system
-# takes, as written, and the link passed). After 40 links the way is left where it is: the system follows no more for
-# one path, so it opens nothing by that way, and every link of the copy is checked from itself too. A link that stays
-# in the copy is left, as CI has it. One link may lead out: node_modules at the copy's top, when the system finds by it
-# the directory of the installed packages the caller names, and only there; a node_modules that is a folder is read
-# as any folder is (#5672 A6 of Gemini 4 Neon). The folders are read one at a time, each closed before the next is
-# opened, with no call inside another, so the depth of the copy costs no open file and no stack (#5672 A7). A copy that
-# cannot be read whole ends the check with an error too, and so does a working directory that is no longer there
-# (getcwd fails; its listing would be empty). python3 is started with -I, so it runs no module of the copy before
-# the check: none of a directory PYTHONPATH names, and none of the user's site directory, which is in the copy when
-# HOME is (RA (e)).
+# copy and on the packages' path the caller names, not on the process that reads the link or on where the copy is
+# (#5679 A2 of GPT-6.1 Terra: a link to /proc/self/fd/0 led into the copy for the check and out of it for the test).
+# Each part is read with lstat and readlink, by its path from the copy's top, in a loop with no call inside another
+# (#5679 A3: realpath called itself for each link of a chain), and only a name that is not there is taken as it is
+# written: any other error ends the check with an error (#5679 A1 of Gemini 4 Neon: realpath took a path it could not
+# read, one longer than the system takes, as written, and the link passed). A way with more than 40 links, a link to
+# itself among them, ends the check with an error too: the system follows 40 links for one path and opens nothing by a
+# 41st, but a program that follows links on its own goes on (#5679 A4 of Gemini 4 Neon: the check left the way at the
+# 41st link, and esbuild read an outside file past it). A link that stays in the copy is left, as CI has it. One link
+# may lead out: node_modules at the copy's top, when what it leads to, as it is written in the link, is the path of
+# the installed packages' directory as the caller names it, character for character; the packages are not read either
+# (#5679 A2: a node_modules to /proc/self/fd/3 was the packages for the check and another directory for the test). A
+# node_modules that is a folder is read as any folder is (#5672 A6 of Gemini 4 Neon). The folders are read one at a
+# time, each closed before the next is opened, with no call inside another, so the depth of the copy costs no open
+# file and no stack (#5672 A7). A copy that cannot be read whole ends the check with an error too, and so does a
+# working directory that is no longer there (getcwd fails; its listing would be empty). python3 is started with -I, so
+# it runs no module of the copy before the check: none of a directory PYTHONPATH names, and none of the user's site
+# directory, which is in the copy when HOME is (RA (e)).
 LINKS_TEXT = """import os, stat, sys
 def leaves(folder, name):
     at, parts, links = folder.split("/")[1:], [name], 0
@@ -3153,15 +3156,14 @@ def leaves(folder, name):
             try: link = stat.S_ISLNK(os.lstat(path).st_mode)
             except (FileNotFoundError, NotADirectoryError): link = False
             if not link: at.append(part)
-            elif links == 40: return False
+            elif links == 40: raise OSError("more than 40 links from " + folder + "/" + name)
             else:
                 links, to = links + 1, os.readlink(path)
                 if to.startswith("/"): return True
                 parts.extend(to.split("/")[::-1])
     return False
 def installed(path):
-    try: return len(sys.argv) > 1 and os.path.samefile(path, sys.argv[1])
-    except OSError: return False
+    return len(sys.argv) > 1 and os.readlink(path) == sys.argv[1]
 try:
     os.getcwd()
     found, pending = [], ["."]
@@ -3186,8 +3188,9 @@ def links_step(packages=None):
     before any file of the copy is: it ends with 0 and says nothing when no link of the copy leads out of it, and with
     an error that counts those that do and names the first 20, in order, when one does, or that says the copy's links
     could not be checked. packages, when given, is the directory of the installed packages, as an absolute path: the
-    copy's node_modules, at its top, may be a link that leads there. With none, no link may lead out. A packages that
-    is not None or an absolute path, with no NUL, raises ValueError."""
+    copy's node_modules, at its top, may be a link to that path, written in the link as it is given here, character
+    for character. With none, no link may lead out. A packages that is not None or an absolute path, with no NUL,
+    raises ValueError."""
     if packages is None: return ["python3", "-I", "-c", LINKS_TEXT]
     if not (isinstance(packages, str) and packages.startswith("/") and "\0" not in packages):
         raise ValueError("packages is the absolute path of the installed packages' directory, or None")

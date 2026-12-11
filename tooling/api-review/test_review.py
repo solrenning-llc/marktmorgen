@@ -5304,7 +5304,7 @@ review.subprocess.Popen = real_popen
 # 5. The check of a copy's links: the first command of a test run (RA (e)).
 import errno, resource  # noqa: E402
 LINKS = os.path.join(TMP, "links")
-STAYING = {"t.py": "lib/real.py", "d": "lib", "top": ".", "lib/up": "..", "gone": "lib/none", "past": "lib/real.py/none", "loop": "loop",
+STAYING = {"t.py": "lib/real.py", "d": "lib", "top": ".", "lib/up": "..", "gone": "lib/none", "past": "lib/real.py/none",
            "again": "t.py", "lib/node_modules": "deep"}
 def link_copy(name, links, folders=("lib/deep",)):
     """A folder of LINKS with a copy (copy/, with folders, lib/real.py and links, {path: what it leads to}, an @ written
@@ -5337,7 +5337,7 @@ check("the command that checks a copy's links is python3, started with -I, with 
 TOP, COPY = link_copy("stay", STAYING)
 check("with links that stay in the copy, the check ends with 0 and says nothing, and it goes into none of them: links to"
       " a file, to a folder, to the copy's top, to the folder above the link, to a name that is not there, to a name"
-      " below a file, to itself, to another link, and a node_modules below the copy's top",
+      " below a file, to another link, and a node_modules below the copy's top",
       [links_checked(COPY), links_checked(COPY, os.path.join(TOP, "pk"))], [(0, "", "")] * 2)
 # each link that leads out, alone in a copy that has the links that stay: its path, what it leads to, the folders it needs
 LEAVING = (("test.py", "../copy2/code.py"), ("dirout", "../copy2"), ("lib/deep/x", "../../../copy2/code.py"), ("whole-out", "@/copy2/code.py"),
@@ -5356,18 +5356,37 @@ check("a link that leads out of the copy ends the check with 1 and an error that
       " out of the copy and in again by its name (where they lead depends on where the copy is); and a way out after"
       " a name that is not there, after a ., after an empty part and after a name below a file",
       RAN_LEAVING, [led_out(path) for path, _ in LEAVING])
-TOP, COPY = link_copy("through", {**STAYING, "a": "b/code.py", "b": "../copy2", "node_modules": "../pk", "via": "node_modules", "bin": "node_modules/.bin"})
+TOP, COPY = link_copy("through", {**STAYING, "a": "b/code.py", "b": "../copy2", "node_modules": "@/pk", "via": "node_modules", "bin": "node_modules/.bin"})
 os.symlink("pk", os.path.join(TOP, "pk-link"))
-check("the copy's node_modules, at its top, may lead to the packages' directory the caller names, written as it is or"
-      " by a link, and only that link may: a link that leads out through another link is named with it, and so is a"
-      " link that leads to the packages through the copy's node_modules; with another directory named, one that is not"
-      " there, one the system cannot read (a name longer than it takes), or none, the copy's node_modules is named too",
-      [links_checked(COPY, os.path.join(TOP, name)) for name in ("pk", "pk-link", "copy2", "none", "p" * 300)] + [links_checked(COPY)],
-      [led_out("a", "b", "bin", "via")] * 2 + [led_out("a", "b", "bin", "node_modules", "via")] * 4)
-TOP, COPY = link_copy("caller", {**STAYING, "node_modules": "../pk"})
-check("with the copy's node_modules leading to the packages' directory named, and every other link staying, the check"
-      " ends with 0 and says nothing",
-      [links_checked(COPY, os.path.join(TOP, "pk")), links_checked(COPY, os.path.join(TOP, "pk") + "/")], [(0, "", "")] * 2)
+check("the copy's node_modules, at its top, may lead to the packages' directory when it is written in the link as the"
+      " caller names it, and only that link may: a link that leads out through another link is named with it, and so"
+      " is a link that leads to the packages through the copy's node_modules; with the packages named by a link to"
+      " them or with a / after them, with another directory named, one that is not there, a name longer than the"
+      " system takes, or none, the copy's node_modules is named too",
+      [links_checked(COPY, os.path.join(TOP, name)) for name in ("pk", "pk-link", "pk/", "copy2", "none", "p" * 300)] + [links_checked(COPY)],
+      [led_out("a", "b", "bin", "via")] + [led_out("a", "b", "bin", "node_modules", "via")] * 6)
+TOP, COPY = link_copy("caller", {**STAYING, "node_modules": "@/pk"})
+RAN_CALLER = [links_checked(COPY, os.path.join(TOP, "pk"))]
+TOP, COPY = link_copy("caller-near", {**STAYING, "node_modules": "../pk"})
+check("with the copy's node_modules written as the path of the packages' directory named, and every other link staying,"
+      " the check ends with 0 and says nothing; written as another path to that directory (../pk), it is named",
+      RAN_CALLER + [links_checked(COPY, os.path.join(TOP, "pk"))], [(0, "", ""), led_out("node_modules")])
+# #5679 A2 of GPT-6.1 Terra, in the conference: a node_modules to the file number 3 of the process that reads it
+TOP, COPY = link_copy("number3", {"node_modules": "/proc/self/fd/3"})
+def with_3(folder, command):
+    """command, run in COPY by a process whose file number 3 is folder: its exit code, what it wrote and what it said."""
+    start = ("import os, sys\nfd = os.open(sys.argv[1], os.O_RDONLY)\nif fd != 3: os.dup2(fd, 3)\n"
+             "os.set_inheritable(3, True)\nos.execvp(sys.argv[2], sys.argv[2:])")
+    ran = subprocess.run(["python3", "-I", "-c", start, folder, *command], cwd=COPY, capture_output=True, text=True, timeout=120)
+    return ran.returncode, ran.stdout, ran.stderr.strip()
+PK, BESIDE = os.path.join(TOP, "pk"), os.path.join(TOP, "copy2")
+LEADS_TO = ["python3", "-I", "-c", "import os, sys; print(os.path.samefile('node_modules', sys.argv[1]))"]
+check("a node_modules, at the copy's top, to the file number 3 of the process that reads it (/proc/self/fd/3) is named,"
+      " also when the check's own number 3 is the packages' directory named: by that link the system finds the"
+      " packages for a process whose number 3 they are, and a tree beside the copy for a process whose number 3 it"
+      " is (#5679 A2 of GPT-6.1 Terra: the check went by the link, and it passed)",
+      [with_3(PK, review.links_step(PK)), with_3(PK, LEADS_TO + [PK]), with_3(BESIDE, LEADS_TO + [BESIDE])],
+      [led_out("node_modules"), (0, "True\n", ""), (0, "True\n", "")])
 TOP, COPY = link_copy("folder", {**STAYING, "node_modules/evil.py": "../../copy2/code.py", "d2": "node_modules"}, ("lib/deep", "node_modules"))
 check("a node_modules at the copy's top that is a folder is read as any folder: a link in it that leads out is named,"
       " with the packages named or not (#5672 A6 of Gemini 4 Neon: with a link d2 to that folder, d2/evil.py ran a file"
@@ -5428,22 +5447,48 @@ check("a link to the input of the process that reads it (/proc/self/fd/0) is nam
       " file of the copy: by that link the system runs a file outside the copy for a process whose input is one"
       " (#5679 A2 of GPT-6.1 Terra)",
       [RAN_INPUT, RAN_OUTSIDE], [led_out("test.py"), "OUT\n"])
-# #5679 A3 of GPT-6.1 Terra: a chain of links, each to the next. The system follows 40 links for one path, and no more.
-TOP, COPY = link_copy("chain", {**{f"l{n:04}": f"l{n + 1:04}" for n in range(1099)}, "l1099": "none"})
-RAN_CHAIN = links_checked(COPY)
-TOP, COPY = link_copy("chain41", {**{f"c{n:02}": f"c{n + 1:02}" for n in range(40)}, "c40": "../copy2/code.py"})
+# #5679 A3 of GPT-6.1 Terra and A4 of Gemini 4 Neon: ways with many links. The system follows 40 links for one path
+# and opens nothing by a 41st; python3's realpath, as other programs that follow links on their own, goes on.
+def too_many(ran, *names):
+    """Whether the check ended with 1 and the error that the way from one of names has more than 40 links."""
+    return ran[:2] == (1, "") and ran[2] in [UNCHECKED + ascii("more than 40 links from ./" + name) for name in names]
 def opened(name):
     """What the system says when the file the link name of COPY leads to is opened: its text, or the error's number."""
     try:
         with open(os.path.join(COPY, name)) as f: return f.read()
     except OSError as e: return e.errno
+def found(name):
+    """Whether python3's realpath finds, by the link name of COPY, the file of the tree beside the copy."""
+    return os.path.realpath(os.path.join(COPY, name)) == os.path.realpath(os.path.join(TOP, "copy2", "code.py"))
+TOP, COPY = link_copy("chain", {**{f"l{n:04}": f"l{n + 1:04}" for n in range(1099)}, "l1099": "none"})
+RAN_CHAIN = [too_many(links_checked(COPY), *(f"l{n:04}" for n in range(1060)))]
+TOP, COPY = link_copy("chain40", {**{f"c{n:02}": f"c{n + 1:02}" for n in range(1, 40)}, "c40": "../copy2/code.py"})
+RAN_CHAIN += [links_checked(COPY), opened("c01")]
+os.symlink("c01", os.path.join(COPY, "c00"))
+RAN_CHAIN += [too_many(links_checked(COPY), "c00"), opened("c00") == errno.ELOOP, found("c00")]
 check("a chain of 1,100 links in the copy, each to the next and the last to a name that is not there, ends the check with"
-      " 0, with python3's limit of calls inside calls as it is (#5679 A3 of GPT-6.1 Terra: realpath called itself for"
-      " each link, and python3 before 3.13 ended with RecursionError); in a chain of 41 links whose last leads out,"
-      " the 40 by which the system opens the outside file are named, and the first, by which the system opens"
-      " nothing (it follows 40 links for one path), is not",
-      [RAN_CHAIN, links_checked(COPY), opened("c01"), opened("c00") == errno.ELOOP],
-      [(0, "", ""), (1, "", "no test is run: 40 link(s) of the copy lead out of it: " + ", ".join(f"'c{n:02}'" for n in range(1, 21))), 'print("OUT")\n', True])
+      " 1 and the error that a way has more than 40 links, with python3's limit of calls inside calls as it is (#5679"
+      " A3 of GPT-6.1 Terra: realpath called itself for each link, and python3 before 3.13 ended with RecursionError);"
+      " in a chain of 40 links whose last leads out, the 40 are named, and the system opens the outside file by the"
+      " first; with one more link before them, the check ends with that error, which names it: the system opens"
+      " nothing by it, and python3's realpath finds the outside file by it",
+      RAN_CHAIN, [True, (1, "", "no test is run: 40 link(s) of the copy lead out of it: " + ", ".join(f"'c{n:02}'" for n in range(1, 21))),
+                  'print("OUT")\n', True, True, True])
+TOP, COPY = link_copy("turns39", {"a": ".", "near.py": "a/" * 39 + "../copy2/code.py"})
+RAN_TURNS = [links_checked(COPY), opened("near.py")]
+TOP, COPY = link_copy("turns40", {"a": ".", "lib/far.py": "../" + "a/" * 40 + "../copy2/code.py"})
+RAN_TURNS += [too_many(links_checked(COPY), "lib/far.py"), opened("lib/far.py") == errno.ELOOP, found("lib/far.py")]
+TOP, COPY = link_copy("itself", {"loop": "loop"})
+RAN_TURNS += [too_many(links_checked(COPY), "loop")]
+TOP, COPY = link_copy("itself-out", {"loop": "loop", "out.py": "loop/../../copy2/code.py"})
+RAN_TURNS += [too_many(links_checked(COPY), "loop", "out.py"), found("out.py")]
+check("a link that passes 39 times by a link to the copy's top and then leads out is named, and the system opens the"
+      " outside file by it; one that passes 40 times ends the check with 1 and the error that its way has more than 40"
+      " links: the system opens nothing by it, and python3's realpath finds the outside file by it (#5679 A4 of Gemini"
+      " 4 Neon: the check left the way at the 41st link and ended with 0, and esbuild read the outside file); a link to"
+      " itself ends the check with that error too, alone or with a link that leads out after it, by which python3's"
+      " realpath finds the outside file",
+      RAN_TURNS, [led_out("near.py"), 'print("OUT")\n', True, True, True, True, True, True])
 TOP, COPY = link_copy("many", {})
 NAMES = [f"l{n:02}.py" for n in range(24)] + ["A\nb", "Aé"]
 for name in NAMES[1::2] + NAMES[::2][::-1]: os.symlink("../copy2/code.py", os.path.join(COPY, name))

@@ -3121,20 +3121,42 @@ class RunCheck:
 # The command a test run uses, chosen by the file's name, never one the model writes (RA (e)).
 SAFE_PATH = re.compile(r"[A-Za-z0-9_.\-/]+")     # a path a test run is given: relative to its copy
 SAFE_ARG = re.compile(r"[A-Za-z0-9_.\-/=:,@+]+")   # an argument passed to the test file
+# The first command of every test run: with the copy as the working directory, it finds every link of the copy, at any
+# depth, never going into what a link leads to, and ends with an error, so that no test is run, when one leads out of
+# the copy, by itself or through another link (#5672 A3 of GPT-6.1 Terra: a test.py that is a link to a file of a tree
+# beside the copy would run that tree's code as the copy's). A link that stays in the copy is left, as CI has it.
+# node_modules at the copy's top is not read: it is the caller's, a link to the installed packages, and a path through
+# it is refused by checked_path. python3 is started with -I, so it runs no module of the copy before the check: none
+# of a directory PYTHONPATH names, and none of the user's site directory, which is in the copy when HOME is (RA (e)).
+# After the check, only the code under test can change the copy, and that code needs no link to read what is within its
+# reach; keeping other processes out of a run's copy is the caller's.
+LINKS_TEXT = """import os, sys
+root = os.getcwd()
+def leaving(directory, callers=()):
+    for entry in os.scandir(directory):
+        if entry.name in callers: continue
+        if entry.is_symlink():
+            if os.path.commonpath([root, os.path.realpath(entry.path)]) != root: yield os.path.relpath(entry.path, root)
+        elif entry.is_dir(): yield from leaving(entry.path)
+found = sorted(leaving(root, ("node_modules",)))
+if found: sys.exit("no test is run: %d link(s) of the copy lead out of it: %s" % (len(found), ", ".join(map(ascii, found[:20]))))
+"""
+LINKS_STAY = ["python3", "-I", "-c", LINKS_TEXT]
 # The launcher of a .ts file. node reads it as the text of its --eval option, so no file is written for it: a file of the
 # commit is never replaced by it, in the copy or out of it (#5672 A2 of GPT-6.1 Terra). With the copy as the working
-# directory, it bundles one file with esbuild into a directory of its own, made by mkdtemp in the temporary directory as
-# tests/run.mjs makes CI's and removed at the end, so no place with a fixed name is written and two runs never share a
-# bundle (#5672 A1), runs the bundle with node and ends by its exit code, never by process.exit(), which can deadlock
-# in Node 24 (tests/check.ts; #5672 A4). Its arguments: "test" and a name in tests/ (bundled as CommonJS with
+# directory, it bundles one file with esbuild into a directory of its own, made by mkdtemp beside the copy (in the
+# copy's parent directory, where the measured program kept its bundle) and removed at the end: no place with a fixed
+# name is written, two runs never share a bundle (#5672 A1), and the launcher writes nothing into the copy, wherever
+# the temporary directory is, the copy itself included (RA (e); #5672 A5), so a test finds nothing generated in the
+# tree it examines. It runs the bundle with node and ends by its exit code, never by process.exit(), which can
+# deadlock in Node 24 (tests/check.ts; #5672 A4). Its arguments: "test" and a name in tests/ (bundled as CommonJS with
 # tests/test-config.mjs's aliases and run in its test environment, as tests/run.mjs runs one file), or "esm" or "cjs"
 # and a path (bundled in that format, run in the environment as it is, esbuild's warnings shown, where CI's runner
 # shows only its errors); what follows goes to the bundle.
 RUN_ONE_TEXT = """import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 const [kind, file, ...rest] = process.argv.slice(1);
 const root = process.cwd(), here = join(root, "tests");
@@ -3144,7 +3166,7 @@ if (kind === "test") {
   options = { entryPoints: [join(here, file)], format: "cjs", logLevel: "error", alias: testAliases(file, root, here) };
   env = testEnvironment(process.env);
 }
-const out = mkdtempSync(join(tmpdir(), "run-one-"));
+const out = mkdtempSync(join(dirname(root), "run-one-"));
 try {
   const bundle = join(out, options.format === "esm" ? "bundle.mjs" : "bundle.cjs");
   await build({ ...options, bundle: true, platform: "node", outfile: bundle });
@@ -3162,9 +3184,8 @@ def checked_path(path):
     /, not starting with - (a command would read it as an option), with no empty part (so not starting or ending with
     /, and with no //), no . part and no .. part, so a file has one spelling only (./tests/a.test.ts or
     tests//a.test.ts would not be read as the tests/<name>.test.ts it names), and with no .git or node_modules part;
-    anything else raises ValueError. Only the text is read: what its parts are in the copy, a link for one, is as in
-    the commit, as CI has it; that nothing outside the run's own directories is within the run's reach belongs to
-    whoever places the copy, not to the path (#5672 A3 of GPT-6.1 Terra)."""
+    anything else raises ValueError. Only the text is read here: that no link of the copy leads out of it is checked
+    in the copy itself, by the first command test_steps gives (LINKS_STAY; #5672 A3 of GPT-6.1 Terra)."""
     parts = path.split("/") if isinstance(path, str) else []
     if not (isinstance(path, str) and SAFE_PATH.fullmatch(path) and not path.startswith("-")
             and not {"", ".", "..", ".git", "node_modules"} & set(parts)):
@@ -3174,20 +3195,23 @@ def checked_path(path):
 
 
 def test_steps(path, args=(), module="esm"):
-    """The commands that run one test file with its copy as the working directory, in order, each a list of arguments,
+    """The commands that run one test file with its copy as the working directory, in order, each a list of arguments:
+    the caller runs each after the one before ended, and none after one that ended with a code other than 0. The first
+    is always LINKS_STAY, which ends with an error when a link of the copy leads out of it. The second runs the file,
     chosen by the file's name: a tests/<name>.test.ts runs as the repository's runner runs one file in CI, by the
     launcher (RUN_ONE) with "test"; another .ts by the launcher with module, "esm" or "cjs", the format it is bundled
     in; a .mjs, .js or .cjs runs with node; a .py with python3, as CI runs scripts/test_*.py. args, texts of SAFE_ARG,
     follow the file. The launcher writes no file into the copy or to a place with a fixed name: its bundle is in a
-    directory of its own, in the temporary directory. Anything else raises ValueError."""
+    directory of its own beside the copy, in the copy's parent directory, which the caller keeps for the run alone,
+    inside the run's limits, and removes with it. Anything else raises ValueError."""
     path = checked_path(path)
     if not (isinstance(args, (list, tuple)) and all(isinstance(a, str) and SAFE_ARG.fullmatch(a) for a in args)):
         raise ValueError("args are texts of letters, digits and _ . - / = : , @ + only")
     if module not in ("esm", "cjs"): raise ValueError("module is esm or cjs")
-    if re.fullmatch(r"tests/[^/]+\.test\.ts", path): return [[*RUN_ONE, "test", path.split("/", 1)[1], *args]]
-    if path.endswith(".ts"): return [[*RUN_ONE, module, path, *args]]
-    if re.search(r"\.(mjs|js|cjs)$", path): return [["node", path, *args]]
-    if path.endswith(".py"): return [["python3", path, *args]]
+    if re.fullmatch(r"tests/[^/]+\.test\.ts", path): return [[*LINKS_STAY], [*RUN_ONE, "test", path.split("/", 1)[1], *args]]
+    if path.endswith(".ts"): return [[*LINKS_STAY], [*RUN_ONE, module, path, *args]]
+    if re.search(r"\.(mjs|js|cjs)$", path): return [[*LINKS_STAY], ["node", path, *args]]
+    if path.endswith(".py"): return [[*LINKS_STAY], ["python3", path, *args]]
     raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

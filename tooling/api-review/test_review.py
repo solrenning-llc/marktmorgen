@@ -5304,15 +5304,17 @@ review.subprocess.Popen = real_popen
 # 5. The commands of a test run (RA (e)).
 import string
 LAUNCH = ["node", "--input-type=module", "--eval", review.RUN_ONE_TEXT, "--"]
-check("a test file's commands are chosen by its name, with its arguments after it: tests/<name>.test.ts by the launcher"
+FIRST = ["python3", "-I", "-c", review.LINKS_TEXT]
+check("a test file's commands are two: first the check of the copy's links (python3 -I reading its text), then the"
+      " file's own, chosen by its name, with its arguments after it: tests/<name>.test.ts by the launcher"
       " (node reading its text, then -- and \"test\"), another .ts by the launcher with the format, ESM or CommonJS when"
       " asked, .mjs, .js and .cjs with node, .py with python3; a .test.ts below tests/ is another .ts",
       [review.test_steps("tests/a.test.ts", ["x=1", "-v"]), review.test_steps("lib/a.ts", ["b"]), review.test_steps("lib/a.ts", module="cjs"),
        review.test_steps("scripts/t.mjs", ["--x"]), review.test_steps("t.js"), review.test_steps("t.cjs"),
        review.test_steps("scripts/test_x.py", ("a",)), review.test_steps("tests/sub/a.test.ts")],
-      [[LAUNCH + ["test", "a.test.ts", "x=1", "-v"]], [LAUNCH + ["esm", "lib/a.ts", "b"]], [LAUNCH + ["cjs", "lib/a.ts"]],
-       [["node", "scripts/t.mjs", "--x"]], [["node", "t.js"]], [["node", "t.cjs"]], [["python3", "scripts/test_x.py", "a"]],
-       [LAUNCH + ["esm", "tests/sub/a.test.ts"]]])
+      [[FIRST, own] for own in (LAUNCH + ["test", "a.test.ts", "x=1", "-v"], LAUNCH + ["esm", "lib/a.ts", "b"], LAUNCH + ["cjs", "lib/a.ts"],
+                                ["node", "scripts/t.mjs", "--x"], ["node", "t.js"], ["node", "t.cjs"], ["python3", "scripts/test_x.py", "a"],
+                                LAUNCH + ["esm", "tests/sub/a.test.ts"])])
 def steps_refused(*a, **k):
     try: review.test_steps(*a, **k); return "made"
     except ValueError as e: return str(e).split(",")[0].split(" not ")[0][:40]
@@ -5344,31 +5346,43 @@ def steps_oracle(path):
 def steps_kind(path):
     try: steps = review.test_steps(path)
     except ValueError: return "refused"
-    if steps[0][:len(LAUNCH)] != LAUNCH: return steps[0][0]
-    return {"test": "launcher", "esm": "esbuild"}.get(steps[0][len(LAUNCH)], "?")
+    if len(steps) != 2 or steps[0] != FIRST: return "?"
+    if steps[1][:len(LAUNCH)] != LAUNCH: return steps[1][0]
+    return {"test": "launcher", "esm": "esbuild"}.get(steps[1][len(LAUNCH)], "?")
 STEP_RUN = random.Random(5691)
 STEP_PATHS = [drawn_path(STEP_RUN) for _ in range(5_000)]
 check("every one of 5,000 paths drawn at random (fixed seed), of parts with .., ., .git, node_modules, -v, spaces, ; and é,"
-      " at any depth, empty parts and a leading /, and of every kind of ending, is refused or run by the command its rule, read another"
-      " way, gives", [[p for p in STEP_PATHS if steps_kind(p) != steps_oracle(p)][:3],
+      " at any depth, empty parts and a leading /, and of every kind of ending, is refused or run, after the check of the"
+      " copy's links, by the command its rule, read another way, gives", [[p for p in STEP_PATHS if steps_kind(p) != steps_oracle(p)][:3],
                       sorted({steps_oracle(p) for p in STEP_PATHS})], [[], ["esbuild", "launcher", "node", "python3", "refused"]])
-# The launcher, run: the run's own directory is WORK, with the copy in it (w) and the temporary directory beside the copy
-# (tmp). Its name has characters an address would read another way.
-WORK = os.path.join(TMP, "work#%41")
+# The launcher, run: the run's own directory is WORK, with the copy in it (w) and a directory for temporary files beside
+# the copy (tmp). Its name has characters an address would read another way.
+WORK = os.path.join(os.path.realpath(TMP), "work#%41")
 ONE = os.path.join(WORK, "w")
-os.makedirs(os.path.join(ONE, "tests", "aliases")); os.makedirs(os.path.join(ONE, "lib")); os.makedirs(os.path.join(WORK, "tmp", "run-one-"))
+os.makedirs(os.path.join(ONE, "tests", "aliases")); os.makedirs(os.path.join(ONE, "lib"))
+os.makedirs(os.path.join(WORK, "tmp")); os.makedirs(os.path.join(WORK, "run-one-"))
 shutil.copy(os.path.join(DOCS, "tests", "test-config.mjs"), os.path.join(ONE, "tests", "test-config.mjs"))
 os.symlink(os.path.join(DOCS, "node_modules"), os.path.join(ONE, "node_modules"))
 WARNED = 'console.log("ran", Number("x") === NaN);\n'   # esbuild warns of a comparison with NaN
 SAID = '["ran", process.argv[1], typeof __filename, process.argv.slice(2).join(","), String(process.env.STRIPE_DEMO_ACCOUNT_ID)]'
+# what a file sees while it runs: all that is below the copy (a link is not followed), what is beside the copy, and
+# what the directory for temporary files holds
+SEES = ('import { readdirSync } from "node:fs";\n'
+        'const below = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => {\n'
+        '  const p = d === "." ? e.name : d + "/" + e.name;\n'
+        '  return e.isDirectory() ? [p, ...below(p)] : [p];\n'
+        '});\n'
+        'const tmp = process.env.TMPDIR;\n'
+        'console.log(JSON.stringify([below(".").sort(), readdirSync("..").sort(), tmp ? readdirSync(tmp).sort() : null]));\n')
 for name, text in (
-        # a file of the commit where an earlier launcher was written, and files where an earlier bundle was
-        ("w/tests/.run-one.mjs", "the commit's own\n"), ("bundle.cjs", "kept\n"), ("bundle.mjs", "kept\n"), ("tmp/bundle.cjs", "kept\n"),
-        ("tmp/bundle.mjs", "kept\n"), ("tmp/run-one-/kept", "kept\n"),
+        # a file of the commit where an earlier launcher was written, files where an earlier bundle was, and a
+        # directory named as the launcher's prefix
+        ("w/tests/.run-one.mjs", "the commit's own\n"), ("bundle.cjs", "kept\n"), ("bundle.mjs", "kept\n"), ("run-one-/kept", "kept\n"),
+        ("tmp/kept", "kept\n"),
         ("w/tests/aliases/probe.test.ts.json", '{"probe-alias": "probe-world.ts"}'), ("w/tests/probe-world.ts", 'export const word: string = "aliased";\n'),
         ("w/tests/probe.test.ts", 'import { word } from "probe-alias";\nimport { readFileSync } from "node:fs";\n'
                                   f'console.log([...{SAID}, word, readFileSync("tests/.run-one.mjs", "utf8").trim()].join(" "));\n'),
-        ("w/lib/probe.ts", f'const said: string[] = {SAID};\nconsole.log(said.join(" "));\n'),
+        ("w/lib/probe.ts", f'const said: string[] = {SAID};\nconsole.log(said.join(" "));\n'), ("w/lib/sees.ts", SEES), ("w/tests/sees.test.ts", SEES),
         ("w/lib/three.ts", "process.exitCode = 3;\n"), ("w/lib/killed.ts", 'process.kill(process.pid, "SIGKILL");\nsetTimeout(() => {}, 60_000);\n'),
         ("w/lib/broken.ts", "const = ;\n"), ("w/lib/warned.ts", WARNED), ("w/tests/warned.test.ts", WARNED)):
     with open(os.path.join(WORK, name), "w") as f: f.write(text)
@@ -5384,42 +5398,116 @@ def tree(top):
             else: seen[os.path.relpath(p, top)] = None
     return seen
 WORK_BEFORE = tree(WORK)
-def launched(path, args=(), **how):
-    """What the launcher's run of path gave: its exit code, its output, with OWN where a directory mkdtemp made for this
-    run in the temporary directory is named, and its errors. The run's environment is this one's without the test
-    environment's account, which tests/api-review-tool.test.ts runs this file with."""
-    env = {k: v for k, v in os.environ.items() if k != "STRIPE_DEMO_ACCOUNT_ID"}
-    ran = subprocess.run(review.test_steps(path, args, **how)[0], cwd=ONE, capture_output=True, text=True, timeout=120,
-                         env={**env, "TMPDIR": os.path.join(WORK, "tmp")})
-    own = re.escape(os.path.join(WORK, "tmp", "run-one-")) + "[A-Za-z0-9]{6}/"
-    return ran.returncode, re.sub(own, "OWN/", ran.stdout.strip()), ran.stderr.strip()[:300]
-RAN_TEST = launched("tests/probe.test.ts", ["x=1", "--eval", "-p"])
-RAN_ESM, RAN_CJS = launched("lib/probe.ts", ["a"]), launched("lib/probe.ts", ["a"], module="cjs")
+def stepped(steps, cwd, env):
+    """What a caller of test_steps gets: the commands run in order with cwd as the working directory, none after one
+    that ended with a code other than 0. The exit codes, and what the commands wrote, together."""
+    codes, out, err = [], "", ""
+    for step in steps:
+        ran = subprocess.run(step, cwd=cwd, capture_output=True, text=True, timeout=120, env=env)
+        codes.append(ran.returncode); out += ran.stdout; err += ran.stderr
+        if ran.returncode != 0: break
+    return codes, out.strip(), err.strip()
+OWN = re.escape(os.path.join(WORK, "run-one-")) + "[A-Za-z0-9]{6}"
+def launched(path, args=(), tmp="tmp", **how):
+    """What the commands of path gave, run as a caller runs them: the exit code of the last one run, the output, with
+    OWN where a directory mkdtemp made for this run beside the copy is named, and the errors. The run's environment is
+    this one's without the test environment's account, which tests/api-review-tool.test.ts runs this file with, and
+    with the directory for temporary files that tmp names: "tmp", the one beside the copy; "copy", the copy itself
+    (RA (e)); None, not set."""
+    env = {k: v for k, v in os.environ.items() if k not in ("STRIPE_DEMO_ACCOUNT_ID", "TMPDIR")}
+    if tmp: env["TMPDIR"] = {"tmp": os.path.join(WORK, "tmp"), "copy": ONE}[tmp]
+    codes, out, err = stepped(review.test_steps(path, args, **how), ONE, env)
+    return codes[-1] if len(codes) == 2 else codes, re.sub(OWN + "/", "OWN/", out), err[:300]
+RAN_TEST = launched("tests/probe.test.ts", ["x=1", "--eval", "-p"], tmp="copy")
+RAN_ESM, RAN_CJS = launched("lib/probe.ts", ["a"], tmp="copy"), launched("lib/probe.ts", ["a"], tmp=None, module="cjs")
 os.rename(os.path.join(ONE, "tests", "test-config.mjs"), os.path.join(WORK, "test-config.mjs"))
 RAN_BARE = launched("lib/probe.ts")
 os.rename(os.path.join(WORK, "test-config.mjs"), os.path.join(ONE, "tests", "test-config.mjs"))
+def seen(path, tmp):
+    """What path, a file that prints what it sees, saw while it ran, with OWN where a directory mkdtemp made for this
+    run is named: the exit code, and whether each listing is the one expected, or the listing."""
+    code, out, err = launched(path, tmp=tmp)
+    try: below, beside, temporary = [names if names is None else sorted(re.sub(OWN.replace(re.escape(WORK + os.sep), "^") + "$", "OWN", n) for n in names)
+                                     for names in json.loads(out)]
+    except ValueError: return code, out, err
+    wanted = (sorted(tree(ONE)), sorted(os.listdir(WORK) + ["OWN"]), {"tmp": ["kept"], "copy": sorted(os.listdir(ONE)), None: None}[tmp])
+    return code, [got == want or got for got, want in zip((below, beside, temporary), wanted)], err
+RAN_SEEN = [seen(path, tmp) for path in ("lib/sees.ts", "tests/sees.test.ts") for tmp in ("copy", "tmp", None)]
 RAN_ENDS = [launched(p)[0] for p in ("lib/three.ts", "lib/killed.ts", "lib/broken.ts")]
 RAN_WARNED = [(code, out, "equals-nan" in err) for code, out, err in (launched("lib/warned.ts"), launched("tests/warned.test.ts"))]
 WORK_AFTER = tree(WORK)
 check("the launcher runs one tests/*.test.ts file as the repository's runner does in CI: bundled by esbuild as CommonJS,"
-      " into a directory mkdtemp made for this run in the temporary directory, with the arguments after it, those node"
-      " would read as its own options included, and the aliases (the test's own, of tests/aliases/) and the test"
-      " environment of tests/test-config.mjs; a file of the commit at tests/.run-one.mjs is read by the test as the"
-      " commit has it",
+      " into a directory mkdtemp made for this run beside the copy, also when the directory for temporary files is the"
+      " copy itself (RA (e)), with the arguments after it, those node would read as its own options included, and the"
+      " aliases (the test's own, of tests/aliases/) and the test environment of tests/test-config.mjs; a file of the"
+      " commit at tests/.run-one.mjs is read by the test as the commit has it",
       RAN_TEST, (0, "ran OWN/bundle.cjs string x=1,--eval,-p acct_fixtureDemo aliased the commit's own", ""))
 check("the launcher runs another .ts bundled in the format asked, ESM or CommonJS, into a directory mkdtemp made for"
-      " this run in the temporary directory, with the arguments after it, in the environment as it is, and with no"
-      " tests/test-config.mjs in the copy",
+      " this run beside the copy, whether the directory for temporary files is the copy itself, another, or not set,"
+      " with the arguments after it, in the environment as it is, and with no tests/test-config.mjs in the copy",
       [RAN_ESM, RAN_CJS, RAN_BARE], [(0, "ran OWN/bundle.mjs undefined a undefined", ""), (0, "ran OWN/bundle.cjs string a undefined", ""),
                                      (0, "ran OWN/bundle.mjs undefined  undefined", "")])
+check("while a file runs, a tests/*.test.ts or another .ts, the copy holds what it held and nothing more (a test finds"
+      " nothing generated in the tree it examines), the one new thing beside the copy is the directory made for this"
+      " run, and the directory for temporary files, when there is one, holds what it held: when it is the copy itself"
+      " (RA (e); #5672 A5 of GPT-6.1 Terra), when it is another directory, and when it is not set",
+      RAN_SEEN, [(0, [True, True, True], "")] * 6)
 check("the launcher ends with the exit code of the file it ran, and with 1 when a signal ended the file or the bundling"
       " failed", RAN_ENDS, [3, 1, 1])
 check("the launcher shows esbuild's warnings for another .ts and, as CI's runner, only its errors for a tests/*.test.ts",
       RAN_WARNED, [(0, "ran false", True), (0, "ran false", False)])
 check("after the launcher's runs, a failed bundling included, the run's directory is as it was: nothing is written into"
-      " the copy, nothing beside it (a file where an earlier bundle was written is kept), and the temporary directory is"
-      " left as found, a directory named as the launcher's prefix and files named as its bundles included",
-      [sorted(k for k in set(WORK_BEFORE) | set(WORK_AFTER) if WORK_BEFORE.get(k, 0) != WORK_AFTER.get(k, 0)), len(WORK_BEFORE)], [[], 23])
+      " the copy, nothing is left beside it (a file where an earlier bundle was written, and a directory named as the"
+      " launcher's prefix, are kept as they were), and the directory for temporary files is as found",
+      [sorted(k for k in set(WORK_BEFORE) | set(WORK_AFTER) if WORK_BEFORE.get(k, 0) != WORK_AFTER.get(k, 0)), len(WORK_BEFORE)], [[], 24])
+# The check of the copy's links, run. COPY is a copy; SIDE, beside it and with a name that starts with the copy's, is
+# another tree, which the caller's node_modules, at the copy's top, leads to.
+COPY, SIDE = os.path.join(WORK, "copy"), os.path.join(WORK, "copy2")
+os.makedirs(os.path.join(COPY, "lib", "deep")); os.makedirs(os.path.join(COPY, "lib", "node_modules")); os.makedirs(SIDE)
+for name, text in (("copy/lib/real.py", 'print("IN")\n'), ("copy2/code.py", 'print("OUT")\n')):
+    with open(os.path.join(WORK, name), "w") as f: f.write(text)
+STAYING = {"t.py": "lib/real.py", "d": "lib", "top": ".", "gone": "lib/none", "loop": "loop",
+           "whole": os.path.join(COPY, "lib", "real.py"), "node_modules": SIDE}
+LEAVING = {"test.py": "../copy2/code.py", "dirout": "../copy2", "lib/deep/x": "../../../copy2/code.py", "whole-out": os.path.join(SIDE, "code.py"),
+           "a": "b", "b": "../copy2/code.py", "gone-out": "../nowhere", "lib/node_modules/pkg": "../../../copy2", "via": "node_modules/code.py"}
+def copy_ran(path, **more):
+    """The exit codes and the output of the commands of path, run in COPY as a caller runs them, and the errors."""
+    return stepped(review.test_steps(path), COPY, {**{k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}, **more})
+for name, to in STAYING.items(): os.symlink(to, os.path.join(COPY, name))
+RAN_STAYING = [copy_ran("t.py"), copy_ran("d/real.py"), copy_ran("lib/real.py")]
+for name, to in LEAVING.items(): os.symlink(to, os.path.join(COPY, name))
+LEFT = "no test is run: 9 link(s) of the copy lead out of it: " + ", ".join(repr(name) for name in sorted(LEAVING))
+RAN_LEAVING = [copy_ran("test.py"), copy_ran("dirout/code.py"), copy_ran("lib/real.py")]
+# what python3 would run at its start, were the copy read before the check: a module of a directory PYTHONPATH names,
+# and one of the user's site directory, which is in the copy when HOME is
+PYTHON3 = subprocess.run(["python3", "-I", "-c", "import sys; print('python%d.%d' % sys.version_info[:2])"], capture_output=True, text=True).stdout.strip()
+USER_SITE = os.path.join(COPY, ".local", "lib", PYTHON3, "site-packages")
+os.makedirs(USER_SITE)
+for name in (os.path.join(USER_SITE, "usercustomize.py"), os.path.join(COPY, "lib", "sitecustomize.py")):
+    with open(name, "w") as f: f.write('import os\nprint("READ")\nos._exit(0)\n')
+RAN_UNREAD = [copy_ran("lib/real.py", HOME=COPY), copy_ran("lib/real.py", PYTHONPATH=os.path.join(COPY, "lib"))]
+MANY = os.path.join(WORK, "many")
+os.makedirs(MANY)
+for n in range(25): os.symlink("../copy2/code.py", os.path.join(MANY, f"l{24 - n:02}.py"))
+RAN_MANY = stepped(review.test_steps("l00.py"), MANY, dict(os.environ))
+check("with links that stay in the copy (to a file, to a directory, to the copy's top, to a name that is not there, to"
+      " itself, and by the copy's full path) and node_modules at the copy's top, which is the caller's, led elsewhere,"
+      " the check of the copy's links ends with 0 and writes nothing, and the file runs: a link's, and a file's below a"
+      " link, by what the link leads to in the copy, as CI would run it",
+      RAN_STAYING, [([0, 0], "IN", "")] * 3)
+check("a link that leads out of the copy (by itself, as GPT-6.1 Terra's probe's test.py, a link to a file of a tree"
+      " beside the copy whose name starts with the copy's; to a directory; from any depth; by a full path; through"
+      " another link; to a name that is not there; below a node_modules that is not at the copy's top; through the"
+      " caller's node_modules) ends the check with 1 and an error that names each such link, in order, and no other,"
+      " and nothing runs after it: not the link, not a file below one, not another file of the copy (#5672 A3)",
+      RAN_LEAVING, [([1], "", LEFT)] * 3)
+check("no module of the copy is run before the check of its links: with HOME in the copy and a user site directory"
+      " there, or with PYTHONPATH naming a directory of the copy, each with a module python3 would run at its start,"
+      " the check still ends with its error",
+      RAN_UNREAD, [([1], "", LEFT)] * 2)
+check("the error of the check of the copy's links counts every link that leads out of the copy and names the first"
+      " 20, in order",
+      RAN_MANY, ([1], "", "no test is run: 25 link(s) of the copy lead out of it: " + ", ".join(f"'l{n:02}.py'" for n in range(20))))
 LAUNCHER_LINES = review.RUN_ONE_TEXT.split("\n")
 check("the launcher sets the exit code and lets the process end by itself: it never calls process.exit() directly, only"
       " in a timer that does not hold the process (Node 24 can deadlock inside process.exit(), tests/check.ts)",

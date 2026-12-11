@@ -711,6 +711,7 @@ class Tools:
 MAX_ROUND_CHARS = 150_000    # all the results of one round of tool calls, the result that passes it included
 MAX_ROUND_CALLS = 20         # the calls of one round that are answered: each one may search the copies for SEARCH_SECONDS
 MAX_ERROR_CHARS = 2_000      # the text of a tool's error given to the model
+MAX_NUMBER_DIGITS = 4_300    # a number argument's digits, at most: as many as Python reads in a whole number
 # what a tool call gets when the round's results have reached MAX_ROUND_CHARS, and after the reading limit
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
@@ -745,6 +746,13 @@ def tool_decls(conference):
             for name, (kinds, needed) in TOOL_PARAMETERS.items()]
 
 
+def exact_decimal(text):
+    """A JSON number with a fraction or an exponent, in a call's arguments, as the exact decimal it writes; one whose
+    exponent is past what decimal holds is a ValueError, as any number that is not JSON as read here."""
+    try: return decimal.Decimal(text)
+    except decimal.DecimalException: raise ValueError(f"the number {text[:40]} is past what is read here") from None
+
+
 def answer_call(tools, name, arguments):
     """What the model gets for one call of a read tool (Tools): the tool's result, or an error that says what was
     wrong, never an exception, for anything the model could send. name is the tool's name, a text, arguments the call's
@@ -752,15 +760,17 @@ def answer_call(tools, name, arguments):
     text is an error): an object, each of whose
     names, at any depth, is given once, with no NaN or Infinity, naming only the tool's arguments, with those it cannot
     go without, each text argument a text (null for one it can go without is left to the tool's default; a number
-    argument is read by the tool, as_int), and no number that no float holds exactly (exact_float: 2.9999999999999999
-    is never read as 3, #5661 A3 of GPT-6.1 Terra). A ValueError of the tool, as for a path outside the copies, is returned as an
+    argument is read by the tool, as_int). A number with a fraction or an exponent is read as the exact decimal it
+    writes (exact_decimal), never as a float it rounds to: a whole number of at most MAX_NUMBER_DIGITS digits, such
+    as 3.0, 1e3 or 1000000000000000100.0, is that whole number, and any other is an error, so 2.9999999999999999 is
+    never read as 3 nor 1000000000000000100.0 as 1000000000000000128 (#5661 A3 and N3 of GPT-6.1 Terra). A ValueError of the tool, as for a path outside the copies, is returned as an
     error too, its text cut at MAX_ERROR_CHARS; any other failure of the program is raised."""
     if not isinstance(name, str) or name not in TOOL_PARAMETERS:
         return f"error: there is no tool {json.dumps(str(name))[:200]}; the tools are {', '.join(TOOL_PARAMETERS)}"
     kinds, needed = TOOL_PARAMETERS[name]
     if not (arguments is None or isinstance(arguments, str)): return "error: the arguments are not JSON text"
     try:
-        given = json.loads(arguments, parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names) if arguments else {}
+        given = json.loads(arguments, parse_constant=not_json, parse_float=exact_decimal, object_pairs_hook=unique_names) if arguments else {}
     except (ValueError, RecursionError) as e:
         return f"error: the arguments are not JSON as read here: {str(e)[:MAX_ERROR_CHARS]}"
     if not isinstance(given, dict): return "error: the arguments are not a JSON object"
@@ -769,7 +779,11 @@ def answer_call(tools, name, arguments):
     missing = [k for k in needed if k not in given]
     if missing: return f"error: {name} needs {missing[0]}"
     for k, v in given.items():
-        if isinstance(v, Inexact): return f"error: {k} is a number that is not read exactly here"
+        if isinstance(v, decimal.Decimal):
+            # the exponent first, so a number of huge size is never made whole (#5661 N3 of GPT-6.1 Terra)
+            if not (v.adjusted() < MAX_NUMBER_DIGITS and v == v.to_integral_value()):
+                return f"error: {k} is not a whole number of at most {MAX_NUMBER_DIGITS:,} digits"
+            given[k] = v = int(v)
         if kinds[k] == "string" and not (isinstance(v, str) or (v is None and k not in needed)):
             return f"error: {k} is a text, not {'null' if v is None else 'a ' + type(v).__name__}"
     try: return getattr(tools, name)(**given)

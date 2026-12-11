@@ -1177,13 +1177,24 @@ check("a round's calls past the first MAX_ROUND_CALLS get the round's limit, so 
       " results' size (#5661 A2 of GPT-6.1 Terra)",
       [r[:20] for r in review.answer_calls(T, [("search", '{"pattern": "three"}')] * (review.MAX_ROUND_CALLS + 2))],
       ["head/a.txt:3:three"] * review.MAX_ROUND_CALLS + [review.OVER_ROUND[:20]] * 2)
-check("a number argument that no float holds exactly is an error, never read as the float it rounds to; one a float"
-      " holds exactly, such as 3.0, is read (#5661 A3 of GPT-6.1 Terra)",
-      [review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 2.9999999999999999}'),
-       review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 1e999}'),
-       review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 3.0, "end_line": 3}')],
-      ["error: start_line is a number that is not read exactly here", "error: start_line is a number that is not read exactly here",
-       "head/a.txt lines 3-3 of 3\n3\tthree\n[line 3 ends the file without a line break]"])
+class Seen:
+    """A read tool that gives back the arguments it got, so a check sees the exact number read."""
+    def read_file(self, **kw): return repr(kw)
+def seen_start(number): return review.answer_call(Seen(), "read_file", '{"path": "head/a.txt", "start_line": ' + number + '}')
+NOT_WHOLE = f"error: start_line is not a whole number of at most {review.MAX_NUMBER_DIGITS:,} digits"
+check("a number argument with a fraction or an exponent is read as the exact decimal it writes: a whole number, as 3.0,"
+      " 1e3, -0.0, 1000000000000000100.0 and 1000000000000000128.0, is that whole number exactly, never the float it"
+      " rounds to, up to MAX_NUMBER_DIGITS digits; a fraction, as 2.9999999999999999 or 1e-400, or a number of more digits, is an"
+      " error; and one whose exponent is past what decimal holds is not JSON as read here, never an exception (#5661"
+      " A3 and N3 of GPT-6.1 Terra)",
+      [seen_start(n) for n in ("3.0", "1e3", "-0.0", "1000000000000000100.0", "1000000000000000128.0")]
+      + [seen_start(n) for n in ("2.9999999999999999", "1e-400", "1e4300", "1" + "0" * 4300 + ".0")]
+      + [seen_start("1e4299")[:41], seen_start("1" + "0" * 4299 + ".0")[:41], seen_start("1e-99999999999999999999")[:46],
+         review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 3.0, "end_line": 3}')],
+      [repr({"path": "head/a.txt", "start_line": n}) for n in (3, 1000, 0, 1000000000000000100, 1000000000000000128)]
+      + [NOT_WHOLE] * 4
+      + ["{'path': 'head/a.txt', 'start_line': 1000"] * 2 + ["error: the arguments are not JSON as read here",
+         "head/a.txt lines 3-3 of 3\n3\tthree\n[line 3 ends the file without a line break]"])
 # 3. The requests and the form of the answers.
 DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 def doc(name): return open(os.path.join(DOCS, name), encoding="utf-8").read()

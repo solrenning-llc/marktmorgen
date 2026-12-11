@@ -247,7 +247,7 @@ is("RA: where it counts, and for whom",
   [/a revisão completa e a conferência com testes do GPT-6\.1 Terra e do Gemini 4 Neon contam também nos PRs de ferramentas e do correio, como revisão feita por quem roda os testes\. É ordem posterior à DC, "Revisão só em leitura: os testes", e prevalece só nesse ponto/.test(ra),
    ra.includes("- nesses PRs, as duas revisões exigidas (RV (a)) são as desses dois revisores;")], [true, true]);
 is("RA: what stays with DC",
-  ra.includes("Continuam como na DC: os PRs de custo; os PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados, salvo como diz (f); os PRs que mudam o que decide quais testes o CI roda (item 4 de \"Revisão só em leitura: os testes\"); o MiniMax M3.1 Flash, não medido com testes; e a revisão focal, que também não foi medida com testes."), true);
+  ra.includes("Continuam como na DC: os PRs de dinheiro, imposto, cobrança, custo, segurança e apagamento de dados, salvo como diz (f); os PRs que mudam o que decide quais testes o CI roda (item 4 de \"Revisão só em leitura: os testes\"); o MiniMax M3.1 Flash, não medido com testes; e a revisão focal, que também não foi medida com testes."), true);
 is("RA: the record lists every test run, and the tests are not an independent check",
   [ra.includes("O registro de cada execução, de (c), lista também cada teste rodado"), ra.includes("Os testes passam pelo programa da sessão do autor (d): não são verificação independente de quem o roda, e o CI roda no PR só os testes que os jobs dele rodam (item 1 de \"Revisão só em leitura: os testes\"), não todo teste que o revisor pode rodar."),
    ra.includes("o CI roda os mesmos testes no PR"),
@@ -261,22 +261,43 @@ part("RA (f): the review with tests in money, tax, billing, security and erasure
 is("RA (f): quotes the owner's yes to the rule itself, not only to the measurement's cost",
   /"O senhor autoriza a regra RA \(f\), que faz a revisão com testes do Terra e do Gemini contar também nos PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados, sem os de custo\?", a resposta "sim"/.test(ra), true);
 is("RA (f): the two reviewers with tests count there, as a later order on one point only",
-  ra.includes("Nos PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados, a revisão completa e a conferência com testes do GPT-6.1 Terra e do Gemini 4 Neon, feitas como em (e), contam como as duas revisões exigidas (RV (a)). É ordem posterior à DC, \"Revisão só em leitura: os testes\", à frase \"Continuam como na DC\" de (e) e ao fim de (a)"), true);
+  ra.includes("Nos PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados, e nos de custo com o que esse item pede, a revisão completa e a conferência com testes do GPT-6.1 Terra e do Gemini 4 Neon, feitas como em (e), contam como as duas revisões exigidas (RV (a)). É ordem posterior à DC, \"Revisão só em leitura: os testes\", à frase \"Continuam como na DC\" de (e) e ao fim de (a)"), true);
 is("RA (f): a refused run is published, asked again once without tests, and counts only beside the other reviewer's counted run with tests of the same kind, head and head revisado",
   [ra.includes("a execução é publicada como a que não trouxe resposta, como em (c), e é pedida de novo uma vez sem `run_test`, pelo pedido de (c) do mesmo tipo (revisão completa ou conferência)."),
    ra.includes("Se o fornecedor recusar também essa, ou uma repetição dela, ela não é pedida outra vez; nos demais casos em que (c) manda repetir (a que não trouxe resposta por outro motivo, a cortada por um teto, a que saiu do formato e a que disse que algo ficou sem conferir, inclusive a conferência com a Parte B sem terminar), ela se repete sem `run_test`, como diz (c)."),
    ra.includes("A execução sem testes conta como a desse revisor só quando a execução com testes do outro revisor, que contou por (c), foi do mesmo tipo, no mesmo head e, na conferência, com o mesmo head revisado, e nela o outro revisor rodou os testes dos arquivos tocados e, quando (e) a pede, fez a prova de RED"),
    ra.includes("o que vale também para o item 4 de DC (j), e o comentário de quem pede a fila com os jobs lidos continua pedido. Fora disso, as duas não contam como as duas exigidas, e o PR espera.")], [true, true, true, true]);
-is("RA (f): cost PRs, workflows, the CI-deciding PRs, large PRs, Redis scripts and the focal review stay",
-  [ra.includes("- **Continuam:** os PRs de custo, como diz (e)"), ra.includes("o SIM do dono nos PRs de workflow; o item 4 de \"Revisão só em leitura: os testes\"; os itens 3 e 4 da RV (b)"),
+is("RA (f): cost PRs count since the owner's word of 11/12/2026, with the four ceiling tests run by the reviewer in head/, the rest of AC (l) by the CI, and the sentence in both requests",
+  [/"O senhor autoriza que a revisão do GPT-6.1 Terra e do Gemini 4 Neon valha também nas mudanças de custo, com os revisores rodando os testes de limite de custo e conferindo a conta do plano Store em um ano\?", a resposta "faça o tecnicamente mais correto", lida às 13h46/.test(ra),
+   ra.includes("o revisor roda em head/, sem nenhum arquivo escrito ou copiado por ele, os quatro testes de teto de AC (l), `tests/plan-margin.test.ts`, `tests/read-ceilings.test.ts`, `tests/email-logo-region.test.ts` e `tests/switch-keeps-window.test.ts`, que conferem também o teto do primeiro ano do plano Store (US$ 66, BROADCAST-262)"),
+   ra.includes("o que não rodou deixa a revisão em CONFERIR (ou em CHANGES, com o teste nomeado) ou a Parte B sem terminar, e a execução não conta"),
+   ra.includes("ficam provados pelos quatro jobs `Behavior regressions (1/4)` a `(4/4)` com `success`, e não `skipped`, nos check-runs do head exato"),
+   ra.includes("AC (l) continua inteira a cada junção do main e no pedido de fila."),
+   [fullTests, conferenceTests].every((t) => t.includes("rode também em head/, sem escrever nem copiar arquivo, os quatro testes de teto, tests/plan-margin.test.ts, tests/read-ceilings.test.ts, tests/email-logo-region.test.ts e tests/switch-keeps-window.test.ts")),
+   /A quarta, RA \(f\)[^\n]*Desde 11\/12\/2026, a RA \(f\) faz essa revisão contar também nos PRs de custo/.test(agents)],
+  [true, true, true, true, true, true, true]);
+is("RA (f), cost PRs: the whole diff decides, a correction's included, in the rule and in the conference's request; whoever asks for the queue writes the four jobs read with success, not skipped, and whoever enqueues checks them; and RA's opening names cost PRs (#5671 A1 to A3)",
+  [ra.includes("(os da lista de arquivos da FQ (3), contado o diff inteiro, da base ao head atual: também o PR em que só uma correção toca um arquivo dela)"),
+   conferenceTests.includes("Se o DIFF DO PR ou o DIFF DA CORREÇÃO toca um arquivo de custo (a lista de arquivos do item 3 da FQ, no AGENTS.md; na dúvida, conte-o como de custo), rode também em head/"),
+   fullTests.includes("Se o diff toca um arquivo de custo (a lista de arquivos do item 3 da FQ, no AGENTS.md; na dúvida, conte-o como de custo), rode também em head/"),
+   ra.includes("quem pede a fila os lê e escreve num comentário no PR, antes do pedido de fila, os quatro jobs lidos com `success`, como no item 3 dali."),
+   ra.includes("Se algum deles não terminou com `success` (por exemplo, `skipped` num PR só de documentação), esses testes não ficam provados por este caminho, e o PR não está pronto."),
+   ra.includes("Quem enfileira confere esses check-runs e confere, no registro e nos anexos de (e), que os quatro testes de teto rodaram assim e passaram."),
+   ra.includes("A quarta, (f), faz essa revisão com testes contar também nos PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados e, desde 11/12/2026, nos PRs de custo, com os quatro testes de teto de AC (l) rodados pelo revisor.")],
+  [true, true, true, true, true, true, true]);
+is("RA (f): workflows, the CI-deciding PRs, large PRs, Redis scripts and the focal review stay, and cost PRs no longer do",
+  [!ra.includes("- **Continuam:** os PRs de custo"), ra.includes("o SIM do dono nos PRs de workflow; o item 4 de \"Revisão só em leitura: os testes\"; os itens 3 e 4 da RV (b)"),
    ra.includes("o PR que mexe num script do Redis lido por `scripts/test_*_redis.py`, porque `run_test` não sobe um Redis real; e a revisão focal, que não foi medida."),
-   ra.includes("Continuam como na DC: os PRs de custo; os PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados, salvo como diz (f);")], [true, true, true, true]);
+   ra.includes("Continuam como na DC: os PRs de dinheiro, imposto, cobrança, custo, segurança e apagamento de dados, salvo como diz (f);")], [true, true, true, true]);
 is("RA (f): what was measured, with what was missed, that it is a floor, and what was not measured",
   [ra.includes("os dois juntos, com a revisão sem testes do Terra onde houve recusa, acharam os 7, e nenhum deu READY num PR com defeito"),
    ra.includes("o GPT-6.1 Terra teve 4 achados falsos em 2 PRs"),
    ra.includes("nenhum dos dois achou um teste novo que passa a falhar numa data fixa"),
    ra.includes("Custo: US$ 12,07. É um piso, não uma estatística."),
-   ra.includes("Não foram medidos: a conferência com testes nesses PRs; a recusa do fornecedor numa conferência; e PRs com defeito conhecido de cobrança, de custo e de apagamento de dados.")], [true, true, true, true, true]);
+   ra.includes("Não foram medidos: a conferência com testes nesses PRs; a recusa do fornecedor numa conferência; e PRs com defeito conhecido de cobrança e de apagamento de dados."),
+   ra.includes("Nos 3 com defeito de custo conhecido (um custo não contado ou contado a menos), o GPT-6.1 Terra achou os 3, e o Gemini 4 Neon achou 2 e deu READY no outro"),
+   ra.includes("Custo: US$ 5,38. É um piso, não uma estatística."),
+   ra.includes("a conferência nesses PRs e a frase dos testes de teto nos pedidos de (e) não foram medidas.")], [true, true, true, true, true, true, true, true]);
 is("DC points at the fourth slice", /> \*\*Atualização RA, 05\/12\/2026:\*\*[^\n]*A quarta, RA \(f\), de 07\/12\/2026, faz essa revisão com testes contar também nos PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados/.test(agents), true);
 
 part("the third slice, kept");
@@ -288,8 +309,8 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [FULL, full, "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b"],
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
-  [FULL_TESTS, fullTests, "a2f9f9a2934fa8433383210300a690092ae0d10e76b8503049ec484a5a5b584f"],
-  [CONFERENCE_TESTS, conferenceTests, "38b25f52175eaba7a7a6e87f695d10ca1d96a49b06ee6f67ea18f9bf63d69cd6"],
+  [FULL_TESTS, fullTests, "f03de5dab143e8b11a82125b99c7bf0c92d3ff6beae7fe214ca50258bb172f9d"],
+  [CONFERENCE_TESTS, conferenceTests, "9038f3a0dbc6f4b1954f9e4818c00f0551631d287e2160073ecc4e8579eea224"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";

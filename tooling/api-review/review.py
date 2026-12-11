@@ -2873,7 +2873,7 @@ class RunCheck:
     the call with it and the one turn more (RA (c), #5621 N1 of GPT-6.1 Terra); the attempts are checked against max_tokens
     first, so one that passed it still stops the run as Overran (#5621 A6). The cost cap is a stop too: a call's cost is known only after it, so a call whose bound, with what was spent, passes the cap is
     never sent (Stopped), the call with the notice and the turn more with no tools included, nor is any call when what
-    was spent is not a finite number (infinite either way, or NaN), or when a bound is not finite (fits); so the run never spends past its cost cap while the provider bills at the prices published, for no more output tokens than max_tokens and no more input tokens than call_most counts (#5652 N2 of GPT-6.1 Terra), and past_cap says when a
+    was spent is not a finite number (infinite either way, or NaN), or when a bound is not finite (fits); so the run never spends past its cost cap while the provider bills at the prices published, for no more output tokens than max_tokens and no more input tokens than call_most counts (#5652 N2 of GPT-6.1 Terra), and bills the cost its reply says when the run takes that cost as known (known_cost: the run counts it, not the prices, #5654 A1 of GPT-6.1 Terra), and past_cap says when a
     reply's cost took it past. The turn cap stays the notice's trigger, which
     the turn more with no tools can pass; the key's own limit, set by the owner, still holds above all (RA (c)). It bounds each call before it is sent
     (call_most, at the dearest prices) and keeps the bounds, one for each attempt, in order; the body is read by
@@ -2905,20 +2905,24 @@ class RunCheck:
         body given with no attempt after it (the turn stopped, by an interruption, between the body and the attempt's
         entry in the record, which call_model makes before anything is sent) is counted at its call's bound, never at
         zero; any other mismatch between the attempts and the bodies given is refused. With exactly, the spending is the
-        exact number (spent_exactly), which the limit notice is checked against (#5640 A1 of GPT-6.1 Terra); with room
-        too, each attempt counted at its bound counts it BOUND_ROOM above its float, as the stop let that call through,
-        which the stop is checked against, and nothing else, so the room never sends the notice nor says the cap was
-        passed when it was not (#5652 A6, N7 and N8 of GPT-6.1 Terra)."""
+        exact number (spent_exactly), which the limit notice is checked against (#5640 A1 of GPT-6.1 Terra), and with no
+        exactly, the least float at or above it (at_least, as spent gives it). With room, exactly or not, each attempt
+        counted at its bound counts it BOUND_ROOM above its float, as the stop let that call through (#5654 A4 of Gemini
+        4 Neon); the stop reads the spending with the room, and nothing else does, so the room never sends the notice
+        nor says the cap was passed when it was not (#5652 A6, N7 and N8 of GPT-6.1 Terra)."""
         given = len(self.bounds)
         if len(attempts) not in (given, given - 1): raise ValueError(f"{len(attempts)} attempts and {given} bounds")
         for a, cap in zip(attempts, self.caps): over_cap(a["output"], a["reasoning"], cap)
         done = list(attempts) + [{"cost": None}] * (given - len(attempts))
-        return spent_exactly(done, self.bounds, room=room) if exactly else spent(done, self.bounds)
+        # the room counts with exactly or not, so it is never asked for and then left out (#5654 A4 of Gemini 4 Neon)
+        spending = spent_exactly(done, self.bounds, room=room)
+        return spending if exactly else at_least(spending)
 
     def past_cap(self, attempts):
         """Whether what the run has spent (check, exactly) is past its cost cap, or not a finite number. The stop keeps
         every call within the cap while the provider bills at the prices published, for no more output tokens than
-        max_tokens and no more input tokens than call_most counts; a reply whose cost is above the most
+        max_tokens and no more input tokens than call_most counts, and bills the cost its reply says when the run takes
+        that cost as known; a reply whose cost is above the most
         its call could cost there can take the spending past it, and this says so for the run's record, also after its
         last call; the stop sends no call after it (#5652 N3 of GPT-6.1 Terra)."""
         return not fits(self.check(attempts, exactly=True), said_exactly(self.budget))

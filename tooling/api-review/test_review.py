@@ -3504,9 +3504,9 @@ check("an attempt whose cost is unknown counts at its call's bound, never at zer
       [drive([TURN, one(None), one()], budget=up(PLAIN)), drive([TURN, one(0.0), one()], budget=up(PLAIN))],
       [([(False, True), f"Stopped: the call's worst cost, US${NOTICED:.6f}, does not fit what is left of the cost cap of US${up(PLAIN)} (RA (c))"], None),
        ([(False, True)] * 2, None)])
-def stopped_run(steps, budget):
+def stopped_run(steps, budget, max_turns=45):
     """drive, and then what the run keeps: its bounds, how many and what they sum to, and what it spent (check)."""
-    run = review.RunCheck(budget, 45, DEAR, body_for)
+    run = review.RunCheck(budget, max_turns, DEAR, body_for)
     attempts, out = [], []
     for step in steps:
         try:
@@ -3523,11 +3523,15 @@ check("the cost cap is a stop: a call whose worst cost does not fit what is left
       [stopped_run([TURN, one()], budget=float(fractions.Fraction(PLAIN) - fractions.Fraction(1, 10**9))),
        stopped_run([TURN, one(0.0)], budget=up(PLAIN, 12)),
        stopped_run([TURN, one(0.9), one()], budget=0.9 + NOTICED - 1e-9),
-       stopped_run([TURN, one(None)] * 6 + [("turn", 0, False), one(None)], budget=3 * ROOM)],
+       stopped_run([TURN, one(None)] * 6 + [("turn", 0, False), one(None)], budget=3 * ROOM),
+       stopped_run([TURN, one(0.86), TURN, one(0.13), ("turn", 0, False), one()], budget=0.99 + CLOSING - 1e-9),
+       stopped_run([TURN, one(NOTICED), ("turn", 0, False), one()], budget=up(NOTICED, 12), max_turns=1)],
       [([f"Stopped: the call's worst cost, US${PLAIN:.6f}, does not fit what is left of the cost cap of US${float(fractions.Fraction(PLAIN) - fractions.Fraction(1, 10**9))} (RA (c))"], None, 0, True),
        ([(False, True)], None, 1, True),
        ([(False, True), f"Stopped: the call's worst cost, US${NOTICED:.6f}, does not fit what is left of the cost cap of US${0.9 + NOTICED - 1e-9} (RA (c))"], None, 1, True),
-       ([(False, True)] * 6 + [f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${3 * ROOM} (RA (c))"], None, 6, True)])
+       ([(False, True)] * 6 + [f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${3 * ROOM} (RA (c))"], None, 6, True),
+       ([(False, True), (True, True), f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${0.99 + CLOSING - 1e-9} (RA (c))"], "cost", 2, True),
+       ([(True, True), f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${up(NOTICED, 12)} (RA (c))"], "turns", 1, True)])
 check("the stop takes each bound BOUND_ROOM above its float, so a bound that float rounding put below the exact cost never"
       " lets a call through: 5 output tokens at US$0.000001, US$0.000005 exactly, are 4.9999999999999996e-06 as floats, and"
       " do not fit a cap of US$0.000005; with the room in the cap, they do (#5652 N1 of GPT-6.1 Terra)",
@@ -3535,19 +3539,30 @@ check("the stop takes each bound BOUND_ROOM above its float, so a bound that flo
        review.fits(fractions.Fraction(0), fractions.Fraction(5, 10**6) * (1 + 2 * review.BOUND_ROOM), 5 * 1e-6)],
       [True, False, True])
 R1 = 1 + review.BOUND_ROOM
+def checked_room():
+    """check after one call of unknown cost: with room and exactly, the bound with the room; with room and no exactly, the
+    least float at or above that, above the float of the bound alone; with no room, the bound (#5654 A4 of Gemini 4 Neon)."""
+    run = review.RunCheck(20.0, 45, DEAR, body_for); run.start_turn(0, tools=True)
+    attempts = []
+    run(attempts); attempts.append({"cost": None, "output": 10, "reasoning": 0})
+    return (run.check(attempts, exactly=True, room=True) == fractions.Fraction(PLAIN) * R1,
+            run.check(attempts, room=True) == review.at_least(fractions.Fraction(PLAIN) * R1) > PLAIN,
+            run.check(attempts) == PLAIN)
 # a cap between the bound of one call plus another's with the room, and both with the room: the second call fits only
 # when the first, whose cost is unknown, is counted with no room
 ROOM_GAP = float(fractions.Fraction(PLAIN) * (4 + 3 * review.BOUND_ROOM) / 2)
 check("the stop counts an earlier attempt whose cost is unknown with the room it was let through with, so the float's"
       " rounding of its bound never lets a later call through that the exact costs would not fit; spent_exactly counts"
-      " the room only when asked (#5652 A6 of GPT-6.1 Terra)",
+      " the room only when asked (#5652 A6 of GPT-6.1 Terra), and RunCheck.check counts it when asked, with exactly or"
+      " not (#5654 A4 of Gemini 4 Neon)",
       [fractions.Fraction(PLAIN) * (1 + R1) <= review.said_exactly(ROOM_GAP) < fractions.Fraction(PLAIN) * 2 * R1,
        drive([TURN, one(None), one(None)], budget=ROOM_GAP),
        review.spent_exactly([{"cost": None}, {"cost": 0.25}], [0.5, 1.0], room=True) == fractions.Fraction(1, 2) * R1 + fractions.Fraction(1, 4),
        review.spent_exactly([{"cost": None}], [0.5]) == fractions.Fraction(1, 2),
-       review.spent_exactly([{"cost": None, "cost_seen": 0.75}], [0.5], room=True) == fractions.Fraction(3, 4)],
+       review.spent_exactly([{"cost": None, "cost_seen": 0.75}], [0.5], room=True) == fractions.Fraction(3, 4),
+       checked_room()],
       [True, ([(False, True), f"Stopped: the call's worst cost, US${PLAIN:.6f}, does not fit what is left of the cost cap of US${ROOM_GAP} (RA (c))"], None),
-       True, True, True])
+       True, True, True, (True, True, True)])
 def past_cap_of(costs, budget):
     """past_cap of a run with one turn of one call per cost, each with its cost as the reply said it."""
     run = review.RunCheck(budget, 45, DEAR, body_for); run.start_turn(0, tools=True)

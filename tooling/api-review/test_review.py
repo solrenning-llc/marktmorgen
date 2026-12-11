@@ -5301,6 +5301,75 @@ check("seeded random runs keep RunCheck's promises after every call: the stop, t
       " notice, with no tools (RA (c))",
       cap_properties(), [])
 review.subprocess.Popen = real_popen
+# 5. The commands of a test run (RA (e)).
+import string
+ESB = ["node_modules/.bin/esbuild"]
+def esb(path, fmt, args=()): return [ESB + [path, "--bundle", "--platform=node", f"--format={fmt}", f"--outfile=../bundle.{'mjs' if fmt == 'esm' else 'cjs'}",
+                                     "--log-level=warning"], ["node", f"../bundle.{'mjs' if fmt == 'esm' else 'cjs'}", *args]]
+check("a test file's commands are chosen by its name, with its arguments after it: tests/<name>.test.ts by the launcher,"
+      " another .ts bundled by esbuild (ESM, or CommonJS when asked) and run with node, .mjs, .js and .cjs with node, .py"
+      " with python3; a .test.ts below tests/ is another .ts",
+      [review.test_steps("tests/a.test.ts", ["x=1", "-v"]), review.test_steps("lib/a.ts", ["b"]), review.test_steps("lib/a.ts", module="cjs"),
+       review.test_steps("scripts/t.mjs", ["--x"]), review.test_steps("t.js"), review.test_steps("t.cjs"),
+       review.test_steps("scripts/test_x.py", ("a",)), review.test_steps("tests/sub/a.test.ts")],
+      [[["node", review.RUN_ONE, "a.test.ts", "x=1", "-v"]], esb("lib/a.ts", "esm", ["b"]), esb("lib/a.ts", "cjs"),
+       [["node", "scripts/t.mjs", "--x"]], [["node", "t.js"]], [["node", "t.cjs"]], [["python3", "scripts/test_x.py", "a"]],
+       esb("tests/sub/a.test.ts", "esm")])
+def steps_refused(*a, **k):
+    try: review.test_steps(*a, **k); return "made"
+    except ValueError as e: return str(e).split(",")[0].split(" not ")[0][:40]
+check("a path outside the copy, or with a character a shell or a pattern would read, or starting with - (an option to"
+      " the command), or with a .git or node_modules part at any depth, or with an empty or . part (a second spelling"
+      " of a file, which would not be read as the tests/<name>.test.ts it names), an"
+      " argument with such a character or not a text, arguments not in a list, another module, or a file of another kind"
+      " is refused, never run",
+      [steps_refused(p) for p in ("/etc/x.py", "../x.py", "a/../b.py", ".git/x.py", "node_modules/x.js", "a b.py", "a;b.py", "", None, 5, "*.py",
+                                       "-c.py", "-r.js", "--x.ts", "a/.git/x.py", "lib/node_modules/x.js",
+                                       "./tests/a.test.ts", "tests/./a.test.ts", "tests//a.test.ts", "lib/a.ts/", "./x.py")]
+      + [steps_refused("x.sh"), steps_refused("x.txt"), steps_refused("x.py", [";rm"]), steps_refused("x.py", ["a b"]),
+         steps_refused("x.py", [1]), steps_refused("x.py", "ab"), steps_refused("x.ts", module="iife")],
+      ["a path is relative to the copy"] * 21 + ["only .ts", "only .ts"] + ["args are texts of letters"] * 4 + ["module is esm or cjs"])
+STEP_PARTS = ["tests", "lib", "..", ".", ".git", "node_modules", "a", "b c", "x;y", "", "é", "a.test.ts", "-v"]
+STEP_ENDS = [".test.ts", ".ts", ".mjs", ".js", ".cjs", ".py", ".sh", ".txt", "", ".test.ts.py", ".TS"]
+def drawn_path(rnd):
+    parts = [rnd.choice(STEP_PARTS) for _ in range(rnd.randint(0, 3))] + [rnd.choice(["a", "", "x.y", "tests"]) + rnd.choice(STEP_ENDS)]
+    return rnd.choice(["", "", "", "/"]) + "/".join(parts)
+def steps_oracle(path):
+    """What test_steps must do with path, read from its rule another way: the kind of run, or refused."""
+    parts = path.split("/")
+    if (path == "" or path[0] in "/-" or any(c not in string.ascii_letters + string.digits + "_.-/" for c in path)
+            or any(p in ("", ".", "..", ".git", "node_modules") for p in parts)): return "refused"
+    if len(parts) == 2 and parts[0] == "tests" and parts[1].endswith(".test.ts") and len(parts[1]) > len(".test.ts"): return "launcher"
+    for end, kind in ((".ts", "esbuild"), (".mjs", "node"), (".js", "node"), (".cjs", "node"), (".py", "python3")):
+        if path.endswith(end): return kind
+    return "refused"
+def steps_kind(path):
+    try: steps = review.test_steps(path)
+    except ValueError: return "refused"
+    return {review.RUN_ONE: "launcher"}.get(steps[0][1], "esbuild" if steps[0] == esb(path, "esm")[0] else steps[0][0])
+STEP_RUN = random.Random(5691)
+STEP_PATHS = [drawn_path(STEP_RUN) for _ in range(5_000)]
+check("every one of 5,000 paths drawn at random (fixed seed), of parts with .., ., .git, node_modules, -v, spaces, ; and é,"
+      " at any depth, empty parts and a leading /, and of every kind of ending, is refused or run by the command its rule, read another"
+      " way, gives", [[p for p in STEP_PATHS if steps_kind(p) != steps_oracle(p)][:3],
+                      sorted({steps_oracle(p) for p in STEP_PATHS})], [[], ["esbuild", "launcher", "node", "python3", "refused"]])
+ONE = os.path.join(TMP, "one")
+os.makedirs(os.path.join(ONE, "tests"))
+shutil.copy(os.path.join(DOCS, "tests", "test-config.mjs"), os.path.join(ONE, "tests", "test-config.mjs"))
+with open(os.path.join(ONE, review.RUN_ONE), "w") as f: f.write(review.RUN_ONE_TEXT)
+with open(os.path.join(ONE, "tests", "probe.test.ts"), "w") as f:
+    f.write('import { word } from "probe-alias";\nconst kind: string = typeof module;\n'
+            'console.log(["ran", kind, process.argv.slice(2).join(","), process.env.STRIPE_DEMO_ACCOUNT_ID, word].join(" "));\n')
+os.makedirs(os.path.join(ONE, "tests", "aliases"))
+with open(os.path.join(ONE, "tests", "aliases", "probe.test.ts.json"), "w") as f: f.write('{"probe-alias": "probe-world.ts"}')
+with open(os.path.join(ONE, "tests", "probe-world.ts"), "w") as f: f.write('export const word: string = "aliased";\n')
+os.symlink(os.path.join(DOCS, "node_modules"), os.path.join(ONE, "node_modules"))
+ran = subprocess.run(review.test_steps("tests/probe.test.ts", ["x=1", "y"])[0], cwd=ONE, capture_output=True, text=True, timeout=120)
+check("the launcher runs one tests/*.test.ts file as the repository's runner does in CI: bundled by esbuild as CommonJS,"
+      " out of the copy, with the arguments after it and the aliases (the test's own, of tests/aliases/) and the test"
+      " environment of tests/test-config.mjs",
+      (ran.returncode, ran.stdout.strip(), ran.stderr.strip()[:300], os.path.isfile(os.path.join(TMP, "bundle.cjs"))),
+      (0, "ran object x=1,y acct_fixtureDemo aliased", "", True))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

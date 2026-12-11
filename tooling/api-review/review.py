@@ -3118,5 +3118,54 @@ class RunCheck:
         return json.loads(sent)
 
 
+# The command a test run uses, chosen by the file's name, never one the model writes (RA (e)).
+SAFE_PATH = re.compile(r"[A-Za-z0-9_.\-/]+")     # a path a test run is given: relative to its copy
+SAFE_ARG = re.compile(r"[A-Za-z0-9_.\-/=:,@+]+")   # an argument passed to the test file
+RUN_ONE = "tests/.run-one.mjs"   # the launcher written into the copy to run one tests/*.test.ts file as CI does
+RUN_ONE_TEXT = """import { build } from "esbuild";
+import { spawnSync } from "node:child_process";
+import { resolve, join } from "node:path";
+import { testAliases, testEnvironment } from "./test-config.mjs";
+const file = process.argv[2], root = resolve(process.cwd()), here = join(root, "tests");
+const bundle = resolve(root, "..", "bundle.cjs");
+await build({ entryPoints: [join(here, file)], bundle: true, platform: "node", format: "cjs", outfile: bundle, logLevel: "error", alias: testAliases(file, root, here) });
+const r = spawnSync(process.execPath, [bundle, ...process.argv.slice(3)], { stdio: "inherit", env: testEnvironment(process.env) });
+process.exit(r.status ?? 1);
+"""
+
+
+def checked_path(path):
+    """A path a test run is given, as it is, when it names a place inside its copy: letters, digits, _ . - and /, not
+    starting with - (a command would read it as an option), with no empty part (so not starting or ending with /, and
+    with no //), no . part and no .. part, so a file has one spelling only (./tests/a.test.ts or tests//a.test.ts would
+    not be read as the tests/<name>.test.ts it names), and with no .git or node_modules part; anything else raises
+    ValueError."""
+    parts = path.split("/") if isinstance(path, str) else []
+    if not (isinstance(path, str) and SAFE_PATH.fullmatch(path) and not path.startswith("-")
+            and not {"", ".", "..", ".git", "node_modules"} & set(parts)):
+        raise ValueError(f"a path is relative to the copy, of letters, digits, _ . - and / only, not starting with -, with"
+                         f" no empty, . or .. part and not in .git or node_modules, not {json.dumps(str(path))[:200]}")
+    return path
+
+
+def test_steps(path, args=(), module="esm"):
+    """The commands that run one test file, in order, each a list of arguments, chosen by the file's name: a
+    tests/<name>.test.ts runs as the repository's runner runs one file in CI, by the launcher RUN_ONE (written into
+    the copy, RUN_ONE_TEXT, with tests/test-config.mjs's aliases and environment); another .ts is bundled by esbuild,
+    as ESM or, with module "cjs", CommonJS, out of the copy, and run with node; a .mjs, .js or .cjs runs with node; a .py
+    with python3, as CI runs scripts/test_*.py. args, texts of SAFE_ARG, follow the file. Anything else raises ValueError."""
+    path = checked_path(path)
+    if not (isinstance(args, (list, tuple)) and all(isinstance(a, str) and SAFE_ARG.fullmatch(a) for a in args)):
+        raise ValueError("args are texts of letters, digits and _ . - / = : , @ + only")
+    if module not in ("esm", "cjs"): raise ValueError("module is esm or cjs")
+    if re.fullmatch(r"tests/[^/]+\.test\.ts", path): return [["node", RUN_ONE, path.split("/", 1)[1], *args]]
+    if path.endswith(".ts"):
+        bundle = "../bundle." + ("mjs" if module == "esm" else "cjs")
+        return [["node_modules/.bin/esbuild", path, "--bundle", "--platform=node", f"--format={module}", f"--outfile={bundle}",
+                 "--log-level=warning"], ["node", bundle, *args]]
+    if re.search(r"\.(mjs|js|cjs)$", path): return [["node", path, *args]]
+    if path.endswith(".py"): return [["python3", path, *args]]
+    raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)

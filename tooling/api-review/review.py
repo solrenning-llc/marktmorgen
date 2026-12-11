@@ -3121,25 +3121,50 @@ class RunCheck:
 # The command a test run uses, chosen by the file's name, never one the model writes (RA (e)).
 SAFE_PATH = re.compile(r"[A-Za-z0-9_.\-/]+")     # a path a test run is given: relative to its copy
 SAFE_ARG = re.compile(r"[A-Za-z0-9_.\-/=:,@+]+")   # an argument passed to the test file
-RUN_ONE = "tests/.run-one.mjs"   # the launcher written into the copy to run one tests/*.test.ts file as CI does
+# The launcher of a .ts file. node reads it as the text of its --eval option, so no file is written for it: a file of the
+# commit is never replaced by it, in the copy or out of it (#5672 A2 of GPT-6.1 Terra). With the copy as the working
+# directory, it bundles one file with esbuild into a directory of its own, made by mkdtemp in the temporary directory as
+# tests/run.mjs makes CI's and removed at the end, so no place with a fixed name is written and two runs never share a
+# bundle (#5672 A1), runs the bundle with node and ends by its exit code, never by process.exit(), which can deadlock
+# in Node 24 (tests/check.ts; #5672 A4). Its arguments: "test" and a name in tests/ (bundled as CommonJS with
+# tests/test-config.mjs's aliases and run in its test environment, as tests/run.mjs runs one file), or "esm" or "cjs"
+# and a path (bundled in that format, run in the environment as it is, esbuild's warnings shown, where CI's runner
+# shows only its errors); what follows goes to the bundle.
 RUN_ONE_TEXT = """import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
-import { resolve, join } from "node:path";
-import { testAliases, testEnvironment } from "./test-config.mjs";
-const file = process.argv[2], root = resolve(process.cwd()), here = join(root, "tests");
-const bundle = resolve(root, "..", "bundle.cjs");
-await build({ entryPoints: [join(here, file)], bundle: true, platform: "node", format: "cjs", outfile: bundle, logLevel: "error", alias: testAliases(file, root, here) });
-const r = spawnSync(process.execPath, [bundle, ...process.argv.slice(3)], { stdio: "inherit", env: testEnvironment(process.env) });
-process.exit(r.status ?? 1);
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const [kind, file, ...rest] = process.argv.slice(1);
+const root = process.cwd(), here = join(root, "tests");
+let options = { entryPoints: [join(root, file)], format: kind, logLevel: "warning" }, env = process.env;
+if (kind === "test") {
+  const { testAliases, testEnvironment } = await import(pathToFileURL(join(here, "test-config.mjs")).href);
+  options = { entryPoints: [join(here, file)], format: "cjs", logLevel: "error", alias: testAliases(file, root, here) };
+  env = testEnvironment(process.env);
+}
+const out = mkdtempSync(join(tmpdir(), "run-one-"));
+try {
+  const bundle = join(out, options.format === "esm" ? "bundle.mjs" : "bundle.cjs");
+  await build({ ...options, bundle: true, platform: "node", outfile: bundle });
+  process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: "inherit", env }).status ?? 1;
+} finally {
+  rmSync(out, { recursive: true, force: true });
+}
+setTimeout(() => process.exit(process.exitCode), 5_000).unref();
 """
+RUN_ONE = ["node", "--input-type=module", "--eval", RUN_ONE_TEXT, "--"]   # the launcher's command; its arguments follow
 
 
 def checked_path(path):
-    """A path a test run is given, as it is, when it names a place inside its copy: letters, digits, _ . - and /, not
-    starting with - (a command would read it as an option), with no empty part (so not starting or ending with /, and
-    with no //), no . part and no .. part, so a file has one spelling only (./tests/a.test.ts or tests//a.test.ts would
-    not be read as the tests/<name>.test.ts it names), and with no .git or node_modules part; anything else raises
-    ValueError."""
+    """A path a test run is given, as it is, when it is written as a place inside its copy: letters, digits, _ . - and
+    /, not starting with - (a command would read it as an option), with no empty part (so not starting or ending with
+    /, and with no //), no . part and no .. part, so a file has one spelling only (./tests/a.test.ts or
+    tests//a.test.ts would not be read as the tests/<name>.test.ts it names), and with no .git or node_modules part;
+    anything else raises ValueError. Only the text is read: what its parts are in the copy, a link for one, is as in
+    the commit, as CI has it; that nothing outside the run's own directories is within the run's reach belongs to
+    whoever places the copy, not to the path (#5672 A3 of GPT-6.1 Terra)."""
     parts = path.split("/") if isinstance(path, str) else []
     if not (isinstance(path, str) and SAFE_PATH.fullmatch(path) and not path.startswith("-")
             and not {"", ".", "..", ".git", "node_modules"} & set(parts)):
@@ -3149,20 +3174,18 @@ def checked_path(path):
 
 
 def test_steps(path, args=(), module="esm"):
-    """The commands that run one test file, in order, each a list of arguments, chosen by the file's name: a
-    tests/<name>.test.ts runs as the repository's runner runs one file in CI, by the launcher RUN_ONE (written into
-    the copy, RUN_ONE_TEXT, with tests/test-config.mjs's aliases and environment); another .ts is bundled by esbuild,
-    as ESM or, with module "cjs", CommonJS, out of the copy, and run with node; a .mjs, .js or .cjs runs with node; a .py
-    with python3, as CI runs scripts/test_*.py. args, texts of SAFE_ARG, follow the file. Anything else raises ValueError."""
+    """The commands that run one test file with its copy as the working directory, in order, each a list of arguments,
+    chosen by the file's name: a tests/<name>.test.ts runs as the repository's runner runs one file in CI, by the
+    launcher (RUN_ONE) with "test"; another .ts by the launcher with module, "esm" or "cjs", the format it is bundled
+    in; a .mjs, .js or .cjs runs with node; a .py with python3, as CI runs scripts/test_*.py. args, texts of SAFE_ARG,
+    follow the file. The launcher writes no file into the copy or to a place with a fixed name: its bundle is in a
+    directory of its own, in the temporary directory. Anything else raises ValueError."""
     path = checked_path(path)
     if not (isinstance(args, (list, tuple)) and all(isinstance(a, str) and SAFE_ARG.fullmatch(a) for a in args)):
         raise ValueError("args are texts of letters, digits and _ . - / = : , @ + only")
     if module not in ("esm", "cjs"): raise ValueError("module is esm or cjs")
-    if re.fullmatch(r"tests/[^/]+\.test\.ts", path): return [["node", RUN_ONE, path.split("/", 1)[1], *args]]
-    if path.endswith(".ts"):
-        bundle = "../bundle." + ("mjs" if module == "esm" else "cjs")
-        return [["node_modules/.bin/esbuild", path, "--bundle", "--platform=node", f"--format={module}", f"--outfile={bundle}",
-                 "--log-level=warning"], ["node", bundle, *args]]
+    if re.fullmatch(r"tests/[^/]+\.test\.ts", path): return [[*RUN_ONE, "test", path.split("/", 1)[1], *args]]
+    if path.endswith(".ts"): return [[*RUN_ONE, module, path, *args]]
     if re.search(r"\.(mjs|js|cjs)$", path): return [["node", path, *args]]
     if path.endswith(".py"): return [["python3", path, *args]]
     raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")

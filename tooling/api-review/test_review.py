@@ -5303,18 +5303,16 @@ check("seeded random runs keep RunCheck's promises after every call: the stop, t
 review.subprocess.Popen = real_popen
 # 5. The commands of a test run (RA (e)).
 import string
-ESB = ["node_modules/.bin/esbuild"]
-def esb(path, fmt, args=()): return [ESB + [path, "--bundle", "--platform=node", f"--format={fmt}", f"--outfile=../bundle.{'mjs' if fmt == 'esm' else 'cjs'}",
-                                     "--log-level=warning"], ["node", f"../bundle.{'mjs' if fmt == 'esm' else 'cjs'}", *args]]
-check("a test file's commands are chosen by its name, with its arguments after it: tests/<name>.test.ts by the launcher,"
-      " another .ts bundled by esbuild (ESM, or CommonJS when asked) and run with node, .mjs, .js and .cjs with node, .py"
-      " with python3; a .test.ts below tests/ is another .ts",
+LAUNCH = ["node", "--input-type=module", "--eval", review.RUN_ONE_TEXT, "--"]
+check("a test file's commands are chosen by its name, with its arguments after it: tests/<name>.test.ts by the launcher"
+      " (node reading its text, then -- and \"test\"), another .ts by the launcher with the format, ESM or CommonJS when"
+      " asked, .mjs, .js and .cjs with node, .py with python3; a .test.ts below tests/ is another .ts",
       [review.test_steps("tests/a.test.ts", ["x=1", "-v"]), review.test_steps("lib/a.ts", ["b"]), review.test_steps("lib/a.ts", module="cjs"),
        review.test_steps("scripts/t.mjs", ["--x"]), review.test_steps("t.js"), review.test_steps("t.cjs"),
        review.test_steps("scripts/test_x.py", ("a",)), review.test_steps("tests/sub/a.test.ts")],
-      [[["node", review.RUN_ONE, "a.test.ts", "x=1", "-v"]], esb("lib/a.ts", "esm", ["b"]), esb("lib/a.ts", "cjs"),
+      [[LAUNCH + ["test", "a.test.ts", "x=1", "-v"]], [LAUNCH + ["esm", "lib/a.ts", "b"]], [LAUNCH + ["cjs", "lib/a.ts"]],
        [["node", "scripts/t.mjs", "--x"]], [["node", "t.js"]], [["node", "t.cjs"]], [["python3", "scripts/test_x.py", "a"]],
-       esb("tests/sub/a.test.ts", "esm")])
+       [LAUNCH + ["esm", "tests/sub/a.test.ts"]]])
 def steps_refused(*a, **k):
     try: review.test_steps(*a, **k); return "made"
     except ValueError as e: return str(e).split(",")[0].split(" not ")[0][:40]
@@ -5346,30 +5344,90 @@ def steps_oracle(path):
 def steps_kind(path):
     try: steps = review.test_steps(path)
     except ValueError: return "refused"
-    return {review.RUN_ONE: "launcher"}.get(steps[0][1], "esbuild" if steps[0] == esb(path, "esm")[0] else steps[0][0])
+    if steps[0][:len(LAUNCH)] != LAUNCH: return steps[0][0]
+    return {"test": "launcher", "esm": "esbuild"}.get(steps[0][len(LAUNCH)], "?")
 STEP_RUN = random.Random(5691)
 STEP_PATHS = [drawn_path(STEP_RUN) for _ in range(5_000)]
 check("every one of 5,000 paths drawn at random (fixed seed), of parts with .., ., .git, node_modules, -v, spaces, ; and é,"
       " at any depth, empty parts and a leading /, and of every kind of ending, is refused or run by the command its rule, read another"
       " way, gives", [[p for p in STEP_PATHS if steps_kind(p) != steps_oracle(p)][:3],
                       sorted({steps_oracle(p) for p in STEP_PATHS})], [[], ["esbuild", "launcher", "node", "python3", "refused"]])
-ONE = os.path.join(TMP, "one")
-os.makedirs(os.path.join(ONE, "tests"))
+# The launcher, run: the run's own directory is WORK, with the copy in it (w) and the temporary directory beside the copy
+# (tmp). Its name has characters an address would read another way.
+WORK = os.path.join(TMP, "work#%41")
+ONE = os.path.join(WORK, "w")
+os.makedirs(os.path.join(ONE, "tests", "aliases")); os.makedirs(os.path.join(ONE, "lib")); os.makedirs(os.path.join(WORK, "tmp", "run-one-"))
 shutil.copy(os.path.join(DOCS, "tests", "test-config.mjs"), os.path.join(ONE, "tests", "test-config.mjs"))
-with open(os.path.join(ONE, review.RUN_ONE), "w") as f: f.write(review.RUN_ONE_TEXT)
-with open(os.path.join(ONE, "tests", "probe.test.ts"), "w") as f:
-    f.write('import { word } from "probe-alias";\nconst kind: string = typeof module;\n'
-            'console.log(["ran", kind, process.argv.slice(2).join(","), process.env.STRIPE_DEMO_ACCOUNT_ID, word].join(" "));\n')
-os.makedirs(os.path.join(ONE, "tests", "aliases"))
-with open(os.path.join(ONE, "tests", "aliases", "probe.test.ts.json"), "w") as f: f.write('{"probe-alias": "probe-world.ts"}')
-with open(os.path.join(ONE, "tests", "probe-world.ts"), "w") as f: f.write('export const word: string = "aliased";\n')
 os.symlink(os.path.join(DOCS, "node_modules"), os.path.join(ONE, "node_modules"))
-ran = subprocess.run(review.test_steps("tests/probe.test.ts", ["x=1", "y"])[0], cwd=ONE, capture_output=True, text=True, timeout=120)
+WARNED = 'console.log("ran", Number("x") === NaN);\n'   # esbuild warns of a comparison with NaN
+SAID = '["ran", process.argv[1], typeof __filename, process.argv.slice(2).join(","), String(process.env.STRIPE_DEMO_ACCOUNT_ID)]'
+for name, text in (
+        # a file of the commit where an earlier launcher was written, and files where an earlier bundle was
+        ("w/tests/.run-one.mjs", "the commit's own\n"), ("bundle.cjs", "kept\n"), ("bundle.mjs", "kept\n"), ("tmp/bundle.cjs", "kept\n"),
+        ("tmp/bundle.mjs", "kept\n"), ("tmp/run-one-/kept", "kept\n"),
+        ("w/tests/aliases/probe.test.ts.json", '{"probe-alias": "probe-world.ts"}'), ("w/tests/probe-world.ts", 'export const word: string = "aliased";\n'),
+        ("w/tests/probe.test.ts", 'import { word } from "probe-alias";\nimport { readFileSync } from "node:fs";\n'
+                                  f'console.log([...{SAID}, word, readFileSync("tests/.run-one.mjs", "utf8").trim()].join(" "));\n'),
+        ("w/lib/probe.ts", f'const said: string[] = {SAID};\nconsole.log(said.join(" "));\n'),
+        ("w/lib/three.ts", "process.exitCode = 3;\n"), ("w/lib/killed.ts", 'process.kill(process.pid, "SIGKILL");\nsetTimeout(() => {}, 60_000);\n'),
+        ("w/lib/broken.ts", "const = ;\n"), ("w/lib/warned.ts", WARNED), ("w/tests/warned.test.ts", WARNED)):
+    with open(os.path.join(WORK, name), "w") as f: f.write(text)
+def tree(top):
+    """Every directory, link and file below top, each file with its content; a link is not followed."""
+    seen = {}
+    for folder, dirs, files in os.walk(top):
+        for name in dirs + files:
+            p = os.path.join(folder, name)
+            if os.path.islink(p): seen[os.path.relpath(p, top)] = os.readlink(p)
+            elif os.path.isfile(p):
+                with open(p, "rb") as f: seen[os.path.relpath(p, top)] = f.read()
+            else: seen[os.path.relpath(p, top)] = None
+    return seen
+WORK_BEFORE = tree(WORK)
+def launched(path, args=(), **how):
+    """What the launcher's run of path gave: its exit code, its output, with OWN where a directory mkdtemp made for this
+    run in the temporary directory is named, and its errors. The run's environment is this one's without the test
+    environment's account, which tests/api-review-tool.test.ts runs this file with."""
+    env = {k: v for k, v in os.environ.items() if k != "STRIPE_DEMO_ACCOUNT_ID"}
+    ran = subprocess.run(review.test_steps(path, args, **how)[0], cwd=ONE, capture_output=True, text=True, timeout=120,
+                         env={**env, "TMPDIR": os.path.join(WORK, "tmp")})
+    own = re.escape(os.path.join(WORK, "tmp", "run-one-")) + "[A-Za-z0-9]{6}/"
+    return ran.returncode, re.sub(own, "OWN/", ran.stdout.strip()), ran.stderr.strip()[:300]
+RAN_TEST = launched("tests/probe.test.ts", ["x=1", "--eval", "-p"])
+RAN_ESM, RAN_CJS = launched("lib/probe.ts", ["a"]), launched("lib/probe.ts", ["a"], module="cjs")
+os.rename(os.path.join(ONE, "tests", "test-config.mjs"), os.path.join(WORK, "test-config.mjs"))
+RAN_BARE = launched("lib/probe.ts")
+os.rename(os.path.join(WORK, "test-config.mjs"), os.path.join(ONE, "tests", "test-config.mjs"))
+RAN_ENDS = [launched(p)[0] for p in ("lib/three.ts", "lib/killed.ts", "lib/broken.ts")]
+RAN_WARNED = [(code, out, "equals-nan" in err) for code, out, err in (launched("lib/warned.ts"), launched("tests/warned.test.ts"))]
+WORK_AFTER = tree(WORK)
 check("the launcher runs one tests/*.test.ts file as the repository's runner does in CI: bundled by esbuild as CommonJS,"
-      " out of the copy, with the arguments after it and the aliases (the test's own, of tests/aliases/) and the test"
-      " environment of tests/test-config.mjs",
-      (ran.returncode, ran.stdout.strip(), ran.stderr.strip()[:300], os.path.isfile(os.path.join(TMP, "bundle.cjs"))),
-      (0, "ran object x=1,y acct_fixtureDemo aliased", "", True))
+      " into a directory mkdtemp made for this run in the temporary directory, with the arguments after it, those node"
+      " would read as its own options included, and the aliases (the test's own, of tests/aliases/) and the test"
+      " environment of tests/test-config.mjs; a file of the commit at tests/.run-one.mjs is read by the test as the"
+      " commit has it",
+      RAN_TEST, (0, "ran OWN/bundle.cjs string x=1,--eval,-p acct_fixtureDemo aliased the commit's own", ""))
+check("the launcher runs another .ts bundled in the format asked, ESM or CommonJS, into a directory mkdtemp made for"
+      " this run in the temporary directory, with the arguments after it, in the environment as it is, and with no"
+      " tests/test-config.mjs in the copy",
+      [RAN_ESM, RAN_CJS, RAN_BARE], [(0, "ran OWN/bundle.mjs undefined a undefined", ""), (0, "ran OWN/bundle.cjs string a undefined", ""),
+                                     (0, "ran OWN/bundle.mjs undefined  undefined", "")])
+check("the launcher ends with the exit code of the file it ran, and with 1 when a signal ended the file or the bundling"
+      " failed", RAN_ENDS, [3, 1, 1])
+check("the launcher shows esbuild's warnings for another .ts and, as CI's runner, only its errors for a tests/*.test.ts",
+      RAN_WARNED, [(0, "ran false", True), (0, "ran false", False)])
+check("after the launcher's runs, a failed bundling included, the run's directory is as it was: nothing is written into"
+      " the copy, nothing beside it (a file where an earlier bundle was written is kept), and the temporary directory is"
+      " left as found, a directory named as the launcher's prefix and files named as its bundles included",
+      [sorted(k for k in set(WORK_BEFORE) | set(WORK_AFTER) if WORK_BEFORE.get(k, 0) != WORK_AFTER.get(k, 0)), len(WORK_BEFORE)], [[], 23])
+LAUNCHER_LINES = review.RUN_ONE_TEXT.split("\n")
+check("the launcher sets the exit code and lets the process end by itself: it never calls process.exit() directly, only"
+      " in a timer that does not hold the process (Node 24 can deadlock inside process.exit(), tests/check.ts)",
+      [[line for line in LAUNCHER_LINES if "process.exit(" in line and "setTimeout(" not in line],
+       [line for line in LAUNCHER_LINES if "process.exitCode =" in line],
+       [line for line in LAUNCHER_LINES if "setTimeout(" in line]],
+      [[], ["  process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: \"inherit\", env }).status ?? 1;"],
+       ["setTimeout(() => process.exit(process.exitCode), 5_000).unref();"]])
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

@@ -3532,28 +3532,65 @@ check("the stop takes each bound BOUND_ROOM above its float, so a bound that flo
       [5 * 1e-6 < 5e-6, review.fits(fractions.Fraction(0), fractions.Fraction(5, 10**6), 5 * 1e-6),
        review.fits(fractions.Fraction(0), fractions.Fraction(5, 10**6) * (1 + 2 * review.BOUND_ROOM), 5 * 1e-6)],
       [True, False, True])
-def too_large_run(max_turns, other=False):
-    """A RunCheck whose body with the notice passes MAX_CALL_BYTES while the body with no notice does not (with other,
-    one whose body with the notice is refused for something else: a second choice, n, that no bound counts): what its
-    first call gives (whether the notice is in it), or the error."""
+R1 = 1 + review.BOUND_ROOM
+# a cap between the bound of the call with the notice, plus the closing call's with the room, and both with the room:
+# the closing call fits only when the earlier call, whose cost is unknown, is counted with no room
+ROOM_GAP = float((fractions.Fraction(NOTICED) * (2 + review.BOUND_ROOM) + fractions.Fraction(CLOSING) * 2 * R1) / 2)
+check("the stop counts an earlier attempt whose cost is unknown with the room it was let through with, so the float's"
+      " rounding of its bound never lets a later call through that the exact costs would not fit; the spending counts"
+      " the room only as the stop reads it (#5652 A6 of GPT-6.1 Terra)",
+      [fractions.Fraction(NOTICED) + fractions.Fraction(CLOSING) * R1 <= review.said_exactly(ROOM_GAP)
+       < (fractions.Fraction(NOTICED) + fractions.Fraction(CLOSING)) * R1,
+       stopped_run([TURN, one(None), ("turn", 0, False), one(None)], budget=ROOM_GAP)[0],
+       review.spent_exactly([{"cost": None}, {"cost": 0.25}], [0.5, 1.0], room=True) == fractions.Fraction(1, 2) * R1 + fractions.Fraction(1, 4),
+       review.spent_exactly([{"cost": None}], [0.5]) == fractions.Fraction(1, 2),
+       review.spent_exactly([{"cost": None, "cost_seen": 0.75}], [0.5], room=True) == fractions.Fraction(3, 4)],
+      [True, [(True, True), f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${ROOM_GAP} (RA (c))"],
+       True, True, True])
+def too_large_run(max_turns, other=False, budget=20.0, past_twice=False):
+    """A RunCheck whose body with the notice passes MAX_CALL_BYTES, but not twice it, while the body with no notice does
+    not (with past_twice, one whose body with the notice passes twice MAX_CALL_BYTES; with other, one whose body with the
+    notice is refused for something else: a second choice, n, that no bound counts), with budget as its cost cap: what
+    its first call gives (whether the notice is in it), or the error, TooLarge alone when it says MAX_CALL_BYTES."""
     real = review.MAX_CALL_BYTES
     def build(notice, tools):
         b = body_for(False, tools)
         if notice and other: b["n"] = 2
         elif notice: b["messages"] = b["messages"] + [{"role": "user", "content": "n" * 400}]
         return b
-    review.MAX_CALL_BYTES = len(review.json_body(build(False, True), review.call_end(None))) + 100
+    plain = len(review.json_body(build(False, True), review.call_end(None)))
+    noticed = len(review.json_body(build(True, True), review.call_end(None))) if not other else plain + 100
+    review.MAX_CALL_BYTES = (noticed - 1) // 2 if past_twice else noticed - 1
     try:
-        run = review.RunCheck(20.0, max_turns, DEAR, build); run.start_turn(0, tools=True)
+        assert plain <= review.MAX_CALL_BYTES < noticed and (noticed > 2 * review.MAX_CALL_BYTES) == past_twice
+        run = review.RunCheck(budget, max_turns, DEAR, build); run.start_turn(0, tools=True)
         try: return len(run([])["messages"]) == 2
+        except review.TooLarge as e: return f"TooLarge: {e}" == f"TooLarge: the call passes {review.MAX_CALL_BYTES} bytes" and "TooLarge"
         except ValueError as e: return f"{type(e).__name__}: {e}"
     finally: review.MAX_CALL_BYTES = real
-check("a body with the notice that could never be sent (past MAX_CALL_BYTES) keeps no room: the call with no notice goes,"
-      " under the stop; a call that has to carry the notice still refuses it, as a ValueError; a body with the notice"
-      " refused for anything else still refuses the call, before anything is sent (#5652 N2 of GPT-6.1 Terra)",
-      [too_large_run(45), isinstance(too_large_run(1), str) and too_large_run(1).startswith("TooLarge: the call passes"),
-       issubclass(review.TooLarge, ValueError), isinstance(too_large_run(45, other=True), str) and not too_large_run(45, other=True).startswith("TooLarge")],
-      [False, True, True, True])
+def too_large_most():
+    """The most the call with no notice and the call with the notice of too_large_run can cost, each as its float."""
+    real = review.MAX_CALL_BYTES
+    def build(notice, tools):
+        b = body_for(False, tools)
+        if notice: b["messages"] = b["messages"] + [{"role": "user", "content": "n" * 400}]
+        return b
+    review.MAX_CALL_BYTES = 1 << 20
+    try:
+        run = review.RunCheck(20.0, 45, DEAR, build); run.start_turn(0, tools=True)
+        return run.bounded(False)[1], run.bounded(True)[1]
+    finally: review.MAX_CALL_BYTES = real
+LARGE_PLAIN, LARGE_NOTICED = too_large_most()
+check("a body with the notice past MAX_CALL_BYTES, but not twice it, is still bounded: with room for both calls, the call"
+      " with no notice goes, under the stop (#5652 N2 of GPT-6.1 Terra); with room for the call with no notice alone, it"
+      " carries the notice and is refused as too large (TooLarge), never sent with no notice (#5652 N5 of GPT-6.1 Terra);"
+      " a call that has to carry the notice still refuses it; a body with the notice past twice MAX_CALL_BYTES never fits;"
+      " a body with the notice refused for anything else still refuses the call, before anything is sent",
+      [too_large_run(45), too_large_run(45, budget=up(LARGE_PLAIN)), too_large_run(1),
+       too_large_run(45, past_twice=True), issubclass(review.TooLarge, ValueError),
+       isinstance(too_large_run(45, other=True), str) and not too_large_run(45, other=True).startswith("TooLarge"),
+       up(LARGE_PLAIN) < float(fractions.Fraction(LARGE_PLAIN + LARGE_NOTICED) * (1 + review.BOUND_ROOM))],
+      [False] + ["TooLarge"] * 3 + [True, True, True])
 def past_cap_of(costs, budget):
     """past_cap of a run with one turn of one call per cost, each with its cost as the reply said it."""
     run = review.RunCheck(budget, 45, DEAR, body_for); run.start_turn(0, tools=True)

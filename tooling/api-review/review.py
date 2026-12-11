@@ -2042,12 +2042,14 @@ class TooLarge(ValueError):
     """A body that passes MAX_CALL_BYTES (json_body): a ValueError, so every caller that refused it still does."""
 
 
-def json_body(body, end):
+def json_body(body, end, limit=None):
     """body as JSON (json_pieces), in bytes, made a piece at a time: the call's end (call_end) is checked before the
     first piece is made, and again before the next piece once SERIALIZE_PIECES pieces or SERIALIZE_BYTES bytes have
     been made since, so no long text and no long run of short pieces waits for the clock (#5595 A4, N1). The body is
-    refused, as a ValueError, at the first piece that would take it past MAX_CALL_BYTES, before that piece is kept,
-    and the pieces kept are joined as they come, into one buffer, never held one by one (#5595 N29)."""
+    refused, as a ValueError (TooLarge), at the first piece that would take it past limit, MAX_CALL_BYTES when none is
+    given, before that piece is kept, and the pieces kept are joined as they come, into one buffer, never held one by
+    one (#5595 N29)."""
+    limit = MAX_CALL_BYTES if limit is None else limit
     out, pieces, made, since = bytearray(), json_pieces(body), 0, SERIALIZE_BYTES
     while True:
         if made >= SERIALIZE_PIECES or since >= SERIALIZE_BYTES:
@@ -2055,7 +2057,7 @@ def json_body(body, end):
         piece = next(pieces, None)
         if piece is None: return bytes(out)
         made += 1; since += len(piece)
-        if len(out) + len(piece) > MAX_CALL_BYTES: raise TooLarge(f"the call passes {MAX_CALL_BYTES} bytes")
+        if len(out) + len(piece) > limit: raise TooLarge(f"the call passes {limit} bytes")
         out += piece.encode("ascii")   # ASCII only, as json.dumps writes it
 
 
@@ -2616,7 +2618,7 @@ def said_exactly(v):
     return fractions.Fraction(v)
 
 
-def spent_exactly(attempts, bounds):
+def spent_exactly(attempts, bounds, room=False):
     """What the run has spent, at the most, as an exact number (a Fraction), or infinite: each attempt at its cost when
     it is known (known_cost), and at the most its call could cost (call_most, bounds, one for each attempt, in order)
     when it is not, never at zero, nor below the cost the reply itself said as usage kept it (cost_seen: the last cost
@@ -2625,12 +2627,16 @@ def spent_exactly(attempts, bounds):
     counted as the exact number it was written as (said_exactly), each bound as the exact value of its float, and they
     are added exactly, so a sum of large costs said as whole numbers never raises (#5634 A2, N2 and N3 of GPT-6.1 Terra
     and Gemini 4 Neon), the spending is never rounded down (#5634 N5 of GPT-6.1 Terra), and costs said as decimals sum
-    to their decimal sum, never above it (#5640 A1 of GPT-6.1 Terra). An attempt with no bound, or a bound with no
-    attempt, is a mistake of the run, refused."""
+    to their decimal sum, never above it (#5640 A1 of GPT-6.1 Terra). With room, as the stop counts the spending
+    (RunCheck), an attempt counted at its bound counts it BOUND_ROOM above its float, as the stop let that call through
+    (fits), so the float's rounding of an earlier bound never lets a later call through that the exact costs would not
+    fit (#5652 A6 of GPT-6.1 Terra). An attempt with no bound, or a bound with no attempt, is a mistake of the run,
+    refused."""
     if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
     def term(a, bound):
         if a["cost"] is not None: return said_exactly(a["cost"])
         bound = exact_bound(bound)
+        if room and isinstance(bound, fractions.Fraction): bound *= 1 + BOUND_ROOM
         return bound if said_value(a.get("cost_seen")) is None else max(bound, said_exactly(a.get("cost_seen")))
     terms = [term(a, b) for a, b in zip(attempts, bounds)]
     if any(isinstance(t, float) and math.isnan(t) for t in terms): return math.nan
@@ -2639,8 +2645,10 @@ def spent_exactly(attempts, bounds):
     return sum(terms, fractions.Fraction(0))
 
 
-# how far above its float each bound is taken when the stop checks it (fits): far more than the rounding of the few
-# float operations of call_most, and of a price read from its decimal text, and far less than a cent on any call
+# how far above its float each bound is taken when the stop checks it (fits), as a share of the bound: far more than the
+# relative rounding of the few float operations of call_most, and of a price read from its decimal text; as a share, it
+# is less than a cent only on a bound below 2**40 cents, about US$11 billion, and a call whose exact bound fits the cap
+# by less than this room is refused (#5652 N6 of GPT-6.1 Terra)
 BOUND_ROOM = fractions.Fraction(1, 2**40)
 
 
@@ -2693,7 +2701,7 @@ class RunCheck:
     the call with no notice, at its worst, would leave no room for the call with the notice as it would go now. The cost
     cap is a stop too: a call's cost is known only after it, so a call whose bound, with what was spent, passes the cap is
     never sent (Stopped), the call with the notice and the turn more with no tools included, nor is any call when what
-    was spent is not a finite number (infinite either way, or NaN), or when a bound is not finite (fits); so the run never spends past its cost cap while the provider bills at the prices published, and past_cap says when a
+    was spent is not a finite number (infinite either way, or NaN), or when a bound is not finite (fits); so the run never spends past its cost cap while the provider bills at the prices published, for no more output tokens than max_tokens and no more input tokens than call_most counts (#5652 N2 of GPT-6.1 Terra), and past_cap says when a
     reply's cost took it past. The turn cap stays the notice's trigger, which
     the turn more with no tools can pass; the key's own limit, set by the owner, still holds above all (RA (c)). It bounds each call before it is sent
     (call_most, at the dearest prices) and keeps the bounds, one for each attempt, in order; the body is read by
@@ -2725,24 +2733,28 @@ class RunCheck:
         body given with no attempt after it (the turn stopped, by an interruption, between the body and the attempt's
         entry in the record, which call_model makes before anything is sent) is counted at its call's bound, never at
         zero; any other mismatch between the attempts and the bodies given is refused. With exactly, the spending is the
-        exact number (spent_exactly), which the limit notice is checked against (#5640 A1 of GPT-6.1 Terra)."""
+        exact number (spent_exactly, with the stop's room, #5652 A6 of GPT-6.1 Terra), which the limit notice and the
+        stop are checked against (#5640 A1 of GPT-6.1 Terra)."""
         given = len(self.bounds)
         if len(attempts) not in (given, given - 1): raise ValueError(f"{len(attempts)} attempts and {given} bounds")
         for a, cap in zip(attempts, self.caps): over_cap(a["output"], a["reasoning"], cap)
-        return (spent_exactly if exactly else spent)(list(attempts) + [{"cost": None}] * (given - len(attempts)), self.bounds)
+        done = list(attempts) + [{"cost": None}] * (given - len(attempts))
+        return spent_exactly(done, self.bounds, room=True) if exactly else spent(done, self.bounds)
 
     def past_cap(self, attempts):
         """Whether what the run has spent (check, exactly) is past its cost cap, or not a finite number. The stop keeps
-        every call within the cap while the provider bills at the prices published; a reply whose cost is above the most
+        every call within the cap while the provider bills at the prices published, for no more output tokens than
+        max_tokens and no more input tokens than call_most counts; a reply whose cost is above the most
         its call could cost there can take the spending past it, and this says so for the run's record, also after its
         last call; the stop sends no call after it (#5652 N3 of GPT-6.1 Terra)."""
         return not fits(self.check(attempts, exactly=True), said_exactly(self.budget))
 
-    def bounded(self, notice):
+    def bounded(self, notice, limit=None):
         """The body this turn would send, with the limit notice when notice: its max_tokens, the most it can cost
         (call_most) and the body as JSON text, made as open_reply sends it (json_body), so the bound is of exactly the
-        bytes sent (#5620 A1); a body that asks for what the bound does not count is refused (text_body)."""
-        sent = json_body(self.build(notice, self.tools), call_end(None)).decode("ascii")
+        bytes sent (#5620 A1); a body that asks for what the bound does not count is refused (text_body), and one past
+        limit, MAX_CALL_BYTES when none is given, too (TooLarge)."""
+        sent = json_body(self.build(notice, self.tools), call_end(None), limit).decode("ascii")
         return text_body(sent), call_most(sent, self.carried, self.dearest), sent
 
     def __call__(self, attempts):
@@ -2764,12 +2776,14 @@ class RunCheck:
         if notice is None:
             # a call with no notice goes only when, after it at its worst, the call with the notice, as it would go
             # now, still fits the cap; otherwise this call carries the notice
-            # a body with the notice that would pass MAX_CALL_BYTES could never be sent: then there is no room to keep
-            # for it, and the call with no notice goes as it did before this stop, under the stop below (#5652 N2 of
-            # GPT-6.1 Terra)
-            try: cap_n, bound_n, sent_n = self.bounded(True)
-            except TooLarge: cap_n = None
-            if cap_n is not None and not fits(spending, budget, bound, bound_n):
+            # the call with the notice is bounded also when its body passes MAX_CALL_BYTES, up to twice that, so the
+            # call with no notice still goes when both fit (#5652 N2 of GPT-6.1 Terra); one past twice that never fits.
+            # When they do not fit, this call carries the notice, and a body with it past MAX_CALL_BYTES is refused
+            # (TooLarge), so the call is never sent with no notice where the notice was due (#5652 N5 of GPT-6.1 Terra)
+            try: cap_n, bound_n, sent_n = self.bounded(True, 2 * MAX_CALL_BYTES)
+            except TooLarge: cap_n = bound_n = sent_n = None
+            if bound_n is None or not fits(spending, budget, bound, bound_n):
+                if sent_n is None or len(sent_n) > MAX_CALL_BYTES: raise TooLarge(f"the call passes {MAX_CALL_BYTES} bytes")
                 notice, cap, bound, sent = "cost", cap_n, bound_n, sent_n
         # the cap is a stop: a call whose worst cost does not fit what is left of it is never sent, nor is any call
         # when what was spent is not a finite number

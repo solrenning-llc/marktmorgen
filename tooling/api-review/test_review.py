@@ -1162,15 +1162,15 @@ NOT_WHOLE = f"error: start_line is not a whole number of at most {review.MAX_NUM
 check("a number argument with a fraction or an exponent is read as the exact decimal it writes: a whole number, as 3.0,"
       " 1e3, -0.0, 1000000000000000100.0 and 1000000000000000128.0, is that whole number exactly, never the float it"
       " rounds to, up to MAX_NUMBER_DIGITS digits; a fraction, as 2.9999999999999999 or 1e-400, or a number of more digits, is an"
-      " error; and one whose exponent is past what decimal holds is not JSON as read here, never an exception (#5661"
-      " A3 and A7 of GPT-6.1 Terra)",
+      " error; and one other than zero whose exponent is past what decimal holds, as 1e-99999999999999999999 or"
+      " 1e1000000000000000000, is that error too, never an exception (#5661 A3 and A7 of GPT-6.1 Terra, #5663 A2)",
       [seen_start(n) for n in ("3.0", "1e3", "-0.0", "1000000000000000100.0", "1000000000000000128.0")]
       + [seen_start(n) for n in ("2.9999999999999999", "1e-400", "1e4300", "1" + "0" * 4300 + ".0")]
-      + [seen_start("1e4299")[:41], seen_start("1" + "0" * 4299 + ".0")[:41], seen_start("1e-99999999999999999999")[:46],
-         review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 3.0, "end_line": 3}')],
+      + [seen_start("1e4299")[:41], seen_start("1" + "0" * 4299 + ".0")[:41], seen_start("1e-99999999999999999999"),
+         seen_start("-1.5E1000000000000000000"), review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 3.0, "end_line": 3}')],
       [repr({"path": "head/a.txt", "start_line": n}) for n in (3, 1000, 0, 1000000000000000100, 1000000000000000128)]
       + [NOT_WHOLE] * 4
-      + ["{'path': 'head/a.txt', 'start_line': 1000"] * 2 + ["error: the arguments are not JSON as read here",
+      + ["{'path': 'head/a.txt', 'start_line': 1000"] * 2 + [NOT_WHOLE] * 2 + [
          "head/a.txt lines 3-3 of 3\n3\tthree\n[line 3 ends the file without a line break]"])
 check("zero is the whole number 0 whatever its exponent, past what decimal holds too (#5661 A8 of GPT-6.1 Terra and"
       " Gemini 4 Neon, #5663 A1 of GPT-6.1 Terra)",
@@ -1178,13 +1178,41 @@ check("zero is the whole number 0 whatever its exponent, past what decimal holds
                                "0e1000000000000000000", "-0.0E-99999999999999999999999")],
       [repr({"path": "head/a.txt", "start_line": 0})] * 7)
 check("a text argument given anything else, a number with a fraction or an exponent included, is said to be a text, and"
-      " what it was given is named as JSON names it, before the number is read (#5661 A9 of Gemini 4 Neon)",
-      [review.answer_call(T, "read_file", '{"path": ' + v + '}') for v in ("1.5", "3.0", "3", "1e5000", "true", "{}", "[]", "\"x\"")]
+      " what it was given is named as JSON names it, before the number is read, also a number past what decimal holds"
+      " (#5661 A9 of Gemini 4 Neon, #5663 A2)",
+      [review.answer_call(T, "read_file", '{"path": ' + v + '}') for v in ("1.5", "3.0", "3", "1e5000", "1e1000000000000000000",
+                                                                           "-7.5E-99999999999999999999", "true", "{}", "[]", "\"x\"")]
       + [review.answer_call(T, t, a) for t, a in (("search", '{"pattern": 1.5}'), ("search", '{"pattern": "three", "path_glob": 2e1}'),
                                                    ("list_dir", '{"path": "head", "contains": 0e4300}'))],
-      ["error: path is a text, not a number"] * 4 + ["error: path is a text, not true or false", "error: path is a text, not an object",
+      ["error: path is a text, not a number"] * 6 + ["error: path is a text, not true or false", "error: path is a text, not an object",
        "error: path is a text, not a list", "error: paths start with head/ or base/, inside this folder",
        "error: pattern is a text, not a number", "error: path_glob is a text, not a number", "error: contains is a text, not a number"])
+import fractions, random, re
+def number_oracle(text):
+    """What a JSON number given to an integer argument must be read as, by Fraction from the JSON grammar alone, without
+    decimal: zero is 0; a whole number of at most MAX_NUMBER_DIGITS digits is itself; any other is an error."""
+    sign, whole, frac, exp = re.fullmatch(r"(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?", text).groups()
+    frac, exp = frac or "", int(exp or 0)
+    if int(whole + frac) == 0: return 0
+    if abs(exp) > 10**6: return "error"   # the mantissas drawn here have at most 61 digits
+    v = fractions.Fraction(int(whole + frac) * (-1 if sign else 1)) * fractions.Fraction(10) ** (exp - len(frac))
+    return int(v) if v.denominator == 1 and abs(v.numerator) < 10**review.MAX_NUMBER_DIGITS else "error"
+def drawn_number(rnd):
+    whole = rnd.choice(["0", str(rnd.randint(1, 10**rnd.randint(1, 30)))])
+    frac = rnd.choice(["", "." + "".join(rnd.choice("0123456789") for _ in range(rnd.randint(1, 30))), "." + "0" * rnd.randint(1, 5)])
+    exp = rnd.choice(["", "e" + str(rnd.randint(-40, 40)), rnd.choice("eE") + rnd.choice(["+", "-", ""])
+                      + str(rnd.choice([rnd.randint(0, 5000), 10**rnd.randint(18, 25)]))])
+    return rnd.choice(["", "-"]) + whole + frac + exp
+NUMBER_RUN = random.Random(5663)
+NUMBERS = [drawn_number(NUMBER_RUN) for _ in range(3_000)]
+def number_differs(text):
+    want, got = number_oracle(text), seen_start(text)
+    read = got == repr({"path": "head/a.txt", "start_line": want}) or (want == "error" and got == NOT_WHOLE)
+    return not read or review.answer_call(Seen(), "read_file", '{"path": ' + text + '}') != "error: path is a text, not a number"
+check("every one of 3,000 JSON numbers drawn at random (fixed seed), with fractions, exponents of each case and sign, zeros"
+      " and exponents past what decimal holds, is read as an exact reading by Fraction says it must be, given to an"
+      " integer argument, and is said to be a number given to a text argument (#5661 A7, A8 and A9, #5663 A1 and A2)",
+      [t for t in NUMBERS if number_differs(t)][:3], [])
 # 3. The requests and the form of the answers.
 DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 def doc(name): return open(os.path.join(DOCS, name), encoding="utf-8").read()

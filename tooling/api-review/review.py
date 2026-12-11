@@ -741,20 +741,26 @@ def tool_decls(conference):
             for name, (kinds, needed) in TOOL_PARAMETERS.items()]
 
 
+class PastDecimal:
+    """A JSON number of a call's arguments whose exponent is past what decimal holds, and that is not zero: a number
+    all the same, but never a whole number of at most MAX_NUMBER_DIGITS digits (its exponent is at least 10**18 away
+    from 0), so it is never made one."""
+
+
 def exact_decimal(text):
     """A JSON number with a fraction or an exponent, in a call's arguments, as the exact decimal it writes: a zero, its
     digits before the exponent all 0, is the decimal 0, whatever its exponent (#5663 A1 of GPT-6.1 Terra); any other
-    one whose exponent is past what decimal holds is a ValueError, as any number that is not JSON as read here."""
+    one whose exponent is past what decimal holds is a PastDecimal, so it is still said to be a number."""
     if not re.split("[eE]", text)[0].strip("-0."): return decimal.Decimal(0)
     try: return decimal.Decimal(text)
-    except decimal.DecimalException: raise ValueError(f"the number {text[:40]} is past what is read here") from None
+    except decimal.DecimalException: return PastDecimal()
 
 
 def json_kind(v):
     """What a JSON value is, in the words of an error to the model: a number, written whole or not, is "a number"."""
     if v is None: return "null"
     if isinstance(v, bool): return "true or false"
-    if isinstance(v, (int, decimal.Decimal)): return "a number"
+    if isinstance(v, (int, decimal.Decimal, PastDecimal)): return "a number"
     return "a list" if isinstance(v, list) else "an object" if isinstance(v, dict) else "a text"
 
 
@@ -795,6 +801,7 @@ def answer_call(tools, name, arguments):
             # Then the exponent, so a number of huge size is never made whole (#5661 A7 of GPT-6.1 Terra).
             elif v.adjusted() < MAX_NUMBER_DIGITS and v == v.to_integral_value(): given[k] = int(v)
             else: return f"error: {k} is not a whole number of at most {MAX_NUMBER_DIGITS:,} digits"
+        elif isinstance(v, PastDecimal): return f"error: {k} is not a whole number of at most {MAX_NUMBER_DIGITS:,} digits"
     try: return getattr(tools, name)(**given)
     except ValueError as e: return f"error: {str(e)[:MAX_ERROR_CHARS]}"
 

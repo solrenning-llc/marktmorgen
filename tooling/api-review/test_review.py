@@ -1080,7 +1080,7 @@ Finds.calls = 0; last_spans = review.file_lines(many_lines, (8 << 20) + 1, (8 <<
 check("reading two lines of a file of 8 Mi lines, its first or its last, looks for line breaks only in the piece that holds them, never in the other 7 MiB (#5561 A3, GPT-6.1 Terra 3)",
       (first_spans, last_spans, first_finds <= review.CHUNK + 2, last_finds <= review.CHUNK + 2),
       (([(1, 0, 0), (2, 1, 1)], (8 << 20) + 1), ([((8 << 20) + 1, 8 << 20, (8 << 20) + 4)], (8 << 20) + 1), True, True))
-# The read tools as the model is given them, and its calls of them answered (answer_call).
+# The read tools as the model is given them, and its calls of them answered (answer_call, answer_calls).
 import json
 DECLS, CONF_DECLS = review.tool_decls(False), review.tool_decls(True)
 check("the model is given read_file, search and list_dir as functions, each argument with its JSON type and those the"
@@ -1146,6 +1146,25 @@ check("a text argument the tool can go without may be null, and takes the tool's
 try: review.answer_call(Failing(), "read_file", '{"path": "head/a.txt"}'); raised = "not raised"
 except OSError as e: raised = f"OSError: {e}"
 check("a failure of the program that is not a ValueError is raised, never given to the model as a result", raised, "OSError: disk")
+BIG = json.dumps({"path": "head/long.txt", "start_line": 2})
+check("a round of calls gets each call's result in order until the results given reach MAX_ROUND_CHARS, then the round's"
+      " limit for each call after; past the reading limit, every call gets the review's limit; wrapped, each result is the"
+      " JSON object {\"output\": result}, the whole text in it",
+      [[r[:40] for r in review.answer_calls(T, [("read_file", BIG)] * 3 + [("list_dir", '{"path": "head"}')])],
+       review.answer_calls(T, [("read_file", BIG), ("nothing", "")], refuse=True),
+       [json.loads(r) for r in review.answer_calls(T, [("search", '{"pattern": "three"}'), ("read_file", '{"path": "head/a.txt", "end_line": 1}')], wrap=True)],
+       review.answer_calls(T, [])],
+      [[f"head/long.txt line 2 of 3, characters 0-{review.BODY_CHARS}"[:40]] * 3 + [review.OVER_ROUND[:40]],
+       [review.REFUSED, review.REFUSED],
+       [{"output": "head/a.txt:3:three"}, {"output": "head/a.txt lines 1-1 of 3\n1\tone\r"}], []])
+class Control:
+    def read_file(self, **kw): return "\x01" * 30_000
+check("the round's limit counts the results as they are given: wrapped, a result whose control characters JSON escapes"
+      " passes MAX_ROUND_CHARS by itself, and the call after it gets the round's limit",
+      [len(json.dumps({"output": "\x01" * 30_000}, ensure_ascii=False)) > review.MAX_ROUND_CHARS > 30_000,
+       [json.loads(r)["output"][:3] for r in review.answer_calls(Control(), [("read_file", '{"path": "head/a.txt"}')] * 2, wrap=True)],
+       review.answer_calls(Control(), [("read_file", '{"path": "head/a.txt"}')] * 2)[1][:3]],
+      [True, ["\x01" * 3, review.OVER_ROUND[:3]], "\x01" * 3])
 PATTERN_TOO_LONG = f"error: a pattern is at most {review.MAX_PATTERN_BYTES:,} bytes in UTF-8"
 check("a search's pattern longer than MAX_PATTERN_BYTES in UTF-8 (200,000 characters, or 2,049 of two bytes each) is an"
       " error the model gets, never an OSError of git's argument, which Linux bounds at 128 KiB; one of exactly"
@@ -1154,6 +1173,47 @@ check("a search's pattern longer than MAX_PATTERN_BYTES in UTF-8 (200,000 charac
        review.answer_call(T, "search", json.dumps({"pattern": "é" * 2_049})),
        review.answer_call(T, "search", json.dumps({"pattern": "three|" + "z" * (review.MAX_PATTERN_BYTES - 6)}))],
       [PATTERN_TOO_LONG, PATTERN_TOO_LONG, "head/a.txt:3:three"])
+check("a round's calls past the first MAX_ROUND_CALLS get the round's limit, so a round's work is bounded, not only its"
+      " results' size (#5661 A2 of GPT-6.1 Terra)",
+      [r[:20] for r in review.answer_calls(T, [("search", '{"pattern": "three"}')] * (review.MAX_ROUND_CALLS + 2))],
+      ["head/a.txt:3:three"] * review.MAX_ROUND_CALLS + [review.OVER_ROUND[:20]] * 2)
+import itertools as itertools_, random as random_
+class Sized:
+    """A read tool whose result is the text its path asks for: "head/<n>/<c>" is n times the character of code c."""
+    def read_file(self, path, **kw):
+        n, c = path.split("/")[1:]; return chr(int(c)) * int(n)
+def round_oracle(calls, wrap, refuse):
+    """What answer_calls must give, found another way: each call's own answer, then the first call at which the round is
+    over, from the running sums of the sizes as given (a result's wrapped size written out from its JSON text), and
+    OVER_ROUND from there on; past the reading limit, REFUSED for all; with wrap, each of them wrapped."""
+    def given(r): return ('{"output": ' + json.dumps(r, ensure_ascii=False) + "}") if wrap else r
+    if refuse: return [given(review.REFUSED)] * len(calls)
+    shown = [given(review.answer_call(Sized(), name, args)) for name, args in calls]
+    over = given(review.OVER_ROUND)
+    before = [0] + list(itertools_.accumulate(len(x) for x in shown))
+    cut = next((n for n in range(len(calls)) if n >= review.MAX_ROUND_CALLS or before[n] >= review.MAX_ROUND_CHARS), len(calls))
+    return shown[:cut] + [over] * (len(calls) - cut)
+ROUND_RUN = random_.Random(5664)
+def drawn_round(rnd):
+    # Half the rounds have only small results, so the call limit is reached before the size limit.
+    large = rnd.random() < 0.5
+    calls = [(rnd.choice(["read_file"] * 9 + ["write_file"]),
+              json.dumps({"path": f"head/{rnd.choice([rnd.randint(0, 50), rnd.randint(5_000, 60_000) if large else 0])}/{rnd.choice([97, 1, 34, 92, 233, 128512])}"}))
+             for _ in range(rnd.randint(0, 30))]
+    return calls, rnd.random() < 0.5, rnd.random() < 0.1
+def exact_round(n, wrap):
+    """Three calls whose first two results come, as given, to MAX_ROUND_CHARS exactly: the third is past the limit."""
+    return [("read_file", json.dumps({"path": f"head/{n}/97"}))] * 3, wrap, False
+# A wrapped result is the result and 14 characters ({"output": "...”}), so the two exact rounds sit on the limit.
+ROUNDS = ([drawn_round(ROUND_RUN) for _ in range(300)]
+          + [exact_round(review.MAX_ROUND_CHARS // 2, False), exact_round(review.MAX_ROUND_CHARS // 2 - 14, True)])
+check("every one of 300 rounds drawn at random (fixed seed), of up to 30 calls whose results are of 0 to 60,000 characters,"
+      " some escaped by JSON, wrapped or not, half of them of small results only, and two rounds whose results come to"
+      " MAX_ROUND_CHARS exactly, gets what the running sums of its results' sizes say: each call's result until"
+      " MAX_ROUND_CALLS calls or MAX_ROUND_CHARS characters, as given, are behind it, then OVER_ROUND (#5661 A2)",
+      [[i for i, (c, w, r) in enumerate(ROUNDS) if review.answer_calls(Sized(), c, wrap=w, refuse=r) != round_oracle(c, w, r)][:3],
+       [sum(len(x) for x in review.answer_calls(Sized(), c, wrap=w)[:2]) for c, w, r in ROUNDS[-2:]]],
+      [[], [review.MAX_ROUND_CHARS] * 2])
 class Seen:
     """A read tool that gives back the arguments it got, so a check sees the exact number read."""
     def read_file(self, **kw): return repr(kw)

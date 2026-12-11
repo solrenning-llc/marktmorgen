@@ -9,7 +9,7 @@
  * spends, an attempt whose cost is unknown at the most its call could cost, or at the cost its reply said when that is
  * more, and the run's point of check before every
  * attempt (RunCheck); the fetch of the model's public price listing (fetch_listing); and the read tools as the model
- * gets them, with the answer to each call of them (tool_decls and answer_call); the run of one reviewer
+ * gets them, with the answer to each call and to each round of calls (tool_decls, answer_call and answer_calls); the run of one reviewer
  * comes in the next PRs. The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
@@ -35,6 +35,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000));
-is("and runs at least 495 checks", Number(total ?? 0) >= 495, true);
+is("and runs at least 499 checks", Number(total ?? 0) >= 499, true);
 
 done();

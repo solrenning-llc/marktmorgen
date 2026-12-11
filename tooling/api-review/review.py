@@ -16,7 +16,7 @@ carried_most and spent count what a run spends, from the model's published price
 the most its call could cost, or at the cost its reply said when that is more (#5629); RunCheck is the run's point of check before each attempt: it checks each attempt against
 its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6);
 fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of; tool_decls gives the
-model the read tools, and answer_call answers each call of them. The run of
+model the read tools, answer_call answers each call of them and answer_calls a round of calls. The run of
 one reviewer (its loop of turns, the sending of the limit notice and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
@@ -708,8 +708,13 @@ class Tools:
         return page_of(page[:lo])
 
 
+MAX_ROUND_CHARS = 150_000    # all the results of one round of tool calls, the result that passes it included
+MAX_ROUND_CALLS = 20         # the calls of one round that are answered: each one may search the copies for SEARCH_SECONDS
 MAX_ERROR_CHARS = 2_000      # the text of a tool's error given to the model
 MAX_NESTING = 20             # lists and objects inside one another in a call's arguments: a tool's are one object
+# what a tool call gets when the round's results have reached MAX_ROUND_CHARS, and after the reading limit
+OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
+REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
 TOOL_PARAMETERS = {   # each read tool's arguments, with their JSON types, and those it cannot go without
     "read_file": ({"path": "string", "start_line": "integer", "end_line": "integer", "from_char": "integer"}, ("path",)),
     "search": ({"pattern": "string", "path_glob": "string"}, ("pattern",)),
@@ -809,6 +814,24 @@ def answer_call(tools, name, arguments):
         elif isinstance(v, WrittenNumber): return f"error: {k} is a whole number, written without a fraction or an exponent"
     try: return getattr(tools, name)(**given)
     except ValueError as e: return f"error: {str(e)[:MAX_ERROR_CHARS]}"
+
+
+def answer_calls(tools, calls, wrap=False, refuse=False):
+    """The results of one round of tool calls (answer_call), one for each call, in order: calls are (name, arguments)
+    pairs. Once the results given, as they are given (wrapped, with wrap), reach MAX_ROUND_CHARS, each call after gets
+    OVER_ROUND, as does each call past the first MAX_ROUND_CALLS, so a round's work is bounded too (#5661 A2 of GPT-6.1
+    Terra), and with refuse, past the reading limit, every call gets REFUSED. With wrap, each result is given as the
+    JSON object {"output": result}, whose escapes can make it several times longer than the result: a
+    provider that passes on only the first JSON object found in a tool result's text then passes all of it (measured
+    on 07/12/2026: a test's output holding "statuses: {...}" reached Gemini 4 Neon as that object alone)."""
+    out, used = [], 0
+    for n, (name, arguments) in enumerate(calls):
+        over = used >= MAX_ROUND_CHARS or n >= MAX_ROUND_CALLS
+        result = REFUSED if refuse else OVER_ROUND if over else answer_call(tools, name, arguments)
+        given = json.dumps({"output": result}, ensure_ascii=False) if wrap else result
+        used += len(given)
+        out.append(given)
+    return out
 
 
 def escaped_prefix(x, limit):

@@ -312,10 +312,13 @@ is("a new model counts only after a test with the answer written first", /só pa
 is("every run is published, and none is repeated to change the result",
   [/Toda execução é publicada no PR, na ordem em que foi feita/.test(ra), /Nenhuma execução é repetida para trocar o resultado/.test(ra)], [true, true]);
 is("each run has a cost and turn ceiling", /tem teto de custo e de turnos em cada execução; sem teto, não roda/.test(ra), true);
-is("both ceilings are said to be triggers that a call can pass, and the hard limit is the key's",
-  [/Os dois tetos são gatilhos do aviso de limite: antes de cada chamada, o programa confere o gasto e o número da chamada e manda o aviso se o gasto passou de 85% do teto de custo ou se é a última chamada pelo teto de turnos\./.test(ra),
-   /uma chamada pode passar do teto de custo; e, se o modelo ainda chamar uma ferramenta na resposta ao aviso, o programa manda mais uma chamada, sem ferramentas, que pode passar dos dois tetos\./.test(ra),
-   /O limite duro de gasto é o da chave da API, posto pelo dono: se a chave recusar uma chamada, a execução termina sem resposta e segue o que este item \(c\) diz da execução que não trouxe resposta\./.test(ra)], [true, true, true]);
+is("the cost ceiling is said to be a stop, so a run's spending never passes it while the provider bills at the published prices, for no more output tokens than asked and no more input tokens than counted, a run stopped by it is cut, and a reply that cost more than its call's most is recorded as such",
+  [/O teto de custo é uma parada: como o custo de uma chamada só é conhecido depois dela, antes de cada chamada o programa soma ao gasto o máximo que ela pode custar e não a manda se essa soma passa do teto, de modo que o gasto da execução nunca passa do teto de custo enquanto o fornecedor cobra pelos preços publicados, por não mais tokens de saída que o máximo pedido e por não mais tokens de entrada que os contados pelo programa; a execução parada assim é registrada como cortada, e a resposta que custou mais que o máximo da sua chamada fica registrada como tal\./.test(ra)], [true]);
+is("both ceilings are said to be notice triggers, the extra call past the turn ceiling only, and the key's limit still holds",
+  [/Os dois tetos são também gatilhos do aviso de limite: antes de cada chamada, o programa confere o gasto e o número da chamada e manda o aviso se o gasto passou de 85% do teto de custo ou se é a última chamada pelo teto de turnos\./.test(ra),
+   /o programa manda mais uma chamada, sem ferramentas, que pode passar do teto de turnos, nunca do de custo\./.test(ra),
+   /O limite de gasto da chave da API, posto pelo dono, continua valendo por cima: se a chave recusar uma chamada, a execução termina sem resposta e segue o que este item \(c\) diz da execução que não trouxe resposta\./.test(ra),
+   /uma chamada pode passar do teto de custo|O limite duro de gasto/.test(ra)], [true, true, true, false]);
 is("the reviewer's text whole, then the run record with the hashes and the call ids",
   [/o texto do revisor inteiro, sem nenhuma palavra mudada/.test(ra), /o SHA-256 do pedido enviado, o da resposta e o do programa, os identificadores das chamadas na API/.test(ra)], [true, true]);
 is("a run with no answer is published with the run record alone, saying there was no answer and why",

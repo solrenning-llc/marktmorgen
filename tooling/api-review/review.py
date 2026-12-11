@@ -2266,8 +2266,9 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     The run counts an attempt whose cost is None at the most that call could have cost, or at the cost its reply said
     when that is more (spent, #5629), never at zero: call_model tries
     again an attempt whose cost is unknown, and it is the run's check, before the next one (RunCheck), that counts that
-    attempt so in the spending and decides the limit notice; the cost cap triggers the notice, it does not stop the run, and
-    the hard stop of spending is the key's own limit (RA (c), #5621 N3 of GPT-6.1 Terra). price is the model's cheapest price of each kind (priced_floor: an input token read from no cache, one written
+    attempt so in the spending and decides the limit notice and the stop: a call whose bound does not fit what is left of
+    the cost cap is not sent, and the key's own limit still holds above all (RA (c), #5621 N3 of GPT-6.1 Terra; #5652 N3
+    of Gemini 4 Neon and N4 of GPT-6.1 Terra). price is the model's cheapest price of each kind (priced_floor: an input token read from no cache, one written
     to the cache, one read from it, an output token other than reasoning, a reasoning token, and a request by itself), or
     those of each provider by its name, in tiers (ProviderPrices, #5615 A1; known_cost holds a cost to every tier that may apply, #5615 A4, #5617 A1), which the run takes from the model's published prices: a reply's cost is known only when it holds against the reply's own tokens at that price
     (known_cost); with price None no cost is known (#5610 N1 of GPT-6.1 Terra).
@@ -2791,7 +2792,7 @@ def said_exactly(v):
     return fractions.Fraction(v)
 
 
-def spent_exactly(attempts, bounds):
+def spent_exactly(attempts, bounds, room=False):
     """What the run has spent, at the most, as an exact number (a Fraction), or infinite: each attempt at its cost when
     it is known (known_cost), and at the most its call could cost (call_most, bounds, one for each attempt, in order)
     when it is not, never at zero, nor below the cost the reply itself said as usage kept it (cost_seen: the last cost
@@ -2800,18 +2801,46 @@ def spent_exactly(attempts, bounds):
     counted as the exact number it was written as (said_exactly), each bound as the exact value of its float, and they
     are added exactly, so a sum of large costs said as whole numbers never raises (#5634 A2, N2 and N3 of GPT-6.1 Terra
     and Gemini 4 Neon), the spending is never rounded down (#5634 N5 of GPT-6.1 Terra), and costs said as decimals sum
-    to their decimal sum, never above it (#5640 A1 of GPT-6.1 Terra). An attempt with no bound, or a bound with no
-    attempt, is a mistake of the run, refused."""
+    to their decimal sum, never above it (#5640 A1 of GPT-6.1 Terra). With room, as the stop counts the spending
+    (RunCheck), an attempt counted at its bound counts it BOUND_ROOM above its float, as the stop let that call through
+    (fits), so the float's rounding of an earlier bound never lets a later call through that the exact costs would not
+    fit (#5652 A6 of GPT-6.1 Terra). An attempt with no bound, or a bound with no attempt, is a mistake of the run,
+    refused."""
     if len(bounds) != len(attempts): raise ValueError(f"{len(attempts)} attempts and {len(bounds)} bounds")
     def term(a, bound):
         if a["cost"] is not None: return said_exactly(a["cost"])
-        bound = fractions.Fraction(bound) if math.isfinite(bound) else bound
+        bound = exact_bound(bound)
+        if room and isinstance(bound, fractions.Fraction): bound *= 1 + BOUND_ROOM
         return bound if said_value(a.get("cost_seen")) is None else max(bound, said_exactly(a.get("cost_seen")))
     terms = [term(a, b) for a, b in zip(attempts, bounds)]
     if any(isinstance(t, float) and math.isnan(t) for t in terms): return math.nan
     if math.inf in terms: return math.inf
     if -math.inf in terms: return -math.inf
     return sum(terms, fractions.Fraction(0))
+
+
+# how far above its float each bound is taken when the stop checks it (fits), as a share of the bound: far more than the
+# relative rounding of the few float operations of call_most, and of a price read from its decimal text; as a share, it
+# is less than a cent only on a bound below 2**40 cents, about US$11 billion, and a call whose exact bound fits the cap
+# by less than this room is refused (#5652 N6 of GPT-6.1 Terra)
+BOUND_ROOM = fractions.Fraction(1, 2**40)
+
+
+def fits(spending, budget, *bounds):
+    """Whether calls of these bounds (call_most) still fit the cost cap, budget, after spending: only a finite spending
+    (spent_exactly gives every finite sum as a Fraction) and finite bounds, added exactly, never above budget. A
+    spending that is not a finite number, infinite either way or NaN, or a bound that is not finite, never fits, and
+    nothing is added then, so a huge Fraction never meets an infinite float (#5652 N1 and N2 of Gemini 4 Neon). The
+    bounds count BOUND_ROOM above their floats. With no bound, whether the spending is a finite number within the cap."""
+    if not isinstance(spending, fractions.Fraction) or not all(math.isfinite(b) for b in bounds): return False
+    # each bound a little above its float, so the float's rounding of call_most's sums and products, and of the prices
+    # read from their decimal text, never lets a call through that its exact cost would not fit (#5652 N1 of GPT-6.1 Terra)
+    return spending + sum((fractions.Fraction(b) for b in bounds), fractions.Fraction(0)) * (1 + BOUND_ROOM) <= budget
+
+
+def exact_bound(bound):
+    """A call's bound (call_most), a float, as its exact value (a Fraction), or as it is when it is not finite."""
+    return fractions.Fraction(bound) if math.isfinite(bound) else bound
 
 
 def spent(attempts, bounds):
@@ -2842,9 +2871,11 @@ class RunCheck:
     with no tools: for a reply to the notice that still calls a tool. A call with the notice is never tried again: when
     it fails or its reply is empty, the next body is refused (Stopped), so after the notice at most two calls are sent,
     the call with it and the one turn more (RA (c), #5621 N1 of GPT-6.1 Terra); the attempts are checked against max_tokens
-    first, so one that passed it still stops the run as Overran (#5621 A6). These two caps are the notice's triggers, not a
-    stop: a call's cost is known only after it, so a call can pass the cost cap, and the call with no tools can pass both;
-    the hard stop of spending is the key's own limit, set by the owner (RA (c)). It bounds each call before it is sent
+    first, so one that passed it still stops the run as Overran (#5621 A6). The cost cap is a stop too: a call's cost is known only after it, so a call whose bound, with what was spent, passes the cap is
+    never sent (Stopped), the call with the notice and the turn more with no tools included, nor is any call when what
+    was spent is not a finite number (infinite either way, or NaN), or when a bound is not finite (fits); so the run never spends past its cost cap while the provider bills at the prices published, for no more output tokens than max_tokens and no more input tokens than call_most counts (#5652 N2 of GPT-6.1 Terra), and past_cap says when a
+    reply's cost took it past. The turn cap stays the notice's trigger, which
+    the turn more with no tools can pass; the key's own limit, set by the owner, still holds above all (RA (c)). It bounds each call before it is sent
     (call_most, at the dearest prices) and keeps the bounds, one for each attempt, in order; the body is read by
     text_body, so a body that asks for what the bound does not count is refused before anything is sent, and nothing of
     it is kept, nor the notice it would have carried (#5620 A5). After a turn,
@@ -2869,16 +2900,35 @@ class RunCheck:
         self.turn += 1
         self.carried, self.tools, self.noticed = carried, tools, False
 
-    def check(self, attempts, exactly=False):
+    def check(self, attempts, exactly=False, room=False):
         """What the run has spent at the most (spent), once every attempt is checked against its call's max_tokens. A
         body given with no attempt after it (the turn stopped, by an interruption, between the body and the attempt's
         entry in the record, which call_model makes before anything is sent) is counted at its call's bound, never at
         zero; any other mismatch between the attempts and the bodies given is refused. With exactly, the spending is the
-        exact number (spent_exactly), which the limit notice is checked against (#5640 A1 of GPT-6.1 Terra)."""
+        exact number (spent_exactly), which the limit notice is checked against (#5640 A1 of GPT-6.1 Terra); with room
+        too, each attempt counted at its bound counts it BOUND_ROOM above its float, as the stop let that call through,
+        which the stop is checked against, and nothing else, so the room never sends the notice nor says the cap was
+        passed when it was not (#5652 A6, N7 and N8 of GPT-6.1 Terra)."""
         given = len(self.bounds)
         if len(attempts) not in (given, given - 1): raise ValueError(f"{len(attempts)} attempts and {given} bounds")
         for a, cap in zip(attempts, self.caps): over_cap(a["output"], a["reasoning"], cap)
-        return (spent_exactly if exactly else spent)(list(attempts) + [{"cost": None}] * (given - len(attempts)), self.bounds)
+        done = list(attempts) + [{"cost": None}] * (given - len(attempts))
+        return spent_exactly(done, self.bounds, room=room) if exactly else spent(done, self.bounds)
+
+    def past_cap(self, attempts):
+        """Whether what the run has spent (check, exactly) is past its cost cap, or not a finite number. The stop keeps
+        every call within the cap while the provider bills at the prices published, for no more output tokens than
+        max_tokens and no more input tokens than call_most counts; a reply whose cost is above the most
+        its call could cost there can take the spending past it, and this says so for the run's record, also after its
+        last call; the stop sends no call after it (#5652 N3 of GPT-6.1 Terra)."""
+        return not fits(self.check(attempts, exactly=True), said_exactly(self.budget))
+
+    def bounded(self, notice):
+        """The body this turn would send, with the limit notice when notice: its max_tokens, the most it can cost
+        (call_most) and the body as JSON text, made as open_reply sends it (json_body), so the bound is of exactly the
+        bytes sent (#5620 A1); a body that asks for what the bound does not count is refused (text_body)."""
+        sent = json_body(self.build(notice, self.tools), call_end(None)).decode("ascii")
+        return text_body(sent), call_most(sent, self.carried, self.dearest), sent
 
     def __call__(self, attempts):
         if self.turn < 1: raise ValueError("no turn was started")
@@ -2894,9 +2944,12 @@ class RunCheck:
             if spending > said_exactly(NOTICE_SHARE) * said_exactly(self.budget): notice = "cost"
             # the call about to be sent is call number len(self.bounds) + 1, new attempts included (RA (c), #5620 A2)
             elif len(self.bounds) + 1 >= self.max_turns: notice = "turns"
-        # the request as open_reply sends it (json_body), so the bound is of exactly the bytes sent (#5620 A1)
-        sent = json_body(self.build(notice is not None, self.tools), call_end(None)).decode("ascii")
-        cap, bound = text_body(sent), call_most(sent, self.carried, self.dearest)
+        cap, bound, sent = self.bounded(notice is not None)
+        # the cap is a stop: a call whose worst cost does not fit what is left of it is never sent, nor is any call
+        # when what was spent is not a finite number; the spending it reads counts each attempt counted at its bound
+        # with the room the stop let that call through with (#5652 A6 of GPT-6.1 Terra)
+        if not fits(self.check(attempts, exactly=True, room=True), said_exactly(self.budget), bound):
+            raise Stopped(f"the call's worst cost, US${bound:.6f}, does not fit what is left of the cost cap of US${self.budget} (RA (c))")
         # nothing is kept of a body refused before this point, the notice included (#5620 A5)
         self.notice, self.noticed = notice, notice is not None
         self.bounds.append(bound); self.caps.append(cap)

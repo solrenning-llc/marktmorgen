@@ -3122,28 +3122,58 @@ class RunCheck:
 # The check of a copy's links: the first command of a test run (RA (e)). With the copy as the working directory, it
 # finds every link of the copy, at any depth, never going into what a link leads to, and ends with an error when one
 # leads out of the copy, by itself or through another link: its caller then runs no test (#5672 A3 of GPT-6.1 Terra: a
-# test.py that is a link to a file of a tree beside the copy would run that tree's code as the copy's). A link that
-# stays in the copy is left, as CI has it. One link may lead out: node_modules at the copy's top, when it leads to the
-# directory of the installed packages the caller names, and only there; a node_modules that is a folder is read as any
-# folder is (#5672 A6 of Gemini 4 Neon). The folders are read one at a time, each closed before the next is opened,
-# with no call inside another, so the depth of the copy costs no open file and no stack (#5672 A7). A copy that cannot
-# be read whole ends the check with an error too. python3 is started with -I, so it runs no module of the copy before
+# test.py that is a link to a file of a tree beside the copy would run that tree's code as the copy's). A link leads
+# out when the way it names, read part by part as the system reads it, leaves the copy at any point: by a path that
+# starts at / or by a .. above the copy's top. Nothing outside the copy is read, so what the check says depends on the
+# copy alone, not on the process that reads the link or on where the copy is (#5679 A2 of GPT-6.1 Terra: a link to
+# /proc/self/fd/0 led into the copy for the check and out of it for the test). Each part is read with lstat and
+# readlink, by its path from the copy's top, in a loop with no call inside another (#5679 A3: realpath called itself
+# for each link of a chain), and only a name that is not there is taken as it is written: any other error ends the
+# check with an error (#5679 A1 of Gemini 4 Neon: realpath took a path it could not read, one longer than the system
+# takes, as written, and the link passed). After 40 links the way is left where it is: the system follows no more for
+# one path, so it opens nothing by that way, and every link of the copy is checked from itself too. A link that stays
+# in the copy is left, as CI has it. One link may lead out: node_modules at the copy's top, when the system finds by it
+# the directory of the installed packages the caller names, and only there; a node_modules that is a folder is read
+# as any folder is (#5672 A6 of Gemini 4 Neon). The folders are read one at a time, each closed before the next is
+# opened, with no call inside another, so the depth of the copy costs no open file and no stack (#5672 A7). A copy that
+# cannot be read whole ends the check with an error too, and so does a working directory that is no longer there
+# (getcwd fails; its listing would be empty). python3 is started with -I, so it runs no module of the copy before
 # the check: none of a directory PYTHONPATH names, and none of the user's site directory, which is in the copy when
 # HOME is (RA (e)).
-LINKS_TEXT = """import os, sys
+LINKS_TEXT = """import os, stat, sys
+def leaves(folder, name):
+    at, parts, links = folder.split("/")[1:], [name], 0
+    while parts:
+        part = parts.pop()
+        if part == "..":
+            if not at: return True
+            at.pop()
+        elif part not in ("", "."):
+            path = "/".join([".", *at, part])
+            try: link = stat.S_ISLNK(os.lstat(path).st_mode)
+            except (FileNotFoundError, NotADirectoryError): link = False
+            if not link: at.append(part)
+            elif links == 40: return False
+            else:
+                links, to = links + 1, os.readlink(path)
+                if to.startswith("/"): return True
+                parts.extend(to.split("/")[::-1])
+    return False
+def installed(path):
+    try: return len(sys.argv) > 1 and os.path.samefile(path, sys.argv[1])
+    except OSError: return False
 try:
-    root = os.getcwd()
-    packages = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else None
+    os.getcwd()
     found, pending = [], ["."]
     while pending:
-        with os.scandir(pending.pop()) as entries:
-            listed = [(e.path, e.is_symlink(), e.is_dir(follow_symlinks=False)) for e in entries]
-        for path, link, folder in listed:
-            if folder: pending.append(path)
-            elif link:
-                real = os.path.realpath(path)
-                if os.path.commonpath([root, real]) != root and not (path == "./node_modules" and real == packages):
-                    found.append(path[2:])
+        folder = pending.pop()
+        with os.scandir(folder) as entries:
+            listed = [(e.name, e.is_symlink(), e.is_dir(follow_symlinks=False)) for e in entries]
+        for name, link, inner in listed:
+            path = folder + "/" + name
+            if inner: pending.append(path)
+            elif link and leaves(folder, name) and not (path == "./node_modules" and installed(path)):
+                found.append(path[2:])
 except OSError as e:
     sys.exit("no test is run: the copy's links could not be checked: %s" % ascii(str(e)))
 if found:

@@ -5014,6 +5014,52 @@ check("a number below every float is the most negative float at or above it, nev
       [review.at_least(review.fractions.Fraction(-10**400)), review.at_least(review.said_exactly(review.Inexact("-1e400"))),
        review.spent([{"cost": -10**400}], [1.0]), review.at_least(-10**400) >= -10**400],
       [-sys.float_info.max, -sys.float_info.max, -sys.float_info.max, True])
+def cap_properties(seeds=400):
+    """Seeded random runs of RunCheck (random caps, turn caps, a max_tokens of the body with the notice below, at or
+    above the one with no notice, costs said at or below their call's bound or unknown) checked against its promises
+    after every call it gives: the call's bound fits the cost cap with what was spent (the stop); a call with no notice
+    leaves room within the cap for the call with the notice as it would go now (the room check); a call with no notice
+    goes only while the spending, with no room, is at most 85% of the cap and the call is not the last of the turn cap;
+    and after the call with the notice at most one call more goes, with no tools. The broken promises, at most three."""
+    import random
+    broken = []
+    for seed in range(seeds):
+        rnd = random.Random(seed)
+        noticed_tokens = rnd.choice([10, 100, 1000])
+        def build(notice, tools, noticed_tokens=noticed_tokens):
+            b = body_for(notice, tools)
+            if notice: b["max_tokens"] = noticed_tokens
+            return b
+        budget = float(fractions.Fraction(rnd.randint(1, 4000), 10**5))
+        run = review.RunCheck(budget, rnd.randint(1, 40), DEAR, build)
+        cap = review.said_exactly(budget)
+        attempts, after_notice = [], 0
+        run.start_turn(0, tools=True)
+        for _ in range(45):
+            if rnd.random() < 0.5:
+                try: run.start_turn(rnd.randint(0, 50), tools=run.notice is None)
+                except ValueError: break
+            before = run.check(attempts, exactly=True)
+            last = len(run.bounds) + 1 >= run.max_turns
+            try: sent = run(attempts)
+            except review.Stopped: break
+            with_notice = len(sent["messages"]) == 2
+            if run.check(attempts, exactly=True) > cap: broken.append((seed, "the call's bound passes the cap"))
+            if not with_notice and not review.fits(run.check(attempts, exactly=True, room=True), cap, run.bounded(True)[1]):
+                broken.append((seed, "no room left for the call with the notice"))
+            if not with_notice and (before > review.said_exactly(review.NOTICE_SHARE) * cap or last):
+                broken.append((seed, "a call with no notice where the notice was due"))
+            if run.notice is not None:
+                after_notice += 1
+                if after_notice > 2 or (after_notice == 2 and "tools" in sent): broken.append((seed, "a call too many after the notice"))
+            bound = run.bounds[-1]
+            cost = None if rnd.random() < 0.4 else bound * rnd.random()
+            attempts.append({"cost": cost, "output": 10, "reasoning": 0})
+    return broken[:3]
+check("seeded random runs keep RunCheck's promises after every call: the stop, the room for the call with the notice,"
+      " the notice from 85% of the cap and from the last call the turn cap allows, and at most one call more after the"
+      " notice, with no tools (RA (c))",
+      cap_properties(), [])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

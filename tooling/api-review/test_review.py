@@ -1223,6 +1223,25 @@ check("every one of 2,000 JSON texts drawn at random (fixed seed), 0 to 40 deep,
       " and backslashes inside its texts, is as deep as the value json reads from it, and is an error before it is read"
       " only when deeper than MAX_NESTING (#5663 A3)",
       [[t[:80] for t in NESTED if nesting_differs(t)][:3], sorted({depth_of(json.loads(t)) for t in NESTED}) == list(range(41))], [[], True])
+import time
+NOT_READ = "error: the arguments are not JSON as read here: "
+def unclosed(arguments, why):
+    started = time.perf_counter(); said = review.answer_call(T, "search", arguments)
+    return said.startswith(NOT_READ + why), time.perf_counter() - started < 2
+check("arguments whose text never closes, 80,000 characters of escaped quotes, with a backslash and a line break at the"
+      " end, or of quotes and backslashes, are said to be unterminated, or to hold an escape JSON does not have, in well"
+      " under 2 seconds, never in a time that grows with the square of their length (about 20 seconds here before the"
+      " fix); brackets after the opening quote are the text's, not nesting (#5664 A1 of Gemini 4 Neon)",
+      [unclosed('{"pattern": "' + '\\"' * 40_000, "Unterminated string"), unclosed('{"pattern": "' + '\\"' * 40_000 + '\\\n', "Invalid \\escape"),
+       unclosed('{"pattern": ' + '"\\' * 40_000, "Unterminated string"), unclosed('{"pattern": "' + "[" * 30, "Unterminated string")],
+      [(True, True)] * 4)
+LONG_CLOSED = '{"pattern": "' + "a" * 2_000_000 + '"}'
+def nesting_peak(text):
+    tracemalloc.start(); review.nesting(text); peak = tracemalloc.get_traced_memory()[1]; tracemalloc.stop()
+    return peak < 1_000_000
+check("the nesting of 2,000,000 characters of arguments, one long text, is counted with no memory that grows with them,"
+      " under 1 MB, where a pattern took about 300 MB (#5664 A2 of GPT-6.1 Terra)",
+      [nesting_peak(LONG_CLOSED), review.nesting(LONG_CLOSED)], [True, 1])
 check("arguments nested 100,000 deep, which Python's json reads on one machine and not on another, or never closed, are"
       " the same error everywhere; MAX_NESTING deep they are read, and one deeper they are that error (#5663 A3)",
       [review.answer_call(T, "read_file", "[" * 100_000 + "]" * 100_000), review.answer_call(T, "read_file", "[" * 100_000),

@@ -747,10 +747,25 @@ class WrittenNumber:
 
 
 def nesting(text):
-    """How deep lists and objects go in JSON text: its brackets counted in order, those inside a JSON text left out. It
-    is counted before the text is read, because how deep Python's json reads depends on the machine's stack (#5663 A3)."""
-    brackets = re.findall(r"[][{}]", re.sub(r'"(?:[^"\\]|\\.)*"', "", text))
-    return max(itertools.accumulate((1 if b in "[{" else -1 for b in brackets), initial=0))
+    """How deep lists and objects go in JSON text: its brackets counted in order, those inside a JSON text (from a
+    quote to the next quote that no backslash escapes, or to the end) left out. It is counted before the text is read,
+    because how deep Python's json reads depends on the machine's stack (#5663 A3), and by one pass over the text, with
+    no pattern, so the time grows with the text's length and no memory grows with it (#5664 A1 of Gemini 4 Neon and
+    GPT-6.1 Terra: a pattern took the square of the length of a text with no closing quote, and a pattern's memory grew
+    with a text's length)."""
+    depth = deepest = 0
+    inside = escaped = False
+    for c in text:
+        if escaped: escaped = False
+        elif inside:
+            if c == "\\": escaped = True
+            elif c == '"': inside = False
+        elif c == '"': inside = True
+        elif c in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif c in "]}": depth -= 1
+    return deepest
 
 
 def json_kind(v):

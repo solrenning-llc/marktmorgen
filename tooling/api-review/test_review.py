@@ -4055,7 +4055,8 @@ def ending_points():
 def jumps_out_of_try(function):
     """The lines of function's jumps back that lie inside one of its trys (its body, or that of a with) and that the
     exception table leaves out, so an interruption raised at one skips every except and finally around it: CPython 3.13
-    leaves out the jump back of a loop that tests its condition at its end (#5638). A CPython with no exception table
+    leaves out the jump back of a loop that tests its condition at its end, and CPython 3.14 that of a loop whose body
+    ends on an if (#5638). A CPython with no exception table
     (3.10) sets up each try as it runs, so none is left out there."""
     import ast as ast_, textwrap as textwrap_
     if not hasattr(dis_, "_parse_exception_table"): return []

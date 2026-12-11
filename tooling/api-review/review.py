@@ -2554,13 +2554,14 @@ def fetch_listing(model, end=None, proxies=None, own=None, url=LISTING_URL, *, e
                           ending_failures=ending_failures)
         if reply.status != 200:
             raise (Permanent if permanent(reply.status) else Transient)(f"HTTP {reply.status} for the listing of {model}")
-        # a loop with no condition of its own: CPython 3.13 leaves the jump back of a loop that tests its condition
-        # at its end out of the try around it, so an interruption there would skip the ending of the child (#5638)
+        # a loop with no condition of its own, whose body ends on a plain statement: CPython 3.13 leaves the jump back
+        # of a loop that tests its condition at its end out of the try around it, and CPython 3.14 that of a loop whose
+        # body ends on an if, so an interruption there would skip the ending of the child (#5638)
         while True:
             chunk = reply.read1(READ_BYTES)
             if not chunk: break
+            if len(got) + len(chunk) > MAX_LISTING_BYTES: raise PriceError(f"the listing passes {MAX_LISTING_BYTES} bytes")
             got += chunk
-            if len(got) > MAX_LISTING_BYTES: raise PriceError(f"the listing passes {MAX_LISTING_BYTES} bytes")
     except Exception as e:
         error = e
         raise

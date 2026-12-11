@@ -1165,6 +1165,25 @@ check("the round's limit counts the results as they are given: wrapped, a result
        [json.loads(r)["output"][:3] for r in review.answer_calls(Control(), [("read_file", '{"path": "head/a.txt"}')] * 2, wrap=True)],
        review.answer_calls(Control(), [("read_file", '{"path": "head/a.txt"}')] * 2)[1][:3]],
       [True, ["\x01" * 3, review.OVER_ROUND[:3]], "\x01" * 3])
+PATTERN_TOO_LONG = f"error: a pattern is at most {review.MAX_PATTERN_BYTES:,} bytes in UTF-8"
+check("a search's pattern longer than MAX_PATTERN_BYTES in UTF-8 (200,000 characters, or 2,049 of two bytes each) is an"
+      " error the model gets, never an OSError of git's argument, which Linux bounds at 128 KiB; one of exactly"
+      " MAX_PATTERN_BYTES is searched (#5661 A1 and A4 of GPT-6.1 Terra and Gemini 4 Neon)",
+      [review.answer_call(T, "search", json.dumps({"pattern": "a" * 200_000})),
+       review.answer_call(T, "search", json.dumps({"pattern": "é" * 2_049})),
+       review.answer_call(T, "search", json.dumps({"pattern": "three|" + "z" * (review.MAX_PATTERN_BYTES - 6)}))],
+      [PATTERN_TOO_LONG, PATTERN_TOO_LONG, "head/a.txt:3:three"])
+check("a round's calls past the first MAX_ROUND_CALLS get the round's limit, so a round's work is bounded, not only its"
+      " results' size (#5661 A2 of GPT-6.1 Terra)",
+      [r[:20] for r in review.answer_calls(T, [("search", '{"pattern": "three"}')] * (review.MAX_ROUND_CALLS + 2))],
+      ["head/a.txt:3:three"] * review.MAX_ROUND_CALLS + [review.OVER_ROUND[:20]] * 2)
+check("a number argument that no float holds exactly is an error, never read as the float it rounds to; one a float"
+      " holds exactly, such as 3.0, is read (#5661 A3 of GPT-6.1 Terra)",
+      [review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 2.9999999999999999}'),
+       review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 1e999}'),
+       review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 3.0, "end_line": 3}')],
+      ["error: start_line is a number that is not read exactly here", "error: start_line is a number that is not read exactly here",
+       "head/a.txt lines 3-3 of 3\n3\tthree\n[line 3 ends the file without a line break]"])
 # 3. The requests and the form of the answers.
 DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 def doc(name): return open(os.path.join(DOCS, name), encoding="utf-8").read()

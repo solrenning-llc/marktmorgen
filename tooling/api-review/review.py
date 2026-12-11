@@ -431,6 +431,7 @@ MAX_PER_FILE = 50            # matching lines of one file in a search
 KEEP_BYTES = 4 * MAX_LINE_CHARS + 4   # a matching line's bytes kept, enough for MAX_LINE_CHARS characters
 MAX_NAME_BYTES = 8_192       # a file name in git grep's output (a path of the copies is at most 4,096 bytes)
 MAX_LIST = 800               # entries of one list_dir page
+MAX_PATTERN_BYTES = 4_096    # a search's pattern, in UTF-8
 SEARCH_SECONDS = 120         # a search stops after this
 NOT_UTF8_LINE = " [not UTF-8 line, marked ! after its number: \\xNN is a byte that is not UTF-8 and \\\\ is one backslash]"
 
@@ -620,6 +621,9 @@ class Tools:
         if not any(glob.startswith(t + "/") for t in TREES): return "error: path_glob must start with head/ or base/"
         if ".." in glob.split("/"): return "error: path not allowed"
         if not pattern: return "error: empty pattern"
+        # git takes the pattern as one argument, which Linux bounds at 128 KiB: a longer one would fail to start git, an
+        # OSError, never an answer (#5661 A1 and A4 of GPT-6.1 Terra and Gemini 4 Neon)
+        if len(str(pattern).encode("utf-8", "surrogatepass")) > MAX_PATTERN_BYTES: return f"error: a pattern is at most {MAX_PATTERN_BYTES:,} bytes in UTF-8"
         # Only * and ? are wildcards: [ ] and \ are part of a name, as in app/[handle]/page.tsx, so a folder named with
         # brackets is searched, never taken for a set of characters (#5563 A1, GPT-6.1 Terra 1).
         fixed = re.split(r"[*?]", glob)[0]
@@ -705,6 +709,7 @@ class Tools:
 
 
 MAX_ROUND_CHARS = 150_000    # all the results of one round of tool calls, the result that passes it included
+MAX_ROUND_CALLS = 20         # the calls of one round that are answered: each one may search the copies for SEARCH_SECONDS
 MAX_ERROR_CHARS = 2_000      # the text of a tool's error given to the model
 # what a tool call gets when the round's results have reached MAX_ROUND_CHARS, and after the reading limit
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
@@ -747,14 +752,15 @@ def answer_call(tools, name, arguments):
     text is an error): an object, each of whose
     names, at any depth, is given once, with no NaN or Infinity, naming only the tool's arguments, with those it cannot
     go without, each text argument a text (null for one it can go without is left to the tool's default; a number
-    argument is read by the tool, as_int). A ValueError of the tool, as for a path outside the copies, is returned as an
+    argument is read by the tool, as_int), and no number that no float holds exactly (exact_float: 2.9999999999999999
+    is never read as 3, #5661 A3 of GPT-6.1 Terra). A ValueError of the tool, as for a path outside the copies, is returned as an
     error too, its text cut at MAX_ERROR_CHARS; any other failure of the program is raised."""
     if not isinstance(name, str) or name not in TOOL_PARAMETERS:
         return f"error: there is no tool {json.dumps(str(name))[:200]}; the tools are {', '.join(TOOL_PARAMETERS)}"
     kinds, needed = TOOL_PARAMETERS[name]
     if not (arguments is None or isinstance(arguments, str)): return "error: the arguments are not JSON text"
     try:
-        given = json.loads(arguments, parse_constant=not_json, object_pairs_hook=unique_names) if arguments else {}
+        given = json.loads(arguments, parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names) if arguments else {}
     except (ValueError, RecursionError) as e:
         return f"error: the arguments are not JSON as read here: {str(e)[:MAX_ERROR_CHARS]}"
     if not isinstance(given, dict): return "error: the arguments are not a JSON object"
@@ -763,6 +769,7 @@ def answer_call(tools, name, arguments):
     missing = [k for k in needed if k not in given]
     if missing: return f"error: {name} needs {missing[0]}"
     for k, v in given.items():
+        if isinstance(v, Inexact): return f"error: {k} is a number that is not read exactly here"
         if kinds[k] == "string" and not (isinstance(v, str) or (v is None and k not in needed)):
             return f"error: {k} is a text, not {'null' if v is None else 'a ' + type(v).__name__}"
     try: return getattr(tools, name)(**given)
@@ -772,13 +779,15 @@ def answer_call(tools, name, arguments):
 def answer_calls(tools, calls, wrap=False, refuse=False):
     """The results of one round of tool calls (answer_call), one for each call, in order: calls are (name, arguments)
     pairs. Once the results given, as they are given (wrapped, with wrap), reach MAX_ROUND_CHARS, each call after gets
-    OVER_ROUND, and with refuse, past the reading limit, every call gets REFUSED. With wrap, each result is given as the
+    OVER_ROUND, as does each call past the first MAX_ROUND_CALLS, so a round's work is bounded too (#5661 A2 of GPT-6.1
+    Terra), and with refuse, past the reading limit, every call gets REFUSED. With wrap, each result is given as the
     JSON object {"output": result}, whose escapes can make it several times longer than the result: a
     provider that passes on only the first JSON object found in a tool result's text then passes all of it (measured
     on 07/12/2026: a test's output holding "statuses: {...}" reached Gemini 4 Neon as that object alone)."""
     out, used = [], 0
-    for name, arguments in calls:
-        result = REFUSED if refuse else OVER_ROUND if used >= MAX_ROUND_CHARS else answer_call(tools, name, arguments)
+    for n, (name, arguments) in enumerate(calls):
+        over = used >= MAX_ROUND_CHARS or n >= MAX_ROUND_CALLS
+        result = REFUSED if refuse else OVER_ROUND if over else answer_call(tools, name, arguments)
         given = json.dumps({"output": result}, ensure_ascii=False) if wrap else result
         used += len(given)
         out.append(given)

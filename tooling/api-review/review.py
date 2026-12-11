@@ -3137,7 +3137,7 @@ def limit_notice(doc, conference):
 
 
 def run_turns(first, tools, conference, model, provider, effort, max_tokens, budget, max_turns, dearest, price, notice,
-              messages, attempts, first_line=None, call=call_model):
+              messages, attempts, first_line=None, call=call_model, kept=None):
     """The turns of one review, from its request (first, the text sent first) to its answer, with the read tools
     (tools, a Tools) given to the model as tool_decls gives them, each call answered by answer_calls. Each body asks for
     model, with the providers of provider (the order and no fallback that call_most needs), effort and max_tokens. The run's point of
@@ -3146,8 +3146,12 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     records it. messages, given empty, gets the conversation as it is sent: the request, each reply with its tool
     calls, its reasoning blocks (sent back, as the providers ask for a conversation with tool calls) and its text, and
     each tool's result; both lists hold what was sent and read however the run ends, an error that leaves it included,
-    the limit notice of a call that was sent and then failed too. A reply that is not sent back (the answer, or one that
-    passed its call's max_tokens) is put in messages with its text and its reasoning blocks, for the record. Each tool
+    the limit notice of a call that was sent and then failed too, whatever error ended it (a finally puts it in). A reply
+    that is not sent back (the answer, or one that passed its call's max_tokens) is put in messages with its text and
+    its reasoning blocks. kept, when given (an empty dict), gets for the record what messages cannot hold, however the
+    run ends, an error that leaves it included: the run's RunCheck (run), before the first call, and each reply as
+    call returned it (replies), whole, with its text, its tool calls, its reasoning blocks and its reasoning as text
+    (thinking), the calls of a reply that passed its call's max_tokens included, which are never answered. Each tool
     call goes back with its own id: a call whose id the reply left empty, or gave to an earlier call of the same reply,
     is given one of its own (call_<turn>_<index>_<n>), so each result answers exactly one call.
 
@@ -3168,13 +3172,14 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     model of Google, whose route passes on only the first JSON object of a tool result's text.
 
     The reasoning a reply sends back that the body's bytes may not hold is counted for every turn after it (carried_most,
-    summed over the replies whose reasoning goes back). Returns the answer, how the run ended ("natural", "cost" or
+    summed over the replies whose reasoning goes back: one with tool calls, and one asked for again). Returns the answer, how the run ended ("natural", "cost" or
     "turns" when the limit notice went for that reason, "tokens" when the answer's reply ended for length, or "stopped"
     when RunCheck or call_model stopped it, Stopped or Overran, whose text is then the reason, told), that reason or
     None, how many answers were asked for again, why the notice went (RunCheck.notice) and the run's RunCheck (run),
     whose bounds and caps, one for each attempt, check and past_cap give the record what the run spent at the most
     and whether it passed its cost cap, as a dict."""
     need(not messages and not attempts, "a run starts with no messages and no attempts")
+    need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
     if conference: need(isinstance(first_line, str) and first_line != "", "a conference needs the first line it asks for")
     decls, wrap = tool_decls(conference), model.startswith("google/")
     noticed = {"role": "user", "content": notice}
@@ -3188,6 +3193,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         return body
 
     run = RunCheck(budget, max_turns, dearest, build)
+    if kept is not None: kept.update(run=run, replies=[])
     messages.append({"role": "user", "content": first})
     carried, nudges, use_tools = 0, 0, True
 
@@ -3204,6 +3210,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         while True:
             run.start_turn(carried, use_tools)
             r = call(run, attempts, price)
+            if kept is not None: kept["replies"].append(r)
             if run.noticed and not placed:
                 messages.append(noticed); placed = True
             try: run.check(attempts)
@@ -3216,6 +3223,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
                 nudges += 1
                 messages.append(reply_of(r, r["text"]))
                 messages.append({"role": "user", "content": again(form, first_line) if conference else NUDGE})
+                if r["reasoning"]: carried += carried_most(r, max_tokens, price)   # its reasoning goes back too
                 continue
             ids = []
             for i, c in enumerate(r["calls"]):
@@ -3231,11 +3239,12 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
             use_tools = run.notice is None
     except (Stopped, Overran) as e:
         stop = e
-        if run.noticed and not placed: messages.append(noticed)   # sent with the call that failed
         if isinstance(e, Stopped):
             try: run.check(attempts)
             except Overran as over: stop = over
         return {"answer": "", "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges, "notice": run.notice, "run": run}
+    finally:
+        if run.noticed and not placed: messages.append(noticed)   # sent with a call that then failed, whatever the error
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)

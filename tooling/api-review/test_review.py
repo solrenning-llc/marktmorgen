@@ -5313,27 +5313,34 @@ def loop(replies, conference=False, budget=20.0, max_turns=45, model="m", first_
     """run_turns at DEAR, with a stand-in for call_model that sends nothing: each turn asks the run's check for a body,
     as call_model does before an attempt, records the attempt at the reply's cost and gives the next of replies, each
     (text, calls, cost, finish, reasoning, output, ids, stop) with calls a list of (name, arguments), output the output
-    tokens the attempt says it used, ids the calls' ids (None: c<turn><index>) and stop, when not None, the text of a
-    Stopped raised after the attempt is recorded, as call_model stops. Returns the run's result (with no "run"), the
-    roles and texts of messages, the bodies given, the carried tokens each turn started with, messages as they are and
-    the run's RunCheck with the attempts."""
+    tokens the attempt says it used, ids the calls' ids (None: c<turn><index>), stop, when not None, the text of a
+    Stopped raised after the attempt is recorded, as call_model stops, boom, when not None, an error raised in the same
+    place (a ChildLeft, an interruption), and thinking the reply's reasoning as text. Returns the run's result (with no
+    "run"; {"raised": its type's name} when an error left run_turns), the roles and texts of messages, the bodies given,
+    the carried tokens each turn started with, messages as they are, the run's RunCheck with the attempts, and kept."""
     dearest = dict(DEAR, model=model)
     bodies, carried, messages, attempts = [], [], [], []
     def call(next_body, attempts_, price):
         carried.append(next_body.carried)
         bodies.append(next_body(attempts_))
-        text, calls, cost, finish, reasoning, output, ids, stop = replies.pop(0)
+        text, calls, cost, finish, reasoning, output, ids, stop, boom, thinking = replies.pop(0)
         attempts_.append({"outcome": "reply", "cost": cost, "cost_seen": cost, "output": output, "reasoning": 0})
         if stop is not None: raise review.Stopped(stop)
+        if boom is not None: raise boom
         return {"text": text, "calls": [{"id": f"c{len(bodies)}{i}" if ids is None else ids[i], "name": n, "args": a}
                                         for i, (n, a) in enumerate(calls)],
-                "reasoning": reasoning, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish}
-    got = review.run_turns("the request", review.Tools(LOOP), conference, model, KEPT, "high", 100, budget, max_turns, dearest,
-                           None, review.limit_notice(NOTICES, conference), messages, attempts, first_line=first_line, call=call)
-    run = got.pop("run")
-    return got, [(m["role"], m.get("content")) for m in messages], bodies, carried, messages, (run, attempts)
-def said(text="", calls=(), cost=0.001, finish="stop", reasoning=(), output=10, ids=None, stop=None):
-    return (text, list(calls), cost, finish, list(reasoning), output, ids, stop)
+                "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish}
+    kept = {}
+    try:
+        got = review.run_turns("the request", review.Tools(LOOP), conference, model, KEPT, "high", 100, budget, max_turns, dearest,
+                               None, review.limit_notice(NOTICES, conference), messages, attempts, first_line=first_line, call=call,
+                               kept=kept)
+        run = got.pop("run")
+    except BaseException as e:
+        got, run = {"raised": type(e).__name__}, None
+    return got, [(m["role"], m.get("content")) for m in messages], bodies, carried, messages, (run, attempts), kept
+def said(text="", calls=(), cost=0.001, finish="stop", reasoning=(), output=10, ids=None, stop=None, boom=None, thinking=""):
+    return (text, list(calls), cost, finish, list(reasoning), output, ids, stop, boom, thinking)
 full_end = loop([said(calls=[READ_A]), said(FULL_DONE)])
 check("a complete review reads with its tools and ends on its own: the reply's tool calls are answered by the tools, in"
       " the conversation sent, and the answer in form ends the run, with every body holding the tools and no tool_choice",
@@ -5442,6 +5449,21 @@ WHY = [{"type": "reasoning.text", "text": "why"}]
 kept_why = loop([said("thinking", reasoning=WHY), said(FULL_DONE, reasoning=WHY)])
 check("a reply asked for again and the answer go into messages with their reasoning blocks too, for the record"
       " (#5666 A5)", [m.get("reasoning_details") for m in kept_why[4] if m["role"] == "assistant"], [WHY, WHY])
+check("a reply asked for again goes back with its reasoning blocks, so its reasoning is counted as carried in every turn"
+      " after it, as a reply with tool calls is (#5666 N1 of Gemini 4 Neon, N8 of GPT-6.1 Terra)", kept_why[3], [0, 100])
+for boom in (review.ChildLeft("the child could not be ended"), KeyboardInterrupt()):
+    left = loop([said(calls=[READ_A], thinking="first"), said(boom=boom)], max_turns=2)
+    check(f"an error other than Stopped or Overran ({type(boom).__name__}) after the call with the limit notice leaves"
+          " run_turns with the notice kept in messages, and kept holding the run's RunCheck, with a bound for each"
+          " attempt, and each reply read (#5666 A2 and A3, N2 of Gemini 4 Neon)",
+          (left[0], left[1][-1], isinstance(left[6].get("run"), review.RunCheck), len(left[6]["run"].bounds) if left[6].get("run") else None,
+           [r["thinking"] for r in left[6].get("replies", [])]),
+          ({"raised": type(boom).__name__}, ("user", notice_full), True, 2, ["first"]))
+over_calls = loop([said(calls=[READ_A], output=101, thinking="why")])
+check("kept holds each reply read whole, with its reasoning as text and the tool calls of a reply that passed its"
+      " call's max_tokens, which are never answered (#5666 A5 and N9 of GPT-6.1 Terra)",
+      ([(c["name"], c["args"]) for c in over_calls[6]["replies"][0]["calls"]], over_calls[6]["replies"][0]["thinking"],
+       [r for r, _ in over_calls[1]]), ([READ_A], "why", ["user", "assistant"]))
 verdict_only = loop([said("VEREDITO: CHANGES"), said(FULL_DONE)])
 check("a complete review's reply with a VEREDITO line but not the three closing lines (full_check) is asked for again"
       " (#5666 A6)", (verdict_only[0]["answer"], verdict_only[0]["nudges"]), (FULL_DONE, 1))
@@ -5454,7 +5476,7 @@ def refused(make):
     try: make(); return None
     except review.RequestError as e: return str(e)
 check("the limit notices are read from their two blocks, in order, and a doc out of that form, or with either block empty,"
-      " is refused whichever notice is asked for (#5666 A7); a run starts with no messages, and a conference needs its first line",
+      " is refused whichever notice is asked for (#5666 A7); kept, when given, is an empty dict; a run starts with no messages, and a conference needs its first line",
       [review.limit_notice(NOTICES, False).startswith("Você atingiu o limite de leitura desta revisão."),
        review.limit_notice(NOTICES, True).startswith("Você atingiu o limite de leitura desta conferência."),
        refused(lambda: review.limit_notice(NOTICES.replace("REVISÃO COMPLETA", "X"), False)),
@@ -5462,9 +5484,12 @@ check("the limit notices are read from their two blocks, in order, and a doc out
        refused(lambda: review.limit_notice("===== REVISÃO COMPLETA =====\n\n===== CONFERÊNCIA =====\nt\n", False)),
        refused(lambda: review.limit_notice("===== REVISÃO COMPLETA =====\nt\n===== CONFERÊNCIA =====\n\n", False)),
        refused(lambda: review.run_turns("r", None, False, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", ["x"], [])),
-       refused(lambda: review.run_turns("r", None, True, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", [], []))],
+       refused(lambda: review.run_turns("r", None, True, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", [], [])),
+       [refused(lambda k=k: review.run_turns("r", None, False, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", [], [], kept=k))
+        for k in ({"run": 1}, [])]],
       [True, True, "the limit notices are not the two blocks, in order", "the limit notices are not the two blocks, in order",
-       "a limit notice is empty", "a limit notice is empty", "a run starts with no messages and no attempts", "a conference needs the first line it asks for"])
+       "a limit notice is empty", "a limit notice is empty", "a run starts with no messages and no attempts", "a conference needs the first line it asks for",
+       ["kept, when given, is an empty dict"] * 2])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

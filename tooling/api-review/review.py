@@ -2915,8 +2915,10 @@ class RunCheck:
         exact number (spent_exactly), which the limit notice is checked against (#5640 A1 of GPT-6.1 Terra), and with no
         exactly, the least float at or above it (at_least, as spent gives it). With room, exactly or not, each attempt
         counted at its bound counts it BOUND_ROOM above its float, as the stop let that call through (#5654 A4 of Gemini
-        4 Neon); the stop reads the spending with the room, and nothing else does, so the room never sends the notice
-        nor says the cap was passed when it was not (#5652 A6, N7 and N8 of GPT-6.1 Terra)."""
+        4 Neon); the stop, and the check of room for the call with the limit notice before it, read the spending with
+        the room, while the notice's trigger at NOTICE_SHARE of the cap and past_cap read it with no room, so the room
+        never sends the notice by that share nor says the cap was passed when it was not (#5652 A6, N7 and N8 of GPT-6.1
+        Terra; #5659 A2 and A3 of GPT-6.1 Terra and Gemini 4 Neon)."""
         given = len(self.bounds)
         if len(attempts) not in (given, given - 1): raise ValueError(f"{len(attempts)} attempts and {given} bounds")
         for a, cap in zip(attempts, self.caps): over_cap(a["output"], a["reasoning"], cap)
@@ -2967,7 +2969,8 @@ class RunCheck:
         # 4 Neon). A body with the notice past MAX_CALL_BYTES (TooLarge) cannot be sent: no room is kept for it, and the
         # call with no notice goes when it fits (#5652 A7 of GPT-6.1 Terra); when the notice is due by NOTICE_SHARE or
         # by the turn cap, a body with it past that size is refused as too large, before the stop (#5658). A spending
-        # that is not a finite number stops the run (fits), with no body with the notice made
+        # that is not a finite number skips this check, so no body with the notice is made for it, and the stop ends the
+        # run (fits); a body with the notice already due is made above, as for any spending (#5659 A4 of Gemini 4 Neon)
         if notice is None and isinstance(spending, fractions.Fraction):
             try: noticed = self.bounded(True)
             except TooLarge: noticed = None

@@ -694,6 +694,8 @@ async function confirmOnce(
 
   const [claimed] = await redisPipeline([["SET", key, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
   if (claimed === null) return "already";
+  // Any reply but "OK" does not say this pass holds the mark: failed, with nothing sent and the mark left as it is (CX-123 rule 24).
+  if (claimed !== "OK") return "failed";
   let sent = false;
   // True while the course note may have landed with its mark not known to be written.
   let noteUnmarked = false;
@@ -759,6 +761,8 @@ async function confirmRequest(store: Store, session: SessionRecord, key: string)
   if (!marked) return "skip";
   const [claimed] = await redisPipeline([["SET", key, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
   if (claimed === null) return "already";
+  // Any reply but "OK" does not say this pass holds the mark: failed, with nothing sent and the mark left as it is (CX-123 rule 24).
+  if (claimed !== "OK") return "failed";
   let sent = false;
   try {
     sent = await sendReceipt({ store, request: marked.request, base: storeBase(store), from: fromStore(store), idempotencyKey: `nimbus-confirm:${String(session.id)}` });
@@ -822,6 +826,8 @@ async function confirmPreorderOnce(store: Store, session: SessionRecord, key: st
   if (!product) return "skip";
   const [claimed] = await redisPipeline([["SET", key, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
   if (claimed === null) return "already";
+  // Any reply but "OK" does not say this pass holds the mark: failed, with nothing sent and the mark left as it is (CX-123 rule 24).
+  if (claimed !== "OK") return "failed";
   let outcome: Awaited<ReturnType<typeof confirmPreorder>> = "failed";
   try {
     outcome = await confirmPreorder(store, session as Parameters<typeof confirmPreorder>[1], product, preorderDeps(store));
@@ -936,6 +942,8 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   if (!letter) return "skip";
   const [claimed] = await redisPipeline([["SET", mark, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
   if (claimed === null) return "already";
+  // Any reply but "OK" does not say this pass holds the mark: failed, with nothing sent and the mark left as it is (CX-123 rule 24).
+  if (claimed !== "OK") return "failed";
   let sent = false;
   try {
     sent = await sendEmail({ meter: { by: "order", store }, tags: stopTags(store),

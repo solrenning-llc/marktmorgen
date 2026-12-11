@@ -16,7 +16,8 @@ carried_most and spent count what a run spends, from the model's published price
 the most its call could cost, or at the cost its reply said when that is more (#5629); RunCheck is the run's point of check before each attempt: it checks each attempt against
 its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6);
 fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of; tool_decls gives the
-model the read tools, answer_call answers each call of them and answer_calls a round of calls. The run of
+model the read tools, answer_call answers each call of them and answer_calls a round of calls; links_step gives the
+command that checks the links of the copy a test is to run in, the first of a test run (RA (e)). The run of
 one reviewer (its loop of turns, the sending of the limit notice and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
@@ -3116,6 +3117,51 @@ class RunCheck:
         self.notice, self.noticed = notice, notice is not None
         self.bounds.append(bound); self.caps.append(cap)
         return json.loads(sent)
+
+
+# The check of a copy's links: the first command of a test run (RA (e)). With the copy as the working directory, it
+# finds every link of the copy, at any depth, never going into what a link leads to, and ends with an error when one
+# leads out of the copy, by itself or through another link: its caller then runs no test (#5672 A3 of GPT-6.1 Terra: a
+# test.py that is a link to a file of a tree beside the copy would run that tree's code as the copy's). A link that
+# stays in the copy is left, as CI has it. One link may lead out: node_modules at the copy's top, when it leads to the
+# directory of the installed packages the caller names, and only there; a node_modules that is a folder is read as any
+# folder is (#5672 A6 of Gemini 4 Neon). The folders are read one at a time, each closed before the next is opened,
+# with no call inside another, so the depth of the copy costs no open file and no stack (#5672 A7). A copy that cannot
+# be read whole ends the check with an error too. python3 is started with -I, so it runs no module of the copy before
+# the check: none of a directory PYTHONPATH names, and none of the user's site directory, which is in the copy when
+# HOME is (RA (e)).
+LINKS_TEXT = """import os, sys
+try:
+    root = os.getcwd()
+    packages = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else None
+    found, pending = [], ["."]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            listed = [(e.path, e.is_symlink(), e.is_dir(follow_symlinks=False)) for e in entries]
+        for path, link, folder in listed:
+            if folder: pending.append(path)
+            elif link:
+                real = os.path.realpath(path)
+                if os.path.commonpath([root, real]) != root and not (path == "./node_modules" and real == packages):
+                    found.append(path[2:])
+except OSError as e:
+    sys.exit("no test is run: the copy's links could not be checked: %s" % ascii(str(e)))
+if found:
+    sys.exit("no test is run: %d link(s) of the copy lead out of it: %s" % (len(found), ", ".join(map(ascii, sorted(found)[:20]))))
+"""
+
+
+def links_step(packages=None):
+    """The command that checks a copy's links, as a list of arguments, to be run with the copy as the working directory
+    before any file of the copy is: it ends with 0 and says nothing when no link of the copy leads out of it, and with
+    an error that counts those that do and names the first 20, in order, when one does, or that says the copy's links
+    could not be checked. packages, when given, is the directory of the installed packages, as an absolute path: the
+    copy's node_modules, at its top, may be a link that leads there. With none, no link may lead out. A packages that
+    is not None or an absolute path, with no NUL, raises ValueError."""
+    if packages is None: return ["python3", "-I", "-c", LINKS_TEXT]
+    if not (isinstance(packages, str) and packages.startswith("/") and "\0" not in packages):
+        raise ValueError("packages is the absolute path of the installed packages' directory, or None")
+    return ["python3", "-I", "-c", LINKS_TEXT, packages]
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

@@ -2039,11 +2039,15 @@ def json_pieces(body):
             break
 
 
+class TooLarge(ValueError):
+    """A body that json_body refuses for its size alone: past MAX_CALL_BYTES. A ValueError, as any body refused."""
+
+
 def json_body(body, end):
     """body as JSON (json_pieces), in bytes, made a piece at a time: the call's end (call_end) is checked before the
     first piece is made, and again before the next piece once SERIALIZE_PIECES pieces or SERIALIZE_BYTES bytes have
     been made since, so no long text and no long run of short pieces waits for the clock (#5595 A4, N1). The body is
-    refused, as a ValueError, at the first piece that would take it past MAX_CALL_BYTES, before that piece is kept,
+    refused, as TooLarge (a ValueError), at the first piece that would take it past MAX_CALL_BYTES, before that piece is kept,
     and the pieces kept are joined as they come, into one buffer, never held one by one (#5595 N29)."""
     out, pieces, made, since = bytearray(), json_pieces(body), 0, SERIALIZE_BYTES
     while True:
@@ -2052,7 +2056,7 @@ def json_body(body, end):
         piece = next(pieces, None)
         if piece is None: return bytes(out)
         made += 1; since += len(piece)
-        if len(out) + len(piece) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
+        if len(out) + len(piece) > MAX_CALL_BYTES: raise TooLarge(f"the call passes {MAX_CALL_BYTES} bytes")
         out += piece.encode("ascii")   # ASCII only, as json.dumps writes it
 
 
@@ -2866,7 +2870,10 @@ class RunCheck:
     Before each attempt it checks every attempt so far against its call's max_tokens (over_cap: Overran stops the run)
     and sums what the run has spent (spent), each attempt at its known cost or, when that is unknown, at its call's bound
     or at the cost its reply said, whichever is more (#5629), never at zero. The
-    limit notice goes from the attempt at which the spending has passed NOTICE_SHARE of budget, or from the last call the turn
+    limit notice goes from the attempt at which the spending has passed NOTICE_SHARE of budget, or at which the call with
+    no notice, at its worst, would leave no room within the cap for the call with the notice as it would go now (the
+    spending read as the stop reads it, with the room; a body with the notice past MAX_CALL_BYTES cannot be sent, so no
+    room is kept for it), or from the last call the turn
     cap allows, and stays in every body after it. After the notice, one turn more may come,
     with no tools: for a reply to the notice that still calls a tool. A call with the notice is never tried again: when
     it fails or its reply is empty, the next body is refused (Stopped), so after the notice at most two calls are sent,
@@ -2949,10 +2956,27 @@ class RunCheck:
             # the call about to be sent is call number len(self.bounds) + 1, new attempts included (RA (c), #5620 A2)
             elif len(self.bounds) + 1 >= self.max_turns: notice = "turns"
         cap, bound, sent = self.bounded(notice is not None)
+        # the spending as the stop reads it: each attempt counted at its bound with the room the stop let that call
+        # through with (#5652 A6 of GPT-6.1 Terra)
+        spending, budget = self.check(attempts, exactly=True, room=True), said_exactly(self.budget)
+        # a call with no notice goes only when, after it at its worst, the call with the notice, as it would go now, still
+        # fits the cap as the stop will read it then; otherwise this call carries the notice. The body with the notice is
+        # made once, and the room is checked against that body's own bound, which is the body sent when it goes (#5656
+        # A10 of GPT-6.1 Terra). This comes before the stop, so the stop reads the call that would go: the call with the
+        # notice goes when it fits, a smaller max_tokens of its own included (#5656 A1 and A3 of GPT-6.1 Terra and Gemini
+        # 4 Neon). A body with the notice past MAX_CALL_BYTES (TooLarge) cannot be sent: no room is kept for it, and the
+        # call with no notice goes when it fits (#5652 A7 of GPT-6.1 Terra); when the notice is due by NOTICE_SHARE or
+        # by the turn cap, a body with it past that size is refused as too large, before the stop (#5658). A spending
+        # that is not a finite number stops the run (fits), with no body with the notice made
+        if notice is None and isinstance(spending, fractions.Fraction):
+            try: noticed = self.bounded(True)
+            except TooLarge: noticed = None
+            if noticed is not None and not fits(spending, budget, bound, noticed[1]):
+                notice = "cost"
+                cap, bound, sent = noticed
         # the cap is a stop: a call whose worst cost does not fit what is left of it is never sent, nor is any call
-        # when what was spent is not a finite number; the spending it reads counts each attempt counted at its bound
-        # with the room the stop let that call through with (#5652 A6 of GPT-6.1 Terra)
-        if not fits(self.check(attempts, exactly=True, room=True), said_exactly(self.budget), bound):
+        # when what was spent is not a finite number
+        if not fits(spending, budget, bound):
             raise Stopped(f"the call's worst cost, US${bound:.6f}, does not fit what is left of the cost cap of US${self.budget} (RA (c))")
         # nothing is kept of a body refused before this point, the notice included (#5620 A5)
         self.notice, self.noticed = notice, notice is not None

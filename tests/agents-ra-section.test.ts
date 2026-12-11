@@ -309,6 +309,8 @@ is("one of the two required full reviews is always the GPT-6.1 Terra",
   /Quando as duas revisões completas exigidas \(RV \(a\)\) vêm por API, uma é do GPT-6\.1 Terra e a outra é do MiniMax M3\.1 Flash, o mais barato, ou do Gemini 4 Neon/.test(ra), true);
 is("the same model through the Codex counts once", /são o mesmo revisor \(DC, "Quatro termos"\) e contam uma vez só/.test(ra), true);
 is("a new model counts only after a test with the answer written first", /só passa a contar depois de um teste da revisão completa com a resposta certa escrita antes de rodar/.test(ra), true);
+is("the limit notice is sent when a ceiling is reached only if the call with it fits what is left of the cost ceiling, and the run is recorded as cut either way",
+  /Quando um teto chega, o programa envia ao modelo o aviso de limite da revisão completa ou o da conferência, de \[docs\/outside-review-api-limit-notices\.md\]\(docs\/outside-review-api-limit-notices\.md\), para ele concluir, se a chamada com o aviso cabe no que resta do teto de custo \(se não cabe, a execução para sem o aviso, como diz o item acima\), e registra a execução como cortada\./.test(ra), true);
 is("every run is published, and none is repeated to change the result",
   [/Toda execução é publicada no PR, na ordem em que foi feita/.test(ra), /Nenhuma execução é repetida para trocar o resultado/.test(ra)], [true, true]);
 is("each run has a cost and turn ceiling", /tem teto de custo e de turnos em cada execução; sem teto, não roda/.test(ra), true);

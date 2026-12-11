@@ -2617,7 +2617,7 @@ def unsent(body, end=None, limit=None, jump=None):
 check("a body sent past its call's end is not written as JSON first: TimeoutError, with no child (#5595 A4)",
       unsent({"x": object()}, end=time_.monotonic() - 1), ("TimeoutError: the call passed its deadline", True))
 check("a body is refused at the first piece past MAX_CALL_BYTES, before the rest is written, with no child (#5595 A4)",
-      unsent(["a" * 100] * 200 + [object()], limit=10_000), ("ValueError: the call passes 10000 bytes", True))
+      unsent(["a" * 100] * 200 + [object()], limit=10_000), ("TooLarge: the call passes 10000 bytes", True))
 check("the call's end is checked while the body is written, every SERIALIZE_PIECES pieces (#5595 A4)",
       unsent(["a"] * 5000 + [object()], jump=3), ("TimeoutError: the call passed its deadline", True))
 ERRS = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 100000\r\n\r\n" + b"e" * 700
@@ -2681,7 +2681,7 @@ check("json_body refuses what is not JSON: a float that is not finite, a key tha
       ["ValueError", "ValueError", "TypeError", "TypeError", "ValueError"])
 check("a long text is written a slice at a time: refused at MAX_CALL_BYTES before it is written whole (#5595 A4)",
       (lambda r: (r[0], max(r[1]) <= SLICE))(encoded(lambda: unsent(["a" * (3 * SLICE)] + [object()], limit=10_000)[0])),
-      ("ValueError: the call passes 10000 bytes", True))
+      ("TooLarge: the call passes 10000 bytes", True))
 check("the call's end is checked while one long text is written, every SERIALIZE_BYTES bytes (#5595 A4)",
       unsent(["a" * (20 * SLICE)] + [object()], jump=3), ("TimeoutError: the call passed its deadline", True))
 check("the call's end is checked before the first piece is made: a body past its end writes no text (#5595 N1)",
@@ -3479,8 +3479,12 @@ def bound_of(notice, tools=True):
     run.tools = tools
     return run.bounded(notice)[1]
 PLAIN, NOTICED, CLOSING = bound_of(False), bound_of(True), bound_of(True, tools=False)
-# a cap with room for one call and one with the notice, written as a decimal, as a cap is read (said_exactly)
-ROOM = float(fractions.Fraction(math.ceil((fractions.Fraction(PLAIN) + fractions.Fraction(NOTICED)) * 10**9), 10**9))
+def up(x, places=9):
+    """x with the stop's room above it (BOUND_ROOM), rounded up to a decimal of places, written as a cap is read
+    (said_exactly reads a float as its shortest decimal)."""
+    return float(fractions.Fraction(math.ceil(fractions.Fraction(x) * (1 + review.BOUND_ROOM) * 10**places), 10**places))
+# a cap with room for one call and one with the notice
+ROOM = up(fractions.Fraction(PLAIN) + fractions.Fraction(NOTICED))
 check("the run sends the limit notice from the last call its turn cap allows, a new attempt included, and keeps it in every"
       " body after it; before it, no notice (RA (c))",
       [drive([TURN, one(), TURN, one(), TURN, one(), ("turn", 0, False), one()], max_turns=3), drive([TURN, one(), TURN, one()], max_turns=3)],
@@ -3517,19 +3521,60 @@ check("the cost cap is a stop: a call whose worst cost does not fit what is left
       " kept, the notice included; the call with the notice, the one turn more with no tools too; a run whose every call"
       " costs its whole bound never spends past its cap (RA (c))",
       [stopped_run([TURN, one()], budget=float(fractions.Fraction(NOTICED) - fractions.Fraction(1, 10**9))),
-       stopped_run([TURN, one(0.0)], budget=NOTICED),
+       stopped_run([TURN, one(0.0)], budget=up(NOTICED, 12)),
        stopped_run([TURN, one(None)] * 6 + [("turn", 0, False), one(None)], budget=3 * ROOM)],
       [([f"Stopped: the call's worst cost, US${NOTICED:.6f}, does not fit what is left of the cost cap of US${float(fractions.Fraction(NOTICED) - fractions.Fraction(1, 10**9))} (RA (c))"], None, 0, True),
        ([(True, True)], "cost", 1, True),
        ([(False, True)] * 5 + [(True, True), f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${3 * ROOM} (RA (c))"], "cost", 6, True)])
+check("the stop takes each bound BOUND_ROOM above its float, so a bound that float rounding put below the exact cost never"
+      " lets a call through: 5 output tokens at US$0.000001, US$0.000005 exactly, are 4.9999999999999996e-06 as floats, and"
+      " do not fit a cap of US$0.000005; with the room in the cap, they do (#5652 N1 of GPT-6.1 Terra)",
+      [5 * 1e-6 < 5e-6, review.fits(fractions.Fraction(0), fractions.Fraction(5, 10**6), 5 * 1e-6),
+       review.fits(fractions.Fraction(0), fractions.Fraction(5, 10**6) * (1 + 2 * review.BOUND_ROOM), 5 * 1e-6)],
+      [True, False, True])
+def too_large_run(max_turns, other=False):
+    """A RunCheck whose body with the notice passes MAX_CALL_BYTES while the body with no notice does not (with other,
+    one whose body with the notice is refused for something else: a second choice, n, that no bound counts): what its
+    first call gives (whether the notice is in it), or the error."""
+    real = review.MAX_CALL_BYTES
+    def build(notice, tools):
+        b = body_for(False, tools)
+        if notice and other: b["n"] = 2
+        elif notice: b["messages"] = b["messages"] + [{"role": "user", "content": "n" * 400}]
+        return b
+    review.MAX_CALL_BYTES = len(review.json_body(build(False, True), review.call_end(None))) + 100
+    try:
+        run = review.RunCheck(20.0, max_turns, DEAR, build); run.start_turn(0, tools=True)
+        try: return len(run([])["messages"]) == 2
+        except ValueError as e: return f"{type(e).__name__}: {e}"
+    finally: review.MAX_CALL_BYTES = real
+check("a body with the notice that could never be sent (past MAX_CALL_BYTES) keeps no room: the call with no notice goes,"
+      " under the stop; a call that has to carry the notice still refuses it, as a ValueError; a body with the notice"
+      " refused for anything else still refuses the call, before anything is sent (#5652 N2 of GPT-6.1 Terra)",
+      [too_large_run(45), isinstance(too_large_run(1), str) and too_large_run(1).startswith("TooLarge: the call passes"),
+       issubclass(review.TooLarge, ValueError), isinstance(too_large_run(45, other=True), str) and not too_large_run(45, other=True).startswith("TooLarge")],
+      [False, True, True, True])
+def past_cap_of(costs, budget):
+    """past_cap of a run with one turn of one call per cost, each with its cost as the reply said it."""
+    run = review.RunCheck(budget, 45, DEAR, body_for); run.start_turn(0, tools=True)
+    attempts = []
+    for c in costs:
+        run(attempts); attempts.append({"cost": c, "output": 10, "reasoning": 0})
+    return run.past_cap(attempts)
+check("past_cap says when what the run spent is past its cost cap, or not a finite number, also after its last call: a"
+      " reply that cost more than its call could at the prices published takes the spending past the cap (#5652 N3 of"
+      " GPT-6.1 Terra)",
+      [past_cap_of([0.0], ROOM), past_cap_of([1.0], ROOM), past_cap_of([ROOM], ROOM), past_cap_of([float("nan")], ROOM),
+       past_cap_of([float("-inf")], ROOM)],
+      [False, True, False, True, True])
 check("no call is sent when what the run spent is not a finite number: an infinite spending, either way, or a NaN one"
       " stops the run, never sends a call (RA (c), #5652 N1 of Gemini 4 Neon)",
       [stopped_run([TURN, one(c), one()], budget=20.0)[0] for c in (float("inf"), float("-inf"), float("nan"))],
       [[(False, True), f"Stopped: the call's worst cost, US${NOTICED:.6f}, does not fit what is left of the cost cap of US$20.0 (RA (c))"]] * 3)
-check("fits: calls fit only when the spending is a finite exact number, every bound is finite, and their exact sum is not"
-      " above the cap; a spending past every float with an infinite bound is refused, never an OverflowError (#5652 N2 of"
+check("fits: calls fit only when the spending is a finite exact number, every bound is finite, and their exact sum, the"
+      " bounds with BOUND_ROOM, is not above the cap; a spending past every float with an infinite bound is refused, never an OverflowError (#5652 N2 of"
       " Gemini 4 Neon)",
-      [review.fits(fractions.Fraction(1), fractions.Fraction(2), 0.5, 0.5), review.fits(fractions.Fraction(1), fractions.Fraction(2), 0.5, 0.75),
+      [review.fits(fractions.Fraction(1), fractions.Fraction(2), 0.5, 0.25), review.fits(fractions.Fraction(1), fractions.Fraction(2), 0.5, 0.75),
        review.fits(fractions.Fraction(10**400), fractions.Fraction(10**401), math.inf), review.fits(fractions.Fraction(2 * 10**308), fractions.Fraction(10**401), 1.0, math.inf),
        review.fits(fractions.Fraction(10**400), fractions.Fraction(10**401), 1.0), review.fits(fractions.Fraction(1), fractions.Fraction(2), math.nan),
        review.fits(-math.inf, fractions.Fraction(2), 0.5), review.fits(math.inf, fractions.Fraction(2), 0.5), review.fits(math.nan, fractions.Fraction(2), 0.5),

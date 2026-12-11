@@ -3604,7 +3604,8 @@ def large_run(max_turns, budget=20.0, times=1, other=False, bad=None):
     it) or the error, and then what the run kept (its notice and how many bounds). With bad, "n" or "parts", the body
     with the notice is past that size and also asks for a second choice, or has a message of parts; with "provider", it
     is past that size and asks for a fallback to other providers; with "tools", it is
-    past that size by a tool, not by the text of its messages."""
+    past that size by a tool, not by its messages; with "tuple", its messages are a tuple. A run stopped by its cost
+    cap gives "stopped"."""
     real = review.MAX_CALL_BYTES
     def build(notice, tools):
         b = body_for(False, tools)
@@ -3613,6 +3614,7 @@ def large_run(max_turns, budget=20.0, times=1, other=False, bad=None):
         if notice and bad == "n": b["n"] = 2
         if notice and bad == "parts": b["messages"] = b["messages"] + [{"role": "user", "content": [{"type": "text", "text": "x"}]}]
         if notice and bad == "provider": b["provider"] = {"order": ["p"], "allow_fallbacks": True}
+        if notice and bad == "tuple": b["messages"] = tuple(b["messages"])
         if notice and bad == "tools": b["messages"], b["tools"] = b["messages"][:-1], [{"type": "function", "function": {"name": "read_file", "description": "d" * 4000}}]
         return b
     plain = len(review.json_body(build(False, True), review.call_end(None)))
@@ -3623,6 +3625,7 @@ def large_run(max_turns, budget=20.0, times=1, other=False, bad=None):
         run = review.RunCheck(budget, max_turns, DEAR, build); run.start_turn(0, tools=True)
         try: out = len(run([])["messages"]) == 2
         except ValueError as e: out = "too large" if str(e) == f"the call passes {review.MAX_CALL_BYTES} bytes" else f"{type(e).__name__}: {e}"
+        except review.Stopped: out = "stopped"
         return out, run.notice, len(run.bounds)
     finally: review.MAX_CALL_BYTES = real
 def large_most():
@@ -3638,22 +3641,24 @@ def large_most():
         return run.bounded(False)[1], run.bounded(True)[1]
     finally: review.MAX_CALL_BYTES = real
 LARGE_PLAIN, LARGE_NOTICED = large_most()
-check("a body with the notice past MAX_CALL_BYTES by the text of its messages, by any amount, is still bounded, by its"
+check("a body with the notice past MAX_CALL_BYTES by its messages, by any amount, is still bounded, by its"
       " size, and one past it by anything else is refused as too large: with room for both calls,"
       " the call with no notice goes (#5652 A7 of GPT-6.1 Terra); with room for the call with no notice alone, it carries"
-      " the notice and is refused as too large, never sent with no notice, and nothing of it is kept (#5652 N5 of"
-      " GPT-6.1 Terra); a call that has to carry the notice still refuses it; a body with the notice refused for"
-      " anything else still refuses the call, before anything is sent, also past MAX_CALL_BYTES (#5656 A4 of Gemini 4 Neon)",
+      " the notice, which does not fit, so the run is stopped, never sent with no notice, and nothing of it is kept"
+      " (#5652 N5 of GPT-6.1 Terra); a call that has to carry the notice by the turn cap refuses it as too large; a body with the notice refused for"
+      " anything else still refuses the call, before anything is sent, also past MAX_CALL_BYTES (#5656 A4 of Gemini 4 Neon);"
+      " messages in a tuple are read as in a list (#5656 A6 of GPT-6.1 Terra); and when neither call fits, the run is"
+      " stopped before the body with the notice is made (#5656 A8 of GPT-6.1 Terra)",
       [large_run(45), large_run(45, times=3), large_run(45, budget=up(LARGE_PLAIN)), large_run(1),
        large_run(45, other=True), large_run(45, bad="n"), large_run(45, bad="parts"), large_run(45, bad="provider"),
-       large_run(45, times=3, bad="tools"),
+       large_run(45, times=3, bad="tools"), large_run(45, bad="tuple"), large_run(45, budget=LARGE_PLAIN / 2),
        up(LARGE_PLAIN) < float(fractions.Fraction(LARGE_PLAIN + LARGE_NOTICED) * (1 + review.BOUND_ROOM))],
-      [(False, None, 1), (False, None, 1), ("too large", None, 0), ("too large", None, 0),
+      [(False, None, 1), (False, None, 1), ("stopped", None, 0), ("too large", None, 0),
        ("ValueError: the body asks for what the bound does not count: n", None, 0),
        ("ValueError: the body asks for what the bound does not count: n", None, 0),
        ("ValueError: the body's messages are not text only", None, 0),
        ("ValueError: the body does not ask for the providers the prices are of, in their order, with no fallback", None, 0),
-       ("too large", None, 0), True])
+       ("too large", None, 0), (False, None, 1), ("stopped", None, 0), True])
 def noticed_most(carried, small):
     """notice_most of a run whose body with the notice is large_run's, at carried, with MAX_CALL_BYTES below that body
     when small, and far above it otherwise."""

@@ -2039,21 +2039,36 @@ def json_pieces(body):
             break
 
 
-def json_body(body, end):
-    """body as JSON (json_pieces), in bytes, made a piece at a time: the call's end (call_end) is checked before the
-    first piece is made, and again before the next piece once SERIALIZE_PIECES pieces or SERIALIZE_BYTES bytes have
-    been made since, so no long text and no long run of short pieces waits for the clock (#5595 A4, N1). The body is
-    refused, as a ValueError, at the first piece that would take it past MAX_CALL_BYTES, before that piece is kept,
-    and the pieces kept are joined as they come, into one buffer, never held one by one (#5595 N29)."""
-    out, pieces, made, since = bytearray(), json_pieces(body), 0, SERIALIZE_BYTES
+def timed_pieces(body, end):
+    """body as JSON (json_pieces), a piece at a time: the call's end (call_end) is checked before the first piece is
+    made, and again before the next piece once SERIALIZE_PIECES pieces or SERIALIZE_BYTES bytes have been made since,
+    so no long text and no long run of short pieces waits for the clock (#5595 A4, N1)."""
+    pieces, made, since = json_pieces(body), 0, SERIALIZE_BYTES
     while True:
         if made >= SERIALIZE_PIECES or since >= SERIALIZE_BYTES:
             time_left(end); made = since = 0
         piece = next(pieces, None)
-        if piece is None: return bytes(out)
+        if piece is None: return
         made += 1; since += len(piece)
+        yield piece
+
+
+def json_body(body, end):
+    """body as JSON, in bytes, made a piece at a time within the call's end (timed_pieces). The body is refused, as a
+    ValueError, at the first piece that would take it past MAX_CALL_BYTES, before that piece is kept, and the pieces
+    kept are joined as they come, into one buffer, never held one by one (#5595 N29)."""
+    out = bytearray()
+    for piece in timed_pieces(body, end):
         if len(out) + len(piece) > MAX_CALL_BYTES: raise ValueError(f"the call passes {MAX_CALL_BYTES} bytes")
         out += piece.encode("ascii")   # ASCII only, as json.dumps writes it
+    return bytes(out)
+
+
+def json_size(body, end):
+    """How many bytes body takes as JSON, as json_body writes it, counted a piece at a time within the call's end
+    (timed_pieces), with no limit of size and nothing kept: so the most a call can cost is known also for a body past
+    MAX_CALL_BYTES (RunCheck.notice_most, #5652 A7 of GPT-6.1 Terra)."""
+    return sum(len(piece) for piece in timed_pieces(body, end))   # ASCII only: one byte a character
 
 
 def open_reply(body, end=None, url=API_URL, proxies=None, own=None, *, ending_failures):
@@ -2714,7 +2729,14 @@ def call_most(body, carried, dearest):
             and provider["allow_fallbacks"] is False and provider["order"] == list(dearest["order"])
             and provider.get("data_collection", "deny") in ("deny", "allow")):
         raise ValueError("the body does not ask for the providers the prices are of, in their order, with no fallback")
-    return (len(body.encode("utf-8")) + carried) * dearest["input"] + max_tokens * dearest["output"] + dearest["request"]
+    return most_of(len(body.encode("utf-8")), carried, max_tokens, dearest)
+
+
+def most_of(size, carried, max_tokens, dearest):
+    """The most a call of a body of size bytes can cost, with carried tokens of reasoning sent back that the bytes do not
+    hold and an output of at most max_tokens, at the dearest prices: as call_most counts it, one input token at most per
+    byte."""
+    return (size + carried) * dearest["input"] + max_tokens * dearest["output"] + dearest["request"]
 
 
 class Overran(Exception):
@@ -2866,7 +2888,9 @@ class RunCheck:
     Before each attempt it checks every attempt so far against its call's max_tokens (over_cap: Overran stops the run)
     and sums what the run has spent (spent), each attempt at its known cost or, when that is unknown, at its call's bound
     or at the cost its reply said, whichever is more (#5629), never at zero. The
-    limit notice goes from the attempt at which the spending has passed NOTICE_SHARE of budget, or from the last call the turn
+    limit notice goes from the attempt at which the spending has passed NOTICE_SHARE of budget, or at which the call with
+    no notice, at its worst, would leave no room within the cap for the call with the notice as it would go now
+    (notice_most, the spending read as the stop reads it, with the room), or from the last call the turn
     cap allows, and stays in every body after it. After the notice, one turn more may come,
     with no tools: for a reply to the notice that still calls a tool. A call with the notice is never tried again: when
     it fails or its reply is empty, the next body is refused (Stopped), so after the notice at most two calls are sent,
@@ -2934,6 +2958,19 @@ class RunCheck:
         sent = json_body(self.build(notice, self.tools), call_end(None)).decode("ascii")
         return text_body(sent), call_most(sent, self.carried, self.dearest), sent
 
+    def notice_most(self):
+        """The most the call with the limit notice would cost, as it would go now in this turn: its bound (bounded) when
+        its body is within MAX_CALL_BYTES, and, when it is past that size, the most a call of that many bytes can cost
+        (most_of, with json_size and the body's own max_tokens), so a body past it is bounded whatever its size, and
+        never refuses the call with no notice before it (#5652 A7 of GPT-6.1 Terra). The body past that size is never
+        sent (bounded refuses it): this bound only says whether the call with no notice still leaves room for it."""
+        body = self.build(True, self.tools)
+        size = json_size(body, call_end(None))
+        if size <= MAX_CALL_BYTES: return self.bounded(True)[1]
+        max_tokens = body.get("max_tokens") if isinstance(body, dict) else None
+        if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("the body gives no max_tokens as a count of tokens")
+        return most_of(size, self.carried, max_tokens, self.dearest)
+
     def __call__(self, attempts):
         if self.turn < 1: raise ValueError("no turn was started")
         if len(attempts) != len(self.bounds): raise ValueError(f"{len(attempts)} attempts and {len(self.bounds)} bounds")
@@ -2952,8 +2989,18 @@ class RunCheck:
         # the cap is a stop: a call whose worst cost does not fit what is left of it is never sent, nor is any call
         # when what was spent is not a finite number; the spending it reads counts each attempt counted at its bound
         # with the room the stop let that call through with (#5652 A6 of GPT-6.1 Terra)
-        if not fits(self.check(attempts, exactly=True, room=True), said_exactly(self.budget), bound):
+        spending, budget = self.check(attempts, exactly=True, room=True), said_exactly(self.budget)
+        if not fits(spending, budget, bound):
             raise Stopped(f"the call's worst cost, US${bound:.6f}, does not fit what is left of the cost cap of US${self.budget} (RA (c))")
+        # a call with no notice goes only when, after it at its worst, the call with the notice, as it would go now,
+        # still fits the cap as the stop will read it then, the room included; otherwise this call carries the notice,
+        # and a body with it past MAX_CALL_BYTES is refused (bounded), so the call is never sent with no notice where
+        # the notice was due (#5652 N5 of GPT-6.1 Terra)
+        if notice is None and not fits(spending, budget, bound, self.notice_most()):
+            notice = "cost"
+            cap, bound, sent = self.bounded(True)
+            if not fits(spending, budget, bound):
+                raise Stopped(f"the call's worst cost, US${bound:.6f}, does not fit what is left of the cost cap of US${self.budget} (RA (c))")
         # nothing is kept of a body refused before this point, the notice included (#5620 A5)
         self.notice, self.noticed = notice, notice is not None
         self.bounds.append(bound); self.caps.append(cap)

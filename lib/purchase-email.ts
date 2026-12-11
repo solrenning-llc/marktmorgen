@@ -101,7 +101,8 @@ const SENDING_MARK_SECONDS = 15 * 60;
 
 export const confirmationKey = (session: string) => `nl:confirm:${session}`;
 /** A paid checkout whose course note (noteBoughtAgain) has landed, so a later pass does not note it again; kept as long
- * as a sent mark (ORDER_BOUGHT_AGAIN in tests/plan-cost-registry.ts prices it). */
+ * as a sent mark. Its days kept are priced with the data room (the confirmation's family in
+ * tests/store-data-registry.ts, a part of its own); its commands, by ORDER_BOUGHT_AGAIN in tests/plan-cost-registry.ts. */
 const noteMarkKey = (session: string) => `nl:confirm:${session}:noted`;
 export const NOTE_MARK_SECONDS = SENT_MARK_SECONDS;
 /**

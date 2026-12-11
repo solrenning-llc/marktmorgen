@@ -1,9 +1,13 @@
 /**
  * Every key an order's confirmation leaves under "nl:confirm:" (lib/purchase-email.ts) has its own part in the store's
- * data registry (tests/store-data-registry.ts, FAMILIES), at least as many bytes and kept at least as long as the real
- * code keeps it, so the data room's reserve, its peak and the database-storage line count all of them. #5034 added a
- * second key to an order that bought a course again, the course note's mark ("...:noted", 40 days), and the family
- * kept one part only (issue #5668). The keys are read from what the real confirmation writes, not typed here.
+ * data registry (tests/store-data-registry.ts, FAMILIES): a part of at least the bytes of the key's name and its
+ * value, kept at least as long as the real code keeps the key, and not an alternative of another part (in no group),
+ * so the data room's reserve, its peak and the database-storage line add a part for each key. #5034 added a second
+ * key to an order that bought a course again, the course note's mark ("...:noted", 40 days), and the family kept one
+ * part only (issue #5668). The keys are read from what the real confirmation writes, not typed here.
+ *
+ * What Redis keeps beside a key (lib/order-data.ts, ORDER_KEY_BYTES) is not measured here, nor a checkout id longer
+ * than the ones Stripe gives today: whether the registry's per-key ceilings cover those is issue #5674.
  *
  * Synthetic store, the in-memory Redis and a mocked email provider; nothing real is reached.
  */
@@ -58,7 +62,7 @@ async function main(): Promise<void> {
   is("its confirmation is sent", await confirmPurchase(store, id, checkout as never), "sent");
   const left = redis.keys().filter((key) => key.startsWith(confirmationKey(id)));
   is("it leaves the sent mark and the course note's mark", left.length, 2);
-  // Each key as the registry counts it: the key and its value, each at most its length in bytes, kept its whole expiry.
+  // Each key's own bytes, its name and its value, and its whole expiry (what Redis keeps beside a key: issue #5674).
   const kept = left.map((key) => ({
     key,
     bytes: Buffer.byteLength(key) + Buffer.byteLength(String(redis.run(["GET", key]))),
@@ -70,12 +74,14 @@ async function main(): Promise<void> {
   const family = FAMILIES["nl:confirm:@lib/purchase-email.ts"];
   const parts = (family?.parts ?? []).flatMap((p) => ("per" in p && p.per === "order" ? [p] : []));
   is("one part an order for each key", parts.length, kept.length);
+  // Parts of one group are alternatives, counted as the dearest of them, not added (store-data-registry.ts, sum).
+  is("no part is in a group, so the reserve and its peak add them all", parts.every((p) => !("group" in p) || !p.group), true);
   // Each key matched to a part of its own: the widest key to the widest part, and so on, so no part counts two keys.
   const keys = [...kept].sort((a, b) => b.bytes - a.bytes || b.days - a.days);
   const room = [...parts].sort((a, b) => b.bytes - a.bytes || b.days - a.days);
   keys.forEach((k, i) => {
     const p = room[i];
-    is(`${k.key.slice(confirmationKey(id).length) || "the sent mark"}: its part holds its ${k.bytes} bytes`, p ? p.bytes >= k.bytes : false, true);
+    is(`${k.key.slice(confirmationKey(id).length) || "the sent mark"}: its part holds the ${k.bytes} bytes of its name and value`, p ? p.bytes >= k.bytes : false, true);
     is(`${k.key.slice(confirmationKey(id).length) || "the sent mark"}: kept as long as its ${k.days} days`, p ? p.days >= k.days : false, true);
   });
 

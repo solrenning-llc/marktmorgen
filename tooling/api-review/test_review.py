@@ -5312,21 +5312,28 @@ A_READ = "head/a.txt lines 1-1 of 1\n1\talpha"   # what read_file gives for READ
 def loop(replies, conference=False, budget=20.0, max_turns=45, model="m", first_line=None):
     """run_turns at DEAR, with a stand-in for call_model that sends nothing: each turn asks the run's check for a body,
     as call_model does before an attempt, records the attempt at the reply's cost and gives the next of replies, each
-    (text, calls, cost, finish, reasoning) with calls a list of (name, arguments). Returns the run's result, the roles
-    and texts of messages, the bodies given and the carried tokens each turn started with."""
+    (text, calls, cost, finish, reasoning, output, ids, stop) with calls a list of (name, arguments), output the output
+    tokens the attempt says it used, ids the calls' ids (None: c<turn><index>) and stop, when not None, the text of a
+    Stopped raised after the attempt is recorded, as call_model stops. Returns the run's result (with no "run"), the
+    roles and texts of messages, the bodies given, the carried tokens each turn started with, messages as they are and
+    the run's RunCheck with the attempts."""
     dearest = dict(DEAR, model=model)
     bodies, carried, messages, attempts = [], [], [], []
     def call(next_body, attempts_, price):
         carried.append(next_body.carried)
         bodies.append(next_body(attempts_))
-        text, calls, cost, finish, reasoning = replies.pop(0)
-        attempts_.append({"outcome": "reply", "cost": cost, "cost_seen": cost, "output": 10, "reasoning": 0})
-        return {"text": text, "calls": [{"id": f"c{len(bodies)}{i}", "name": n, "args": a} for i, (n, a) in enumerate(calls)],
-                "reasoning": reasoning, "usage": {"cost": cost, "completion_tokens": 10}, "finish": finish}
+        text, calls, cost, finish, reasoning, output, ids, stop = replies.pop(0)
+        attempts_.append({"outcome": "reply", "cost": cost, "cost_seen": cost, "output": output, "reasoning": 0})
+        if stop is not None: raise review.Stopped(stop)
+        return {"text": text, "calls": [{"id": f"c{len(bodies)}{i}" if ids is None else ids[i], "name": n, "args": a}
+                                        for i, (n, a) in enumerate(calls)],
+                "reasoning": reasoning, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish}
     got = review.run_turns("the request", review.Tools(LOOP), conference, model, KEPT, "high", 100, budget, max_turns, dearest,
                            None, review.limit_notice(NOTICES, conference), messages, attempts, first_line=first_line, call=call)
-    return got, [(m["role"], m.get("content")) for m in messages], bodies, carried
-def said(text="", calls=(), cost=0.001, finish="stop", reasoning=()): return (text, list(calls), cost, finish, list(reasoning))
+    run = got.pop("run")
+    return got, [(m["role"], m.get("content")) for m in messages], bodies, carried, messages, (run, attempts)
+def said(text="", calls=(), cost=0.001, finish="stop", reasoning=(), output=10, ids=None, stop=None):
+    return (text, list(calls), cost, finish, list(reasoning), output, ids, stop)
 full_end = loop([said(calls=[READ_A]), said(FULL_DONE)])
 check("a complete review reads with its tools and ends on its own: the reply's tool calls are answered by the tools, in"
       " the conversation sent, and the answer in form ends the run, with every body holding the tools and no tool_choice",
@@ -5389,7 +5396,7 @@ def loop_oracle(script, max_turns):
                     "notice": "turns" if noticed else None}, roles, choices
         if noticed and not (use_tools and calls): return end("turns")
         if not calls:
-            if "\nVEREDITO:" in "\n" + text or finish == "length" or nudges >= review.MAX_NUDGES: return end("natural")
+            if text == FULL_DONE or finish == "length" or nudges >= review.MAX_NUDGES: return end("natural")   # the one drawn in form
             nudges += 1; roles += [("assistant", text), ("user", review.NUDGE)]; continue
         roles.append(("assistant", text or None))
         roles += [("tool", review.REFUSED if noticed else A_READ if c == READ_A else NO_TOOL_SAYS) for c in calls]
@@ -5410,20 +5417,54 @@ LOOP_RUNS = [loop_differs() for _ in range(300)]
 check("each of 300 runs drawn at random (fixed seed), with a turn cap of 1 to 6 and replies that call tools, call one that"
       " does not exist, answer out of form or in form and end for length, has the conversation, the tool_choice of each"
       " body and the result that a turn-by-turn reading of RA (c) gives (#5664)", [i for i, d in enumerate(LOOP_RUNS) if d][:3], [])
+over_last = loop([said(FULL_DONE, output=101)])
+over_mid = loop([said(calls=[READ_A], output=101), said(FULL_DONE)])
+check("a reply that says it used more output tokens than its call's max_tokens stops the run as Overran, the last one"
+      " too, and one with tool calls before they are answered; the reply is kept in messages, for the record (#5666 A1)",
+      [(o[0]["ended"], o[0]["answer"], "more than the call's max_tokens 100" in o[0]["why"], o[1], len(o[2])) for o in (over_last, over_mid)],
+      [("stopped", "", True, [("user", "the request"), ("assistant", FULL_DONE)], 1),
+       ("stopped", "", True, [("user", "the request"), ("assistant", "")], 1)])
+over_stop = loop([said(output=101, stop="an empty reply that ended for length")])
+plain_stop = loop([said(stop="an empty reply that ended for length")])
+check("a run that call_model stopped after an attempt past its call's max_tokens is told as Overran, and one stopped"
+      " after an attempt within it as Stopped (#5621 A6, #5666 A1)",
+      [("Overran" in o[0]["why"], "Stopped" in o[0]["why"]) for o in (over_stop, plain_stop)], [(True, False), (False, True)])
+noticed_stop = loop([said(calls=[READ_A]), said(stop="refused")], max_turns=2)
+check("the limit notice sent with a call that then failed is kept in messages, after the conversation it followed"
+      " (#5666 A3)", (noticed_stop[0]["notice"], noticed_stop[1][-1]), ("turns", ("user", notice_full)))
+twin = loop([said(calls=[READ_A, READ_A, READ_A], ids=["", "", "x"]), said(calls=[READ_A, READ_A], ids=["y", "y"]), said(FULL_DONE)])
+twin_calls = [[t["id"] for t in m["tool_calls"]] for m in twin[4] if m.get("tool_calls")]
+twin_results = [m["tool_call_id"] for m in twin[4] if m["role"] == "tool"]
+check("each tool call goes back with an id of its own: one left empty, or one given to an earlier call of the same"
+      " reply, gets call_<turn>_<index>_<n>, and each result answers its own call (#5666 A4)",
+      (twin_calls, twin_results), ([["call_1_0_1", "call_1_1_1", "x"], ["y", "call_2_1_1"]], ["call_1_0_1", "call_1_1_1", "x", "y", "call_2_1_1"]))
+WHY = [{"type": "reasoning.text", "text": "why"}]
+kept_why = loop([said("thinking", reasoning=WHY), said(FULL_DONE, reasoning=WHY)])
+check("a reply asked for again and the answer go into messages with their reasoning blocks too, for the record"
+      " (#5666 A5)", [m.get("reasoning_details") for m in kept_why[4] if m["role"] == "assistant"], [WHY, WHY])
+verdict_only = loop([said("VEREDITO: CHANGES"), said(FULL_DONE)])
+check("a complete review's reply with a VEREDITO line but not the three closing lines (full_check) is asked for again"
+      " (#5666 A6)", (verdict_only[0]["answer"], verdict_only[0]["nudges"]), (FULL_DONE, 1))
+run_of, tried = full_end[5]
+check("the result gives the run's RunCheck, with a bound and a max_tokens for each attempt, so the record can count what"
+      " the run spent at the most (#5666 A2)",
+      (isinstance(run_of, review.RunCheck), len(run_of.bounds), run_of.caps, run_of.check(tried) >= sum(a["cost"] for a in tried)),
+      (True, 2, [100, 100], True))
 def refused(make):
     try: make(); return None
     except review.RequestError as e: return str(e)
-check("the limit notices are read from their two blocks, in order, and a doc out of that form, or with a block empty, is"
-      " refused; a run starts with no messages, and a conference needs its first line",
+check("the limit notices are read from their two blocks, in order, and a doc out of that form, or with either block empty,"
+      " is refused whichever notice is asked for (#5666 A7); a run starts with no messages, and a conference needs its first line",
       [review.limit_notice(NOTICES, False).startswith("Você atingiu o limite de leitura desta revisão."),
        review.limit_notice(NOTICES, True).startswith("Você atingiu o limite de leitura desta conferência."),
        refused(lambda: review.limit_notice(NOTICES.replace("REVISÃO COMPLETA", "X"), False)),
        refused(lambda: review.limit_notice("x\n" + NOTICES, False)),
        refused(lambda: review.limit_notice("===== REVISÃO COMPLETA =====\n\n===== CONFERÊNCIA =====\nt\n", False)),
+       refused(lambda: review.limit_notice("===== REVISÃO COMPLETA =====\nt\n===== CONFERÊNCIA =====\n\n", False)),
        refused(lambda: review.run_turns("r", None, False, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", ["x"], [])),
        refused(lambda: review.run_turns("r", None, True, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", [], []))],
       [True, True, "the limit notices are not the two blocks, in order", "the limit notices are not the two blocks, in order",
-       "a limit notice is empty", "a run starts with no messages and no attempts", "a conference needs the first line it asks for"])
+       "a limit notice is empty", "a limit notice is empty", "a run starts with no messages and no attempts", "a conference needs the first line it asks for"])
 review.subprocess.Popen = real_popen
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

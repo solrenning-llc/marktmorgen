@@ -1204,9 +1204,10 @@ def drawn_text(rnd):
     return '"' + "".join(rnd.choice(["[", "]", "{", "}", '\\"', "\\\\", "a", " "]) for _ in range(rnd.randint(0, 6))) + '"'
 def drawn_json(rnd, depth):
     """A JSON value exactly depth deep (0: no list nor object), whose texts, names included, hold brackets, braces,
-    escaped quotes and backslashes."""
+    escaped quotes and backslashes: one of its values is depth - 1 deep and the others at most 2, so its size grows
+    with depth, not with a power of it."""
     if depth == 0: return rnd.choice([drawn_text(rnd), "1", "null"])
-    inner = [drawn_json(rnd, rnd.randint(0, depth - 1)) for _ in range(rnd.randint(0, 2))] + [drawn_json(rnd, depth - 1)]
+    inner = [drawn_json(rnd, rnd.randint(0, min(2, depth - 1))) for _ in range(rnd.randint(0, 2))] + [drawn_json(rnd, depth - 1)]
     rnd.shuffle(inner)
     if rnd.random() < 0.5: return "[" + ", ".join(inner) + "]"
     return "{" + ", ".join(f'"k{i}' + drawn_text(rnd)[1:] + f": {v}" for i, v in enumerate(inner)) + "}"

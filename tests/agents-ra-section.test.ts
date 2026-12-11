@@ -271,10 +271,19 @@ is("RA (f): cost PRs count since the owner's word of 11/12/2026, with the four c
   [/"O senhor autoriza que a revisão do GPT-6.1 Terra e do Gemini 4 Neon valha também nas mudanças de custo, com os revisores rodando os testes de limite de custo e conferindo a conta do plano Store em um ano\?", a resposta "faça o tecnicamente mais correto", lida às 13h46/.test(ra),
    ra.includes("o revisor roda em head/, sem nenhum arquivo escrito ou copiado por ele, os quatro testes de teto de AC (l), `tests/plan-margin.test.ts`, `tests/read-ceilings.test.ts`, `tests/email-logo-region.test.ts` e `tests/switch-keeps-window.test.ts`, que conferem também o teto do primeiro ano do plano Store (US$ 66, BROADCAST-262)"),
    ra.includes("o que não rodou deixa a revisão em CONFERIR (ou em CHANGES, com o teste nomeado) ou a Parte B sem terminar, e a execução não conta"),
-   ra.includes("ficam provados pelos jobs `Behavior regressions` com `success` no head exato, lidos por quem pede a fila"),
+   ra.includes("ficam provados pelos quatro jobs `Behavior regressions (1/4)` a `(4/4)` com `success`, e não `skipped`, nos check-runs do head exato"),
    ra.includes("AC (l) continua inteira a cada junção do main e no pedido de fila."),
    [fullTests, conferenceTests].every((t) => t.includes("rode também em head/, sem escrever nem copiar arquivo, os quatro testes de teto, tests/plan-margin.test.ts, tests/read-ceilings.test.ts, tests/email-logo-region.test.ts e tests/switch-keeps-window.test.ts")),
    /A quarta, RA \(f\)[^\n]*Desde 11\/12\/2026, a RA \(f\) faz essa revisão contar também nos PRs de custo/.test(agents)],
+  [true, true, true, true, true, true, true]);
+is("RA (f), cost PRs: the whole diff decides, a correction's included, in the rule and in the conference's request; whoever asks for the queue writes the four jobs read with success, not skipped, and whoever enqueues checks them; and RA's opening names cost PRs (#5671 A1 to A3)",
+  [ra.includes("(os da lista de arquivos da FQ (3), contado o diff inteiro, da base ao head atual: também o PR em que só uma correção toca um arquivo dela)"),
+   conferenceTests.includes("Se o DIFF DO PR ou o DIFF DA CORREÇÃO toca um arquivo de custo (a lista de arquivos do item 3 da FQ, no AGENTS.md; na dúvida, conte-o como de custo), rode também em head/"),
+   fullTests.includes("Se o diff toca um arquivo de custo (a lista de arquivos do item 3 da FQ, no AGENTS.md; na dúvida, conte-o como de custo), rode também em head/"),
+   ra.includes("quem pede a fila os lê e escreve num comentário no PR, antes do pedido de fila, os quatro jobs lidos com `success`, como no item 3 dali."),
+   ra.includes("Se algum deles não terminou com `success` (por exemplo, `skipped` num PR só de documentação), esses testes não ficam provados por este caminho, e o PR não está pronto."),
+   ra.includes("Quem enfileira confere esses check-runs e confere, no registro e nos anexos de (e), que os quatro testes de teto rodaram assim e passaram."),
+   ra.includes("A quarta, (f), faz essa revisão com testes contar também nos PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados e, desde 11/12/2026, nos PRs de custo, com os quatro testes de teto de AC (l) rodados pelo revisor.")],
   [true, true, true, true, true, true, true]);
 is("RA (f): workflows, the CI-deciding PRs, large PRs, Redis scripts and the focal review stay, and cost PRs no longer do",
   [!ra.includes("- **Continuam:** os PRs de custo"), ra.includes("o SIM do dono nos PRs de workflow; o item 4 de \"Revisão só em leitura: os testes\"; os itens 3 e 4 da RV (b)"),
@@ -301,7 +310,7 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
   [FULL_TESTS, fullTests, "f03de5dab143e8b11a82125b99c7bf0c92d3ff6beae7fe214ca50258bb172f9d"],
-  [CONFERENCE_TESTS, conferenceTests, "e0afb121d996b49ec3ec070a1da2da372b7ab14cda30f151374213e0fadb2eff"],
+  [CONFERENCE_TESTS, conferenceTests, "9038f3a0dbc6f4b1954f9e4818c00f0551631d287e2160073ecc4e8579eea224"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";

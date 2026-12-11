@@ -5373,6 +5373,43 @@ check("a reply's reasoning goes back with its tool calls, and is counted as carr
       " its cost not known at no price); a reply with no reasoning adds nothing",
       (reasoned[2][1]["messages"][1]["reasoning_details"], reasoned[3], "reasoning_details" in reasoned[2][2]["messages"][3]),
       ([{"type": "reasoning.text", "text": "why"}], [0, 100, 100], False))
+NO_TOOL = ("nope", "{}")
+NO_TOOL_SAYS = 'error: there is no tool "nope"; the tools are read_file, search, list_dir'
+def loop_oracle(script, max_turns):
+    """What run_turns must do for a complete review whose replies are script, each (text, calls, finish), with the turn
+    cap max_turns and a cost far from its cap, worked out turn by turn from RA (c) and the docstring alone: the roles
+    and texts of the conversation, the tool_choice of each body and the run's result."""
+    roles, choices, nudges, noticed, use_tools = [("user", "the request")], [], 0, False, True
+    for turn, (text, calls, finish) in enumerate(script, 1):
+        choices.append(None if use_tools else "none")
+        if turn == max_turns: roles.append(("user", notice_full)); noticed = True
+        def end(how):
+            roles.append(("assistant", text))
+            return {"answer": text, "ended": "tokens" if finish == "length" else how, "why": None, "nudges": nudges,
+                    "notice": "turns" if noticed else None}, roles, choices
+        if noticed and not (use_tools and calls): return end("turns")
+        if not calls:
+            if "\nVEREDITO:" in "\n" + text or finish == "length" or nudges >= review.MAX_NUDGES: return end("natural")
+            nudges += 1; roles += [("assistant", text), ("user", review.NUDGE)]; continue
+        roles.append(("assistant", text or None))
+        roles += [("tool", review.REFUSED if noticed else A_READ if c == READ_A else NO_TOOL_SAYS) for c in calls]
+        use_tools = not noticed
+    raise AssertionError("the script ran out")
+def drawn_reply(rnd):
+    calls = [rnd.choice([READ_A, NO_TOOL]) for _ in range(rnd.choice([0, 0, 1, 2]))]
+    text = rnd.choice(["", "thinking", FULL_DONE]) if calls else rnd.choice(["thinking", FULL_DONE, "half"])
+    return text, calls, "length" if rnd.random() < 0.1 else "stop"
+LOOP_RUN = random.Random(5687)
+def loop_differs():
+    max_turns = LOOP_RUN.randint(1, 6)
+    script = [drawn_reply(LOOP_RUN) for _ in range(max_turns + 1)]
+    want = loop_oracle(script, max_turns)
+    got = loop([said(t, calls=c, finish=f) for t, c, f in script], max_turns=max_turns)
+    return (got[0], got[1], [b.get("tool_choice") for b in got[2]]) != want
+LOOP_RUNS = [loop_differs() for _ in range(300)]
+check("each of 300 runs drawn at random (fixed seed), with a turn cap of 1 to 6 and replies that call tools, call one that"
+      " does not exist, answer out of form or in form and end for length, has the conversation, the tool_choice of each"
+      " body and the result that a turn-by-turn reading of RA (c) gives (#5664)", [i for i, d in enumerate(LOOP_RUNS) if d][:3], [])
 def refused(make):
     try: make(); return None
     except review.RequestError as e: return str(e)

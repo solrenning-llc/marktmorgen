@@ -1172,10 +1172,11 @@ check("a number argument with a fraction or an exponent is read as the exact dec
       + [NOT_WHOLE] * 4
       + ["{'path': 'head/a.txt', 'start_line': 1000"] * 2 + ["error: the arguments are not JSON as read here",
          "head/a.txt lines 3-3 of 3\n3\tthree\n[line 3 ends the file without a line break]"])
-check("zero is the whole number 0 whatever its exponent, as large or as small as decimal holds (#5661 A8 of GPT-6.1"
-      " Terra and Gemini 4 Neon)",
-      [seen_start(n) for n in ("0e4300", "-0e100000", "0.0e4301", "0E999999999999999999", "-0.000e-999999999999999999")],
-      [repr({"path": "head/a.txt", "start_line": 0})] * 5)
+check("zero is the whole number 0 whatever its exponent, past what decimal holds too (#5661 A8 of GPT-6.1 Terra and"
+      " Gemini 4 Neon, #5663 A1 of GPT-6.1 Terra)",
+      [seen_start(n) for n in ("0e4300", "-0e100000", "0.0e4301", "0E999999999999999999", "-0.000e-999999999999999999",
+                               "0e1000000000000000000", "-0.0E-99999999999999999999999")],
+      [repr({"path": "head/a.txt", "start_line": 0})] * 7)
 check("a text argument given anything else, a number with a fraction or an exponent included, is said to be a text, and"
       " what it was given is named as JSON names it, before the number is read (#5661 A9 of Gemini 4 Neon)",
       [review.answer_call(T, "read_file", '{"path": ' + v + '}') for v in ("1.5", "3.0", "3", "1e5000", "true", "{}", "[]", "\"x\"")]

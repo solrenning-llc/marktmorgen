@@ -742,8 +742,10 @@ def tool_decls(conference):
 
 
 def exact_decimal(text):
-    """A JSON number with a fraction or an exponent, in a call's arguments, as the exact decimal it writes; one whose
-    exponent is past what decimal holds is a ValueError, as any number that is not JSON as read here."""
+    """A JSON number with a fraction or an exponent, in a call's arguments, as the exact decimal it writes: a zero, its
+    digits before the exponent all 0, is the decimal 0, whatever its exponent (#5663 A1 of GPT-6.1 Terra); any other
+    one whose exponent is past what decimal holds is a ValueError, as any number that is not JSON as read here."""
+    if not re.split("[eE]", text)[0].strip("-0."): return decimal.Decimal(0)
     try: return decimal.Decimal(text)
     except decimal.DecimalException: raise ValueError(f"the number {text[:40]} is past what is read here") from None
 

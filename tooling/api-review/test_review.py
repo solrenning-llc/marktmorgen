@@ -1080,6 +1080,110 @@ Finds.calls = 0; last_spans = review.file_lines(many_lines, (8 << 20) + 1, (8 <<
 check("reading two lines of a file of 8 Mi lines, its first or its last, looks for line breaks only in the piece that holds them, never in the other 7 MiB (#5561 A3, GPT-6.1 Terra 3)",
       (first_spans, last_spans, first_finds <= review.CHUNK + 2, last_finds <= review.CHUNK + 2),
       (([(1, 0, 0), (2, 1, 1)], (8 << 20) + 1), ([((8 << 20) + 1, 8 << 20, (8 << 20) + 4)], (8 << 20) + 1), True, True))
+# The read tools as the model is given them, and its calls of them answered (answer_call).
+import json
+DECLS, CONF_DECLS = review.tool_decls(False), review.tool_decls(True)
+check("the model is given read_file, search and list_dir as functions, each argument with its JSON type and those the"
+      " tool cannot go without required, the same as answer_call reads them",
+      [(d["type"], d["function"]["name"], d["function"]["parameters"]) for d in DECLS],
+      [("function", "read_file", {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "from_char": {"type": "integer"}}, "required": ["path"]}),
+       ("function", "search", {"type": "object", "properties": {"pattern": {"type": "string"}, "path_glob": {"type": "string"}}, "required": ["pattern"]}),
+       ("function", "list_dir", {"type": "object", "properties": {"path": {"type": "string"}, "contains": {"type": "string"}, "start": {"type": "integer"}}, "required": ["path"]})])
+check("each description says the tool's own limits, and head/ is the PR's code in a full review and the PR with the"
+      " author's correction in a conference, and nothing else differs",
+      [all(f"{n:,}" in DECLS[i]["function"]["description"] for i, n in ((0, 400), (0, review.MAX_TOOL_CHARS), (1, review.MAX_PER_FILE), (2, review.MAX_LIST))),
+       "head/ (the PR's code)" in DECLS[0]["function"]["description"],
+       "head/ (the current head: the PR with the author's correction)" in CONF_DECLS[0]["function"]["description"],
+       json.dumps(CONF_DECLS).replace("the current head: the PR with the author's correction", "the PR's code") == json.dumps(DECLS)],
+      [True] * 4)
+DROOT = os.path.join(TMP, "tools-described")
+for path, data in (("head/many.txt", "".join(f"m{i}\n" for i in range(1, 402))), ("head/a.txt", "three\n"),
+                   ("head/bin.dat", b"\0three\n"), ("head/sixty.txt", "three\n" * 60), ("base/a.txt", "base\n")):
+    full = os.path.join(DROOT, path); os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "wb").write(data.encode() if isinstance(data, str) else data)
+os.makedirs(os.path.join(DROOT, "head/Dir"))
+D = review.Tools(DROOT)
+check("what the descriptions say the tools do is what they do: read_file returns 400 lines from start_line with no"
+      " end_line; list_dir ends a folder's name in / and keeps the names that contain contains, in capitals or not;"
+      " search does not search a binary file, and returns at most 50 matches of a file",
+      [D.read_file("head/many.txt", 2).split("\n")[0], D.list_dir("head", contains="dIR").split("\n")[1:],
+       [r for r in D.search("three").split("\n") if not r.startswith("head/sixty.txt:")],
+       sum(r.startswith("head/sixty.txt:") for r in D.search("three").split("\n"))],
+      ["head/many.txt lines 2-401 of 401", ["Dir/"], ["head/a.txt:1:three"], review.MAX_PER_FILE])
+class Failing:
+    def read_file(self, **kw): raise OSError("disk")
+class LongError:
+    def read_file(self, **kw): raise ValueError("x" * 10_000)
+ARGS_ODD = [None, "", "[]", '"head/a.txt"', "{", '{"path": "head/a.txt", "path": "head/x"}', '{"path": NaN}',
+            '{"path": "head/a.txt", "line": 1}', '{"start_line": 1}', '{"path": ["head/a.txt"]}', '{"path": null}',
+            "[" * 100_000 + "]" * 100_000, '{"path": "head/../base/a.txt"}', '{"path": "head/a.txt", "start_line": "x"}']
+check("a call of a read tool gets the tool's result, or an error that says what was wrong, for anything the model can"
+      " send: an unknown tool, arguments that are not a JSON object, a name given twice, NaN, an argument the tool does"
+      " not have, one it cannot go without missing, a text argument that is not a text, a nesting too deep to read, and"
+      " a ValueError of the tool",
+      [review.answer_call(T, "read_file", '{"path": "head/a.txt", "end_line": 1}'),
+       review.answer_call(T, "write_file", "{}")]
+      + [review.answer_call(T, "read_file", a).split(":")[0:2] for a in ARGS_ODD],
+      ["head/a.txt lines 1-1 of 3\n1\tone\r", 'error: there is no tool "write_file"; the tools are read_file, search, list_dir',
+       ["error", " read_file needs path"], ["error", " read_file needs path"], ["error", " the arguments are not a JSON object"],
+       ["error", " the arguments are not a JSON object"], ["error", " the arguments are not JSON as read here"],
+       ["error", " the arguments are not JSON as read here"], ["error", " the arguments are not JSON as read here"],
+       ["error", ' read_file has no argument "line"; its arguments are path, start_line, end_line, from_char'],
+       ["error", " read_file needs path"], ["error", " path is a text, not a list"], ["error", " path is a text, not null"],
+       ["error", " the arguments are not JSON as read here"], ["error", " this path leaves the copy it starts with by '..'; give the other copy's path instead"],
+       ["error", " invalid literal for int() with base 10"]])
+check("a name that is not a text is no tool, and arguments that are neither a text nor none are an error, never an"
+      " exception",
+      [review.answer_call(T, ["read_file"], "{}")[:22], review.answer_call(T, None, "{}")[:22],
+       review.answer_call(T, "read_file", {"path": "head/a.txt"}), review.answer_call(T, "read_file", 1)],
+      ["error: there is no too", "error: there is no too", "error: the arguments are not JSON text",
+       "error: the arguments are not JSON text"])
+check("a text argument the tool can go without may be null, and takes the tool's default; a tool's error is cut at"
+      " MAX_ERROR_CHARS",
+      [review.answer_call(T, "search", '{"pattern": "three", "path_glob": null}'),
+       review.answer_call(LongError(), "read_file", '{"path": "head/a.txt"}')],
+      ["head/a.txt:3:three", "error: " + "x" * review.MAX_ERROR_CHARS])
+try: review.answer_call(Failing(), "read_file", '{"path": "head/a.txt"}'); raised = "not raised"
+except OSError as e: raised = f"OSError: {e}"
+check("a failure of the program that is not a ValueError is raised, never given to the model as a result", raised, "OSError: disk")
+PATTERN_TOO_LONG = f"error: a pattern is at most {review.MAX_PATTERN_BYTES:,} bytes in UTF-8"
+check("a search's pattern longer than MAX_PATTERN_BYTES in UTF-8 (200,000 characters, or 2,049 of two bytes each) is an"
+      " error the model gets, never an OSError of git's argument, which Linux bounds at 128 KiB; one of exactly"
+      " MAX_PATTERN_BYTES is searched (#5661 A1 and A4 of GPT-6.1 Terra and Gemini 4 Neon)",
+      [review.answer_call(T, "search", json.dumps({"pattern": "a" * 200_000})),
+       review.answer_call(T, "search", json.dumps({"pattern": "é" * 2_049})),
+       review.answer_call(T, "search", json.dumps({"pattern": "three|" + "z" * (review.MAX_PATTERN_BYTES - 6)}))],
+      [PATTERN_TOO_LONG, PATTERN_TOO_LONG, "head/a.txt:3:three"])
+class Seen:
+    """A read tool that gives back the arguments it got, so a check sees the exact number read."""
+    def read_file(self, **kw): return repr(kw)
+def seen_start(number): return review.answer_call(Seen(), "read_file", '{"path": "head/a.txt", "start_line": ' + number + '}')
+NOT_WHOLE = f"error: start_line is not a whole number of at most {review.MAX_NUMBER_DIGITS:,} digits"
+check("a number argument with a fraction or an exponent is read as the exact decimal it writes: a whole number, as 3.0,"
+      " 1e3, -0.0, 1000000000000000100.0 and 1000000000000000128.0, is that whole number exactly, never the float it"
+      " rounds to, up to MAX_NUMBER_DIGITS digits; a fraction, as 2.9999999999999999 or 1e-400, or a number of more digits, is an"
+      " error; and one whose exponent is past what decimal holds is not JSON as read here, never an exception (#5661"
+      " A3 and A7 of GPT-6.1 Terra)",
+      [seen_start(n) for n in ("3.0", "1e3", "-0.0", "1000000000000000100.0", "1000000000000000128.0")]
+      + [seen_start(n) for n in ("2.9999999999999999", "1e-400", "1e4300", "1" + "0" * 4300 + ".0")]
+      + [seen_start("1e4299")[:41], seen_start("1" + "0" * 4299 + ".0")[:41], seen_start("1e-99999999999999999999")[:46],
+         review.answer_call(T, "read_file", '{"path": "head/a.txt", "start_line": 3.0, "end_line": 3}')],
+      [repr({"path": "head/a.txt", "start_line": n}) for n in (3, 1000, 0, 1000000000000000100, 1000000000000000128)]
+      + [NOT_WHOLE] * 4
+      + ["{'path': 'head/a.txt', 'start_line': 1000"] * 2 + ["error: the arguments are not JSON as read here",
+         "head/a.txt lines 3-3 of 3\n3\tthree\n[line 3 ends the file without a line break]"])
+check("zero is the whole number 0 whatever its exponent, as large or as small as decimal holds (#5661 A8 of GPT-6.1"
+      " Terra and Gemini 4 Neon)",
+      [seen_start(n) for n in ("0e4300", "-0e100000", "0.0e4301", "0E999999999999999999", "-0.000e-999999999999999999")],
+      [repr({"path": "head/a.txt", "start_line": 0})] * 5)
+check("a text argument given anything else, a number with a fraction or an exponent included, is said to be a text, and"
+      " what it was given is named as JSON names it, before the number is read (#5661 A9 of Gemini 4 Neon)",
+      [review.answer_call(T, "read_file", '{"path": ' + v + '}') for v in ("1.5", "3.0", "3", "1e5000", "true", "{}", "[]", "\"x\"")]
+      + [review.answer_call(T, t, a) for t, a in (("search", '{"pattern": 1.5}'), ("search", '{"pattern": "three", "path_glob": 2e1}'),
+                                                   ("list_dir", '{"path": "head", "contains": 0e4300}'))],
+      ["error: path is a text, not a number"] * 4 + ["error: path is a text, not true or false", "error: path is a text, not an object",
+       "error: path is a text, not a list", "error: paths start with head/ or base/, inside this folder",
+       "error: pattern is a text, not a number", "error: path_glob is a text, not a number", "error: contains is a text, not a number"])
 # 3. The requests and the form of the answers.
 DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 def doc(name): return open(os.path.join(DOCS, name), encoding="utf-8").read()

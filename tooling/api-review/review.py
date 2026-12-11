@@ -15,8 +15,9 @@ checks its caps (next_body), each attempt in the record with its cost, or with i
 carried_most and spent count what a run spends, from the model's published prices, an attempt whose cost is unknown at
 the most its call could cost, or at the cost its reply said when that is more (#5629); RunCheck is the run's point of check before each attempt: it checks each attempt against
 its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6);
-fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of. The run of
-one reviewer (its loop of turns, the sending of the limit notice, the tools tied to the model and its record) comes in
+fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of; tool_decls gives the
+model the read tools, and answer_call answers each call of them. The run of
+one reviewer (its loop of turns, the sending of the limit notice and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
 """
@@ -430,6 +431,7 @@ MAX_PER_FILE = 50            # matching lines of one file in a search
 KEEP_BYTES = 4 * MAX_LINE_CHARS + 4   # a matching line's bytes kept, enough for MAX_LINE_CHARS characters
 MAX_NAME_BYTES = 8_192       # a file name in git grep's output (a path of the copies is at most 4,096 bytes)
 MAX_LIST = 800               # entries of one list_dir page
+MAX_PATTERN_BYTES = 4_096    # a search's pattern, in UTF-8
 SEARCH_SECONDS = 120         # a search stops after this
 NOT_UTF8_LINE = " [not UTF-8 line, marked ! after its number: \\xNN is a byte that is not UTF-8 and \\\\ is one backslash]"
 
@@ -619,6 +621,9 @@ class Tools:
         if not any(glob.startswith(t + "/") for t in TREES): return "error: path_glob must start with head/ or base/"
         if ".." in glob.split("/"): return "error: path not allowed"
         if not pattern: return "error: empty pattern"
+        # git takes the pattern as one argument, which Linux bounds at 128 KiB: a longer one would fail to start git, an
+        # OSError, never an answer (#5661 A1 and A4 of GPT-6.1 Terra and Gemini 4 Neon)
+        if len(str(pattern).encode("utf-8", "surrogatepass")) > MAX_PATTERN_BYTES: return f"error: a pattern is at most {MAX_PATTERN_BYTES:,} bytes in UTF-8"
         # Only * and ? are wildcards: [ ] and \ are part of a name, as in app/[handle]/page.tsx, so a folder named with
         # brackets is searched, never taken for a set of characters (#5563 A1, GPT-6.1 Terra 1).
         fixed = re.split(r"[*?]", glob)[0]
@@ -701,6 +706,95 @@ class Tools:
             if len(page_of(page[:mid])) <= MAX_TOOL_CHARS: lo = mid
             else: hi = mid - 1
         return page_of(page[:lo])
+
+
+MAX_ERROR_CHARS = 2_000      # the text of a tool's error given to the model
+MAX_NUMBER_DIGITS = 4_300    # a number argument's digits, at most: as many as Python reads in a whole number
+TOOL_PARAMETERS = {   # each read tool's arguments, with their JSON types, and those it cannot go without
+    "read_file": ({"path": "string", "start_line": "integer", "end_line": "integer", "from_char": "integer"}, ("path",)),
+    "search": ({"pattern": "string", "path_glob": "string"}, ("pattern",)),
+    "list_dir": ({"path": "string", "contains": "string", "start": "integer"}, ("path",)),
+}
+
+
+def tool_decls(conference):
+    """The read tools as the model is given them (the tools of a request), each described as Tools does it: head/ is
+    the PR's code in a full review, and the current head, the PR with the author's correction, in a conference."""
+    head_is = "the current head: the PR with the author's correction" if conference else "the PR's code"
+    described = {
+        "read_file": "Read lines of a file, each numbered (number, a tab and the line; a ! after the number marks a line that"
+                     " is not UTF-8). The path starts with head/ (" + head_is + ") or base/ (the code before the PR). Without"
+                     f" end_line, 400 lines from start_line are returned. A result is cut at {MAX_TOOL_CHARS:,} characters, on"
+                     " a line boundary, and then says from which line to continue; a line longer than that comes alone, in"
+                     " pieces, from the character from_char on.",
+        "search": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the"
+                  " pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must"
+                  " start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'; only * and ? are wildcards. At most"
+                  f" {MAX_PER_FILE} matches per file; a binary file is not searched (read_file reads it). A long result"
+                  " is cut and then lists the files whose matches were not shown.",
+        "list_dir": f"List a directory, {MAX_LIST} entries at a time; a folder's name ends in /. The path starts with"
+                    " head/ or base/. contains keeps only the names that contain that text, in capitals or not (useful"
+                    " in large folders such as head/tests); start is the number of the first entry to return.",
+    }
+    return [{"type": "function", "function": {"name": name, "description": described[name], "parameters": {
+        "type": "object", "properties": {k: {"type": t} for k, t in kinds.items()}, "required": list(needed)}}}
+            for name, (kinds, needed) in TOOL_PARAMETERS.items()]
+
+
+def exact_decimal(text):
+    """A JSON number with a fraction or an exponent, in a call's arguments, as the exact decimal it writes; one whose
+    exponent is past what decimal holds is a ValueError, as any number that is not JSON as read here."""
+    try: return decimal.Decimal(text)
+    except decimal.DecimalException: raise ValueError(f"the number {text[:40]} is past what is read here") from None
+
+
+def json_kind(v):
+    """What a JSON value is, in the words of an error to the model: a number, written whole or not, is "a number"."""
+    if v is None: return "null"
+    if isinstance(v, bool): return "true or false"
+    if isinstance(v, (int, decimal.Decimal)): return "a number"
+    return "a list" if isinstance(v, list) else "an object" if isinstance(v, dict) else "a text"
+
+
+def answer_call(tools, name, arguments):
+    """What the model gets for one call of a read tool (Tools): the tool's result, or an error that says what was
+    wrong, never an exception, for anything the model could send. name is the tool's name, a text, arguments the call's
+    arguments as the model wrote them, JSON text (none, or an empty text, is no argument; anything else that is not a
+    text is an error): an object, each of whose
+    names, at any depth, is given once, with no NaN or Infinity, naming only the tool's arguments, with those it cannot
+    go without, each text argument a text (null for one it can go without is left to the tool's default), checked
+    before anything else is read of it, so a number given for a text is said to be a number (#5661 A9 of Gemini 4
+    Neon). A number argument is read by the tool, as_int; one with a fraction or an exponent is first read as the exact
+    decimal it writes (exact_decimal), never as a float it rounds to: zero, whatever its exponent (0e4300), is 0 (#5661
+    A8 of GPT-6.1 Terra and Gemini 4 Neon), a whole number of at most MAX_NUMBER_DIGITS digits, such as 3.0, 1e3 or
+    1000000000000000100.0, is that whole number, and any other is an error, so 2.9999999999999999 is never read as 3
+    nor 1000000000000000100.0 as 1000000000000000128 (#5661 A3 and A7 of GPT-6.1 Terra). A ValueError of the tool, as
+    for a path outside the copies, is returned as an error too, its text cut at MAX_ERROR_CHARS; any other failure of
+    the program is raised."""
+    if not isinstance(name, str) or name not in TOOL_PARAMETERS:
+        return f"error: there is no tool {json.dumps(str(name))[:200]}; the tools are {', '.join(TOOL_PARAMETERS)}"
+    kinds, needed = TOOL_PARAMETERS[name]
+    if not (arguments is None or isinstance(arguments, str)): return "error: the arguments are not JSON text"
+    try:
+        given = json.loads(arguments, parse_constant=not_json, parse_float=exact_decimal, object_pairs_hook=unique_names) if arguments else {}
+    except (ValueError, RecursionError) as e:
+        return f"error: the arguments are not JSON as read here: {str(e)[:MAX_ERROR_CHARS]}"
+    if not isinstance(given, dict): return "error: the arguments are not a JSON object"
+    odd = sorted(set(given) - set(kinds))
+    if odd: return f"error: {name} has no argument {json.dumps(odd[0])[:200]}; its arguments are {', '.join(kinds)}"
+    missing = [k for k in needed if k not in given]
+    if missing: return f"error: {name} needs {missing[0]}"
+    for k, v in given.items():
+        if kinds[k] == "string":
+            if not (isinstance(v, str) or (v is None and k not in needed)): return f"error: {k} is a text, not {json_kind(v)}"
+        elif isinstance(v, decimal.Decimal):
+            # Zero first: its exponent may be any size (0e4300, -0e100000), and adjusted() gives that exponent, not 0.
+            if v.is_zero(): given[k] = 0
+            # Then the exponent, so a number of huge size is never made whole (#5661 A7 of GPT-6.1 Terra).
+            elif v.adjusted() < MAX_NUMBER_DIGITS and v == v.to_integral_value(): given[k] = int(v)
+            else: return f"error: {k} is not a whole number of at most {MAX_NUMBER_DIGITS:,} digits"
+    try: return getattr(tools, name)(**given)
+    except ValueError as e: return f"error: {str(e)[:MAX_ERROR_CHARS]}"
 
 
 def escaped_prefix(x, limit):

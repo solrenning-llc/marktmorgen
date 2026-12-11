@@ -3472,21 +3472,135 @@ def drive(steps, budget=20.0, max_turns=45, build=body_for):
 def one(cost=0.0, output=10, reasoning=0): return ("call", cost, output, reasoning)
 TURN = ("turn", 0, True)
 BOUND = review.call_most(json.dumps(body_for(False, True)), 0, DEAR)
+import fractions, math
+def bound_of(notice, tools=True):
+    """The most the call body_for gives would cost, as RunCheck bounds it: of the bytes it sends (json_body)."""
+    run = review.RunCheck(20.0, 45, DEAR, body_for); run.start_turn(0, tools=True)
+    run.tools = tools
+    return run.bounded(notice)[1]
+PLAIN, NOTICED, CLOSING = bound_of(False), bound_of(True), bound_of(True, tools=False)
+def up(x, places=9):
+    """x with the stop's room above it (BOUND_ROOM), rounded up to a decimal of places, written as a cap is read
+    (said_exactly reads a float as its shortest decimal)."""
+    return float(fractions.Fraction(math.ceil(fractions.Fraction(x) * (1 + review.BOUND_ROOM) * 10**places), 10**places))
+# a cap with room for one call and one with the notice
+ROOM = up(fractions.Fraction(PLAIN) + fractions.Fraction(NOTICED))
 check("the run sends the limit notice from the last call its turn cap allows, a new attempt included, and keeps it in every"
       " body after it; before it, no notice (RA (c))",
       [drive([TURN, one(), TURN, one(), TURN, one(), ("turn", 0, False), one()], max_turns=3), drive([TURN, one(), TURN, one()], max_turns=3)],
       [([(False, True), (False, True), (True, True), (True, False)], "turns"), ([(False, True), (False, True)], None)])
 check("the run sends the limit notice from the attempt at which its spending has passed 85% of its cost cap, not at 85%"
-      " exactly; an attempt whose cost is unknown counts at its call's bound, never at zero, so a retry in the same turn can"
-      " bring the notice (RA (c)); costs said as decimals count as the decimals they were written as, so US$0.10 and"
+      " exactly (RA (c)); costs said as decimals count as the decimals they were written as, so US$0.10 and"
       " US$0.75 of a US$1 cap are at 85% exactly, with no notice, and so are US$0.10, US$0.20 and US$0.55, whose sum as"
       " floats passes 0.85 (#5640 A1 of GPT-6.1 Terra; #5644 achado of GPT-6.1 Terra)",
       [drive([TURN, one(16.0), TURN, one(1.0), TURN, one(0.5), TURN, one()]),
-       drive([TURN, one(None), one()], budget=BOUND), drive([TURN, one(0.0), one()], budget=BOUND),
        drive([TURN, one(0.10), TURN, one(0.75), TURN, one(0.01), TURN, one()], budget=1.0),
        drive([TURN, one(0.10), TURN, one(0.20), TURN, one(0.55), TURN, one(0.01), TURN, one()], budget=1.0)],
-      [([(False, True)] * 3 + [(True, True)], "cost"), ([(False, True), (True, True)], "cost"), ([(False, True)] * 2, None),
+      [([(False, True)] * 3 + [(True, True)], "cost"),
        ([(False, True)] * 3 + [(True, True)], "cost"), ([(False, True)] * 4 + [(True, True)], "cost")])
+check("an attempt whose cost is unknown counts at its call's bound, never at zero: after one, the spending has passed"
+      " 85% of a cap that holds only that call's bound, so the next call carries the notice, and its bound does not fit"
+      " what is left, so it is stopped; after an attempt that cost nothing, the next call goes, with no notice (RA (c))",
+      [drive([TURN, one(None), one()], budget=up(PLAIN)), drive([TURN, one(0.0), one()], budget=up(PLAIN))],
+      [([(False, True), f"Stopped: the call's worst cost, US${NOTICED:.6f}, does not fit what is left of the cost cap of US${up(PLAIN)} (RA (c))"], None),
+       ([(False, True)] * 2, None)])
+def stopped_run(steps, budget, max_turns=45):
+    """drive, and then what the run keeps: its bounds, how many and what they sum to, and what it spent (check)."""
+    run = review.RunCheck(budget, max_turns, DEAR, body_for)
+    attempts, out = [], []
+    for step in steps:
+        try:
+            if step[0] == "turn": run.start_turn(step[1], tools=step[2]); continue
+            sent = run(attempts)
+            out.append((len(sent["messages"]) == 2, "tools" in sent))
+            attempts.append({"cost": step[1], "output": step[2], "reasoning": step[3]})
+        except review.Stopped as e:
+            out.append(f"Stopped: {e}"); break
+    return out, run.notice, len(run.bounds), run.check(attempts, exactly=True) <= review.said_exactly(budget)
+check("the cost cap is a stop: a call whose worst cost does not fit what is left of it is never sent, and nothing of it is"
+      " kept, the notice included; the call with the notice, the one turn more with no tools too; a run whose every call"
+      " costs its whole bound never spends past its cap (RA (c))",
+      [stopped_run([TURN, one()], budget=float(fractions.Fraction(PLAIN) - fractions.Fraction(1, 10**9))),
+       stopped_run([TURN, one(0.0)], budget=up(PLAIN, 12)),
+       stopped_run([TURN, one(0.9), one()], budget=0.9 + NOTICED - 1e-9),
+       stopped_run([TURN, one(None)] * 6 + [("turn", 0, False), one(None)], budget=3 * ROOM),
+       stopped_run([TURN, one(0.86), TURN, one(0.13), ("turn", 0, False), one()], budget=0.99 + CLOSING - 1e-9),
+       stopped_run([TURN, one(NOTICED), ("turn", 0, False), one()], budget=up(NOTICED, 12), max_turns=1)],
+      [([f"Stopped: the call's worst cost, US${PLAIN:.6f}, does not fit what is left of the cost cap of US${float(fractions.Fraction(PLAIN) - fractions.Fraction(1, 10**9))} (RA (c))"], None, 0, True),
+       ([(False, True)], None, 1, True),
+       ([(False, True), f"Stopped: the call's worst cost, US${NOTICED:.6f}, does not fit what is left of the cost cap of US${0.9 + NOTICED - 1e-9} (RA (c))"], None, 1, True),
+       ([(False, True)] * 6 + [f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${3 * ROOM} (RA (c))"], None, 6, True),
+       ([(False, True), (True, True), f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${0.99 + CLOSING - 1e-9} (RA (c))"], "cost", 2, True),
+       ([(True, True), f"Stopped: the call's worst cost, US${CLOSING:.6f}, does not fit what is left of the cost cap of US${up(NOTICED, 12)} (RA (c))"], "turns", 1, True)])
+check("the stop takes each bound BOUND_ROOM above its float, so a bound that float rounding put below the exact cost never"
+      " lets a call through: 5 output tokens at US$0.000001, US$0.000005 exactly, are 4.9999999999999996e-06 as floats, and"
+      " do not fit a cap of US$0.000005; with the room in the cap, they do (#5652 N1 of GPT-6.1 Terra)",
+      [5 * 1e-6 < 5e-6, review.fits(fractions.Fraction(0), fractions.Fraction(5, 10**6), 5 * 1e-6),
+       review.fits(fractions.Fraction(0), fractions.Fraction(5, 10**6) * (1 + 2 * review.BOUND_ROOM), 5 * 1e-6)],
+      [True, False, True])
+R1 = 1 + review.BOUND_ROOM
+def checked_room():
+    """check after one call of unknown cost: with room and exactly, the bound with the room; with room and no exactly, the
+    least float at or above that, above the float of the bound alone; with no room, the bound (#5654 A4 of Gemini 4 Neon)."""
+    run = review.RunCheck(20.0, 45, DEAR, body_for); run.start_turn(0, tools=True)
+    attempts = []
+    run(attempts); attempts.append({"cost": None, "output": 10, "reasoning": 0})
+    return (run.check(attempts, exactly=True, room=True) == fractions.Fraction(PLAIN) * R1,
+            run.check(attempts, room=True) == review.at_least(fractions.Fraction(PLAIN) * R1) > PLAIN,
+            run.check(attempts) == PLAIN)
+# a cap between the bound of one call plus another's with the room, and both with the room: the second call fits only
+# when the first, whose cost is unknown, is counted with no room
+ROOM_GAP = float(fractions.Fraction(PLAIN) * (4 + 3 * review.BOUND_ROOM) / 2)
+check("the stop counts an earlier attempt whose cost is unknown with the room it was let through with, so the float's"
+      " rounding of its bound never lets a later call through that the exact costs would not fit; spent_exactly counts"
+      " the room only when asked (#5652 A6 of GPT-6.1 Terra), and RunCheck.check counts it when asked, with exactly or"
+      " not (#5654 A4 of Gemini 4 Neon)",
+      [fractions.Fraction(PLAIN) * (1 + R1) <= review.said_exactly(ROOM_GAP) < fractions.Fraction(PLAIN) * 2 * R1,
+       drive([TURN, one(None), one(None)], budget=ROOM_GAP),
+       review.spent_exactly([{"cost": None}, {"cost": 0.25}], [0.5, 1.0], room=True) == fractions.Fraction(1, 2) * R1 + fractions.Fraction(1, 4),
+       review.spent_exactly([{"cost": None}], [0.5]) == fractions.Fraction(1, 2),
+       review.spent_exactly([{"cost": None, "cost_seen": 0.75}], [0.5], room=True) == fractions.Fraction(3, 4),
+       checked_room()],
+      [True, ([(False, True), f"Stopped: the call's worst cost, US${PLAIN:.6f}, does not fit what is left of the cost cap of US${ROOM_GAP} (RA (c))"], None),
+       True, True, True, (True, True, True)])
+def past_cap_of(costs, budget):
+    """past_cap of a run with one turn of one call per cost, each with its cost as the reply said it."""
+    run = review.RunCheck(budget, 45, DEAR, body_for); run.start_turn(0, tools=True)
+    attempts = []
+    for c in costs:
+        run(attempts); attempts.append({"cost": c, "output": 10, "reasoning": 0})
+    return run.past_cap(attempts)
+check("past_cap says when what the run spent is past its cost cap, or not a finite number, also after its last call: a"
+      " reply that cost more than its call could at the prices published takes the spending past the cap (#5652 N3 of"
+      " GPT-6.1 Terra)",
+      [past_cap_of([0.0], ROOM), past_cap_of([1.0], ROOM), past_cap_of([ROOM], ROOM), past_cap_of([float("nan")], ROOM),
+       past_cap_of([float("-inf")], ROOM)],
+      [False, True, False, True, True])
+# caps inside the room's window: a share of the room above the spending with no room, below the spending with the room
+AT_85 = float(fractions.Fraction(PLAIN) * (1 + review.BOUND_ROOM / 2) / review.said_exactly(review.NOTICE_SHARE))
+AT_CAP = float(fractions.Fraction(PLAIN) * (1 + review.BOUND_ROOM / 2) + fractions.Fraction(1, 2))
+check("the room counts only where the stop reads the spending: the limit notice goes when the spending with no room has"
+      " passed 85% of the cap, so the next call goes with no notice and is stopped at its own bound; and past_cap says the"
+      " cap was passed only when the spending with no room passed it (#5652 N7 and N8 of GPT-6.1 Terra)",
+      [fractions.Fraction(PLAIN) <= review.said_exactly(review.NOTICE_SHARE) * review.said_exactly(AT_85) < fractions.Fraction(PLAIN) * R1,
+       drive([TURN, one(None), one()], budget=AT_85),
+       fractions.Fraction(PLAIN) + fractions.Fraction(1, 2) <= review.said_exactly(AT_CAP) < fractions.Fraction(PLAIN) * R1 + fractions.Fraction(1, 2),
+       past_cap_of([None, 0.5], AT_CAP)],
+      [True, ([(False, True), f"Stopped: the call's worst cost, US${PLAIN:.6f}, does not fit what is left of the cost cap of US${AT_85} (RA (c))"], None),
+       True, False])
+check("no call is sent when what the run spent is not a finite number: an infinite spending, either way, or a NaN one"
+      " stops the run, never sends a call (RA (c), #5652 N1 of Gemini 4 Neon)",
+      [stopped_run([TURN, one(c), one()], budget=20.0)[0] for c in (float("inf"), float("-inf"), float("nan"))],
+      [[(False, True), f"Stopped: the call's worst cost, US${b:.6f}, does not fit what is left of the cost cap of US$20.0 (RA (c))"] for b in (NOTICED, PLAIN, PLAIN)])
+check("fits: calls fit only when the spending is a finite exact number, every bound is finite, and their exact sum, the"
+      " bounds with BOUND_ROOM, is not above the cap; a spending past every float with an infinite bound is refused, never an OverflowError (#5652 N2 of"
+      " Gemini 4 Neon)",
+      [review.fits(fractions.Fraction(1), fractions.Fraction(2), 0.5, 0.25), review.fits(fractions.Fraction(1), fractions.Fraction(2), 0.5, 0.75),
+       review.fits(fractions.Fraction(10**400), fractions.Fraction(10**401), math.inf), review.fits(fractions.Fraction(2 * 10**308), fractions.Fraction(10**401), 1.0, math.inf),
+       review.fits(fractions.Fraction(10**400), fractions.Fraction(10**401), 1.0), review.fits(fractions.Fraction(1), fractions.Fraction(2), math.nan),
+       review.fits(-math.inf, fractions.Fraction(2), 0.5), review.fits(math.inf, fractions.Fraction(2), 0.5), review.fits(math.nan, fractions.Fraction(2), 0.5),
+       review.fits(fractions.Fraction(0), fractions.Fraction(0))],
+      [True, False, False, False, True, False, False, False, False, True])
 check("after the limit notice, one turn more may come, with no tools, for a reply to the notice that still called a tool;"
       " a turn with tools after the notice, or a second turn more, is refused (RA (c))",
       [drive([TURN, one(), TURN, one(), ("turn", 0, False), one(), ("turn", 0, False)], max_turns=2),
@@ -3546,7 +3660,7 @@ check("after the call with the limit notice, a new attempt of it is refused (Sto
       " cap or by the cost cap, and so is a new attempt of the one turn more with no tools: after the notice at most two"
       " calls go (RA (c), #5621 N1 of GPT-6.1 Terra)",
       [drive([TURN, one(None, None, None), one()], max_turns=1),
-       drive([TURN, one(None, None, None), one(None, None, None), one()], budget=BOUND),
+       drive([TURN, one(0.9), one(None, None, None), one()], budget=1.0),
        drive([TURN, one(), ("turn", 0, False), one(None, None, None), one()], max_turns=1)],
       [([(True, True), STOP_AFTER], "turns"), ([(False, True), (True, True), STOP_AFTER], "cost"),
        ([(True, True), (True, False), STOP_AFTER], "turns")])
@@ -4737,7 +4851,7 @@ check("an attempt whose cost is unknown counts at the most its call could cost, 
       " notice; a cost said that is no number, or less, leaves the bound (#5629 achado of GPT-6.1 Terra)",
       [spent_or_error([{"cost": None, "cost_seen": c}], [1.0]) for c in (5.0, 0.5, True, "9", None)]
       + [spent_or_error([{"cost": 0.25, "cost_seen": 9.0}], [1.0]), said_cost(5.0)[1:], said_cost(0.000001)[1:],
-         drive([TURN, ("call", None, 10, 0, 2 * BOUND), one()], budget=1.5 * BOUND)],
+         drive([TURN, ("call", None, 10, 0, 0.9), one()], budget=1.0)],
       [5.0, 1.0, 1.0, 1.0, 1.0, 0.25, (5.0, BODY_MOST), (BODY_MOST, BODY_MOST), ([(False, True), (True, True)], "cost")])
 check("a cost said as a whole number too large for a float is summed exactly, and the spending past the largest float is"
       " infinite, so it never raises: two said 10**308 and a known one, one said 10**400, and one said -10**400, which"

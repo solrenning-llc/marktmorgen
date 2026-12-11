@@ -19,6 +19,7 @@ import { ORDERS_INCLUDED } from "@/lib/order-rules";
 import { NOTE_MARK_SECONDS } from "@/lib/purchase-email";
 import type { Store } from "@/lib/store";
 import * as registry from "./plan-cost-registry";
+import { FAMILIES } from "./store-data-registry";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -58,7 +59,8 @@ async function main(): Promise<void> {
   console.log(`  at that worst: ${sent} commands and ${read} bytes read back, against ${String(commands)} and ${String(bytes)}`);
   is("it is the worst: every course read, noted, and the kept answer let go", sent, 2 * MAX_DELIVERED + 1);
   is("with the note mark's GET and SET around it (lib/purchase-email.ts), the line's commands", commands, sent + 2);
-  is("the mark is priced for as long as it is kept", Number((registry as Record<string, unknown>).ORDER_BOUGHT_AGAIN_MARK_SECONDS) >= NOTE_MARK_SECONDS, true);
+  const markPart = (FAMILIES["nl:confirm:@lib/purchase-email.ts"]?.parts ?? []).find((p) => "per" in p && /noteMarkKey/.test(p.what));
+  is("the mark is priced, with the data room, for as long as it is kept", markPart && "per" in markPart ? markPart.days * 86_400 >= NOTE_MARK_SECONDS : false, true);
   is("ORDER_BOUGHT_AGAIN_COMMANDS covers every command it sends", typeof commands === "number" && sent <= commands, true);
   is("ORDER_BOUGHT_AGAIN_BYTES covers every row it reads back", typeof bytes === "number" && read <= bytes, true);
 

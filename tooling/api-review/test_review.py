@@ -5844,6 +5844,20 @@ SPACED = "===== REVISÃO COMPLETA =====\n \n    indented a  \n\n  b\t\n\t\n=====
 check("a notice loses only the blank lines before and after it, empty or of spaces and tabs only: its other lines keep"
       " their spaces and tabs, at the start and at the end, the blank lines between them included (#5691 A1 of GPT-6.1"
       " Terra)", [review.limit_notice(SPACED, False), review.limit_notice(SPACED, True)], ["    indented a  \n\n  b\t", "\tc"])
+def notice_or_refusal(doc, conference):
+    try: return review.limit_notice(doc, conference)
+    except review.RequestError as e: return str(e)
+OTHER_SPACE = ("\r", "\x0b", "\x0c", "\xa0", "\u2028", "\u3000")   # white space for str.strip(), not a space or a tab
+check("a line with white space other than spaces and tabs is text, not a blank line: kept around a notice and as a whole"
+      " notice, and refused before the first header (#5691 A8 of GPT-6.1 Terra)",
+      [[notice_or_refusal(f"===== REVISÃO COMPLETA =====\n{w}\nx\n{w}\n===== CONFERÊNCIA =====\n{w}\n", c)
+        for c in (False, True)] + [notice_refused(f"{w}\n" + NOTICES)] for w in OTHER_SPACE],
+      [[f"{w}\nx\n{w}", w, "the limit notices are not the two blocks, in order"] for w in OTHER_SPACE])
+MANY = "===== REVISÃO COMPLETA =====\n" + "\n" * 400000 + "x\n" + "\n" * 400000 + "===== CONFERÊNCIA =====\nc\n"
+started = time.monotonic(); many = review.limit_notice(MANY, False)
+check("the blank lines around a notice are dropped in time linear in their number: 400,000 before it and as many after"
+      " it take well under 3 seconds (#5691 A7 of GPT-6.1 Terra: a line taken from the front each time took seconds)",
+      (many, time.monotonic() - started < 3), ("x", True))
 check("a line that only ends as a header does, or only starts as one does, is text of its block, not a header",
       [review.limit_notice(INSIDE, False), review.limit_notice(INSIDE, True)], ["a ===== CONFERÊNCIA =====", "===== x\nb ====="])
 NOT_TWO, EMPTY = "the limit notices are not the two blocks, in order", "a limit notice is empty"

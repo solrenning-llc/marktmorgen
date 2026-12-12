@@ -17,7 +17,9 @@ the most its call could cost, or at the cost its reply said when that is more (#
 its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6);
 fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of; tool_decls gives the
 model the read tools, answer_call answers each call of them and answer_calls a round of calls; links_step gives the
-command that checks the links of the copy a test is to run in, the first of a test run (RA (e)). The run of
+command that checks the links of the copy a test is to run in, and test_steps the commands of one test file's run,
+that check first and then the file's own, chosen by the file's name, a .ts file's by a launcher that node reads as
+text (RUN_ONE) (RA (e)). The run of
 one reviewer (its loop of turns, the sending of the limit notice and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
@@ -3229,6 +3231,141 @@ def links_step(packages=None):
     if not (isinstance(packages, str) and packages.startswith("/") and "\0" not in packages):
         raise ValueError("packages is the absolute path of the installed packages' directory, or None")
     return ["python3", "-I", "-c", LINKS_TEXT, packages]
+
+
+# The command a test run uses, chosen by the file's name, never one the model writes (RA (e)).
+SAFE_PATH = re.compile(r"[A-Za-z0-9_.\-/]+")     # a path a test run is given: relative to its copy
+SAFE_ARG = re.compile(r"[A-Za-z0-9_.\-/=:,@+]+")   # an argument passed to the test file
+# The most characters of a path or of an argument, and the most arguments. The system starts no command with an
+# argument of 131,072 bytes or more, or with arguments and environment over what it gives them, which is never under
+# 131,072 bytes in all; a path and 32 arguments at these lengths, with the launcher's text, take less than a third of
+# that (#5687 A2 of GPT-6.1 Terra: an argument of 131,072 characters was accepted, and its command could not be
+# started).
+ARG_CHARS, ARGS_MOST = 1024, 32
+# The launcher of a .ts file. node reads it as the text of its --eval option, so no file is written for it: a file of
+# the commit is never replaced by it, in the copy or out of it (#5672 A2 of GPT-6.1 Terra). With the copy as the working
+# directory, it bundles one file with esbuild into a directory of its own, made by mkdtemp beside the copy (in the
+# copy's parent directory, where the measured program kept its bundle) and removed at the end: no place with a fixed
+# name is written, two runs never share a bundle (#5672 A1), and the launcher writes nothing into the copy, wherever
+# the temporary directory is, the copy itself included (RA (e); #5672 A5), so a test finds nothing generated in the
+# tree it examines. It runs the bundle with node and ends by its exit code, never by process.exit(), which can
+# deadlock in Node 24 (tests/check.ts; #5672 A4). Its arguments: "test" and a name in tests/ (bundled as CommonJS with
+# tests/test-config.mjs's aliases and run in its test environment, as tests/run.mjs runs one file), or "esm" or "cjs"
+# and a path (bundled in that format, run in the environment as it is, esbuild's warnings shown, where CI's runner
+# shows only its errors); what follows goes to the bundle. An ESM bundle, and no other, is given what an older
+# (CommonJS) module bundled in it expects and an ESM file has not, as node gives it: esbuild leaves to run time each
+# require() of such a module that names a part of node, or a name it cannot read, and its __filename and __dirname,
+# so a file that imports one ended with "Dynamic require of ... is not supported", and then with "__dirname is not
+# defined"; with an await at its top, it cannot be bundled as CommonJS either (#5687 A1 of GPT-6.1 Terra).
+# - require: esbuild puts in the bundle (inject), before the file's own code, a small module of the run's own directory
+#   that sets globalThis.require to a require that asks from the place of the file run. esbuild bundles it as a module
+#   of its own, so no name a file declares, process or globalThis included, meets it (#5687 N3), and it is in the
+#   bundle only, not in node's options, so a process the file starts with fork() has no require, as in node (#5687 A8
+#   of GPT-6.1 Terra: --import was passed on to it). A name esbuild cannot read is asked from the place of the file
+#   run, not of the module that asks: a relative one, written in a module of another directory, is not found. Since it
+#   is global, an ESM file sees it too, where node gives an ESM file no require: esbuild's own code reaches it only so.
+# - __filename and __dirname: a first bundling, with the same options and output file and written nowhere, tells which
+#   modules esbuild reads as CommonJS; it shows esbuild's warnings and errors, and a failure of it ends the run (#5687
+#   A7 of GPT-6.1 Terra: with no output file, a file that imports a stylesheet failed it, and the failure was
+#   ignored). In the bundle, each of those modules is wrapped, as node wraps one, in a function that gives it its own
+#   path and directory, the exports and module it is given, as names of its own, so a var exports or var module keeps
+#   them (#5687 A5 of Gemini 4 Neon), and the this and the arguments it had; so a name the module declares is its own,
+#   and an ESM module, which has neither name in node, still has neither (#5687 N2: a define gave them to every module).
+#   A module of TypeScript, and one that also has an import of its own at its top (#5687 A6 of Gemini 4 Neon: it could
+#   not be put in a function), is first made CommonJS by esbuild alone, by its tsconfig, since import, export = and
+#   import = require() are read only at the top. The import esbuild adds to every module for the injected require is
+#   not one of its own, and the other modules go into the function as they are.
+RUN_ONE_TEXT = r"""import { build } from "esbuild";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+const [kind, file, ...rest] = process.argv.slice(1);
+const root = process.cwd(), here = join(root, "tests");
+let options = { entryPoints: [join(root, file)], format: kind, logLevel: "warning" }, env = process.env;
+if (kind === "test") {
+  const { testAliases, testEnvironment } = await import(pathToFileURL(join(here, "test-config.mjs")).href);
+  options = { entryPoints: [join(here, file)], format: "cjs", logLevel: "error", alias: testAliases(file, root, here) };
+  env = testEnvironment(process.env);
+}
+const wrapped = (cjs) => ({ name: "commonjs-names", setup(b) {
+  b.onLoad({ filter: /.*/, namespace: "file" }, async ({ path }) => {
+    const importing = cjs.get(path);
+    if (importing === undefined) return undefined;
+    let text = readFileSync(path, "utf8");
+    if (importing || /^\.[cm]?tsx?$/.test(extname(path))) {
+      const alone = await build({ entryPoints: [path], write: false, format: "cjs", platform: "node", logLevel: "silent" });
+      text = alone.outputFiles[0].text;
+    }
+    const bang = text.startsWith("#!") ? text.slice(0, text.indexOf("\n") + 1 || text.length) : "";
+    return { loader: extname(path) === ".jsx" ? "jsx" : "js", resolveDir: dirname(path), contents: bang
+      + "(function (__filename, __dirname) { return function (exports, module) {" + text.slice(bang.length) + "\n}; })("
+      + JSON.stringify(path) + ", " + JSON.stringify(dirname(path)) + ").call(this, exports, module);\n" };
+  });
+} });
+const out = mkdtempSync(join(dirname(root), "run-one-"));
+try {
+  const bundle = join(out, options.format === "esm" ? "bundle.mjs" : "bundle.cjs");
+  if (kind === "esm") {
+    const boot = join(out, "require.mjs"), from = JSON.stringify(pathToFileURL(join(root, file)).href);
+    writeFileSync(boot, `import { createRequire } from "node:module";\nglobalThis.require = createRequire(${from});\n`);
+    options.inject = [boot];
+    const seen = await build({ ...options, bundle: true, platform: "node", outfile: bundle, write: false, metafile: true });
+    const cjs = Object.entries(seen.metafile.inputs).filter(([, input]) => input.format === "cjs");
+    const own = (input) => input.imports.some((i) => i.kind === "import-statement" && i.path !== boot);
+    options = { ...options, logLevel: "error", plugins: [wrapped(new Map(cjs.map(([name, input]) => [resolve(root, name), own(input)])))] };
+  }
+  await build({ ...options, bundle: true, platform: "node", outfile: bundle });
+  process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: "inherit", env }).status ?? 1;
+} finally {
+  rmSync(out, { recursive: true, force: true });
+}
+setTimeout(() => process.exit(process.exitCode), 5_000).unref();
+"""
+RUN_ONE = ["node", "--input-type=module", "--eval", RUN_ONE_TEXT, "--"]   # the launcher's command; its arguments follow
+
+
+def checked_path(path):
+    """A path a test run is given, as it is, when it is written as a place inside its copy: letters, digits, _ . - and
+    /, not starting with - (a command would read it as an option), with no empty part (so not starting or ending with
+    /, and with no //), no . part and no .. part, so a file has one spelling only (./tests/a.test.ts or
+    tests//a.test.ts would not be read as the tests/<name>.test.ts it names), with no .git or node_modules part, and
+    of ARG_CHARS characters at most; anything else raises ValueError. Only the text is read here: that no link of the
+    copy leads out of it is checked in the copy itself, by the first command test_steps gives (links_step; #5672 A3 of
+    GPT-6.1 Terra)."""
+    parts = path.split("/") if isinstance(path, str) else []
+    if not (isinstance(path, str) and SAFE_PATH.fullmatch(path) and not path.startswith("-")
+            and not {"", ".", "..", ".git", "node_modules"} & set(parts) and len(path) <= ARG_CHARS):
+        raise ValueError("a path is relative to the copy, of letters, digits, _ . - and / only, not starting with -,"
+                         f" with no empty, . or .. part, not in .git or node_modules and of {ARG_CHARS} characters at"
+                         " most, not " + json.dumps(str(path))[:200])
+    return path
+
+
+def test_steps(path, args=(), module="esm", packages=None):
+    """The commands that run one test file with its copy as the working directory, in order, each a list of arguments:
+    the caller runs each after the one before ended, and none after one that ended with a code other than 0. The first
+    is always the check of the copy's links (links_step, with packages, the directory of the installed packages the
+    copy's node_modules may lead to), which ends with an error when a link of the copy leads out of it. The second runs
+    the file, chosen by the file's name: a tests/<name>.test.ts runs as the repository's runner runs one file in CI, by
+    the launcher (RUN_ONE) with "test"; another .ts by the launcher with module, "esm" or "cjs", the format it is
+    bundled in; a .mjs, .js or .cjs runs with node; a .py with python3, as CI runs scripts/test_*.py. args, ARGS_MOST
+    texts of SAFE_ARG at most, each of ARG_CHARS characters at most, follow the file: the system starts a command of
+    that size, when the environment the caller gives it leaves the room (#5687 A2 of GPT-6.1 Terra). The launcher
+    writes no file into the copy or to a place with a fixed name: its bundle is in a directory of its own beside the
+    copy, in the copy's parent directory, which the caller keeps for the run alone, inside the run's limits, and
+    removes with it. Anything else raises ValueError."""
+    path, first = checked_path(path), links_step(packages)
+    if not (isinstance(args, (list, tuple)) and len(args) <= ARGS_MOST
+            and all(isinstance(a, str) and SAFE_ARG.fullmatch(a) and len(a) <= ARG_CHARS for a in args)):
+        raise ValueError("args are texts of letters, digits and _ . - / = : , @ + only,"
+                         f" {ARGS_MOST} at most, each of {ARG_CHARS} characters at most")
+    if module not in ("esm", "cjs"): raise ValueError("module is esm or cjs")
+    if re.fullmatch(r"tests/[^/]+\.test\.ts", path): return [first, [*RUN_ONE, "test", path.split("/", 1)[1], *args]]
+    if path.endswith(".ts"): return [first, [*RUN_ONE, module, path, *args]]
+    if re.search(r"\.(mjs|js|cjs)$", path): return [first, ["node", path, *args]]
+    if path.endswith(".py"): return [first, ["python3", path, *args]]
+    raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

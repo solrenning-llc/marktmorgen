@@ -5851,11 +5851,14 @@ check("the limit notice of a complete review and the one of a conference are the
        notice_or_refusal("\n\n" + NOTICES + "\n\n", True) == NOTICE_READ[1], NOTICE_READ[0] != NOTICE_READ[1],
        [n.startswith("Você atingiu o limite de leitura desta " + w) for n, w in zip(NOTICE_READ, ("revisão.", "conferência."))]),
       (["===== REVISÃO COMPLETA =====", "===== CONFERÊNCIA ====="], NOTICE_READ, True, True, [True, True]))
+def edge_lines(doc): return sum(line in (" \t", "\t", "  ") for line in doc.split("\n"))
+# EDGED has 5 such lines more than the real file, whatever lines of its own it has: 2 after each header and 1 at the
+# end (#5693 A4 of GPT-6.1 Terra: a count of the whole file also counted such lines of the file's own text)
 EDGED = re.sub(r"(?m)^(===== .+ =====)$", "\\1\n \t\n\t", NOTICES.rstrip("\n")) + "\n  \n"   # blank lines of spaces and tabs at the edges
 check("a notices file with lines of spaces and tabs at the edges of its blocks gives the same two notices, by the code"
       " and by the reading of the test (#5693 A2 of GPT-6.1 Terra: the test's reading kept them)",
-      ([notice_or_refusal(EDGED, False), notice_or_refusal(EDGED, True)], read_another_way(EDGED), EDGED.count(" \t\n\t\n")),
-      (NOTICE_READ, NOTICE_READ, 2))
+      ([notice_or_refusal(EDGED, False), notice_or_refusal(EDGED, True)], read_another_way(EDGED), edge_lines(EDGED) - edge_lines(NOTICES)),
+      (NOTICE_READ, NOTICE_READ, 5))
 INSIDE = "===== REVISÃO COMPLETA =====\na ===== CONFERÊNCIA =====\n===== CONFERÊNCIA =====\n===== x\nb =====\n"
 SPACED = "===== REVISÃO COMPLETA =====\n \n    indented a  \n\n  b\t\n\t\n===== CONFERÊNCIA =====\n\n\tc\n \n"
 check("a notice loses only the blank lines before and after it, empty or of spaces and tabs only: its other lines keep"

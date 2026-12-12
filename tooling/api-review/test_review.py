@@ -1366,7 +1366,7 @@ check("the read-only texts of RA (c) are filled without test runs, and neither t
 quoted = "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\nmais texto, cortado"
 conf_ok = f"{review.first_line(5600, H40)}\n{IC}VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
 check("a review that counted is read by its closing lines and never ends in CONFERIR; the reason a run did not count is one line (#5569 A2, GPT-6.1 Terra 2, Gemini 4 Neon 2)",
-      (bad(lambda: review.review_block("completa", H40, "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0\n", 5600)),
+      (bad(lambda: review.review_block("completa", H40, IR + "VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0\n", 5600)),
        bad(lambda: review.review_block("completa", H40, quoted, 5600)), bad(lambda: review.review_block("conferencia", H40, "x\nVEREDITO: CHANGES\n", 5600)),
        bad(lambda: review.review_block("conferencia", H40, conf_ok.replace(H40, F40), 5600)), review.review_block("conferencia", H40, conf_ok, 5600).endswith(conf_ok),
        review.review_block("completa", H40, "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0\n", 5600, why="terminou em CONFERIR").count("Esta execução não contou: terminou em CONFERIR."),
@@ -1414,15 +1414,18 @@ check("the form of a complete review",
       ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad", "items", "items"])
 CLOSE_R = "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
 check("a complete review is in form only with the items 1 to 4 the request asks for before its closing lines, each at the"
-      " start of a line, in order, after blanks and at most the ** of bold or the #s of a heading: its closing lines"
-      " alone, after blank lines, after a sentence, after some of the items or after the items out of order are out of"
-      " form, and so is an item whose number goes on as a decimal (#5697 A1 of GPT-6.1 Terra, in the review and in both"
-      " conferences)",
+      " very start of a line, in order, after at most the ** of bold or the #s of a heading, item 1 titled Veredito and"
+      " item 3 PREEXISTENTES or nenhum: its closing lines alone, after blank lines, after a sentence, after some of the"
+      " items, after the items out of order, indented, with no titles, with an item numbered as a decimal, or with a"
+      " list of findings numbered 3 and 4 in item 2 and no item 3, are out of form (#5697 A1, #5698 A1 of GPT-6.1 Terra)",
       [review.full_check(x)[0] for x in (CLOSE_R, "\t\n" + CLOSE_R, "Segue o fecho.\n" + CLOSE_R, "1. Veredito: READY\n" + CLOSE_R,
-                                         "1. a\n2. b\n4. d\n3. c\n" + CLOSE_R, "1. a\n2. b\n3. c\n4.5 d\n" + CLOSE_R,
-                                         IR + CLOSE_R, "**1. a**\n## 2. b\n  3. c\n\t4. d\n" + CLOSE_R,
-                                         "texto\n1. a\nmais\n2. b\n3. c\n4. d\nfim\n" + CLOSE_R)],
-      ["items"] * 6 + ["ok"] * 3)
+                                         "1. Veredito\n2. b\n4. d\n3. nenhum\n" + CLOSE_R, "1. Veredito\n2. b\n3. nenhum\n4.5 d\n" + CLOSE_R,
+                                         "  1. Veredito\n  2. b\n  3. nenhum\n  4. d\n" + CLOSE_R, "1. a\n2. b\n3. c\n4. d\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n" + CLOSE_R,
+                                         IR + CLOSE_R, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nenhum.\n4. d\n" + CLOSE_R,
+                                         "texto\n1. Veredito\nmais\n2. MÉDIO — a.ts:1\n3. Problemas PREEXISTENTES\n4. d\nfim\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n3. nenhum\n4. Testes\n" + CLOSE_R)],
+      ["items"] * 9 + ["ok"] * 4)
 CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
 check("a conference is in form only with the items 1 to 4 the request asks for between its first line and its closing"
       " lines, each at the start of a line, in order: its first line and closing lines alone, or with a sentence or some"
@@ -1430,6 +1433,19 @@ check("a conference is in form only with the items 1 to 4 the request asks for b
       ([review.conf_check(x, first)[0] for x in (f"{first}\n{CLOSE_C}", f"{first}\nSegue o fecho.\n{CLOSE_C}",
                                                   f"{first}\n1. Parte A: nenhum\n2. Parte B: nenhum\n{CLOSE_C}", f"{first}\n{IC}{CLOSE_C}")],
        "faltam os itens 1 a 4" in review.again("items", first)), (["items", "items", "items", "ok"], True))
+NESTED = "1. Parte A:\n   1. A1 CORRIGIDO\n   2. A2 CORRIGIDO\n   3. A3 CORRIGIDO\n   4. A4 CORRIGIDO\n"
+check("a conference's items are at the very start of their lines, with their titles (Parte A, Parte B, FORA DA CORREÇÃO):"
+      " a Part A holding a list of four, indented or not, is not taken for the four items, and an item 4 of any title"
+      " follows (#5698 A1 of GPT-6.1 Terra)",
+      [review.conf_check(x, first)[0] for x in (f"{first}\n{NESTED}{CLOSE_C}", f"{first}\n{NESTED.replace('   ', '')}{CLOSE_C}",
+                                                  f"{first}\n{NESTED}2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Não é defeito: x\n{CLOSE_C}",
+                                                  f"{first}\n**1. Parte A**\n# 2. Parte B\n3. **FORA DA CORREÇÃO:** nada\n4. Testes\n{CLOSE_C}")],
+      ["items", "items", "ok", "ok"])
+check("a conference pasted from outside the API keeps the form of DC (g) with no items asked, and one by API needs them"
+      " (#5698 A4 of GPT-6.1 Terra)",
+      (review.review_block("conferencia", H40, conf_ok.replace(IC, "Parte A: x\n"), 5600, by_api=False).endswith(conf_ok.replace(IC, "Parte A: x\n")),
+       bad(lambda: review.review_block("conferencia", H40, conf_ok.replace(IC, "Parte A: x\n"), 5600))),
+      (True, "a conference that counted is in the form of DC (g), for this PR and head"))
 check("an answer out of form is asked again, whole, from the first line", review.again("bad", first).endswith("Só a resposta que você enviar agora será lida.") and f'"{first}"' in review.again("bad", first), True)
 
 # 4. The call to the API and its streamed reply, against fake replies: no network, no cost.
@@ -6030,16 +6046,18 @@ def loop(replies, conference=False, budget=20.0, max_turns=45, model="m", first_
     the carried tokens each turn started with, messages as they are, the run's RunCheck with the attempts, and kept."""
     dearest = dict(DEAR, model=model)
     bodies, carried, messages, attempts, kept = [], [], [], [], {}
-    def call(next_body, attempts_, price):
+    def call(next_body, attempts_, price, keep):
         carried.append(kept["run"].carried)
         bodies.append(next_body(attempts_))
         text, calls, cost, finish, reasoning, output, ids, stop, boom, thinking = replies.pop(0)
         attempts_.append({"outcome": "reply", "cost": cost, "cost_seen": cost, "output": output, "reasoning": 0})
         if stop is not None: raise review.Stopped(stop)
         if boom is not None: raise boom
-        return {"text": text, "calls": [{"id": f"c{len(bodies)}{i}" if ids is None else ids[i], "name": n, "args": a}
-                                        for i, (n, a) in enumerate(calls)],
-                "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish}
+        reply = {"text": text, "calls": [{"id": f"c{len(bodies)}{i}" if ids is None else ids[i], "name": n, "args": a}
+                                         for i, (n, a) in enumerate(calls)],
+                 "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish}
+        keep(reply)
+        return reply
     try:
         got = review.run_turns("the request", review.Tools(LOOP), conference, model, KEPT, "high", 100, budget, max_turns, dearest,
                                None, review.limit_notice(NOTICES, conference), messages, attempts, first_line=first_line, call=call,
@@ -6172,8 +6190,14 @@ over_mid = loop([said(calls=[READ_A], output=101), said(FULL_DONE)])
 check("a reply that says it used more output tokens than its call's max_tokens stops the run as Overran, the last one"
       " too, and one with tool calls before they are answered; the reply is kept in messages, for the record (#5666 A1)",
       [(o[0]["ended"], o[0]["answer"], "more than the call's max_tokens 100" in o[0]["why"], o[1], len(o[2])) for o in (over_last, over_mid)],
-      [("stopped", "", True, [("user", "the request"), ("assistant", FULL_DONE)], 1),
+      [("stopped", FULL_DONE, True, [("user", "the request"), ("assistant", FULL_DONE)], 1),
        ("stopped", "", True, [("user", "the request"), ("assistant", "")], 1)])
+over_after = loop([said(HALF), said("a late answer", output=101)])
+over_quiet = loop([said(HALF), said("", calls=[READ_A], output=101)])
+check("a run stopped by a reply past its call's max_tokens gives that reply's text as its answer, also after a reply asked"
+      " for again, and the text asked for again when that reply has none (#5698 A2 of GPT-6.1 Terra)",
+      [(o[0]["ended"], o[0]["answer"], o[0]["asked"]) for o in (over_after, over_quiet)],
+      [("stopped", "a late answer", [HALF]), ("stopped", HALF, [HALF])])
 over_stop = loop([said(output=101, stop="an empty reply that ended for length")])
 plain_stop = loop([said(stop="an empty reply that ended for length")])
 check("a run that call_model stopped after an attempt past its call's max_tokens is told as Overran, and one stopped"
@@ -6260,11 +6284,11 @@ def cut_run(script, max_turns, cut=None):
     script, notice = list(script), review.limit_notice(NOTICES, False)
     counts = {"line": [0], "stage": [0], "write": [0], "tools": [0]}
     kind, at = cut or (None, 0)
-    messages, attempts, kept, recorded, returned = Cutting(at if kind == "write" else 0, counts["write"]), [], {}, [], []
+    messages, attempts, kept, recorded, returned, given = Cutting(at if kind == "write" else 0, counts["write"]), [], {}, [], [], []
     def stage():
         counts["stage"][0] += 1
         if kind == "stage" and counts["stage"][0] == at: raise KeyboardInterrupt()
-    def call(next_body, attempts_, price):
+    def call(next_body, attempts_, price, keep):
         while True:
             stage()
             body = next_body(attempts_)
@@ -6279,9 +6303,12 @@ def cut_run(script, max_turns, cut=None):
             text, calls, cost, finish, reasoning, output, ids, stop, boom, thinking = reply
             attempts_[-1] = {"outcome": "reply", "cost": cost, "cost_seen": cost, "output": output, "reasoning": 0}
             stage()
-            returned.append({"text": text, "calls": [{"id": f"c{len(recorded)}{i}", "name": n, "args": a} for i, (n, a) in enumerate(calls)],
-                             "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish})
-            return returned[-1]
+            given.append({"text": text, "calls": [{"id": f"c{len(recorded)}{i}", "name": n, "args": a} for i, (n, a) in enumerate(calls)],
+                          "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish})
+            keep(given[-1])
+            stage()   # after the reply is kept and before it is returned (#5698 A3 of GPT-6.1 Terra)
+            returned.append(given[-1])
+            return given[-1]
     def local(frame, event, arg):
         if event == "line" and (frame.f_code, frame.f_lasti) not in NO_PENDING:
             counts["line"][0] += 1
@@ -6308,7 +6335,9 @@ def cut_run(script, max_turns, cut=None):
         ("every body with an attempt is the start of messages", all(body["messages"] == messages[:len(body["messages"])] for body in recorded)),
         ("an attempt for each body recorded", len(attempts) == len(recorded)),
         ("kept has the RunCheck once a call was made", not recorded or isinstance(kept.get("run"), review.RunCheck)),
-        ("kept has every reply call returned", len(kept.get("replies", [])) == len(returned) and all(a is b for a, b in zip(kept.get("replies", []), returned))),
+        ("kept has every reply call returned, and only the replies call gave keep",
+         len(kept.get("replies", [])) == len(given) and all(a is b for a, b in zip(kept.get("replies", []), given))
+         and all(a is b for a, b in zip(given, returned)) and len(given) - len(returned) in (0, 1)),
     ) if not ok]
     return broke, ended, {k: v[0] for k, v in counts.items()}
 # the run that sends the notice with a call's second attempt, has it answered by a tool call and takes one turn more;

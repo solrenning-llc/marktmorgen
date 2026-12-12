@@ -932,11 +932,16 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
                 "linha só com a palavra, os dois-pontos e o valor, e nada depois delas)",
          "first-line": "a primeira linha não é exatamente a linha pedida",
          "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)",
-         "items": "faltam os itens 1 a 4 antes do fecho, cada um no começo de uma linha e na ordem (1. Parte A, 2. Parte B, "
-                  "3. FORA DA CORREÇÃO e 4. os testes que você rodou)"}
-# An item of the answer at the start of its line: its number, 1 to 4, and a point, after blanks and, at most, the ** of
-# bold or the #s of a heading, as every answer received so far writes them (#5697 A1 of GPT-6.1 Terra)
-ITEM = re.compile(r"[ \t]*(?:\*\*|#{1,6}[ \t]*)?([1-4])\.(?![0-9])")
+         "items": "faltam os itens 1 a 4 antes do fecho, cada um no começo de uma linha e na ordem, como o pedido os descreve "
+                  "(1. Parte A, 2. Parte B, 3. FORA DA CORREÇÃO e o item 4)"}
+# An item of the answer at the very start of its line (no blank before it: an item of a list inside another item is
+# indented, #5698 A1 of GPT-6.1 Terra): at most the ** of bold or the #s of a heading, its number, 1 to 4, a point, and
+# its title, after any blanks and **
+ITEM = re.compile(r"(?:\*\*|#{1,6}[ \t]*)?([1-4])\.(?![0-9])[ \t*]*(.*)")
+# What the title of each item starts with, or holds (one of these words, casefolded), as the request names the item; None,
+# any title. A complete review's item 2 is often its first finding itself, and its item 3 "nenhum" when there is none.
+ITEM_TITLES = {False: (("veredito",), None, ("preexistente", "nenhum"), None),
+               True: (("parte a",), ("parte b",), ("fora da correção",), None)}
 
 
 class RequestError(ValueError):
@@ -1003,7 +1008,10 @@ def review_block(kind, head, text, pr, why=None, by_api=True):
     # never as a later review that moves the reviewed head (#5570 A1).
     need(not (kind == "focal" and by_api and why is None), "a focal review by API does not count (RA (a)): give why")
     if why is None and kind == "conferencia":
-        need(conf_check(text, first_line(pr, head))[0] == "ok", "a conference that counted is in the form of DC (g), for this PR and head")
+        # the items 1 to 4 are asked of a conference by API, not of one pasted from outside it, whose request may name its
+        # parts otherwise (#5698 A4 of GPT-6.1 Terra)
+        need(conf_check(text, first_line(pr, head))[0] in (("ok",) if by_api else ("ok", "items")),
+             "a conference that counted is in the form of DC (g), for this PR and head")
     mark = f" Esta execução não contou: {why}." if why else ""
     where = "" if by_api else ", fora da API"
     return f"{names[kind]} do PR #{pr}, feita por você no head {head}{where}.{mark} Como foi escrita:\n\n" + text
@@ -1051,14 +1059,22 @@ def lines_of(text):
     return (t[:-1] if t.endswith("\n") else t).split("\n")
 
 
-def has_items(rows):
-    """Whether rows hold the items 1 to 4 that the request asks the answer to write, each at the start of a line (ITEM),
-    in order, with any lines between them."""
-    want = 1
+def has_items(rows, conference):
+    """Whether rows hold the items 1 to 4 that the request asks the answer to write, each at the very start of a line
+    (ITEM), in order, with any lines between them, and each with the title the request gives it (ITEM_TITLES, for a
+    conference or a complete review): a title starts with one of its words, or holds one that is not "nenhum". So an
+    item of a list inside another item, indented or not, is not taken for the next item (#5698 A1 of GPT-6.1 Terra: a
+    Part A holding a list of four was taken for the four items). Every answer received in the measured runs so far, 306
+    complete reviews and 486 conferences, writes its items this way."""
+    want = 0
     for row in rows:
         m = ITEM.match(row)
-        if m and int(m.group(1)) == want: want += 1
-    return want > 4
+        if not m or int(m.group(1)) != want + 1: continue
+        words, title = ITEM_TITLES[conference][want], m.group(2).casefold()
+        if words is None or any(title.startswith(w) or (w != "nenhum" and w in title) for w in words):
+            want += 1
+            if want == 4: return True
+    return False
 
 
 def conf_check(text, first):
@@ -1073,7 +1089,7 @@ def conf_check(text, first):
     nums = [int(x.group(1)) for x in m[1:]]
     if (m[0].group(1) == "READY") != (sum(nums) == 0): return "incoherent", nums
     if rows[0] != first: return "first-line", nums
-    return ("ok" if has_items(rows[1:-5]) else "items"), nums
+    return ("ok" if has_items(rows[1:-5], True) else "items"), nums
 
 
 def full_check(text):
@@ -1087,7 +1103,7 @@ def full_check(text):
     if not all(m): return "bad", None, None
     v, a = m[0].group(1), int(m[1].group(1))
     if (v == "CHANGES") != (a >= 1): return "incoherent", v, a
-    return ("ok" if has_items(lines[:-3]) else "items"), v, a
+    return ("ok" if has_items(lines[:-3], False) else "items"), v, a
 
 
 def again(fmt, first):
@@ -2417,9 +2433,11 @@ def attempt_of(r, error, price=None):
             "output": output, "reasoning": reasoning}
 
 
-def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):
+def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None, keep=None):
     """One turn of a review: a body sent to the API (open_reply) and its reply read (parse_stream). Returns the reply, as
-    parse_stream gives it, once it brings text or a tool call.
+    parse_stream gives it, once it brings text or a tool call; keep, when given, gets it first, so a caller that keeps
+    the replies has each one returned, whatever comes between the return and the caller's next instruction (#5698 A3 of
+    GPT-6.1 Terra).
 
     Before each attempt, the first included, next_body(attempts) is asked for the body to send: it is the run's point of
     check, where the run (which gives it) checks its caps, its spending and its number of calls (RA (c)), may change the
@@ -2509,7 +2527,9 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         if left is not None: child_left(attempts, *left)
         outcome = attempts[-1]["outcome"]
         if isinstance(error, Permanent): raise Stopped(outcome)
-        if error is None and outcome == "reply": return r
+        if error is None and outcome == "reply":
+            if keep is not None: keep(r)
+            return r
         if error is None:
             if r["finish"] == "length": raise Stopped("an empty reply that ended for length")
             empties += 1
@@ -3208,7 +3228,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     of the same reply, is given one of its own (call_<turn>_<index>_<n>), so each result answers exactly one call.
 
     kept, when given (an empty dict), gets for the record what messages cannot hold: the run's RunCheck (run), before
-    the first call, and each reply as call returned it (replies), whole, with its text, its tool calls, its reasoning
+    the first call, and each reply as call gave it (replies), whole, with its text, its tool calls, its reasoning
     blocks and its reasoning as text (thinking), the calls of a reply that passed its call's max_tokens included, which
     are never answered.
 
@@ -3217,9 +3237,10 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     attempts is the start of messages, message for message, so messages holds all that was sent (its end may hold a
     reply and results that no call sent back yet); the limit notice is in messages exactly when the call that carries
     it has its attempt in attempts (call_model records the attempt before anything of it is sent, so a body that was
-    given and never recorded was never sent), and once only; and kept holds the RunCheck and every reply call returned
-    (each is put there in the statement that calls call; an interruption between two instructions of that one
-    statement, after call returned, can still leave that reply out, and its attempt is in attempts).
+    given and never recorded was never sent), and once only; and kept holds the RunCheck and every reply call returned:
+    call is given keep, kept's list of replies' append, and keeps each reply there before it returns it, so no
+    instruction of run_turns comes between a reply returned and the reply kept (#5698 A3 of GPT-6.1 Terra); a reply kept
+    may still not be returned, when an interruption comes inside call after keep.
 
     After each turn the run calls RunCheck.check, which checks that turn's attempts, the last one included, against
     its call's max_tokens: one that passed it stops the run (Overran) before its tool calls are answered, and a run
@@ -3245,8 +3266,9 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     notice went (RunCheck.notice) and the run's RunCheck (run), whose bounds and caps, one for each attempt, check and
     past_cap give the record what the run spent at the most and whether it passed its cost cap, as a dict. However the
     run ends, the result also gives the text of each reply asked for again (asked), out of form, in order, so no text the
-    reviewer wrote as its answer is left out of what the record shows; in a run stopped, the answer is the last of them,
-    or "" when none was (#5697 A2 of GPT-6.1 Terra). Any other error leaves run_turns as it was raised, and the caller
+    reviewer wrote as its answer is left out of what the record shows (#5697 A2 of GPT-6.1 Terra); in a run stopped, the
+    answer is the text of the last reply not sent back: the last asked for again or, after it, the one that passed its
+    call's max_tokens when it has text, or "" when there is none (#5698 A2 of GPT-6.1 Terra). Any other error leaves run_turns as it was raised, and the caller
     that gave kept has the RunCheck there."""
     need(not messages and not attempts, "a run starts with no messages and no attempts")
     need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
@@ -3284,6 +3306,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     messages.append({"role": "user", "content": first})
     carried, nudges, use_tools = 0, 0, True
     asked = []   # the text of each reply asked for again, in order: the run's result gives them all (#5697 A2)
+    unsent = ""   # the text of the last reply not sent back: asked for again, or past its call's max_tokens (#5698 A2)
 
     def reply_of(r, content):
         """A reply as it goes into messages: content and, when the reply sent any, its reasoning blocks."""
@@ -3297,18 +3320,20 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     try:
         while True:
             run.start_turn(carried, use_tools)
-            replies.append(call(next_body, attempts, price))   # one statement: a reply returned is a reply kept
-            r = replies[-1]
+            r = call(next_body, attempts, price, keep=replies.append)   # call keeps the reply before it returns it
             place()
             try: run.check(attempts)
             except Overran:
-                messages.append(reply_of(r, r["text"])); raise
+                messages.append(reply_of(r, r["text"]))
+                if r["text"]: unsent = r["text"]   # the answer of the run that stops here (#5698 A2 of GPT-6.1 Terra)
+                raise
             if run.notice is not None and not (use_tools and r["calls"]): return ended(r, run.notice)
             if not r["calls"]:
                 form = conf_check(r["text"], first_line)[0] if conference else full_check(r["text"])[0]
                 if form == "ok" or r["finish"] == "length" or nudges >= MAX_NUDGES: return ended(r, "natural")
                 nudges = nudges + 1
                 asked.append(r["text"])
+                unsent = r["text"]
                 messages.append(reply_of(r, r["text"]))
                 messages.append({"role": "user", "content": again(form, first_line) if conference else NUDGE})
                 if r["reasoning"]: carried += carried_most(r, max_tokens, price)   # its reasoning goes back too
@@ -3330,7 +3355,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         if isinstance(e, Stopped):
             try: run.check(attempts)
             except Overran as over: stop = over
-        return {"answer": asked[-1] if asked else "", "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
+        return {"answer": unsent, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
                 "asked": list(asked), "notice": run.notice, "run": run}
     finally:
         # the notice of a call that was recorded and then failed, whatever the error; an interruption that arrives

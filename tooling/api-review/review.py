@@ -939,13 +939,29 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
 # heading, its number, 1 to 4, a point, and its title, after any blanks, * and _. The blanks, the number and the title.
 ITEM = re.compile(r"( {0,3})(?:\*\*|__|#{1,6}[ \t]*)?([1-4])\.(?![0-9])[ \t*_]*(.*)")
 # The name each item's title is, as the request names the item (casefolded), followed only by blanks and then a mark
-# (:, ., a dash, a parenthesis, * _ or `) or the end of the line; None, any title. The request writes "2. Parte B:", so
-# a line that goes on with words, such as "2. Parte B não foi conferida" in a list inside Part A, is not item 2 (#5698
-# A1 of GPT-6.1 Terra), nor one that names the part further on. A complete review names only its item 1 (Veredito): its
-# items 2 to 4 are often a finding, a sentence or "Nada" (#5698 A7 of GPT-6.1 Terra: "3. Não houve problemas
-# anteriores." was out of form).
+# (:, ., a dash, a parenthesis, * _ or `) or the end of the line; None, a title read otherwise. The request writes
+# "2. Parte B:", so a line that goes on with words, such as "2. Parte B não foi conferida" in a list inside Part A, is
+# not item 2 (#5698 A1 of GPT-6.1 Terra), nor one that names the part further on.
 ITEM_NAMES = {False: ("veredito", None, None, None), True: ("parte a", "parte b", "fora da correção", None)}
 ITEM_AFTER_NAME = r"[ \t]*(?:[:.\-–—*_`(]|$)"
+# A complete review's items 2 to 4 have no fixed words: item 2 is often its first finding itself, item 3 a sentence or
+# "Nada" (#5698 A7 of GPT-6.1 Terra: "3. Não houve problemas anteriores." was out of form), item 4 what was checked or
+# the tests run. A finding written at the first level is not taken for them (#5699 B2 of GPT-6.1 Terra: "3. MÉDIO ..."
+# and "4. LEVE ..." were taken for items 3 and 4): item 3 is named PREEXISTENTE (or Problemas PREEXISTENTES), or says
+# there is nothing (NOTHING_TITLE) with no grade of a finding (SEVERITY) in its line; item 4 does not start with a grade.
+SEVERITY = r"(?:grave|alto|alta|m[ée]dio|m[ée]dia|leve|m[íi]nimo|m[íi]nima|nit)\b"
+PREEXISTING_TITLE = re.compile(r"(?:problemas?[ \t]+)?pr[ée]-?existentes?\b")
+NOTHING_TITLE = re.compile(r"(?:nenhum|nenhuma|nada|n[ãa]o[ \t]+h[áa]|n[ãa]o[ \t]+houve|n[ãa]o[ \t]+existem?|n[ãa]o[ \t]+encontrei|n[ãa]o[ \t]+foram|n[ãa]o[ \t]+foi|sem)\b")
+
+
+def item_titled(title, conference, index):
+    """Whether title (casefolded, its marks of bold and code before it taken out) is that of item index + 1 of a
+    conference or of a complete review, as ITEM_NAMES and, for a complete review's items 3 and 4, its own reading say."""
+    name = ITEM_NAMES[conference][index]
+    if name is not None: return re.match(re.escape(name) + ITEM_AFTER_NAME, title) is not None
+    if conference or index == 1: return True
+    if index == 2: return bool(PREEXISTING_TITLE.match(title)) or (bool(NOTHING_TITLE.match(title)) and not re.search(SEVERITY, title))
+    return re.match(r"[\[(]?" + SEVERITY, title) is None
 
 
 class RequestError(ValueError):
@@ -1065,18 +1081,16 @@ def lines_of(text):
 
 def has_items(rows, conference):
     """Whether rows hold the items 1 to 4 that the request asks the answer to write, in order, with any lines between
-    them, each a line of ITEM whose title is the name ITEM_NAMES gives it (for a conference or a complete review). A
+    them, each a line of ITEM whose title is that of the item (item_titled, for a conference or a complete review). A
     line with as many blanks before it as the column where the text of item 1 starts, or more, is of a list inside an
     item, as markdown reads it, and is not taken for an item (#5698 A1 of GPT-6.1 Terra: a list in Part A, indented by
-    three, was taken for the items). Of the 397 complete reviews and 530 conferences received until 12/12/2026, none has
+    three, was taken for the items). Of the 399 complete reviews and 530 conferences received until 12/12/2026, none has
     another form under this reading than under the one it replaced."""
     want, column = 0, None
     for row in rows:
         m = ITEM.match(row)
         if not m or (column is not None and len(m.group(1)) >= column): continue
-        name = ITEM_NAMES[conference][want]
-        if int(m.group(2)) != want + 1 or not (name is None or re.match(re.escape(name) + ITEM_AFTER_NAME, m.group(3).casefold().lstrip("*_` "))):
-            continue
+        if int(m.group(2)) != want + 1 or not item_titled(m.group(3).casefold().lstrip("*_` "), conference, want): continue
         if want == 0: column = len(m.group(1)) + 3   # "1. ": the text of item 1 starts after its number, point and blank
         want += 1
         if want == 4: return True
@@ -2441,9 +2455,11 @@ def attempt_of(r, error, price=None):
 
 def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None, keep=None):
     """One turn of a review: a body sent to the API (open_reply) and its reply read (parse_stream). Returns the reply, as
-    parse_stream gives it, once it brings text or a tool call; keep, when given, gets it first, so a caller that keeps
-    the replies has each one returned, whatever comes between the return and the caller's next instruction (#5698 A3 of
-    GPT-6.1 Terra).
+    parse_stream gives it, once it brings text or a tool call; keep, when given, gets it as soon as it is read and its
+    attempt recorded as a reply, before its child is ended, so a caller that keeps the replies has each one read,
+    whatever comes after: the end of its child (a child that cannot be ended, ChildLeft, or an interruption while it is
+    ended), the return, or the caller's next instruction (#5698 A3, #5699 B1 of GPT-6.1 Terra). An error raised by keep
+    leaves the call with the attempt's record as it is.
 
     Before each attempt, the first included, next_body(attempts) is asked for the body to send: it is the run's point of
     check, where the run (which gives it) checks its caps, its spending and its number of calls (RA (c)), may change the
@@ -2492,6 +2508,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         own = []   # the attempt's child, given by open_call as soon as it starts (#5610 A2)
         ending = []   # each failure to end that child within the call, as text (open_call)
         escaping, added = None, False   # an ordinary error the attempt did not expect, on its way out (#5645 LEVE 2)
+        read = False   # the attempt is in the record as a reply, which keep has had or is having
         try:
             attempts.append({"outcome": "interrupted", "status": None, "gen": None, "cost": None, "cost_seen": None,
                              "served": None, "provider": None, "finish": None, "reached": True, "output": None, "reasoning": None})
@@ -2499,12 +2516,17 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own, ending_failures=ending))
             except (Permanent, Transient, TimeoutError) as e: error = e
             attempts[-1] = attempt_of(r, error, price)
+            read = error is None and attempts[-1]["outcome"] == "reply"
+            # keep has the reply as soon as it is read and recorded, before its child is ended, so it is kept on every
+            # way out of the call, a child that cannot be ended or an interruption while it is ended included (#5699 B1
+            # of GPT-6.1 Terra)
+            if read and keep is not None: keep(r)
         except Exception as e:
             # an ordinary error that the attempt did not expect leaves it with its record saying the error (told, so an
             # error whose message cannot be written is said by its type), its cost unknown, and is raised as it was, or,
             # when the child cannot be ended, as the context of ChildLeft below (#5645 LEVE 2 of GPT-6.1 Terra)
             escaping = e
-            if added: attempts[-1]["outcome"] = safe_text(told(e))
+            if added and not read: attempts[-1]["outcome"] = safe_text(told(e))   # an error of keep leaves the record as it is
             raise
         finally:
             # the failures to end the child within the call go into the record after how the attempt ended, each once
@@ -2533,9 +2555,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         if left is not None: child_left(attempts, *left)
         outcome = attempts[-1]["outcome"]
         if isinstance(error, Permanent): raise Stopped(outcome)
-        if error is None and outcome == "reply":
-            if keep is not None: keep(r)
-            return r
+        if error is None and outcome == "reply": return r
         if error is None:
             if r["finish"] == "length": raise Stopped("an empty reply that ended for length")
             empties += 1
@@ -3230,8 +3250,10 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     given empty, gets the conversation: the request, each reply with its tool calls, its reasoning blocks (sent back,
     as the providers ask for a conversation with tool calls) and its text, and each tool's result. A reply that is not
     sent back (the answer, or one that passed its call's max_tokens) is put in messages with its text and its reasoning
-    blocks. Each tool call goes back with its own id: a call whose id the reply left empty, or gave to an earlier call
-    of the same reply, is given one of its own (call_<turn>_<index>_<n>), so each result answers exactly one call.
+    blocks. Each tool call goes back with its own id, so each result answers exactly one call. A reply call_model read
+    never repeats an id (parse_stream puts a piece with an id seen before into that call, and refuses one under another
+    index); a call whose id the reply left empty is given one of its own (call_<turn>_<index>_<n>), and so is an id
+    repeated by a call other than call_model (#5699 B3 of GPT-6.1 Terra).
 
     kept, when given (an empty dict), gets for the record what messages cannot hold: the run's RunCheck (run), before
     the first call, and each reply as call gave it (replies), whole, with its text, its tool calls, its reasoning
@@ -3243,10 +3265,10 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     attempts is the start of messages, message for message, so messages holds all that was sent (its end may hold a
     reply and results that no call sent back yet); the limit notice is in messages exactly when the call that carries
     it has its attempt in attempts (call_model records the attempt before anything of it is sent, so a body that was
-    given and never recorded was never sent), and once only; and kept holds the RunCheck and every reply call returned:
-    call is given keep, kept's list of replies' append, and keeps each reply there before it returns it, so no
-    instruction of run_turns comes between a reply returned and the reply kept (#5698 A3 of GPT-6.1 Terra); a reply kept
-    may still not be returned, when an interruption comes inside call after keep.
+    given and never recorded was never sent), and once only; and kept holds the RunCheck and every reply call read:
+    call is given keep, kept's list of replies' append, and keeps each reply there as soon as it is read, before its
+    child is ended and before it returns it, so no instruction of run_turns comes between a reply read and the reply kept
+    (#5698 A3, #5699 B1 of GPT-6.1 Terra); a reply kept may still not be returned, when the call stops after keep.
 
     After each turn the run calls RunCheck.check, which checks that turn's attempts, the last one included, against
     its call's max_tokens: one that passed it stops the run (Overran) before its tool calls are answered, and a run
@@ -3307,7 +3329,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         only; asked after every call and on every way out of the run."""
         if carrier and len(attempts) > carrier[0] and not in_messages(): messages.append(noticed)
 
-    replies = []   # each reply as call returned it
+    replies = []   # each reply as call read it
     if kept is not None: kept.update(run=run, replies=replies)
     messages.append({"role": "user", "content": first})
     carried, nudges, use_tools = 0, 0, True

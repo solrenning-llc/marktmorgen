@@ -1417,23 +1417,29 @@ check("a complete review is in form only with the items 1 to 4 the request asks 
       " start of a line, at most three blanks in, in order, after at most the ** or __ of bold or the #s of a heading, item 1"
       " named Veredito, followed only by a mark or the end of the line: its closing lines alone, after blank lines, after"
       " a sentence, after some of the items, after the items out of order, indented by four, with no Veredito, with an item"
-      " numbered as a decimal, with items 3 and 4 in a list inside item 2, or with an item 1 that goes on with words, are"
-      " out of form; items 2 to 4 of any title, a list of findings at the first level read as them, and items indented by"
-      " two are in form (#5697 A1, #5698 A1, A7 and N2 of GPT-6.1 Terra)",
+      " numbered as a decimal, with items 3 and 4 in a list inside item 2, with an item 1 that goes on with words, or with"
+      " findings at the first level in the place of items 3 and 4 (a grade at the start, or in an item 3 that says"
+      " there is nothing), are out of form; an item 2 of any title, an item 3 named PREEXISTENTE or saying there is"
+      " nothing, an item 4 of any title but a grade, and items indented by two are in form (#5697 A1, #5698 A1, A7 and N2,"
+      " #5699 B2 of GPT-6.1 Terra)",
       [review.full_check(x)[0] for x in (CLOSE_R, "\t\n" + CLOSE_R, "Segue o fecho.\n" + CLOSE_R, "1. Veredito: READY\n" + CLOSE_R,
                                          "1. Veredito\n2. b\n4. d\n3. nenhum\n" + CLOSE_R, "1. Veredito\n2. b\n3. nenhum\n4.5 d\n" + CLOSE_R,
                                          "    1. Veredito\n    2. b\n    3. nenhum\n    4. d\n" + CLOSE_R, "1. a\n2. b\n3. c\n4. d\n" + CLOSE_R,
                                          "1. Veredito: CHANGES\n2. Achados:\n   3. Nenhum teste cobre x\n   4. y\n" + CLOSE_R,
                                          "1. Veredito ainda não\n2. b\n3. c\n4. d\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. Achados:\n3. **MÉDIO** — x\n4. **LEVE** — y\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x (MÉDIO)\n4. y\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. x\n3. Nada\n4. [LEVE] y\n" + CLOSE_R,
                                          IR + CLOSE_R, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nenhum.\n4. d\n" + CLOSE_R,
                                          "texto\n1. Veredito\nmais\n2. MÉDIO — a.ts:1\n3. Problemas PREEXISTENTES\n4. d\nfim\n" + CLOSE_R,
                                          "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n3. nenhum\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. x\n3. **PREEXISTENTE** — LEVE — y\n4. Testes\n" + CLOSE_R,
                                          "  1. Veredito\n  2. b\n  3. nenhum\n  4. d\n" + CLOSE_R, "1. Veredito: READY\n2. nenhum\n3. Nada.\n4. d\n" + CLOSE_R,
                                          "1. Veredito: READY\n2. nenhum\n3. Não houve problemas anteriores.\n4. d\n" + CLOSE_R,
                                          "1. Veredito: READY\n2. nenhum\n3. Não há problemas preexistentes.\n4. d\n" + CLOSE_R,
                                          "1. **Veredito: CHANGES**\n2. **Achado**\n3. **PREEXISTENTE**\n4. **Testes**\n" + CLOSE_R)],
-      ["items"] * 10 + ["ok"] * 10)
+      ["items"] * 14 + ["ok"] * 10)
 CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
 check("a conference is in form only with the items 1 to 4 the request asks for between its first line and its closing"
       " lines, each at the start of a line, in order: its first line and closing lines alone, or with a sentence or some"
@@ -3153,6 +3159,31 @@ def kept_raises():
     attempts = []
     try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep_fails); return "returned"
     except KeyboardInterrupt: return ("interrupted in keep", [a["outcome"] for a in attempts])
+def kept_child(error):
+    """call_model with keep, on a reply whose child end_child cannot end once the reply is read: end_child raises error
+    when call_model itself calls it, as it ends the attempt's child. What left the call, the texts keep had and how the
+    attempts ended. A child left running is ended here."""
+    url, _ = serve_many([TEXT_COST])
+    real, given, attempts = review.end_child, [], []
+    def failing(proc):
+        if sys._getframe(1).f_code.co_name == "call_model": raise error
+        real(proc)
+    review.end_child, before = failing, len(children)
+    try:
+        try:
+            review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={},
+                              keep=lambda r: given.append(r["text"]))
+            out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally:
+        review.end_child = real
+        for child in children[before:]: real(child)
+    return out, given, [a["outcome"].split(" (")[0] for a in attempts]
+check("call_model gives keep the reply as soon as it is read, before its child is ended: a child that cannot be ended"
+      " (ChildLeft) and an interruption while call_model ends it leave the reply kept, its attempt a reply (#5699 B1 of"
+      " GPT-6.1 Terra)",
+      [kept_child(OSError("no end")), kept_child(KeyboardInterrupt())],
+      [("ChildLeft", ["hi"], ["reply"]), ("KeyboardInterrupt", ["hi"], ["reply"])])
 check("call_model gives keep the reply it returns, once, after its attempt is recorded and before it returns, also after"
       " an attempt tried again, and never a refused attempt or one stopped; an interruption in keep leaves the reply's"
       " attempt recorded (#5698 A3 of GPT-6.1 Terra, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon)",
@@ -6258,6 +6289,30 @@ twin_results = [m["tool_call_id"] for m in twin[4] if m["role"] == "tool"]
 check("each tool call goes back with an id of its own: one left empty, or one given to an earlier call of the same"
       " reply, gets call_<turn>_<index>_<n>, and each result answers its own call (#5666 A4)",
       (twin_calls, twin_results), ([["call_1_0_1", "call_1_1_1", "x"], ["y", "call_2_1_1"]], ["call_1_0_1", "call_1_1_1", "x", "y", "call_2_1_1"]))
+def wired_ids(first):
+    """run_turns with call_model itself, on a local server: the first reply is first, a stream of tool calls, and the
+    second an answer in form. The ids of the calls sent back and of the results, and how each attempt ended."""
+    usage = {"prompt_tokens": 10, "completion_tokens": 10, "cost": 0.0001}
+    answer = ev(id="g2", choices=[{"delta": {"content": FULL_DONE}, "finish_reason": "stop"}], usage=usage) + DONE
+    url, _ = serve_many([sse_ok(first + ev(id="g1", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage=usage) + DONE),
+                         sse_ok(answer)])
+    messages, attempts = [], []
+    def call(next_body, attempts_, price, keep):
+        return review.call_model(next_body, attempts_, price, sleep=lambda s: None, url=url, proxies={}, keep=keep)
+    review.run_turns("the request", review.Tools(LOOP), False, "m", KEPT, "high", 100, 20.0, 45, DEAR, PRICE,
+                     review.limit_notice(NOTICES, False), messages, attempts, call=call, kept={})
+    return ([t["id"] for m in messages if m.get("tool_calls") for t in m["tool_calls"]],
+            [m["tool_call_id"] for m in messages if m["role"] == "tool"], [a["outcome"] for a in attempts])
+def piece_of(index, cid=None):
+    return ev(id="g1", choices=[{"delta": {"tool_calls": [dict({"index": index, "function": {"name": READ_A[0], "arguments": READ_A[1]}},
+                                                              **({} if cid is None else {"id": cid}))]}}])
+check("from the reply as the API sends it: tool calls with no id get call_<turn>_<index>_<n> in run_turns, and the same"
+      " id under two indexes is refused in reading the reply (its attempt a Transient, tried again), so a reply read never"
+      " repeats an id (#5699 B3 of GPT-6.1 Terra)",
+      [wired_ids(piece_of(0) + piece_of(1)), wired_ids(piece_of(0, "a") + piece_of(1)), wired_ids(piece_of(0, "a") + piece_of(1, "a"))],
+      [(["call_1_0_1", "call_1_1_1"], ["call_1_0_1", "call_1_1_1"], ["reply", "reply"]),
+       (["a", "call_1_1_1"], ["a", "call_1_1_1"], ["reply", "reply"]),
+       ([], [], ['Transient: a piece of the tool call "a" comes under an index other than the one it began with', "reply"])])
 WHY = [{"type": "reasoning.text", "text": "why"}]
 kept_why = loop([said("thinking", reasoning=WHY), said(FULL_DONE, reasoning=WHY)])
 check("a reply asked for again and the answer go into messages with their reasoning blocks too, for the record"

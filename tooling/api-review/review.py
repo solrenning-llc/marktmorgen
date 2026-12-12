@@ -947,33 +947,37 @@ ITEM_AFTER_NAME = r"[ \t]*(?:[:.\-–—*_`(]|$)"
 # A complete review's item 2 has no fixed words: it is often its first finding itself. Items 3 and 4 are read by their
 # names, as the request gives them ("3. Problemas PREEXISTENTES, se houver." and "4. Os testes que você rodou ..." or
 # "4. O que você conferiu ..."), in the title with its marks of bold and code taken out ("Problemas **PREEXISTENTES**",
-# #5699 N2 of Gemini 4 Neon). Item 3 is named PREEXISTENTE (or Problemas PREEXISTENTES, or Problemas anteriores, #5699
-# N2 of GPT-6.1 Terra), or says there are none of them ("Não houve problemas anteriores", #5698 A7 of GPT-6.1 Terra;
-# "Nenhum problema preexistente"), or is only "Nenhum" or "Nada"; item 4 starts with the tests run or with what was
-# checked ("Testes", "Os testes", "Sondas", "O que foi conferido", "O que conferi", "Conferi", "Conferência"). A finding
-# written at the first level is neither, whatever it starts with: a grade ("3. MÉDIO ...", "4. LEVE ...", #5699 B2 of
-# GPT-6.1 Terra), a file, or a word that says there is none ("3. Nenhum teste cobre x.py:2", #5699 A2 of GPT-6.1 Terra);
-# and item 4 holds no grade written as the request writes them, in capitals and as a whole word (GRADE: "4. Testes
-# ausentes em x.py (MÉDIO)" is a finding), so no grade is found inside another word ("falta", "salto", #5699 N1 of
-# Gemini 4 Neon). Item 3 may hold one: a problem found before the PR has its grade too.
+# #5699 N2 of Gemini 4 Neon). Item 3 is named PREEXISTENTE (or Problemas PREEXISTENTES, or Problema(s) anterior(es),
+# #5699 N2 of GPT-6.1 Terra), or says there are none of them ("Não houve problemas anteriores", #5698 A7 of GPT-6.1
+# Terra; "Não há nenhum problema preexistente", #5699 A11), or is only "Nenhum" or "Nada"; item 4 starts with the tests
+# run or with what was checked ("Testes", "Os testes", "Sondas", "O que foi conferido", "O que conferi", "Conferi",
+# "Conferência"), or says no test was run ("Não rodei testes", "Nenhum teste", "Sem testes", #5699 A8). A finding
+# written at the first level in the place of either has neither name, whatever it starts with: a grade ("3. MÉDIO ...",
+# "4. LEVE ...", #5699 B2 of GPT-6.1 Terra), a file, or a word that says there is none ("3. Nenhum teste cobre x.py:2",
+# #5699 A2). A grade said within a line of item 4 is the tests' own ("4. Testes: a sonda do achado MÉDIO passou", #5699
+# A9), but a line of it that starts with a grade, after the mark of a list and the marks of bold and code, is a finding,
+# as findings are written (FINDING_LINE, #5699 A2 and A12): such an item 4 is not the item (none of the 395 complete
+# reviews in form received until 12/12/2026 has one). A finding written under the name of item 3, which may hold
+# problems found before the PR, with their grades, is told from the item only by what it says: that is read by who
+# counts the review (DC (j)), not here.
 NONE_LEAD = (r"(?:nenhum|nenhuma|nada|sem|n[ãa]o[ \t]+(?:h[áa]|houve|existem?|encontrei|identifiquei"
-             r"|foram[ \t]+(?:encontrad|identificad)[oa]s|foi[ \t]+(?:encontrad|identificad)[oa]))")
-PREEXISTING_TITLE = re.compile(r"(?:" + NONE_LEAD + r"[ \t]+)?(?:problemas?[ \t]+)?(?:pr[ée]-?existentes?|anteriores)\b"
+             r"|foram[ \t]+(?:encontrad|identificad)[oa]s|foi[ \t]+(?:encontrad|identificad)[oa])(?:[ \t]+nenhuma?)?)")
+PREEXISTING_TITLE = re.compile(r"(?:" + NONE_LEAD + r"[ \t]+)?(?:problemas?[ \t]+)?(?:pr[ée]-?existentes?|anterior(?:es)?)\b"
                                r"|(?:nenhum|nenhuma|nada)[ \t]*[.:;!]?[ \t]*$")
-GRADE = re.compile(r"\b(?:GRAVE|ALTO|ALTA|MÉDIO|MÉDIA|LEVE|MÍNIMO|MÍNIMA|NIT)\b")
 CHECKED_TITLE = re.compile(r"(?:os[ \t]+)?testes?\b|sondas?\b|o[ \t]+que[ \t]+(?:foi[ \t]+|voc[êe][ \t]+)?conferi|conferi"
-                           r"|confer[êe]ncias?\b")
+                           r"|confer[êe]ncias?\b|(?:n[ãa]o[ \t]+(?:rodei|executei|foram[ \t]+(?:rodados|executados))|nenhum|sem)"
+                           r"[ \t]+(?:nenhum[ \t]+)?testes?\b")
+FINDING_LINE = re.compile(r"[ \t]*(?:[-+•][ \t]+|[0-9]+[.)][ \t]+)?[\[( \t]*(?:GRAVE|ALTO|ALTA|MÉDIO|MÉDIA|LEVE|MÍNIMO|MÍNIMA|NIT)"
+                          r"(?![0-9A-Za-zÀ-ÿ])")
 
 
 def item_titled(title, conference, index):
     """Whether title (its marks of bold and code before it taken out) is that of item index + 1 of a conference or of a
-    complete review, as ITEM_NAMES and, for a complete review's items 3 and 4, their names say, read casefolded; item 4
-    also holds no GRADE, read as it is written."""
+    complete review, as ITEM_NAMES and, for a complete review's items 3 and 4, their names say, read casefolded."""
     name, folded = ITEM_NAMES[conference][index], title.casefold()
     if name is not None: return re.match(re.escape(name) + ITEM_AFTER_NAME, folded) is not None
     if conference or index == 1: return True
-    named = (PREEXISTING_TITLE if index == 2 else CHECKED_TITLE).match(re.sub(r"[*_`]", "", folded)) is not None
-    return named and (index == 2 or GRADE.search(title) is None)
+    return (PREEXISTING_TITLE if index == 2 else CHECKED_TITLE).match(re.sub(r"[*_`]", "", folded)) is not None
 
 
 class RequestError(ValueError):
@@ -1096,13 +1100,16 @@ def has_items(rows, conference):
     them, each a line of ITEM whose title is that of the item (item_titled, for a conference or a complete review). A
     line with as many blanks before it as the column where the text of item 1 starts, or more, is of a list inside an
     item, as markdown reads it, and is not taken for an item (#5698 A1 of GPT-6.1 Terra: a list in Part A, indented by
-    three, was taken for the items). Of the 399 complete reviews and 530 conferences received until 12/12/2026, none has
+    three, was taken for the items). Of the 399 complete reviews and 534 conferences received until 12/12/2026, none has
     another form under this reading than under the one it replaced."""
     want, column = 0, None
-    for row in rows:
+    for at, row in enumerate(rows):
         m = ITEM.match(row)
         if not m or (column is not None and len(m.group(1)) >= column): continue
         if int(m.group(2)) != want + 1 or not item_titled(m.group(3).lstrip("*_` "), conference, want): continue
+        # a complete review's item 4 with a line after it that starts with a grade is a finding (FINDING_LINE); a later
+        # item 4 may still be the item (#5699 A2 and A12)
+        if want == 3 and not conference and any(FINDING_LINE.match(re.sub(r"[*_`]", "", r)) for r in rows[at + 1:]): continue
         if want == 0: column = len(m.group(1)) + 3   # "1. ": the text of item 1 starts after its number, point and blank
         want += 1
         if want == 4: return True
@@ -2509,7 +2516,9 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     two tries, so the first is never hidden by the last, the last its cause; the attempt's record keeps how it ended and
     lists those failures (unended) (#5636 LEVE 1, A1 and N10 of GPT-6.1 Terra): no other attempt is sent while it may
     still run (#5624 N2 of GPT-6.1 Terra). It is the turn's own tries that decide, since a child that the turn ends is
-    no longer running, whatever failed before.
+    no longer running, whatever failed before. An interruption while a child is ended is followed by one more end of
+    that child and of the attempt's children after it, and only then goes on, so it never leaves a child running (#5699
+    A10 of GPT-6.1 Terra).
 
     Tried again, after the next wait of WAITS: an empty reply, and an attempt that failed with an error that the same
     call might not repeat (Transient, or a call past its end). The turn stops (Stopped) on an error that the same call
@@ -2562,6 +2571,14 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                     except Exception as e:
                         last = e
                         if all(told(e) != told(f) for f in tries): tries.append(e)
+                    except BaseException:
+                        # an interruption while a child is ended: that child and the ones after it are each tried once
+                        # more before the interruption goes on, so it never leaves a child running (#5699 A10, N7 of
+                        # GPT-6.1 Terra: the reply is no longer closed, and its child ended, while it is read)
+                        for rest in own[own.index(proc):]:
+                            try: end_child(rest)
+                            except Exception: pass
+                        raise
                 if left is None and tries: left = (tries, last)
             if left is not None and escaping is not None and sys.exc_info()[1] is escaping:
                 # on the way out of an ordinary error, a child that cannot be ended stops the turn as below, with that

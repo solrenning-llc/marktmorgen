@@ -1413,46 +1413,55 @@ check("the form of a complete review",
        "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "\n \n\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0")],
       ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad", "items", "items"])
 CLOSE_R = "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
+# Out of form: the items missing, out of order, indented as a list, unnamed, or findings in the place of items 3 and 4.
+FULL_OUT = ("", "\t\n", "Segue o fecho.\n", "1. Veredito: READY\n", "1. Veredito\n2. b\n4. Testes\n3. nenhum\n",
+            "1. Veredito\n2. b\n3. nenhum\n4.5 Testes\n", "    1. Veredito\n    2. b\n    3. nenhum\n    4. Testes\n",
+            "1. a\n2. b\n3. nenhum\n4. Testes\n", "1. Veredito: CHANGES\n2. Achados:\n   3. nenhum\n   4. Testes\n",
+            "1. Veredito ainda não\n2. b\n3. nenhum\n4. Testes\n", "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n",
+            "1. Veredito: CHANGES\n2. Achados:\n3. **MÉDIO** — x\n4. **LEVE** — y\n",
+            "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x (MÉDIO)\n4. Testes\n", "1. Veredito: CHANGES\n2. x\n3. Nada\n4. [LEVE] y\n",
+            "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x.py:2\n   MÉDIO — falta a cobertura.\n4. x.py:3 — y\n",
+            "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. x.py:3 — y\n",
+            "1. Veredito: CHANGES\n2. x\n3. Problemas anteriores à atualização de x.py\n   MÉDIO — y.\n4. Testes ausentes em z.py\n   LEVE — w.\n",
+            "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. Testes\n- __MÉDIO__ — x.py:1\n", "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. Testes\n_LEVE_ y\n",
+            "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. Testes rodados\n1. **ALTO** — x.py:2\n")
+# In form: items named as the request names them, a grade within a line of item 4, and a finding before a later item 4.
+FULL_IN = (IR, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nenhum.\n4. Testes\n",
+           "texto\n1. Veredito\nmais\n2. MÉDIO — a.ts:1\n3. Problemas PREEXISTENTES\n4. Testes\nfim\n",
+           "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n3. nenhum\n4. Testes\n",
+           "1. Veredito: CHANGES\n2. x\n3. **PREEXISTENTE** — LEVE — y\n4. Testes\n", "  1. Veredito\n  2. b\n  3. nenhum\n  4. Testes\n",
+           "1. Veredito: CHANGES\n2. Achados:\n3. nenhum\n4. Testes ausentes\n   LEVE — x\n4. Testes rodados: todos passaram\n",
+           "1. **Veredito: CHANGES**\n2. **Achado**\n3. **PREEXISTENTE**\n4. **Testes**\n",
+           "1. Veredito: READY\n2. nenhum\n3. Problemas anteriores: nenhum\n4. O que foi conferido\n",
+           "1. Veredito: READY\n2. nenhum\n3. PREEXISTENTES:\n- LEVE — x.py:1, já na base\n4. Testes\n") + tuple(
+           f"1. Veredito: READY\n2. nenhum\n3. {three}\n4. Testes\n" for three in (
+               "Nada.", "Não houve problemas anteriores.", "Não há problemas preexistentes.", "Problemas **PREEXISTENTES**: nenhum.",
+               "Problemas `PREEXISTENTES`: nenhum.", "Nenhum problema preexistente (a falta de histórico do git é esperada).",
+               "Não há problemas preexistentes no salto do laço.", "Não foram encontrados problemas preexistentes nos testes unit.",
+               "Sem problemas preexistentes em init.py.", "Nenhum problema anterior.", "Não houve problema anterior.",
+               "Não foi encontrado problema anterior.", "Sem problema anterior.", "Não há nenhum problema preexistente.",
+               "Não encontrei nenhum problema preexistente.", "Não foi encontrado nenhum problema preexistente.",
+               "Não existe nenhum problema preexistente.")) + tuple(
+           f"1. Veredito: READY\n2. nenhum\n3. nenhum\n4. {four}\n" for four in (
+               "Testes rodados (a falta de um init, o salto do laço, uma nota leve)", "Testes ausentes em x.py (MÉDIO)",
+               "Não rodei testes na revisão estática; conferi o diff e os chamadores", "Nenhum teste rodado", "Sem testes",
+               "Testes: sonda que reproduz o achado MÉDIO passou em head e falhou em base",
+               "Testes\n- `probe.py`: passou; o achado LEVE foi confirmado"))
 check("a complete review is in form only with the items 1 to 4 the request asks for before its closing lines, each at the"
       " start of a line, at most three blanks in, in order, after at most the ** or __ of bold or the #s of a heading, item 1"
-      " named Veredito, followed only by a mark or the end of the line, items 3 and 4 named as the request names them: its"
-      " closing lines alone, after blank lines, after a sentence, after some of the items, after the items out of order,"
-      " indented by four, with no Veredito, with an item numbered as a decimal, with items 3 and 4 in a list inside item 2,"
-      " with an item 1 that goes on with words, or with findings at the first level in the place of items 3 and 4 (a grade"
-      " at the start, a file, an item 3 that says there is no test, or an item 4 of tests that holds a grade) are out of"
-      " form; an item 2 of any title, an item 3 named PREEXISTENTE or Problemas anteriores, with marks of bold or code in"
-      " its title, or saying there are none, with words such as falta, salto, unit or init after it, an item 4 named by the"
-      " tests or what was checked, with such words as falta or leve in it, and items indented by two are in form (#5697 A1, #5698 A1, A7 and N2, #5699 B2, A2 and"
-      " N2 of GPT-6.1 Terra, N1 and N2 of Gemini 4 Neon)",
-      [review.full_check(x)[0] for x in (CLOSE_R, "\t\n" + CLOSE_R, "Segue o fecho.\n" + CLOSE_R, "1. Veredito: READY\n" + CLOSE_R,
-                                         "1. Veredito\n2. b\n4. Testes\n3. nenhum\n" + CLOSE_R, "1. Veredito\n2. b\n3. nenhum\n4.5 Testes\n" + CLOSE_R,
-                                         "    1. Veredito\n    2. b\n    3. nenhum\n    4. Testes\n" + CLOSE_R, "1. a\n2. b\n3. nenhum\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. Achados:\n   3. Nenhum teste cobre x\n   4. Testes\n" + CLOSE_R,
-                                         "1. Veredito ainda não\n2. b\n3. nenhum\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. Achados:\n3. **MÉDIO** — x\n4. **LEVE** — y\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x (MÉDIO)\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. x\n3. Nada\n4. [LEVE] y\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x.py:2\n   MÉDIO — falta a cobertura.\n4. x.py:3 — y\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. Testes ausentes em x.py (MÉDIO)\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. x.py:3 — y\n" + CLOSE_R,
-                                         IR + CLOSE_R, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nenhum.\n4. Testes\n" + CLOSE_R,
-                                         "texto\n1. Veredito\nmais\n2. MÉDIO — a.ts:1\n3. Problemas PREEXISTENTES\n4. Testes\nfim\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n3. nenhum\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. x\n3. **PREEXISTENTE** — LEVE — y\n4. Testes\n" + CLOSE_R,
-                                         "  1. Veredito\n  2. b\n  3. nenhum\n  4. Testes\n" + CLOSE_R, "1. Veredito: READY\n2. nenhum\n3. Nada.\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Não houve problemas anteriores.\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Não há problemas preexistentes.\n4. Testes\n" + CLOSE_R,
-                                         "1. **Veredito: CHANGES**\n2. **Achado**\n3. **PREEXISTENTE**\n4. **Testes**\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Problemas anteriores: nenhum\n4. O que foi conferido\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Problemas **PREEXISTENTES**: nenhum.\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Problemas `PREEXISTENTES`: nenhum.\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Nenhum problema preexistente (a falta de histórico do git é esperada).\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Não há problemas preexistentes no salto do laço.\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Não foram encontrados problemas preexistentes nos testes unit.\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Sem problemas preexistentes em init.py.\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. nenhum\n4. Testes rodados (a falta de um init, o salto do laço, uma nota leve)\n" + CLOSE_R)],
-      ["items"] * 17 + ["ok"] * 18)
+      " named Veredito, followed only by a mark or the end of the line, items 3 and 4 named as the request names them, item"
+      " 4 with no line after it that starts with a grade: its closing lines alone, after blank lines, after a sentence,"
+      " after some of the items, after the items out of order, indented by four, with no Veredito, with an item numbered as"
+      " a decimal, with items 3 and 4 in a list inside item 2, with an item 1 that goes on with words, or with findings at"
+      " the first level in the place of items 3 and 4 (a grade at the start, a file, an item 3 that says there is no test,"
+      " an item 4 with a finding under it, its grade in bold or italic with _ included) are out of form; an item 2 of any"
+      " title, an item 3 named PREEXISTENTE or Problema(s) anterior(es), with a finding of the base under it, with marks of"
+      " bold or code in its title, or saying"
+      " there are none, with nenhum after the negation and such words as falta, salto, unit or init after it, an item 4"
+      " named by the tests, by what was checked or by no test run, with a grade or such words as falta or leve within a"
+      " line, a finding before a later item 4, and items indented by two are in form (#5697 A1, #5698 A1, A7 and N2, #5699"
+      " B2, A2, A8, A9 and N2 of GPT-6.1 Terra, A6, A7, A11, A12 and A13 of Gemini 4 Neon)",
+      [review.full_check(x + CLOSE_R)[0] for x in FULL_OUT + FULL_IN], ["items"] * len(FULL_OUT) + ["ok"] * len(FULL_IN))
 CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
 check("a conference is in form only with the items 1 to 4 the request asks for between its first line and its closing"
       " lines, each at the start of a line, in order: its first line and closing lines alone, or with a sentence or some"
@@ -3195,6 +3204,29 @@ check("call_model gives keep the reply as soon as it is read, before its child i
       " attempt a reply (#5699 B1 and A1 of GPT-6.1 Terra)",
       [kept_child(OSError("no end")), kept_child(KeyboardInterrupt())],
       [("ChildLeft", ["hi"], ["reply"]), ("KeyboardInterrupt", ["hi"], ["reply"])])
+def interrupted_once():
+    """call_model with keep, whose first end of the attempt's child is interrupted: what left the call, the texts keep
+    had, how the attempt ended and whether the child was still running when the call left."""
+    url, _ = serve_many([TEXT_COST])
+    real, given, attempts, first = review.end_child, [], [], [True]
+    def once(proc):
+        if first[0]: first[0] = False; raise KeyboardInterrupt()
+        real(proc)
+    review.end_child, before = once, len(children)
+    try:
+        try:
+            review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={},
+                              keep=lambda r: given.append(r["text"]))
+            out = "returned"
+        except BaseException as e: out = type(e).__name__
+        running = [child.poll() is None for child in children[before:]]
+    finally:
+        review.end_child = real
+        for child in children[before:]: real(child)
+    return out, given, [a["outcome"] for a in attempts], running
+check("an interruption at the first end of the attempt's child is followed by one more end before it goes on: the reply"
+      " is kept and no child is left running (#5699 A10 of GPT-6.1 Terra)", interrupted_once(),
+      ("KeyboardInterrupt", ["hi"], ["reply"], [False]))
 check("call_model gives keep the reply it returns, once, after its attempt is recorded and before it returns, also after"
       " an attempt tried again, and never a refused attempt or one stopped; an interruption in keep leaves the reply's"
       " attempt recorded; an empty reply, tried again, is never given to keep (#5698 A3 of GPT-6.1 Terra, N3 of GPT-6.1"

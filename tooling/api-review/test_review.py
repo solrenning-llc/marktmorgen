@@ -6179,6 +6179,13 @@ def run_codes(code):
     for c in code.co_consts:
         if hasattr(c, "co_code"): yield from run_codes(c)
 RUN_CODES = set(run_codes(review.run_turns.__code__))   # run_turns and every function it defines
+import dis as dis_
+# CPython 3.10 runs no pending interruption (a signal's KeyboardInterrupt) before these instructions: its eval loop
+# skips the pending calls when one of them is next, the entry of a try (SETUP_FINALLY) among them (Python/ceval.c,
+# "Few cases where we skip running signal handlers"). A line whose first instruction is one of them is no point of an
+# interruption there. CPython 3.11 and later have none of them, so no line is left out.
+NO_PENDING = {(code, i.offset) for code in RUN_CODES for i in dis_.get_instructions(code)
+              if i.opname in ("SETUP_FINALLY", "SETUP_WITH", "BEFORE_ASYNC_WITH", "YIELD_FROM")}
 class Cutting(list):
     """A list that raises KeyboardInterrupt after its write number cut (append or extend), counted in count."""
     def __init__(self, cut, count): super().__init__(); self.cut, self.count = cut, count
@@ -6189,7 +6196,8 @@ class Cutting(list):
     def extend(self, xs): super().extend(xs); self.hit()
 def cut_run(script, max_turns, cut=None):
     """One run of run_turns over script (a reply as said gives it, or FAILS), interrupted by KeyboardInterrupt at cut:
-    ("line", n), line number n that run_turns or a function it defines is about to run; ("stage", n), the nth stage of
+    ("line", n), line number n that run_turns or a function it defines is about to run, of the lines at which CPython
+    can raise an interruption (not those of NO_PENDING); ("stage", n), the nth stage of
     the calls (before the body is asked for, once it is given, once the attempt is recorded, once the reply is read);
     ("write", n), after the nth write to messages; ("tools", n), in the nth answer to a round of tool calls; None, not
     at all. Returns what broke of what run_turns says it leaves (none: []), how the run ended, and how many lines,
@@ -6220,7 +6228,7 @@ def cut_run(script, max_turns, cut=None):
                              "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish})
             return returned[-1]
     def local(frame, event, arg):
-        if event == "line":
+        if event == "line" and (frame.f_code, frame.f_lasti) not in NO_PENDING:
             counts["line"][0] += 1
             if kind == "line" and counts["line"][0] == at: raise KeyboardInterrupt()
         return local

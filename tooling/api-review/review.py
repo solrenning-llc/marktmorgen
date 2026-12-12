@@ -934,14 +934,18 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
          "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)",
          "items": "faltam os itens 1 a 4 antes do fecho, cada um no começo de uma linha e na ordem, como o pedido os descreve "
                   "(1. Parte A, 2. Parte B, 3. FORA DA CORREÇÃO e o item 4)"}
-# An item of the answer at the very start of its line (no blank before it: an item of a list inside another item is
-# indented, #5698 A1 of GPT-6.1 Terra): at most the ** of bold or the #s of a heading, its number, 1 to 4, a point, and
-# its title, after any blanks and **
-ITEM = re.compile(r"(?:\*\*|#{1,6}[ \t]*)?([1-4])\.(?![0-9])[ \t*]*(.*)")
-# What the title of each item starts with, or holds (one of these words, casefolded), as the request names the item; None,
-# any title. A complete review's item 2 is often its first finding itself, and its item 3 "nenhum" when there is none.
-ITEM_TITLES = {False: (("veredito",), None, ("preexistente", "nenhum"), None),
+# An item of the answer at the start of its line, as a list of the first level has it: at most three blanks before it
+# (#5698 N2 of GPT-6.1 Terra: items indented by two blanks were out of form), at most the ** or __ of bold or the #s of a
+# heading, its number, 1 to 4, a point, and its title, after any blanks, * and _
+ITEM = re.compile(r" {0,3}(?:\*\*|__|#{1,6}[ \t]*)?([1-4])\.(?![0-9])[ \t*_]*(.*)")
+# What the title of each item starts with (one of these, casefolded), as the request names the item; None, any title.
+# A title is read from its start only: a line that holds these words further on is not the item (#5698 A1 of GPT-6.1
+# Terra, in the conference: a list in Part A whose lines named Parte B and FORA DA CORREÇÃO was taken for the items). A
+# complete review's item 2 is often its first finding itself; its item 3, when there is nothing preexisting, may also be
+# one of ITEM_ALONE and nothing else (#5698 N2 of GPT-6.1 Terra: "3. Nada." was out of form).
+ITEM_TITLES = {False: (("veredito",), None, ("problemas preexistente", "preexistente", "problemas pré-existente", "pré-existente"), None),
                True: (("parte a",), ("parte b",), ("fora da correção",), None)}
+ITEM_ALONE = {False: (None, None, ("nenhum", "nenhuma", "nada"), None), True: (None, None, None, None)}
 
 
 class RequestError(ValueError):
@@ -1060,18 +1064,20 @@ def lines_of(text):
 
 
 def has_items(rows, conference):
-    """Whether rows hold the items 1 to 4 that the request asks the answer to write, each at the very start of a line
-    (ITEM), in order, with any lines between them, and each with the title the request gives it (ITEM_TITLES, for a
-    conference or a complete review): a title starts with one of its words, or holds one that is not "nenhum". So an
-    item of a list inside another item, indented or not, is not taken for the next item (#5698 A1 of GPT-6.1 Terra: a
-    Part A holding a list of four was taken for the four items). Every answer received in the measured runs so far, 306
-    complete reviews and 486 conferences, writes its items this way."""
+    """Whether rows hold the items 1 to 4 that the request asks the answer to write, each at the start of a line as a
+    list of the first level has it (ITEM), in order, with any lines between them, and each with the title the request
+    gives it (ITEM_TITLES, for a conference or a complete review), read from its start, or, where ITEM_ALONE has words
+    for the item, one of them alone. So an item of a list inside another item is not taken for the next item unless it
+    starts as that item's title (#5698 A1 of GPT-6.1 Terra). Every answer received so far, 397 complete reviews and 526
+    conferences, keeps the form it had before this reading."""
     want = 0
     for row in rows:
         m = ITEM.match(row)
         if not m or int(m.group(1)) != want + 1: continue
-        words, title = ITEM_TITLES[conference][want], m.group(2).casefold()
-        if words is None or any(title.startswith(w) or (w != "nenhum" and w in title) for w in words):
+        words, alone = ITEM_TITLES[conference][want], ITEM_ALONE[conference][want]
+        title = m.group(2).casefold().lstrip("*_` ")
+        if (words is None or any(title.startswith(w) for w in words)
+                or (alone is not None and re.sub(r"[\W_]+", " ", title).strip() in alone)):
             want += 1
             if want == 4: return True
     return False
@@ -3267,8 +3273,8 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     past_cap give the record what the run spent at the most and whether it passed its cost cap, as a dict. However the
     run ends, the result also gives the text of each reply asked for again (asked), out of form, in order, so no text the
     reviewer wrote as its answer is left out of what the record shows (#5697 A2 of GPT-6.1 Terra); in a run stopped, the
-    answer is the text of the last reply not sent back: the last asked for again or, after it, the one that passed its
-    call's max_tokens when it has text, or "" when there is none (#5698 A2 of GPT-6.1 Terra). Any other error leaves run_turns as it was raised, and the caller
+    answer is the text of the last reply asked for again or, after it, of the reply that passed its call's max_tokens
+    when that text is not blank, or "" when there is none (#5698 A2 of GPT-6.1 Terra, N2 and N3 of Gemini 4 Neon). Any other error leaves run_turns as it was raised, and the caller
     that gave kept has the RunCheck there."""
     need(not messages and not attempts, "a run starts with no messages and no attempts")
     need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
@@ -3306,7 +3312,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     messages.append({"role": "user", "content": first})
     carried, nudges, use_tools = 0, 0, True
     asked = []   # the text of each reply asked for again, in order: the run's result gives them all (#5697 A2)
-    unsent = ""   # the text of the last reply not sent back: asked for again, or past its call's max_tokens (#5698 A2)
+    stop_answer = ""   # the answer of a run that stops: the last reply asked for again, or one past its max_tokens (#5698 A2)
 
     def reply_of(r, content):
         """A reply as it goes into messages: content and, when the reply sent any, its reasoning blocks."""
@@ -3325,7 +3331,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
             try: run.check(attempts)
             except Overran:
                 messages.append(reply_of(r, r["text"]))
-                if r["text"]: unsent = r["text"]   # the answer of the run that stops here (#5698 A2 of GPT-6.1 Terra)
+                if r["text"].strip(): stop_answer = r["text"]   # the answer of the run that stops here (#5698 A2, N2 of Gemini 4 Neon)
                 raise
             if run.notice is not None and not (use_tools and r["calls"]): return ended(r, run.notice)
             if not r["calls"]:
@@ -3333,7 +3339,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
                 if form == "ok" or r["finish"] == "length" or nudges >= MAX_NUDGES: return ended(r, "natural")
                 nudges = nudges + 1
                 asked.append(r["text"])
-                unsent = r["text"]
+                stop_answer = r["text"]
                 messages.append(reply_of(r, r["text"]))
                 messages.append({"role": "user", "content": again(form, first_line) if conference else NUDGE})
                 if r["reasoning"]: carried += carried_most(r, max_tokens, price)   # its reasoning goes back too
@@ -3355,7 +3361,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         if isinstance(e, Stopped):
             try: run.check(attempts)
             except Overran as over: stop = over
-        return {"answer": unsent, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
+        return {"answer": stop_answer, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
                 "asked": list(asked), "notice": run.notice, "run": run}
     finally:
         # the notice of a call that was recorded and then failed, whatever the error; an interruption that arrives

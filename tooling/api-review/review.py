@@ -3152,7 +3152,7 @@ def limit_notice(doc, conference):
     (RequestError), whichever notice is asked for; so is a conference that is not True or False."""
     need(isinstance(doc, str), "the limit notices are a text")
     need(type(conference) is bool, "conference is True or False")
-    parts = re.split(r"(?m)^===== (.+) =====$", doc)
+    parts = re.split(r"(?m)^===== (.+) =====$(?=\n)", doc)   # a last line with no line feed is text (#5693 A1)
     need(blank_text(parts[0]) and tuple(parts[1::2]) == NOTICE_BLOCKS, "the limit notices are not the two blocks, in order")
     need(not blank_text(parts[2]) and not blank_text(parts[4]), "a limit notice is empty")
     lines = parts[4 if conference else 2].split("\n")

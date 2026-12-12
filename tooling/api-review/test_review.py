@@ -5832,9 +5832,18 @@ def notice_or_refusal(doc, conference):
     try: return review.limit_notice(doc, conference)
     except review.RequestError as e: return str(e)
 # the two notices read another way: each block's lines, from the line after its header to the next header or the end
+def kept_at(lines):   # the indexes of the lines that are not blank, walked here: not only spaces and tabs
+    return [i for i, line in enumerate(lines) if line.replace(" ", "").replace("\t", "") != ""]
+def edges_off(lines):   # the lines from the first that is not blank to the last (#5693 A2 of GPT-6.1 Terra)
+    kept = kept_at(lines)
+    return lines[kept[0]:kept[-1] + 1]
+def read_another_way(doc):   # each block's lines, with no blank line at either end
+    lines = doc.split("\n")
+    at = [i for i, line in enumerate(lines) if line.startswith("=====")]
+    return ["\n".join(edges_off(lines[a + 1:b])) for a, b in zip(at, at[1:] + [len(lines)])]
 NOTICE_LINES = NOTICES.split("\n")
 NOTICE_AT = [i for i, line in enumerate(NOTICE_LINES) if line.startswith("=====")]
-NOTICE_READ = ["\n".join(NOTICE_LINES[a + 1:b]).strip("\n") for a, b in zip(NOTICE_AT, NOTICE_AT[1:] + [len(NOTICE_LINES)])]
+NOTICE_READ = read_another_way(NOTICES)
 check("the limit notice of a complete review and the one of a conference are the texts of the two blocks of"
       " docs/outside-review-api-limit-notices.md, in order, with no blank line around them, as the blocks read another"
       " way give them",
@@ -5842,6 +5851,11 @@ check("the limit notice of a complete review and the one of a conference are the
        notice_or_refusal("\n\n" + NOTICES + "\n\n", True) == NOTICE_READ[1], NOTICE_READ[0] != NOTICE_READ[1],
        [n.startswith("Você atingiu o limite de leitura desta " + w) for n, w in zip(NOTICE_READ, ("revisão.", "conferência."))]),
       (["===== REVISÃO COMPLETA =====", "===== CONFERÊNCIA ====="], NOTICE_READ, True, True, [True, True]))
+EDGED = re.sub(r"(?m)^(===== .+ =====)$", "\\1\n \t\n\t", NOTICES.rstrip("\n")) + "\n  \n"   # blank lines of spaces and tabs at the edges
+check("a notices file with lines of spaces and tabs at the edges of its blocks gives the same two notices, by the code"
+      " and by the reading of the test (#5693 A2 of GPT-6.1 Terra: the test's reading kept them)",
+      ([notice_or_refusal(EDGED, False), notice_or_refusal(EDGED, True)], read_another_way(EDGED), EDGED.count(" \t\n\t\n")),
+      (NOTICE_READ, NOTICE_READ, 2))
 INSIDE = "===== REVISÃO COMPLETA =====\na ===== CONFERÊNCIA =====\n===== CONFERÊNCIA =====\n===== x\nb =====\n"
 SPACED = "===== REVISÃO COMPLETA =====\n \n    indented a  \n\n  b\t\n\t\n===== CONFERÊNCIA =====\n\n\tc\n \n"
 check("a notice loses only the blank lines before and after it, empty or of spaces and tabs only: its other lines keep"
@@ -5868,10 +5882,11 @@ def edges_and_reads(lines):
     try: return review.notice_edges(seq), sum(seq.reads), max(seq.reads)
     except (TypeError, AttributeError, IndexError) as e: return f"{type(e).__name__}: {e}"
 EDGE_CASES = [[""] * 3000 + ["x"] + [" ", "\t"] * 1500, ["x"], [" ", "a", "", "b", "\t"], ["\xa0", "", "\r"]]
-# the oracle, by a walk over the lines written here: the first and the last line that are not blank, and the reads a
-# walk from each end that stops at them makes, the line between them read once
+# the oracle, by a walk over the lines written here: the cut from the first line that is not blank to just after the
+# last one; the reads of a walk from each end that stops at them, reading no line between them; and the most reads of
+# one line, 2 when the first and the last are the same line, else 1 (#5693 A3 of Gemini 4 Neon)
 def edges_walked(lines):
-    kept = [i for i, line in enumerate(lines) if line.replace(" ", "").replace("\t", "") != ""]
+    kept = kept_at(lines)
     return (kept[0], kept[-1] + 1), kept[0] + 1 + len(lines) - kept[-1], 2 if kept[0] == kept[-1] else 1
 check("notice_edges reads the lines only by their indexes, from each end, and makes at most one read more than there"
       " are lines, so the time is linear with no clock to measure it (#5691 A7 and A12 of GPT-6.1 Terra: a line taken"
@@ -5890,6 +5905,11 @@ check("limit_notice cuts its block where notice_edges says, on the block's lines
 check("a line that only ends as a header does, or only starts as one does, is text of its block, not a header",
       [notice_or_refusal(INSIDE, False), notice_or_refusal(INSIDE, True)], ["a ===== CONFERÊNCIA =====", "===== x\nb ====="])
 NOT_TWO, EMPTY = "the limit notices are not the two blocks, in order", "a limit notice is empty"
+check("a header is ended by a line feed: a last line written as a header, with no line feed after it, is text of its"
+      " block, and a doc whose second header has none is refused (#5693 A1 of GPT-6.1 Terra)",
+      [notice_or_refusal("===== REVISÃO COMPLETA =====\na\n===== CONFERÊNCIA =====\nc\n===== FIM =====", c) for c in (False, True)]
+      + [notice_refused("===== REVISÃO COMPLETA =====\na\n===== CONFERÊNCIA =====", c) for c in (False, True)],
+      ["a", "c\n===== FIM =====", NOT_TWO, NOT_TWO])
 check("a doc of limit notices out of form is refused, whichever notice is asked for: a header renamed, the blocks out of"
       " order, one block missing, a third block, a block twice, text before the first header, a header with a space"
       " after it or lines ended by CR LF, and either block empty or blank",

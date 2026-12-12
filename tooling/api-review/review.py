@@ -934,18 +934,18 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
          "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)",
          "items": "faltam os itens 1 a 4 antes do fecho, cada um no começo de uma linha e na ordem, como o pedido os descreve "
                   "(1. Parte A, 2. Parte B, 3. FORA DA CORREÇÃO e o item 4)"}
-# An item of the answer at the start of its line, as a list of the first level has it: at most three blanks before it
+# A line that may be an item of the answer: at most three blanks before it, as a list of the first level may have them
 # (#5698 N2 of GPT-6.1 Terra: items indented by two blanks were out of form), at most the ** or __ of bold or the #s of a
-# heading, its number, 1 to 4, a point, and its title, after any blanks, * and _
-ITEM = re.compile(r" {0,3}(?:\*\*|__|#{1,6}[ \t]*)?([1-4])\.(?![0-9])[ \t*_]*(.*)")
-# What the title of each item starts with (one of these, casefolded), as the request names the item; None, any title.
-# A title is read from its start only: a line that holds these words further on is not the item (#5698 A1 of GPT-6.1
-# Terra, in the conference: a list in Part A whose lines named Parte B and FORA DA CORREÇÃO was taken for the items). A
-# complete review's item 2 is often its first finding itself; its item 3, when there is nothing preexisting, may also be
-# one of ITEM_ALONE and nothing else (#5698 N2 of GPT-6.1 Terra: "3. Nada." was out of form).
-ITEM_TITLES = {False: (("veredito",), None, ("problemas preexistente", "preexistente", "problemas pré-existente", "pré-existente"), None),
-               True: (("parte a",), ("parte b",), ("fora da correção",), None)}
-ITEM_ALONE = {False: (None, None, ("nenhum", "nenhuma", "nada"), None), True: (None, None, None, None)}
+# heading, its number, 1 to 4, a point, and its title, after any blanks, * and _. The blanks, the number and the title.
+ITEM = re.compile(r"( {0,3})(?:\*\*|__|#{1,6}[ \t]*)?([1-4])\.(?![0-9])[ \t*_]*(.*)")
+# The name each item's title is, as the request names the item (casefolded), followed only by blanks and then a mark
+# (:, ., a dash, a parenthesis, * _ or `) or the end of the line; None, any title. The request writes "2. Parte B:", so
+# a line that goes on with words, such as "2. Parte B não foi conferida" in a list inside Part A, is not item 2 (#5698
+# A1 of GPT-6.1 Terra), nor one that names the part further on. A complete review names only its item 1 (Veredito): its
+# items 2 to 4 are often a finding, a sentence or "Nada" (#5698 A7 of GPT-6.1 Terra: "3. Não houve problemas
+# anteriores." was out of form).
+ITEM_NAMES = {False: ("veredito", None, None, None), True: ("parte a", "parte b", "fora da correção", None)}
+ITEM_AFTER_NAME = r"[ \t]*(?:[:.\-–—*_`(]|$)"
 
 
 class RequestError(ValueError):
@@ -1064,22 +1064,22 @@ def lines_of(text):
 
 
 def has_items(rows, conference):
-    """Whether rows hold the items 1 to 4 that the request asks the answer to write, each at the start of a line as a
-    list of the first level has it (ITEM), in order, with any lines between them, and each with the title the request
-    gives it (ITEM_TITLES, for a conference or a complete review), read from its start, or, where ITEM_ALONE has words
-    for the item, one of them alone. So an item of a list inside another item is not taken for the next item unless it
-    starts as that item's title (#5698 A1 of GPT-6.1 Terra). Every answer received so far, 397 complete reviews and 526
-    conferences, keeps the form it had before this reading."""
-    want = 0
+    """Whether rows hold the items 1 to 4 that the request asks the answer to write, in order, with any lines between
+    them, each a line of ITEM whose title is the name ITEM_NAMES gives it (for a conference or a complete review). A
+    line with as many blanks before it as the column where the text of item 1 starts, or more, is of a list inside an
+    item, as markdown reads it, and is not taken for an item (#5698 A1 of GPT-6.1 Terra: a list in Part A, indented by
+    three, was taken for the items). Of the 397 complete reviews and 530 conferences received until 12/12/2026, none has
+    another form under this reading than under the one it replaced."""
+    want, column = 0, None
     for row in rows:
         m = ITEM.match(row)
-        if not m or int(m.group(1)) != want + 1: continue
-        words, alone = ITEM_TITLES[conference][want], ITEM_ALONE[conference][want]
-        title = m.group(2).casefold().lstrip("*_` ")
-        if (words is None or any(title.startswith(w) for w in words)
-                or (alone is not None and re.sub(r"[\W_]+", " ", title).strip() in alone)):
-            want += 1
-            if want == 4: return True
+        if not m or (column is not None and len(m.group(1)) >= column): continue
+        name = ITEM_NAMES[conference][want]
+        if int(m.group(2)) != want + 1 or not (name is None or re.match(re.escape(name) + ITEM_AFTER_NAME, m.group(3).casefold().lstrip("*_` "))):
+            continue
+        if want == 0: column = len(m.group(1)) + 3   # "1. ": the text of item 1 starts after its number, point and blank
+        want += 1
+        if want == 4: return True
     return False
 
 

@@ -1414,23 +1414,26 @@ check("the form of a complete review",
       ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad", "items", "items"])
 CLOSE_R = "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
 check("a complete review is in form only with the items 1 to 4 the request asks for before its closing lines, each at the"
-      " start of a line, at most three blanks in, in order, after at most the ** of bold or the #s of a heading, item 1"
-      " titled Veredito and item 3 PREEXISTENTE, or nenhum or nada alone: its closing lines alone, after blank lines,"
-      " after a sentence, after some of the items, after the items out of order, indented by four, with no titles, with"
-      " an item numbered as a decimal, or with a list of findings numbered 3 and 4 in item 2 and no item 3, are out of"
-      " form; items indented by two, and an item 3 that says only Nada, are in form (#5697 A1, #5698 A1 and N2 of GPT-6.1 Terra)",
+      " start of a line, at most three blanks in, in order, after at most the ** or __ of bold or the #s of a heading, item 1"
+      " named Veredito, followed only by a mark or the end of the line: its closing lines alone, after blank lines, after"
+      " a sentence, after some of the items, after the items out of order, indented by four, with no Veredito, with an item"
+      " numbered as a decimal, with items 3 and 4 in a list inside item 2, or with an item 1 that goes on with words, are"
+      " out of form; items 2 to 4 of any title, a list of findings at the first level read as them, and items indented by"
+      " two are in form (#5697 A1, #5698 A1, A7 and N2 of GPT-6.1 Terra)",
       [review.full_check(x)[0] for x in (CLOSE_R, "\t\n" + CLOSE_R, "Segue o fecho.\n" + CLOSE_R, "1. Veredito: READY\n" + CLOSE_R,
                                          "1. Veredito\n2. b\n4. d\n3. nenhum\n" + CLOSE_R, "1. Veredito\n2. b\n3. nenhum\n4.5 d\n" + CLOSE_R,
                                          "    1. Veredito\n    2. b\n    3. nenhum\n    4. d\n" + CLOSE_R, "1. a\n2. b\n3. c\n4. d\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. Achados:\n   3. Nenhum teste cobre x\n   4. y\n" + CLOSE_R,
+                                         "1. Veredito ainda não\n2. b\n3. c\n4. d\n" + CLOSE_R,
                                          IR + CLOSE_R, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nenhum.\n4. d\n" + CLOSE_R,
                                          "texto\n1. Veredito\nmais\n2. MÉDIO — a.ts:1\n3. Problemas PREEXISTENTES\n4. d\nfim\n" + CLOSE_R,
                                          "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n3. nenhum\n4. Testes\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. Achados:\n   3. Nenhum teste cobre x\n   4. y\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. a\n3. Um achado preexistente: x\n4. d\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n" + CLOSE_R,
                                          "  1. Veredito\n  2. b\n  3. nenhum\n  4. d\n" + CLOSE_R, "1. Veredito: READY\n2. nenhum\n3. Nada.\n4. d\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Não houve problemas anteriores.\n4. d\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Não há problemas preexistentes.\n4. d\n" + CLOSE_R,
                                          "1. **Veredito: CHANGES**\n2. **Achado**\n3. **PREEXISTENTE**\n4. **Testes**\n" + CLOSE_R)],
-      ["items"] * 9 + ["ok"] * 4 + ["items"] * 2 + ["ok"] * 3)
+      ["items"] * 10 + ["ok"] * 10)
 CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
 check("a conference is in form only with the items 1 to 4 the request asks for between its first line and its closing"
       " lines, each at the start of a line, in order: its first line and closing lines alone, or with a sentence or some"
@@ -1440,17 +1443,24 @@ check("a conference is in form only with the items 1 to 4 the request asks for b
        "faltam os itens 1 a 4" in review.again("items", first)), (["items", "items", "items", "ok"], True))
 NESTED = "1. Parte A:\n   1. A1 CORRIGIDO\n   2. A2 CORRIGIDO\n   3. A3 CORRIGIDO\n   4. A4 CORRIGIDO\n"
 MENTIONS = "1. Parte A:\n2. A2 continua aberto, ver a Parte B\n3. A3 é da FORA DA CORREÇÃO\n4. A4 CORRIGIDO\n"
-check("a conference's items are at the start of their lines, with their titles read from their start (Parte A, Parte B,"
-      " FORA DA CORREÇÃO): a Part A holding a list of four, indented or not, or one whose lines name Parte B and FORA DA"
-      " CORREÇÃO further on, is not taken for the four items; items indented by two, in bold or as headings are, and an"
-      " item 4 of any title follows (#5698 A1 and N2 of GPT-6.1 Terra)",
+UNCHECKED = ["1. A1 corrigido", "2. Parte B não foi conferida", "3. FORA DA CORREÇÃO não foi examinada", "4. Testes não rodados"]
+check("a conference's items are at the start of their lines, each named as the request names it (Parte A, Parte B, FORA DA"
+      " CORREÇÃO), followed only by a mark or the end of the line: a Part A holding a list of four, indented or not, one"
+      " whose lines name Parte B and FORA DA CORREÇÃO further on, and one whose lines start with them and go on with words,"
+      " indented by three or not, are not taken for the four items; items indented by two (all, or all after item 1), in"
+      " bold or as headings are, and"
+      " an item 4 of any title follows (#5698 A1 and N2 of GPT-6.1 Terra)",
       [review.conf_check(x, first)[0] for x in (f"{first}\n{NESTED}{CLOSE_C}", f"{first}\n{NESTED.replace('   ', '')}{CLOSE_C}",
-                                                  f"{first}\n{MENTIONS}{CLOSE_C}",
+                                                  f"{first}\n{MENTIONS}{CLOSE_C}", f"{first}\n1. Parte A:\n" + "".join(r + "\n" for r in UNCHECKED) + CLOSE_C,
+                                                  f"{first}\n1. Parte A:\n" + "".join("   " + r + "\n" for r in UNCHECKED) + CLOSE_C,
+                                                  f"{first}\n1. Parte A:\n" + "".join("   " + l + "\n" for l in IC.splitlines()[1:]) + CLOSE_C,
                                                   f"{first}\n{NESTED}2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Não é defeito: x\n{CLOSE_C}",
                                                   f"{first}\n**1. Parte A**\n# 2. Parte B\n3. **FORA DA CORREÇÃO:** nada\n4. Testes\n{CLOSE_C}",
                                                   f"{first}\n" + "".join("  " + l + "\n" for l in IC.splitlines()) + CLOSE_C,
-                                                  f"{first}\n__1. Parte A__\n__2. Parte B__\n__3. FORA DA CORREÇÃO__\n__4. Testes__\n{CLOSE_C}")],
-      ["items", "items", "items", "ok", "ok", "ok", "ok"])
+                                                  f"{first}\n__1. Parte A__\n__2. Parte B__\n__3. FORA DA CORREÇÃO__\n__4. Testes__\n{CLOSE_C}",
+                                                  f"{first}\n1. Parte A — x\n2. Parte B (nenhum)\n3. FORA DA CORREÇÃO\n4. x\n{CLOSE_C}",
+                                                  f"{first}\n1. Parte A: x\n  2. Parte B: x\n  3. FORA DA CORREÇÃO: nada\n  4. x\n{CLOSE_C}")],
+      ["items"] * 6 + ["ok"] * 6)
 check("a conference pasted from outside the API keeps the form of DC (g) with no items asked, and one by API needs them"
       " (#5698 A4 of GPT-6.1 Terra)",
       (review.review_block("conferencia", H40, conf_ok.replace(IC, "Parte A: x\n"), 5600, by_api=False).endswith(conf_ok.replace(IC, "Parte A: x\n")),

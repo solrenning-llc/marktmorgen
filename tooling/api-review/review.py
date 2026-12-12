@@ -3244,25 +3244,27 @@ SAFE_ARG = re.compile(r"[A-Za-z0-9_.\-/=:,@+]+")   # an argument passed to the t
 ARG_CHARS, ARGS_MOST = 1024, 32
 # The launcher of a .ts file. node reads it as the text of its --eval option, so no file is written for it: a file of
 # the commit is never replaced by it, in the copy or out of it (#5672 A2 of GPT-6.1 Terra). With the copy as the working
-# directory, it bundles one file with esbuild into a directory of its own, made by mkdtemp beside the copy (in the
-# copy's parent directory, where the measured program kept its bundle) and removed at the end: no place with a fixed
-# name is written, two runs never share a bundle (#5672 A1), and the launcher writes nothing into the copy, wherever the
-# temporary directory is, the copy itself included (RA (e); #5672 A5), so a test finds nothing generated in the tree it
-# examines. It runs the bundle with node and ends by its exit code, never by process.exit(), which can deadlock in Node
-# 24 (tests/check.ts; #5672 A4). Its arguments: "test" and a name in tests/ (bundled with tests/test-config.mjs's
-# aliases and run in its test environment, as tests/run.mjs runs one file), or "ts" and a path (bundled the same way,
-# without those aliases, run in the environment as it is, esbuild's warnings shown, where CI's runner shows only its
-# errors); what follows goes to the bundle. Every file is bundled as CommonJS, as CI's runner bundles a test: an older
-# (CommonJS) module in the bundle reads the bundle's require, __filename and __dirname, and a name esbuild cannot read
-# is asked at run time from the bundle's directory, outside the copy, as in CI, whose runner bundles into a directory of
-# os.tmpdir(). A file with an await at its top cannot be bundled as CommonJS: esbuild says so, and the run ends with 1;
-# an async function around its code runs it. #5687 and #5688, which bundled another .ts as ESM and gave its older
-# modules a require and names of their own, were closed by DC (i): one require for every module of a bundle never
-# answers as node does in every case, and each round of review found new ones (#5687 A1 to A8, #5688 A1 to A17).
+# directory, it bundles one file with esbuild, named as CI's runner names a test's bundle (the file's name and .cjs, so
+# a test that reads its own __filename sees the name it sees in CI; #5690 A1 of GPT-6.1 Terra), into a directory of its
+# own, made by mkdtemp beside the copy (in the copy's parent directory, where the measured program kept its bundle) and
+# removed at the end: no place with a fixed name is written, two runs never share a bundle (#5672 A1), and the launcher
+# writes nothing into the copy, wherever the temporary directory is, the copy itself included (RA (e); #5672 A5), so a
+# test finds nothing generated in the tree it examines. It runs the bundle with node and ends by its exit code, never by
+# process.exit(), which can deadlock in Node 24 (tests/check.ts; #5672 A4). Its arguments: "test" and a name in tests/
+# (bundled with tests/test-config.mjs's aliases and run in its test environment, as tests/run.mjs runs one file), or
+# "ts" and a path (bundled the same way, without those aliases, run in the environment as it is, esbuild's warnings
+# shown, where CI's runner shows only its errors); what follows goes to the bundle. Every file is bundled as CommonJS,
+# as CI's runner bundles a test: an older (CommonJS) module in the bundle reads the bundle's require, __filename and
+# __dirname, and a name esbuild cannot read is asked at run time from the bundle's directory, outside the copy, as in
+# CI, whose runner bundles into a directory of os.tmpdir(). A file with an await at its top cannot be bundled as
+# CommonJS: esbuild says so, and the run ends with 1; an async function around its code runs it. #5687 and #5688, which
+# bundled another .ts as ESM and gave its older modules a require and names of their own, were closed by DC (i): one
+# require for every module of a bundle never answers as node does in every case, and each round of review found new ones
+# (#5687 A1 to A8, #5688 A1 to A17).
 RUN_ONE_TEXT = r"""import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 const [kind, file, ...rest] = process.argv.slice(1);
 const root = process.cwd(), here = join(root, "tests");
@@ -3274,7 +3276,7 @@ if (kind === "test") {
 }
 const out = mkdtempSync(join(dirname(root), "run-one-"));
 try {
-  const bundle = join(out, "bundle.cjs");
+  const bundle = join(out, basename(file) + ".cjs");
   await build({ ...options, bundle: true, format: "cjs", platform: "node", outfile: bundle });
   process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: "inherit", env }).status ?? 1;
 } finally {

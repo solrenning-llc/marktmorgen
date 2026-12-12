@@ -3127,17 +3127,21 @@ NOTICE_BLOCKS = ("REVISÃO COMPLETA", "CONFERÊNCIA")   # the blocks of docs/out
 
 def limit_notice(doc, conference):
     """The limit notice of a complete review (conference False) or of a conference (conference True), from the text of
-    docs/outside-review-api-limit-notices.md (doc): the text of its block, after the block's own header line, with no
-    blank line around it. A header is a line "===== NAME =====", whole, ended by a line feed only. A doc that is not a
-    text, or whose headers are not the two of NOTICE_BLOCKS, once each and in that order, with nothing but blank lines
-    before the first, or with either block empty, is refused (RequestError), whichever notice is asked for; so is a
-    conference that is not True or False."""
+    docs/outside-review-api-limit-notices.md (doc): the text of its block, after the block's own header line, without
+    the blank lines (empty, or of spaces and tabs only) before and after it, and every other line as it is (#5691 A1 of
+    GPT-6.1 Terra: the first line lost its leading spaces). A header is a line "===== NAME =====", whole, ended by a
+    line feed only. A doc that is not a text, or whose headers are not the two of NOTICE_BLOCKS, once each and in that
+    order, with nothing but blank lines before the first, or with either block empty, is refused (RequestError),
+    whichever notice is asked for; so is a conference that is not True or False."""
     need(isinstance(doc, str), "the limit notices are a text")
     need(type(conference) is bool, "conference is True or False")
     parts = re.split(r"(?m)^===== (.+) =====$", doc)
     need(parts[0].strip() == "" and tuple(parts[1::2]) == NOTICE_BLOCKS, "the limit notices are not the two blocks, in order")
     need(parts[2].strip() != "" and parts[4].strip() != "", "a limit notice is empty")
-    return parts[4 if conference else 2].strip()
+    lines = parts[4 if conference else 2].split("\n")
+    while lines[0].strip() == "": lines.pop(0)   # the block is not blank, so a line is left
+    while lines[-1].strip() == "": lines.pop()
+    return "\n".join(lines)
 
 
 # The check of a copy's links: the first command of a test run (RA (e)). With the copy as the working directory, it

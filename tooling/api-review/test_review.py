@@ -5840,6 +5840,10 @@ check("the limit notice of a complete review and the one of a conference are the
        [n.startswith("Você atingiu o limite de leitura desta " + w) for n, w in zip(NOTICE_READ, ("revisão.", "conferência."))]),
       (["===== REVISÃO COMPLETA =====", "===== CONFERÊNCIA ====="], NOTICE_READ, True, True, [True, True]))
 INSIDE = "===== REVISÃO COMPLETA =====\na ===== CONFERÊNCIA =====\n===== CONFERÊNCIA =====\n===== x\nb =====\n"
+SPACED = "===== REVISÃO COMPLETA =====\n \n    indented a  \n\n  b\t\n\t\n===== CONFERÊNCIA =====\n\n\tc\n \n"
+check("a notice loses only the blank lines before and after it, empty or of spaces and tabs only: its other lines keep"
+      " their spaces and tabs, at the start and at the end, the blank lines between them included (#5691 A1 of GPT-6.1"
+      " Terra)", [review.limit_notice(SPACED, False), review.limit_notice(SPACED, True)], ["    indented a  \n\n  b\t", "\tc"])
 check("a line that only ends as a header does, or only starts as one does, is text of its block, not a header",
       [review.limit_notice(INSIDE, False), review.limit_notice(INSIDE, True)], ["a ===== CONFERÊNCIA =====", "===== x\nb ====="])
 NOT_TWO, EMPTY = "the limit notices are not the two blocks, in order", "a limit notice is empty"

@@ -954,12 +954,14 @@ ITEM_AFTER_NAME = r"[ \t]*(?:[:.\-–—*_`(]|$)"
 # regras aplicáveis conferidos", "Verifiquei", "Foram executados", "Não rodei testes"), so its title is read for a word of
 # the tests or of what was checked, verified or run anywhere in it (CHECK_WORD, #5699 A8, #5700 MÉDIO of GPT-6.1 Terra),
 # and it is not the item when it has the form of a finding: it starts with a grade (FINDING_LINE: "4. LEVE ...", #5699 B2
-# of GPT-6.1 Terra) or with a file and line ("4. x.py:3 — o teste ..."), or it marks a grade off with a dash, a bracket
-# or a parenthesis, as findings are written ("4. Testes ausentes em y.py:2 — LEVE, corrigir", MARKED_GRADE, #5700 MÉDIO
-# of GPT-6.1 Terra). A grade said within the words of item 4 is the tests' own ("4. Testes: a sonda do achado MÉDIO
-# passou", #5699 A9). A line of item 4 that starts with a grade, after the mark of a list and the marks of bold and code,
-# is a finding (FINDING_LINE, #5699 A2 and A12): such an item 4 is not the item (none of the 395 complete reviews in form
-# received until 12/12/2026 has one). A finding written at the first level in the place of item 3 has none of its names,
+# of GPT-6.1 Terra) or with a file and line ("4. x.py:3 — o teste ..."), or it marks a grade off with a dash
+# (MARKED_GRADE), or it says a grade and a file and line, as a finding says where it is ("4. Testes ausentes em y.py:2 —
+# LEVE, corrigir" and "4. Testes ausentes em y.py:2, LEVE, corrigir", #5700 A9 of GPT-6.1 Terra). A grade said within
+# the words of item 4, also between parentheses, is the tests' own ("4. Testes: a sonda do achado MÉDIO passou", #5699
+# A9; "4. Testes: a sonda do achado (MÉDIO) passou em head e falhou em base", #5700 N4 of GPT-6.1 Terra). A line of
+# item 4 that starts with a grade, after the mark of a list and the marks of bold and code, is a finding (FINDING_LINE,
+# #5699 A2 and A12): such an item 4 is not the item (none of the 399 complete reviews in form received until 12/12/2026
+# has one). A finding written at the first level in the place of item 3 has none of its names,
 # whatever it starts with: a grade ("3. MÉDIO ..."), a file, or a word that says there is none ("3. Nenhum teste cobre
 # x.py:2", #5699 A2). A finding written under the name of item 3, which may hold problems found before the PR, with
 # their grades, is told from the item only by what it says: that is read by who counts the review (DC (j)), not here;
@@ -971,10 +973,13 @@ PREEXISTING_TITLE = re.compile(r"(?:" + NONE_LEAD + r"[ \t]+)?(?:problemas?[ \t]
 CHECK_WORD = re.compile(r"test|sonda|confer|verific|verifiquei|execu[tçc]"
                         r"|(?<![0-9a-zà-ÿ])(?:rod(?:ei|ad[oa]s?|aram|ou)|li|revis(?:ei|ad[oa]s?|[ãa]o))(?![0-9a-zà-ÿ])")
 FILE_START = re.compile(r"[ \t]*[\w./-]+:[0-9]")
+# a file and a line anywhere: it starts only where no character of a path is before it, so a line is read once
+FILE_LINE = re.compile(r"(?<![\w./-])[\w./-]+:[0-9]")
 GRADES = r"(?:GRAVE|ALTO|ALTA|MÉDIO|MÉDIA|LEVE|MÍNIMO|MÍNIMA|NIT)(?![0-9A-Za-zÀ-ÿ])"
-# a grade marked off as findings write it: after a dash, a bracket or a parenthesis, or before one of them; each part
-# starts with a character the part before it cannot take, so a line is read in a time that grows with it
-MARKED_GRADE = re.compile(r"(?:[—–-][ \t]*|[\[(][ \t]*)" + GRADES + r"|(?<![0-9A-Za-zÀ-ÿ])" + GRADES + r"[ \t]*[—–\-\])]")
+GRADE_WORD = re.compile(r"(?<![0-9A-Za-zÀ-ÿ])" + GRADES)
+# a grade marked off by a dash, after it or before it, as findings write it; each part starts with a character the
+# part before it cannot take, so a line is read in a time that grows with it
+MARKED_GRADE = re.compile(r"[—–-][ \t]*" + GRADES + r"|(?<![0-9A-Za-zÀ-ÿ])" + GRADES + r"[ \t]*[—–-]")
 # Each part of FINDING_LINE starts with a character that the part before it cannot take, so a line of blanks is read in
 # a time that grows with the line, not with its square (#5700 achado 1 of Gemini 4 Neon).
 FINDING_LINE = re.compile(r"[ \t]*(?:(?:[-+•]|[0-9]+[.)])[ \t]+)?(?:[\[(][ \t]*)*(?:GRAVE|ALTO|ALTA|MÉDIO|MÉDIA|LEVE|MÍNIMO|MÍNIMA|NIT)"
@@ -991,7 +996,7 @@ def item_titled(title, conference, index):
     plain = re.sub(r"[*_`]", "", title)
     if index == 2: return PREEXISTING_TITLE.match(plain.casefold()) is not None
     return (CHECK_WORD.search(plain.casefold()) is not None and not FINDING_LINE.match(plain) and not FILE_START.match(plain)
-            and not MARKED_GRADE.search(plain))
+            and not MARKED_GRADE.search(plain) and not (GRADE_WORD.search(plain) and FILE_LINE.search(plain)))
 
 
 class RequestError(ValueError):
@@ -1114,7 +1119,7 @@ def has_items(rows, conference):
     them, each a line of ITEM whose title is that of the item (item_titled, for a conference or a complete review). A
     line with as many blanks before it as the column where the text of item 1 starts, or more, is of a list inside an
     item, as markdown reads it, and is not taken for an item (#5698 A1 of GPT-6.1 Terra: a list in Part A, indented by
-    three, was taken for the items). Of the 399 complete reviews and 534 conferences received until 12/12/2026, none has
+    three, was taken for the items). Of the 403 complete reviews and 536 conferences received until 12/12/2026, none has
     another form under this reading than under the one it replaced."""
     want, column = 0, None
     # the place of the last line that starts with a grade, found once, so the answer is read in one pass (#5700 achado 2
@@ -1193,7 +1198,7 @@ def permanent(code):
     return type(code) is int and 400 <= code < 500 and code not in (408, 429)
 
 
-def parse_stream(reply, close=True):
+def parse_stream(reply, close=True, read_done=None):
     """One streamed reply of the API, read from reply (the HTTP reply, whose read1(n) gives what has already arrived),
     its lines split as they arrive (stream_lines), so no more than MAX_SSE_LINE bytes and one read is ever held of one
     line: a line longer than MAX_SSE_LINE is refused there, never read further. The reply is read as the event stream
@@ -1208,12 +1213,16 @@ def parse_stream(reply, close=True):
     the reading goes on after it in the same way, so a cost sent after it is kept. reached says whether the model was
     reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
     and the reply is closed (when it can be) however the reading ends, unless close is False: then its caller closes it
-    (call_model, which keeps the reply before its child is ended, #5699 A1 of GPT-6.1 Terra). A reply read past its
+    (call_model, which keeps the reply before its child is ended, #5699 A1 of GPT-6.1 Terra). read_done, when given, is
+    called as soon as the stream is read to its end, before what was read is checked and given back. A reply read past its
     call's end (a Call gone late) is never whole, even with its [DONE]: it fails as a cut, with what had arrived, unless an error event among
     what had arrived decides first, as above (#5591 A2 and N10)."""
     r = {"text": "", "calls": [], "reasoning": [], "thinking": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
     try:
         read_stream(reply, r)
+        # the reply's stream is read to its end: read_done, when given, is called at once (call_model's HeldSignals,
+        # which holds a signal from here on, #5700 A1 and A10 of GPT-6.1 Terra)
+        if read_done is not None: read_done()
         whole_unicode(r)
     except (Permanent, Transient) as e:
         # What goes with an error is always valid Unicode: half of a character left in its text, in a tool call's name
@@ -2490,30 +2499,41 @@ def attempt_of(r, error, price=None):
             "output": output, "reasoning": reasoning}
 
 
+# The signals that end or interrupt a program, which HeldSignals holds when Python's own handler is set for them.
+HELD_SIGNALS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT") if hasattr(signal, n))
+
+
 class HeldSignals:
-    """Holds back the signals whose handler is Python's own (SIGINT's KeyboardInterrupt, or a handler of the program's
-    that raises SystemExit) while call_model records a reply read, keeps it and ends its child: one that comes then is
-    delivered by its own handler once that is done, so no interruption comes between a reply read and the reply kept,
-    or while a child is ended (#5700 MÉDIO and LEVE of GPT-6.1 Terra). While open is True (the reply being sent and
-    read) a signal is delivered at once, as before; a second signal while one is held is delivered at once too, so an
-    end of a child that hangs can still be interrupted. Only the main thread runs a signal's handler, so in another
-    thread no interruption can come from a signal and nothing is held. The signals are blocked while their handlers
-    are swapped, so none is lost or delivered to a handler half set; one that came already is delivered to the handler
-    in place when Python next checks, never lost."""
+    """Holds back a signal that ends or interrupts the program (HELD_SIGNALS) whose handler is Python's own (SIGINT's
+    KeyboardInterrupt, or a handler of the program's that raises SystemExit) while call_model records a reply read, keeps
+    it and ends its child: one that comes then is delivered by its own handler once that is done, so no interruption
+    from a signal comes between a reply read and the reply kept, or while a child is ended (#5700 A1, A3, A10 and A13).
+    It starts open: until read_done is called (the reply's stream read to its end) a signal is delivered at once, as
+    before, so one that comes before the call is sent stops it before it is sent (#5700 N5 of GPT-6.1 Terra and N3 of
+    Gemini 4 Neon). Once closed, the same signal again while it is held is delivered at once, so an end of a child that
+    hangs can still be interrupted; another signal is held too. At the end each held signal is delivered, in the order
+    it came, whatever is on its way out: a handler that raises puts its error over the one on its way out (its context),
+    as the signals would have done had they not been held, so none is lost (#5700 N6 of GPT-6.1 Terra and N2 of Gemini 4
+    Neon). Other signals are never held. Only the main thread runs a signal's handler, so in another thread no
+    interruption can come from a signal and nothing is held. The signals are blocked while their handlers are swapped,
+    so none is lost or delivered to a handler half set; one that came already is delivered to the handler in place when
+    Python next checks."""
 
     def __init__(self):
-        self.open, self.pending, self.old = False, [], {}
+        self.open, self.pending, self.old = True, [], {}
+
+    def read_done(self):
+        self.open = False
 
     def _set(self, handlers):
-        sigs = list(handlers)
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, list(handlers))
         try:
             for s, h in handlers.items(): signal.signal(s, h)
         finally: signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
     def __enter__(self):
         if threading.current_thread() is not threading.main_thread(): return self
-        old = {s: h for s in signal.valid_signals() for h in [signal.getsignal(s)] if callable(h)}
+        old = {s: h for s in HELD_SIGNALS for h in [signal.getsignal(s)] if callable(h)}
         self.old = old   # before any is swapped; _hold reads it until __exit__ has put each one back
         try: self._set({s: self._hold for s in old})
         except BaseException:
@@ -2521,14 +2541,19 @@ class HeldSignals:
         return self
 
     def _hold(self, signum, frame):
-        if self.open or self.pending: return self.old[signum](signum, frame)
+        if self.open or any(s == signum for s, _ in self.pending): return self.old[signum](signum, frame)
         self.pending.append((signum, frame))
+
+    def _deliver(self, at):
+        # each held signal to its own handler, in order; one that raises does not keep the next from being delivered
+        if at < len(self.pending):
+            signum, frame = self.pending[at]
+            try: self.old[signum](signum, frame)
+            finally: self._deliver(at + 1)
 
     def __exit__(self, kind, error, trace):
         if self.old: self._set(self.old)
-        # an interruption already on its way out goes on as it is; otherwise each held signal is delivered, in order
-        if kind is None or issubclass(kind, Exception):
-            for signum, frame in self.pending: self.old[signum](signum, frame)
+        self._deliver(0)
         return False
 
 
@@ -2577,10 +2602,12 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     still run (#5624 N2 of GPT-6.1 Terra). It is the turn's own tries that decide, since a child that the turn ends is
     no longer running, whatever failed before. A signal whose handler is Python's own that comes once the reply is read
     waits until the reply is recorded, kept and its child ended, and is delivered then (HeldSignals, #5700 MÉDIO and
-    LEVE of GPT-6.1 Terra). An interruption raised while a child is ended is followed by the end of that child and of
+    LEVE of GPT-6.1 Terra); one that comes before the reply's stream is read to its end is delivered at once, before
+    the call is sent when it comes before that. An interruption raised while a child is ended is followed by the end of that child and of
     the attempt's children after it, each tried twice as any end, and only then goes on, so it never leaves a child
     running (#5699 A10 of GPT-6.1 Terra); each failure of a child still running after both tries is said in the record
-    (unended, #5700 MÉDIO and LEVE of GPT-6.1 Terra).
+    (unended, #5700 MÉDIO and LEVE of GPT-6.1 Terra). A child that still runs after its two tries is said in the record
+    (unended) before the call leaves, a held signal on its way out included (#5700 A11 of GPT-6.1 Terra).
 
     Tried again, after the next wait of WAITS: an empty reply, and an attempt that failed with an error that the same
     call might not repeat (Transient, or a call past its end). The turn stops (Stopped) on an error that the same call
@@ -2604,10 +2631,12 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                 # the reply is read and not closed: closing a Call ends its child, which is done below, once the reply is
                 # recorded and kept, so an interruption while the child is ended never comes between a reply read and the
                 # reply kept (#5699 A1 of GPT-6.1 Terra)
-                held.open = True   # while the reply is sent and read, a signal is delivered at once, as before
-                try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own, ending_failures=ending), close=False)
+                # while the reply is sent and read, a signal is delivered at once, as before; from the end of its stream
+                # on, it is held (read_done)
+                try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own, ending_failures=ending), close=False,
+                                      read_done=held.read_done)
                 except (Permanent, Transient, TimeoutError) as e: error = e
-                finally: held.open = False
+                finally: held.read_done()
                 attempts[-1] = attempt_of(r, error, price)
                 read = error is None and attempts[-1]["outcome"] == "reply"
                 # keep has the reply as soon as it is read and recorded, before its child is ended, so it is kept on every
@@ -2654,6 +2683,9 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                                 if added and fails: attempts[-1].setdefault("unended", []).extend(fails)
                             raise
                     if left is None and tries: left = (tries, last)
+                # a child still running is said in the record before anything leaves the call, a signal held until now
+                # included, so it is never left unsaid (#5700 A11 of GPT-6.1 Terra, N1 of Gemini 4 Neon)
+                if left is not None and added: attempts[-1]["unended"] = [exact_text(told(f)) for f in left[0]]
                 if left is not None and escaping is not None and sys.exc_info()[1] is escaping:
                     # on the way out of an ordinary error, a child that cannot be ended stops the turn as below, with that
                     # error as the context; never on the way out of an interruption (#5624 N2, #5645 LEVE 2), one that came

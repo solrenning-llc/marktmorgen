@@ -5823,6 +5823,86 @@ check("the launcher sets the exit code and lets the process end by itself: it ne
        [line for line in LAUNCHER_LINES if "setTimeout(" in line]],
       [[], ["  process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: \"inherit\", env }).status ?? 1;"],
        ["setTimeout(() => process.exit(process.exitCode), 5_000).unref();"]])
+# 7. The limit notice of a run (RA (c)), read from its file.
+NOTICES = open(os.path.join(DOCS, "docs", "outside-review-api-limit-notices.md"), encoding="utf-8").read()
+def notice_refused(doc, conference=False):
+    try: review.limit_notice(doc, conference); return None
+    except review.RequestError as e: return str(e)
+def notice_or_refusal(doc, conference):
+    try: return review.limit_notice(doc, conference)
+    except review.RequestError as e: return str(e)
+# the two notices read another way: each block's lines, from the line after its header to the next header or the end
+NOTICE_LINES = NOTICES.split("\n")
+NOTICE_AT = [i for i, line in enumerate(NOTICE_LINES) if line.startswith("=====")]
+NOTICE_READ = ["\n".join(NOTICE_LINES[a + 1:b]).strip("\n") for a, b in zip(NOTICE_AT, NOTICE_AT[1:] + [len(NOTICE_LINES)])]
+check("the limit notice of a complete review and the one of a conference are the texts of the two blocks of"
+      " docs/outside-review-api-limit-notices.md, in order, with no blank line around them, as the blocks read another"
+      " way give them",
+      ([NOTICE_LINES[i] for i in NOTICE_AT], [notice_or_refusal(NOTICES, False), notice_or_refusal(NOTICES, True)],
+       notice_or_refusal("\n\n" + NOTICES + "\n\n", True) == NOTICE_READ[1], NOTICE_READ[0] != NOTICE_READ[1],
+       [n.startswith("Você atingiu o limite de leitura desta " + w) for n, w in zip(NOTICE_READ, ("revisão.", "conferência."))]),
+      (["===== REVISÃO COMPLETA =====", "===== CONFERÊNCIA ====="], NOTICE_READ, True, True, [True, True]))
+INSIDE = "===== REVISÃO COMPLETA =====\na ===== CONFERÊNCIA =====\n===== CONFERÊNCIA =====\n===== x\nb =====\n"
+SPACED = "===== REVISÃO COMPLETA =====\n \n    indented a  \n\n  b\t\n\t\n===== CONFERÊNCIA =====\n\n\tc\n \n"
+check("a notice loses only the blank lines before and after it, empty or of spaces and tabs only: its other lines keep"
+      " their spaces and tabs, at the start and at the end, the blank lines between them included (#5691 A1 of GPT-6.1"
+      " Terra)", [notice_or_refusal(SPACED, False), notice_or_refusal(SPACED, True)], ["    indented a  \n\n  b\t", "\tc"])
+OTHER_SPACE = ("\r", "\x0b", "\x0c", "\xa0", "\u2028", "\u3000")   # white space for str.strip(), not a space or a tab
+check("a line with white space other than spaces and tabs is text, not a blank line: kept around a notice and as a whole"
+      " notice, and refused before the first header (#5691 A8 of GPT-6.1 Terra)",
+      [[notice_or_refusal(f"===== REVISÃO COMPLETA =====\n{w}\nx\n{w}\n===== CONFERÊNCIA =====\n{w}\n", c)
+        for c in (False, True)] + [notice_refused(f"{w}\n" + NOTICES)] for w in OTHER_SPACE],
+      [[f"{w}\nx\n{w}", w, "the limit notices are not the two blocks, in order"] for w in OTHER_SPACE])
+class ReadByIndex:
+    """A sequence of lines that counts the reads of each line by its index and refuses any other use: iterating, a
+    slice, a negative index, a change. Its reads are those of the code under test, with no clock involved."""
+    def __init__(self, lines): self.lines, self.reads = list(lines), [0] * len(lines)
+    def __len__(self): return len(self.lines)
+    def __getitem__(self, i):
+        if type(i) is not int or i < 0: raise TypeError("a line is read only by its index")
+        self.reads[i] += 1
+        return self.lines[i]
+    def __iter__(self): raise TypeError("the lines are not iterated")
+def edges_and_reads(lines):
+    seq = ReadByIndex(lines)
+    try: return review.notice_edges(seq), sum(seq.reads), max(seq.reads)
+    except (TypeError, AttributeError, IndexError) as e: return f"{type(e).__name__}: {e}"
+EDGE_CASES = [[""] * 3000 + ["x"] + [" ", "\t"] * 1500, ["x"], [" ", "a", "", "b", "\t"], ["\xa0", "", "\r"]]
+# the oracle, by a walk over the lines written here: the first and the last line that are not blank, and the reads a
+# walk from each end that stops at them makes, the line between them read once
+def edges_walked(lines):
+    kept = [i for i, line in enumerate(lines) if line.replace(" ", "").replace("\t", "") != ""]
+    return (kept[0], kept[-1] + 1), kept[0] + 1 + len(lines) - kept[-1], 2 if kept[0] == kept[-1] else 1
+check("notice_edges reads the lines only by their indexes, from each end, and makes at most one read more than there"
+      " are lines, so the time is linear with no clock to measure it (#5691 A7 and A12 of GPT-6.1 Terra: a line taken"
+      " from the front each time was quadratic, and a 3-second limit of the clock could fail on a busy machine)",
+      ([edges_and_reads(lines) for lines in EDGE_CASES],
+       [type(got) is tuple and got[1] <= len(lines) + 1 for got, lines in ((edges_and_reads(lines), lines) for lines in EDGE_CASES)]),
+      ([edges_walked(lines) for lines in EDGE_CASES], [True] * len(EDGE_CASES)))
+edges_seen = []
+def edges_spy(lines): edges_seen.append(list(lines)); return 0, len(lines)
+real_edges, review.notice_edges = getattr(review, "notice_edges", None), edges_spy
+try: spied = [notice_or_refusal("===== REVISÃO COMPLETA =====\n\n a\n\n===== CONFERÊNCIA =====\nc\n", c) for c in (False, True)]
+finally: review.notice_edges = real_edges
+check("limit_notice cuts its block where notice_edges says, on the block's lines: a cut that keeps every line gives"
+      " the block whole, from the line feed that ends its header", (spied, edges_seen),
+      (["\n\n a\n\n", "\nc\n"], [["", "", " a", "", ""], ["", "c", ""]]))
+check("a line that only ends as a header does, or only starts as one does, is text of its block, not a header",
+      [notice_or_refusal(INSIDE, False), notice_or_refusal(INSIDE, True)], ["a ===== CONFERÊNCIA =====", "===== x\nb ====="])
+NOT_TWO, EMPTY = "the limit notices are not the two blocks, in order", "a limit notice is empty"
+check("a doc of limit notices out of form is refused, whichever notice is asked for: a header renamed, the blocks out of"
+      " order, one block missing, a third block, a block twice, text before the first header, a header with a space"
+      " after it or lines ended by CR LF, and either block empty or blank",
+      [[notice_refused(doc, conference) for conference in (False, True)] for doc in (
+          NOTICES.replace("REVISÃO COMPLETA", "X"), "===== CONFERÊNCIA =====\nb\n===== REVISÃO COMPLETA =====\na\n",
+          "===== REVISÃO COMPLETA =====\na\n", "===== CONFERÊNCIA =====\nb\n", NOTICES + "\n===== OUTRO =====\nc\n",
+          NOTICES + "\n===== CONFERÊNCIA =====\nc\n", "x\n" + NOTICES, NOTICES.replace("===== CONFERÊNCIA =====", "===== CONFERÊNCIA ===== "),
+          NOTICES.replace("\n", "\r\n"), "", "===== REVISÃO COMPLETA =====\n\n===== CONFERÊNCIA =====\nb\n",
+          "===== REVISÃO COMPLETA =====\na\n===== CONFERÊNCIA =====\n \n")],
+      [[NOT_TWO] * 2] * 10 + [[EMPTY] * 2] * 2)
+check("a doc of limit notices that is not a text, and a conference that is not True or False, are refused",
+      [notice_refused(NOTICES.encode()), notice_refused(None), notice_refused(NOTICES, 1), notice_refused(NOTICES, None), notice_refused(NOTICES, "")],
+      ["the limit notices are a text"] * 2 + ["conference is True or False"] * 3)
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

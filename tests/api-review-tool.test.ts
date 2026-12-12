@@ -11,9 +11,9 @@
  * attempt (RunCheck); the fetch of the model's public price listing (fetch_listing); and the read tools as the model
  * gets them, with the answer to each call and to each round of calls (tool_decls, answer_call and answer_calls); the
  * check of the links of a copy a test runs in (links_step) and the commands of a test run, chosen by the file's name,
- * with their launcher (test_steps); the limit notices, read from their file (limit_notice); and one review's turns, from
- * its request to its answer, with the read tools, the limit notice and the answer asked for again (run_turns); the
- * record of a run and the command line come in the next PRs. The program's tests run them on throwaway git repositories and folders,
+ * with their launcher (test_steps); and the limit notices, read from their file (limit_notice); and one review's turns, from its request to its answer, with
+ * the read tools, the limit notice and the answer asked for again (run_turns); and the fields of a run's record, read
+ * from what run_turns gave and left (run_record); the text of the record and the command line come in the next PRs. The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
 import { spawnSync } from "node:child_process";

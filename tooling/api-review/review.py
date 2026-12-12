@@ -20,8 +20,9 @@ model the read tools, answer_call answers each call of them and answer_calls a r
 command that checks the links of the copy a test is to run in, and test_steps the commands of one test file's run,
 that check first and then the file's own, chosen by the file's name, a .ts file's by a launcher that node reads as
 text (RUN_ONE) (RA (e)); limit_notice gives the limit notice of a complete review or of a conference, read from
-docs/outside-review-api-limit-notices.md (RA (c)). The run of one reviewer (its loop of turns, the sending of the
-limit notice and its record) comes in the next PRs, in this same file. README.md lists what these parts guarantee and
+docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns of one review, from its request to its
+answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)). The record of a
+run and the command line come in the next PRs, in this same file. README.md lists what these parts guarantee and
 what they do not.
 """
 import codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
@@ -3161,8 +3162,12 @@ def limit_notice(doc, conference):
 
 
 # One review's turns (RA (c)): the read tools, the limit notice and the answer asked for again.
-NUDGE = ("Sua resposta não trouxe chamada de ferramenta nem a resposta final. Continue: use as ferramentas ou escreva a "
-         "resposta final no formato pedido, terminando pelas três linhas.")
+# What a complete review's reply out of form gets: it asks for the whole answer again, never for its end alone, so an
+# answer whose closing lines were wrong is not followed by those lines alone, without its findings (#5697 A1 of
+# GPT-6.1 Terra). The program measured used it only for a reply with no VEREDITO line, and said "Continue".
+NUDGE = ("Sua resposta não trouxe chamada de ferramenta nem a resposta final no formato pedido. Use as ferramentas ou "
+         "envie a resposta final inteira de novo: os itens 1 a 4 e, no fim, as três linhas do fecho (VEREDITO, ACHADOS e "
+         "PREEXISTENTES). Só a resposta que você enviar agora será lida.")
 MAX_NUDGES = 2   # answers out of form asked for again in one run, at most
 
 
@@ -3216,7 +3221,8 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     "tokens" when the answer's reply ended for length, or "stopped" when RunCheck or call_model stopped it, Stopped or
     Overran, whose text is then the reason, told), that reason or None, how many answers were asked for again, why the
     notice went (RunCheck.notice) and the run's RunCheck (run), whose bounds and caps, one for each attempt, check and
-    past_cap give the record what the run spent at the most and whether it passed its cost cap, as a dict. Any other
+    past_cap give the record what the run spent at the most and whether it passed its cost cap, as a dict. In a run
+    stopped, the answer is the text of the last reply asked for again, out of form, or "" when none was (#5697 A2). Any other
     error leaves run_turns as it was raised, and the caller that gave kept has the RunCheck there."""
     need(not messages and not attempts, "a run starts with no messages and no attempts")
     need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
@@ -3253,6 +3259,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     if kept is not None: kept.update(run=run, replies=replies)
     messages.append({"role": "user", "content": first})
     carried, nudges, use_tools = 0, 0, True
+    asked = ""   # the text of the last reply asked for again: what a run stopped after it has to show (#5697 A2)
 
     def reply_of(r, content):
         """A reply as it goes into messages: content and, when the reply sent any, its reasoning blocks."""
@@ -3276,7 +3283,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
             if not r["calls"]:
                 form = conf_check(r["text"], first_line)[0] if conference else full_check(r["text"])[0]
                 if form == "ok" or r["finish"] == "length" or nudges >= MAX_NUDGES: return ended(r, "natural")
-                nudges += 1
+                nudges, asked = nudges + 1, r["text"]
                 messages.append(reply_of(r, r["text"]))
                 messages.append({"role": "user", "content": again(form, first_line) if conference else NUDGE})
                 if r["reasoning"]: carried += carried_most(r, max_tokens, price)   # its reasoning goes back too
@@ -3298,7 +3305,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         if isinstance(e, Stopped):
             try: run.check(attempts)
             except Overran as over: stop = over
-        return {"answer": "", "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges, "notice": run.notice, "run": run}
+        return {"answer": asked, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges, "notice": run.notice, "run": run}
     finally:
         # the notice of a call that was recorded and then failed, whatever the error; an interruption that arrives
         # while this puts it in does not leave it out: it is put in, and the interruption goes on

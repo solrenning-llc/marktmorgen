@@ -6067,6 +6067,18 @@ stopped = loop([said(FULL_DONE)], budget=1e-9)
 check("a call whose worst cost does not fit the cost cap is never sent: the run ends stopped, saying why, with no answer",
       (stopped[0]["ended"], stopped[0]["answer"], "does not fit" in stopped[0]["why"], stopped[1], stopped[2]),
       ("stopped", "", True, [("user", "the request")], []))
+HALF = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"   # findings, and closing lines out of form
+asked_stop = loop([said(HALF), said(stop="the cap")])
+asked_read_stop = loop([said(HALF), said(calls=[READ_A]), said(stop="the cap")])
+check("a run stopped after a reply asked for again gives that reply's text as its answer, also after a turn of tool calls"
+      " in between, so the text the reviewer sent is shown as the run's, out of form (#5697 A2 of GPT-6.1 Terra)",
+      [(r[0]["ended"], r[0]["answer"], r[0]["nudges"], r[0]["why"]) for r in (asked_stop, asked_read_stop)],
+      [("stopped", HALF, 1, "Stopped: the cap")] * 2)
+check("NUDGE asks for the whole answer again, its items 1 to 4 and its three closing lines, and says only the answer sent"
+      " now is read, as again does for a conference: never for its end alone (#5697 A1 of GPT-6.1 Terra)",
+      [w in review.NUDGE for w in ("resposta final inteira de novo", "itens 1 a 4", "três linhas do fecho",
+                                    "Só a resposta que você enviar agora será lida", "Continue")],
+      [True, True, True, True, False])
 wrapped = loop([said(calls=[READ_A]), said(FULL_DONE)], model="google/g")
 check("for a model of Google each tool result is wrapped as {\"output\": result}, and for another model it is given as it"
       " is", (wrapped[1][2][1], full_end[1][2][1]), (json.dumps({"output": A_READ}, ensure_ascii=False), A_READ))

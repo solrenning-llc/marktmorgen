@@ -931,7 +931,12 @@ FULL_PATS = (r"VEREDITO: (READY|CHANGES|CONFERIR)", r"ACHADOS: ([0-9]{1,6})", r"
 WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO, ABERTOS, INDEFINIDOS, NOVOS e FORA, nesta ordem, cada "
                 "linha só com a palavra, os dois-pontos e o valor, e nada depois delas)",
          "first-line": "a primeira linha não é exatamente a linha pedida",
-         "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)"}
+         "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)",
+         "items": "faltam os itens 1 a 4 antes do fecho, cada um no começo de uma linha e na ordem (1. Parte A, 2. Parte B, "
+                  "3. FORA DA CORREÇÃO e 4. os testes que você rodou)"}
+# An item of the answer at the start of its line: its number, 1 to 4, and a point, after blanks and, at most, the ** of
+# bold or the #s of a heading, as every answer received so far writes them (#5697 A1 of GPT-6.1 Terra)
+ITEM = re.compile(r"[ \t]*(?:\*\*|#{1,6}[ \t]*)?([1-4])\.(?![0-9])")
 
 
 class RequestError(ValueError):
@@ -1046,28 +1051,43 @@ def lines_of(text):
     return (t[:-1] if t.endswith("\n") else t).split("\n")
 
 
+def has_items(rows):
+    """Whether rows hold the items 1 to 4 that the request asks the answer to write, each at the start of a line (ITEM),
+    in order, with any lines between them."""
+    want = 1
+    for row in rows:
+        m = ITEM.match(row)
+        if m and int(m.group(1)) == want: want += 1
+    return want > 4
+
+
 def conf_check(text, first):
     """The form of a conference answer: (form, numbers). form is ok, bad (the five closing lines are not as asked),
-    incoherent (the verdict does not match the numbers) or first-line (the first line is not the one asked for)."""
+    incoherent (the verdict does not match the numbers), first-line (the first line is not the one asked for) or items
+    (the items 1 to 4 the request asks for are not between the first line and the closing lines, has_items: an answer of
+    its first line and its closing lines alone holds none of them; #5697 A1 of GPT-6.1 Terra)."""
     rows = lines_of(text)
     tail = rows[-5:]
     m = [re.fullmatch(p, l) for p, l in zip(PATS, tail)] if len(tail) == 5 else [None]
     if not all(m): return "bad", None
     nums = [int(x.group(1)) for x in m[1:]]
     if (m[0].group(1) == "READY") != (sum(nums) == 0): return "incoherent", nums
-    return ("ok" if rows[0] == first else "first-line"), nums
+    if rows[0] != first: return "first-line", nums
+    return ("ok" if has_items(rows[1:-5]) else "items"), nums
 
 
 def full_check(text):
-    """The form of a complete review: (form, verdict, findings). Its three closing lines, with at least one finding in
-    CHANGES and none in READY or CONFERIR, as the request asks, after the review itself: an answer of the closing lines
-    alone, with nothing but blank lines before them, holds none of the items the request asks for, so it is out of form
-    (#5697 A1 of GPT-6.1 Terra: asked for its answer again, a reviewer could send its closing lines alone)."""
+    """The form of a complete review: (form, verdict, findings). form is ok, bad (the three closing lines are not as
+    asked), incoherent (no finding in CHANGES, or one in READY or CONFERIR) or items (the items 1 to 4 the request asks
+    for are not before the closing lines, has_items: an answer of the closing lines alone, or of a sentence and the
+    closing lines, holds none of them; #5697 A1 of GPT-6.1 Terra, in the review and in both conferences: asked for its
+    answer again, a reviewer could send its closing lines with nothing of the review)."""
     lines = lines_of(text)
     m = [re.fullmatch(p, l) for p, l in zip(FULL_PATS, lines[-3:])] if len(lines) >= 3 else [None]
-    if not all(m) or not any(l.strip() for l in lines[:-3]): return "bad", None, None
+    if not all(m): return "bad", None, None
     v, a = m[0].group(1), int(m[1].group(1))
-    return ("ok" if (v == "CHANGES") == (a >= 1) else "incoherent"), v, a
+    if (v == "CHANGES") != (a >= 1): return "incoherent", v, a
+    return ("ok" if has_items(lines[:-3]) else "items"), v, a
 
 
 def again(fmt, first):

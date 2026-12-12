@@ -1315,6 +1315,8 @@ def bad(call):
     try: call(); return "made"
     except review.RequestError as e: return str(e)
 H40, B40, F40 = "a" * 40, "b" * 40, "c" * 40
+IR = "1. Veredito: x\n2. nenhum\n3. nenhum\n4. nenhum\n"   # the items of a complete review, before its closing lines
+IC = "1. Parte A: nenhum\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Testes: nenhum\n"   # and of a conference
 DIFF = "diff --git a/x b/x\n+{{PR}} @@RESPOSTA@@ ===== DIFF DO PR =====\n"
 tpl = doc(review.FULL_REQUEST)
 req = review.full_request(tpl, 5600, H40, B40, 44, 40, DIFF)
@@ -1325,7 +1327,7 @@ check("an empty diff, a template without a marker, or one with a marker it does 
       (bad(lambda: review.full_request(tpl, 1, H40, B40, 44, 40, " \n")), bad(lambda: review.full_request(tpl.replace("{{BASE}}", "x"), 1, H40, B40, 44, 40, DIFF)),
        bad(lambda: review.full_request(tpl + "{{OTHER}}", 1, H40, B40, 44, 40, DIFF))),
       ("empty diff", "the request text needs the marker {{BASE}}", "a marker was left in the request"))
-RV = "1. Veredito: CHANGES\n2. MÉDIO lib/a.ts:1 ...\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0\n"
+RV = "1. Veredito: CHANGES\n2. MÉDIO lib/a.ts:1 ...\n3. nenhum\n4. nenhum\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0\n"
 blocks = [review.review_block("completa", H40, RV, 5600), review.review_block("conferencia", H40, "sem fecho\n", 5600, why="cortada pelo teto de turnos")]
 check("a review block says who reviewed which head, and a run that did not count says why",
       (blocks[0].startswith(f"Revisão completa do PR #5600, feita por você no head {H40}. Como foi escrita:\n\n1. Veredito"), "Esta execução não contou: cortada pelo teto de turnos." in blocks[1]),
@@ -1362,7 +1364,7 @@ check("the read-only texts of RA (c) are filled without test runs, and neither t
       (True, False, False, True, False, False, "a marker was left in the request", "a marker was left in the request",
        "the request text needs the marker {{RUNS}}", "the request text needs the marker @@RUNS@@", "runs is a whole number above zero, not 0"))
 quoted = "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\nmais texto, cortado"
-conf_ok = f"{review.first_line(5600, H40)}\nParte A ...\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
+conf_ok = f"{review.first_line(5600, H40)}\n{IC}VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
 check("a review that counted is read by its closing lines and never ends in CONFERIR; the reason a run did not count is one line (#5569 A2, GPT-6.1 Terra 2, Gemini 4 Neon 2)",
       (bad(lambda: review.review_block("completa", H40, "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0\n", 5600)),
        bad(lambda: review.review_block("completa", H40, quoted, 5600)), bad(lambda: review.review_block("conferencia", H40, "x\nVEREDITO: CHANGES\n", 5600)),
@@ -1397,23 +1399,37 @@ check("a focal review by API enters only as a run that did not count, with the r
        review.review_block("focal", H40, "sem achados\n", 5600, by_api=False).startswith(f"Revisão focal do PR #5600, feita por você no head {H40}, fora da API.")),
       ("a focal review by API does not count (RA (a)): give why", 1, True))
 first = review.first_line(5600, F40)
-ok_conf = f"{first}\nParte A ...\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
+ok_conf = f"{first}\n{IC}VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
 check("the form of a conference answer",
       [review.conf_check(x, first)[0] for x in (ok_conf, ok_conf.replace("NOVOS: 0", "NOVOS: 1"), ok_conf.replace("READY", "CHANGES"),
        ok_conf.replace(first, "Conferência"), ok_conf.replace("FORA: 0", "**FORA: 0**"), ok_conf + "\n", ok_conf.replace("\n", "\r\n"),
        ok_conf.replace("ABERTOS: 0", "ABERTOS: ０"), ok_conf.replace("NOVOS: 0\n", "NOVOS: 0\n\n"))],
       ["ok", "incoherent", "incoherent", "first-line", "bad", "bad", "ok", "bad", "bad"])
 check("the form of a complete review",
-      [review.full_check(x)[0] for x in ("x\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1\nPREEXISTENTES: 0",
-       "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 2", "x\nVEREDITO: CONFERIR\nACHADOS: 1\nPREEXISTENTES: 0", "x\nVEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0",
-       "x\nVEREDITO: READY\n\nACHADOS: 0\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n", "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n\n",
-       "x\nVEREDITO: READY\nACHADOS: ٠\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1234567\nPREEXISTENTES: 0",
+      [review.full_check(x)[0] for x in (IR + "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", IR + "VEREDITO: READY\nACHADOS: 1\nPREEXISTENTES: 0",
+       IR + "VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 2", IR + "VEREDITO: CONFERIR\nACHADOS: 1\nPREEXISTENTES: 0", IR + "VEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0",
+       IR + "VEREDITO: READY\n\nACHADOS: 0\nPREEXISTENTES: 0", IR + "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n", IR + "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n\n",
+       IR + "VEREDITO: READY\nACHADOS: ٠\nPREEXISTENTES: 0", IR + "VEREDITO: READY\nACHADOS: 1234567\nPREEXISTENTES: 0",
        "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "\n \n\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0")],
-      ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad", "bad", "bad"])
-check("a complete review of its closing lines alone, or with only blank lines before them, holds none of the items the"
-      " request asks for, so it is out of form (#5697 A1 of GPT-6.1 Terra)",
-      [review.full_check(x)[0] for x in ("VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0", "\t\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0",
-                                         "1. Veredito: READY\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")], ["bad", "bad", "ok"])
+      ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad", "items", "items"])
+CLOSE_R = "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
+check("a complete review is in form only with the items 1 to 4 the request asks for before its closing lines, each at the"
+      " start of a line, in order, after blanks and at most the ** of bold or the #s of a heading: its closing lines"
+      " alone, after blank lines, after a sentence, after some of the items or after the items out of order are out of"
+      " form, and so is an item whose number goes on as a decimal (#5697 A1 of GPT-6.1 Terra, in the review and in both"
+      " conferences)",
+      [review.full_check(x)[0] for x in (CLOSE_R, "\t\n" + CLOSE_R, "Segue o fecho.\n" + CLOSE_R, "1. Veredito: READY\n" + CLOSE_R,
+                                         "1. a\n2. b\n4. d\n3. c\n" + CLOSE_R, "1. a\n2. b\n3. c\n4.5 d\n" + CLOSE_R,
+                                         IR + CLOSE_R, "**1. a**\n## 2. b\n  3. c\n\t4. d\n" + CLOSE_R,
+                                         "texto\n1. a\nmais\n2. b\n3. c\n4. d\nfim\n" + CLOSE_R)],
+      ["items"] * 6 + ["ok"] * 3)
+CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
+check("a conference is in form only with the items 1 to 4 the request asks for between its first line and its closing"
+      " lines, each at the start of a line, in order: its first line and closing lines alone, or with a sentence or some"
+      " of the items between them, are out of form, and asked for again with what is missing (#5697 A1 of GPT-6.1 Terra)",
+      ([review.conf_check(x, first)[0] for x in (f"{first}\n{CLOSE_C}", f"{first}\nSegue o fecho.\n{CLOSE_C}",
+                                                  f"{first}\n1. Parte A: nenhum\n2. Parte B: nenhum\n{CLOSE_C}", f"{first}\n{IC}{CLOSE_C}")],
+       "faltam os itens 1 a 4" in review.again("items", first)), (["items", "items", "items", "ok"], True))
 check("an answer out of form is asked again, whole, from the first line", review.again("bad", first).endswith("Só a resposta que você enviar agora será lida.") and f'"{first}"' in review.again("bad", first), True)
 
 # 4. The call to the API and its streamed reply, against fake replies: no network, no cost.
@@ -5998,9 +6014,9 @@ def notice_refused_of(make):
 LOOP = os.path.join(TMP, "loop")
 os.makedirs(os.path.join(LOOP, "head")); os.makedirs(os.path.join(LOOP, "base"))
 with open(os.path.join(LOOP, "head", "a.txt"), "w") as f: f.write("alpha\n")
-FULL_DONE = "Revisão.\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
+FULL_DONE = "Revisão.\n" + IR + "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
 CONF_FIRST = "Conferência do PR #1 no head " + "a" * 40
-CONF_DONE = CONF_FIRST + "\nParte A.\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
+CONF_DONE = CONF_FIRST + "\n" + IC + "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
 READ_A = ("read_file", '{"path": "head/a.txt"}')
 A_READ = "head/a.txt lines 1-1 of 1\n1\talpha"   # what read_file gives for READ_A
 def loop(replies, conference=False, budget=20.0, max_turns=45, model="m", first_line=None):
@@ -6086,6 +6102,15 @@ check("each reply asked for again is in the result, in order, however the run en
       " reply (#5697 A2 of GPT-6.1 Terra, in its conference)",
       [(r[0]["ended"], r[0]["answer"], r[0]["nudges"], r[0]["asked"]) for r in (sorry_stop, sorry_end)],
       [("stopped", "Desculpe.", 2, [HALF, "Desculpe."]), ("natural", "De novo.", 2, [HALF, "Desculpe."])])
+SENTENCE_CLOSING = "Segue o fecho.\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0"
+sentence_closing = loop([said(HALF), said(SENTENCE_CLOSING), said(FULL_DONE)])
+conf_closing = loop([said(f"{CONF_FIRST}\nSegue o fecho.\n{CLOSE_C}"), said(CONF_DONE)], conference=True, first_line=CONF_FIRST)
+check("a reply asked for again that sends a sentence and the closing lines, with none of the items of the review, is"
+      " asked for again too, and a conference with no items is asked for again with what is missing; the text of each is"
+      " in the result (#5697 A1 of GPT-6.1 Terra, in its second conference)",
+      (sentence_closing[0]["answer"], sentence_closing[0]["nudges"], sentence_closing[0]["asked"],
+       conf_closing[0]["answer"], conf_closing[0]["nudges"], conf_closing[1][2]),
+      (FULL_DONE, 2, [HALF, SENTENCE_CLOSING], CONF_DONE, 1, ("user", review.again("items", CONF_FIRST))))
 CLOSING_ONLY = "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0"
 closing_only = loop([said(HALF), said(CLOSING_ONLY), said(FULL_DONE)])
 check("a reply asked for again that sends back its closing lines alone is asked for again too, and both are in the"

@@ -1315,7 +1315,7 @@ def bad(call):
     try: call(); return "made"
     except review.RequestError as e: return str(e)
 H40, B40, F40 = "a" * 40, "b" * 40, "c" * 40
-IR = "1. Veredito: x\n2. nenhum\n3. nenhum\n4. nenhum\n"   # the items of a complete review, before its closing lines
+IR = "1. Veredito: x\n2. nenhum\n3. nenhum\n4. Testes: nenhum\n"   # the items of a complete review, before its closing lines
 IC = "1. Parte A: nenhum\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Testes: nenhum\n"   # and of a conference
 DIFF = "diff --git a/x b/x\n+{{PR}} @@RESPOSTA@@ ===== DIFF DO PR =====\n"
 tpl = doc(review.FULL_REQUEST)
@@ -1327,7 +1327,7 @@ check("an empty diff, a template without a marker, or one with a marker it does 
       (bad(lambda: review.full_request(tpl, 1, H40, B40, 44, 40, " \n")), bad(lambda: review.full_request(tpl.replace("{{BASE}}", "x"), 1, H40, B40, 44, 40, DIFF)),
        bad(lambda: review.full_request(tpl + "{{OTHER}}", 1, H40, B40, 44, 40, DIFF))),
       ("empty diff", "the request text needs the marker {{BASE}}", "a marker was left in the request"))
-RV = "1. Veredito: CHANGES\n2. MÉDIO lib/a.ts:1 ...\n3. nenhum\n4. nenhum\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0\n"
+RV = "1. Veredito: CHANGES\n2. MÉDIO lib/a.ts:1 ...\n3. nenhum\n4. Testes: nenhum\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0\n"
 blocks = [review.review_block("completa", H40, RV, 5600), review.review_block("conferencia", H40, "sem fecho\n", 5600, why="cortada pelo teto de turnos")]
 check("a review block says who reviewed which head, and a run that did not count says why",
       (blocks[0].startswith(f"Revisão completa do PR #5600, feita por você no head {H40}. Como foi escrita:\n\n1. Veredito"), "Esta execução não contou: cortada pelo teto de turnos." in blocks[1]),
@@ -1415,31 +1415,44 @@ check("the form of a complete review",
 CLOSE_R = "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
 check("a complete review is in form only with the items 1 to 4 the request asks for before its closing lines, each at the"
       " start of a line, at most three blanks in, in order, after at most the ** or __ of bold or the #s of a heading, item 1"
-      " named Veredito, followed only by a mark or the end of the line: its closing lines alone, after blank lines, after"
-      " a sentence, after some of the items, after the items out of order, indented by four, with no Veredito, with an item"
-      " numbered as a decimal, with items 3 and 4 in a list inside item 2, with an item 1 that goes on with words, or with"
-      " findings at the first level in the place of items 3 and 4 (a grade at the start, or in an item 3 that says"
-      " there is nothing), are out of form; an item 2 of any title, an item 3 named PREEXISTENTE or saying there is"
-      " nothing, an item 4 of any title but a grade, and items indented by two are in form (#5697 A1, #5698 A1, A7 and N2,"
-      " #5699 B2 of GPT-6.1 Terra)",
+      " named Veredito, followed only by a mark or the end of the line, items 3 and 4 named as the request names them: its"
+      " closing lines alone, after blank lines, after a sentence, after some of the items, after the items out of order,"
+      " indented by four, with no Veredito, with an item numbered as a decimal, with items 3 and 4 in a list inside item 2,"
+      " with an item 1 that goes on with words, or with findings at the first level in the place of items 3 and 4 (a grade"
+      " at the start, a file, an item 3 that says there is no test, or an item 4 of tests that holds a grade) are out of"
+      " form; an item 2 of any title, an item 3 named PREEXISTENTE or Problemas anteriores, with marks of bold or code in"
+      " its title, or saying there are none, with words such as falta, salto, unit or init after it, an item 4 named by the"
+      " tests or what was checked, with such words as falta or leve in it, and items indented by two are in form (#5697 A1, #5698 A1, A7 and N2, #5699 B2, A2 and"
+      " N2 of GPT-6.1 Terra, N1 and N2 of Gemini 4 Neon)",
       [review.full_check(x)[0] for x in (CLOSE_R, "\t\n" + CLOSE_R, "Segue o fecho.\n" + CLOSE_R, "1. Veredito: READY\n" + CLOSE_R,
-                                         "1. Veredito\n2. b\n4. d\n3. nenhum\n" + CLOSE_R, "1. Veredito\n2. b\n3. nenhum\n4.5 d\n" + CLOSE_R,
-                                         "    1. Veredito\n    2. b\n    3. nenhum\n    4. d\n" + CLOSE_R, "1. a\n2. b\n3. c\n4. d\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. Achados:\n   3. Nenhum teste cobre x\n   4. y\n" + CLOSE_R,
-                                         "1. Veredito ainda não\n2. b\n3. c\n4. d\n" + CLOSE_R,
+                                         "1. Veredito\n2. b\n4. Testes\n3. nenhum\n" + CLOSE_R, "1. Veredito\n2. b\n3. nenhum\n4.5 Testes\n" + CLOSE_R,
+                                         "    1. Veredito\n    2. b\n    3. nenhum\n    4. Testes\n" + CLOSE_R, "1. a\n2. b\n3. nenhum\n4. Testes\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. Achados:\n   3. Nenhum teste cobre x\n   4. Testes\n" + CLOSE_R,
+                                         "1. Veredito ainda não\n2. b\n3. nenhum\n4. Testes\n" + CLOSE_R,
                                          "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n" + CLOSE_R,
                                          "1. Veredito: CHANGES\n2. Achados:\n3. **MÉDIO** — x\n4. **LEVE** — y\n" + CLOSE_R,
-                                         "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x (MÉDIO)\n4. y\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x (MÉDIO)\n4. Testes\n" + CLOSE_R,
                                          "1. Veredito: CHANGES\n2. x\n3. Nada\n4. [LEVE] y\n" + CLOSE_R,
-                                         IR + CLOSE_R, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nenhum.\n4. d\n" + CLOSE_R,
-                                         "texto\n1. Veredito\nmais\n2. MÉDIO — a.ts:1\n3. Problemas PREEXISTENTES\n4. d\nfim\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x.py:2\n   MÉDIO — falta a cobertura.\n4. x.py:3 — y\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. Testes ausentes em x.py (MÉDIO)\n" + CLOSE_R,
+                                         "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. x.py:3 — y\n" + CLOSE_R,
+                                         IR + CLOSE_R, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nenhum.\n4. Testes\n" + CLOSE_R,
+                                         "texto\n1. Veredito\nmais\n2. MÉDIO — a.ts:1\n3. Problemas PREEXISTENTES\n4. Testes\nfim\n" + CLOSE_R,
                                          "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n3. nenhum\n4. Testes\n" + CLOSE_R,
                                          "1. Veredito: CHANGES\n2. x\n3. **PREEXISTENTE** — LEVE — y\n4. Testes\n" + CLOSE_R,
-                                         "  1. Veredito\n  2. b\n  3. nenhum\n  4. d\n" + CLOSE_R, "1. Veredito: READY\n2. nenhum\n3. Nada.\n4. d\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Não houve problemas anteriores.\n4. d\n" + CLOSE_R,
-                                         "1. Veredito: READY\n2. nenhum\n3. Não há problemas preexistentes.\n4. d\n" + CLOSE_R,
-                                         "1. **Veredito: CHANGES**\n2. **Achado**\n3. **PREEXISTENTE**\n4. **Testes**\n" + CLOSE_R)],
-      ["items"] * 14 + ["ok"] * 10)
+                                         "  1. Veredito\n  2. b\n  3. nenhum\n  4. Testes\n" + CLOSE_R, "1. Veredito: READY\n2. nenhum\n3. Nada.\n4. Testes\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Não houve problemas anteriores.\n4. Testes\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Não há problemas preexistentes.\n4. Testes\n" + CLOSE_R,
+                                         "1. **Veredito: CHANGES**\n2. **Achado**\n3. **PREEXISTENTE**\n4. **Testes**\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Problemas anteriores: nenhum\n4. O que foi conferido\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Problemas **PREEXISTENTES**: nenhum.\n4. Testes\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Problemas `PREEXISTENTES`: nenhum.\n4. Testes\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Nenhum problema preexistente (a falta de histórico do git é esperada).\n4. Testes\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Não há problemas preexistentes no salto do laço.\n4. Testes\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Não foram encontrados problemas preexistentes nos testes unit.\n4. Testes\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. Sem problemas preexistentes em init.py.\n4. Testes\n" + CLOSE_R,
+                                         "1. Veredito: READY\n2. nenhum\n3. nenhum\n4. Testes rodados (a falta de um init, o salto do laço, uma nota leve)\n" + CLOSE_R)],
+      ["items"] * 17 + ["ok"] * 18)
 CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
 check("a conference is in form only with the items 1 to 4 the request asks for between its first line and its closing"
       " lines, each at the start of a line, in order: its first line and closing lines alone, or with a sentence or some"
@@ -3161,13 +3174,11 @@ def kept_raises():
     except KeyboardInterrupt: return ("interrupted in keep", [a["outcome"] for a in attempts])
 def kept_child(error):
     """call_model with keep, on a reply whose child end_child cannot end once the reply is read: end_child raises error
-    when call_model itself calls it, as it ends the attempt's child. What left the call, the texts keep had and how the
-    attempts ended. A child left running is ended here."""
+    wherever it is called, in call_model as it ends the attempt's child or in closing the reply (Call.close) as it is
+    read. What left the call, the texts keep had and how the attempts ended. A child left running is ended here."""
     url, _ = serve_many([TEXT_COST])
     real, given, attempts = review.end_child, [], []
-    def failing(proc):
-        if sys._getframe(1).f_code.co_name == "call_model": raise error
-        real(proc)
+    def failing(proc): raise error
     review.end_child, before = failing, len(children)
     try:
         try:
@@ -3179,17 +3190,20 @@ def kept_child(error):
         review.end_child = real
         for child in children[before:]: real(child)
     return out, given, [a["outcome"].split(" (")[0] for a in attempts]
-check("call_model gives keep the reply as soon as it is read, before its child is ended: a child that cannot be ended"
-      " (ChildLeft) and an interruption while call_model ends it leave the reply kept, its attempt a reply (#5699 B1 of"
-      " GPT-6.1 Terra)",
+check("call_model gives keep the reply as soon as it is read, before its child is ended, by call_model or in closing the"
+      " reply: a child that cannot be ended (ChildLeft) and an interruption while it is ended leave the reply kept, its"
+      " attempt a reply (#5699 B1 and A1 of GPT-6.1 Terra)",
       [kept_child(OSError("no end")), kept_child(KeyboardInterrupt())],
       [("ChildLeft", ["hi"], ["reply"]), ("KeyboardInterrupt", ["hi"], ["reply"])])
 check("call_model gives keep the reply it returns, once, after its attempt is recorded and before it returns, also after"
       " an attempt tried again, and never a refused attempt or one stopped; an interruption in keep leaves the reply's"
-      " attempt recorded (#5698 A3 of GPT-6.1 Terra, N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon)",
-      [kept_turn([TEXT_COST]), kept_turn([sends(status(503, b"Busy")), TEXT_COST]), kept_turn([sends(status(401, b"No"))]), kept_raises()],
+      " attempt recorded; an empty reply, tried again, is never given to keep (#5698 A3 of GPT-6.1 Terra, N3 of GPT-6.1"
+      " Terra and N1 of Gemini 4 Neon, #5699 N3 of GPT-6.1 Terra)",
+      [kept_turn([TEXT_COST]), kept_turn([sends(status(503, b"Busy")), TEXT_COST]), kept_turn([sends(status(401, b"No"))]), kept_raises(),
+       kept_turn([EMPTY_COST, TEXT_COST])],
       [(("reply", "hi", True), [("hi", ["reply"])]), (("reply", "hi", True), [("hi", ["Transient: HTTP 503: no", "reply"])]),
-       (("Stopped", "Permanent: HTTP 401: no"), []), ("interrupted in keep", ["reply"])])
+       (("Stopped", "Permanent: HTTP 401: no"), []), ("interrupted in keep", ["reply"]),
+       (("reply", "hi", True), [("hi", ["empty", "reply"])])])
 check("a refusal that the same call might not repeat (429, 503, 408, 500) is tried again after the first wait, with the"
       " body asked for again; its cost is unknown, never zero, and the run counts it at the most it could have cost",
       [turn([sends(status(c, b"Busy")), TEXT_COST]) for c in (429, 503, 408, 500)],
@@ -3391,13 +3405,13 @@ def turn_with(patch, answers, cls=None):
             children[-1].poll() is not None and children[-1].stdout.closed)
 INTERRUPTED = ("interrupted", None, None, None, True)
 def parse_stream(real):
-    def read_then_interrupted(reply):
-        real(reply); raise KeyboardInterrupt()
+    def read_then_interrupted(reply, close=True):
+        real(reply, close); raise KeyboardInterrupt()
     return read_then_interrupted
 check("an interruption right after the reply was read whole leaves the attempt as interrupted, its cost unknown, ends"
       " the child and goes on (#5600 A8)", turn_with(parse_stream, [TEXT_COST]), ("KeyboardInterrupt", [INTERRUPTED], True))
 def parse_stream(real):
-    def interrupted_after_the_child_ended(reply):
+    def interrupted_after_the_child_ended(reply, close=True):
         reply.proc.wait(timeout=LATE); raise KeyboardInterrupt()
     return interrupted_after_the_child_ended
 check("an interruption before the reply is read, its child already ended, still lets go of the child's output (N3 of"
@@ -3422,10 +3436,21 @@ def interrupted_close(real):
 def failed_close(real):
     def close(self): raise OSError("close failed")
     return close
-check("a close interrupted, or failed, before it ended the child of a reply whose server keeps it open after its [DONE]:"
-      " the child is ended, and the attempt recorded (#5600 A4 and A5)",
+check("call_model never closes the reply as it reads it, so a close that would be interrupted, or fail, changes nothing:"
+      " the child of a reply whose server keeps it open after its [DONE] is ended by call_model, once the reply is"
+      " recorded, and the attempt is a reply (#5600 A4 and A5, #5699 A1 of GPT-6.1 Terra)",
       (turn_with(interrupted_close, [OPEN_AFTER_DONE], cls="close"), turn_with(failed_close, [OPEN_AFTER_DONE], cls="close")),
-      (("KeyboardInterrupt", [INTERRUPTED], True), ("returned", [("reply", "g1", 0.25, 0.25, True)], True)))
+      (("returned", [("reply", "g1", 0.25, 0.25, True)], True),) * 2)
+def read_closing(close, items):
+    """parse_stream on items, with close given (or not, None): whether the reply was closed, and how the reading ended."""
+    reply = Lines(items)
+    try: out = (review.parse_stream(reply) if close is None else review.parse_stream(reply, close=close))["text"]
+    except review.Transient as e: out = str(e)
+    return reply.closed, out
+check("parse_stream closes the reply however the reading ends, unless told not to (close=False), as call_model tells it"
+      " (#5699 A1 of GPT-6.1 Terra)",
+      [read_closing(c, items) for c in (None, True, False) for items in ([COST_PRICED], [CUT_PART])],
+      [(True, "hi"), (True, "the reply ended before its [DONE]")] * 2 + [(False, "hi"), (False, "the reply ended before its [DONE]")])
 # The run's spending (RA (c)): the model's prices, the most one call can cost, and what was spent, never zero.
 def listing(*endpoints): return {"data": {"id": "m", "endpoints": list(endpoints)}}
 def endpoint(tag, name=None, **pricing): return {"tag": tag, "provider_name": tag if name is None else name, "pricing": pricing}
@@ -5204,8 +5229,8 @@ def turn_two_failures(errors=None):
         if not armed[0]: return real_end(proc)
         calls.append(proc)
         raise errors[min(len(calls), len(errors)) - 1]
-    def read(reply):
-        try: return real_model(reply)
+    def read(reply, close=True):
+        try: return real_model(reply, close)
         finally: armed[0] = True
     review.end_child, review.parse_stream = failing, read
     try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
@@ -5248,8 +5273,8 @@ def turn_unexpected(raising, fail_end):
         if not (armed[0] and fail_end): return real_end(proc)
         calls.append(proc)
         raise errors[min(len(calls), 2) - 1]
-    def read(reply):
-        try: real_model(reply)
+    def read(reply, close=True):
+        try: real_model(reply, close)
         finally: armed[0] = True
         raise raising
     review.end_child, review.parse_stream = failing, read

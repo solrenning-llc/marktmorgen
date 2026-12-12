@@ -32,10 +32,12 @@ part("the program never reads a key");
 is("review.py's own code names no environment variable", /os\.environ|getenv/.test(program.toString()), false);
 
 part("the program's own tests");
-const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding: "utf8", timeout: 300_000 });
+// The limit ends a hung run, and a busy runner does not reach it: 300 seconds did, on a run whose checks all passed (#5695).
+// It stays under the runner's 600 seconds for the whole file (TEST_FILE_TIMEOUT_MS), so this file still says what stopped.
+const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding: "utf8", timeout: 540_000 });
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
-if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000));
+if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
 is("and runs at least 547 checks", Number(total ?? 0) >= 547, true);
 
 done();

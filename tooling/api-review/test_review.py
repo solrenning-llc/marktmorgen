@@ -5824,7 +5824,9 @@ check("the launcher sets the exit code and lets the process end by itself: it ne
       [[], ["  process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: \"inherit\", env }).status ?? 1;"],
        ["setTimeout(() => process.exit(process.exitCode), 5_000).unref();"]])
 # 7. The limit notice of a run (RA (c)), read from its file.
-NOTICES = open(os.path.join(DOCS, "docs", "outside-review-api-limit-notices.md"), encoding="utf-8").read()
+def read_notices(path):   # a notices file as it is, its line ends included: no newline translation (#5694 A1 of GPT-6.1 Terra)
+    with open(path, encoding="utf-8", newline="") as f: return f.read()
+NOTICES = read_notices(os.path.join(DOCS, "docs", "outside-review-api-limit-notices.md"))
 def notice_refused(doc, conference=False):
     try: review.limit_notice(doc, conference); return None
     except review.RequestError as e: return str(e)
@@ -5851,7 +5853,7 @@ check("the limit notice of a complete review and the one of a conference are the
       " docs/outside-review-api-limit-notices.md, in order, with no blank line around them, as the blocks read another"
       " way give them",
       ([NOTICE_LINES[i] for i in NOTICE_AT], [notice_or_refusal(NOTICES, False), notice_or_refusal(NOTICES, True)],
-       notice_or_refusal("\n\n" + NOTICES + "\n\n", True) == NOTICE_READ[1], NOTICE_READ[0] != NOTICE_READ[1],
+       [notice_or_refusal("\n\n" + NOTICES + "\n\n", True)] == NOTICE_READ[1:2], NOTICE_READ[:1] != NOTICE_READ[1:2],
        [n.startswith("Você atingiu o limite de leitura desta " + w) for n, w in zip(NOTICE_READ, ("revisão.", "conferência."))]),
       (["===== REVISÃO COMPLETA =====", "===== CONFERÊNCIA ====="], NOTICE_READ, True, True, [True, True]))
 def edge_lines(doc): return sum(line in (" \t", "\t", "  ") for line in doc.split("\n"))
@@ -5888,8 +5890,8 @@ check("a notices file whose notices hold lines that only start or only end as a 
 TAIL = NOTICES.rstrip("\n") + "\n===== FIM ====="   # a last line written as a header, with no line feed after it
 check("a notices file whose last line is written as a header, with no line feed after it, gives that line as the end of"
       " the conference's notice, by the code and by the reading of the test (#5693 A1 and A5 of GPT-6.1 Terra)",
-      ([notice_or_refusal(TAIL, False), notice_or_refusal(TAIL, True)], read_another_way(TAIL)[1].endswith("\n===== FIM =====")),
-      (read_another_way(TAIL), True))
+      ([notice_or_refusal(TAIL, False), notice_or_refusal(TAIL, True)], [n.endswith("\n===== FIM =====") for n in read_another_way(TAIL)]),
+      (read_another_way(TAIL), [False, True]))
 INSIDE = "===== REVISÃO COMPLETA =====\na ===== CONFERÊNCIA =====\n===== CONFERÊNCIA =====\n===== x\nb =====\n"
 SPACED = "===== REVISÃO COMPLETA =====\n \n    indented a  \n\n  b\t\n\t\n===== CONFERÊNCIA =====\n\n\tc\n \n"
 check("a notice loses only the blank lines before and after it, empty or of spaces and tabs only: its other lines keep"
@@ -5939,6 +5941,13 @@ check("limit_notice cuts its block where notice_edges says, on the block's lines
 check("a line that only ends as a header does, or only starts as one does, is text of its block, not a header",
       [notice_or_refusal(INSIDE, False), notice_or_refusal(INSIDE, True)], ["a ===== CONFERÊNCIA =====", "===== x\nb ====="])
 NOT_TWO, EMPTY = "the limit notices are not the two blocks, in order", "a limit notice is empty"
+CRLF_FILE = os.path.join(TMP, "notices-crlf.md")
+with open(CRLF_FILE, "wb") as f: f.write(NOTICES.replace("\n", "\r\n").encode("utf-8"))
+CRLF_READ = read_notices(CRLF_FILE)
+check("the test reads a notices file with its line ends as they are, so a file of lines ended by CR LF reaches the code"
+      " as it is and is refused, for both notices (#5694 A1 of GPT-6.1 Terra: a newline translation made it LF)",
+      (CRLF_READ.count("\r\n") == NOTICES.count("\n") > 0, [notice_refused(CRLF_READ, c) for c in (False, True)]),
+      (True, [NOT_TWO, NOT_TWO]))
 check("a header is ended by a line feed: a last line written as a header, with no line feed after it, is text of its"
       " block, and a doc whose second header has none is refused (#5693 A1 of GPT-6.1 Terra)",
       [notice_or_refusal("===== REVISÃO COMPLETA =====\na\n===== CONFERÊNCIA =====\nc\n===== FIM =====", c) for c in (False, True)]

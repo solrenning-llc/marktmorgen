@@ -1413,22 +1413,20 @@ check("the form of a complete review",
        "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "\n \n\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0")],
       ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad", "items", "items"])
 CLOSE_R = "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
-# Out of form: the items missing, out of order, indented as a list, unnamed, or findings in the place of items 3 and 4.
+# Out of form: the items missing, out of order, indented as a list, item 1 not named Veredito, or numbered otherwise.
 FULL_OUT = ("", "\t\n", "Segue o fecho.\n", "1. Veredito: READY\n", "1. Veredito\n2. b\n4. Testes\n3. nenhum\n",
             "1. Veredito\n2. b\n3. nenhum\n4.5 Testes\n", "    1. Veredito\n    2. b\n    3. nenhum\n    4. Testes\n",
             "1. a\n2. b\n3. nenhum\n4. Testes\n", "1. Veredito: CHANGES\n2. Achados:\n   3. nenhum\n   4. Testes\n",
-            "1. Veredito ainda não\n2. b\n3. nenhum\n4. Testes\n", "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n",
-            "1. Veredito: CHANGES\n2. Achados:\n3. **MÉDIO** — x\n4. **LEVE** — y\n",
-            "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x (MÉDIO)\n4. Testes\n", "1. Veredito: CHANGES\n2. x\n3. Nada\n4. [LEVE] y\n",
-            "1. Veredito: CHANGES\n2. x\n3. Nenhum teste cobre x.py:2\n   MÉDIO — falta a cobertura.\n4. x.py:3 — y\n",
-            "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. x.py:3 — y\n",
+            "1. Veredito ainda não\n2. b\n3. nenhum\n4. Testes\n")
+# In form, what items 2 to 4 say not judged: findings written in the place of items 3 and 4, at the first level or under
+# their names, are read by who counts the review (DC (j)), not by the form (#5699 A2 and B2, #5700 A9 and A23 of GPT-6.1
+# Terra: the comment above item_titled says why).
+FULL_ANY = ("1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n",
             "1. Veredito: CHANGES\n2. x\n3. Problemas anteriores à atualização de x.py\n   MÉDIO — y.\n4. Testes ausentes em z.py\n   LEVE — w.\n",
-            "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. Testes\n- __MÉDIO__ — x.py:1\n", "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. Testes\n_LEVE_ y\n",
-            "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. Testes rodados\n1. **ALTO** — x.py:2\n") + tuple(
+            "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. x.py:3 — y\n") + tuple(
             f"1. Veredito: CHANGES\n2. x\n3. nenhum\n4. {four}\n" for four in (
                 "Testes ausentes em y.py:2 — LEVE, corrigir", "Testes ausentes em y.py:2, LEVE, corrigir", "**LEVE** — testes ausentes",
-                "x.py:3 — o teste não cobre y", "Testes ausentes em y.py:2 (MÉDIO)", "Testes ausentes: MÉDIO - x", "Código lido inteiro",
-                "LEVE testes ausentes em x", "Testes ausentes em y.py:12-14; ALTO"))
+                "Testes ausentes em x.py (MÉDIO)", "Código lido inteiro", "Testes: a sonda do achado MÉDIO em x.py:2 passou em head e falhou em base"))
 # In form: items named as the request names them, a grade within a line of item 4, and a finding before a later item 4.
 FULL_IN = (IR, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nenhum.\n4. Testes\n",
            "texto\n1. Veredito\nmais\n2. MÉDIO — a.ts:1\n3. Problemas PREEXISTENTES\n4. Testes\nfim\n",
@@ -1459,41 +1457,14 @@ FULL_IN = (IR, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nen
                "Testes e conferência"))
 check("a complete review is in form only with the items 1 to 4 the request asks for before its closing lines, each at the"
       " start of a line, at most three blanks in, in order, after at most the ** or __ of bold or the #s of a heading, item 1"
-      " named Veredito, followed only by a mark or the end of the line, items 3 and 4 named as the request names them, item"
-      " 4 with no line after it that starts with a grade: its closing lines alone, after blank lines, after a sentence,"
-      " after some of the items, after the items out of order, indented by four, with no Veredito, with an item numbered as"
-      " a decimal, with items 3 and 4 in a list inside item 2, with an item 1 that goes on with words, or with findings at"
-      " the first level in the place of items 3 and 4 (a grade at the start, a file, an item 3 that says there is no test,"
-      " an item 4 with a finding under it, its grade in bold or italic with _ included) are out of form; an item 2 of any"
-      " title, an item 3 named PREEXISTENTE or Problema(s) anterior(es), with a finding of the base under it, with marks of"
-      " bold or code in its title, or saying"
-      " there are none, with nenhum after the negation and such words as falta, salto, unit or init after it, an item 4"
-      " named by the tests, by what was checked or by no test run, with a grade or such words as falta or leve within a"
-      " line, a finding before a later item 4, and items indented by two are in form (#5697 A1, #5698 A1, A7 and N2, #5699"
-      " B2, A2, A8, A9 and N2 of GPT-6.1 Terra, A6, A7, A11, A12 and A13 of Gemini 4 Neon; an item 4 that says what was"
-      " checked, verified or run anywhere in its title, #5700 A2 and A8 of GPT-6.1 Terra; an item 4 in the form of a"
-      " finding, its grade marked off with a dash, a grade with a file and line, or a file and line at its start, is not"
-      " the item, #5700 A9 of GPT-6.1 Terra; a grade between parentheses or brackets in its words is the tests' own, #5700"
-      " N4 of GPT-6.1 Terra)",
-      [review.full_check(x + CLOSE_R)[0] for x in FULL_OUT + FULL_IN], ["items"] * len(FULL_OUT) + ["ok"] * len(FULL_IN))
-def one_pass(many):
-    """Whether has_items reads at most three lines for a finding per line, and the form, of a complete review with many lines "4. Testes"
-    before a finding, and whether FINDING_LINE on a line of 50,000 blanks and item_titled on a long title of dashes,
-    blanks and letters take less than a second."""
-    real, seen = review.FINDING_LINE, [0]
-    class Counted:
-        def match(self, text): seen[0] += 1; return real.match(text)
-    review.FINDING_LINE = Counted()
-    try: form = review.full_check("1. Veredito: CHANGES\n2. x\n3. nenhum\n" + "4. Testes\n" * many + "- LEVE — y\n" + CLOSE_R)[0]
-    finally: review.FINDING_LINE = real
-    start = time.monotonic()
-    real.match(" " * 50000 + "x")
-    review.item_titled("Testes " + "- " * 25000 + "-" + " " * 50000 + "(" + " " * 50000 + "x" + "a" * 50000 + ":x LEVE "
-                       + "a." * 25000 + "b:x", False, 3)
-    return form, seen[0] <= 3 * many, time.monotonic() - start < 1
-check("a complete review is read in one pass: each line is read for a finding at most a few times, however many lines say item 4, and a"
-      " line of blanks is read in a time that grows with it, not with its square (#5700 achados 1 and 2 of Gemini 4 Neon,"
-      " LEVE of GPT-6.1 Terra)", one_pass(2000), ("items", True, True))
+      " named Veredito, followed only by a mark or the end of the line: its closing lines alone, after blank lines, after a"
+      " sentence, after some of the items, after the items out of order, indented by four, with no Veredito, with an item"
+      " numbered as a decimal, with items 3 and 4 in a list inside item 2, or with an item 1 that goes on with words are out"
+      " of form; items 2 to 4 of any title and with anything under them, findings written in their place included, and"
+      " items indented by two are in form (#5697 A1, #5698 A1 and N2 of GPT-6.1 Terra, A13 of Gemini 4 Neon; what items 2 to"
+      " 4 say is not judged, #5700 A9, A15, A22 and A23 of GPT-6.1 Terra)",
+      [review.full_check(x + CLOSE_R)[0] for x in FULL_OUT + FULL_IN + FULL_ANY],
+      ["items"] * len(FULL_OUT) + ["ok"] * (len(FULL_IN) + len(FULL_ANY)))
 CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
 check("a conference is in form only with the items 1 to 4 the request asks for between its first line and its closing"
       " lines, each at the start of a line, in order: its first line and closing lines alone, or with a sentence or some"
@@ -3267,21 +3238,27 @@ def with_sigint(f, *args):
     try: return f(*args)
     finally: signal.signal(signal.SIGINT, before)
 def signalled(where):
-    """call_model with keep, a real SIGINT raised where says: "sent" (as the attempt is put in the record, before the
-    call is sent), "read" (once the
-    reply is opened, before it is read), "streamed" (as soon as the reply's stream is read to its end, before what was read is checked), "recorded"
-    (right after the attempt's record is made, before keep), "keep" (first thing in keep) or "end" (at the start of the
-    end of the attempt's child, before the child is ended) or "refused" (right after the record of a refusal is made). What left the call, the texts keep had, how the attempt
-    ended, whether the child was still running, whether SIGINT's handler was put back, and how many requests the
-    server read."""
+    """call_model with keep, a real SIGINT raised once where says: "sent" (as the attempt is put in the record, before
+    the call is sent), "read" (once the reply is opened, before it is read), "checked" (as the reply, its [DONE] read, is
+    checked whole, before it is given to done), "streamed" (right after the reply is read whole and given to done),
+    "recorded" (right after the attempt's record is made, before keep), "keep" (first thing in keep), "end" (at the start
+    of the end of the attempt's child, before the child is ended) or "refused" (right after the record of a refusal is
+    made). What left the call, the texts keep had, how the attempt ended, whether the child was still running, whether
+    SIGINT's handler was put back, and how many requests the server read."""
     url, got = serve_many([sends(status(503, b"Busy")) if where == "refused" else TEXT_COST])
-    real_of, real_open, real_whole, given, attempts, before = review.attempt_of, review.open_reply, review.whole_unicode, [], [], len(children)
+    real_of, real_open, real_whole, real_read = review.attempt_of, review.open_reply, review.whole_unicode, review.read_stream
+    given, attempts, before, fired = [], [], len(children), []
+    def fire():
+        # once: what call_model does again on the way out of the interruption does not raise it again
+        if not fired: fired.append(True); signal.raise_signal(signal.SIGINT)
     def recorded(*a, **k):
-        out = real_of(*a, **k); signal.raise_signal(signal.SIGINT); return out
+        out = real_of(*a, **k); fire(); return out
+    def checked(*a, **k):
+        fire(); return real_whole(*a, **k)
     def streamed(*a, **k):
-        signal.raise_signal(signal.SIGINT); return real_whole(*a, **k)
+        out = real_read(*a, **k); fire(); return out
     class Boom(str):
-        def __format__(self, spec): signal.raise_signal(signal.SIGINT); return str.__format__(self, spec)
+        def __format__(self, spec): fire(); return str.__format__(self, spec)
     class Recorded(list):
         def append(self, item):
             if where == "sent": signal.raise_signal(signal.SIGINT)
@@ -3293,10 +3270,11 @@ def signalled(where):
         else: k["ending_failures"].append(Boom("a failure"))
         return out
     def keep(r):
-        if where == "keep": signal.raise_signal(signal.SIGINT)
+        if where == "keep": fire()
         given.append(r["text"])
     if where in ("recorded", "refused"): review.attempt_of = recorded
-    if where == "streamed": review.whole_unicode = streamed
+    if where == "checked": review.whole_unicode = checked
+    if where == "streamed": review.read_stream = streamed
     if where in ("read", "end"): review.open_reply = opened
     try:
         try:
@@ -3305,28 +3283,78 @@ def signalled(where):
         except BaseException as e: out = type(e).__name__
         running = [child.poll() is None for child in children[before:]]
     finally:
-        review.attempt_of, review.open_reply, review.whole_unicode = real_of, real_open, real_whole
+        review.attempt_of, review.open_reply, review.whole_unicode, review.read_stream = real_of, real_open, real_whole, real_read
         for child in children[before:]: review.end_child(child)
     return (out, given, [a["outcome"] for a in attempts], running, signal.getsignal(signal.SIGINT) is signal.default_int_handler,
             len(got) if where == "sent" else None)
-check("a signal before the call is sent stops it before it is sent, and one while the reply is read is delivered at"
-      " once, as before, the attempt interrupted; one that comes once the reply's stream is read to its end waits until"
-      " the reply is recorded, kept and its child ended, and is then delivered: at the end of the stream, after the"
-      " record, in keep, or at the start of the end of the child, the reply is kept, the child is not left running, and"
-      " SIGINT's handler is put back; one right after a refusal is recorded leaves the refusal in the record (#5700 A1,"
-      " A3, A10, A13 and N5 of GPT-6.1 Terra, N3 of Gemini 4 Neon)",
-      [with_sigint(signalled, w) for w in ("sent", "read", "streamed", "recorded", "keep", "end", "refused")],
+check("a signal before the call is sent stops it before it is sent, and one while the reply is read, until it is read"
+      " whole, leaves the attempt interrupted, as before; one that comes once the reply is read whole (given to done),"
+      " after the record, in keep, or at the start of the end of the child, leaves the reply recorded and kept, the child"
+      " not left running, and goes on; one right after a refusal is recorded leaves the refusal in the record; SIGINT's"
+      " handler is never changed (#5700 A1, A3, A10, A13, A17, A24 and N5 of GPT-6.1 Terra, N3 and A19 of Gemini 4 Neon)",
+      [with_sigint(signalled, w) for w in ("sent", "read", "checked", "streamed", "recorded", "keep", "end", "refused")],
       [("KeyboardInterrupt", [], [], [], True, 0), ("KeyboardInterrupt", [], ["interrupted"], [False], True, None),
-       ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None),
+       ("KeyboardInterrupt", [], ["interrupted"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None),
        ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply (a failure)"], [False], True, None),
        ("KeyboardInterrupt", [], ["Transient: HTTP 503: no"], [False], True, None)])
+def own_handler():
+    """call_model with keep, a SIGUSR1 whose handler of the program's raises KeyboardInterrupt, sent right after the
+    attempt's record is made: what left the call, what keep had, how the attempt ended, and whether SIGUSR1's handler is
+    the program's still."""
+    url, _ = serve_many([TEXT_COST])
+    real_of, given, attempts, fired = review.attempt_of, [], [], []
+    def stop(signum, frame): raise KeyboardInterrupt("own handler")
+    def recorded(*a, **k):
+        out = real_of(*a, **k)
+        if not fired: fired.append(True); signal.raise_signal(signal.SIGUSR1)
+        return out
+    old = signal.signal(signal.SIGUSR1, stop)
+    review.attempt_of = recorded
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=lambda r: given.append(r["text"])); out = "returned"
+        except BaseException as e: out = type(e).__name__
+        same = signal.getsignal(signal.SIGUSR1) is stop
+    finally:
+        review.attempt_of = real_of
+        signal.signal(signal.SIGUSR1, old)
+    return out, given, [a["outcome"] for a in attempts], same
+check("an interruption that a handler of the program's raises for another signal (SIGUSR1), once the reply is read"
+      " whole, leaves the reply recorded and kept, and the handler as it was (#5700 A24 of GPT-6.1 Terra)",
+      own_handler(), ("KeyboardInterrupt", ["hi"], ["reply"], True))
+def said_once():
+    """call_model whose child's end within the call failed once ("a failure"), its write in the record interrupted as
+    it returns, once: what left the call and how the attempt ended."""
+    url, _ = serve_many([TEXT_COST])
+    real_open, attempts, fired = review.open_reply, [], []
+    def opened(*a, **k):
+        out = real_open(*a, **k); k["ending_failures"].append("a failure"); return out
+    def tracer(frame, event, arg):
+        if frame.f_code.co_name != "say_ending": return None
+        def local(frame, event, arg):
+            if event == "return" and not fired: fired.append(True); raise KeyboardInterrupt()
+            return local
+        return local
+    review.open_reply = opened
+    sys.settrace(tracer)
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally:
+        sys.settrace(None); review.open_reply = real_open
+    return out, [a["outcome"] for a in attempts], bool(fired)
+check("the failures to end the child within the call, their write in the record interrupted once it was done, are said"
+      " once (#5700: written again on the way out of an interruption)", said_once(),
+      ("KeyboardInterrupt", ["reply (a failure)"], True))
 def held_and_unended():
     """call_model whose keep gets a real SIGINT and whose child cannot be ended: what left the call, what keep had, the
     record's unended and whether the child was still running when the call left."""
     url, _ = serve_many([TEXT_COST])
     real, attempts, given, before = review.end_child, [], [], len(children)
     def stuck(proc): raise OSError("stuck")
-    def keep(r): signal.raise_signal(signal.SIGINT); given.append(r["text"])
+    def keep(r):
+        if not given and not fired: fired.append(True); signal.raise_signal(signal.SIGINT)
+        given.append(r["text"])
+    fired = []
     review.end_child = stuck
     try:
         try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep); out = "returned"
@@ -3336,8 +3364,9 @@ def held_and_unended():
         review.end_child = real
         for child in children[before:]: real(child)
     return out, given, attempts[-1].get("unended"), running
-check("a child that cannot be ended is said in the record (unended) also when a signal held until then leaves the call"
-      " as an interruption, before child_left could say it (#5700 A11 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+check("a child that cannot be ended is said in the record (unended) also when an interruption in keep leaves the call,"
+      " the reply kept again on its way out, before child_left could say it (#5700 A11 of GPT-6.1 Terra, A18 of Gemini 4"
+      " Neon)",
       with_sigint(held_and_unended), ("KeyboardInterrupt", ["hi"], ["OSError: stuck"], [True]))
 def unended_after_interruption(failing):
     """call_model whose first end of the child is interrupted and whose next failing ends fail: what left the call, the
@@ -3362,66 +3391,6 @@ check("after an interruption while the child is ended, the end is tried twice, a
       " is ended; two, and the failure is said in the attempt's record (unended), once; the interruption goes on (#5700"
       " MÉDIO and LEVE of GPT-6.1 Terra)", [unended_after_interruption(n) for n in (1, 2)],
       [("KeyboardInterrupt", None, [False]), ("KeyboardInterrupt", ["OSError: stuck"], [True])])
-def held_alone():
-    """HeldSignals by itself: open, a signal is delivered at once; closed (read_done), a signal is held and delivered at
-    the end, the same signal again at once, a held signal over an ordinary error and over an interruption on its way
-    out; SIGTERM, whose handler raises SystemExit, and SIGINT both held and both delivered, in order; SIGUSR1, never
-    held; a thread other than the main one, where nothing is held; the handlers put back."""
-    out, usr1 = [], []
-    def term(signum, frame): raise SystemExit("term")
-    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGUSR1)}
-    signal.signal(signal.SIGTERM, term); signal.signal(signal.SIGUSR1, lambda signum, frame: usr1.append(signum))
-    try:
-        try:
-            with review.HeldSignals():
-                signal.raise_signal(signal.SIGINT); out.append("not at once")
-        except KeyboardInterrupt: out.append("open: at once")
-        try:
-            with review.HeldSignals() as h:
-                h.read_done(); signal.raise_signal(signal.SIGINT); out.append("held")
-        except KeyboardInterrupt: out.append("delivered at the end")
-        try:
-            with review.HeldSignals() as h:
-                h.read_done(); signal.raise_signal(signal.SIGINT)
-                try: signal.raise_signal(signal.SIGINT)
-                except KeyboardInterrupt: out.append("the same again at once")
-        except KeyboardInterrupt: out.append("first at the end")
-        try:
-            with review.HeldSignals() as h:
-                h.read_done(); signal.raise_signal(signal.SIGINT); raise ValueError("x")
-        except KeyboardInterrupt as e: out.append(f"over {type(e.__context__).__name__}")
-        try:
-            with review.HeldSignals() as h:
-                h.read_done(); signal.raise_signal(signal.SIGINT); raise KeyboardInterrupt("mine")
-        except KeyboardInterrupt as e: out.append(f"over {type(e.__context__).__name__}: {e.__context__}")
-        try:
-            with review.HeldSignals() as h:
-                h.read_done(); signal.raise_signal(signal.SIGTERM); signal.raise_signal(signal.SIGINT); out.append("both held")
-        except BaseException as e: out.append(f"{type(e).__name__} over {type(e.__context__).__name__}: {e.__context__}")
-        try:
-            with review.HeldSignals() as h:
-                h.read_done(); signal.raise_signal(signal.SIGUSR1); out.append(f"SIGUSR1 at once: {len(usr1)}")
-                signal.raise_signal(signal.SIGINT); out.append("SIGINT held after it")
-        except KeyboardInterrupt: out.append("then delivered")
-        seen = []
-        def in_thread():
-            with review.HeldSignals() as h:
-                h.read_done(); seen.append(signal.getsignal(signal.SIGINT) is signal.default_int_handler)
-        t = threading.Thread(target=in_thread); t.start(); t.join()
-        out.append(seen)
-        out.append([signal.getsignal(signal.SIGINT) is signal.default_int_handler, signal.getsignal(signal.SIGTERM) is term])
-    finally:
-        for s_, h_ in before.items(): signal.signal(s_, h_)
-    return out
-check("HeldSignals: open, a signal is delivered at once, so one before the call is sent stops it; once the reply's stream"
-      " is read, a signal is held until the end and delivered then; the same signal again is delivered at once; a held"
-      " signal is delivered over an ordinary error and over an interruption on its way out, which stays as its context;"
-      " SIGTERM and SIGINT are both delivered, in the order they came, the first the context of the second; SIGUSR1 is"
-      " never held and does not let SIGINT through; in another thread nothing is held; the handlers are put back (#5700"
-      " A1, A3, A10, N5 and N6 of GPT-6.1 Terra, A13, N2 and N3 of Gemini 4 Neon)", with_sigint(held_alone),
-      ["open: at once", "held", "delivered at the end", "the same again at once", "first at the end", "over ValueError",
-       "over KeyboardInterrupt: mine", "both held", "KeyboardInterrupt over SystemExit: term", "SIGUSR1 at once: 1",
-       "SIGINT held after it", "then delivered", [True], [True, True]])
 check("call_model gives keep the reply it returns, once, after its attempt is recorded and before it returns, also after"
       " an attempt tried again, and never a refused attempt or one stopped; an interruption in keep leaves the reply's"
       " attempt recorded; an empty reply, tried again, is never given to keep (#5698 A3 of GPT-6.1 Terra, N3 of GPT-6.1"
@@ -3632,13 +3601,14 @@ def turn_with(patch, answers, cls=None):
             children[-1].poll() is not None and children[-1].stdout.closed)
 INTERRUPTED = ("interrupted", None, None, None, True)
 def parse_stream(real):
-    def read_then_interrupted(reply, close=True, read_done=None):
-        real(reply, close, read_done); raise KeyboardInterrupt()
+    def read_then_interrupted(reply, close=True, done=None):
+        real(reply, close, done); raise KeyboardInterrupt()
     return read_then_interrupted
-check("an interruption right after the reply was read whole leaves the attempt as interrupted, its cost unknown, ends"
-      " the child and goes on (#5600 A8)", turn_with(parse_stream, [TEXT_COST]), ("KeyboardInterrupt", [INTERRUPTED], True))
+check("an interruption right after the reply was read whole leaves the attempt as it ended, a reply with its cost, ends"
+      " the child and goes on (#5600 A8; the reply read whole is no longer lost, #5700 A1 of GPT-6.1 Terra)",
+      turn_with(parse_stream, [TEXT_COST]), ("KeyboardInterrupt", [("reply", "g1", 0.25, 0.25, True)], True))
 def parse_stream(real):
-    def interrupted_after_the_child_ended(reply, close=True, read_done=None):
+    def interrupted_after_the_child_ended(reply, close=True, done=None):
         reply.proc.wait(timeout=LATE); raise KeyboardInterrupt()
     return interrupted_after_the_child_ended
 check("an interruption before the reply is read, its child already ended, still lets go of the child's output (N3 of"
@@ -5456,8 +5426,8 @@ def turn_two_failures(errors=None):
         if not armed[0]: return real_end(proc)
         calls.append(proc)
         raise errors[min(len(calls), len(errors)) - 1]
-    def read(reply, close=True, read_done=None):
-        try: return real_model(reply, close, read_done)
+    def read(reply, close=True, done=None):
+        try: return real_model(reply, close, done)
         finally: armed[0] = True
     review.end_child, review.parse_stream = failing, read
     try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
@@ -5500,8 +5470,8 @@ def turn_unexpected(raising, fail_end):
         if not (armed[0] and fail_end): return real_end(proc)
         calls.append(proc)
         raise errors[min(len(calls), 2) - 1]
-    def read(reply, close=True, read_done=None):
-        try: real_model(reply, close, read_done)
+    def read(reply, close=True, done=None):
+        try: real_model(reply, close, done)
         finally: armed[0] = True
         raise raising
     review.end_child, review.parse_stream = failing, read
@@ -6666,7 +6636,9 @@ def cut_run(script, max_turns, cut=None):
             stage()
             given.append({"text": text, "calls": [{"id": f"c{len(recorded)}{i}", "name": n, "args": a} for i, (n, a) in enumerate(calls)],
                           "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish})
-            keep(given[-1])
+            try: keep(given[-1])
+            except BaseException:
+                keep(given[-1]); raise   # as call_model: the reply goes to keep again on the way out of an interruption
             stage()   # after the reply is kept and before it is returned (#5698 A3 of GPT-6.1 Terra)
             returned.append(given[-1])
             return given[-1]
@@ -6718,6 +6690,20 @@ for name, (script, turns, end) in CUT_RUNS.items():
           (whole[0], whole[1], [(cut, got[0]) for cut, got in after if got[0]][:3],
            sorted({got[1] for _, got in after} - {"interrupted"}), whole[2]["line"] > 40, whole[2]["stage"] >= 3, whole[2]["write"] >= 2),
           ([], end, [], [], True, True, True))
+def kept_once():
+    """run_turns whose call gives keep the same reply twice, as call_model does when an interruption came in keep or
+    right after it: how many times the reply is in kept."""
+    reply = {"text": IR + CLOSE_R, "calls": [], "reasoning": [], "thinking": "", "usage": {"cost": 0.01, "completion_tokens": 10}, "finish": "stop"}
+    def call(next_body, attempts_, price, keep):
+        next_body(attempts_)
+        attempts_.append({"outcome": "reply", "cost": 0.01, "cost_seen": 0.01, "output": 10, "reasoning": 0})
+        keep(reply); keep(reply)
+        return reply
+    kept = {}
+    out = review.run_turns("the request", review.Tools(LOOP), False, "m", KEPT, "high", 100, 20.0, 5, DEAR, None,
+                           review.limit_notice(NOTICES, False), [], [], call=call, kept=kept)
+    return out["ended"], len(kept["replies"])
+check("a reply that call gives keep twice is kept once (#5700 A1 and A24 of GPT-6.1 Terra)", kept_once(), ("natural", 1))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

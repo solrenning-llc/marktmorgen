@@ -4522,75 +4522,95 @@ def jumps_out_of_try(function):
                    and any(lo <= i.positions.lineno <= hi for lo, hi in spans)})
 check("no jump back of the listing's fetch, inside one of its trys, is out of the try around it, so an interruption"
       " there cannot skip the ending of its child (#5638)", jumps_out_of_try(review.fetch_listing), [])
-def traced(n, points, fired):
-    """A tracer of fetch_listing that raises a KeyboardInterrupt once, before the n-th of its instructions at points."""
+def traced(n, points, fired, heard, deaf=False):
+    """A tracer of fetch_listing that raises a KeyboardInterrupt once, before the n-th of its instructions at points.
+    heard gets a True at the first instruction the tracer is told of, at points or not: a run with none says nothing of
+    the ending. A deaf tracer asks for no instruction, as if CPython gave it none."""
     seen, code = [0], review.fetch_listing.__code__
     def local(frame, event, arg):
-        if event == "line": frame.f_trace_opcodes = True   # set at the call alone, it is not kept by every CPython
+        if event == "line" and not deaf: frame.f_trace_opcodes = True   # set at the call alone, it is not kept by every CPython
+        if event == "opcode" and not heard: heard.append(True)
         if event == "opcode" and frame.f_lasti in points and not fired:
             if seen[0] == n: fired.append(n); raise KeyboardInterrupt
             seen[0] += 1
         return local
     def tracer(frame, event, arg):
         if frame.f_code is not code: return None
-        frame.f_trace_opcodes = True
+        if not deaf: frame.f_trace_opcodes = True
         return local
     return tracer
-def ending_interrupted(answer, n, end_fails=False):
+def interrupted_runs(run):
+    """run(n, deaf) for n = 0, 1, ... until a run is not interrupted: what each gave, but for its last part, which says
+    whether its tracer was told of any instruction. A run whose tracer was told of none says nothing of the ending, so
+    it is never read as the run with no instruction left to interrupt: it is made again, up to twice, and a third with
+    none is an error. CPython 3.12.3 tells the tracer of none in the first run of a function that asks for them (#5673).
+    The first run of all is made with a deaf tracer, so a run told of none comes on every CPython."""
+    runs = []
+    for n in range(200):
+        got = run(n, n == 0)
+        for _ in range(2):
+            if not got[-1]: got = run(n, False)
+        if not got[-1]: raise AssertionError("the tracer was told of no instruction in three runs of the fetch")
+        runs.append(got[:-1])
+        if not runs[-1][0]: break
+    return runs
+def ending_interrupted(answer, n, end_fails=False, child_ends=False, deaf=False):
     """fetch_listing from a local server that answers with answer, a KeyboardInterrupt raised once, before the n-th of
     those instructions its ending runs, and end_child, with end_fails, always failing: whether it was raised, what the
-    fetch raised, and whether the child has ended. A child left running is ended here."""
+    fetch raised, whether the fetch ended the child, and whether the tracer was told of any instruction. The fetch
+    ended the child when a call of end_child it made ended it, not when the child has ended, which it may by itself
+    (#5662); with child_ends, the child is waited for until it has, before that is read. A child left running is ended
+    here."""
     url, _ = serve(answer)
-    fired, real_end = [], review.end_child
-    def failing(proc): raise OSError("cannot end")
-    if end_fails: review.end_child = failing
-    sys.settrace(traced(n, ending_points(), fired))
+    fired, heard, done, real_end = [], [], [], review.end_child
+    def ending(proc):
+        if end_fails: raise OSError("cannot end")
+        real_end(proc); done.append(proc)
+    review.end_child = ending
+    sys.settrace(traced(n, ending_points(), fired, heard, deaf))
     try: fetched(url); out = "read"
     except BaseException as e: out = type(e).__name__
     finally: sys.settrace(None); review.end_child = real_end
-    ended = children[-1].poll() is not None
+    if child_ends: children[-1].wait(timeout=30)
+    ended = any(proc is children[-1] for proc in done) and children[-1].poll() is not None
     real_end(children[-1])
-    return bool(fired), out, ended
-def every_ending_interrupted(answer, end_fails=False):
+    return bool(fired), out, ended, bool(heard)
+def every_ending_interrupted(answer, end_fails=False, child_ends=False):
     """ending_interrupted at each instruction of the ending in turn, until one run reaches none: whether at least three
     runs were interrupted (the ending's calls of len and of end_child, at the least), the outcomes of those (each once),
     and the outcome of the run with no interruption."""
-    runs = []
-    for n in range(200):
-        runs.append(ending_interrupted(answer, n, end_fails))
-        if not runs[-1][0]: break
+    runs = interrupted_runs(lambda n, deaf: ending_interrupted(answer, n, end_fails, child_ends, deaf))
     return len(runs) - 1 >= 3, sorted({r[1:] for r in runs[:-1]}), runs[-1][1:]
 check("an interruption at any instruction of the fetch's ending at which CPython raises one, before its first try of"
       " ending the child too, is kept: the child is ended, then the interruption goes on; with a child that cannot be"
-      " ended, the interruption goes on, never ChildLeft (#5624 A1 of GPT-6.1 Terra)",
+      " ended, the interruption goes on, never ChildLeft (#5624 A1 of GPT-6.1 Terra), also when that child has ended by"
+      " itself (#5662); a run whose tracer is told of no instruction is made again, not read as the ending's last (#5673)",
       [every_ending_interrupted(json_ok(json.dumps(LISTED).encode())), every_ending_interrupted(sends(status(404, b"Not Found"))),
-       every_ending_interrupted(sends(status(404, b"Not Found")), end_fails=True)],
+       every_ending_interrupted(sends(status(404, b"Not Found")), end_fails=True),
+       every_ending_interrupted(sends(status(404, b"Not Found")), end_fails=True, child_ends=True)],
       [(True, [("KeyboardInterrupt", True)], ("read", True)), (True, [("KeyboardInterrupt", True)], ("Permanent", True)),
-       (True, [("KeyboardInterrupt", False)], ("ChildLeft", False))])
-def stopped_ending_interrupted(n):
+       (True, [("KeyboardInterrupt", False)], ("ChildLeft", False)), (True, [("KeyboardInterrupt", False)], ("ChildLeft", False))])
+def stopped_ending_interrupted(n, deaf=False):
     """fetch_listing of a listing answered 404, the fetch itself stopped by SystemExit(0) right after open_call returned,
     end_child always failing, and a KeyboardInterrupt raised once, before the n-th instruction of the ending at which
-    CPython raises one (as ending_interrupted): whether it was raised, what the fetch raised, and its list of failures.
-    The child is ended here."""
+    CPython raises one (as ending_interrupted): whether it was raised, what the fetch raised, its list of failures, and
+    whether the tracer was told of any instruction. The child is ended here."""
     url, _ = serve(sends(status(404, b"Not Found")))
-    fired, ending, real_end, real_open = [], [], review.end_child, review.open_call
+    fired, heard, ending, real_end, real_open = [], [], [], review.end_child, review.open_call
     def failing(proc): raise OSError("cannot end")
     def stopped(*a, **k): real_open(*a, **k); raise SystemExit(0)
     review.end_child, review.open_call = failing, stopped
-    sys.settrace(traced(n, ending_points(), fired))
+    sys.settrace(traced(n, ending_points(), fired, heard, deaf))
     try: fetched(url, ending=ending); out = "read"
     except BaseException as e: out = type(e).__name__
     finally: sys.settrace(None); review.end_child, review.open_call = real_end, real_open
     real_end(children[-1])
-    return bool(fired), out, ending
+    return bool(fired), out, ending, bool(heard)
 def every_stopped_ending_interrupted():
     """stopped_ending_interrupted at each instruction in turn, until one run reaches none: whether at least three runs
     were interrupted; whether in each the fetch raised its own SystemExit, with its list saying once that the child could
     not be ended and once that another interruption came, nothing twice; and the run with no interruption."""
-    runs = []
-    for n in range(200):
-        runs.append(stopped_ending_interrupted(n))
-        if not runs[-1][0]: break
+    runs = interrupted_runs(stopped_ending_interrupted)
     def said(ending):
         return (len(ending) == len(set(ending)) and sum(x.startswith("the listing's child could not be ended") for x in ending) == 1
                 and sum(x.startswith("another interruption came while the listing's child was being ended") for x in ending) == 1)

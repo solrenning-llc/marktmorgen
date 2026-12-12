@@ -5714,16 +5714,28 @@ for name, text in (
         ("w/lib/probe.ts", f'const said: string[] = {SAID};\nconsole.log(said.join(" "));\n'), ("w/lib/sees.ts", SEES), ("w/tests/sees.test.ts", SEES),
         ("w/lib/three.ts", "process.exitCode = 3;\n"), ("w/lib/killed.ts", 'process.kill(process.pid, "SIGKILL");\nsetTimeout(() => {}, 60_000);\n'),
         ("w/lib/broken.ts", "const = ;\n"),
-        # an older (CommonJS) module that asks for a part of node, and for a name esbuild cannot read: a file beside
-        # the file run, a package, and a file beside itself; files that import it, with an await at their top
-        ("w/lib/old.cjs", 'const fs = require("node:fs");\nconst beside = "./other" + ".cjs", pack = "es" + "build";\n'
-                          'module.exports = { there: fs.existsSync("lib/old.cjs"), other: require(beside).word, pack: typeof require(pack).build };\n'),
+        # older (CommonJS) modules that ask for a part of node and for names esbuild cannot read (a file beside the
+        # file run, a package, a file beside themselves), that read their __filename, __dirname, this and arguments,
+        # with "use strict", a first line #!, a return at their top, a last line that is a comment with no line end, a
+        # __dirname of their own, JSX, and TypeScript's import = require() and export =; ESM files that import them,
+        # with an await at their top
+        ("w/lib/old.cjs", '"use strict";\nconst fs = require("node:fs");\nconst beside = "./other" + ".cjs", pack = "es" + "build";\n'
+                          'module.exports = { there: fs.existsSync("lib/old.cjs"), other: require(beside).word, pack: typeof require(pack).build,\n'
+                          '  at: __filename + " " + __dirname + "/", self: this === module.exports, args: arguments.length };\n'),
         ("w/lib/other.cjs", 'module.exports = { word: "other" };\n'),
-        ("w/far/old.cjs", 'const beside = "./near" + ".cjs";\nlet near;\ntry { near = require(beside).word; } catch (e) { near = e.code; }\n'
-                          'module.exports = { sep: require("node:path").posix.sep, near, at: __filename + " " + __dirname + "/" };\n'),
+        ("w/far/old.cjs", '#!/usr/bin/env node\nconst beside = "./near" + ".cjs";\nlet near;\ntry { near = require(beside).word; } catch (e) { near = e.code; }\n'
+                          'module.exports = { sep: require("node:path").posix.sep, near, at: __filename + " " + __dirname + "/" };\n'
+                          'if (near) return;\nmodule.exports.after = "after a return";\n'),
         ("w/far/near.cjs", 'module.exports = { word: "near" };\n'),
-        ("w/lib/older.ts", 'import old from "./old.cjs";\nimport far from "../far/old.cjs";\nconst late: number = await Promise.resolve(7);\n'
-                           'console.log(["ran", old.there, old.other, old.pack, far.sep, far.near, late, far.at].join(" "));\n'),
+        ("w/lib/view.jsx", 'const React = require("react");\nmodule.exports = { tag: (<b>bold</b>).type, at: __dirname + "/" };\n'),
+        ("w/lib/declared.cjs", 'const __dirname = "its own";\nmodule.exports = { dir: __dirname, file: typeof __filename }; // a last line with no line end'),
+        ("w/lib/old.cts", 'import fs = require("node:fs");\nconst kind: string = typeof fs.existsSync;\nexport = { kind, at: __filename + " " + __dirname + "/" };\n'),
+        ("w/lib/older.ts", 'import old from "./old.cjs";\nimport far from "../far/old.cjs";\nimport declared from "./declared.cjs";\nimport cts from "./old.cts";\nimport view from "./view.jsx";\n'
+                           'const late: number = await Promise.resolve(7);\n'
+                           'console.log(["ran", old.there, old.other, old.pack, old.at, old.self, old.args, far.sep, far.near, far.at, String(far.after),\n'
+                           '  declared.dir, declared.file, cts.kind, cts.at, view.tag, view.at, late, typeof __filename, typeof __dirname].join(" "));\n'),
+        ("w/lib/shadow.ts", 'const process = { label: "a process" }, globalThis = { label: "a globalThis" };\nawait Promise.resolve();\n'
+                            'console.log(["ran", process.label, globalThis.label].join(" "));\n'),
         ("w/lib/owned.ts", 'import { createRequire } from "node:module";\nimport old from "./old.cjs";\n'
                            'const require = createRequire(import.meta.url), __filename = "its", __dirname = "own";\nawait Promise.resolve();\n'
                            'console.log(["ran", typeof require("node:os").platform, old.other, __filename, __dirname].join(" "));\n'),
@@ -5770,7 +5782,7 @@ def seen(path, tmp):
 RAN_SEEN = [seen(path, tmp) for path in ("lib/sees.ts", "tests/sees.test.ts") for tmp in ("copy", "tmp", None)]
 RAN_ENDS = [launched(p)[0] for p in ("lib/three.ts", "lib/killed.ts", "lib/broken.ts")]
 RAN_OLDER = ([launched("lib/older.ts"), launched("lib/owned.ts")] + [launched(p, module="cjs")[0] for p in ("lib/older.ts", "lib/owned.ts")]
-             + [launched("lib/namer.ts"), launched("lib/namer.ts", module="cjs")])
+             + [launched("lib/namer.ts"), launched("lib/namer.ts", module="cjs"), launched("lib/shadow.ts")])
 RAN_WARNED = [(code, out, "equals-nan" in err) for code, out, err in (launched("lib/warned.ts"), launched("tests/warned.test.ts"))]
 WORK_AFTER = tree(WORK)
 check("the launcher runs one tests/*.test.ts file as the repository's runner does in CI: bundled by esbuild as CommonJS,"
@@ -5783,17 +5795,23 @@ check("the launcher runs another .ts bundled in the format asked, ESM or CommonJ
       " this run beside the copy, whether the directory for temporary files is the copy itself, another, or not set,"
       " with the arguments after it, in the environment as it is, and with no tests/test-config.mjs in the copy; the"
       " run is given a require in ESM only, not in CommonJS nor, as in CI, in a tests/*.test.ts (the check above)",
-      [RAN_ESM, RAN_CJS, RAN_BARE], [(0, "ran OWN/bundle.mjs string a undefined function", ""), (0, "ran OWN/bundle.cjs string a undefined undefined", ""),
-                                     (0, "ran OWN/bundle.mjs string  undefined function", "")])
-check("an ESM file with an await at its top that imports an older (CommonJS) module runs: the module's require() of a"
-      " part of node answers, and so does its require() of a name esbuild cannot read, asked from the place of the file"
-      " run (a file beside it and a package are found; a file beside a module of another directory is not); a file"
-      " that declares a require, a __filename and a __dirname of its own runs with its own; neither file can be"
-      " bundled as CommonJS, and each ends with 1; an older module reads, as its __filename and __dirname, the path"
-      " and the directory of the file run in ESM, also a module of another directory, and the bundle's in CommonJS"
-      " (#5687 A1 of GPT-6.1 Terra)",
-      RAN_OLDER, [(0, f"ran true other function / MODULE_NOT_FOUND 7 {ONE}/lib/older.ts {ONE}/lib/", ""), (0, "ran function other its own", ""), 1, 1,
-                  (0, f"ran {ONE}/lib/namer.ts {ONE}/lib/", ""), (0, "ran OWN/bundle.cjs OWN/", "")])
+      [RAN_ESM, RAN_CJS, RAN_BARE], [(0, "ran OWN/bundle.mjs undefined a undefined function", ""), (0, "ran OWN/bundle.cjs string a undefined undefined", ""),
+                                     (0, "ran OWN/bundle.mjs undefined  undefined function", "")])
+check("an ESM file with an await at its top that imports older (CommonJS) modules runs (#5687 A1 of GPT-6.1 Terra):"
+      " a module's require() of a part of node answers, and so does its require() of a name esbuild cannot read,"
+      " asked from the place of the file run (a file beside it and a package are found; a file beside a module of"
+      " another directory is not); each module reads, as node gives them, its own path and directory as __filename"
+      " and __dirname (a module of another directory, its own; a module that declares a __dirname, its own; a module"
+      " of TypeScript with import = require() and export =, its own; a module of JSX, its own), module.exports as"
+      " this, and the arguments the bundle gives it, with \"use strict\", a first line #!, a return at its top and a"
+      " last line that is a comment with no line end kept; the ESM file has neither"
+      " __filename nor __dirname, as in node (#5687 N2); a file that declares a require, a __filename and a __dirname"
+      " of its own runs with its own, and a file that declares a process and a globalThis runs with its own"
+      " (#5687 N3); the files with an await at their top cannot be bundled as CommonJS, and end with 1; in CommonJS,"
+      " an older module reads the bundle's path and directory, as before",
+      RAN_OLDER, [(0, f"ran true other function {ONE}/lib/old.cjs {ONE}/lib/ true 2 / MODULE_NOT_FOUND {ONE}/far/old.cjs {ONE}/far/ undefined"
+                      f" its own string function {ONE}/lib/old.cts {ONE}/lib/ b {ONE}/lib/ 7 undefined undefined", ""), (0, "ran function other its own", ""), 1, 1,
+                  (0, f"ran {ONE}/lib/named.cjs {ONE}/lib/", ""), (0, "ran OWN/bundle.cjs OWN/", ""), (0, "ran a process a globalThis", "")])
 check("while a file runs, a tests/*.test.ts or another .ts, the copy holds what it held and nothing more (a test finds"
       " nothing generated in the tree it examines), the one new thing beside the copy is the directory made for this"
       " run, and the directory for temporary files, when there is one, holds what it held: when it is the copy itself"
@@ -5807,7 +5825,7 @@ check("after the launcher's runs, a failed bundling included, the run's director
       " the copy, nothing is left beside it (a file where an earlier bundle was written, and a directory named as the"
       " launcher's prefix, are kept as they were; #5672 A1 of GPT-6.1 Terra), and the directory for temporary files is"
       " as found",
-      [sorted(k for k in set(WORK_BEFORE) | set(WORK_AFTER) if WORK_BEFORE.get(k, 0) != WORK_AFTER.get(k, 0)), len(WORK_BEFORE)], [[], 33])
+      [sorted(k for k in set(WORK_BEFORE) | set(WORK_AFTER) if WORK_BEFORE.get(k, 0) != WORK_AFTER.get(k, 0)), len(WORK_BEFORE)], [[], 37])
 LAUNCHER_LINES = review.RUN_ONE_TEXT.split("\n")
 check("the launcher sets the exit code and lets the process end by itself: it never calls process.exit() directly, only"
       " in a timer that does not hold the process (Node 24 can deadlock inside process.exit(), tests/check.ts; #5672 A4"
@@ -5815,7 +5833,7 @@ check("the launcher sets the exit code and lets the process end by itself: it ne
       [[line for line in LAUNCHER_LINES if "process.exit(" in line and "setTimeout(" not in line],
        [line for line in LAUNCHER_LINES if "process.exitCode =" in line],
        [line for line in LAUNCHER_LINES if "setTimeout(" in line]],
-      [[], ["  process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: \"inherit\", env }).status ?? 1;"],
+      [[], ["  process.exitCode = spawnSync(process.execPath, [...lead, bundle, ...rest], { stdio: \"inherit\", env }).status ?? 1;"],
        ["setTimeout(() => process.exit(process.exitCode), 5_000).unref();"]])
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:

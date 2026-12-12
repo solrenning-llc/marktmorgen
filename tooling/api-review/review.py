@@ -3253,19 +3253,25 @@ ARG_CHARS, ARGS_MOST = 1024, 32
 # tests/test-config.mjs's aliases and run in its test environment, as tests/run.mjs runs one file), or "esm" or "cjs"
 # and a path (bundled in that format, run in the environment as it is, esbuild's warnings shown, where CI's runner
 # shows only its errors); what follows goes to the bundle. An ESM bundle, and no other, is given what an older
-# (CommonJS) module it bundles expects and an ESM file has not, as if the bundle were where the file run is: a require
-# that asks from the place of the file run, set as globalThis.require when the bundle starts, and the file run's path
-# and directory wherever a module reads a __filename or a __dirname that it does not declare (esbuild's define: a name
-# a file declares is the file's). esbuild leaves to run time each require() of such a module that names a part of
-# node, or a name it cannot read, so a file that imports one ended with "Dynamic require of ... is not supported", and
-# then with "__dirname is not defined"; with an await at its top, it cannot be bundled as CommonJS either (#5687 A1 of
-# GPT-6.1 Terra). The three are the file run's, not those of the module that reads them: a name esbuild cannot read,
-# when relative and written in a module of another directory, is not found. process.getBuiltinModule is of Node 22.3
-# and later.
-RUN_ONE_TEXT = """import { build } from "esbuild";
+# (CommonJS) module bundled in it expects and an ESM file has not, as node gives it: esbuild leaves to run time each
+# require() of such a module that names a part of node, or a name it cannot read, and its __filename and __dirname,
+# so a file that imports one ended with "Dynamic require of ... is not supported", and then with "__dirname is not
+# defined"; with an await at its top, it cannot be bundled as CommonJS either (#5687 A1 of GPT-6.1 Terra).
+# - require: node runs the bundle after a small module of the run's own directory (--import), which sets
+#   globalThis.require to a require that asks from the place of the file run. It runs in a scope of its own, so no
+#   name a file declares, process or globalThis included, meets it (#5687 N3). A name esbuild cannot read is asked
+#   from the place of the file run, not of the module that asks: a relative one, written in a module of another
+#   directory, is not found. Since it is global, an ESM file sees it too, where node gives an ESM file no require:
+#   esbuild's own code reaches it only so.
+# - __filename and __dirname: a first bundling, written nowhere, tells which modules esbuild reads as CommonJS; in the
+#   bundle, each of those is wrapped, as node wraps one, in a function that gives it its own path and directory, and
+#   the this and the arguments it had, so a name the module declares is its own, and an ESM module, which has neither
+#   name in node, still has neither (#5687 N2: a define gave them to every module). A module of TypeScript is first made
+#   JavaScript by esbuild alone, by its tsconfig, since export = and import = require() are read only at the top.
+RUN_ONE_TEXT = r"""import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 const [kind, file, ...rest] = process.argv.slice(1);
 const root = process.cwd(), here = join(root, "tests");
@@ -3275,16 +3281,34 @@ if (kind === "test") {
   options = { entryPoints: [join(here, file)], format: "cjs", logLevel: "error", alias: testAliases(file, root, here) };
   env = testEnvironment(process.env);
 }
-if (kind === "esm") {
-  const at = join(root, file), from = JSON.stringify(pathToFileURL(at).href);
-  options.banner = { js: `globalThis.require = process.getBuiltinModule("node:module").createRequire(${from});` };
-  options.define = { __filename: JSON.stringify(at), __dirname: JSON.stringify(dirname(at)) };
-}
-const out = mkdtempSync(join(dirname(root), "run-one-"));
+const wrapped = (cjs) => ({ name: "commonjs-names", setup(b) {
+  b.onLoad({ filter: /.*/, namespace: "file" }, async ({ path }) => {
+    if (!cjs.has(path)) return undefined;
+    let text = readFileSync(path, "utf8");
+    if (/^\.[cm]?tsx?$/.test(extname(path))) {
+      const alone = await build({ entryPoints: [path], write: false, format: "cjs", platform: "node", logLevel: "silent" });
+      text = alone.outputFiles[0].text;
+    }
+    const bang = text.startsWith("#!") ? text.slice(0, text.indexOf("\n") + 1 || text.length) : "";
+    return { loader: extname(path) === ".jsx" ? "jsx" : "js", resolveDir: dirname(path), contents: bang
+      + "(function (__filename, __dirname) { return function () {" + text.slice(bang.length) + "\n}; })("
+      + JSON.stringify(path) + ", " + JSON.stringify(dirname(path)) + ").apply(this, arguments);\n" };
+  });
+} });
+const out = mkdtempSync(join(dirname(root), "run-one-")), lead = [];
 try {
+  if (kind === "esm") {
+    const boot = join(out, "require.mjs"), from = JSON.stringify(pathToFileURL(join(root, file)).href);
+    writeFileSync(boot, `import { createRequire } from "node:module";\nglobalThis.require = createRequire(${from});\n`);
+    lead.push("--import", pathToFileURL(boot).href);
+    const first = { ...options, bundle: true, platform: "node", write: false, metafile: true, logLevel: "silent" };
+    const seen = await build(first).catch(() => null);
+    const cjs = Object.entries(seen?.metafile.inputs ?? {}).filter(([, input]) => input.format === "cjs");
+    options.plugins = [wrapped(new Set(cjs.map(([name]) => resolve(root, name))))];
+  }
   const bundle = join(out, options.format === "esm" ? "bundle.mjs" : "bundle.cjs");
   await build({ ...options, bundle: true, platform: "node", outfile: bundle });
-  process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: "inherit", env }).status ?? 1;
+  process.exitCode = spawnSync(process.execPath, [...lead, bundle, ...rest], { stdio: "inherit", env }).status ?? 1;
 } finally {
   rmSync(out, { recursive: true, force: true });
 }

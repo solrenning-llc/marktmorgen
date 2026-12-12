@@ -3258,23 +3258,38 @@ ARG_CHARS, ARGS_MOST = 1024, 32
 # so a file that imports one ended with "Dynamic require of ... is not supported", and then with "__dirname is not
 # defined"; with an await at its top, it cannot be bundled as CommonJS either (#5687 A1 of GPT-6.1 Terra).
 # - require: esbuild puts in the bundle (inject), before the file's own code, a small module of the run's own directory
-#   that sets globalThis.require to a require that asks from the place of the file run. esbuild bundles it as a module
-#   of its own, so no name a file declares, process or globalThis included, meets it (#5687 N3), and it is in the
-#   bundle only, not in node's options, so a process the file starts with fork() has no require, as in node (#5687 A8
-#   of GPT-6.1 Terra: --import was passed on to it). A name esbuild cannot read is asked from the place of the file
-#   run, not of the module that asks: a relative one, written in a module of another directory, is not found. Since it
-#   is global, an ESM file sees it too, where node gives an ESM file no require: esbuild's own code reaches it only so.
+#   that sets globalThis.require to a require that answers a name only when it leads to the same place (the same file,
+#   or none) from the directory of every file of the bundle, as node would answer it from any of them, and otherwise
+#   refuses it with ERR_RUN_ONE_REQUIRE_PLACE, since which module asks cannot be told at run time (#5688 A1 of GPT-6.1
+#   Terra: the name was asked from the place of the file run, and a file of that name beside it was loaded instead of
+#   the one beside the module); require.resolve and require.resolve.paths do the same, and require.resolve with options,
+#   whose paths say where to look, answers. The directories are those of the files the first bundling (below) reads, so
+#   a part of node and an installed package are found, and a relative name is found when every file of the bundle is in
+#   one directory. esbuild bundles it as a module of its own, so no name a file declares, process or globalThis
+#   included, meets it (#5687 N3), and it is in the bundle only, not in node's options, so a process the file starts
+#   with fork() has no require, as in node (#5687 A8 of GPT-6.1 Terra: --import was passed on to it). Since it is
+#   global, an ESM file sees it too, where node gives an ESM file no require: esbuild's own code reaches it only so.
 # - __filename and __dirname: a first bundling, with the same options and output file and written nowhere, tells which
 #   modules esbuild reads as CommonJS; it shows esbuild's warnings and errors, and a failure of it ends the run (#5687
-#   A7 of GPT-6.1 Terra: with no output file, a file that imports a stylesheet failed it, and the failure was
-#   ignored). In the bundle, each of those modules is wrapped, as node wraps one, in a function that gives it its own
-#   path and directory, the exports and module it is given, as names of its own, so a var exports or var module keeps
-#   them (#5687 A5 of Gemini 4 Neon), and the this and the arguments it had; so a name the module declares is its own,
-#   and an ESM module, which has neither name in node, still has neither (#5687 N2: a define gave them to every module).
-#   A module of TypeScript, and one that also has an import of its own at its top (#5687 A6 of Gemini 4 Neon: it could
-#   not be put in a function), is first made CommonJS by esbuild alone, by its tsconfig, since import, export = and
-#   import = require() are read only at the top. The import esbuild adds to every module for the injected require is
-#   not one of its own, and the other modules go into the function as they are.
+#   A7 of GPT-6.1 Terra: with no output file, a file that imports a stylesheet failed it, and the failure was ignored).
+#   In the bundle, each of those modules is wrapped, as node wraps one, in one function whose parameters are the exports
+#   and module it is given and its own path and directory, so a var of any of these names keeps the one given (#5687 A5
+#   of Gemini 4 Neon, var exports and var module; #5688 A2 of GPT-6.1 Terra and A5 of Gemini 4 Neon: in two nested
+#   functions, a var __filename or var __dirname hid them), with the this it had; a const or let of one ends the
+#   bundling with an error, as node refuses such a module. Its arguments are these four (node gives five, require too,
+#   which esbuild must see undeclared to bundle the module's require() calls). A first line #! stays out of the
+#   function, up to its end, by any of the four ends of a line (#5688 A6 of Gemini 4 Neon: only a line feed was seen).
+#   Those modules are loaded in a namespace of their own, so a package.json "type": "module" above them does not make
+#   esbuild read them again as ESM (#5688 A4 of Gemini 4 Neon: a TypeScript module with export = was read as ESM, and
+#   its import was not found). The launcher resolves only the imports that lead to those modules, as from the file that
+#   imports them, and leaves every other import to esbuild, which reads a file it resolved by that file's tsconfig.json
+#   (one a plugin resolved, it read without it: found by the author while answering #5688, a .tsx with no React in it
+#   ended with "React is not defined"). A name a module declares is its own, and an ESM module, which has neither
+#   __filename nor __dirname in node, still has neither (#5687 N2: a define gave them to every module). A module of
+#   TypeScript or JSX (JSX, so that its tsconfig says how to read it), and one that also has an import of its own at its
+#   top (#5687 A6 of Gemini 4 Neon: it could not be put in a function), is first made CommonJS by esbuild alone, by its
+#   tsconfig, since import, export = and import = require() are read only at the top. The import esbuild adds to every
+#   module for the injected require is not one of its own, and the other modules go into the function as they are.
 RUN_ONE_TEXT = r"""import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -3289,31 +3304,62 @@ if (kind === "test") {
   env = testEnvironment(process.env);
 }
 const wrapped = (cjs) => ({ name: "commonjs-names", setup(b) {
-  b.onLoad({ filter: /.*/, namespace: "file" }, async ({ path }) => {
-    const importing = cjs.get(path);
-    if (importing === undefined) return undefined;
+  b.onResolve({ filter: /.*/ }, async (asked) => {
+    const { path, importer, namespace, resolveDir, kind, pluginData, with: attributes } = asked;
+    if (pluginData === wrapped) return undefined;
+    const found = await b.resolve(path, { importer, namespace, resolveDir, kind, with: attributes, pluginData: wrapped });
+    if (found.errors.length || !cjs.has(found.path)) return undefined;
+    return { path: found.path, namespace: "commonjs-names", sideEffects: found.sideEffects, suffix: found.suffix };
+  });
+  b.onLoad({ filter: /.*/, namespace: "commonjs-names" }, async ({ path }) => {
     let text = readFileSync(path, "utf8");
-    if (importing || /^\.[cm]?tsx?$/.test(extname(path))) {
+    if (cjs.get(path) || /^\.([cm]?ts|[jt]sx)$/.test(extname(path))) {
       const alone = await build({ entryPoints: [path], write: false, format: "cjs", platform: "node", logLevel: "silent" });
       text = alone.outputFiles[0].text;
     }
-    const bang = text.startsWith("#!") ? text.slice(0, text.indexOf("\n") + 1 || text.length) : "";
-    return { loader: extname(path) === ".jsx" ? "jsx" : "js", resolveDir: dirname(path), contents: bang
-      + "(function (__filename, __dirname) { return function (exports, module) {" + text.slice(bang.length) + "\n}; })("
-      + JSON.stringify(path) + ", " + JSON.stringify(dirname(path)) + ").call(this, exports, module);\n" };
+    const bang = /^#![^\r\n\u2028\u2029]*(\r\n|[\r\n\u2028\u2029])?/.exec(text)?.[0] ?? "";
+    const ended = /^#![^\r\n\u2028\u2029]*$/.test(bang) ? "\n" : "";
+    return { loader: "js", resolveDir: dirname(path), contents: bang + ended
+      + "(function (exports, module, __filename, __dirname) {" + text.slice(bang.length)
+      + "\n}).call(this, exports, module, " + JSON.stringify(path) + ", " + JSON.stringify(dirname(path)) + ");\n" };
   });
 } });
+const asking = (from, places) => `import { createRequire } from "node:module";
+const places = ${JSON.stringify(places)}.map((file) => createRequire(file)), first = createRequire(${from});
+const outcome = (ask) => { try { return JSON.stringify(ask()); } catch (e) { return "error " + e.code; } };
+const one = (what, name, ask) => {
+  if (typeof name === "string" && new Set(places.map((place) => outcome(() => ask(place)))).size > 1)
+    throw Object.assign(new Error(what + "(" + JSON.stringify(name) + ") is answered differently from the directories"
+      + " of the modules bundled with this file (another file, or none), and the launcher cannot tell which module"
+      + " asked"), { code: "ERR_RUN_ONE_REQUIRE_PLACE" });
+};
+const asked = (name) => { one("require", name, (place) => place.resolve(name)); return first(name); };
+asked.resolve = (name, options) => {
+  if (options === undefined) one("require.resolve", name, (place) => place.resolve(name));
+  return first.resolve(name, options);
+};
+asked.resolve.paths = (name) => {
+  one("require.resolve.paths", name, (place) => place.resolve.paths(name));
+  return first.resolve.paths(name);
+};
+Object.assign(asked, { cache: first.cache, main: first.main, extensions: first.extensions });
+globalThis.require = asked;
+`;
 const out = mkdtempSync(join(dirname(root), "run-one-"));
 try {
   const bundle = join(out, options.format === "esm" ? "bundle.mjs" : "bundle.cjs");
   if (kind === "esm") {
-    const boot = join(out, "require.mjs"), from = JSON.stringify(pathToFileURL(join(root, file)).href);
-    writeFileSync(boot, `import { createRequire } from "node:module";\nglobalThis.require = createRequire(${from});\n`);
+    const boot = join(out, "require.mjs"), from = JSON.stringify(join(root, file));
+    writeFileSync(boot, asking(from, []));
     options.inject = [boot];
     const seen = await build({ ...options, bundle: true, platform: "node", outfile: bundle, write: false, metafile: true });
-    const cjs = Object.entries(seen.metafile.inputs).filter(([, input]) => input.format === "cjs");
-    const own = (input) => input.imports.some((i) => i.kind === "import-statement" && i.path !== boot);
-    options = { ...options, logLevel: "error", plugins: [wrapped(new Map(cjs.map(([name, input]) => [resolve(root, name), own(input)])))] };
+    const inputs = Object.entries(seen.metafile.inputs).map(([name, input]) => [resolve(root, name), input])
+      .filter(([name]) => name !== boot);
+    const own = (input) => input.imports.some((i) => i.kind === "import-statement" && resolve(root, i.path) !== boot);
+    const places = new Map(inputs.map(([name]) => [dirname(name), name]));
+    writeFileSync(boot, asking(from, [...places.values()]));
+    const cjs = new Map(inputs.filter(([, input]) => input.format === "cjs").map(([name, input]) => [name, own(input)]));
+    options = { ...options, logLevel: "error", plugins: [wrapped(cjs)] };
   }
   await build({ ...options, bundle: true, platform: "node", outfile: bundle });
   process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: "inherit", env }).status ?? 1;
@@ -3347,7 +3393,8 @@ def test_steps(path, args=(), module="esm", packages=None):
     the caller runs each after the one before ended, and none after one that ended with a code other than 0. The first
     is always the check of the copy's links (links_step, with packages, the directory of the installed packages the
     copy's node_modules may lead to), which ends with an error when a link of the copy leads out of it. The second runs
-    the file, chosen by the file's name: a tests/<name>.test.ts runs as the repository's runner runs one file in CI, by
+    the file, chosen by the file's name: a file of tests/ whose name ends with .test.ts, tests/.test.ts too (#5688 A3 of
+    GPT-6.1 Terra), runs as the repository's runner, which picks one by that ending, runs one file in CI, by
     the launcher (RUN_ONE) with "test"; another .ts by the launcher with module, "esm" or "cjs", the format it is
     bundled in; a .mjs, .js or .cjs runs with node; a .py with python3, as CI runs scripts/test_*.py. args, ARGS_MOST
     texts of SAFE_ARG at most, each of ARG_CHARS characters at most, follow the file: the system starts a command of
@@ -3361,7 +3408,7 @@ def test_steps(path, args=(), module="esm", packages=None):
         raise ValueError("args are texts of letters, digits and _ . - / = : , @ + only,"
                          f" {ARGS_MOST} at most, each of {ARG_CHARS} characters at most")
     if module not in ("esm", "cjs"): raise ValueError("module is esm or cjs")
-    if re.fullmatch(r"tests/[^/]+\.test\.ts", path): return [first, [*RUN_ONE, "test", path.split("/", 1)[1], *args]]
+    if re.fullmatch(r"tests/[^/]*\.test\.ts", path): return [first, [*RUN_ONE, "test", path.split("/", 1)[1], *args]]
     if path.endswith(".ts"): return [first, [*RUN_ONE, module, path, *args]]
     if re.search(r"\.(mjs|js|cjs)$", path): return [first, ["node", path, *args]]
     if path.endswith(".py"): return [first, ["python3", path, *args]]

@@ -5586,15 +5586,17 @@ FIRST = ["python3", "-I", "-c", review.LINKS_TEXT]
 check("a test file's commands are two: first the check of the copy's links, with the packages' directory when one is"
       " named, then the file's own, chosen by its name, with its arguments after it: tests/<name>.test.ts by the"
       " launcher (node reading its text, then -- and \"test\"), another .ts by the launcher with the format, ESM or"
-      " CommonJS when asked, .mjs, .js and .cjs with node, .py with python3; a .test.ts below tests/ is another .ts",
+      " CommonJS when asked, .mjs, .js and .cjs with node, .py with python3; a .test.ts below tests/ is another .ts, and"
+      " tests/.test.ts is a test file, as CI's runner picks one by its ending (#5688 A3 of GPT-6.1 Terra)",
       [review.test_steps("tests/a.test.ts", ["x=1", "-v"]), review.test_steps("lib/a.ts", ["b"]), review.test_steps("lib/a.ts", module="cjs"),
        review.test_steps("scripts/t.mjs", ["--x"]), review.test_steps("t.js"), review.test_steps("t.cjs"),
        review.test_steps("scripts/test_x.py", ("a",)), review.test_steps("tests/sub/a.test.ts"),
-       review.test_steps("tests/a.test.ts", packages="/p k/node_modules"), review.test_steps("t.py", ["a"], "esm", "/pk")],
+       review.test_steps("tests/a.test.ts", packages="/p k/node_modules"), review.test_steps("t.py", ["a"], "esm", "/pk"),
+       review.test_steps("tests/.test.ts")],
       [[FIRST, own] for own in (LAUNCH + ["test", "a.test.ts", "x=1", "-v"], LAUNCH + ["esm", "lib/a.ts", "b"], LAUNCH + ["cjs", "lib/a.ts"],
                                 ["node", "scripts/t.mjs", "--x"], ["node", "t.js"], ["node", "t.cjs"], ["python3", "scripts/test_x.py", "a"],
                                 LAUNCH + ["esm", "tests/sub/a.test.ts"])]
-      + [[FIRST + ["/p k/node_modules"], LAUNCH + ["test", "a.test.ts"]], [FIRST + ["/pk"], ["python3", "t.py", "a"]]])
+      + [[FIRST + ["/p k/node_modules"], LAUNCH + ["test", "a.test.ts"]], [FIRST + ["/pk"], ["python3", "t.py", "a"]], [FIRST, LAUNCH + ["test", ".test.ts"]]])
 def steps_refused(*a, **k):
     try: review.test_steps(*a, **k); return "made"
     except ValueError as e: return str(e).split(",")[0].split(" not ")[0][:40]
@@ -5632,7 +5634,7 @@ def steps_oracle(path):
     parts = path.split("/")
     if (path == "" or path[0] in "/-" or any(c not in string.ascii_letters + string.digits + "_.-/" for c in path)
             or any(p in ("", ".", "..", ".git", "node_modules") for p in parts)): return "refused"
-    if len(parts) == 2 and parts[0] == "tests" and parts[1].endswith(".test.ts") and len(parts[1]) > len(".test.ts"): return "launcher"
+    if len(parts) == 2 and parts[0] == "tests" and parts[1].endswith(".test.ts"): return "launcher"
     for end, kind in ((".ts", "esbuild"), (".mjs", "node"), (".js", "node"), (".cjs", "node"), (".py", "python3")):
         if path.endswith(end): return kind
     return "refused"
@@ -5687,7 +5689,7 @@ check("the system starts the commands of a path and of arguments at every limit 
 WORK = os.path.join(os.path.realpath(TMP), "work#%41'\"")
 ONE = os.path.join(WORK, "w")
 PACKAGES = os.path.realpath(os.path.join(DOCS, "node_modules"))
-os.makedirs(os.path.join(ONE, "tests", "aliases")); os.makedirs(os.path.join(ONE, "lib")); os.makedirs(os.path.join(ONE, "far"))
+os.makedirs(os.path.join(ONE, "tests", "aliases")); os.makedirs(os.path.join(ONE, "lib")); os.makedirs(os.path.join(ONE, "far")); os.makedirs(os.path.join(ONE, "pkg")); os.makedirs(os.path.join(ONE, "jsx"))
 os.makedirs(os.path.join(WORK, "tmp")); os.makedirs(os.path.join(WORK, "run-one-"))
 shutil.copy(os.path.join(DOCS, "tests", "test-config.mjs"), os.path.join(ONE, "tests", "test-config.mjs"))
 os.symlink(PACKAGES, os.path.join(ONE, "node_modules"))
@@ -5713,37 +5715,57 @@ for name, text in (
                                   f'console.log([...{SAID}, word, readFileSync("tests/.run-one.mjs", "utf8").trim()].join(" "));\n'),
         ("w/lib/probe.ts", f'const said: string[] = {SAID};\nconsole.log(said.join(" "));\n'), ("w/lib/sees.ts", SEES), ("w/tests/sees.test.ts", SEES),
         ("w/lib/three.ts", "process.exitCode = 3;\n"), ("w/lib/killed.ts", 'process.kill(process.pid, "SIGKILL");\nsetTimeout(() => {}, 60_000);\n'),
-        ("w/lib/broken.ts", "const = ;\n"),
+        ("w/lib/broken.ts", "const = ;\n"), ("w/tests/.test.ts", 'console.log("ran", String(process.env.STRIPE_DEMO_ACCOUNT_ID));\n'),
         # older (CommonJS) modules that ask for a part of node and for names esbuild cannot read (a file beside the
         # file run, a package, a file beside themselves), that read their __filename, __dirname, this and arguments,
         # with "use strict", a first line #!, a return at their top, a last line that is a comment with no line end, a
         # __dirname of their own, JSX, and TypeScript's import = require() and export =; ESM files that import them,
         # with an await at their top
         ("w/lib/old.cjs", '"use strict";\nconst fs = require("node:fs");\nconst beside = "./other" + ".cjs", pack = "es" + "build";\n'
-                          'module.exports = { there: fs.existsSync("lib/old.cjs"), other: require(beside).word, pack: typeof require(pack).build,\n'
+                          'const code = (ask) => { try { return ask(); } catch (e) { return e.code; } };\n'
+                          'module.exports = { there: fs.existsSync("lib/old.cjs"), other: code(() => require(beside).word), pack: typeof require(pack).build,\n'
+                          '  found: code(() => require.resolve(beside)), paths: code(() => require.resolve.paths(beside)),\n'
+                          '  given: require.resolve(beside, { paths: [__dirname] }) === __dirname + "/other.cjs",\n'
+                          '  kept: typeof require.cache + "/" + typeof require.extensions,\n'
                           '  at: __filename + " " + __dirname + "/", self: this === module.exports, args: arguments.length };\n'),
         ("w/lib/other.cjs", 'module.exports = { word: "other" };\n'),
         ("w/far/old.cjs", '#!/usr/bin/env node\nconst beside = "./near" + ".cjs";\nlet near;\ntry { near = require(beside).word; } catch (e) { near = e.code; }\n'
                           'module.exports = { sep: require("node:path").posix.sep, near, at: __filename + " " + __dirname + "/" };\n'
                           'if (near) return;\nmodule.exports.after = "after a return";\n'),
-        ("w/far/near.cjs", 'module.exports = { word: "near" };\n'),
+        ("w/far/near.cjs", 'module.exports = { word: "near" };\n'), ("w/lib/near.cjs", 'module.exports = { word: "wrong" };\n'),
         ("w/lib/view.jsx", 'const React = require("react");\nmodule.exports = { tag: (<b>bold</b>).type, at: __dirname + "/" };\n'),
-        ("w/lib/declared.cjs", 'const __dirname = "its own";\nmodule.exports = { dir: __dirname, file: typeof __filename }; // a last line with no line end'),
+        ("w/lib/declared.cjs", 'var __dirname = "its own";\nmodule.exports = { dir: __dirname, file: typeof __filename }; // a last line with no line end'),
         ("w/lib/old.cts", 'import fs = require("node:fs");\nconst kind: string = typeof fs.existsSync;\nexport = { kind, at: __filename + " " + __dirname + "/" };\n'),
         ("w/lib/older.ts", 'import old from "./old.cjs";\nimport far from "../far/old.cjs";\nimport declared from "./declared.cjs";\nimport cts from "./old.cts";\nimport view from "./view.jsx";\n'
                            'const late: number = await Promise.resolve(7);\n'
-                           'console.log(["ran", old.there, old.other, old.pack, old.at, old.self, old.args, far.sep, far.near, far.at, String(far.after),\n'
+                           'console.log(["ran", old.there, old.other, old.found, old.paths, old.given, old.pack, old.at, old.self, old.args, far.sep, far.near, far.at, String(far.after),\n'
                            '  declared.dir, declared.file, cts.kind, cts.at, view.tag, view.at, late, typeof __filename, typeof __dirname].join(" "));\n'),
         ("w/lib/shadow.ts", 'const process = { label: "a process" }, globalThis = { label: "a globalThis" };\nawait Promise.resolve();\n'
                             'console.log(["ran", process.label, globalThis.label].join(" "));\n'),
         ("w/lib/owned.ts", 'import { createRequire } from "node:module";\nimport old from "./old.cjs";\n'
                            'const require = createRequire(import.meta.url), __filename = "its", __dirname = "own";\nawait Promise.resolve();\n'
-                           'console.log(["ran", typeof require("node:os").platform, old.other, __filename, __dirname].join(" "));\n'),
+                           'console.log(["ran", typeof require("node:os").platform, old.other, old.found === old.at.split(" ")[1] + "other.cjs", Array.isArray(old.paths), old.kept,\n'
+                           '  __filename, __dirname].join(" "));\n'),
         ("w/lib/named.cjs", 'module.exports = { at: __filename + " " + __dirname + "/" };\n'),
         ("w/lib/namer.ts", 'import named from "./named.cjs";\nconsole.log(["ran", named.at].join(" "));\n'),
         # older modules that declare their exports or module with var, that also import (the .js, the .cjs and the .jsx),
         # a stylesheet imported beside them, and a process the file starts with fork() (#5687 A5 to A8)
-        ("w/lib/vars.cjs", 'var exports = exports || {};\nexports.val = 42;\n'), ("w/lib/late.cjs", 'exports.x = 1;\nvar exports;\n'),
+        ("w/lib/vars.cjs", 'var exports = exports || {};\nexports.val = 42;\n'),
+        ("w/lib/hoisted.cjs", 'const seen = typeof __dirname;\nvar __filename;\nvar __dirname = __dirname || "fallback";\nmodule.exports = { seen, at: __filename + " " + __dirname + "/" };\n'),
+        # a first line #! that ends with a carriage return or a line separator (#5688 A6 of Gemini 4 Neon)
+        ("w/lib/cr.cjs", '#!/usr/bin/env node\rmodule.exports = { cr: __dirname + "/" };\n'),
+        ("w/lib/ls.cjs", '#!/usr/bin/env node\u2028module.exports = { ls: __dirname + "/" };\n'), ("w/lib/bare.cjs", "#!/usr/bin/env node"),
+        # a module of TypeScript with export =, imported and run, in a package whose package.json says "type": "module"
+        # (#5688 A4 of Gemini 4 Neon)
+        ("w/pkg/package.json", '{"type": "module"}\n'), ("w/pkg/c.ts", 'const x: number = 7;\nexport = { x, at: __dirname + "/" };\n'),
+        ("w/pkg/t.ts", 'import c from "./c.ts";\nawait Promise.resolve();\nconsole.log(["ran", c.x, c.at].join(" "));\n'),
+        ("w/pkg/e.ts", 'const x: number = 7;\nconsole.log(["ran", x, typeof __dirname].join(" "));\nexport = { x };\n'),
+        # a .tsx with no React in it, whose tsconfig.json says how JSX is read, beside an older module (#5688: the
+        # launcher resolved every import itself, and esbuild then read the .tsx without its tsconfig)
+        ("w/jsx/tsconfig.json", '{"compilerOptions": {"jsx": "react-jsx", "baseUrl": ".", "paths": {"@here/*": ["./*"]}}}\n'),
+        ("w/jsx/tag.tsx", 'export const tag = (<em>it</em>).type;\n'), ("w/jsx/far.cjs", 'module.exports = { word: "aliased" };\n'),
+        ("w/jsx/old.cjs", 'const { tag } = require("./tag.tsx");\nconst far = require("@here/far.cjs");\nmodule.exports = { at: __dirname + "/", tag, far: far.word };\n'),
+        ("w/jsx/t.ts", 'import { tag } from "./tag.tsx";\nimport old from "./old.cjs";\nconsole.log(["ran", tag, old.at, old.tag, old.far].join(" "));\n'), ("w/lib/late.cjs", 'exports.x = 1;\nvar exports;\n'),
         ("w/lib/varmod.cjs", 'var module = module || {};\nmodule.exports = { ok: true };\n'), ("w/lib/word.mjs", 'export const word = "word";\n'),
         ("w/lib/mixed.js", 'import { word } from "./word.mjs";\nmodule.exports = { word, at: __dirname + "/" };\n'),
         ("w/lib/mixed.cjs", 'import { word } from "./word.mjs";\nexports.word = word;\n'),
@@ -5752,11 +5774,12 @@ for name, text in (
         ("w/lib/plain.cts", 'const kind: string = "plain";\nexport = { kind, at: __dirname + "/" };\n'), ("w/lib/look.css", "b { font-weight: bold }\n"), ("w/lib/child.mjs", 'console.log(typeof require);\n'),
         ("w/lib/newer.ts", 'import "./look.css";\nimport { fork } from "node:child_process";\nimport vars from "./vars.cjs";\nimport late from "./late.cjs";\n'
                            'import varmod from "./varmod.cjs";\nimport mixed from "./mixed.js";\nimport mixedc from "./mixed.cjs";\nimport mixedx from "./mixed.jsx";\nimport plain from "./plain.cts";\nimport selfish from "./selfish.cjs";\n'
+                           'import hoisted from "./hoisted.cjs";\nimport cr from "./cr.cjs";\nimport ls from "./ls.cjs";\nimport bare from "./bare.cjs";\n'
                            'const child = await new Promise((done) => { let said = ""; const c = fork("lib/child.mjs", [], { silent: true });\n'
                            '  c.stdout.on("data", (d) => { said += d; }); c.on("exit", () => done(said.trim())); });\n'
                            'console.log(["ran", JSON.stringify(vars), JSON.stringify(late), JSON.stringify(varmod), mixed.word, mixed.at, mixedc.word,\n'
-                           '  mixedx.tag, mixedx.react, plain.kind, plain.at, selfish.self, child].join(" "));\n'), ("w/lib/warned.ts", WARNED), ("w/tests/warned.test.ts", WARNED)):
-    with open(os.path.join(WORK, name), "w") as f: f.write(text)
+                           '  mixedx.tag, mixedx.react, plain.kind, plain.at, selfish.self, child, hoisted.seen, hoisted.at, cr.cr, ls.ls, JSON.stringify(bare)].join(" "));\n'), ("w/lib/warned.ts", WARNED), ("w/tests/warned.test.ts", WARNED)):
+    with open(os.path.join(WORK, name), "w", encoding="utf-8") as f: f.write(text)
 def tree(top):
     """Every directory, link and file below top, each file with its content; a link is not followed."""
     seen = {}
@@ -5780,7 +5803,7 @@ def launched(path, args=(), tmp="tmp", cut=300, **how):
     if tmp: env["TMPDIR"] = {"tmp": os.path.join(WORK, "tmp"), "copy": ONE}[tmp]
     codes, out, err = stepped(review.test_steps(path, args, packages=PACKAGES, **how), ONE, env)
     return codes[-1] if len(codes) == 2 else codes, re.sub(OWN + "/", "OWN/", out), err[:cut]
-RAN_TEST = launched("tests/probe.test.ts", ["x=1", "--eval", "-p"], tmp="copy")
+RAN_TEST = [launched("tests/probe.test.ts", ["x=1", "--eval", "-p"], tmp="copy"), launched("tests/.test.ts")]
 RAN_ESM, RAN_CJS = launched("lib/probe.ts", ["a"], tmp="copy"), launched("lib/probe.ts", ["a"], tmp=None, module="cjs")
 os.rename(os.path.join(ONE, "tests", "test-config.mjs"), os.path.join(WORK, "test-config.mjs"))
 RAN_BARE = launched("lib/probe.ts")
@@ -5800,14 +5823,17 @@ RAN_ENDS = [launched(p)[0] for p in ("lib/three.ts", "lib/killed.ts", "lib/broke
 RAN_OLDER = ([launched("lib/older.ts"), launched("lib/owned.ts")] + [launched(p, module="cjs")[0] for p in ("lib/older.ts", "lib/owned.ts")]
              + [launched("lib/namer.ts"), launched("lib/namer.ts", module="cjs"), launched("lib/shadow.ts")])
 RAN_NEWER = launched("lib/newer.ts")
+RAN_TYPED = [launched("pkg/t.ts"), launched("pkg/e.ts")]
+RAN_JSX = launched("jsx/t.ts")
 RAN_WARNED = [(code, out, err.count("equals-nan")) for code, out, err in (launched("lib/warned.ts", cut=None), launched("tests/warned.test.ts", cut=None))]
 WORK_AFTER = tree(WORK)
-check("the launcher runs one tests/*.test.ts file as the repository's runner does in CI: bundled by esbuild as CommonJS,"
+check("the launcher runs one tests/*.test.ts file as the repository's runner does in CI, tests/.test.ts too (#5688 A3"
+      " of GPT-6.1 Terra): bundled by esbuild as CommonJS,"
       " into a directory mkdtemp made for this run beside the copy, also when the directory for temporary files is the"
       " copy itself (RA (e)), with the arguments after it, those node would read as its own options included, and the"
       " aliases (the test's own, of tests/aliases/) and the test environment of tests/test-config.mjs; a file of the"
       " commit at tests/.run-one.mjs is read by the test as the commit has it (#5672 A2 of GPT-6.1 Terra)",
-      RAN_TEST, (0, "ran OWN/bundle.cjs string x=1,--eval,-p acct_fixtureDemo undefined aliased the commit's own", ""))
+      RAN_TEST, [(0, "ran OWN/bundle.cjs string x=1,--eval,-p acct_fixtureDemo undefined aliased the commit's own", ""), (0, "ran acct_fixtureDemo", "")])
 check("the launcher runs another .ts bundled in the format asked, ESM or CommonJS, into a directory mkdtemp made for"
       " this run beside the copy, whether the directory for temporary files is the copy itself, another, or not set,"
       " with the arguments after it, in the environment as it is, and with no tests/test-config.mjs in the copy; the"
@@ -5815,28 +5841,48 @@ check("the launcher runs another .ts bundled in the format asked, ESM or CommonJ
       [RAN_ESM, RAN_CJS, RAN_BARE], [(0, "ran OWN/bundle.mjs undefined a undefined function", ""), (0, "ran OWN/bundle.cjs string a undefined undefined", ""),
                                      (0, "ran OWN/bundle.mjs undefined  undefined function", "")])
 check("an ESM file with an await at its top that imports older (CommonJS) modules runs (#5687 A1 of GPT-6.1 Terra):"
-      " a module's require() of a part of node answers, and so does its require() of a name esbuild cannot read,"
-      " asked from the place of the file run (a file beside it and a package are found; a file beside a module of"
-      " another directory is not); each module reads, as node gives them, its own path and directory as __filename"
+      " a module's require() of a part of node answers, and so does its require() of a name esbuild cannot read when"
+      " it leads to the same place from the directory of every module bundled (a package, and, in a bundle of one"
+      " directory, a file beside the file run, with require.resolve and require.resolve.paths, and require.cache and"
+      " require.extensions given); a relative name that leads elsewhere, or nowhere, from another of those directories"
+      " is refused with ERR_RUN_ONE_REQUIRE_PLACE, by require, require.resolve and require.resolve.paths alike, never"
+      " answered from the wrong place (#5688 A1 of GPT-6.1 Terra: a file of the same name beside the file run was"
+      " loaded), and require.resolve with paths given answers; each module reads, as node gives them, its own path and directory as __filename"
       " and __dirname (a module of another directory, its own; a module that declares a __dirname, its own; a module"
       " of TypeScript with import = require() and export =, its own; a module of JSX, its own), module.exports as"
-      " this, and the arguments the bundle gives it, with \"use strict\", a first line #!, a return at its top and a"
+      " this, and four arguments, its exports, module, path and directory (node gives a fifth, require), with \"use strict\", a first line #!, a return at its top and a"
       " last line that is a comment with no line end kept; the ESM file has neither"
       " __filename nor __dirname, as in node (#5687 N2); a file that declares a require, a __filename and a __dirname"
       " of its own runs with its own, and a file that declares a process and a globalThis runs with its own"
       " (#5687 N3); the files with an await at their top cannot be bundled as CommonJS, and end with 1; in CommonJS,"
       " an older module reads the bundle's path and directory, as before",
-      RAN_OLDER, [(0, f"ran true other function {ONE}/lib/old.cjs {ONE}/lib/ true 2 / MODULE_NOT_FOUND {ONE}/far/old.cjs {ONE}/far/ undefined"
-                      f" its own string function {ONE}/lib/old.cts {ONE}/lib/ b {ONE}/lib/ 7 undefined undefined", ""), (0, "ran function other its own", ""), 1, 1,
+      RAN_OLDER, [(0, f"ran true{' ERR_RUN_ONE_REQUIRE_PLACE' * 3} true function {ONE}/lib/old.cjs {ONE}/lib/ true 4 / ERR_RUN_ONE_REQUIRE_PLACE"
+                      f" {ONE}/far/old.cjs {ONE}/far/ undefined"
+                      f" its own string function {ONE}/lib/old.cts {ONE}/lib/ b {ONE}/lib/ 7 undefined undefined", ""), (0, "ran function other true true object/object its own", ""), 1, 1,
                   (0, f"ran {ONE}/lib/named.cjs {ONE}/lib/", ""), (0, "ran OWN/bundle.cjs OWN/", ""), (0, "ran a process a globalThis", "")])
 check("in an ESM file with an await at its top, an older module that declares its exports or its module with var keeps"
       " the one it is given, as in node (#5687 A5 of Gemini 4 Neon); an older module that also imports, a .js, a .cjs"
       " or a .jsx, is bundled and runs, with its own directory as __dirname (#5687 A6 of Gemini 4 Neon), and so does a"
       " module of TypeScript with no import (a .cts with export =); a module that calls no require has module.exports"
       " as its this, as in node; a stylesheet"
-      " imported beside them changes none of it (#5687 A7 of GPT-6.1 Terra); and a process the file starts with fork()"
-      " has no require, as an ESM file in node (#5687 A8 of GPT-6.1 Terra)",
-      RAN_NEWER, (0, f'ran {{"val":42}} {{"x":1}} {{"ok":true}} word {ONE}/lib/ word i function plain {ONE}/lib/ true undefined', ""))
+      " imported beside them changes none of it (#5687 A7 of GPT-6.1 Terra); a process the file starts with fork()"
+      " has no require, as an ESM file in node (#5687 A8 of GPT-6.1 Terra); a module that reads its __dirname before"
+      " it declares it with var, and declares its __filename and __dirname with var, keeps its own, as in node (#5688 A2"
+      " of GPT-6.1 Terra, A5 of Gemini 4 Neon); and a module whose first line #! ends with a carriage return, or with a"
+      " line separator, runs with its own directory, and a module that is only a line #! with no line end runs, with"
+      " nothing in its exports (#5688 A6 of Gemini 4 Neon)",
+      RAN_NEWER, (0, f'ran {{"val":42}} {{"x":1}} {{"ok":true}} word {ONE}/lib/ word i function plain {ONE}/lib/ true undefined'
+                     f' string {ONE}/lib/hoisted.cjs {ONE}/lib/ {ONE}/lib/ {ONE}/lib/ {{}}', ""))
+check("in a directory whose package.json says \"type\": \"module\", an ESM file that imports a module of TypeScript with"
+      " export = runs and reads the module's export and its own directory, and so does such a module run alone (#5688 A4"
+      " of Gemini 4 Neon: the import was not found, and the module alone ended with \"exports is not defined\")",
+      RAN_TYPED, [(0, f"ran 7 {ONE}/pkg/", ""), (0, "ran 7 string", "")])
+check("a .tsx file that has no React in it is read as its tsconfig.json says (\"jsx\": \"react-jsx\"), also when an older"
+      " module is bundled beside it, and when that older module imports it, and imports another older module by a"
+      " path its tsconfig.json names: the launcher takes the place of the older modules only, and leaves every other"
+      " import to esbuild (found by the author while answering #5688: when the launcher resolved every import, esbuild"
+      " read such a file without its tsconfig, and it ended with \"React is not defined\")",
+      RAN_JSX, (0, f"ran em {ONE}/jsx/ em aliased", ""))
 check("while a file runs, a tests/*.test.ts or another .ts, the copy holds what it held and nothing more (a test finds"
       " nothing generated in the tree it examines), the one new thing beside the copy is the directory made for this"
       " run, and the directory for temporary files, when there is one, holds what it held: when it is the copy itself"
@@ -5852,7 +5898,7 @@ check("after the launcher's runs, a failed bundling included, the run's director
       " the copy, nothing is left beside it (a file where an earlier bundle was written, and a directory named as the"
       " launcher's prefix, are kept as they were; #5672 A1 of GPT-6.1 Terra), and the directory for temporary files is"
       " as found",
-      [sorted(k for k in set(WORK_BEFORE) | set(WORK_AFTER) if WORK_BEFORE.get(k, 0) != WORK_AFTER.get(k, 0)), len(WORK_BEFORE)], [[], 49])
+      [sorted(k for k in set(WORK_BEFORE) | set(WORK_AFTER) if WORK_BEFORE.get(k, 0) != WORK_AFTER.get(k, 0)), len(WORK_BEFORE)], [[], 66])
 LAUNCHER_LINES = review.RUN_ONE_TEXT.split("\n")
 check("the launcher sets the exit code and lets the process end by itself: it never calls process.exit() directly, only"
       " in a timer that does not hold the process (Node 24 can deadlock inside process.exit(), tests/check.ts; #5672 A4"

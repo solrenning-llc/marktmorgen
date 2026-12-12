@@ -101,6 +101,12 @@ import { TRIAL_MONTHLY_EMAILS } from "@/lib/plan";
 import { TRIAL_DAILY_RUNS } from "@/lib/flow-limits";
 import { REFUND_MARK_MAX_BYTES } from "@/lib/affiliate-lead-rules";
 
+/**
+ * A mark named by a checkout id or a payment id, at the longest the code confirms (lib/purchase-email.ts: cs_test_ or
+ * cs_live_, or pi_, and 200 characters), with its word and what Redis keeps beside a key (lib/order-data.ts,
+ * ORDER_KEY_BYTES): 326 bytes at the most, rounded up (issue #5674; held by tests/confirm-marks-kept.test.ts).
+ */
+export const ID_MARK = 352;
 const KB = 1_024;
 /** lib/move-members.ts PENDING_MAX, held there by the source check of its entry below. */
 const PENDING_MAX = 20;
@@ -108,12 +114,6 @@ const PENDING_MAX = 20;
 const KEY = 256;
 /** A mark: a key of under 80 characters holding a word, a count or a time. */
 export const MARK = 160;
-/**
- * A mark named by a checkout id or a payment id, at the longest the code confirms (lib/purchase-email.ts: cs_test_ or
- * cs_live_, or pi_, and 200 characters), with its word and what Redis keeps beside a key (lib/order-data.ts,
- * ORDER_KEY_BYTES): 326 bytes at the most, rounded up (issue #5674; held by tests/confirm-marks-kept.test.ts).
- */
-export const ID_MARK = 352;
 
 /** What a figure of the store's window counts, by plan: the units a `per` part is written by. */
 export type Unit = "order" | "call" | "request" | "studio" | "api" | "inbox" | "own" | "access" | "store" | "monthly" | "integration" | "buyer" | "webhook" | "run" | "row" | "ai" | "quiz" | "upload" | "day";

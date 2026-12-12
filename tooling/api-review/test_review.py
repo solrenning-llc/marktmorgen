@@ -5823,6 +5823,39 @@ check("the launcher sets the exit code and lets the process end by itself: it ne
        [line for line in LAUNCHER_LINES if "setTimeout(" in line]],
       [[], ["  process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: \"inherit\", env }).status ?? 1;"],
        ["setTimeout(() => process.exit(process.exitCode), 5_000).unref();"]])
+# 7. The limit notice of a run (RA (c)), read from its file.
+NOTICES = open(os.path.join(DOCS, "docs", "outside-review-api-limit-notices.md"), encoding="utf-8").read()
+def notice_refused(doc, conference=False):
+    try: review.limit_notice(doc, conference); return None
+    except review.RequestError as e: return str(e)
+# the two notices read another way: each block's lines, from the line after its header to the next header or the end
+NOTICE_LINES = NOTICES.split("\n")
+NOTICE_AT = [i for i, line in enumerate(NOTICE_LINES) if line.startswith("=====")]
+NOTICE_READ = ["\n".join(NOTICE_LINES[a + 1:b]).strip("\n") for a, b in zip(NOTICE_AT, NOTICE_AT[1:] + [len(NOTICE_LINES)])]
+check("the limit notice of a complete review and the one of a conference are the texts of the two blocks of"
+      " docs/outside-review-api-limit-notices.md, in order, with no blank line around them, as the blocks read another"
+      " way give them",
+      ([NOTICE_LINES[i] for i in NOTICE_AT], [review.limit_notice(NOTICES, False), review.limit_notice(NOTICES, True)],
+       review.limit_notice("\n\n" + NOTICES + "\n\n", True) == NOTICE_READ[1], NOTICE_READ[0] != NOTICE_READ[1],
+       [n.startswith("Você atingiu o limite de leitura desta " + w) for n, w in zip(NOTICE_READ, ("revisão.", "conferência."))]),
+      (["===== REVISÃO COMPLETA =====", "===== CONFERÊNCIA ====="], NOTICE_READ, True, True, [True, True]))
+INSIDE = "===== REVISÃO COMPLETA =====\na ===== CONFERÊNCIA =====\n===== CONFERÊNCIA =====\n===== x\nb =====\n"
+check("a line that only ends as a header does, or only starts as one does, is text of its block, not a header",
+      [review.limit_notice(INSIDE, False), review.limit_notice(INSIDE, True)], ["a ===== CONFERÊNCIA =====", "===== x\nb ====="])
+NOT_TWO, EMPTY = "the limit notices are not the two blocks, in order", "a limit notice is empty"
+check("a doc of limit notices out of form is refused, whichever notice is asked for: a header renamed, the blocks out of"
+      " order, one block missing, a third block, a block twice, text before the first header, a header with a space"
+      " after it or lines ended by CR LF, and either block empty or blank",
+      [[notice_refused(doc, conference) for conference in (False, True)] for doc in (
+          NOTICES.replace("REVISÃO COMPLETA", "X"), "===== CONFERÊNCIA =====\nb\n===== REVISÃO COMPLETA =====\na\n",
+          "===== REVISÃO COMPLETA =====\na\n", "===== CONFERÊNCIA =====\nb\n", NOTICES + "\n===== OUTRO =====\nc\n",
+          NOTICES + "\n===== CONFERÊNCIA =====\nc\n", "x\n" + NOTICES, NOTICES.replace("===== CONFERÊNCIA =====", "===== CONFERÊNCIA ===== "),
+          NOTICES.replace("\n", "\r\n"), "", "===== REVISÃO COMPLETA =====\n\n===== CONFERÊNCIA =====\nb\n",
+          "===== REVISÃO COMPLETA =====\na\n===== CONFERÊNCIA =====\n \n")],
+      [[NOT_TWO] * 2] * 10 + [[EMPTY] * 2] * 2)
+check("a doc of limit notices that is not a text, and a conference that is not True or False, are refused",
+      [notice_refused(NOTICES.encode()), notice_refused(None), notice_refused(NOTICES, 1), notice_refused(NOTICES, None), notice_refused(NOTICES, "")],
+      ["the limit notices are a text"] * 2 + ["conference is True or False"] * 3)
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

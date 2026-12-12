@@ -19,10 +19,10 @@ fetch_listing fetches the model's public price listing, with a GET and no key, f
 model the read tools, answer_call answers each call of them and answer_calls a round of calls; links_step gives the
 command that checks the links of the copy a test is to run in, and test_steps the commands of one test file's run,
 that check first and then the file's own, chosen by the file's name, a .ts file's by a launcher that node reads as
-text (RUN_ONE) (RA (e)). The run of
-one reviewer (its loop of turns, the sending of the limit notice and its record) comes in
-the next PRs, in this same file. README.md lists what these parts
-guarantee and what they do not.
+text (RUN_ONE) (RA (e)); limit_notice gives the limit notice of a complete review or of a conference, read from
+docs/outside-review-api-limit-notices.md (RA (c)). The run of one reviewer (its loop of turns, the sending of the
+limit notice and its record) comes in the next PRs, in this same file. README.md lists what these parts guarantee and
+what they do not.
 """
 import codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -3119,6 +3119,25 @@ class RunCheck:
         self.notice, self.noticed = notice, notice is not None
         self.bounds.append(bound); self.caps.append(cap)
         return json.loads(sent)
+
+
+# The limit notice of a run (RA (c)), read from its file.
+NOTICE_BLOCKS = ("REVISÃO COMPLETA", "CONFERÊNCIA")   # the blocks of docs/outside-review-api-limit-notices.md, in order
+
+
+def limit_notice(doc, conference):
+    """The limit notice of a complete review (conference False) or of a conference (conference True), from the text of
+    docs/outside-review-api-limit-notices.md (doc): the text of its block, after the block's own header line, with no
+    blank line around it. A header is a line "===== NAME =====", whole, ended by a line feed only. A doc that is not a
+    text, or whose headers are not the two of NOTICE_BLOCKS, once each and in that order, with nothing but blank lines
+    before the first, or with either block empty, is refused (RequestError), whichever notice is asked for; so is a
+    conference that is not True or False."""
+    need(isinstance(doc, str), "the limit notices are a text")
+    need(type(conference) is bool, "conference is True or False")
+    parts = re.split(r"(?m)^===== (.+) =====$", doc)
+    need(parts[0].strip() == "" and tuple(parts[1::2]) == NOTICE_BLOCKS, "the limit notices are not the two blocks, in order")
+    need(parts[2].strip() != "" and parts[4].strip() != "", "a limit notice is empty")
+    return parts[4 if conference else 2].strip()
 
 
 # The check of a copy's links: the first command of a test run (RA (e)). With the copy as the working directory, it

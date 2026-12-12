@@ -17,7 +17,9 @@ the most its call could cost, or at the cost its reply said when that is more (#
 its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6);
 fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of; tool_decls gives the
 model the read tools, answer_call answers each call of them and answer_calls a round of calls; links_step gives the
-command that checks the links of the copy a test is to run in, the first of a test run (RA (e)). The run of
+command that checks the links of the copy a test is to run in, and test_steps the commands of one test file's run,
+that check first and then the file's own, chosen by the file's name, a .ts file's by a launcher that node reads as
+text (RUN_ONE) (RA (e)). The run of
 one reviewer (its loop of turns, the sending of the limit notice and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
@@ -3229,6 +3231,84 @@ def links_step(packages=None):
     if not (isinstance(packages, str) and packages.startswith("/") and "\0" not in packages):
         raise ValueError("packages is the absolute path of the installed packages' directory, or None")
     return ["python3", "-I", "-c", LINKS_TEXT, packages]
+
+
+# The command a test run uses, chosen by the file's name, never one the model writes (RA (e)).
+SAFE_PATH = re.compile(r"[A-Za-z0-9_.\-/]+")     # a path a test run is given: relative to its copy
+SAFE_ARG = re.compile(r"[A-Za-z0-9_.\-/=:,@+]+")   # an argument passed to the test file
+# The launcher of a .ts file. node reads it as the text of its --eval option, so no file is written for it: a file of
+# the commit is never replaced by it, in the copy or out of it (#5672 A2 of GPT-6.1 Terra). With the copy as the working
+# directory, it bundles one file with esbuild into a directory of its own, made by mkdtemp beside the copy (in the
+# copy's parent directory, where the measured program kept its bundle) and removed at the end: no place with a fixed
+# name is written, two runs never share a bundle (#5672 A1), and the launcher writes nothing into the copy, wherever
+# the temporary directory is, the copy itself included (RA (e); #5672 A5), so a test finds nothing generated in the
+# tree it examines. It runs the bundle with node and ends by its exit code, never by process.exit(), which can
+# deadlock in Node 24 (tests/check.ts; #5672 A4). Its arguments: "test" and a name in tests/ (bundled as CommonJS with
+# tests/test-config.mjs's aliases and run in its test environment, as tests/run.mjs runs one file), or "esm" or "cjs"
+# and a path (bundled in that format, run in the environment as it is, esbuild's warnings shown, where CI's runner
+# shows only its errors); what follows goes to the bundle.
+RUN_ONE_TEXT = """import { build } from "esbuild";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+const [kind, file, ...rest] = process.argv.slice(1);
+const root = process.cwd(), here = join(root, "tests");
+let options = { entryPoints: [join(root, file)], format: kind, logLevel: "warning" }, env = process.env;
+if (kind === "test") {
+  const { testAliases, testEnvironment } = await import(pathToFileURL(join(here, "test-config.mjs")).href);
+  options = { entryPoints: [join(here, file)], format: "cjs", logLevel: "error", alias: testAliases(file, root, here) };
+  env = testEnvironment(process.env);
+}
+const out = mkdtempSync(join(dirname(root), "run-one-"));
+try {
+  const bundle = join(out, options.format === "esm" ? "bundle.mjs" : "bundle.cjs");
+  await build({ ...options, bundle: true, platform: "node", outfile: bundle });
+  process.exitCode = spawnSync(process.execPath, [bundle, ...rest], { stdio: "inherit", env }).status ?? 1;
+} finally {
+  rmSync(out, { recursive: true, force: true });
+}
+setTimeout(() => process.exit(process.exitCode), 5_000).unref();
+"""
+RUN_ONE = ["node", "--input-type=module", "--eval", RUN_ONE_TEXT, "--"]   # the launcher's command; its arguments follow
+
+
+def checked_path(path):
+    """A path a test run is given, as it is, when it is written as a place inside its copy: letters, digits, _ . - and
+    /, not starting with - (a command would read it as an option), with no empty part (so not starting or ending with
+    /, and with no //), no . part and no .. part, so a file has one spelling only (./tests/a.test.ts or
+    tests//a.test.ts would not be read as the tests/<name>.test.ts it names), and with no .git or node_modules part;
+    anything else raises ValueError. Only the text is read here: that no link of the copy leads out of it is checked
+    in the copy itself, by the first command test_steps gives (links_step; #5672 A3 of GPT-6.1 Terra)."""
+    parts = path.split("/") if isinstance(path, str) else []
+    if not (isinstance(path, str) and SAFE_PATH.fullmatch(path) and not path.startswith("-")
+            and not {"", ".", "..", ".git", "node_modules"} & set(parts)):
+        raise ValueError("a path is relative to the copy, of letters, digits, _ . - and / only, not starting with -,"
+                         " with no empty, . or .. part and not in .git or node_modules, not "
+                         + json.dumps(str(path))[:200])
+    return path
+
+
+def test_steps(path, args=(), module="esm", packages=None):
+    """The commands that run one test file with its copy as the working directory, in order, each a list of arguments:
+    the caller runs each after the one before ended, and none after one that ended with a code other than 0. The first
+    is always the check of the copy's links (links_step, with packages, the directory of the installed packages the
+    copy's node_modules may lead to), which ends with an error when a link of the copy leads out of it. The second runs
+    the file, chosen by the file's name: a tests/<name>.test.ts runs as the repository's runner runs one file in CI, by
+    the launcher (RUN_ONE) with "test"; another .ts by the launcher with module, "esm" or "cjs", the format it is
+    bundled in; a .mjs, .js or .cjs runs with node; a .py with python3, as CI runs scripts/test_*.py. args, texts of
+    SAFE_ARG, follow the file. The launcher writes no file into the copy or to a place with a fixed name: its bundle is
+    in a directory of its own beside the copy, in the copy's parent directory, which the caller keeps for the run alone,
+    inside the run's limits, and removes with it. Anything else raises ValueError."""
+    path, first = checked_path(path), links_step(packages)
+    if not (isinstance(args, (list, tuple)) and all(isinstance(a, str) and SAFE_ARG.fullmatch(a) for a in args)):
+        raise ValueError("args are texts of letters, digits and _ . - / = : , @ + only")
+    if module not in ("esm", "cjs"): raise ValueError("module is esm or cjs")
+    if re.fullmatch(r"tests/[^/]+\.test\.ts", path): return [first, [*RUN_ONE, "test", path.split("/", 1)[1], *args]]
+    if path.endswith(".ts"): return [first, [*RUN_ONE, module, path, *args]]
+    if re.search(r"\.(mjs|js|cjs)$", path): return [first, ["node", path, *args]]
+    if path.endswith(".py"): return [first, ["python3", path, *args]]
+    raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

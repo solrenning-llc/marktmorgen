@@ -5303,7 +5303,8 @@ check("seeded random runs keep RunCheck's promises after every call: the stop, t
 review.subprocess.Popen = real_popen
 # 5. The check of a copy's links: the first command of a test run (RA (e)).
 import errno, resource  # noqa: E402
-LINKS = os.path.join(TMP, "links")
+# by its real path: the packages' directory is named to the check by a path with no link in it
+LINKS = os.path.join(os.path.realpath(TMP), "links")
 STAYING = {"t.py": "lib/real.py", "d": "lib", "top": ".", "lib/up": "..", "gone": "lib/none", "past": "lib/real.py/none",
            "again": "t.py", "lib/node_modules": "deep"}
 def link_copy(name, links, folders=("lib/deep",)):
@@ -5316,29 +5317,29 @@ def link_copy(name, links, folders=("lib/deep",)):
         with open(os.path.join(top, file), "w") as f: f.write(text)
     for path, to in links.items(): os.symlink(to.replace("@", top), os.path.join(top, "copy", path))
     return top, os.path.join(top, "copy")
-def links_checked(copy, env=None, limit=None, stdin=None):
+def links_checked(copy, packages=None, env=None, limit=None, stdin=None):
     """The check of copy's links, run with copy as the working directory: its exit code, what it wrote and what it said.
-    env is the environment, when not this process's; limit, the most files it may have open; stdin, the file it reads
-    as its input."""
+    packages is the installed packages' directory named to it, when one is; env, the environment, when not this
+    process's; limit, the most files it may have open; stdin, the file it reads as its input."""
     lower = (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))) if limit else None
-    try: ran = subprocess.run(review.links_step(), cwd=copy, capture_output=True, text=True, timeout=120, env=env, preexec_fn=lower, stdin=stdin)
+    try: ran = subprocess.run(review.links_step(packages), cwd=copy, capture_output=True, text=True, timeout=120, env=env, preexec_fn=lower, stdin=stdin)
     except subprocess.TimeoutExpired: return "did not end"
     return ran.returncode, ran.stdout, ran.stderr.strip()
 def led_out(*names): return (1, "", f"no test is run: {len(names)} link(s) of the copy lead out of it: " + ", ".join(map(ascii, names[:20])))
-def named_packages(*packages):
-    """What links_step says to packages named to it: "made" when it gives a command, "refused" when it takes none."""
-    try: review.links_step(*packages); return "made"
-    except TypeError: return "refused"
-check("the command that checks a copy's links is python3, started with -I, with the check's text, and no packages'"
-      " directory can be named to it: no link is excepted (#5679 A2 of GPT-6.1 Terra, in the conferences: with the"
-      " packages named as /proc/self/fd/3, a node_modules written that way passed)",
-      [review.links_step(), named_packages("/proc/self/fd/3"), named_packages(None)],
-      [["python3", "-I", "-c", review.LINKS_TEXT], "refused", "refused"])
+def bad_packages(packages):
+    try: review.links_step(packages); return "made"
+    except ValueError as e: return str(e)
+check("the command that checks a copy's links is python3, started with -I, with the check's text, and after it the"
+      " packages' directory when one is named; a packages that is not an absolute path with no NUL is refused",
+      [review.links_step(), review.links_step("/p k/node_modules"),
+       [bad_packages(x) for x in ("", "pk", "./pk", "~/pk", b"/pk", 1, True, ["/pk"], "/p\0k")]],
+      [["python3", "-I", "-c", review.LINKS_TEXT], ["python3", "-I", "-c", review.LINKS_TEXT, "/p k/node_modules"],
+       ["packages is the absolute path of the installed packages' directory, or None"] * 9])
 TOP, COPY = link_copy("stay", STAYING)
 check("with links that stay in the copy, the check ends with 0 and says nothing, and it goes into none of them: links to"
       " a file, to a folder, to the copy's top, to the folder above the link, to a name that is not there, to a name"
       " below a file, to another link, and a node_modules below the copy's top",
-      links_checked(COPY), (0, "", ""))
+      [links_checked(COPY), links_checked(COPY, os.path.join(TOP, "pk"))], [(0, "", "")] * 2)
 # each link that leads out, alone in a copy that has the links that stay: its path, what it leads to, the folders it needs
 LEAVING = (("test.py", "../copy2/code.py"), ("dirout", "../copy2"), ("lib/deep/x", "../../../copy2/code.py"), ("whole-out", "@/copy2/code.py"),
            ("gone-out", "../nowhere"), ("above", ".."), ("root", "/"), ("lib/deep/node_modules", "../../../pk"), ("node_modules", "../pk"),
@@ -5347,18 +5348,48 @@ LEAVING = (("test.py", "../copy2/code.py"), ("dirout", "../copy2"), ("lib/deep/x
 RAN_LEAVING = []
 for n, (path, to) in enumerate(LEAVING):
     top, copy = link_copy(f"leave{n}", {**STAYING, path: to}, ("lib/deep", "sub"))
-    RAN_LEAVING.append(links_checked(copy))
+    RAN_LEAVING.append(links_checked(copy, None if path == "node_modules" else os.path.join(top, "pk")))
 check("a link that leads out of the copy ends the check with 1 and an error that names it, and no link that stays: a link"
       " to a file of a tree beside the copy whose name starts with the copy's (GPT-6.1 Terra's probe, #5672 A3), to a"
       " folder, from any depth, by a whole path, to a name that is not there, to the folder above the copy, to /, and"
-      " to the installed packages from a node_modules at the copy's top or below it; a link back into the copy by the"
-      " copy's own whole path, or out of the copy and in again by its name (where they lead depends on where the copy"
-      " is); and a way out after a name that is not there, after a ., after an empty part and after a name below a file",
+      " to the packages' directory from a node_modules below the copy's top, with the packages named; the copy's"
+      " node_modules, at its top, with no packages named; a link back into the copy by the copy's own whole path, or"
+      " out of the copy and in again by its name (where they lead depends on where the copy is); and a way out after"
+      " a name that is not there, after a ., after an empty part and after a name below a file",
       RAN_LEAVING, [led_out(path) for path, _ in LEAVING])
 TOP, COPY = link_copy("through", {**STAYING, "a": "b/code.py", "b": "../copy2", "node_modules": "@/pk", "via": "node_modules", "bin": "node_modules/.bin"})
-check("a link that leads out through another link is named with it: a link to a file by a link to the tree beside the"
-      " copy, and links to the copy's node_modules, and below it, when it leads to the installed packages",
-      links_checked(COPY), led_out("a", "b", "bin", "node_modules", "via"))
+os.symlink("pk", os.path.join(TOP, "pk-link"))
+check("the copy's node_modules, at its top, may lead to the packages' directory when it is written in the link as the"
+      " caller names it, and only that link may: a link that leads out through another link is named with it, and so"
+      " is a link that leads to the packages through the copy's node_modules; with the packages named by a link to"
+      " them or with a / after them, with another directory named, one that is not there, a name longer than the"
+      " system takes, or none, the copy's node_modules is named too",
+      [links_checked(COPY, os.path.join(TOP, name)) for name in ("pk", "pk-link", "pk/", "copy2", "none", "p" * 300)] + [links_checked(COPY)],
+      [led_out("a", "b", "bin", "via")] + [led_out("a", "b", "bin", "node_modules", "via")] * 6)
+TOP, COPY = link_copy("caller", {**STAYING, "node_modules": "@/pk"})
+RAN_CALLER = [links_checked(COPY, os.path.join(TOP, "pk"))]
+TOP, COPY = link_copy("caller-near", {**STAYING, "node_modules": "../pk"})
+RAN_CALLER.append(links_checked(COPY, os.path.join(TOP, "pk")))
+TOP, COPY = link_copy("caller-above", {**STAYING, "node_modules": "@/pk"})
+os.mkdir(os.path.join(TOP, "pk", "inner"))
+check("with the copy's node_modules written as the path of the packages' directory named, and every other link staying,"
+      " the check ends with 0 and says nothing; written as another path to that directory (../pk), or as the folder"
+      " above the one named, it is named",
+      RAN_CALLER + [links_checked(COPY, os.path.join(TOP, "pk", "inner"))], [(0, "", ""), led_out("node_modules"), led_out("node_modules")])
+# the packages named by a path that is not a plain one, and the copy's node_modules written the same way: what is
+# written after the folder TOP (@) for each
+NOT_PLAIN = ("@/pk-link", "@/by/pk", "@/pk/", "@//pk", "@/./pk", "@/copy2/../pk", "@/copy2/code.py", "@/none", "@/" + "p" * 300, "/proc/self/root@/pk")
+RAN_PLAIN = []
+for n, written in enumerate(NOT_PLAIN):
+    TOP, COPY = link_copy(f"plain{n}", {})
+    os.symlink("pk", os.path.join(TOP, "pk-link")); os.symlink(".", os.path.join(TOP, "by"))
+    os.symlink(written.replace("@", TOP), os.path.join(COPY, "node_modules"))
+    RAN_PLAIN.append(links_checked(COPY, written.replace("@", TOP)))
+check("the copy's node_modules, written as the packages are named, is named all the same when that path is not a plain"
+      " one: with a link as its last part or as a part before it, with a / after it, with an empty part, a . or a"
+      " .., to a file, to a name that is not there, with a name longer than the system takes, and through"
+      " /proc/self/root, which is a link",
+      RAN_PLAIN, [led_out("node_modules")] * len(NOT_PLAIN))
 # #5679 A2 of GPT-6.1 Terra, in the conferences: a node_modules to the file number 3 of the process that reads it
 TOP, COPY = link_copy("number3", {"node_modules": "/proc/self/fd/3"})
 def with_3(folder, command):
@@ -5370,15 +5401,18 @@ def with_3(folder, command):
 PK, BESIDE = os.path.join(TOP, "pk"), os.path.join(TOP, "copy2")
 LEADS_TO = ["python3", "-I", "-c", "import os, sys; print(os.path.samefile('node_modules', sys.argv[1]))"]
 check("a node_modules, at the copy's top, to the file number 3 of the process that reads it (/proc/self/fd/3) is named,"
-      " whatever the check's own number 3 is, the installed packages or a tree beside the copy: by that link the"
-      " system finds the packages for a process whose number 3 they are, and that tree for a process whose number 3"
-      " it is (#5679 A2 of GPT-6.1 Terra: the check let that link pass when it was written as the packages were named)",
-      [with_3(PK, review.links_step()), with_3(BESIDE, review.links_step()), with_3(PK, LEADS_TO + [PK]), with_3(BESIDE, LEADS_TO + [BESIDE])],
-      [led_out("node_modules")] * 2 + [(0, "True\n", "")] * 2)
+      " with the packages named that same way or by their own path, whatever the check's own number 3 is: by that"
+      " link the system finds the packages for a process whose number 3 they are, and a tree beside the copy for a"
+      " process whose number 3 it is (#5679 A2 of GPT-6.1 Terra: the check let that link pass when it was written as"
+      " the packages were named)",
+      [with_3(PK, review.links_step("/proc/self/fd/3")), with_3(BESIDE, review.links_step("/proc/self/fd/3")), with_3(PK, review.links_step(PK)),
+       with_3(PK, LEADS_TO + [PK]), with_3(BESIDE, LEADS_TO + [BESIDE])],
+      [led_out("node_modules")] * 3 + [(0, "True\n", "")] * 2)
 TOP, COPY = link_copy("folder", {**STAYING, "node_modules/evil.py": "../../copy2/code.py", "d2": "node_modules"}, ("lib/deep", "node_modules"))
-check("a node_modules at the copy's top that is a folder is read as any folder: a link in it that leads out is named"
-      " (#5672 A6 of Gemini 4 Neon: with a link d2 to that folder, d2/evil.py ran a file from outside the copy)",
-      links_checked(COPY), led_out("node_modules/evil.py"))
+check("a node_modules at the copy's top that is a folder is read as any folder: a link in it that leads out is named,"
+      " with the packages named or not (#5672 A6 of Gemini 4 Neon: with a link d2 to that folder, d2/evil.py ran a file"
+      " from outside the copy)",
+      [links_checked(COPY), links_checked(COPY, os.path.join(TOP, "pk"))], [led_out("node_modules/evil.py")] * 2)
 TOP, COPY = link_copy("depth", STAYING)
 DEPTH = "a/" * 1100
 for n in range(1, 1101): os.mkdir(os.path.join(COPY, "a/" * n))

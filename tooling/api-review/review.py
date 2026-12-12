@@ -3124,31 +3124,37 @@ class RunCheck:
 # leads out of the copy, by itself or through another link: its caller then runs no test (#5672 A3 of GPT-6.1 Terra: a
 # test.py that is a link to a file of a tree beside the copy would run that tree's code as the copy's). A link leads
 # out when the way it names, read part by part as the system reads it, leaves the copy at any point: by a path that
-# starts at / or by a .. above the copy's top. No link is excepted: a node_modules at the copy's top that leads out is
-# named as any other link (#5679 A2 of GPT-6.1 Terra, in the conferences: a node_modules to /proc/self/fd/3 passed
-# when it was written as the caller named the packages). Nothing outside the copy is read, so what the check says
-# depends on the copy alone, not on the process that reads the link or on where the copy is (#5679 A2: a link to
-# /proc/self/fd/0 led into the copy for the check and out of it for the test). Each part is read with lstat and
-# readlink, by its path from the copy's top, in a loop with no call inside another (#5679 A3 of GPT-6.1 Terra:
-# realpath called itself for each link of a chain), and only a name that is not there is taken as it is written: any
-# other error ends the check with an error (#5679 A1 of Gemini 4 Neon: realpath took a path it could not read, one
-# longer than the system takes, as written, and the link passed). A way is followed to its end, however many links it
-# has: the system follows 40 links for one path and opens nothing by a 41st, but a program that follows links on its
-# own goes on (#5679 A4 of Gemini 4 Neon: the check left the way at the 41st link, and esbuild read an outside file
-# past it), and a long way that ends in the copy stays, as any link that stays in the copy, as CI has it (#5679 A3, in
-# the second conference: with a way of more than 40 links ending the check with an error, a chain of 1,100 links in
-# the copy let no test of that copy run). Where a link's way ends is kept, so each link is followed once, however many
-# ways pass by it. A way that comes back to a link it is still following never ends: the system opens nothing by it,
-# node's realpath and esbuild stop with an error, and python3's realpath takes that link as a name and goes on. Such a
-# way is followed no further: with a .. in what is left of it, the link is taken as leading out, also when python3's
-# realpath would end in the copy; with none, the link stays. What is left of a way that came back is left of every
-# link it was still following; the links from the one it came back to onwards lead to one another, so what is left of
-# each of them is left of all of them. The folders are read one at a time, each closed before the next is opened, with
-# no call inside another, so the depth of the copy costs no open file and no stack (#5672 A7 of Gemini 4 Neon). A
-# node_modules that is a folder is read as any folder is (#5672 A6 of Gemini 4 Neon). A copy that cannot be read whole
-# ends the check with an error too, and so does a working directory that is no longer there (getcwd fails; its listing
-# would be empty). python3 is started with -I, so it runs no module of the copy before the check: none of a directory
-# PYTHONPATH names, and none of the user's site directory, which is in the copy when HOME is (RA (e)).
+# starts at / or by a .. above the copy's top. The way of a link is read with nothing outside the copy read, so what
+# it is taken as depends on the copy alone, not on the process that reads the link or on where the copy is (#5679 A2
+# of GPT-6.1 Terra: a link to /proc/self/fd/0 led into the copy for the check and out of it for the test). Each part
+# is read with lstat and readlink, by its path from the copy's top, in a loop with no call inside another (#5679 A3 of
+# GPT-6.1 Terra: realpath called itself for each link of a chain), and only a name that is not there is taken as it is
+# written: any other error ends the check with an error (#5679 A1 of Gemini 4 Neon: realpath took a path it could not
+# read, one longer than the system takes, as written, and the link passed). A way is followed to its end, however many
+# links it has: the system follows 40 links for one path and opens nothing by a 41st, but a program that follows links
+# on its own goes on (#5679 A4 of Gemini 4 Neon: the check left the way at the 41st link, and esbuild read an outside
+# file past it), and a long way that ends in the copy stays, as any link that stays in the copy, as CI has it (#5679
+# A3, in the second conference: with a way of more than 40 links ending the check with an error, a chain of 1,100
+# links in the copy let no test of that copy run). Where a link's way ends is kept, so each link is followed once,
+# however many ways pass by it. A way that comes back to a link it is still following never ends: the system opens
+# nothing by it, node's realpath and esbuild stop with an error, and python3's realpath takes that link as a name and
+# goes on. Such a way is followed no further: with a .. in what is left of it, the link is taken as leading out, also
+# when python3's realpath would end in the copy; with none, the link stays. What is left of a way that came back is
+# left of every link it was still following; the links from the one it came back to onwards lead to one another, so
+# what is left of each of them is left of all of them. The folders are read one at a time, each closed before the next
+# is opened, with no call inside another, so the depth of the copy costs no open file and no stack (#5672 A7 of Gemini
+# 4 Neon). One link may lead out: node_modules at the copy's top, when what it leads to, as it is written in the link,
+# is the path of the installed packages' directory as the caller names it, character for character, and that path is a
+# plain one: it starts at /, it has no empty part, no . and no .., and each part of it, read with lstat from /, is a
+# folder and not a link. Such a path leads to the same folder for the check and for the test; one with a link in it
+# may not (#5679 A2, in the conferences: a node_modules to /proc/self/fd/3, written as the caller named the packages,
+# was the packages for the check and another directory for the test). The parts of that path are all the check reads
+# outside the copy; a path that cannot be read is not a plain one. Every other link that leads to the packages,
+# through the copy's node_modules or not, leads out, and a node_modules that is a folder is read as any folder is
+# (#5672 A6 of Gemini 4 Neon). A copy that cannot be read whole ends the check with an error too, and so does a
+# working directory that is no longer there (getcwd fails; its listing would be empty). python3 is started with -I, so
+# it runs no module of the copy before the check: none of a directory PYTHONPATH names, and none of the user's site
+# directory, which is in the copy when HOME is (RA (e)).
 LINKS_TEXT = """import os, stat, sys
 ends = {}
 def close(parts, up, again=None):
@@ -3181,6 +3187,17 @@ def leaves(folder, name):
             elif end in ("out", "back"): return close(parts, end == "out")
             else: at = list(end)
     return False
+def plain(path):
+    parts, at = path.split("/"), ""
+    if parts[0] or not all(parts[1:]) or "." in parts or ".." in parts: return False
+    for part in parts[1:]:
+        at += "/" + part
+        try: folder = stat.S_ISDIR(os.lstat(at).st_mode)
+        except OSError: return False
+        if not folder: return False
+    return True
+def installed(path):
+    return len(sys.argv) > 1 and os.readlink(path) == sys.argv[1] and plain(sys.argv[1])
 try:
     os.getcwd()
     found, pending = [], ["."]
@@ -3189,8 +3206,9 @@ try:
         with os.scandir(folder) as entries:
             listed = [(e.name, e.is_symlink(), e.is_dir(follow_symlinks=False)) for e in entries]
         for name, link, inner in listed:
-            if inner: pending.append(folder + "/" + name)
-            elif link and leaves(folder, name): found.append((folder + "/" + name)[2:])
+            path = folder + "/" + name
+            if inner: pending.append(path)
+            elif link and leaves(folder, name) and not (path == "./node_modules" and installed(path)): found.append(path[2:])
 except OSError as e:
     sys.exit("no test is run: the copy's links could not be checked: %s" % ascii(str(e)))
 if found:
@@ -3198,12 +3216,19 @@ if found:
 """
 
 
-def links_step():
+def links_step(packages=None):
     """The command that checks a copy's links, as a list of arguments, to be run with the copy as the working directory
     before any file of the copy is: it ends with 0 and says nothing when no link of the copy leads out of it, and with
     an error that counts those that do and names the first 20, in order, when one does, or that says the copy's links
-    could not be checked."""
-    return ["python3", "-I", "-c", LINKS_TEXT]
+    could not be checked. packages, when given, is the directory of the installed packages, as an absolute path: the
+    copy's node_modules, at its top, may be a link to that path, written in the link as it is given here, character
+    for character, when the path is a plain one (no empty part, no . and no .., each part a folder and not a link).
+    With none, no link may lead out. A packages that is not None or an absolute path, with no NUL, raises
+    ValueError."""
+    if packages is None: return ["python3", "-I", "-c", LINKS_TEXT]
+    if not (isinstance(packages, str) and packages.startswith("/") and "\0" not in packages):
+        raise ValueError("packages is the absolute path of the installed packages' directory, or None")
+    return ["python3", "-I", "-c", LINKS_TEXT, packages]
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

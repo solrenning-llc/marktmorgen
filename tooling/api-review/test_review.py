@@ -1407,8 +1407,13 @@ check("the form of a complete review",
       [review.full_check(x)[0] for x in ("x\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1\nPREEXISTENTES: 0",
        "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 2", "x\nVEREDITO: CONFERIR\nACHADOS: 1\nPREEXISTENTES: 0", "x\nVEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0",
        "x\nVEREDITO: READY\n\nACHADOS: 0\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n", "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n\n",
-       "x\nVEREDITO: READY\nACHADOS: ٠\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1234567\nPREEXISTENTES: 0")],
-      ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad"])
+       "x\nVEREDITO: READY\nACHADOS: ٠\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1234567\nPREEXISTENTES: 0",
+       "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "\n \n\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0")],
+      ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad", "bad", "bad"])
+check("a complete review of its closing lines alone, or with only blank lines before them, holds none of the items the"
+      " request asks for, so it is out of form (#5697 A1 of GPT-6.1 Terra)",
+      [review.full_check(x)[0] for x in ("VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0", "\t\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0",
+                                         "1. Veredito: READY\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")], ["bad", "bad", "ok"])
 check("an answer out of form is asked again, whole, from the first line", review.again("bad", first).endswith("Só a resposta que você enviar agora será lida.") and f'"{first}"' in review.again("bad", first), True)
 
 # 4. The call to the API and its streamed reply, against fake replies: no network, no cost.
@@ -6034,7 +6039,7 @@ check("a complete review reads with its tools and ends on its own: the reply's t
       " the conversation sent, and the answer in form ends the run, with every body holding the tools and no tool_choice",
       (full_end[0], [r for r, _ in full_end[1]], full_end[1][2][1] == A_READ,
        [("tools" in b, "tool_choice" in b, b["provider"], b["reasoning"]) for b in full_end[2]], full_end[2][1]["messages"][1]["tool_calls"]),
-      ({"answer": FULL_DONE, "ended": "natural", "why": None, "nudges": 0, "notice": None}, ["user", "assistant", "tool", "assistant"], True,
+      ({"answer": FULL_DONE, "ended": "natural", "why": None, "nudges": 0, "asked": [], "notice": None}, ["user", "assistant", "tool", "assistant"], True,
        [(True, False, KEPT, {"effort": "high"})] * 2, [{"id": "c10", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "head/a.txt"}'}}]))
 nudged = loop([said("thinking"), said("still"), said("more")])
 check("a complete review's reply with no tool call and no VEREDITO line is asked for again with NUDGE, twice at most; the"
@@ -6055,7 +6060,7 @@ check("at the last call the turn cap allows, the limit notice goes after the con
       (turns[0], [r for r, _ in turns[1]].count("user"), turns[1].index(("user", notice_full)), turns[1][7:9],
        turns[2][2]["messages"][-1]["content"] == notice_full, [b.get("tool_choice") for b in turns[2]], ["tools" in b for b in turns[2]],
        [m["content"] for m in turns[2][3]["messages"]].count(notice_full), turns[1][-1]),
-      ({"answer": "final", "ended": "turns", "why": None, "nudges": 0, "notice": "turns"}, 2, 5, [("tool", review.REFUSED)] * 2,
+      ({"answer": "final", "ended": "turns", "why": None, "nudges": 0, "asked": [], "notice": "turns"}, 2, 5, [("tool", review.REFUSED)] * 2,
        True, [None, None, None, "none"], [True] * 4, 1, ("assistant", "final")))
 quiet = loop([said(calls=[READ_A]), said("answer with no form")], max_turns=2)
 check("the reply to the limit notice with no tool call is the answer, never asked for again, whatever its form",
@@ -6072,8 +6077,21 @@ asked_stop = loop([said(HALF), said(stop="the cap")])
 asked_read_stop = loop([said(HALF), said(calls=[READ_A]), said(stop="the cap")])
 check("a run stopped after a reply asked for again gives that reply's text as its answer, also after a turn of tool calls"
       " in between, so the text the reviewer sent is shown as the run's, out of form (#5697 A2 of GPT-6.1 Terra)",
-      [(r[0]["ended"], r[0]["answer"], r[0]["nudges"], r[0]["why"]) for r in (asked_stop, asked_read_stop)],
-      [("stopped", HALF, 1, "Stopped: the cap")] * 2)
+      [(r[0]["ended"], r[0]["answer"], r[0]["nudges"], r[0]["why"], r[0]["asked"]) for r in (asked_stop, asked_read_stop)],
+      [("stopped", HALF, 1, "Stopped: the cap", [HALF])] * 2)
+sorry_stop = loop([said(HALF), said("Desculpe."), said(stop="the cap")])
+sorry_end = loop([said(HALF), said("Desculpe."), said("De novo.")])
+check("each reply asked for again is in the result, in order, however the run ends, so a first reply with findings is"
+      " not lost behind a second one with none: stopped, the answer is the last of them; ended, the answer is the last"
+      " reply (#5697 A2 of GPT-6.1 Terra, in its conference)",
+      [(r[0]["ended"], r[0]["answer"], r[0]["nudges"], r[0]["asked"]) for r in (sorry_stop, sorry_end)],
+      [("stopped", "Desculpe.", 2, [HALF, "Desculpe."]), ("natural", "De novo.", 2, [HALF, "Desculpe."])])
+CLOSING_ONLY = "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0"
+closing_only = loop([said(HALF), said(CLOSING_ONLY), said(FULL_DONE)])
+check("a reply asked for again that sends back its closing lines alone is asked for again too, and both are in the"
+      " result, so the findings of the first are not lost (#5697 A1 of GPT-6.1 Terra, in its conference)",
+      (closing_only[0]["answer"], closing_only[0]["nudges"], closing_only[0]["asked"], closing_only[0]["ended"]),
+      (FULL_DONE, 2, [HALF, CLOSING_ONLY], "natural"))
 check("NUDGE asks for the whole answer again, its items 1 to 4 and its three closing lines, and says only the answer sent"
       " now is read, as again does for a conference: never for its end alone (#5697 A1 of GPT-6.1 Terra)",
       [w in review.NUDGE for w in ("resposta final inteira de novo", "itens 1 a 4", "três linhas do fecho",
@@ -6093,18 +6111,18 @@ def loop_oracle(script, max_turns):
     """What run_turns must do for a complete review whose replies are script, each (text, calls, finish), with the turn
     cap max_turns and a cost far from its cap, worked out turn by turn from RA (c) and the docstring alone: the roles
     and texts of the conversation, the tool_choice of each body and the run's result."""
-    roles, choices, nudges, noticed, use_tools = [("user", "the request")], [], 0, False, True
+    roles, choices, nudges, noticed, use_tools, asked = [("user", "the request")], [], 0, False, True, []
     for turn, (text, calls, finish) in enumerate(script, 1):
         choices.append(None if use_tools else "none")
         if turn == max_turns: roles.append(("user", notice_full)); noticed = True
         def end(how):
             roles.append(("assistant", text))
             return {"answer": text, "ended": "tokens" if finish == "length" else how, "why": None, "nudges": nudges,
-                    "notice": "turns" if noticed else None}, roles, choices
+                    "asked": list(asked), "notice": "turns" if noticed else None}, roles, choices
         if noticed and not (use_tools and calls): return end("turns")
         if not calls:
             if text == FULL_DONE or finish == "length" or nudges >= review.MAX_NUDGES: return end("natural")   # the one drawn in form
-            nudges += 1; roles += [("assistant", text), ("user", review.NUDGE)]; continue
+            nudges += 1; asked.append(text); roles += [("assistant", text), ("user", review.NUDGE)]; continue
         roles.append(("assistant", text or None))
         roles += [("tool", review.REFUSED if noticed else A_READ if c == READ_A else NO_TOOL_SAYS) for c in calls]
         use_tools = not noticed

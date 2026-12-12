@@ -16,7 +16,8 @@ carried_most and spent count what a run spends, from the model's published price
 the most its call could cost, or at the cost its reply said when that is more (#5629); RunCheck is the run's point of check before each attempt: it checks each attempt against
 its call's max_tokens, sums the spending, decides when the limit notice goes and bounds each call (#5620 A6);
 fetch_listing fetches the model's public price listing, with a GET and no key, for prices_of; tool_decls gives the
-model the read tools, answer_call answers each call of them and answer_calls a round of calls. The run of
+model the read tools, answer_call answers each call of them and answer_calls a round of calls; links_step gives the
+command that checks the links of the copy a test is to run in, the first of a test run (RA (e)). The run of
 one reviewer (its loop of turns, the sending of the limit notice and its record) comes in
 the next PRs, in this same file. README.md lists what these parts
 guarantee and what they do not.
@@ -3116,6 +3117,93 @@ class RunCheck:
         self.notice, self.noticed = notice, notice is not None
         self.bounds.append(bound); self.caps.append(cap)
         return json.loads(sent)
+
+
+# The check of a copy's links: the first command of a test run (RA (e)). With the copy as the working directory, it
+# finds every link of the copy, at any depth, never going into what a link leads to, and ends with an error when one
+# leads out of the copy, by itself or through another link: its caller then runs no test (#5672 A3 of GPT-6.1 Terra: a
+# test.py that is a link to a file of a tree beside the copy would run that tree's code as the copy's). A link leads
+# out when the way it names, read part by part as the system reads it, leaves the copy at any point: by a path that
+# starts at / or by a .. above the copy's top. No link is excepted: a node_modules at the copy's top that leads out is
+# named as any other link (#5679 A2 of GPT-6.1 Terra, in the conferences: a node_modules to /proc/self/fd/3 passed
+# when it was written as the caller named the packages). Nothing outside the copy is read, so what the check says
+# depends on the copy alone, not on the process that reads the link or on where the copy is (#5679 A2: a link to
+# /proc/self/fd/0 led into the copy for the check and out of it for the test). Each part is read with lstat and
+# readlink, by its path from the copy's top, in a loop with no call inside another (#5679 A3 of GPT-6.1 Terra:
+# realpath called itself for each link of a chain), and only a name that is not there is taken as it is written: any
+# other error ends the check with an error (#5679 A1 of Gemini 4 Neon: realpath took a path it could not read, one
+# longer than the system takes, as written, and the link passed). A way is followed to its end, however many links it
+# has: the system follows 40 links for one path and opens nothing by a 41st, but a program that follows links on its
+# own goes on (#5679 A4 of Gemini 4 Neon: the check left the way at the 41st link, and esbuild read an outside file
+# past it), and a long way that ends in the copy stays, as any link that stays in the copy, as CI has it (#5679 A3, in
+# the second conference: with a way of more than 40 links ending the check with an error, a chain of 1,100 links in
+# the copy let no test of that copy run). Where a link's way ends is kept, so each link is followed once, however many
+# ways pass by it. A way that comes back to a link it is still following never ends: the system opens nothing by it,
+# node's realpath and esbuild stop with an error, and python3's realpath takes that link as a name and goes on. Such a
+# way is followed no further: with a .. in what is left of it, the link is taken as leading out, also when python3's
+# realpath would end in the copy; with none, the link stays. What is left of a way that came back is left of every
+# link it was still following; the links from the one it came back to onwards lead to one another, so what is left of
+# each of them is left of all of them. The folders are read one at a time, each closed before the next is opened, with
+# no call inside another, so the depth of the copy costs no open file and no stack (#5672 A7 of Gemini 4 Neon). A
+# node_modules that is a folder is read as any folder is (#5672 A6 of Gemini 4 Neon). A copy that cannot be read whole
+# ends the check with an error too, and so does a working directory that is no longer there (getcwd fails; its listing
+# would be empty). python3 is started with -I, so it runs no module of the copy before the check: none of a directory
+# PYTHONPATH names, and none of the user's site directory, which is in the copy when HOME is (RA (e)).
+LINKS_TEXT = """import os, stat, sys
+ends = {}
+def close(parts, up, again=None):
+    if again: up = ".." in parts[parts.index((again,)):]
+    for part in parts[::-1]:
+        if part == "..": up = True
+        elif isinstance(part, tuple): ends[part[0]] = "out" if up else "back"
+    return up
+def leaves(folder, name):
+    at, parts = folder.split("/")[1:], [name]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, tuple): ends[part[0]] = tuple(at)
+        elif part == "..":
+            if not at: return close(parts, True)
+            at.pop()
+        elif part not in ("", "."):
+            path = "/".join([".", *at, part])
+            end = ends.get(path)
+            if end is None:
+                try: link = stat.S_ISLNK(os.lstat(path).st_mode)
+                except (FileNotFoundError, NotADirectoryError): link = False
+                if link:
+                    ends[path], to = "following", os.readlink(path)
+                    parts.append((path,))
+                    if to.startswith("/"): return close(parts, True)
+                    parts.extend(to.split("/")[::-1])
+                else: at.append(part)
+            elif end == "following": return close(parts, False, path)
+            elif end in ("out", "back"): return close(parts, end == "out")
+            else: at = list(end)
+    return False
+try:
+    os.getcwd()
+    found, pending = [], ["."]
+    while pending:
+        folder = pending.pop()
+        with os.scandir(folder) as entries:
+            listed = [(e.name, e.is_symlink(), e.is_dir(follow_symlinks=False)) for e in entries]
+        for name, link, inner in listed:
+            if inner: pending.append(folder + "/" + name)
+            elif link and leaves(folder, name): found.append((folder + "/" + name)[2:])
+except OSError as e:
+    sys.exit("no test is run: the copy's links could not be checked: %s" % ascii(str(e)))
+if found:
+    sys.exit("no test is run: %d link(s) of the copy lead out of it: %s" % (len(found), ", ".join(map(ascii, sorted(found)[:20]))))
+"""
+
+
+def links_step():
+    """The command that checks a copy's links, as a list of arguments, to be run with the copy as the working directory
+    before any file of the copy is: it ends with 0 and says nothing when no link of the copy leads out of it, and with
+    an error that counts those that do and names the first 20, in order, when one does, or that says the copy's links
+    could not be checked."""
+    return ["python3", "-I", "-c", LINKS_TEXT]
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

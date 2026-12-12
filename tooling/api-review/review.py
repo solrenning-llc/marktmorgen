@@ -3236,6 +3236,12 @@ def links_step(packages=None):
 # The command a test run uses, chosen by the file's name, never one the model writes (RA (e)).
 SAFE_PATH = re.compile(r"[A-Za-z0-9_.\-/]+")     # a path a test run is given: relative to its copy
 SAFE_ARG = re.compile(r"[A-Za-z0-9_.\-/=:,@+]+")   # an argument passed to the test file
+# The most characters of a path or of an argument, and the most arguments. The system starts no command with an
+# argument of 131,072 bytes or more, or with arguments and environment over what it gives them, which is never under
+# 131,072 bytes in all; a path and 32 arguments at these lengths, with the launcher's text, take less than a third of
+# that (#5687 A2 of GPT-6.1 Terra: an argument of 131,072 characters was accepted, and its command could not be
+# started).
+ARG_CHARS, ARGS_MOST = 1024, 32
 # The launcher of a .ts file. node reads it as the text of its --eval option, so no file is written for it: a file of
 # the commit is never replaced by it, in the copy or out of it (#5672 A2 of GPT-6.1 Terra). With the copy as the working
 # directory, it bundles one file with esbuild into a directory of its own, made by mkdtemp beside the copy (in the
@@ -3246,7 +3252,16 @@ SAFE_ARG = re.compile(r"[A-Za-z0-9_.\-/=:,@+]+")   # an argument passed to the t
 # deadlock in Node 24 (tests/check.ts; #5672 A4). Its arguments: "test" and a name in tests/ (bundled as CommonJS with
 # tests/test-config.mjs's aliases and run in its test environment, as tests/run.mjs runs one file), or "esm" or "cjs"
 # and a path (bundled in that format, run in the environment as it is, esbuild's warnings shown, where CI's runner
-# shows only its errors); what follows goes to the bundle.
+# shows only its errors); what follows goes to the bundle. An ESM bundle, and no other, is given what an older
+# (CommonJS) module it bundles expects and an ESM file has not, as if the bundle were where the file run is: a require
+# that asks from the place of the file run, set as globalThis.require when the bundle starts, and the file run's path
+# and directory wherever a module reads a __filename or a __dirname that it does not declare (esbuild's define: a name
+# a file declares is the file's). esbuild leaves to run time each require() of such a module that names a part of
+# node, or a name it cannot read, so a file that imports one ended with "Dynamic require of ... is not supported", and
+# then with "__dirname is not defined"; with an await at its top, it cannot be bundled as CommonJS either (#5687 A1 of
+# GPT-6.1 Terra). The three are the file run's, not those of the module that reads them: a name esbuild cannot read,
+# when relative and written in a module of another directory, is not found. process.getBuiltinModule is of Node 22.3
+# and later.
 RUN_ONE_TEXT = """import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -3259,6 +3274,11 @@ if (kind === "test") {
   const { testAliases, testEnvironment } = await import(pathToFileURL(join(here, "test-config.mjs")).href);
   options = { entryPoints: [join(here, file)], format: "cjs", logLevel: "error", alias: testAliases(file, root, here) };
   env = testEnvironment(process.env);
+}
+if (kind === "esm") {
+  const at = join(root, file), from = JSON.stringify(pathToFileURL(at).href);
+  options.banner = { js: `globalThis.require = process.getBuiltinModule("node:module").createRequire(${from});` };
+  options.define = { __filename: JSON.stringify(at), __dirname: JSON.stringify(dirname(at)) };
 }
 const out = mkdtempSync(join(dirname(root), "run-one-"));
 try {
@@ -3277,15 +3297,16 @@ def checked_path(path):
     """A path a test run is given, as it is, when it is written as a place inside its copy: letters, digits, _ . - and
     /, not starting with - (a command would read it as an option), with no empty part (so not starting or ending with
     /, and with no //), no . part and no .. part, so a file has one spelling only (./tests/a.test.ts or
-    tests//a.test.ts would not be read as the tests/<name>.test.ts it names), and with no .git or node_modules part;
-    anything else raises ValueError. Only the text is read here: that no link of the copy leads out of it is checked
-    in the copy itself, by the first command test_steps gives (links_step; #5672 A3 of GPT-6.1 Terra)."""
+    tests//a.test.ts would not be read as the tests/<name>.test.ts it names), with no .git or node_modules part, and
+    of ARG_CHARS characters at most; anything else raises ValueError. Only the text is read here: that no link of the
+    copy leads out of it is checked in the copy itself, by the first command test_steps gives (links_step; #5672 A3 of
+    GPT-6.1 Terra)."""
     parts = path.split("/") if isinstance(path, str) else []
     if not (isinstance(path, str) and SAFE_PATH.fullmatch(path) and not path.startswith("-")
-            and not {"", ".", "..", ".git", "node_modules"} & set(parts)):
+            and not {"", ".", "..", ".git", "node_modules"} & set(parts) and len(path) <= ARG_CHARS):
         raise ValueError("a path is relative to the copy, of letters, digits, _ . - and / only, not starting with -,"
-                         " with no empty, . or .. part and not in .git or node_modules, not "
-                         + json.dumps(str(path))[:200])
+                         f" with no empty, . or .. part, not in .git or node_modules and of {ARG_CHARS} characters at"
+                         " most, not " + json.dumps(str(path))[:200])
     return path
 
 
@@ -3296,13 +3317,17 @@ def test_steps(path, args=(), module="esm", packages=None):
     copy's node_modules may lead to), which ends with an error when a link of the copy leads out of it. The second runs
     the file, chosen by the file's name: a tests/<name>.test.ts runs as the repository's runner runs one file in CI, by
     the launcher (RUN_ONE) with "test"; another .ts by the launcher with module, "esm" or "cjs", the format it is
-    bundled in; a .mjs, .js or .cjs runs with node; a .py with python3, as CI runs scripts/test_*.py. args, texts of
-    SAFE_ARG, follow the file. The launcher writes no file into the copy or to a place with a fixed name: its bundle is
-    in a directory of its own beside the copy, in the copy's parent directory, which the caller keeps for the run alone,
-    inside the run's limits, and removes with it. Anything else raises ValueError."""
+    bundled in; a .mjs, .js or .cjs runs with node; a .py with python3, as CI runs scripts/test_*.py. args, ARGS_MOST
+    texts of SAFE_ARG at most, each of ARG_CHARS characters at most, follow the file: the system starts a command of
+    that size, when the environment the caller gives it leaves the room (#5687 A2 of GPT-6.1 Terra). The launcher
+    writes no file into the copy or to a place with a fixed name: its bundle is in a directory of its own beside the
+    copy, in the copy's parent directory, which the caller keeps for the run alone, inside the run's limits, and
+    removes with it. Anything else raises ValueError."""
     path, first = checked_path(path), links_step(packages)
-    if not (isinstance(args, (list, tuple)) and all(isinstance(a, str) and SAFE_ARG.fullmatch(a) for a in args)):
-        raise ValueError("args are texts of letters, digits and _ . - / = : , @ + only")
+    if not (isinstance(args, (list, tuple)) and len(args) <= ARGS_MOST
+            and all(isinstance(a, str) and SAFE_ARG.fullmatch(a) and len(a) <= ARG_CHARS for a in args)):
+        raise ValueError("args are texts of letters, digits and _ . - / = : , @ + only,"
+                         f" {ARGS_MOST} at most, each of {ARG_CHARS} characters at most")
     if module not in ("esm", "cjs"): raise ValueError("module is esm or cjs")
     if re.fullmatch(r"tests/[^/]+\.test\.ts", path): return [first, [*RUN_ONE, "test", path.split("/", 1)[1], *args]]
     if path.endswith(".ts"): return [first, [*RUN_ONE, module, path, *args]]

@@ -3262,37 +3262,43 @@ ARG_CHARS, ARGS_MOST = 1024, 32
 #   or none) from the directory of every file of the bundle, as node would answer it from any of them, and otherwise
 #   refuses it with ERR_RUN_ONE_REQUIRE_PLACE, since which module asks cannot be told at run time (#5688 A1 of GPT-6.1
 #   Terra: the name was asked from the place of the file run, and a file of that name beside it was loaded instead of
-#   the one beside the module); require.resolve and require.resolve.paths do the same, and require.resolve with options,
-#   whose paths say where to look, answers. The directories are those of the files the first bundling (below) reads, so
-#   a part of node and an installed package are found, and a relative name is found when every file of the bundle is in
-#   one directory. esbuild bundles it as a module of its own, so no name a file declares, process or globalThis
-#   included, meets it (#5687 N3), and it is in the bundle only, not in node's options, so a process the file starts
-#   with fork() has no require, as in node (#5687 A8 of GPT-6.1 Terra: --import was passed on to it). Since it is
+#   the one beside the module); require.resolve and require.resolve.paths do the same, require.resolve whatever options
+#   it is given (#5688 A8 of Gemini 4 Neon: options that named no paths, such as {} or null, skipped the check), so
+#   options whose paths lead to the same place answer. The directories are those of the files on disk that the first
+#   bundling (below) reads, by the paths esbuild read them at (a file run by a link, at the file's own), and a name is
+#   asked from the first of them (#5688 A9 of Gemini 4 Neon and A1 of GPT-6.1 Terra: it was asked from the path of the
+#   file run, which, for a link, is in another directory; A10 of Gemini 4 Neon: a data: URL read was taken for a
+#   directory), so a part of node and an installed package are found, and a relative name is found when every file of
+#   the bundle is in one directory. esbuild bundles it as a module of its own, so no name a file declares, process or
+#   globalThis included, meets it (#5687 N3), and it is in the bundle only, not in node's options, so a process the file
+#   starts with fork() has no require, as in node (#5687 A8 of GPT-6.1 Terra: --import was passed on to it). Since it is
 #   global, an ESM file sees it too, where node gives an ESM file no require: esbuild's own code reaches it only so.
 # - __filename and __dirname: a first bundling, with the same options and output file and written nowhere, tells which
 #   modules esbuild reads as CommonJS; it shows esbuild's warnings and errors, and a failure of it ends the run (#5687
 #   A7 of GPT-6.1 Terra: with no output file, a file that imports a stylesheet failed it, and the failure was ignored).
 #   In the bundle, each of those modules is wrapped, as node wraps one, in one function whose parameters are the exports
-#   and module it is given and its own path and directory, so a var of any of these names keeps the one given (#5687 A5
-#   of Gemini 4 Neon, var exports and var module; #5688 A2 of GPT-6.1 Terra and A5 of Gemini 4 Neon: in two nested
-#   functions, a var __filename or var __dirname hid them), with the this it had; a const or let of one ends the
-#   bundling with an error, as node refuses such a module. Its arguments are these four (node gives five, require too,
-#   which esbuild must see undeclared to bundle the module's require() calls). A first line #! stays out of the
-#   function, up to its end, by any of the four ends of a line (#5688 A6 of Gemini 4 Neon: only a line feed was seen).
-#   Those modules are loaded in a namespace of their own, so a package.json "type": "module" above them does not make
-#   esbuild read them again as ESM (#5688 A4 of Gemini 4 Neon: a TypeScript module with export = was read as ESM, and
-#   its import was not found). The launcher resolves only the imports that lead to those modules, as from the file that
-#   imports them, and leaves every other import to esbuild, which reads a file it resolved by that file's tsconfig.json
-#   (one a plugin resolved, it read without it: found by the author while answering #5688, a .tsx with no React in it
-#   ended with "React is not defined"). A name a module declares is its own, and an ESM module, which has neither
-#   __filename nor __dirname in node, still has neither (#5687 N2: a define gave them to every module). A module of
-#   TypeScript or JSX (JSX, so that its tsconfig says how to read it), and one that also has an import of its own at its
-#   top (#5687 A6 of Gemini 4 Neon: it could not be put in a function), is first made CommonJS by esbuild alone, by its
-#   tsconfig, since import, export = and import = require() are read only at the top. The import esbuild adds to every
-#   module for the injected require is not one of its own, and the other modules go into the function as they are.
+#   it is given, require, module, and its own path and directory, in node's order (#5688 A7 of GPT-6.1 Terra: there were
+#   four, in other places), so a var of any of these names but require keeps the one given (#5687 A5 of Gemini 4 Neon,
+#   var exports and var module; #5688 A2 of GPT-6.1 Terra and A5 of Gemini 4 Neon: in two nested functions, a var
+#   __filename or var __dirname hid them), with the this it had; a const or let of one ends the bundling with an error,
+#   as node refuses such a module. Its require parameter has a name the module does not hold, never require, which
+#   esbuild must see undeclared to bundle the module's require() calls, and the function is given the require esbuild
+#   sees. A first line #! stays out of the function, up to its end, by any of the four ends of a line (#5688 A6 of
+#   Gemini 4 Neon: only a line feed was seen). Those modules are loaded in a namespace of their own, so a package.json
+#   "type": "module" above them does not make esbuild read them again as ESM (#5688 A4 of Gemini 4 Neon: a TypeScript
+#   module with export = was read as ESM, and its import was not found). The launcher resolves only the imports that
+#   lead to those modules, as from the file that imports them, and leaves every other import to esbuild, which reads a
+#   file it resolved by that file's tsconfig.json (one a plugin resolved, it read without it: found by the author while
+#   answering #5688, a .tsx with no React in it ended with "React is not defined"). A name a module declares is its own,
+#   and an ESM module, which has neither __filename nor __dirname in node, still has neither (#5687 N2: a define gave
+#   them to every module). A module of TypeScript or JSX (JSX, so that its tsconfig says how to read it), and one that
+#   also has an import of its own at its top (#5687 A6 of Gemini 4 Neon: it could not be put in a function), is first
+#   made CommonJS by esbuild alone, by its tsconfig, since import, export = and import = require() are read only at the
+#   top. The import esbuild adds to every module for the injected require is not one of its own, and the other modules
+#   go into the function as they are.
 RUN_ONE_TEXT = r"""import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 const [kind, file, ...rest] = process.argv.slice(1);
@@ -3319,13 +3325,15 @@ const wrapped = (cjs) => ({ name: "commonjs-names", setup(b) {
     }
     const bang = /^#![^\r\n\u2028\u2029]*(\r\n|[\r\n\u2028\u2029])?/.exec(text)?.[0] ?? "";
     const ended = /^#![^\r\n\u2028\u2029]*$/.test(bang) ? "\n" : "";
+    let given = "__require";
+    while (text.includes(given)) given += "_";
     return { loader: "js", resolveDir: dirname(path), contents: bang + ended
-      + "(function (exports, module, __filename, __dirname) {" + text.slice(bang.length)
-      + "\n}).call(this, exports, module, " + JSON.stringify(path) + ", " + JSON.stringify(dirname(path)) + ");\n" };
+      + "(function (exports, " + given + ", module, __filename, __dirname) {" + text.slice(bang.length)
+      + "\n}).call(this, exports, require, module, " + JSON.stringify(path) + ", " + JSON.stringify(dirname(path)) + ");\n" };
   });
 } });
-const asking = (from, places) => `import { createRequire } from "node:module";
-const places = ${JSON.stringify(places)}.map((file) => createRequire(file)), first = createRequire(${from});
+const asking = (places) => `import { createRequire } from "node:module";
+const places = ${JSON.stringify(places)}.map((file) => createRequire(file)), first = places[0];
 const outcome = (ask) => { try { return JSON.stringify(ask()); } catch (e) { return "error " + e.code; } };
 const one = (what, name, ask) => {
   if (typeof name === "string" && new Set(places.map((place) => outcome(() => ask(place)))).size > 1)
@@ -3335,7 +3343,7 @@ const one = (what, name, ask) => {
 };
 const asked = (name) => { one("require", name, (place) => place.resolve(name)); return first(name); };
 asked.resolve = (name, options) => {
-  if (options === undefined) one("require.resolve", name, (place) => place.resolve(name));
+  one("require.resolve", name, (place) => place.resolve(name, options));
   return first.resolve(name, options);
 };
 asked.resolve.paths = (name) => {
@@ -3349,15 +3357,15 @@ const out = mkdtempSync(join(dirname(root), "run-one-"));
 try {
   const bundle = join(out, options.format === "esm" ? "bundle.mjs" : "bundle.cjs");
   if (kind === "esm") {
-    const boot = join(out, "require.mjs"), from = JSON.stringify(join(root, file));
-    writeFileSync(boot, asking(from, []));
+    const boot = join(out, "require.mjs");
+    writeFileSync(boot, asking([join(root, file)]));
     options.inject = [boot];
     const seen = await build({ ...options, bundle: true, platform: "node", outfile: bundle, write: false, metafile: true });
     const inputs = Object.entries(seen.metafile.inputs).map(([name, input]) => [resolve(root, name), input])
       .filter(([name]) => name !== boot);
     const own = (input) => input.imports.some((i) => i.kind === "import-statement" && resolve(root, i.path) !== boot);
-    const places = new Map(inputs.map(([name]) => [dirname(name), name]));
-    writeFileSync(boot, asking(from, [...places.values()]));
+    const places = new Map(inputs.filter(([name]) => existsSync(name)).map(([name]) => [dirname(name), name]));
+    writeFileSync(boot, asking([...places.values()]));
     const cjs = new Map(inputs.filter(([, input]) => input.format === "cjs").map(([name, input]) => [name, own(input)]));
     options = { ...options, logLevel: "error", plugins: [wrapped(cjs)] };
   }

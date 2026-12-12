@@ -6,14 +6,19 @@
  * key to an order that bought a course again, the course note's mark ("...:noted", 40 days), and the family kept one
  * part only (issue #5668). The keys are read from what the real confirmation writes, not typed here.
  *
- * What Redis keeps beside a key (lib/order-data.ts, ORDER_KEY_BYTES) is not measured here, nor a checkout id longer
- * than the ones Stripe gives today: whether the registry's per-key ceilings cover those is issue #5674.
+ * Each key is weighed as the registry says its bytes are: its name, its value and what Redis keeps beside a key
+ * (lib/order-data.ts, ORDER_KEY_BYTES), with a checkout id, and an offer's payment id, as long as the code confirms
+ * (issue #5674: the parts were a mark of under 80 characters and a small key, 160 and 256 bytes, under the 319 and 326
+ * these keys weigh at that length; so was the part of the mark of an order's room given back, "nl:confirm-room:").
  *
  * Synthetic store, the in-memory Redis and a mocked email provider; nothing real is reached.
  */
 import { addProduct, claimHandle, ensureStatsId, setProductCourse, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { confirmPurchase, confirmationKey } from "@/lib/purchase-email";
+import { confirmOffer, confirmPurchase, confirmationKey } from "@/lib/purchase-email";
+import { readListing } from "@/lib/catalog";
 import { emailKey } from "@/lib/learn";
+import { ADMITTED_FIELD } from "@/lib/order-admission";
+import { ORDER_KEY_BYTES } from "@/lib/order-data";
 import { FAMILIES } from "./store-data-registry";
 import * as registry from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
@@ -51,23 +56,27 @@ async function main(): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
   // The row the course page wrote for an earlier purchase, refunded in full four months before: this one is bought again.
   await redis.pipeline([["HSET", `nl:course:${courseId}:students`, emailKey(BUYER), JSON.stringify({ e: BUYER, s: now - 120 * DAY, l: now - 120 * DAY })]]);
-  // A checkout id as long as the ones Stripe gives (cs_live_ and 58 characters).
-  const id = `cs_live_${"a".repeat(58)}`;
+  // A checkout id as long as the code confirms: cs_live_ and 200 characters (the ones Stripe gives today have 58).
+  const id = `cs_live_${"a".repeat(200)}`;
+  // Admitted in an hour of its own (lib/order-admission.ts), so its confirmation gives that room back and marks it.
   const checkout = {
     id, object: "checkout.session", status: "complete", payment_status: "paid", mode: "payment", currency: "usd",
-    amount_total: 4900, created: now, customer_details: { email: BUYER }, metadata: { store: "harbor", product: made.product.id },
+    amount_total: 4900, created: now, customer_details: { email: BUYER },
+    metadata: { store: "harbor", product: made.product.id, [ADMITTED_FIELD]: String(Math.floor(now / 3600)) },
   };
+  // What a key weighs: its name, its value and what Redis keeps beside a key, and its whole expiry.
+  const weigh = (key: string) => ({
+    key,
+    bytes: Buffer.byteLength(key) + Buffer.byteLength(String(redis.run(["GET", key]))) + ORDER_KEY_BYTES,
+    days: Math.ceil((redis.run(["PTTL", key]) as number) / 1000 / DAY),
+  });
 
   part("What an order that bought a course again leaves under nl:confirm:");
+  is("a checkout id one character longer is not confirmed, and leaves nothing", [await confirmPurchase(store, `${id}a`, { ...checkout, id: `${id}a` } as never), redis.keys().filter((key) => key.startsWith("nl:confirm")).length], ["skip", 0]);
   is("its confirmation is sent", await confirmPurchase(store, id, checkout as never), "sent");
   const left = redis.keys().filter((key) => key.startsWith(confirmationKey(id)));
   is("it leaves the sent mark and the course note's mark", left.length, 2);
-  // Each key's own bytes, its name and its value, and its whole expiry (what Redis keeps beside a key: issue #5674).
-  const kept = left.map((key) => ({
-    key,
-    bytes: Buffer.byteLength(key) + Buffer.byteLength(String(redis.run(["GET", key]))),
-    days: Math.ceil((redis.run(["PTTL", key]) as number) / 1000 / DAY),
-  }));
+  const kept = left.map(weigh);
   is("every one of them expires", kept.every((k) => k.days > 0), true);
 
   part("The registry's family for them");
@@ -81,9 +90,31 @@ async function main(): Promise<void> {
   const room = [...parts].sort((a, b) => b.bytes - a.bytes || b.days - a.days);
   keys.forEach((k, i) => {
     const p = room[i];
-    is(`${k.key.slice(confirmationKey(id).length) || "the sent mark"}: its part holds the ${k.bytes} bytes of its name and value`, p ? p.bytes >= k.bytes : false, true);
+    is(`${k.key.slice(confirmationKey(id).length) || "the sent mark"}: its part holds the ${k.bytes} bytes of its name, its value and what Redis keeps beside a key`, p ? p.bytes >= k.bytes : false, true);
     is(`${k.key.slice(confirmationKey(id).length) || "the sent mark"}: kept as long as its ${k.days} days`, p ? p.days >= k.days : false, true);
   });
+
+  part("The mark of the order's room given back, under nl:confirm-room:");
+  const given = redis.keys().filter((key) => key.startsWith("nl:confirm-room:")).map(weigh);
+  is("the confirmation leaves one, for this checkout, and it expires", given.map((k) => [k.key.endsWith(`:${id}`), k.days > 0]), [[true, true]]);
+  const roomParts = (FAMILIES["nl:confirm-room:@lib/purchase-email.ts"]?.parts ?? []).flatMap((p) => ("per" in p && p.per === "order" ? [p] : []));
+  is("its family has one part an order", roomParts.length, 1);
+  is(`its part holds the ${given[0]?.bytes} bytes of its name, its value and what Redis keeps beside a key`, roomParts[0] && given[0] ? roomParts[0].bytes >= given[0].bytes : false, true);
+  is(`kept as long as its ${given[0]?.days} days`, roomParts[0] && given[0] ? roomParts[0].days >= given[0].days : false, true);
+
+  part("An offer taken after paying: its confirmation's mark, by its own payment");
+  const listing = (await readListing(store, made.product.id))!;
+  // A payment id as long as the code confirms: pi_ and 200 characters.
+  const reference = `pi_${"b".repeat(200)}`;
+  const offer = { parent: id, product: listing, email: BUYER, amountCents: 1900, currency: "usd" };
+  is("a payment id one character longer is not confirmed, and leaves nothing", [await confirmOffer(store, { ...offer, reference: `${reference}b` }), redis.keys().filter((key) => key.includes("pi_")).length], ["skip", 0]);
+  is("its confirmation is sent", await confirmOffer(store, { ...offer, reference }), "sent");
+  const offered = redis.keys().filter((key) => key.includes(reference)).map(weigh);
+  is("it leaves the sent mark, which expires", offered.map((k) => [k.key, k.days > 0]), [[confirmationKey(reference), true]]);
+  // An offer is one of the month's orders (lib/upsell.ts, afterPaid), with no course note: the part of an order's sent mark is its own.
+  const sentPart = room.find((p) => !/noteMarkKey/.test(p.what));
+  is(`the part of an order's sent mark holds its ${offered[0]?.bytes} bytes`, sentPart && offered[0] ? sentPart.bytes >= offered[0].bytes : false, true);
+  is(`kept as long as its ${offered[0]?.days} days`, sentPart && offered[0] ? sentPart.days >= offered[0].days : false, true);
 
   part("Priced once");
   // The registry prices the mark's bytes in the data room (the database-storage line, by partAverage), so the

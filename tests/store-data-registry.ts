@@ -101,6 +101,12 @@ import { TRIAL_MONTHLY_EMAILS } from "@/lib/plan";
 import { TRIAL_DAILY_RUNS } from "@/lib/flow-limits";
 import { REFUND_MARK_MAX_BYTES } from "@/lib/affiliate-lead-rules";
 
+/**
+ * A mark named by a checkout id or a payment id, at the longest the code confirms (lib/purchase-email.ts: cs_test_ or
+ * cs_live_, or pi_, and 200 characters), with its word and what Redis keeps beside a key (lib/order-data.ts,
+ * ORDER_KEY_BYTES): 326 bytes at the most, rounded up (issue #5674; held by tests/confirm-marks-kept.test.ts).
+ */
+export const ID_MARK = 352;
 const KB = 1_024;
 /** lib/move-members.ts PENDING_MAX, held there by the source check of its entry below. */
 const PENDING_MAX = 20;
@@ -1041,8 +1047,8 @@ export const FAMILIES: Record<string, Family> = {
   "nl:upd:stop:@lib/product-updates.ts": { what: "An update's stop link: one for each address a store writes to, the same in every email", parts: [kept(LINK_BYTES, "Updates go to buyers: one a buyer, kept while they are written to.")] },
   "nl:updheld@lib/product-updates.ts": company("Updates held while their store is switched off, by when the mail job looks at each again", "One sorted set of send ids (24 characters each), a member for each send held, out once it goes back in the queue (a day later at most) or ends with its 60 days (Claude 7 on #3403)."),
   "nl:updq@lib/product-updates.ts": company("Updates under way", "One sorted set, members gone when sent."),
-  "nl:confirm:@lib/purchase-email.ts": { what: "An order's confirmation sent, and its course note's mark", parts: [per("order", 40, MARK, "An order's confirmation sent."), per("order", 40, KEY, "An order that bought a course again: its course note's mark (lib/purchase-email.ts, noteMarkKey, NOTE_MARK_SECONDS), so a later pass reads it instead of noting again (issue #5668).")] },
-  "nl:confirm-room:@lib/purchase-email.ts": short("An order's admitted room given back, once", "order", 2, MARK),
+  "nl:confirm:@lib/purchase-email.ts": { what: "An order's confirmation sent, and its course note's mark", parts: [per("order", 40, ID_MARK, "An order's confirmation sent."), per("order", 40, ID_MARK, "An order that bought a course again: its course note's mark (lib/purchase-email.ts, noteMarkKey, NOTE_MARK_SECONDS), so a later pass reads it instead of noting again (issue #5668).")] },
+  "nl:confirm-room:@lib/purchase-email.ts": short("An order's admitted room given back, once", "order", 2, ID_MARK),
   // ---------------------------------------------------------------- lib/ q–s
   "nl:quiet:seen:@lib/quiet-sales.ts": company("A store's sales checked a day", "The company's daily job, two days."),
   "nl:quiet:sent:@lib/quiet-sales.ts": company("A quiet-sales email sent", "The company's email to a creator."),

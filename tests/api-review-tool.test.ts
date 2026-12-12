@@ -10,8 +10,9 @@
  * more, and the run's point of check before every
  * attempt (RunCheck); the fetch of the model's public price listing (fetch_listing); and the read tools as the model
  * gets them, with the answer to each call and to each round of calls (tool_decls, answer_call and answer_calls); and the
- * limit notices, read from their file (limit_notice); the run of one reviewer
- * comes in the next PRs. The program's tests run them on throwaway git repositories and folders,
+ * limit notices, read from their file (limit_notice); and one review's turns, from its request to its answer, with
+ * the read tools, the limit notice and the answer asked for again (run_turns); the record of a run and the command line
+ * come in the next PRs. The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
 import { spawnSync } from "node:child_process";
@@ -38,6 +39,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
-is("and runs at least 547 checks", Number(total ?? 0) >= 547, true);
+is("and runs at least 572 checks", Number(total ?? 0) >= 572, true);
 
 done();

@@ -5714,6 +5714,8 @@ for name, text in (
         ("w/tests/probe.test.ts", 'import { word } from "probe-alias";\nimport { readFileSync } from "node:fs";\n'
                                   f'console.log([...{SAID}, word, readFileSync("tests/.run-one.mjs", "utf8").trim()].join(" "));\n'),
         ("w/lib/probe.ts", f'const said: string[] = {SAID};\nconsole.log(said.join(" "));\n'), ("w/lib/sees.ts", SEES), ("w/tests/sees.test.ts", SEES),
+        # a .ts whose name has 255 characters, the most the system takes
+        ("w/lib/" + "a" * 252 + ".ts", 'import { basename } from "node:path";\nconsole.log("ran", basename(process.argv[1]));\n'),
         ("w/lib/three.ts", "process.exitCode = 3;\n"), ("w/lib/killed.ts", 'process.kill(process.pid, "SIGKILL");\nsetTimeout(() => {}, 60_000);\n'),
         ("w/lib/broken.ts", "const = ;\n"), ("w/tests/.test.ts", 'console.log("ran", String(process.env.STRIPE_DEMO_ACCOUNT_ID));\n'),
         # an older (CommonJS) module that asks for a part of node and for a file beside itself, by names esbuild
@@ -5769,6 +5771,7 @@ RAN_ENDS = [launched(p)[0] for p in ("lib/three.ts", "lib/killed.ts")] + [
     (code, "Cannot find module" in err) for code, out, err in [launched("lib/broken.ts", cut=None)]]
 RAN_OLD = ([launched(p) for p in ("lib/asks.ts", "lib/namer.ts")]
            + [(code, 'Top-level await is currently not supported with the "cjs" output format' in err) for code, out, err in [launched("lib/awaits.ts", cut=None)]])
+RAN_LONG = launched("lib/" + "a" * 252 + ".ts")
 RAN_WARNED = [(code, out, err.count("equals-nan")) for code, out, err in (launched("lib/warned.ts", cut=None), launched("tests/warned.test.ts", cut=None))]
 WORK_AFTER = tree(WORK)
 check("the launcher runs one tests/*.test.ts file as the repository's runner does in CI, tests/.test.ts too (#5688 A3"
@@ -5779,19 +5782,22 @@ check("the launcher runs one tests/*.test.ts file as the repository's runner doe
       " aliases (the test's own, of tests/aliases/) and the test environment of tests/test-config.mjs; a file of the"
       " commit at tests/.run-one.mjs is read by the test as the commit has it (#5672 A2 of GPT-6.1 Terra)",
       RAN_TEST, [(0, "ran OWN/probe.test.ts.cjs string x=1,--eval,-p acct_fixtureDemo undefined aliased the commit's own", ""), (0, "ran acct_fixtureDemo", "")])
-check("the launcher runs another .ts bundled as CommonJS, as CI's runner bundles a test, named as it names it, the"
-      " file's name and .cjs, into a directory mkdtemp made"
+check("the launcher runs another .ts bundled as CommonJS, as CI's runner bundles a test, as bundle.cjs, into a"
+      " directory mkdtemp made"
       " for this run beside the copy, whether the directory for temporary files is the copy itself or not set, with the"
       " arguments after it, in the environment as it is, and with no tests/test-config.mjs in the copy; no require is"
       " put in globalThis",
-      [RAN_COPY, RAN_NONE, RAN_BARE], [(0, "ran OWN/probe.ts.cjs string a undefined undefined", "")] * 2
-                                      + [(0, "ran OWN/probe.ts.cjs string  undefined undefined", "")])
+      [RAN_COPY, RAN_NONE, RAN_BARE], [(0, "ran OWN/bundle.cjs string a undefined undefined", "")] * 2
+                                      + [(0, "ran OWN/bundle.cjs string  undefined undefined", "")])
 check("in another .ts, an older (CommonJS) module bundled in it reads the bundle's require, __filename and __dirname,"
       " as in CI's runner: its require() of a part of node, by a name esbuild cannot read, answers, and its require() of"
       " a file beside itself, by such a name, is asked from the bundle's directory, outside the copy, and is not found"
       " (#5687 and #5688, closed by DC (i), gave such a module a require and names of its own); a file with an await at"
       " its top is not bundled, and the launcher ends with 1 and esbuild's reason",
-      RAN_OLD, [(0, "ran function MODULE_NOT_FOUND", ""), (0, "ran OWN/namer.ts.cjs OWN/", ""), (1, True)])
+      RAN_OLD, [(0, "ran function MODULE_NOT_FOUND", ""), (0, "ran OWN/bundle.cjs OWN/", ""), (1, True)])
+check("another .ts whose name has 255 characters, the most the system takes, runs: its bundle is bundle.cjs, a name"
+      " that fits, not its own name with .cjs after it (#5690 A2 of GPT-6.1 Terra and A3 of Gemini 4 Neon)",
+      RAN_LONG, (0, "ran bundle.cjs", ""))
 check("while a file runs, a tests/*.test.ts or another .ts, the copy holds what it held and nothing more (a test finds"
       " nothing generated in the tree it examines), the one new thing beside the copy is the directory made for this"
       " run, and the directory for temporary files, when there is one, holds what it held: when it is the copy itself"
@@ -5807,7 +5813,7 @@ check("after the launcher's runs, a failed bundling included, the run's director
       " the copy, nothing is left beside it (a file where an earlier bundle was written, and a directory named as the"
       " launcher's prefix, are kept as they were; #5672 A1 of GPT-6.1 Terra), and the directory for temporary files is"
       " as found",
-      [sorted(k for k in set(WORK_BEFORE) | set(WORK_AFTER) if WORK_BEFORE.get(k, 0) != WORK_AFTER.get(k, 0)), len(WORK_BEFORE)], [[], 31])
+      [sorted(k for k in set(WORK_BEFORE) | set(WORK_AFTER) if WORK_BEFORE.get(k, 0) != WORK_AFTER.get(k, 0)), len(WORK_BEFORE)], [[], 32])
 LAUNCHER_LINES = review.RUN_ONE_TEXT.split("\n")
 check("the launcher sets the exit code and lets the process end by itself: it never calls process.exit() directly, only"
       " in a timer that does not hold the process (Node 24 can deadlock inside process.exit(), tests/check.ts; #5672 A4"

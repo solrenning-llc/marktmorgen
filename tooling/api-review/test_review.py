@@ -1510,7 +1510,7 @@ CM_CASES = (
 check("the lines in a fenced block of code are read as CommonMark 0.31.2 reads them, with the block quotes, list items,"
       " lazy lines, paragraphs, indented code, headings and breaks around the fences: each case gives the lines"
       " commonmark.js 0.31.2 puts in a fenced block (#5701 A2, N2 and N3 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
-      ["".join("1" if x else "0" for x in review.in_fenced_code(d.split("\n"))) for d, _ in CM_CASES], [b for _, b in CM_CASES])
+      ["".join("1" if k == "f" else "0" for k in review.cm_blocks(d.split("\n"))) for d, _ in CM_CASES], [b for _, b in CM_CASES])
 LIST_QUOTED = "- ```\n  1. Veredito\n  2. Achados\n  3. nenhum\n  4. Testes\n  ```\n"
 LIST_VALID = "1. Veredito: READY\n2. nenhum\n- ```\n  code\n  ```\n3. nenhum\n4. Testes\n"
 INLINE_VALID = "1. Veredito: READY\n2. nenhum\n```code``` não abre bloco\n``` ``foo`` ``` é código\n3. nenhum\n4. Testes\n"
@@ -1528,42 +1528,54 @@ check("items quoted in a block of code opened in a list item are not items, and 
        [review.conf_check(f"{first}\n{x}{CLOSE_C}", first)[0] for x in (CONF_LIST_QUOTED, CONF_LIST_VALID, CONF_AFTER_FIRST)]),
       (["items", "ok", "ok", "ok"], ["items", "ok", "items"]))
 CM_HTML_CASES = (
-    ('<div>\n```\n</div>\n1. a', '0000'),
-    ('<div>\n\n```\nx\n```', '00111'),
-    ('<pre>\n```\n\n```\n</pre>\n```\nx', '0000011'),
-    ('<!-- x -->\n```\nx\n```', '0111'),
-    ('<!--\n```\n-->\n```\nx', '00011'),
-    ('text\n<a>\n```\nx', '0011'),
-    ('<a>\n```\nx', '000'),
-    ('> <div>\n> ```\n```\nx', '0011'),
-    ('- <div>\n  ```\n```\nx', '0011'),
-    ('<?\n```\n?>\n```', '0001'),
-    ('<![CDATA[\n```\n]]>\n~~~', '0001'),
-    ('<!X\n```\n>\n```', '0001'),
-    ('<ſcript>\n```\nx', '011'),
-    ('<SCRIPT>\n```\n</script>\n```', '0001'),
-    ('x\n<div>\n```\nx', '0000'),
-    ('<x-y z=1/>\n```', '00'),
-    ('<a b=`c`>\n```\nx', '011'),
-    ('    <div>\n```\nx', '011'),
-    ('- a\n<div>\n  ```', '000'),
-    ('- a\n<a>\n  ```', '001'),
-    ('<pre>x</pre>\n```\nx', '011'),
-    ('<div>```\nx\n```', '000'),
-    ('< div>\n```\nx', '011'),
-    ('<a\tb>\n```', '00'),
-    ('<p/>\n```\n\n```\nx', '00011'),
-    ('<a> x\n```\nx', '011'),
-    ('<p/> x\n```', '00'),
-    ('x\n<p/>\n```', '000'),
+    ('<div>\n```\n</div>\n1. a', 'hhhh'),
+    ('<div>\n\n```\nx\n```', 'h0fff'),
+    ('<pre>\n```\n\n```\n</pre>\n```\nx', 'hhhhhff'),
+    ('<!-- x -->\n```\nx\n```', 'hfff'),
+    ('<!--\n```\n-->\n```\nx', 'hhhff'),
+    ('text\n<a>\n```\nx', '00ff'),
+    ('<a>\n```\nx', 'hhh'),
+    ('> <div>\n> ```\n```\nx', 'hhff'),
+    ('- <div>\n  ```\n```\nx', 'hhff'),
+    ('<?\n```\n?>\n```', 'hhhf'),
+    ('<![CDATA[\n```\n]]>\n~~~', 'hhhf'),
+    ('<!X\n```\n>\n```', 'hhhf'),
+    ('<ſcript>\n```\nx', '0ff'),
+    ('<SCRIPT>\n```\n</script>\n```', 'hhhf'),
+    ('x\n<div>\n```\nx', '0hhh'),
+    ('<x-y z=1/>\n```', 'hh'),
+    ('<a b=`c`>\n```\nx', '0ff'),
+    ('    <div>\n```\nx', '0ff'),
+    ('- a\n<div>\n  ```', '0hh'),
+    ('- a\n<a>\n  ```', '00f'),
+    ('<pre>x</pre>\n```\nx', 'hff'),
+    ('<div>```\nx\n```', 'hhh'),
+    ('< div>\n```\nx', '0ff'),
+    ('<a\tb>\n```', 'hh'),
+    ('<p/>\n```\n\n```\nx', 'hh0ff'),
+    ('<a> x\n```\nx', '0ff'),
+    ('<p/> x\n```', 'hh'),
+    ('x\n<p/>\n```', '0hh'),
 )
 HTML_VALID = "1. Veredito: READY\n2. nenhum\n<div>\n```\n</div>\n\n3. nenhum\n4. Testes\n"
 CONF_HTML_VALID = "1. Parte A: nenhum\n<div>\n```\n</div>\n\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Testes\n"
+HIDDEN = "<!--\n1. Veredito: READY\n2. nenhum\n3. nenhum\n4. Testes\n-->\n"
+CONF_HIDDEN = "<!--\n" + IC + "-->\n"
+IN_DIV = "<div>\n1. Veredito: READY\n2. nenhum\n3. nenhum\n4. Testes\n"
+HEADED_INDENTED = "# 1. Veredito: READY\n   # 2. Achados\n   # 3. nenhum\n   # 4. Testes\n"
+WIDE_ITEM = "1.   Veredito: READY\n   2. nenhum\n   3. nenhum\n   4. Testes\n"
+check("items written only in an HTML comment, which is not shown, or inside an HTML block, which is raw HTML and not"
+      " markdown, are not items, in a complete review and in a conference; a heading item 1 holds no list, so headings"
+      " indented by three after it are items, and a list item 1 with three blanks after its point holds a list only from"
+      " its own content column (#5702 N2 and N3 of GPT-6.1 Terra)",
+      ([review.full_check(x + CLOSE_R)[0] for x in (HIDDEN, IN_DIV, HEADED_INDENTED, WIDE_ITEM, HIDDEN + HTML_VALID)],
+       [review.conf_check(f"{first}\n{x}{CLOSE_C}", first)[0] for x in (CONF_HIDDEN, CONF_HIDDEN + IC)]),
+      (["items", "items", "ok", "ok", "ok"], ["items", "ok"]))
 check("a fence inside an HTML block, of each of the seven types, is part of the block, not a fence, and a blank line, the"
       " end of the block's container or the line with its end closes it: each case gives the lines commonmark.js 0.31.2"
       " puts in a fenced block, and a review with three backticks inside a <div> before its later items is in form, in a"
       " complete review and in a conference (#5701 N7 of GPT-6.1 Terra)",
-      (["".join("1" if x else "0" for x in review.in_fenced_code(d.split("\n"))) for d, _ in CM_HTML_CASES],
+      (["".join(k or "0" for k in review.cm_blocks(d.split("\n"))) for d, _ in CM_HTML_CASES],
        review.full_check(HTML_VALID + CLOSE_R)[0], review.conf_check(f"{first}\n{CONF_HTML_VALID}{CLOSE_C}", first)[0]),
       ([b for _, b in CM_HTML_CASES], "ok", "ok"))
 # Texts as long as a reply may be, each with a line or lines that made the reading take time growing with the square of
@@ -1577,7 +1589,7 @@ SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, 
 try:
     slow = subprocess.run([sys.executable, "-I", "-c", "import json, sys, time; sys.path.insert(0, sys.argv[1]); import review\n"
                            "for rows in json.loads(sys.stdin.read()).values():\n"
-                           "    t = time.monotonic(); review.in_fenced_code(rows); print(round(time.monotonic() - t, 1))",
+                           "    t = time.monotonic(); review.cm_blocks(rows); print(round(time.monotonic() - t, 1))",
                            os.path.dirname(os.path.abspath(review.__file__))], input=json.dumps(SLOW), capture_output=True,
                           text=True, timeout=120)
     slow = (slow.returncode, len(slow.stdout.split()), all(float(x) < 10 for x in slow.stdout.split()))
@@ -3432,30 +3444,42 @@ check("a signal before the call is sent stops it before it is sent, and one whil
        ("KeyboardInterrupt", [], ["interrupted"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None),
        ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply (a failure)"], [False], True, None),
        ("KeyboardInterrupt", [], ["Transient: HTTP 503: no"], [False], True, None)])
-def own_handler():
-    """call_model with keep, a SIGUSR1 whose handler of the program's raises KeyboardInterrupt, sent right after the
-    attempt's record is made: what left the call, what keep had, how the attempt ended, and whether SIGUSR1's handler is
-    the program's still."""
+def own_handler(raised=KeyboardInterrupt, where="recorded"):
+    """call_model with keep, a SIGUSR1 whose handler of the program's raises raised (KeyboardInterrupt, or an ordinary
+    error), sent once where says: "recorded" (as the attempt's record is made, before it is stored), "streamed" (right
+    after the reply is read whole and given to done) or "keep" (first thing in keep): what left the call, what keep had,
+    how the attempt ended, and whether SIGUSR1's handler is the program's still."""
     url, _ = serve_many([TEXT_COST])
-    real_of, given, attempts, fired = review.attempt_of, [], [], []
-    def stop(signum, frame): raise KeyboardInterrupt("own handler")
-    def recorded(*a, **k):
-        out = real_of(*a, **k)
+    real_of, real_read, given, attempts, fired = review.attempt_of, review.read_stream, [], [], []
+    def stop(signum, frame): raise raised("own handler")
+    def fire():
         if not fired: fired.append(True); signal.raise_signal(signal.SIGUSR1)
-        return out
+    def recorded(*a, **k):
+        out = real_of(*a, **k); fire(); return out
+    def streamed(*a, **k):
+        out = real_read(*a, **k); fire(); return out
+    def keep(r):
+        if where == "keep": fire()
+        given.append(r["text"])
     old = signal.signal(signal.SIGUSR1, stop)
-    review.attempt_of = recorded
+    if where == "recorded": review.attempt_of = recorded
+    if where == "streamed": review.read_stream = streamed
     try:
-        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=lambda r: given.append(r["text"])); out = "returned"
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep); out = "returned"
         except BaseException as e: out = type(e).__name__
         same = signal.getsignal(signal.SIGUSR1) is stop
     finally:
-        review.attempt_of = real_of
+        review.attempt_of, review.read_stream = real_of, real_read
         signal.signal(signal.SIGUSR1, old)
     return out, given, [a["outcome"] for a in attempts], same
 check("an interruption that a handler of the program's raises for another signal (SIGUSR1), once the reply is read"
-      " whole, leaves the reply recorded and kept, and the handler as it was (#5700 A24 of GPT-6.1 Terra)",
-      own_handler(), ("KeyboardInterrupt", ["hi"], ["reply"], True))
+      " whole, leaves the reply recorded and kept, and the handler as it was (#5700 A24 of GPT-6.1 Terra); an ordinary"
+      " error that the handler raises (RuntimeError) once the reply is read whole, as the record is made or right after"
+      " the reply is read, leaves the reply kept and the record saying the error, and in keep, the reply kept and"
+      " recorded; the error goes on (#5702 N1 of GPT-6.1 Terra)",
+      [own_handler()] + [own_handler(RuntimeError, w) for w in ("recorded", "streamed", "keep")],
+      [("KeyboardInterrupt", ["hi"], ["reply"], True), ("RuntimeError", ["hi"], ["RuntimeError: own handler"], True),
+       ("RuntimeError", ["hi"], ["RuntimeError: own handler"], True), ("RuntimeError", ["hi"], ["reply"], True)])
 def said_once():
     """call_model whose child's end within the call failed once ("a failure"), its write in the record interrupted as
     it returns, once: what left the call and how the attempt ended."""
@@ -3480,6 +3504,22 @@ def said_once():
 check("the failures to end the child within the call, their write in the record interrupted once it was done, are said"
       " once (#5700: written again on the way out of an interruption)", said_once(),
       ("KeyboardInterrupt", ["reply (a failure)"], True))
+def ending_like_error():
+    """call_model whose attempt fails, as its child's end within the call failed once ("a failure"), with an error whose
+    message already ends as that failure is said: what left the call and how the attempt ended."""
+    real_open, attempts = review.open_reply, []
+    def opened(*a, **k):
+        k["ending_failures"].append("a failure"); raise review.Permanent("boom (a failure)")
+    review.open_reply = opened
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url="http://127.0.0.1:9/", proxies={}); out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally:
+        review.open_reply = real_open
+    return out, [a["outcome"] for a in attempts]
+check("the failure to end the child within the call is said in the record also when the attempt's error already ends"
+      " as that failure is said: whether it was said is known by the outcome written, not by its words (#5702 N5 of"
+      " GPT-6.1 Terra)", ending_like_error(), ("Stopped", ["Permanent: boom (a failure) (a failure)"]))
 def held_and_unended():
     """call_model whose keep gets a real SIGINT and whose child cannot be ended: what left the call, what keep had, the
     record's unended and whether the child was still running when the call left."""
@@ -5593,13 +5633,14 @@ check("a child the turn cannot end, tried twice with two different failures, sto
 class InterruptingStr(OSError):
     """An error whose own message, when written, raises an interruption."""
     def __str__(self): raise KeyboardInterrupt
-def turn_unexpected(raising, fail_end):
+def turn_unexpected(raising, fail_end, given=None):
     """A turn whose one attempt reads its reply whole and then fails with raising, an ordinary error the attempt does not
     expect; when fail_end, its child then cannot be ended (OSError("first"), then PermissionError("again")): what the
     turn raised, the error it carries as its context, the outcomes recorded, the failures the record lists and the
-    costs recorded."""
+    costs recorded. With given, a list, the call has a keep that puts in it the text of each reply it gets."""
     url, _ = serve_many([TEXT_COST])
     real_end, real_model, before, attempts, armed = review.end_child, review.parse_stream, len(children), [], [False]
+    keep = None if given is None else (lambda r: given.append(r["text"]))
     errors, calls = [OSError("first"), PermissionError("again")], []
     def failing(proc):
         if not (armed[0] and fail_end): return real_end(proc)
@@ -5610,28 +5651,46 @@ def turn_unexpected(raising, fail_end):
         finally: armed[0] = True
         raise raising
     review.end_child, review.parse_stream = failing, read
-    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out, context = "reply", None
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep); out, context = "reply", None
     except BaseException as e: out, context = f"{type(e).__name__}: {got_or_raised(lambda: str(e))}", (e.__context__ is raising) if e is not raising else "itself"
     finally: review.end_child, review.parse_stream = real_end, real_model
     for proc in children[before:]: real_end(proc)
     return out, context, [a["outcome"] for a in attempts], [a.get("unended") for a in attempts], [a["cost"] for a in attempts]
-check("an ordinary error that the attempt does not expect is raised as it was, the attempt's record saying it, its cost"
-      " unknown, also one whose __notes__ raises; when the attempt's child then cannot be ended, the turn stops with"
+check("an ordinary error that the attempt does not expect, once its reply was read whole, is raised as it was, the"
+      " attempt's record saying it, with the cost the reply said (#5702 N1 of GPT-6.1 Terra), also one whose __notes__"
+      " raises; when the attempt's child then cannot be ended, the turn stops with"
       " ChildLeft, which says each failure after that error and carries it as its context, and the record lists the"
       " failures (#5645 LEVE 2 and N4 of GPT-6.1 Terra); an interruption that comes while the error is being recorded"
       " leaves as the interruption, never as ChildLeft, also when the child cannot be ended (#5645 N5 of GPT-6.1 Terra),"
-      " and the record still lists the failures of the child left running (#5700 A11 of GPT-6.1 Terra)",
+      " the record saying the reply read whole, and still listing the failures of the child left running (#5700 A11 of"
+      " GPT-6.1 Terra)",
       [turn_unexpected(OSError("poll failed"), False), turn_unexpected(OSError("poll failed"), True),
        turn_unexpected(NotesRaise("poll failed"), True), turn_unexpected(InterruptingStr(), True),
        turn_unexpected(InterruptingStr(), False)],
-      [("OSError: poll failed", "itself", ["OSError: poll failed"], [None], [None]),
+      [("OSError: poll failed", "itself", ["OSError: poll failed"], [None], [0.25]),
        ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after OSError:"
-        " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [None]),
+        " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [0.25]),
        ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after"
         " NotesRaise: poll failed", True, ["NotesRaise: poll failed"], [["OSError: first", "PermissionError: again"]],
-        [None]),
-       ("KeyboardInterrupt: ", True, ["interrupted"], [["OSError: first", "PermissionError: again"]], [None]),
-       ("KeyboardInterrupt: ", True, ["interrupted"], [None], [None])])
+        [0.25]),
+       ("KeyboardInterrupt: ", True, ["reply"], [["OSError: first", "PermissionError: again"]], [0.25]),
+       ("KeyboardInterrupt: ", True, ["reply"], [None], [0.25])])
+kept_error, kept_interrupted = [], []
+def keep_fails():
+    """call_model whose keep raises its own error each time (ValueError, with the number of the call): what left the
+    call, how many times keep was called and how the attempt ended."""
+    url, _ = serve_many([TEXT_COST])
+    calls, attempts = [], []
+    def keep(r): calls.append(r["text"]); raise ValueError(f"keep {len(calls)}")
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep); out = "returned"
+    except BaseException as e: out = f"{type(e).__name__}: {e}"
+    return out, len(calls), [a["outcome"] for a in attempts]
+check("the reply read whole is handed to keep before an ordinary error that came after it is written in the record, so"
+      " it is kept also when writing the error interrupts; an error of keep itself is raised as it was, the first one,"
+      " keep given the reply once more and the record as it is (#5702 N1 of GPT-6.1 Terra)",
+      (turn_unexpected(OSError("poll failed"), False, kept_error)[2], kept_error,
+       turn_unexpected(InterruptingStr(), False, kept_interrupted)[2], kept_interrupted, keep_fails()),
+      (["OSError: poll failed"], ["hi"], ["reply"], ["hi"], ("ValueError: keep 1", 2, ["reply"])))
 class SysWithoutException:
     """The sys module as Python 3.10 has it: without sys.exception, which came in 3.11."""
     def __getattr__(self, name):
@@ -5647,7 +5706,7 @@ check("on Python 3.10, which has no sys.exception, a turn whose child cannot be 
       " (#5649 LEVE of GPT-6.1 Terra)",
       on_python_310(lambda: turn_unexpected(OSError("poll failed"), True)),
       ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after OSError:"
-       " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [None]))
+       " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [0.25]))
 HUGE = b"1e9999999999999999999"
 def said_or_error(text):
     """said_value of the JSON number text as exact_float reads it, or the type of what it raised."""
@@ -6590,6 +6649,12 @@ check("a run asks again for a reply that only quotes the items in a block of cod
        "a complete review that counted ends in READY or CHANGES, in form"))
 list_quote, list_valid = loop([said(LIST_QUOTED + CLOSE_R), said(FULL_DONE)]), loop([said(LIST_VALID + CLOSE_R)])
 html_valid = loop([said(HTML_VALID + CLOSE_R)])
+hidden = loop([said(HIDDEN + CLOSE_R), said(FULL_DONE)])
+check("a run asks again for a reply whose items are only in an HTML comment, and a review block refuses it (#5702 N2 of"
+      " GPT-6.1 Terra)",
+      (hidden[0]["ended"], hidden[0]["nudges"], hidden[0]["answer"], hidden[0]["asked"],
+       refused_by(lambda: review.review_block("completa", H40, HIDDEN + CLOSE_R, 5702))),
+      ("natural", 1, FULL_DONE, [HIDDEN + CLOSE_R], "a complete review that counted ends in READY or CHANGES, in form"))
 check("a run asks again for a reply that only quotes the items in a block of code opened in a list item, and keeps one"
       " with a block of code in a list item, code within a line or three backticks inside an HTML block before its later"
       " items; a review block takes those and refuses the first (#5701 A2, N2, N3 and N7 of GPT-6.1 Terra, N1 of Gemini 4"

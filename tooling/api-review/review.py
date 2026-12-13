@@ -940,8 +940,10 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
 # its title, after any blanks, * and _. The blanks, the number and the title.
 ITEM = re.compile(r"( {0,3})(?:#{1,6}[ \t]*)?(?:\*\*|__)?([1-4])\.(?![0-9])[ \t*_]*(.*)")
 # A line inside a fenced block of code is not an item (#5701 MÉDIO of GPT-6.1 Terra: the form of the request quoted in
-# a block was taken for the items). Which lines are in one is read as CommonMark 0.31.2 reads it (in_fenced_code), with
-# the block quotes, list items, paragraphs and HTML blocks around the fences: a fence opened in a list item ("- ```")
+# a block was taken for the items), nor is a line inside an HTML block, which is raw HTML, not markdown, and an HTML
+# comment is not shown at all (#5702 N2 of GPT-6.1 Terra: items written only in a comment were taken for the review).
+# Which lines are in one is read as CommonMark 0.31.2 reads it (cm_blocks), with the block quotes, list items,
+# paragraphs and HTML blocks around the fences: a fence opened in a list item ("- ```")
 # closes at a fence indented as the item's text, a line that ends the item ends the block too (#5701 A2 and N2 of
 # GPT-6.1 Terra), three backticks or more with another backtick after them on the line do not open a block (#5701 N3 and
 # N6 of GPT-6.1 Terra, N1 of Gemini 4 Neon), and a fence inside an HTML block is part of that block, not a fence (#5701
@@ -979,7 +981,7 @@ CM_QUOTED = ("q",)   # a block quote on the stack of containers
 
 
 class CmLine:
-    """A line of in_fenced_code: its text, each tab moved to the next multiple of four, where only blanks are left in it
+    """A line of cm_blocks: its text, each tab moved to the next multiple of four, where only blanks are left in it
     (end), and, for each of - * and _, found once when first asked, where only it and blanks are left and where the
     third last of it stands (breaks)."""
     __slots__ = ("text", "end", "breaks")
@@ -1053,9 +1055,9 @@ def cm_starts(ln, p):
                 or cm_item(ln, p, False) or cm_html(ln, p, True))
 
 
-def in_fenced_code(rows):
-    """For each row, whether it is part of a fenced block of code (its fences included), as CommonMark 0.31.2 reads the
-    block structure: block quotes, list items (with the content column of each, the blank line that ends an item that
+def cm_blocks(rows):
+    """For each row, "f" when it is part of a fenced block of code (its fences included), "h" when it is part of an HTML
+    block, and "" otherwise, as CommonMark 0.31.2 reads the block structure: block quotes, list items (with the content column of each, the blank line that ends an item that
     began empty, and lazy continuation lines), paragraphs, indented code, ATX and setext headings, thematic breaks, HTML
     blocks of the seven types and fences; a tab moves to the next multiple of four. A fence closes at a fence of its own
     character, at least as long, with only blanks after it, within the containers it opened in, or where a line ends one
@@ -1091,16 +1093,16 @@ def in_fenced_code(rows):
             if i >= leaf[-1] and leaf[0] == "f":
                 m = CM_CLOSE.match(t, p)
                 if m and m.group(1)[0] == leaf[1] and len(m.group(1)) >= leaf[2]: leaf = None
-                out.append(True)
+                out.append("f")
                 continue
             if i >= leaf[-1] and not (p >= ln.end and leaf[1] >= 6):   # a blank line ends an HTML block of type 6 or 7
                 if leaf[1] <= 5 and CM_HTML_CLOSE[leaf[1]].search(t, p): leaf = None
-                out.append(False)
+                out.append("h")
                 continue
             leaf = None   # a line that ends a container the block opened in ends the block
         if i < len(stack):
             if para and p < ln.end and not cm_starts(ln, p):
-                out.append(False)   # the lazy continuation of the paragraph
+                out.append("")   # the lazy continuation of the paragraph
                 continue
             del stack[i:]
             del stops[bisect.bisect_left(stops, i):]
@@ -1130,7 +1132,7 @@ def in_fenced_code(rows):
             para = False
         elif not indented:
             para = True   # a paragraph, or its continuation; indented code leaves para as it was (it interrupts none)
-        out.append(bool(mark))
+        out.append("f" if mark else "h" if kind else "")
     return out
 # The name each item's title is, as the request names the item (casefolded), followed only by blanks and then a mark
 # (:, ., a dash, a parenthesis, * _ or `) or the end of the line; None, a title read otherwise. The request writes
@@ -1271,22 +1273,27 @@ def lines_of(text):
     return (t[:-1] if t.endswith("\n") else t).split("\n")
 
 
-def has_items(rows, conference, code):
+def has_items(rows, conference, raw):
     """Whether rows hold the items 1 to 4 that the request asks the answer to write, in order, with any lines between
     them, each a line of ITEM whose title is that of the item (item_titled, for a conference or a complete review). A
     line with as many blanks before it as the column where the text of item 1 starts, or more, is of a list inside an
     item, as markdown reads it, and is not taken for an item (#5698 A1 of GPT-6.1 Terra: a list in Part A, indented by
-    three, was taken for the items), nor is a line in a fenced block of code (code, one flag a row, from in_fenced_code
-    on the whole answer; #5701 MÉDIO, A2, N2 and N3 of GPT-6.1 Terra, N1 of Gemini 4 Neon). Of the 403 complete reviews
+    three, was taken for the items); that column is the content column of item 1 when it is a list item (its mark and
+    one to four blanks, or one when five or more or none follow), and there is none when item 1 is a heading or in
+    bold, which holds no list (#5702 N3 of GPT-6.1 Terra: headings indented by three after "# 1. Veredito" were refused). Nor
+    is a line in a fenced block of code or in an HTML block (raw, one flag a row, from cm_blocks on the whole answer;
+    #5701 MÉDIO, A2, N2 and N3 of GPT-6.1 Terra, N1 of Gemini 4 Neon; #5702 N2 of GPT-6.1 Terra). Of the 403 complete reviews
     and 536 conferences received until 12/12/2026, none has another form under this reading than under the one it
     replaced."""
     want, column = 0, None
-    for row, coded in zip(rows, code):
-        if coded: continue
+    for row, html_or_code in zip(rows, raw):
+        if html_or_code: continue
         m = ITEM.match(row)
         if not m or (column is not None and len(m.group(1)) >= column): continue
         if int(m.group(2)) != want + 1 or not item_titled(m.group(3).lstrip("*_` "), conference, want): continue
-        if want == 0: column = len(m.group(1)) + 3   # "1. ": the text of item 1 starts after its number, point and blank
+        if want == 0:   # the content column of item 1 when it is a list item (cm_item), none for a heading or bold
+            started = cm_item(CmLine(row), 0, False)
+            column = started[0] if started else None
         want += 1
         if want == 4: return True
     return False
@@ -1304,7 +1311,7 @@ def conf_check(text, first):
     nums = [int(x.group(1)) for x in m[1:]]
     if (m[0].group(1) == "READY") != (sum(nums) == 0): return "incoherent", nums
     if rows[0] != first: return "first-line", nums
-    return ("ok" if has_items(rows[1:-5], True, in_fenced_code(rows)[1:-5]) else "items"), nums
+    return ("ok" if has_items(rows[1:-5], True, [k != "" for k in cm_blocks(rows)][1:-5]) else "items"), nums
 
 
 def full_check(text):
@@ -1318,7 +1325,7 @@ def full_check(text):
     if not all(m): return "bad", None, None
     v, a = m[0].group(1), int(m[1].group(1))
     if (v == "CHANGES") != (a >= 1): return "incoherent", v, a
-    return ("ok" if has_items(lines[:-3], False, in_fenced_code(lines)[:-3]) else "items"), v, a
+    return ("ok" if has_items(lines[:-3], False, [k != "" for k in cm_blocks(lines)][:-3]) else "items"), v, a
 
 
 def again(fmt, first):
@@ -2701,7 +2708,8 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     ended with, so the first failure to kill the child is kept with the last (#5624 A4 of GPT-6.1 Terra), and the error
     keeps its call ID, its cost and its tokens. The child is then ended by the turn, tried twice: one that still cannot
     be ended stops the turn (ChildLeft, child_left), once the attempt is in the record, also on the way out of an
-    ordinary error that the attempt did not expect, which the record then says, its cost unknown, and which ChildLeft
+    ordinary error that the attempt did not expect, which the record then says, its cost unknown unless the reply was
+    read whole (then it is handed to keep too), and which ChildLeft
     carries as its context (#5645 LEVE 2 of GPT-6.1 Terra), with how the attempt ended and each different failure of the
     two tries, so the first is never hidden by the last, the last its cause; the attempt's record keeps how it ended and
     lists those failures (unended) (#5636 LEVE 1, A1 and N10 of GPT-6.1 Terra): no other attempt is sent while it may
@@ -2730,6 +2738,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         r = error = None
         own = []   # the attempt's child, given by open_call as soon as it starts (#5610 A2)
         ending = []   # each failure to end that child within the call, as text (open_call)
+        said_as = [None]   # the outcome of the record once it says those failures (say_ending)
         escaping, added = None, False   # an ordinary error the attempt did not expect, on its way out (#5645 LEVE 2)
         read = False   # the attempt is in the record as a reply, which keep has had or is having
         got = []   # the reply, as soon as read_stream has read it whole (done), so it is kept on every way out
@@ -2752,9 +2761,20 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         except Exception as e:
             # an ordinary error that the attempt did not expect leaves it with its record saying the error (told, so an
             # error whose message cannot be written is said by its type), its cost unknown, and is raised as it was, or,
-            # when the child cannot be ended, as the context of ChildLeft below (#5645 LEVE 2 of GPT-6.1 Terra)
+            # when the child cannot be ended, as the context of ChildLeft below (#5645 LEVE 2 of GPT-6.1 Terra). When it
+            # comes once the reply was read whole (got), as a handler of a signal may raise one, the record says the
+            # error with the cost and the rest the reply says, and the reply is handed to keep first, so what the
+            # reviewer sent is never lost, also when writing the error is interrupted (#5702 N1 of GPT-6.1 Terra); an
+            # error of keep itself, there, is passed over, since the first error goes on, and an error of keep leaves
+            # the record as it is.
             escaping = e
-            if added and not read: attempts[-1]["outcome"] = safe_text(told(e))   # an error of keep leaves the record as it is
+            if added and not read and got:   # first the record of the reply read whole, and the reply kept
+                try: attempts[-1] = attempt_of(got[0], None, price)
+                except Exception: pass
+            if got and keep is not None:
+                try: keep(got[0])
+                except Exception: pass
+            if added and not read: attempts[-1] = dict(attempts[-1], outcome=safe_text(told(e)))
             raise
         except BaseException:
             # an interruption, whatever signal or handler raised it: once the attempt ended (its reply read whole, got,
@@ -2773,9 +2793,12 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # ends it (#5700 A3 and A13); Python enters a finally with no check for a signal before its first step
             def say_ending():
                 # the failures to end the child within the call go into the record after how the attempt ended, each
-                # once, and the record is not changed again once it says them
-                tail = "".join(f" ({said})" for said in ending)
-                if not attempts[-1]["outcome"].endswith(tail): attempts[-1]["outcome"] += tail
+                # once, and the record is not changed again once it says them: whether it says them is known by the
+                # outcome written, never by its words, which may end as a failure does (#5702 N5 of GPT-6.1 Terra); the
+                # outcome is written in one step, so an interruption leaves it written or not
+                if not ending or attempts[-1]["outcome"] is said_as[0]: return
+                said_as[0] = attempts[-1]["outcome"] + "".join(f" ({said})" for said in ending)
+                attempts[-1]["outcome"] = said_as[0]
             try:
                 if added: say_ending()
             except BaseException:

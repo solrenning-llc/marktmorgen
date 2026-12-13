@@ -2941,8 +2941,8 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
 
     Tried again, after the next wait of WAITS: an empty reply, and an attempt that failed with an error that the same
     call might not repeat (Transient, or a call past its end). The turn stops (Stopped) on an error that the same call
-    would only repeat (Permanent), on an empty reply that ended for length, on the third empty reply, and once WAITS is
-    spent."""
+    would only repeat (Permanent), on an empty reply that ended for length or that the provider stopped (its
+    finish_reason not in ENDS: content_filter, error), on the third empty reply, and once WAITS is spent."""
     empties, last = 0, None
     for n in range(len(WAITS) + 1):
         if n: sleep(WAITS[n - 1])
@@ -3007,6 +3007,8 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         if error is None and outcome == "reply": return r
         if error is None:
             if r["finish"] == "length": raise Stopped("an empty reply that ended for length")
+            if r["finish"] not in ENDS:   # the provider stopped it: asked again, it would only stop it again (#5716 A2)
+                raise Stopped(safe_text(f"an empty reply the provider stopped (finish_reason {r['finish']})"))
             empties += 1
             if empties > MAX_EMPTY: raise Stopped(safe_text(f"three empty replies (finish={r['finish']})"))
         last = outcome

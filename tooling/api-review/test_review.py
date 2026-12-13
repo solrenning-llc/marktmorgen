@@ -3404,6 +3404,13 @@ check("a third empty reply stops the turn", turn([EMPTY_COST] * 3),
       (("Stopped", "three empty replies (finish=stop)"), [("empty", None, "g2", 0.01, 0.01)] * 3, [15, 45], True))
 check("an empty reply that ended for length stops the turn: the same request would only repeat it", turn([EMPTY_LENGTH]),
       (("Stopped", "an empty reply that ended for length"), [("empty", None, "g2", 0.01, 0.01)], [], True))
+EMPTY_STOPPED = {why: sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":0},"cost":0.01},"choices":[{"delta":{},"finish_reason":"' + why.encode() + b'"}]}\n\ndata: [DONE]\n\n')
+                 for why in ("content_filter", "error")}
+check("an empty reply that the provider stopped (content_filter, error) stops the turn at once, never tried again: the"
+      " provider would only stop it again (#5716 A2 of GPT-6.1 Terra)",
+      [turn([EMPTY_STOPPED[why], TEXT_COST]) for why in ("content_filter", "error")],
+      [(("Stopped", f"an empty reply the provider stopped (finish_reason {why})"), [("empty", None, "g2", 0.01, 0.01)], [], True)
+       for why in ("content_filter", "error")])
 BAD_LAST_COST = sse_ok(b'data: {"id":"g4","usage":{"cost":0.01},"choices":[{"delta":{"content":"h"}}]}\n\n'
                        b'data: {"id":"g4","usage":{"cost":"lots"},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
 SALVAGED_BAD_COST = sse_ok(b'data: {"id":"g7","choices":[{"delta":{"content":5}}]}\n\n'
@@ -6485,7 +6492,7 @@ stopped_by = {why: loop(replies) for why, replies in (
     ("filtered in form", [said(FULL_DONE, finish="content_filter"), said(FULL_DONE)]),
     ("filtered out of form", [said(FILTERED, finish="content_filter"), said(FULL_DONE)]),
     ("error with tool calls", [said(calls=[READ_A], finish="error"), said(FULL_DONE)]),
-    ("filtered, empty", [said(calls=[READ_A], finish="content_filter"), said(FULL_DONE)]))}
+    ("filtered with tool calls", [said(calls=[READ_A], finish="content_filter"), said(FULL_DONE)]))}
 check("a reply the provider stopped (content_filter, error) stops the run: it is not taken as an answer that ends the run"
       " on its own, nor asked for again, and none of its tool calls is answered; its text is the run's answer when not"
       " blank, and the reason says the provider stopped it (#5716 A2 of GPT-6.1 Terra)",
@@ -6494,7 +6501,7 @@ check("a reply the provider stopped (content_filter, error) stops the run: it is
       {"filtered in form": ("stopped", FULL_DONE, 0, 1, ["user", "assistant"], True),
        "filtered out of form": ("stopped", FILTERED, 0, 1, ["user", "assistant"], True),
        "error with tool calls": ("stopped", "", 0, 1, ["user", "assistant"], True),
-       "filtered, empty": ("stopped", "", 0, 1, ["user", "assistant"], True)})
+       "filtered with tool calls": ("stopped", "", 0, 1, ["user", "assistant"], True)})
 ends_kept = [loop(replies)[0]["ended"] for replies in ([said(FULL_DONE, finish=None)], [said(calls=[READ_A], finish="tool_calls"), said(FULL_DONE)],
                                                          [said(FULL_DONE, finish="stop")])]
 check("a reply that ended with no finish_reason, for its tool calls or on its own goes on as before",
@@ -6734,6 +6741,26 @@ check("from the reply as the API sends it: tool calls with no id get call_<turn>
       [(["call_1_0_1", "call_1_1_1"], ["call_1_0_1", "call_1_1_1"], ["reply", "reply"]),
        (["a", "call_1_1_1"], ["a", "call_1_1_1"], ["reply", "reply"]),
        ([], [], ['Transient: a piece of the tool call "a" comes under an index other than the one it began with', "reply"])])
+def wired_empty(finish):
+    """run_turns with call_model itself, on a local server whose first reply is empty, ended with finish, and whose
+    second is an answer in form: how the run ended, its answer and why, how each attempt ended and how many requests the
+    server took."""
+    usage = {"prompt_tokens": 10, "completion_tokens": 10, "cost": 0.0001}
+    empty = ev(id="g1", choices=[{"delta": {}, "finish_reason": finish}], usage=dict(usage, completion_tokens=0)) + DONE
+    answer = ev(id="g2", choices=[{"delta": {"content": FULL_DONE}, "finish_reason": "stop"}], usage=usage) + DONE
+    url, got = serve_many([sse_ok(empty), sse_ok(answer)])
+    messages, attempts = [], []
+    def call(next_body, attempts_, price):
+        return review.call_model(next_body, attempts_, price, sleep=lambda s: None, url=url, proxies={})
+    r = review.run_turns("the request", review.Tools(LOOP), False, "m", KEPT, "high", 100, 20.0, 45, DEAR, PRICE,
+                         review.limit_notice(NOTICES, False), messages, attempts, call=call, kept={})
+    time_.sleep(0.2)   # a request the server took after the run would show here
+    return r["ended"], r["answer"], r["why"], [a["outcome"] for a in attempts], len(got)
+check("from the reply as the API sends it: an empty reply that the provider stopped (content_filter, error) stops the run"
+      " with no second request, while an empty reply that ended on its own is still asked for again (#5716 A2 of GPT-6.1"
+      " Terra)", [wired_empty(why) for why in ("content_filter", "error", "stop")],
+      [("stopped", "", f"Stopped: an empty reply the provider stopped (finish_reason {why})", ["empty"], 1) for why in ("content_filter", "error")]
+      + [("natural", FULL_DONE, None, ["empty", "reply"], 2)])
 WHY = [{"type": "reasoning.text", "text": "why"}]
 kept_why = loop([said("thinking", reasoning=WHY), said(FULL_DONE, reasoning=WHY)])
 check("a reply asked for again and the answer go into messages with their reasoning blocks too, for the record"

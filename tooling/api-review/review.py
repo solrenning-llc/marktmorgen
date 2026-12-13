@@ -25,7 +25,7 @@ answer, with the read tools, the sending of the limit notice and the answer aske
 run and the command line come in the next PRs, in this same file. README.md lists what these parts guarantee and
 what they do not.
 """
-import codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
@@ -941,112 +941,194 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
 ITEM = re.compile(r"( {0,3})(?:#{1,6}[ \t]*)?(?:\*\*|__)?([1-4])\.(?![0-9])[ \t*_]*(.*)")
 # A line inside a fenced block of code is not an item (#5701 MÉDIO of GPT-6.1 Terra: the form of the request quoted in
 # a block was taken for the items). Which lines are in one is read as CommonMark 0.31.2 reads it (in_fenced_code), with
-# the block quotes, list items and paragraphs around the fences: a fence opened in a list item ("- ```") closes at a
-# fence indented as the item's text, a line that ends the item ends the block too (#5701 A2 and N2 of GPT-6.1 Terra),
-# and three backticks with another backtick after them on the line are code within a line, not a fence (#5701 N3 of
-# GPT-6.1 Terra and N1 of Gemini 4 Neon). The patterns, each on what is left of a line once its containers are read:
+# the block quotes, list items, paragraphs and HTML blocks around the fences: a fence opened in a list item ("- ```")
+# closes at a fence indented as the item's text, a line that ends the item ends the block too (#5701 A2 and N2 of
+# GPT-6.1 Terra), three backticks or more with another backtick after them on the line do not open a block (#5701 N3 and
+# N6 of GPT-6.1 Terra, N1 of Gemini 4 Neon), and a fence inside an HTML block is part of that block, not a fence (#5701
+# N7 of GPT-6.1 Terra). A line is read by positions in it, never by copies of what is left of it, and what a line needs
+# of its own end is found once, so the reading takes time in proportion to the text (#5701 N5 of GPT-6.1 Terra: a line
+# of almost two million ">" took 104 seconds). The patterns, each matched where the containers of a line end:
 CM_QUOTE = re.compile(r" {0,3}> ?")   # the mark of a block quote, and the one blank after it
 CM_LIST = re.compile(r"( {0,3})([-+*]|([0-9]{1,9})[.)])(?= |$)")   # the mark of a list item, and an ordered one's number
-CM_BREAK = re.compile(r" {0,3}([-*_])(?:[ ]*\1){2,}[ ]*$")   # a thematic break, which is not a list item
 CM_HEADING = re.compile(r" {0,3}#{1,6}(?: |$)")   # an ATX heading
 CM_SETEXT = re.compile(r" {0,3}(?:=+|-+)[ ]*$")   # the line under a setext heading, after a paragraph
-CM_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")   # the fence that opens a block, and its info string
+CM_OPEN = re.compile(r" {0,3}(`{3,}|~{3,})")   # the fence that opens a block
 CM_CLOSE = re.compile(r" {0,3}(`{3,}|~{3,})[ ]*$")   # the fence that closes one
+# The start of an HTML block of each type, 1 to 7, and the end of one of types 1 to 5, on a line; types 6 and 7 end at a
+# blank line. These are the patterns of commonmark.js 0.31.2, with its \s (CM_WS) and its case-insensitive matching of
+# ASCII letters only.
+CM_WS = "[\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+CM_TAG = "[A-Za-z][A-Za-z0-9-]*"
+CM_ATTRIBUTE = (CM_WS + "+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:" + CM_WS + "*=" + CM_WS + "*(?:[^\"'=<>`\\x00-\\x20]+|'[^']*'|\"[^\"]*\"))?")
+CM_HTML_OPEN = (None,
+                re.compile(r"<(?:script|pre|textarea|style)(?:" + CM_WS + r"|>|\Z)", re.I | re.A),
+                re.compile(r"<!--"),
+                re.compile(r"<[?]"),
+                re.compile(r"<![A-Za-z]"),
+                re.compile(r"<!\[CDATA\["),
+                re.compile(r"<[/]?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|"
+                           r"details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+                           r"h[123456]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
+                           r"optgroup|option|p|param|section|search|summary|table|tbody|td|tfoot|th|thead|title|tr|"
+                           r"track|ul)(?:" + CM_WS + r"|[/]?[>]|\Z)", re.I | re.A),
+                re.compile("(?:<" + CM_TAG + "(?:" + CM_ATTRIBUTE + ")*" + CM_WS + "*/?>|</" + CM_TAG + CM_WS + "*[>])"
+                           + CM_WS + r"*\Z", re.I | re.A))
+CM_HTML_CLOSE = (None, re.compile(r"</(?:script|pre|textarea|style)>", re.I | re.A), re.compile(r"-->"),
+                 re.compile(r"\?>"), re.compile(r">"), re.compile(r"\]\]>"))
+CM_QUOTED = ("q",)   # a block quote on the stack of containers
 
 
-def cm_lead(text):
-    """The blanks at the start of text."""
-    return len(text) - len(text.lstrip(" "))
+class CmLine:
+    """A line of in_fenced_code: its text, each tab moved to the next multiple of four, where only blanks are left in it
+    (end), and, for each of - * and _, found once when first asked, where only it and blanks are left and where the
+    third last of it stands (breaks)."""
+    __slots__ = ("text", "end", "breaks")
+
+    def __init__(self, raw):
+        self.text = raw.expandtabs(4)
+        self.end = len(self.text.rstrip(" "))
+        self.breaks = {}
 
 
-def cm_fence(rest):
-    """The fence a line opens, or None: three backticks or tildes, or more, at most three blanks in; a backtick fence
-    whose info string holds a backtick is code within a line, not a fence."""
-    m = CM_OPEN.match(rest)
-    if not m or (m.group(1)[0] == "`" and "`" in m.group(2)): return None
+def cm_lead(ln, p, most):
+    """The blanks at position p of the line, counted up to most."""
+    n = 0
+    while n < most and ln.text.startswith(" ", p + n): n += 1
+    return n
+
+
+def cm_break(ln, p):
+    """Whether the line is a thematic break from p: at most three blanks, then three or more of one of - * and _, with
+    only blanks between and after them."""
+    t, q = ln.text, p + cm_lead(ln, p, 3)
+    if q >= len(t) or t[q] not in "-*_": return False
+    if t[q] not in ln.breaks:
+        last = t.rfind(t[q])
+        second = t.rfind(t[q], 0, last) if last > 0 else -1
+        ln.breaks[t[q]] = len(t.rstrip(t[q] + " ")), t.rfind(t[q], 0, second) if second > 0 else -1
+    only, third = ln.breaks[t[q]]
+    return only <= q <= third
+
+
+def cm_fence(ln, p):
+    """The fence the line opens at p, or None: three backticks or tildes, or more, at most three blanks in; three
+    backticks or more with another backtick after them on the line open no block."""
+    m = CM_OPEN.match(ln.text, p)
+    if not m or (m.group(1)[0] == "`" and ln.text.find("`", m.end()) >= 0): return None
     return m.group(1)
 
 
-def cm_item(rest, para):
-    """(content column, what is left of the line, whether the item began empty) for a line that starts a list item, or
-    None. With para, the line follows a paragraph at its own level, and only an item that can interrupt it starts: one
-    not empty, and an ordered one only from 1. Five blanks or more after the mark: the text starts one blank after it
-    (the rest is indented code)."""
-    if CM_BREAK.match(rest): return None
-    m = CM_LIST.match(rest)
+def cm_item(ln, p, para):
+    """(content column, the position its text starts at, whether the item began empty) for a line that starts a list
+    item at p, or None. With para, the line follows a paragraph at its own level, and only an item that can interrupt
+    it starts: one not empty, and an ordered one only from 1. Five blanks or more after the mark: the text starts one
+    blank after it (the rest is indented code)."""
+    if cm_break(ln, p): return None
+    m = CM_LIST.match(ln.text, p)
     if not m: return None
-    after = rest[m.end():]
-    empty = not after.strip(" ")
+    e = m.end()
+    empty = e >= ln.end
     if para and (empty or (m.group(3) is not None and int(m.group(3)) != 1)): return None
-    n = cm_lead(after)
-    if empty: return m.end() + 1, "", True
-    if n >= 5: return m.end() + 1, rest[m.end() + 1:], False
-    return m.end() + n, rest[m.end() + n:], False
+    if empty: return e - p + 1, len(ln.text), True
+    n = cm_lead(ln, e, 5)
+    if n >= 5: return e - p + 1, e + 1, False
+    return e - p + n, e + n, False
 
 
-def cm_starts(rest):
-    """Whether what is left of a line starts a block, so it is not the lazy continuation of a paragraph left open in a
-    container the line does not continue."""
-    if cm_lead(rest) >= 4: return False
-    return bool(CM_QUOTE.match(rest) or cm_fence(rest) or CM_HEADING.match(rest) or CM_BREAK.match(rest)
-                or cm_item(rest, False))
+def cm_html(ln, p, para):
+    """The type of the HTML block the line starts at p, 1 to 7, or 0. With para, the line follows a paragraph, which an
+    HTML block of type 7 does not interrupt."""
+    q = p + cm_lead(ln, p, 3)
+    if not ln.text.startswith("<", q): return 0
+    for kind in range(1, 7 if para else 8):
+        if CM_HTML_OPEN[kind].match(ln.text, q): return kind
+    return 0
+
+
+def cm_starts(ln, p):
+    """Whether the line starts a block at p, so it is not the lazy continuation of a paragraph left open in a container
+    the line does not continue."""
+    if ln.text.startswith("    ", p): return False
+    return bool(CM_QUOTE.match(ln.text, p) or cm_fence(ln, p) or CM_HEADING.match(ln.text, p) or cm_break(ln, p)
+                or cm_item(ln, p, False) or cm_html(ln, p, True))
 
 
 def in_fenced_code(rows):
     """For each row, whether it is part of a fenced block of code (its fences included), as CommonMark 0.31.2 reads the
     block structure: block quotes, list items (with the content column of each, the blank line that ends an item that
-    began empty, and lazy continuation lines), paragraphs, indented code, ATX and setext headings, thematic breaks and
-    fences; a tab moves to the next multiple of four. A fence closes at a fence of its own character, at least as long,
-    with only blanks after it, within the containers it opened in, or where a line ends one of them, or at the end. HTML
-    blocks are read as paragraphs. The tests hold it against the reference implementation (commonmark.js 0.31.2) on
-    cases of each kind; checked on 160,000 random texts of fences, quotes, lists, headings and breaks, with no
-    difference."""
-    out, stack, fence, para = [], [], None, False
+    began empty, and lazy continuation lines), paragraphs, indented code, ATX and setext headings, thematic breaks, HTML
+    blocks of the seven types and fences; a tab moves to the next multiple of four. A fence closes at a fence of its own
+    character, at least as long, with only blanks after it, within the containers it opened in, or where a line ends one
+    of them, or at the end. The containers are a stack, each block quote CM_QUOTED and each list item ["l", the blanks
+    of its content column, whether it began empty]; stops holds, in order, the place on it of each block quote and of an
+    item that began empty and has had no other line, where a blank line stops continuing them. The tests hold it against
+    the reference implementation (commonmark.js 0.31.2) on cases of each kind."""
+    out, stack, stops, leaf, para = [], [], [], None, False
+    # leaf: the fenced block open, ("f", its character, its length, how many containers it opened in), the HTML block
+    # open, ("h", its type, how many containers it opened in), or None
     for raw in rows:
-        rest, matched = raw.expandtabs(4), 0
-        for c in stack:   # the containers the line continues
-            if c[0] == "q":
-                m = CM_QUOTE.match(rest)
+        ln = CmLine(raw)
+        t, p, i = ln.text, 0, 0
+        while i < len(stack):   # the containers the line continues
+            c = stack[i]
+            if c is CM_QUOTED:
+                m = CM_QUOTE.match(t, p)
                 if not m: break
-                rest = rest[m.end():]
-            elif not rest.strip(" "):
-                if c[2]: break   # an item that began empty ends at its first blank line
-                rest = ""
-            elif cm_lead(rest) >= c[1]:
-                rest, c[2] = rest[c[1]:], False
+                p = m.end()
+            elif p >= ln.end:   # a blank rest continues every list item up to the next stop, and stops there
+                j = bisect.bisect_left(stops, i)
+                i = stops[j] if j < len(stops) else len(stack)
+                break
+            elif t.startswith(c[1], p):
+                p += len(c[1])
+                if c[2]:   # it began empty, and now has a line
+                    c[2] = False
+                    del stops[bisect.bisect_left(stops, i)]
             else:
                 break
-            matched += 1
-        if fence is not None:
-            if matched >= fence[2]:
-                m = CM_CLOSE.match(rest)
-                if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]: fence = None
+            i += 1
+        if leaf is not None:
+            if i >= leaf[-1] and leaf[0] == "f":
+                m = CM_CLOSE.match(t, p)
+                if m and m.group(1)[0] == leaf[1] and len(m.group(1)) >= leaf[2]: leaf = None
                 out.append(True)
                 continue
-            fence = None   # a line that ends a container the block opened in ends the block
-        if matched < len(stack):
-            if para and rest.strip(" ") and not cm_starts(rest):
+            if i >= leaf[-1] and not (p >= ln.end and leaf[1] >= 6):   # a blank line ends an HTML block of type 6 or 7
+                if leaf[1] <= 5 and CM_HTML_CLOSE[leaf[1]].search(t, p): leaf = None
+                out.append(False)
+                continue
+            leaf = None   # a line that ends a container the block opened in ends the block
+        if i < len(stack):
+            if para and p < ln.end and not cm_starts(ln, p):
                 out.append(False)   # the lazy continuation of the paragraph
                 continue
-            del stack[matched:]
+            del stack[i:]
+            del stops[bisect.bisect_left(stops, i):]
             para = False
-        while cm_lead(rest) < 4:   # the containers the line opens
-            m = CM_QUOTE.match(rest)
+        while not t.startswith("    ", p):   # the containers the line opens
+            m = CM_QUOTE.match(t, p)
             if m:
-                stack.append(["q"])
-                rest, para = rest[m.end():], False
+                stops.append(len(stack))
+                stack.append(CM_QUOTED)
+                p, para = m.end(), False
                 continue
-            item = cm_item(rest, para)
+            item = cm_item(ln, p, para)
             if not item: break
-            stack.append(["l", item[0], item[2]])
-            rest, para = item[1], False
-        mark = cm_fence(rest) if cm_lead(rest) < 4 else None
+            if item[2]: stops.append(len(stack))
+            stack.append(["l", " " * item[0], item[2]])
+            p, para = item[1], False
+        indented = t.startswith("    ", p)
+        mark = None if indented else cm_fence(ln, p)
+        kind = 0 if indented or mark else cm_html(ln, p, para)
         if mark:
-            fence, para = (mark[0], len(mark), len(stack)), False
-        elif not rest.strip(" ") or (cm_lead(rest) < 4 and (CM_HEADING.match(rest) or CM_BREAK.match(rest)
-                                                             or (para and CM_SETEXT.match(rest)))):
+            leaf, para = ("f", mark[0], len(mark), len(stack)), False
+        elif kind:
+            leaf, para = ("h", kind, len(stack)), False
+            if kind <= 5 and CM_HTML_CLOSE[kind].search(t, p): leaf = None   # it ends on the line it starts
+        elif p >= ln.end or (not indented and (CM_HEADING.match(t, p) or cm_break(ln, p)
+                                               or (para and CM_SETEXT.match(t, p)))):
             para = False
-        elif cm_lead(rest) < 4:
+        elif not indented:
             para = True   # a paragraph, or its continuation; indented code leaves para as it was (it interrupts none)
         out.append(bool(mark))
     return out

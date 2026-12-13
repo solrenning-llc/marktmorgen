@@ -1501,6 +1501,11 @@ CM_CASES = (
     ('1) x\n~~~', '01'),
     ('--\n \t```', '00'),
     ('>    ```\n> x\n1. a', '110'),
+    ('-\n  x\n\n  ```\n  y\nz', '000110'),
+    ('> x\n- y\n\n  ```\n  a\nz', '000110'),
+    ('- - - ```\n      x\n      ```', '111'),
+    ('- > ```\n\n  > x', '100'),
+    ('* *\n  ```\nx', '010'),
 )
 check("the lines in a fenced block of code are read as CommonMark 0.31.2 reads them, with the block quotes, list items,"
       " lazy lines, paragraphs, indented code, headings and breaks around the fences: each case gives the lines"
@@ -1522,6 +1527,65 @@ check("items quoted in a block of code opened in a list item are not items, and 
       ([review.full_check(x + CLOSE_R)[0] for x in (LIST_QUOTED, LIST_VALID, INLINE_VALID, INLINE_THEN_BLOCK)],
        [review.conf_check(f"{first}\n{x}{CLOSE_C}", first)[0] for x in (CONF_LIST_QUOTED, CONF_LIST_VALID, CONF_AFTER_FIRST)]),
       (["items", "ok", "ok", "ok"], ["items", "ok", "items"]))
+CM_HTML_CASES = (
+    ('<div>\n```\n</div>\n1. a', '0000'),
+    ('<div>\n\n```\nx\n```', '00111'),
+    ('<pre>\n```\n\n```\n</pre>\n```\nx', '0000011'),
+    ('<!-- x -->\n```\nx\n```', '0111'),
+    ('<!--\n```\n-->\n```\nx', '00011'),
+    ('text\n<a>\n```\nx', '0011'),
+    ('<a>\n```\nx', '000'),
+    ('> <div>\n> ```\n```\nx', '0011'),
+    ('- <div>\n  ```\n```\nx', '0011'),
+    ('<?\n```\n?>\n```', '0001'),
+    ('<![CDATA[\n```\n]]>\n~~~', '0001'),
+    ('<!X\n```\n>\n```', '0001'),
+    ('<ſcript>\n```\nx', '011'),
+    ('<SCRIPT>\n```\n</script>\n```', '0001'),
+    ('x\n<div>\n```\nx', '0000'),
+    ('<x-y z=1/>\n```', '00'),
+    ('<a b=`c`>\n```\nx', '011'),
+    ('    <div>\n```\nx', '011'),
+    ('- a\n<div>\n  ```', '000'),
+    ('- a\n<a>\n  ```', '001'),
+    ('<pre>x</pre>\n```\nx', '011'),
+    ('<div>```\nx\n```', '000'),
+    ('< div>\n```\nx', '011'),
+    ('<a\tb>\n```', '00'),
+    ('<p/>\n```\n\n```\nx', '00011'),
+    ('<a> x\n```\nx', '011'),
+    ('<p/> x\n```', '00'),
+    ('x\n<p/>\n```', '000'),
+)
+HTML_VALID = "1. Veredito: READY\n2. nenhum\n<div>\n```\n</div>\n\n3. nenhum\n4. Testes\n"
+CONF_HTML_VALID = "1. Parte A: nenhum\n<div>\n```\n</div>\n\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Testes\n"
+check("a fence inside an HTML block, of each of the seven types, is part of the block, not a fence, and a blank line, the"
+      " end of the block's container or the line with its end closes it: each case gives the lines commonmark.js 0.31.2"
+      " puts in a fenced block, and a review with three backticks inside a <div> before its later items is in form, in a"
+      " complete review and in a conference (#5701 N7 of GPT-6.1 Terra)",
+      (["".join("1" if x else "0" for x in review.in_fenced_code(d.split("\n"))) for d, _ in CM_HTML_CASES],
+       review.full_check(HTML_VALID + CLOSE_R)[0], review.conf_check(f"{first}\n{CONF_HTML_VALID}{CLOSE_C}", first)[0]),
+      ([b for _, b in CM_HTML_CASES], "ok", "ok"))
+# Texts as long as a reply may be, each with a line or lines that made the reading take time growing with the square of
+# their length: the containers a long line opens or continues, the blank lines after many, the blanks before a line's
+# text, an HTML tag of many attributes. Each is read in a child, which must end within the time given.
+LONG = review.MAX_REPLY_CHARS - 50_000
+SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, "items": ["- " * (LONG // 2 - 1) + "x"],
+        "ordered items": ["1. " * (LONG // 3 - 1) + "x"], "blank lines after items": ["1. " * (LONG // 6) + "x"] + [""] * (LONG // 2),
+        "blanks after items": ["- " * (LONG // 4) + "x", " " * (LONG // 2) + "x"], "breaks": ["* " * (LONG // 2 - 1) + "x"],
+        "attributes": ["<a" + " b=c" * (LONG // 4 - 1) + "!"], "short lines": ["> - 1. x"] * (LONG // 9)}
+try:
+    slow = subprocess.run([sys.executable, "-I", "-c", "import json, sys, time; sys.path.insert(0, sys.argv[1]); import review\n"
+                           "for rows in json.loads(sys.stdin.read()).values():\n"
+                           "    t = time.monotonic(); review.in_fenced_code(rows); print(round(time.monotonic() - t, 1))",
+                           os.path.dirname(os.path.abspath(review.__file__))], input=json.dumps(SLOW), capture_output=True,
+                          text=True, timeout=120)
+    slow = (slow.returncode, len(slow.stdout.split()), all(float(x) < 10 for x in slow.stdout.split()))
+except subprocess.TimeoutExpired:
+    slow = "not read in 120 seconds"
+check("the lines in a fenced block of code are read in time in proportion to the text: each of the texts as long as a"
+      " reply that took time growing with the square of their length (a line of almost two million \">\" took 104"
+      " seconds) is read in less than 10 seconds (#5701 N5 of GPT-6.1 Terra)", slow, (0, len(SLOW), True))
 FENCED_OUT = ("```\n{0}```\n", "~~~text\n{0}~~~\n", "```\n{0}", "```\n~~~\n{0}```\n", "````\n```\n{0}````\n",
               "```\n```x\n{0}```\n", "   ```\n{0}   ```\n")
 FENCED_IN = ("```\n{0}```\n{0}", "```\nx\n`````\n{0}", "   ~~~\nx\n  ~~~~ \n{0}", "```py\n1. a\n```\n{0}", "``\n{0}``\n")
@@ -6525,14 +6589,16 @@ check("a run asks again for a reply that only quotes the items in a block of cod
       ("natural", 1, FULL_DONE, [FENCED_QUOTE], "natural", 0, HEADED, [], "taken",
        "a complete review that counted ends in READY or CHANGES, in form"))
 list_quote, list_valid = loop([said(LIST_QUOTED + CLOSE_R), said(FULL_DONE)]), loop([said(LIST_VALID + CLOSE_R)])
+html_valid = loop([said(HTML_VALID + CLOSE_R)])
 check("a run asks again for a reply that only quotes the items in a block of code opened in a list item, and keeps one"
-      " with a block of code in a list item or code within a line before its later items; a review block takes those and"
-      " refuses the first (#5701 A2, N2 and N3 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
-      tuple(r[0].get(k) for r in (list_quote, list_valid) for k in ("ended", "nudges", "answer")) + tuple(
+      " with a block of code in a list item, code within a line or three backticks inside an HTML block before its later"
+      " items; a review block takes those and refuses the first (#5701 A2, N2, N3 and N7 of GPT-6.1 Terra, N1 of Gemini 4"
+      " Neon)",
+      tuple(r[0].get(k) for r in (list_quote, list_valid, html_valid) for k in ("ended", "nudges", "answer")) + tuple(
           refused_by(lambda x=x: review.review_block("completa", H40, x + CLOSE_R, 5701))
-          for x in (LIST_QUOTED, LIST_VALID, INLINE_VALID, INLINE_THEN_BLOCK)),
-      ("natural", 1, FULL_DONE, "natural", 0, LIST_VALID + CLOSE_R,
-       "a complete review that counted ends in READY or CHANGES, in form", "taken", "taken", "taken"))
+          for x in (LIST_QUOTED, LIST_VALID, INLINE_VALID, INLINE_THEN_BLOCK, HTML_VALID)),
+      ("natural", 1, FULL_DONE, "natural", 0, LIST_VALID + CLOSE_R, "natural", 0, HTML_VALID + CLOSE_R,
+       "a complete review that counted ends in READY or CHANGES, in form", "taken", "taken", "taken", "taken"))
 check("NUDGE asks for the whole answer again, its items 1 to 4 and its three closing lines, and says only the answer sent"
       " now is read, as again does for a conference: never for its end alone (#5697 A1 of GPT-6.1 Terra)",
       [w in review.NUDGE for w in ("resposta final inteira de novo", "itens 1 a 4", "três linhas do fecho",

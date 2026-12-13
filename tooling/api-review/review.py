@@ -718,6 +718,11 @@ MAX_NESTING = 20             # lists and objects inside one another in a call's 
 # what a tool call gets when the round's results have reached MAX_ROUND_CHARS, and after the reading limit
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
+# what each tool call of a reply that ended for length gets: the reply was cut at its max_tokens, so its calls may not be
+# all it meant to send, and the last one may be cut too; none is run, and the model is told, so it sends again what it
+# still needs (#5713 achado 1 of GPT-6.1 Terra; a call cut before its arguments would only get the error of its missing
+# argument, answer_call, #5713 N1 of Gemini 4 Neon)
+CUT = "error: your reply was cut at its max_tokens, so this call may be incomplete; it was not run. Send it again if you still need it."
 TOOL_PARAMETERS = {   # each read tool's arguments, with their JSON types, and those it cannot go without
     "read_file": ({"path": "string", "start_line": "integer", "end_line": "integer", "from_char": "integer"}, ("path",)),
     "search": ({"pattern": "string", "path_glob": "string"}, ("pattern",)),
@@ -819,18 +824,19 @@ def answer_call(tools, name, arguments):
     except ValueError as e: return f"error: {str(e)[:MAX_ERROR_CHARS]}"
 
 
-def answer_calls(tools, calls, wrap=False, refuse=False):
+def answer_calls(tools, calls, wrap=False, refuse=False, cut=False):
     """The results of one round of tool calls (answer_call), one for each call, in order: calls are (name, arguments)
     pairs. Once the results given, as they are given (wrapped, with wrap), reach MAX_ROUND_CHARS, each call after gets
     OVER_ROUND, as does each call past the first MAX_ROUND_CALLS, so a round's work is bounded too (#5661 A2 of GPT-6.1
-    Terra), and with refuse, past the reading limit, every call gets REFUSED. With wrap, each result is given as the
+    Terra), and with refuse, past the reading limit, every call gets REFUSED; with cut, when the reply that made the calls
+    ended for length, every call gets CUT, and none is run (refuse first). With wrap, each result is given as the
     JSON object {"output": result}, whose escapes can make it several times longer than the result: a
     provider that passes on only the first JSON object found in a tool result's text then passes all of it (measured
     on 07/12/2026: a test's output holding "statuses: {...}" reached Gemini 4 Neon as that object alone)."""
     out, used = [], 0
     for n, (name, arguments) in enumerate(calls):
         over = used >= MAX_ROUND_CHARS or n >= MAX_ROUND_CALLS
-        result = REFUSED if refuse else OVER_ROUND if over else answer_call(tools, name, arguments)
+        result = REFUSED if refuse else CUT if cut else OVER_ROUND if over else answer_call(tools, name, arguments)
         given = json.dumps({"output": result}, ensure_ascii=False) if wrap else result
         used += len(given)
         out.append(given)

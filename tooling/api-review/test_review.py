@@ -1173,6 +1173,13 @@ check("a search's pattern longer than MAX_PATTERN_BYTES in UTF-8 (200,000 charac
        review.answer_call(T, "search", json.dumps({"pattern": "é" * 2_049})),
        review.answer_call(T, "search", json.dumps({"pattern": "three|" + "z" * (review.MAX_PATTERN_BYTES - 6)}))],
       [PATTERN_TOO_LONG, PATTERN_TOO_LONG, "head/a.txt:3:three"])
+check("when the reply that made a round's calls ended for length (cut), every call gets CUT and none is run, a call that"
+      " looks whole and one cut before its arguments alike, wrapped too; past the reading limit, REFUSED comes first"
+      " (#5713 achado 1 of GPT-6.1 Terra)",
+      [review.answer_calls(Failing(), [("read_file", '{"path": "head/a.txt"}'), ("list_dir", "")], cut=True),
+       review.answer_calls(Failing(), [("search", '{"pattern": "three"}')], wrap=True, cut=True),
+       review.answer_calls(Failing(), [("read_file", BIG)], refuse=True, cut=True)],
+      [[review.CUT] * 2, [json.dumps({"output": review.CUT}, ensure_ascii=False)], [review.REFUSED]])
 check("a round's calls past the first MAX_ROUND_CALLS get the round's limit, so a round's work is bounded, not only its"
       " results' size (#5661 A2 of GPT-6.1 Terra)",
       [r[:20] for r in review.answer_calls(T, [("search", '{"pattern": "three"}')] * (review.MAX_ROUND_CALLS + 2))],
@@ -1182,12 +1189,14 @@ class Sized:
     """A read tool whose result is the text its path asks for: "head/<n>/<c>" is n times the character of code c."""
     def read_file(self, path, **kw):
         n, c = path.split("/")[1:]; return chr(int(c)) * int(n)
-def round_oracle(calls, wrap, refuse):
+def round_oracle(calls, wrap, refuse, cut=False):
     """What answer_calls must give, found another way: each call's own answer, then the first call at which the round is
     over, from the running sums of the sizes as given (a result's wrapped size written out from its JSON text), and
-    OVER_ROUND from there on; past the reading limit, REFUSED for all; with wrap, each of them wrapped."""
+    OVER_ROUND from there on; past the reading limit, REFUSED for all; else, for a reply cut for length, CUT for all;
+    with wrap, each of them wrapped."""
     def given(r): return ('{"output": ' + json.dumps(r, ensure_ascii=False) + "}") if wrap else r
     if refuse: return [given(review.REFUSED)] * len(calls)
+    if cut: return [given(review.CUT)] * len(calls)
     shown = [given(review.answer_call(Sized(), name, args)) for name, args in calls]
     over = given(review.OVER_ROUND)
     before = [0] + list(itertools_.accumulate(len(x) for x in shown))
@@ -1200,19 +1209,20 @@ def drawn_round(rnd):
     calls = [(rnd.choice(["read_file"] * 9 + ["write_file"]),
               json.dumps({"path": f"head/{rnd.choice([rnd.randint(0, 50), rnd.randint(5_000, 60_000) if large else 0])}/{rnd.choice([97, 1, 34, 92, 233, 128512])}"}))
              for _ in range(rnd.randint(0, 30))]
-    return calls, rnd.random() < 0.5, rnd.random() < 0.1
+    return calls, rnd.random() < 0.5, rnd.random() < 0.1, rnd.random() < 0.1
 def exact_round(n, wrap):
     """Three calls whose first two results come, as given, to MAX_ROUND_CHARS exactly: the third is past the limit."""
-    return [("read_file", json.dumps({"path": f"head/{n}/97"}))] * 3, wrap, False
+    return [("read_file", json.dumps({"path": f"head/{n}/97"}))] * 3, wrap, False, False
 # A wrapped result is the result and 14 characters ({"output": "...”}), so the two exact rounds sit on the limit.
 ROUNDS = ([drawn_round(ROUND_RUN) for _ in range(300)]
           + [exact_round(review.MAX_ROUND_CHARS // 2, False), exact_round(review.MAX_ROUND_CHARS // 2 - 14, True)])
 check("every one of 300 rounds drawn at random (fixed seed), of up to 30 calls whose results are of 0 to 60,000 characters,"
-      " some escaped by JSON, wrapped or not, half of them of small results only, and two rounds whose results come to"
-      " MAX_ROUND_CHARS exactly, gets what the running sums of its results' sizes say: each call's result until"
-      " MAX_ROUND_CALLS calls or MAX_ROUND_CHARS characters, as given, are behind it, then OVER_ROUND (#5661 A2)",
-      [[i for i, (c, w, r) in enumerate(ROUNDS) if review.answer_calls(Sized(), c, wrap=w, refuse=r) != round_oracle(c, w, r)][:3],
-       [sum(len(x) for x in review.answer_calls(Sized(), c, wrap=w)[:2]) for c, w, r in ROUNDS[-2:]]],
+      " some escaped by JSON, wrapped or not, some past the reading limit or of a reply cut for length, half of them of"
+      " small results only, and two rounds whose results come to MAX_ROUND_CHARS exactly, gets what the running sums of"
+      " its results' sizes say: each call's result until MAX_ROUND_CALLS calls or MAX_ROUND_CHARS characters, as given,"
+      " are behind it, then OVER_ROUND; REFUSED or CUT for all when the round is past the limit or cut (#5661 A2, #5713)",
+      [[i for i, (c, w, r, k) in enumerate(ROUNDS) if review.answer_calls(Sized(), c, wrap=w, refuse=r, cut=k) != round_oracle(c, w, r, k)][:3],
+       [sum(len(x) for x in review.answer_calls(Sized(), c, wrap=w)[:2]) for c, w, r, k in ROUNDS[-2:]]],
       [[], [review.MAX_ROUND_CHARS] * 2])
 class Seen:
     """A read tool that gives back the arguments it got, so a check sees the exact number read."""

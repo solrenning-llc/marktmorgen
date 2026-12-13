@@ -1585,7 +1585,9 @@ LONG = review.MAX_REPLY_CHARS - 50_000
 SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, "items": ["- " * (LONG // 2 - 1) + "x"],
         "ordered items": ["1. " * (LONG // 3 - 1) + "x"], "blank lines after items": ["1. " * (LONG // 6) + "x"] + [""] * (LONG // 2),
         "blanks after items": ["- " * (LONG // 4) + "x", " " * (LONG // 2) + "x"], "breaks": ["* " * (LONG // 2 - 1) + "x"],
-        "attributes": ["<a" + " b=c" * (LONG // 4 - 1) + "!"], "short lines": ["> - 1. x"] * (LONG // 9)}
+        "attributes": ["<a" + " b=c" * (LONG // 4 - 1) + "!"], "short lines": ["> - 1. x"] * (LONG // 9),
+        "a value of blanks an attribute may hold": ["<a x=" + "\xa0" * (LONG - 6) + "!"],
+        "attributes of blanks": ["<a" + " a=\xa0\xa0" * (LONG // 6) + "!"]}
 try:
     slow = subprocess.run([sys.executable, "-I", "-c", "import json, sys, time; sys.path.insert(0, sys.argv[1]); import review\n"
                            "for rows in json.loads(sys.stdin.read()).values():\n"
@@ -1597,7 +1599,39 @@ except subprocess.TimeoutExpired:
     slow = "not read in 120 seconds"
 check("the lines in a fenced block of code are read in time in proportion to the text: each of the texts as long as a"
       " reply that took time growing with the square of their length (a line of almost two million \">\" took 104"
-      " seconds) is read in less than 10 seconds (#5701 N5 of GPT-6.1 Terra)", slow, (0, len(SLOW), True))
+      " seconds, and a tag whose unquoted value holds no-break blanks took seconds on a few thousand) is read in less"
+      " than 10 seconds (#5701 N5 and #5711 MÉDIO of GPT-6.1 Terra, #5711 ALTO of Gemini 4 Neon)", slow, (0, len(SLOW), True))
+# Which lines are at the first level of an answer, as commonmark.js 0.31.2 puts them (blank lines, "-", left out): in no
+# block quote or list item, or the first line of a list item in none. Headings after the list of item 1 has ended,
+# indented by three or not; a list nested in another list; the lazy line of an item's paragraph; a block quote around a
+# list; a list item inside an item; indented code in an item; an empty item continued; an HTML block.
+CM_FIRST_CASES = [("1. Veredito: READY\n## 2. Achados\n   ## 3. Problemas\n   ## 4. Testes", "1111"),
+                  ("**1. Veredito**\n- x\n  2. Achados\n  3. y\n  4. z", "11000"), ("1. Veredito\n**2. Achados**\n\n**3. y**", "10-1"),
+                  ("> 1. x\n2. y\n> z", "010"), ("1. a\n   - b\n   c\n2. d\n\n   e\nf", "1001-00"), ("- 1. x\n  2. y\n3. z", "001"),
+                  ("1. a\n\n    code\n2. b", "1-01"), ("   1. a\n      2. b\n     3. c", "100"), ("1.\n   x\n2. y", "101"),
+                  ("<div>\n1. x\n\n1. y", "00-1")]
+# Link reference definitions: a paragraph of definitions alone makes no setext heading of the line of = or - under it,
+# which goes on the paragraph, so an HTML block of type 7 or a list from 2 after it does not interrupt it; a definition
+# that is not one (no destination, a label of blanks, text after the title) leaves the heading.
+CM_REFERENCE_CASES = [("[a]: /url\n===\n<a>\n1. x", "0000"), ("[a]: /url\n===\n2. ```\n   1. x\n   ```", "0000f"),
+                      ("[a]: /u 'b'\n[c]: <d>\n--\n<a>", "0000"), ("[a]:\n/u\n===\n<a>", "0000"), ("[a]: /u x\n===\n<a>", "00h"),
+                      ("[ ]: /u\n===\n<a>", "00h"), ("[a]:\n===\n<a>", "00h"), ("foo\n===\n<a>", "00h"),
+                      ("[a]: /u\n===\n===\n<a>", "000h"), ("- [a]: /u\n  ===\n  <a>", "000")]
+NESTED_AFTER_BOLD = "**1. Veredito: READY**\n- x\n  2. nenhum\n  3. nenhum\n  4. Testes\n"
+HEADINGS_AFTER_LIST = "1. Veredito: READY\n## 2. Achados\n   ## 3. nenhum\n   ## 4. Testes\n"
+check("an item is a line at the first level of the answer, as commonmark.js 0.31.2 reads the containers: each case gives"
+      " the lines it puts in no container or at the start of a list item in none; headings indented by three after the"
+      " list of item 1 has ended are items, and items nested in a list after item 1 in bold are not (#5711 MÉDIO, LEVE"
+      " and PREEXISTENTE of GPT-6.1 Terra)",
+      (["".join("-" if not r.strip() else "1" if x else "0" for r, x in zip(d.split("\n"), review.cm_first(d.split("\n"))))
+        for d, _ in CM_FIRST_CASES], review.full_check(HEADINGS_AFTER_LIST + CLOSE_R)[0], review.full_check(NESTED_AFTER_BOLD + CLOSE_R)[0]),
+      ([b for _, b in CM_FIRST_CASES], "ok", "items"))
+check("a line of = or - under a paragraph of link reference definitions alone is no setext heading, as commonmark.js"
+      " 0.31.2 reads it, so the lines after it that cannot interrupt a paragraph stay in it: each case gives the lines it"
+      " puts in a fenced block or an HTML block, and a review after such a paragraph is in form (#5711 LEVE of Gemini 4"
+      " Neon)", (["".join(k or "0" for k in review.cm_blocks(d.split("\n"))) for d, _ in CM_REFERENCE_CASES],
+                 review.full_check("[a]: /url\n===\n<a>\n1. Veredito: READY\n2. nenhum\n3. nenhum\n4. Testes\n" + CLOSE_R)[0]),
+      ([b for _, b in CM_REFERENCE_CASES], "ok"))
 FENCED_OUT = ("```\n{0}```\n", "~~~text\n{0}~~~\n", "```\n{0}", "```\n~~~\n{0}```\n", "````\n```\n{0}````\n",
               "```\n```x\n{0}```\n", "   ```\n{0}   ```\n")
 FENCED_IN = ("```\n{0}```\n{0}", "```\nx\n`````\n{0}", "   ~~~\nx\n  ~~~~ \n{0}", "```py\n1. a\n```\n{0}", "``\n{0}``\n")

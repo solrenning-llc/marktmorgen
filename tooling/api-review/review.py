@@ -933,7 +933,8 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
          "incoherent": "o veredito não combina com os quatro números (READY só quando os quatro são zero; CHANGES nos outros casos)",
          "items": "faltam os itens 1 a 4 antes do fecho, cada um no começo de uma linha e na ordem, como o pedido os descreve "
                   "(1. Parte A, 2. Parte B, 3. FORA DA CORREÇÃO e o item 4)"}
-# A line that may be an item of the answer: at most three blanks before it, as a list of the first level may have them
+# A line that may be an item of the answer, when it is at the first level (cm_first): at most three blanks before it, as
+# a list of the first level may have them
 # (#5698 N2 of GPT-6.1 Terra: items indented by two blanks were out of form), at most the ** or __ of bold or the #s of a
 # heading, or both, the #s first ("## **1. Veredito**", #5701 MÉDIO of GPT-6.1 Terra), its number, 1 to 4, a point, and
 # its title, after any blanks, * and _. The blanks, the number and the title.
@@ -959,8 +960,7 @@ CM_CLOSE = re.compile(r" {0,3}(`{3,}|~{3,})[ ]*$")   # the fence that closes one
 # blank line. These are the patterns of commonmark.js 0.31.2, with its \s (CM_WS) and its case-insensitive matching of
 # ASCII letters only.
 CM_WS = "[\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
-CM_TAG = "[A-Za-z][A-Za-z0-9-]*"
-CM_ATTRIBUTE = (CM_WS + "+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:" + CM_WS + "*=" + CM_WS + "*(?:[^\"'=<>`\\x00-\\x20]+|'[^']*'|\"[^\"]*\"))?")
+CM_WS_SET = frozenset("\t\n\x0b\x0c\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" + "".join(map(chr, range(0x2000, 0x200b))))
 CM_HTML_OPEN = (None,
                 re.compile(r"<(?:script|pre|textarea|style)(?:" + CM_WS + r"|>|\Z)", re.I | re.A),
                 re.compile(r"<!--"),
@@ -972,8 +972,7 @@ CM_HTML_OPEN = (None,
                            r"h[123456]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
                            r"optgroup|option|p|param|section|search|summary|table|tbody|td|tfoot|th|thead|title|tr|"
                            r"track|ul)(?:" + CM_WS + r"|[/]?[>]|\Z)", re.I | re.A),
-                re.compile("(?:<" + CM_TAG + "(?:" + CM_ATTRIBUTE + ")*" + CM_WS + "*/?>|</" + CM_TAG + CM_WS + "*[>])"
-                           + CM_WS + r"*\Z", re.I | re.A))
+                None)   # type 7 is read by cm_tag_line
 CM_HTML_CLOSE = (None, re.compile(r"</(?:script|pre|textarea|style)>", re.I | re.A), re.compile(r"-->"),
                  re.compile(r"\?>"), re.compile(r">"), re.compile(r"\]\]>"))
 CM_QUOTED = ("q",)   # a block quote on the stack of containers
@@ -1036,14 +1035,72 @@ def cm_item(ln, p, para):
     return e - p + n, e + n, False
 
 
+def cm_tag_char(c, kind):
+    """Whether c is an ASCII letter (kind "a"), a letter, digit or hyphen of a tag name ("t"), the first character of an
+    attribute's name ("s"), a later one ("n"), or a character of an unquoted attribute value ("u")."""
+    if kind == "u": return c not in "\"'=<>`" and ord(c) > 0x20
+    if "a" <= c.lower() <= "z" and c.isascii(): return True
+    return c in {"a": "", "t": "0123456789-", "s": "_:", "n": "0123456789:._-"}[kind]
+
+
+# The moves of cm_tag_line after a tag's name: from each state, the classes of characters it reads (CM_WS_SET is "w",
+# the rest as cm_tag_char, or the character itself), each to the state it leads to. A after the name or a value, B in
+# the blanks after one, N in an attribute's name, C in the blanks after a name, Q after "=", V in an unquoted value, S
+# and T in a value quoted by ' and ", D after "/", E after ">".
+CM_TAG_MOVES = {"A": (("w", "B"), ("/", "D"), (">", "E")),
+                "B": (("w", "B"), ("s", "N"), ("/", "D"), (">", "E")),
+                "N": (("n", "N"), ("w", "C"), ("=", "Q"), ("/", "D"), (">", "E")),
+                "C": (("w", "C"), ("=", "Q"), ("s", "N"), ("/", "D"), (">", "E")),
+                "Q": (("w", "Q"), ("u", "V"), ("'", "S"), ('"', "T")),
+                "V": (("u", "V"), ("w", "B"), ("/", "D"), (">", "E")),
+                "S": (("'", "A"), ("not '", "S")), "T": (('"', "A"), ('not "', "T")),
+                "D": ((">", "E"),), "E": (("w", "E"),)}
+
+
+def cm_tag_moves(state, c):
+    """The states state leads to on c."""
+    for cls, to in CM_TAG_MOVES[state]:
+        if cls == "w": ok = c in CM_WS_SET
+        elif cls in ("s", "n", "u"): ok = cm_tag_char(c, cls)
+        elif cls.startswith("not "): ok = c != cls[4:]
+        else: ok = c == cls
+        if ok: yield to
+
+
+def cm_tag_line(text, q):
+    """Whether the line from q, a "<", is an open or a closing tag with only blanks after it, which starts an HTML block
+    of type 7: what commonmark.js 0.31.2 matches with its pattern of an open tag (a name, attributes, each a blank or
+    more, a name and, after a "=", a value unquoted or quoted, and "/>" or ">") or of a closing one. Its class of blanks (CM_WS_SET)
+    holds blanks that an unquoted value may also hold, so the pattern can take a text in many ways, and backtracking
+    through them took seconds on a line of a few thousand (#5711 MÉDIO of GPT-6.1 Terra: "<a x=", 5,000 no-break
+    spaces and "!"). Here every way is followed at once, as a set of states, so the reading takes time in proportion to
+    the line."""
+    n, i = len(text), q + 1
+    closing = text.startswith("/", i)
+    i += closing
+    if i >= n or not cm_tag_char(text[i], "a"): return False
+    i += 1
+    while i < n and cm_tag_char(text[i], "t"): i += 1
+    if closing:
+        while i < n and text[i] in CM_WS_SET: i += 1
+        states = {"E"} if text.startswith(">", i) else set()
+        i += 1
+    else:
+        states = {"A"}
+    while states and i < n:
+        states = {to for s in states for to in cm_tag_moves(s, text[i])}
+        i += 1
+    return "E" in states
+
+
 def cm_html(ln, p, para):
     """The type of the HTML block the line starts at p, 1 to 7, or 0. With para, the line follows a paragraph, which an
     HTML block of type 7 does not interrupt."""
     q = p + cm_lead(ln, p, 3)
     if not ln.text.startswith("<", q): return 0
-    for kind in range(1, 7 if para else 8):
+    for kind in range(1, 7):
         if CM_HTML_OPEN[kind].match(ln.text, q): return kind
-    return 0
+    return 7 if not para and cm_tag_line(ln.text, q) else 0
 
 
 def cm_starts(ln, p):
@@ -1054,17 +1111,148 @@ def cm_starts(ln, p):
                 or cm_item(ln, p, False) or cm_html(ln, p, True))
 
 
-def cm_blocks(rows):
+CM_ESCAPABLE = frozenset("!\"#$%&'()*+,./:;<=>?@[\\]^_`{|}~-")
+CM_JS_WS = "".join(sorted(CM_WS_SET))
+
+
+def cm_spaces(s, i, newline):
+    """The position after the spaces at i, and, with newline, at most one line end and the spaces after it."""
+    while s.startswith(" ", i): i += 1
+    if newline and s.startswith("\n", i):
+        i += 1
+        while s.startswith(" ", i): i += 1
+    return i
+
+
+def cm_line_end(s, i):
+    """The position after the spaces at i and the line end after them, or None when something else follows them."""
+    i = cm_spaces(s, i, False)
+    if i == len(s): return i
+    return i + 1 if s[i] == "\n" else None
+
+
+def cm_label(s, i):
+    """The position after the link label at i ("[", at most 999 code units of UTF-16, none an unescaped bracket, and
+    "]"), or None: what commonmark.js 0.31.2 matches with its pattern of a label, read one character at a time."""
+    if not s.startswith("[", i): return None
+    j, tokens, units = i + 1, 0, 0
+    while j < len(s) and s[j] != "]":
+        c = s[j]
+        if c == "[": return None
+        wide = ord(c) > 0xFFFF
+        if c == "\\":
+            if j + 1 >= len(s): return None
+            nxt = s[j + 1]
+            tokens += 2 if ord(nxt) > 0xFFFF else 1
+            units += 1 + (2 if ord(nxt) > 0xFFFF else 1)
+            j += 2
+        else:
+            tokens += 2 if wide else 1
+            units += 2 if wide else 1
+            j += 1
+    if j >= len(s) or tokens > 1000 or units + 2 > 1001: return None
+    return j + 1
+
+
+def cm_destination(s, i):
+    """The position after the link destination at i, or None: in <> (no <, > or line end in it, a backslash taking the
+    character after it) or, otherwise, up to a space, a tab or a line end, its parentheses balanced."""
+    if s.startswith("<", i):
+        j = i + 1
+        while j < len(s):
+            c = s[j]
+            if c == ">": return j + 1
+            if c in "<\n": return None
+            if c == "\\":
+                if j + 1 >= len(s) or s[j + 1] in "\n\r\u2028\u2029": return None
+                j += 2
+            else:
+                j += 1
+        return None
+    j, depth = i, 0
+    while j < len(s):
+        c = s[j]
+        if c == "\\" and j + 1 < len(s) and s[j + 1] in CM_ESCAPABLE: j += 2
+        elif c == "(":
+            depth += 1; j += 1
+        elif c == ")":
+            if depth < 1: break
+            depth -= 1; j += 1
+        elif c in " \t\n\x0b\x0c\r": break
+        else: j += 1
+    if (j == i and not s.startswith(")", j)) or depth != 0: return None
+    return j
+
+
+def cm_title(s, i):
+    """The position after the link title at i, in "", '' or (), or None; a backslash takes the character after it."""
+    if i >= len(s) or s[i] not in "\"'(": return None
+    close = ")" if s[i] == "(" else s[i]
+    j = i + 1
+    while j < len(s):
+        c = s[j]
+        if c == "\\":
+            if j + 1 >= len(s): return None
+            j += 2
+        elif c == close: return j + 1
+        elif c == "(" and close == ")": return None
+        else: j += 1
+    return None
+
+
+def cm_reference(s, i):
+    """The position after the link reference definition at i, or None, as commonmark.js 0.31.2 parses one at the start
+    of a paragraph's text: a label with more than blanks in it, ":", the destination, an optional title, and the end of
+    the line; a title not followed by the end of the line is dropped when the line ends after the destination."""
+    j = cm_label(s, i)
+    if j is None or not s[i + 1:j - 1].strip(CM_JS_WS) or not s.startswith(":", j): return None
+    j = cm_destination(s, cm_spaces(s, j + 1, True))
+    if j is None: return None
+    before = j
+    k = cm_spaces(s, j, True)
+    title = cm_title(s, k) if k != before else None
+    end = cm_line_end(s, title) if title is not None else None
+    return end if end is not None else cm_line_end(s, before)
+
+
+def cm_only_references(text):
+    """Whether a paragraph's text is link reference definitions and nothing else, so a line of = or - under it is no
+    setext heading: commonmark.js takes them out of the paragraph first, and an empty paragraph makes no heading."""
+    i = 0
+    while text.startswith("[", i):
+        j = cm_reference(text, i)
+        if j is None: break
+        i = j
+    return i == len(text)
+
+
+def cm_text(raw, col):
+    """A paragraph's line as commonmark.js keeps it: the row from the character at column col (tabs moved to the next
+    multiple of four), its first that is not a blank, with a line end after it and each NUL as U+FFFD."""
+    c = 0
+    for i, ch in enumerate(raw):
+        if c >= col and ch not in " \t": return raw[i:].replace("\0", "\ufffd") + "\n"
+        c = c + 4 - c % 4 if ch == "\t" else c + 1
+    return "\n"
+
+
+def cm_blocks(rows, tops=None):
     """For each row, "f" when it is part of a fenced block of code (its fences included), "h" when it is part of an HTML
     block, and "" otherwise, as CommonMark 0.31.2 reads the block structure: block quotes, list items (with the content column of each, the blank line that ends an item that
     began empty, and lazy continuation lines), paragraphs, indented code, ATX and setext headings, thematic breaks, HTML
-    blocks of the seven types and fences; a tab moves to the next multiple of four. A fence closes at a fence of its own
+    blocks of the seven types and fences; a tab moves to the next multiple of four. A paragraph of link reference
+    definitions alone makes no setext heading (cm_only_references; #5711 LEVE of Gemini 4 Neon). A fence closes at a fence of its own
     character, at least as long, with only blanks after it, within the containers it opened in, or where a line ends one
     of them, or at the end. The containers are a stack, each block quote CM_QUOTED and each list item ["l", the blanks
     of its content column, whether it began empty]; stops holds, in order, the place on it of each block quote and of an
     item that began empty and has had no other line, where a blank line stops continuing them. The tests hold it against
-    the reference implementation (commonmark.js 0.31.2) on cases of each kind."""
-    out, stack, stops, leaf, para = [], [], [], None, False
+    the reference implementation (commonmark.js 0.31.2) on cases of each kind. With tops, a list, it also gets, for each
+    row, whether the row is at the first level of the answer: in no container, or the first line of a list item that is
+    in none (#5711 MÉDIO of GPT-6.1 Terra). A row in a block quote, in a list item it does not start, in an item of an
+    item, or the lazy continuation of a paragraph in an item, is not."""
+    out, stack, stops, leaf, para, text = [], [], [], None, False, []
+    if tops is None: tops = []
+    # text: the lines of the paragraph open, as commonmark.js keeps them, read when a line of = or - comes under it
     # leaf: the fenced block open, ("f", its character, its length, how many containers it opened in), the HTML block
     # open, ("h", its type, how many containers it opened in), or None
     for raw in rows:
@@ -1093,15 +1281,19 @@ def cm_blocks(rows):
                 m = CM_CLOSE.match(t, p)
                 if m and m.group(1)[0] == leaf[1] and len(m.group(1)) >= leaf[2]: leaf = None
                 out.append("f")
+                tops.append(False)
                 continue
             if i >= leaf[-1] and not (p >= ln.end and leaf[1] >= 6):   # a blank line ends an HTML block of type 6 or 7
                 if leaf[1] <= 5 and CM_HTML_CLOSE[leaf[1]].search(t, p): leaf = None
                 out.append("h")
+                tops.append(False)
                 continue
             leaf = None   # a line that ends a container the block opened in ends the block
         if i < len(stack):
             if para and p < ln.end and not cm_starts(ln, p):
                 out.append("")   # the lazy continuation of the paragraph
+                tops.append(False)
+                text.append(cm_text(raw, p))
                 continue
             del stack[i:]
             del stops[bisect.bisect_left(stops, i):]
@@ -1118,6 +1310,7 @@ def cm_blocks(rows):
             if item[2]: stops.append(len(stack))
             stack.append(["l", " " * item[0], item[2]])
             p, para = item[1], False
+        tops.append(i == 0 and (not stack or (len(stack) == 1 and stack[0] is not CM_QUOTED)))
         indented = t.startswith("    ", p)
         mark = None if indented else cm_fence(ln, p)
         kind = 0 if indented or mark else cm_html(ln, p, para)
@@ -1127,10 +1320,13 @@ def cm_blocks(rows):
             leaf, para = ("h", kind, len(stack)), False
             if kind <= 5 and CM_HTML_CLOSE[kind].search(t, p): leaf = None   # it ends on the line it starts
         elif p >= ln.end or (not indented and (CM_HEADING.match(t, p) or cm_break(ln, p)
-                                               or (para and CM_SETEXT.match(t, p)))):
+                                               or (para and CM_SETEXT.match(t, p) and not cm_only_references("".join(text))))):
             para = False
+        elif para:   # the paragraph goes on (indented code interrupts none); after definitions alone, from this line
+            if not indented and CM_SETEXT.match(t, p): text = []
+            text.append(cm_text(raw, p))
         elif not indented:
-            para = True   # a paragraph, or its continuation; indented code leaves para as it was (it interrupts none)
+            para, text = True, [cm_text(raw, p)]   # a paragraph
         out.append("f" if mark else "h" if kind else "")
     return out
 # The name each item's title is, as the request names the item (casefolded), followed only by blanks and then a mark
@@ -1273,28 +1469,30 @@ def lines_of(text):
     return (t[:-1] if t.endswith("\n") else t).split("\n")
 
 
-def has_items(rows, conference, raw):
+def cm_first(rows):
+    """For each row, whether it is at the first level of the answer (cm_blocks) and in no fenced block of code or HTML
+    block."""
+    tops = []
+    return [k == "" and top for k, top in zip(cm_blocks(rows, tops), tops)]
+
+
+def has_items(rows, conference, first):
     """Whether rows hold the items 1 to 4 that the request asks the answer to write, in order, with any lines between
-    them, each a line of ITEM whose title is that of the item (item_titled, for a conference or a complete review). A
-    line with as many blanks before it as the column where the text of item 1 starts, or more, is of a list inside an
-    item, as markdown reads it, and is not taken for an item (#5698 A1 of GPT-6.1 Terra: a list in Part A, indented by
-    three, was taken for the items); that column is the content column of item 1 when it is a list item (its mark and
-    one to four blanks, or one when five or more or none follow), and there is none when item 1 is a heading or in
-    bold, which holds no list (#5702 N3 of GPT-6.1 Terra: headings indented by three after "# 1. Veredito" were refused). Nor
-    is a line in a fenced block of code or in an HTML block (raw, one flag a row, from cm_blocks on the whole answer;
-    #5701 MÉDIO, A2, N2 and N3 of GPT-6.1 Terra, N1 of Gemini 4 Neon; #5702 N2 of GPT-6.1 Terra). Of the 403 complete reviews
+    them, each a line of ITEM whose title is that of the item (item_titled, for a conference or a complete review) and
+    at the first level of the answer (first, one flag a row, from cm_first on the whole answer). A line of a list inside
+    an item, or of a block quote, is not taken for an item (#5698 A1 of GPT-6.1 Terra: a list in Part A, indented by
+    three, was taken for the items), whatever item 1 is: a list item, a heading or a line in bold (#5702 N3 of GPT-6.1
+    Terra: headings indented by three after "# 1. Veredito" were refused; #5711 MÉDIO of GPT-6.1 Terra: headings indented
+    by three after the list of item 1 had ended were refused, and items nested in a list after item 1 in bold were
+    taken). Nor is a line in a fenced block of code or in an HTML block (#5701 MÉDIO, A2, N2 and N3 of GPT-6.1 Terra, N1
+    of Gemini 4 Neon; #5702 N2 of GPT-6.1 Terra). Of the 403 complete reviews
     and 536 conferences received until 12/12/2026, 4 complete reviews leave the form under this reading, each without
     the items: three of the closing lines alone or a line and the closing lines (two rehearsals and a test of the
     command line), and one that lists the PR's files in their place; none other changes form."""
-    want, column = 0, None
-    for row, html_or_code in zip(rows, raw):
-        if html_or_code: continue
-        m = ITEM.match(row)
-        if not m or (column is not None and len(m.group(1)) >= column): continue
-        if int(m.group(2)) != want + 1 or not item_titled(m.group(3).lstrip("*_` "), conference, want): continue
-        if want == 0:   # the content column of item 1 when it is a list item (cm_item), none for a heading or bold
-            started = cm_item(CmLine(row), 0, False)
-            column = started[0] if started else None
+    want = 0
+    for row, top in zip(rows, first):
+        m = ITEM.match(row) if top else None
+        if not m or int(m.group(2)) != want + 1 or not item_titled(m.group(3).lstrip("*_` "), conference, want): continue
         want += 1
         if want == 4: return True
     return False
@@ -1312,7 +1510,7 @@ def conf_check(text, first):
     nums = [int(x.group(1)) for x in m[1:]]
     if (m[0].group(1) == "READY") != (sum(nums) == 0): return "incoherent", nums
     if rows[0] != first: return "first-line", nums
-    return ("ok" if has_items(rows[1:-5], True, [k != "" for k in cm_blocks(rows)][1:-5]) else "items"), nums
+    return ("ok" if has_items(rows[1:-5], True, cm_first(rows)[1:-5]) else "items"), nums
 
 
 def full_check(text):
@@ -1326,7 +1524,7 @@ def full_check(text):
     if not all(m): return "bad", None, None
     v, a = m[0].group(1), int(m[1].group(1))
     if (v == "CHANGES") != (a >= 1): return "incoherent", v, a
-    return ("ok" if has_items(lines[:-3], False, [k != "" for k in cm_blocks(lines)][:-3]) else "items"), v, a
+    return ("ok" if has_items(lines[:-3], False, cm_first(lines)[:-3]) else "items"), v, a
 
 
 def again(fmt, first):

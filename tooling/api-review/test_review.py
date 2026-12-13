@@ -6382,6 +6382,449 @@ check("a doc of limit notices out of form is refused, whichever notice is asked 
 check("a doc of limit notices that is not a text, and a conference that is not True or False, are refused",
       [notice_refused(NOTICES.encode()), notice_refused(None), notice_refused(NOTICES, 1), notice_refused(NOTICES, None), notice_refused(NOTICES, "")],
       ["the limit notices are a text"] * 2 + ["conference is True or False"] * 3)
+# 8. One review's turns (RA (c)): the read tools, the limit notice and the answer asked for again.
+def notice_refused_of(make):
+    try: make(); return None
+    except review.RequestError as e: return str(e)
+LOOP = os.path.join(TMP, "loop")
+os.makedirs(os.path.join(LOOP, "head")); os.makedirs(os.path.join(LOOP, "base"))
+with open(os.path.join(LOOP, "head", "a.txt"), "w") as f: f.write("alpha\n")
+FULL_DONE = "Revisão.\n" + IR + "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
+CONF_FIRST = "Conferência do PR #1 no head " + "a" * 40
+CONF_DONE = CONF_FIRST + "\n" + IC + "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
+READ_A = ("read_file", '{"path": "head/a.txt"}')
+A_READ = "head/a.txt lines 1-1 of 1\n1\talpha"   # what read_file gives for READ_A
+def loop(replies, conference=False, budget=20.0, max_turns=45, model="m", first_line=None):
+    """run_turns at DEAR, with a stand-in for call_model that sends nothing: each turn asks the run's check for a body,
+    as call_model does before an attempt, records the attempt at the reply's cost and gives the next of replies, each
+    (text, calls, cost, finish, reasoning, output, ids, stop) with calls a list of (name, arguments), output the output
+    tokens the attempt says it used, ids the calls' ids (None: c<turn><index>), stop, when not None, the text of a
+    Stopped raised after the attempt is recorded, as call_model stops, boom, when not None, an error raised in the same
+    place (a ChildLeft, an interruption), and thinking the reply's reasoning as text. Returns the run's result (with no
+    "run"; {"raised": its type's name} when an error left run_turns), the roles and texts of messages, the bodies given,
+    the carried tokens each turn started with, messages as they are, the run's RunCheck with the attempts, and kept."""
+    dearest = dict(DEAR, model=model)
+    bodies, carried, messages, attempts, kept = [], [], [], [], {}
+    def call(next_body, attempts_, price):
+        carried.append(kept["run"].carried)
+        bodies.append(next_body(attempts_))
+        text, calls, cost, finish, reasoning, output, ids, stop, boom, thinking = replies.pop(0)
+        attempts_.append({"outcome": "reply", "cost": cost, "cost_seen": cost, "output": output, "reasoning": 0})
+        if stop is not None: raise review.Stopped(stop)
+        if boom is not None: raise boom
+        reply = {"text": text, "calls": [{"id": f"c{len(bodies)}{i}" if ids is None else ids[i], "name": n, "args": a}
+                                         for i, (n, a) in enumerate(calls)],
+                 "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish}
+        return reply
+    try:
+        got = review.run_turns("the request", review.Tools(LOOP), conference, model, KEPT, "high", 100, budget, max_turns, dearest,
+                               None, review.limit_notice(NOTICES, conference), messages, attempts, first_line=first_line, call=call,
+                               kept=kept)
+        run = got.pop("run")
+    except BaseException as e:
+        got, run = {"raised": type(e).__name__}, None
+    return got, [(m["role"], m.get("content")) for m in messages], bodies, carried, messages, (run, attempts), kept
+def said(text="", calls=(), cost=0.001, finish="stop", reasoning=(), output=10, ids=None, stop=None, boom=None, thinking=""):
+    return (text, list(calls), cost, finish, list(reasoning), output, ids, stop, boom, thinking)
+full_end = loop([said(calls=[READ_A]), said(FULL_DONE)])
+check("a complete review reads with its tools and ends on its own: the reply's tool calls are answered by the tools, in"
+      " the conversation sent, and the answer in form ends the run, with every body holding the tools and no tool_choice",
+      (full_end[0], [r for r, _ in full_end[1]], full_end[1][2][1] == A_READ,
+       [("tools" in b, "tool_choice" in b, b["provider"], b["reasoning"]) for b in full_end[2]], full_end[2][1]["messages"][1]["tool_calls"]),
+      ({"answer": FULL_DONE, "ended": "natural", "why": None, "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": None}, ["user", "assistant", "tool", "assistant"], True,
+       [(True, False, KEPT, {"effort": "high"})] * 2, [{"id": "c10", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "head/a.txt"}'}}]))
+nudged = loop([said("thinking"), said("still"), said("more")])
+check("a complete review's reply with no tool call and no VEREDITO line is asked for again with NUDGE, twice at most; the"
+      " third such reply is the answer", (nudged[0]["answer"], nudged[0]["nudges"], nudged[0]["ended"], nudged[1]),
+      ("more", 2, "natural", [("user", "the request"), ("assistant", "thinking"), ("user", review.NUDGE), ("assistant", "still"),
+                              ("user", review.NUDGE), ("assistant", "more")]))
+conf = loop([said("Conferência sem fecho"), said(CONF_DONE)], conference=True, first_line=CONF_FIRST)
+check("a conference answer out of form is asked for again with again, which says what is wrong, and the answer in form"
+      " ends the run", (conf[0]["answer"], conf[0]["nudges"], conf[1][2]), (CONF_DONE, 1, ("user", review.again("bad", CONF_FIRST))))
+cut = loop([said("half an answer", finish="length")])
+check("a reply that ended for length is never asked for again, since it would end the same: it is the answer, and the"
+      " run ended for tokens", (cut[0]["ended"], cut[0]["nudges"], len(cut[2])), ("tokens", 0, 1))
+cut_calls = loop([said("partial", calls=[READ_A, ("list_dir", "")], finish="length"), said(FULL_DONE)])
+cut_google = loop([said(calls=[("list_dir", "")], finish="length"), said(FULL_DONE)], model="google/g")
+check("each tool call of a reply that ended for length gets CUT and is not run, a call that looks whole and one cut"
+      " before its arguments (which would get the error of its missing path) alike, wrapped for Google too; the run goes"
+      " on, and its result counts the reply in cuts (#5713 achado 1 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      (cut_calls[0]["ended"], cut_calls[0]["answer"], [c for r, c in cut_calls[1] if r == "tool"], [c for r, c in cut_google[1] if r == "tool"],
+       cut_calls[0]["cuts"], cut_google[0]["cuts"]),
+      ("natural", FULL_DONE, [review.CUT] * 2, [json.dumps({"output": review.CUT}, ensure_ascii=False)], 1, 1))
+cut_notice = loop([said(calls=[READ_A], finish="length"), said(calls=[READ_A], finish="length"), said("final")], max_turns=2)
+cut_final = loop([said(calls=[READ_A]), said("final, cut", calls=[READ_A], finish="length")], max_turns=1)
+cut_over = loop([said(calls=[READ_A], finish="length", output=101)])
+check("cuts counts every reply with tool calls that ended for length, however the run ends: the reply that ends the run"
+      " after the limit notice, still calling a tool, and the reply that stops the run as Overran, none of whose calls is"
+      " answered (#5713 A6 of GPT-6.1 Terra)",
+      [(r[0]["ended"], r[0]["cuts"], [c for x, c in r[1] if x == "tool"]) for r in (cut_final, cut_over)],
+      [("tokens", 1, [review.REFUSED]), ("stopped", 1, [])])
+cut_stop = loop([said(calls=[READ_A], finish="length"), said(stop="the cap")])
+check("a reply to the limit notice that ended for length gets REFUSED for each call, which comes first, and is counted in"
+      " cuts with every other reply with tool calls that ended for length; a run stopped keeps the count too (#5713 N2 and"
+      " achado 1 of GPT-6.1 Terra)",
+      ([c for r, c in cut_notice[1] if r == "tool"], cut_notice[0]["cuts"], cut_notice[0]["ended"], cut_stop[0]["ended"], cut_stop[0]["cuts"]),
+      ([review.CUT, review.REFUSED], 2, "turns", "stopped", 1))
+BESIDE = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"   # findings written beside a tool call
+said_ready = loop([said("Vou ler a.txt.", calls=[READ_A]), said("  ", calls=[READ_A]), said(BESIDE, calls=[READ_A]), said(FULL_DONE)], max_turns=3)
+said_stop = loop([said(calls=[READ_A]), said(calls=[READ_A]), said(BESIDE, calls=[READ_A]), said(stop="the cap")], max_turns=3)
+check("the text of each reply that also called a tool, when not blank, is in the result (said), in order, before the"
+      " limit notice and in the reply to it, so a finding written beside a tool call is never lost: neither behind a"
+      " later answer with none, nor in a run stopped with no answer (#5713 achado 2 of GPT-6.1 Terra)",
+      [(r[0]["ended"], r[0]["answer"], r[0]["said"], r[0]["asked"]) for r in (said_ready, said_stop)],
+      [("turns", FULL_DONE, ["Vou ler a.txt.", BESIDE], []), ("stopped", "", [BESIDE], [])])
+turns = loop([said(calls=[READ_A]), said(calls=[READ_A]), said(calls=[READ_A, READ_A]), said("final", calls=[READ_A])], max_turns=3)
+notice_full = review.limit_notice(NOTICES, False)
+check("at the last call the turn cap allows, the limit notice goes after the conversation so far and stays in that place;"
+      " the reply to it that still calls tools gets REFUSED for each call and one turn more, with the same tools and"
+      " tool_choice none, whose text is the answer even with a tool call in it, and not in said (#5713 N3 of GPT-6.1 Terra)",
+      (turns[0], [r for r, _ in turns[1]].count("user"), turns[1].index(("user", notice_full)), turns[1][7:9],
+       turns[2][2]["messages"][-1]["content"] == notice_full, [b.get("tool_choice") for b in turns[2]], ["tools" in b for b in turns[2]],
+       [m["content"] for m in turns[2][3]["messages"]].count(notice_full), turns[1][-1]),
+      ({"answer": "final", "ended": "turns", "why": None, "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": "turns"}, 2, 5, [("tool", review.REFUSED)] * 2,
+       True, [None, None, None, "none"], [True] * 4, 1, ("assistant", "final")))
+quiet = loop([said(calls=[READ_A]), said("answer with no form")], max_turns=2)
+check("the reply to the limit notice with no tool call is the answer, never asked for again, whatever its form",
+      (quiet[0]["answer"], quiet[0]["ended"], quiet[0]["nudges"], len(quiet[2])), ("answer with no form", "turns", 0, 2))
+dear = loop([said(calls=[READ_A], cost=18.0), said(FULL_DONE)], budget=20.0)
+check("once the spending passes 85% of the cost cap, the next call carries the limit notice, and the run ended for the"
+      " cost", (dear[0]["ended"], dear[0]["notice"], dear[2][1]["messages"][-1]["content"] == notice_full), ("cost", "cost", True))
+stopped = loop([said(FULL_DONE)], budget=1e-9)
+check("a call whose worst cost does not fit the cost cap is never sent: the run ends stopped, saying why, with no answer",
+      (stopped[0]["ended"], stopped[0]["answer"], "does not fit" in stopped[0]["why"], stopped[1], stopped[2]),
+      ("stopped", "", True, [("user", "the request")], []))
+HALF = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"   # findings, and closing lines out of form
+asked_stop = loop([said(HALF), said(stop="the cap")])
+asked_read_stop = loop([said(HALF), said(calls=[READ_A]), said(stop="the cap")])
+check("a run stopped after a reply asked for again gives that reply's text as its answer, also after a turn of tool calls"
+      " in between, so the text the reviewer sent is shown as the run's, out of form (#5697 A2 of GPT-6.1 Terra)",
+      [(r[0]["ended"], r[0]["answer"], r[0]["nudges"], r[0]["why"], r[0]["asked"]) for r in (asked_stop, asked_read_stop)],
+      [("stopped", HALF, 1, "Stopped: the cap", [HALF])] * 2)
+sorry_stop = loop([said(HALF), said("Desculpe."), said(stop="the cap")])
+sorry_end = loop([said(HALF), said("Desculpe."), said("De novo.")])
+check("each reply asked for again is in the result, in order, however the run ends, so a first reply with findings is"
+      " not lost behind a second one with none: stopped, the answer is the last of them; ended, the answer is the last"
+      " reply (#5697 A2 of GPT-6.1 Terra, in its conference)",
+      [(r[0]["ended"], r[0]["answer"], r[0]["nudges"], r[0]["asked"]) for r in (sorry_stop, sorry_end)],
+      [("stopped", "Desculpe.", 2, [HALF, "Desculpe."]), ("natural", "De novo.", 2, [HALF, "Desculpe."])])
+SENTENCE_CLOSING = "Segue o fecho.\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0"
+sentence_closing = loop([said(HALF), said(SENTENCE_CLOSING), said(FULL_DONE)])
+conf_closing = loop([said(f"{CONF_FIRST}\nSegue o fecho.\n{CLOSE_C}"), said(CONF_DONE)], conference=True, first_line=CONF_FIRST)
+check("a reply asked for again that sends a sentence and the closing lines, with none of the items of the review, is"
+      " asked for again too, and a conference with no items is asked for again with what is missing; the text of each is"
+      " in the result (#5697 A1 of GPT-6.1 Terra, in its second conference)",
+      (sentence_closing[0]["answer"], sentence_closing[0]["nudges"], sentence_closing[0]["asked"],
+       conf_closing[0]["answer"], conf_closing[0]["nudges"], conf_closing[1][2]),
+      (FULL_DONE, 2, [HALF, SENTENCE_CLOSING], CONF_DONE, 1, ("user", review.again("items", CONF_FIRST))))
+CLOSING_ONLY = "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0"
+closing_only = loop([said(HALF), said(CLOSING_ONLY), said(FULL_DONE)])
+check("a reply asked for again that sends back its closing lines alone is asked for again too, and both are in the"
+      " result, so the findings of the first are not lost (#5697 A1 of GPT-6.1 Terra, in its conference)",
+      (closing_only[0]["answer"], closing_only[0]["nudges"], closing_only[0]["asked"], closing_only[0]["ended"]),
+      (FULL_DONE, 2, [HALF, CLOSING_ONLY], "natural"))
+FENCED_QUOTE = ("Formato pedido:\n```\n1. Veredito\n2. Achados\n3. Problemas PREEXISTENTES\n4. Testes\n```\n"
+                "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")
+HEADED = ("## **1. Veredito: READY**\n## **2. Achados**\nnenhum\n## **3. Problemas PREEXISTENTES**\nnenhum\n## **4. Testes**\n"
+          "rodados\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")
+def refused_by(call):
+    try:
+        call()
+    except review.RequestError as e:
+        return str(e)
+    return "taken"
+fenced_quote, headed = loop([said(FENCED_QUOTE), said(FULL_DONE)]), loop([said(HEADED)])
+check("a run asks again for a reply that only quotes the items in a block of code before a READY close, and keeps one"
+      " whose items are headings in bold; a review block takes the second and refuses the first (#5701 MÉDIO and MÉDIO"
+      " of GPT-6.1 Terra)",
+      tuple(r[0].get(k) for r in (fenced_quote, headed) for k in ("ended", "nudges", "answer", "asked")) + (
+       refused_by(lambda: review.review_block("completa", H40, HEADED, 5701)),
+       refused_by(lambda: review.review_block("completa", H40, FENCED_QUOTE, 5701))),
+      ("natural", 1, FULL_DONE, [FENCED_QUOTE], "natural", 0, HEADED, [], "taken",
+       "a complete review that counted ends in READY or CHANGES, in form"))
+list_quote, list_valid = loop([said(LIST_QUOTED + CLOSE_R), said(FULL_DONE)]), loop([said(LIST_VALID + CLOSE_R)])
+html_valid = loop([said(HTML_VALID + CLOSE_R)])
+hidden = loop([said(HIDDEN + CLOSE_R), said(FULL_DONE)])
+check("a run asks again for a reply whose items are only in an HTML comment, and a review block refuses it (#5702 N2 of"
+      " GPT-6.1 Terra)",
+      (hidden[0]["ended"], hidden[0]["nudges"], hidden[0]["answer"], hidden[0]["asked"],
+       refused_by(lambda: review.review_block("completa", H40, HIDDEN + CLOSE_R, 5702))),
+      ("natural", 1, FULL_DONE, [HIDDEN + CLOSE_R], "a complete review that counted ends in READY or CHANGES, in form"))
+check("a run asks again for a reply that only quotes the items in a block of code opened in a list item, and keeps one"
+      " with a block of code in a list item, code within a line or three backticks inside an HTML block before its later"
+      " items; a review block takes those and refuses the first (#5701 A2, N2, N3 and N7 of GPT-6.1 Terra, N1 of Gemini 4"
+      " Neon)",
+      tuple(r[0].get(k) for r in (list_quote, list_valid, html_valid) for k in ("ended", "nudges", "answer")) + tuple(
+          refused_by(lambda x=x: review.review_block("completa", H40, x + CLOSE_R, 5701))
+          for x in (LIST_QUOTED, LIST_VALID, INLINE_VALID, INLINE_THEN_BLOCK, HTML_VALID)),
+      ("natural", 1, FULL_DONE, "natural", 0, LIST_VALID + CLOSE_R, "natural", 0, HTML_VALID + CLOSE_R,
+       "a complete review that counted ends in READY or CHANGES, in form", "taken", "taken", "taken", "taken"))
+check("NUDGE asks for the whole answer again, its items 1 to 4 and its three closing lines, and says only the answer sent"
+      " now is read, as again does for a conference: never for its end alone (#5697 A1 of GPT-6.1 Terra)",
+      [w in review.NUDGE for w in ("resposta final inteira de novo", "itens 1 a 4", "três linhas do fecho",
+                                    "Só a resposta que você enviar agora será lida", "Continue")],
+      [True, True, True, True, False])
+wrapped = loop([said(calls=[READ_A]), said(FULL_DONE)], model="google/g")
+check("for a model of Google each tool result is wrapped as {\"output\": result}, and for another model it is given as it"
+      " is", (wrapped[1][2][1], full_end[1][2][1]), (json.dumps({"output": A_READ}, ensure_ascii=False), A_READ))
+reasoned = loop([said(calls=[READ_A], reasoning=[{"type": "reasoning.text", "text": "why"}]), said(calls=[READ_A]), said(FULL_DONE)])
+check("a reply's reasoning goes back with its tool calls, and is counted as carried in every turn after it (at max_tokens,"
+      " its cost not known at no price); a reply with no reasoning adds nothing",
+      (reasoned[2][1]["messages"][1]["reasoning_details"], reasoned[3], "reasoning_details" in reasoned[2][2]["messages"][3]),
+      ([{"type": "reasoning.text", "text": "why"}], [0, 100, 100], False))
+NO_TOOL = ("nope", "{}")
+NO_TOOL_SAYS = 'error: there is no tool "nope"; the tools are read_file, search, list_dir'
+def loop_oracle(script, max_turns):
+    """What run_turns must do for a complete review whose replies are script, each (text, calls, finish), with the turn
+    cap max_turns and a cost far from its cap, worked out turn by turn from RA (c) and the docstring alone: the roles
+    and texts of the conversation, the tool_choice of each body and the run's result."""
+    roles, choices, nudges, noticed, use_tools, asked, said_, cuts = [("user", "the request")], [], 0, False, True, [], [], 0
+    for turn, (text, calls, finish) in enumerate(script, 1):
+        choices.append(None if use_tools else "none")
+        if turn == max_turns: roles.append(("user", notice_full)); noticed = True
+        def end(how):
+            roles.append(("assistant", text))
+            return {"answer": text, "ended": "tokens" if finish == "length" else how, "why": None, "nudges": nudges,
+                    "asked": list(asked), "said": list(said_), "cuts": cuts + (1 if calls and finish == "length" else 0),
+                    "notice": "turns" if noticed else None}, roles, choices
+        if noticed and not (use_tools and calls): return end("turns")
+        if not calls:
+            if text == FULL_DONE or finish == "length" or nudges >= review.MAX_NUDGES: return end("natural")   # the one drawn in form
+            nudges += 1; asked.append(text); roles += [("assistant", text), ("user", review.NUDGE)]; continue
+        if text.strip(): said_.append(text)
+        if finish == "length": cuts += 1
+        roles.append(("assistant", text or None))
+        roles += [("tool", review.REFUSED if noticed else review.CUT if finish == "length" else A_READ if c == READ_A else NO_TOOL_SAYS)
+                  for c in calls]
+        use_tools = not noticed
+    raise AssertionError("the script ran out")
+def drawn_reply(rnd):
+    calls = [rnd.choice([READ_A, NO_TOOL]) for _ in range(rnd.choice([0, 0, 1, 2]))]
+    text = rnd.choice(["", "thinking", FULL_DONE]) if calls else rnd.choice(["thinking", FULL_DONE, "half"])
+    return text, calls, "length" if rnd.random() < 0.1 else "stop"
+LOOP_RUN = random.Random(5687)
+def loop_differs():
+    max_turns = LOOP_RUN.randint(1, 6)
+    script = [drawn_reply(LOOP_RUN) for _ in range(max_turns + 1)]
+    want = loop_oracle(script, max_turns)
+    got = loop([said(t, calls=c, finish=f) for t, c, f in script], max_turns=max_turns)
+    return (got[0], got[1], [b.get("tool_choice") for b in got[2]]) != want
+LOOP_RUNS = [loop_differs() for _ in range(300)]
+check("each of 300 runs drawn at random (fixed seed), with a turn cap of 1 to 6 and replies that call tools, call one that"
+      " does not exist, answer out of form or in form and end for length, has the conversation, the tool_choice of each"
+      " body and the result that a turn-by-turn reading of RA (c) gives (#5664)", [i for i, d in enumerate(LOOP_RUNS) if d][:3], [])
+over_last = loop([said(FULL_DONE, output=101)])
+over_mid = loop([said(calls=[READ_A], output=101), said(FULL_DONE)])
+check("a reply that says it used more output tokens than its call's max_tokens stops the run as Overran, the last one"
+      " too, and one with tool calls before they are answered; the reply is kept in messages, for the record (#5666 A1)",
+      [(o[0]["ended"], o[0]["answer"], "more than the call's max_tokens 100" in o[0]["why"], o[1], len(o[2])) for o in (over_last, over_mid)],
+      [("stopped", FULL_DONE, True, [("user", "the request"), ("assistant", FULL_DONE)], 1),
+       ("stopped", "", True, [("user", "the request"), ("assistant", "")], 1)])
+over_after = loop([said(HALF), said("a late answer", output=101)])
+over_quiet = loop([said(HALF), said("", calls=[READ_A], output=101)])
+over_blank = loop([said(HALF), said("\n  ", calls=[READ_A], output=101)])
+check("a run stopped by a reply past its call's max_tokens gives that reply's text as its answer, also after a reply asked"
+      " for again, and the text asked for again when that reply has none or only blanks (#5698 A2 of GPT-6.1 Terra, N2 of"
+      " Gemini 4 Neon)", [(o[0]["ended"], o[0]["answer"], o[0]["asked"]) for o in (over_after, over_quiet, over_blank)],
+      [("stopped", "a late answer", [HALF]), ("stopped", HALF, [HALF]), ("stopped", HALF, [HALF])])
+over_stop = loop([said(output=101, stop="an empty reply that ended for length")])
+plain_stop = loop([said(stop="an empty reply that ended for length")])
+check("a run that call_model stopped after an attempt past its call's max_tokens is told as Overran, and one stopped"
+      " after an attempt within it as Stopped (#5621 A6, #5666 A1)",
+      [("Overran" in o[0]["why"], "Stopped" in o[0]["why"]) for o in (over_stop, plain_stop)], [(True, False), (False, True)])
+noticed_stop = loop([said(calls=[READ_A]), said(stop="refused")], max_turns=2)
+check("the limit notice sent with a call that then failed is kept in messages, after the conversation it followed"
+      " (#5666 A3)", (noticed_stop[0]["notice"], noticed_stop[1][-1]), ("turns", ("user", notice_full)))
+twin = loop([said(calls=[READ_A, READ_A, READ_A], ids=["", "", "x"]), said(calls=[READ_A, READ_A], ids=["y", "y"]), said(FULL_DONE)])
+twin_calls = [[t["id"] for t in m["tool_calls"]] for m in twin[4] if m.get("tool_calls")]
+twin_results = [m["tool_call_id"] for m in twin[4] if m["role"] == "tool"]
+check("each tool call goes back with an id of its own: one left empty, or one given to an earlier call of the same"
+      " reply, gets call_<turn>_<index>_<n>, and each result answers its own call (#5666 A4)",
+      (twin_calls, twin_results), ([["call_1_0_1", "call_1_1_1", "x"], ["y", "call_2_1_1"]], ["call_1_0_1", "call_1_1_1", "x", "y", "call_2_1_1"]))
+across = loop([said(calls=[READ_A, READ_A], ids=["a", ""]), said(calls=[READ_A, READ_A, READ_A], ids=["a", "call_1_1_1", "call_3_0_1"]),
+               said(calls=[READ_A], ids=[""]), said(FULL_DONE)])
+check("an id that an earlier turn already gave, by the provider or by run_turns, gets one of its own too, and so does a"
+      " call whose id the reply left empty where call_<turn>_<index>_1 was given before, so each id answers one call in the"
+      " whole conversation (#5700 achado 3 of Gemini 4 Neon)",
+      [[t["id"] for t in m["tool_calls"]] for m in across[4] if m.get("tool_calls")],
+      [["a", "call_1_1_1"], ["call_2_0_1", "call_2_1_1", "call_3_0_1"], ["call_3_0_2"]])
+def wired_ids(first):
+    """run_turns with call_model itself, on a local server: the first reply is first, a stream of tool calls, and the
+    second an answer in form. The ids of the calls sent back and of the results, and how each attempt ended."""
+    usage = {"prompt_tokens": 10, "completion_tokens": 10, "cost": 0.0001}
+    answer = ev(id="g2", choices=[{"delta": {"content": FULL_DONE}, "finish_reason": "stop"}], usage=usage) + DONE
+    url, _ = serve_many([sse_ok(first + ev(id="g1", choices=[{"delta": {}, "finish_reason": "tool_calls"}], usage=usage) + DONE),
+                         sse_ok(answer)])
+    messages, attempts = [], []
+    def call(next_body, attempts_, price):
+        return review.call_model(next_body, attempts_, price, sleep=lambda s: None, url=url, proxies={})
+    review.run_turns("the request", review.Tools(LOOP), False, "m", KEPT, "high", 100, 20.0, 45, DEAR, PRICE,
+                     review.limit_notice(NOTICES, False), messages, attempts, call=call, kept={})
+    return ([t["id"] for m in messages if m.get("tool_calls") for t in m["tool_calls"]],
+            [m["tool_call_id"] for m in messages if m["role"] == "tool"], [a["outcome"] for a in attempts])
+def piece_of(index, cid=None):
+    return ev(id="g1", choices=[{"delta": {"tool_calls": [dict({"index": index, "function": {"name": READ_A[0], "arguments": READ_A[1]}},
+                                                              **({} if cid is None else {"id": cid}))]}}])
+check("from the reply as the API sends it: tool calls with no id get call_<turn>_<index>_<n> in run_turns, and the same"
+      " id under two indexes is refused in reading the reply (its attempt a Transient, tried again), so a reply read never"
+      " repeats an id (#5699 B3 of GPT-6.1 Terra)",
+      [wired_ids(piece_of(0) + piece_of(1)), wired_ids(piece_of(0, "a") + piece_of(1)), wired_ids(piece_of(0, "a") + piece_of(1, "a"))],
+      [(["call_1_0_1", "call_1_1_1"], ["call_1_0_1", "call_1_1_1"], ["reply", "reply"]),
+       (["a", "call_1_1_1"], ["a", "call_1_1_1"], ["reply", "reply"]),
+       ([], [], ['Transient: a piece of the tool call "a" comes under an index other than the one it began with', "reply"])])
+WHY = [{"type": "reasoning.text", "text": "why"}]
+kept_why = loop([said("thinking", reasoning=WHY), said(FULL_DONE, reasoning=WHY)])
+check("a reply asked for again and the answer go into messages with their reasoning blocks too, for the record"
+      " (#5666 A5)", [m.get("reasoning_details") for m in kept_why[4] if m["role"] == "assistant"], [WHY, WHY])
+check("a reply asked for again goes back with its reasoning blocks, so its reasoning is counted as carried in every turn"
+      " after it, as a reply with tool calls is (#5666 N1 of Gemini 4 Neon, N8 of GPT-6.1 Terra)", kept_why[3], [0, 100])
+for boom in (review.ChildLeft("the child could not be ended"), KeyboardInterrupt()):
+    left = loop([said(calls=[READ_A], thinking="first"), said(boom=boom)], max_turns=2)
+    check(f"an error other than Stopped or Overran ({type(boom).__name__}) after the call with the limit notice leaves"
+          " run_turns with the notice kept in messages, and kept holding the run's RunCheck, with a bound for each"
+          " attempt, and each reply read (#5666 A2 and A3, N2 of Gemini 4 Neon)",
+          (left[0], left[1][-1], isinstance(left[6].get("run"), review.RunCheck), len(left[6]["run"].bounds) if left[6].get("run") else None,
+           [r["thinking"] for r in left[6].get("replies", [])]),
+          ({"raised": type(boom).__name__}, ("user", notice_full), True, 2, ["first"]))
+over_calls = loop([said(calls=[READ_A], output=101, thinking="why")])
+check("kept holds each reply read whole, with its reasoning as text and the tool calls of a reply that passed its"
+      " call's max_tokens, which are never answered (#5666 A5 and N9 of GPT-6.1 Terra)",
+      ([(c["name"], c["args"]) for c in over_calls[6]["replies"][0]["calls"]], over_calls[6]["replies"][0]["thinking"],
+       [r for r, _ in over_calls[1]]), ([READ_A], "why", ["user", "assistant"]))
+verdict_only = loop([said("VEREDITO: CHANGES"), said(FULL_DONE)])
+check("a complete review's reply with a VEREDITO line but not the three closing lines (full_check) is asked for again"
+      " (#5666 A6)", (verdict_only[0]["answer"], verdict_only[0]["nudges"]), (FULL_DONE, 1))
+run_of, tried = full_end[5]
+check("the result gives the run's RunCheck, with a bound and a max_tokens for each attempt, so the record can count what"
+      " the run spent at the most (#5666 A2)",
+      (isinstance(run_of, review.RunCheck), len(run_of.bounds), run_of.caps, run_of.check(tried) >= sum(a["cost"] for a in tried)),
+      (True, 2, [100, 100], True))
+check("a run starts with no messages and no attempts, a conference needs its first line, and kept, when given, is an"
+      " empty dict",
+      [notice_refused_of(lambda: review.run_turns("r", None, False, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", ["x"], [])),
+       notice_refused_of(lambda: review.run_turns("r", None, False, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", [], ["x"])),
+       notice_refused_of(lambda: review.run_turns("r", None, True, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", [], [])),
+       [notice_refused_of(lambda k=k: review.run_turns("r", None, False, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", [], [], kept=k))
+        for k in ({"run": 1}, [])]],
+      ["a run starts with no messages and no attempts"] * 2 + ["a conference needs the first line it asks for",
+       ["kept, when given, is an empty dict"] * 2])
+# What run_turns leaves when it is interrupted, at each line of its own, at each stage of a call, after each write to
+# messages and in each answer to a round of tool calls (the two findings #5666 was closed with, A12 and A13, were of
+# this kind). The stand-in for call_model works in call_model's order: it asks for the body, records the attempt, and
+# only then has a reply; an attempt may fail and be tried again within the call.
+FAILS = object()   # in a script: this attempt fails, and call_model tries the call again
+def run_codes(code):
+    yield code
+    for c in code.co_consts:
+        if hasattr(c, "co_code"): yield from run_codes(c)
+RUN_CODES = set(run_codes(review.run_turns.__code__))   # run_turns and every function it defines
+import dis as dis_
+import inspect as inspect_
+RUN_LINES, RUN_FIRST = inspect_.getsourcelines(review.run_turns)
+KEEP_LINE = RUN_FIRST + [i for i, l in enumerate(RUN_LINES) if "replies.append(r)" in l][0]   # the line that puts a reply in kept
+# CPython 3.10 runs no pending interruption (a signal's KeyboardInterrupt) before these instructions: its eval loop
+# skips the pending calls when one of them is next, the entry of a try (SETUP_FINALLY) among them (Python/ceval.c,
+# "Few cases where we skip running signal handlers"). A line whose first instruction is one of them is no point of an
+# interruption there. CPython 3.11 and later have none of them, so no line is left out.
+NO_PENDING = {(code, i.offset) for code in RUN_CODES for i in dis_.get_instructions(code)
+              if i.opname in ("SETUP_FINALLY", "SETUP_WITH", "BEFORE_ASYNC_WITH", "YIELD_FROM")}
+class Cutting(list):
+    """A list that raises KeyboardInterrupt after its write number cut (append or extend), counted in count."""
+    def __init__(self, cut, count): super().__init__(); self.cut, self.count = cut, count
+    def hit(self):
+        self.count[0] += 1
+        if self.count[0] == self.cut: raise KeyboardInterrupt()
+    def append(self, x): super().append(x); self.hit()
+    def extend(self, xs): super().extend(xs); self.hit()
+def cut_run(script, max_turns, cut=None):
+    """One run of run_turns over script (a reply as said gives it, or FAILS), interrupted by KeyboardInterrupt at cut:
+    ("line", n), line number n that run_turns or a function it defines is about to run, of the lines at which CPython
+    can raise an interruption (not those of NO_PENDING); ("stage", n), the nth stage of
+    the calls (before the body is asked for, once it is given, once the attempt is recorded, once the reply is read);
+    ("write", n), after the nth write to messages; ("tools", n), in the nth answer to a round of tool calls; None, not
+    at all. Returns what broke of what run_turns says it leaves (none: []), how the run ended, how many lines, stages,
+    writes and answers there were, and whether a reply call returned is not in kept, which run_turns says happens only
+    when the interruption came at the line that puts it there (KEEP_LINE)."""
+    script, notice = list(script), review.limit_notice(NOTICES, False)
+    counts = {"line": [0], "stage": [0], "write": [0], "tools": [0]}
+    kind, at = cut or (None, 0)
+    cut_line = []   # the line the interruption came at, when cut is a line
+    messages, attempts, kept, recorded, returned, given = Cutting(at if kind == "write" else 0, counts["write"]), [], {}, [], [], []
+    def stage():
+        counts["stage"][0] += 1
+        if kind == "stage" and counts["stage"][0] == at: raise KeyboardInterrupt()
+    def call(next_body, attempts_, price):
+        while True:
+            stage()
+            body = next_body(attempts_)
+            stage()
+            attempts_.append({"outcome": "interrupted", "cost": None, "cost_seen": None, "output": None, "reasoning": None})
+            recorded.append(body)
+            stage()
+            reply = script.pop(0)
+            if reply is FAILS:
+                attempts_[-1] = {"outcome": "Transient", "cost": None, "cost_seen": None, "output": None, "reasoning": None}
+                continue
+            text, calls, cost, finish, reasoning, output, ids, stop, boom, thinking = reply
+            attempts_[-1] = {"outcome": "reply", "cost": cost, "cost_seen": cost, "output": output, "reasoning": 0}
+            stage()
+            given.append({"text": text, "calls": [{"id": f"c{len(recorded)}{i}", "name": n, "args": a} for i, (n, a) in enumerate(calls)],
+                          "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish})
+            stage()   # once the reply is read and before it is returned
+            returned.append(given[-1])
+            return given[-1]
+    def local(frame, event, arg):
+        if event == "line" and (frame.f_code, frame.f_lasti) not in NO_PENDING:
+            counts["line"][0] += 1
+            if kind == "line" and counts["line"][0] == at:
+                cut_line.append(frame.f_lineno); raise KeyboardInterrupt()
+        return local
+    real_answer = review.answer_calls
+    def answer(*a, **k):
+        counts["tools"][0] += 1
+        if kind == "tools" and counts["tools"][0] == at: raise KeyboardInterrupt()
+        return real_answer(*a, **k)
+    review.answer_calls = answer
+    sys.settrace(lambda frame, event, arg: local if frame.f_code in RUN_CODES else None)
+    try:
+        ended = review.run_turns("the request", review.Tools(LOOP), False, "m", KEPT, "high", 100, 20.0, max_turns, DEAR, None,
+                                 notice, messages, attempts, call=call, kept=kept)["ended"]
+    except KeyboardInterrupt: ended = "interrupted"
+    finally:
+        sys.settrace(None); review.answer_calls = real_answer
+    with_notice = [any(m["content"] == notice for m in body["messages"]) for body in recorded]
+    in_messages = [m["content"] for m in messages].count(notice)
+    broke = [name for name, ok in (
+        ("the notice is in messages once at the most", in_messages <= 1),
+        ("the notice is in messages exactly when the call that carries it has its attempt", (in_messages == 1) == any(with_notice)),
+        ("every body with an attempt is the start of messages", all(body["messages"] == messages[:len(body["messages"])] for body in recorded)),
+        ("an attempt for each body recorded", len(attempts) == len(recorded)),
+        ("kept has the RunCheck once a call was made", not recorded or isinstance(kept.get("run"), review.RunCheck)),
+        ("kept has every reply call returned, in order and only those, but the last when the interruption came at"
+         " KEEP_LINE", all(a is b for a, b in zip(kept.get("replies", []), returned)) and all(a is b for a, b in zip(given, returned))
+         and len(given) - len(returned) in (0, 1)
+         and (len(returned) == len(kept.get("replies", [])) or (len(returned) == len(kept.get("replies", [])) + 1 and cut_line == [KEEP_LINE]))),
+    ) if not ok]
+    return broke, ended, {k: v[0] for k, v in counts.items()}, len(returned) > len(kept.get("replies", []))
+# the run that sends the notice with a call's second attempt, has it answered by a tool call and takes one turn more;
+# and the run whose call with the notice fails, so RunCheck refuses its second attempt
+CUT_RUNS = {"the notice with a second attempt, a refused tool call and one turn more":
+                ([said(calls=[READ_A], reasoning=[{"type": "reasoning.text", "text": "t"}], thinking="t"), said("not in form"), FAILS,
+                  said(calls=[READ_A]), said(FULL_DONE)], 4, "turns", True),
+            "the call with the notice fails and is not tried again": ([FAILS], 1, "stopped", False)}
+for name, (script, turns, end, window) in CUT_RUNS.items():
+    whole = cut_run(script, turns)
+    cuts = [(kind, n) for kind in ("line", "stage", "write", "tools") for n in range(1, whole[2][kind] + 1)]
+    after = [(cut, cut_run(script, turns, cut)) for cut in cuts]
+    check(f"run_turns, interrupted at each line of its own, at each stage of each call, after each write to messages"
+          f" and in each answer to a round of tool calls, leaves the limit notice in messages exactly when the call that"
+          f" carries it has its attempt, and once, every recorded body as the start of messages, and the RunCheck and"
+          f" every reply returned in kept, but the last one when the interruption came at the line that puts it there,"
+          f" which the sweep reaches when a reply is returned ({name}; #5666 A12 and A13)",
+          (whole[0], whole[1], whole[3], [(cut, got[0]) for cut, got in after if got[0]][:3],
+           sorted({got[1] for _, got in after} - {"interrupted"}), any(got[3] for _, got in after),
+           whole[2]["line"] > 40, whole[2]["stage"] >= 3, whole[2]["write"] >= 2),
+          ([], end, False, [], [], window, True, True, True))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

@@ -3303,6 +3303,59 @@ check("an interruption while the reply is read, after its first event and before
       " interrupted, its cost unknown, with the call's ID and the cost that event claims, and ends the child (#5705)",
       turn_with(interrupted_mid_read, [drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST.split(b"data: [DONE]")[0], then=b"")], cls="read1"),
       ("KeyboardInterrupt", [ARRIVED], True))
+def refused_then(stop):
+    """call_model on a refusal (402) whose body says the call's ID and a cost, with attempt_of raising stop: how the turn
+    ends, and the attempt's outcome, status, ID, cost and cost seen."""
+    url, _ = serve_many([sends(status(402, b"No", b'{"id":"g402","usage":{"cost":5.0}}'))])
+    real, attempts = review.attempt_of, []
+    def attempt_of(r, error, price=None): raise stop
+    review.attempt_of = attempt_of
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally: review.attempt_of = real
+    a = attempts[-1]
+    return out, (a["outcome"], a["status"], a["gen"], a["cost"], a["cost_seen"])
+check("a refused call whose record is not yet complete, interrupted or left by an ordinary error the attempt does not"
+      " expect, keeps what the refusal's own body says, with its status (#5707 LEVE of Gemini 4 Neon)",
+      [refused_then(KeyboardInterrupt()), refused_then(RuntimeError("in the record"))],
+      [("KeyboardInterrupt", ("interrupted", 402, "g402", None, 5.0)),
+       ("RuntimeError", ("RuntimeError: in the record", 402, "g402", None, 5.0))])
+class Telling(review.Transient):
+    """An error whose message, as it is told, empties what had arrived with it."""
+    def __str__(self):
+        self.partial["usage"], self.partial["gen"] = {}, None
+        return "told"
+def told_after_read():
+    e = Telling("x"); e.partial = {"gen": "g9", "usage": {"cost": 25.0}, "reached": True}
+    a = review.attempt_of(None, e)
+    return a["gen"], a["cost_seen"]
+check("attempt_of reads what had arrived before it tells the error, so an error whose message changes its partial never"
+      " takes the call's ID or the cost seen from the record (#5707 MÉDIO of GPT-6.1 Terra)", told_after_read(), ("g9", 25.0))
+def into_refused():
+    reply, kept = Lines([COST]), ["keep me"]
+    try: review.parse_stream(reply, into=kept); out = "returned"
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    return out, kept, reply.closed
+def into_interrupted():
+    """parse_stream with into, interrupted (KeyboardInterrupt, raised by a trace) as into is filled: whether the reply was
+    closed."""
+    import inspect
+    lines, first = inspect.getsourcelines(review.parse_stream)
+    at = first + next(i for i, l in enumerate(lines) if "into.clear()" in l)
+    reply, fired = Lines([COST]), []
+    def trace(frame, event, arg):
+        if event == "call": return trace if frame.f_code is review.parse_stream.__code__ else None
+        if event == "line" and frame.f_lineno == at and not fired: fired.append(True); raise KeyboardInterrupt()
+        return trace
+    sys.settrace(trace)
+    try: review.parse_stream(reply, into={}); out = "returned"
+    except KeyboardInterrupt: out = "KeyboardInterrupt"
+    finally: sys.settrace(None)
+    return out, bool(fired), reply.closed
+check("parse_stream takes only a dict as into, refused before it is changed, and closes the reply however filling into"
+      " ends, an interruption included (#5707 LEVE of GPT-6.1 Terra and of Gemini 4 Neon)",
+      (into_refused(), into_interrupted()), (("TypeError: into is not a dict", ["keep me"], True), ("KeyboardInterrupt", True, True)))
 def parse_stream(real):
     def interrupted_after_the_child_ended(reply, into=None):
         reply.proc.wait(timeout=LATE); raise KeyboardInterrupt()

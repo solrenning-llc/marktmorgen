@@ -6933,7 +6933,7 @@ check("the record of a complete review that ended on its own holds the PR, head,
       ({"pr": 5697, "head": H40, "base": B40, "model": "m", "served": ["m-served"], "providers": ["P", "Q"],
         "request_sha256": sha_of("the request"), "program_sha256": PROGRAM_SHA, "answer_sha256": sha_of(FULL_DONE),
         "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False,
-        "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [],
+        "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
         "conference": False, "form": "ok", "verdict": "READY", "not_counted": []}, True, fractions.Fraction(2, 1000)))
 HALF_R = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"
 records = {
@@ -7031,8 +7031,32 @@ check("a run with no answer is published only with its record, which says there 
       (1, True, True, True))
 asked_comments = review.record_comments(stopped_after, HALF_R, WHO, BY, DOC)
 check("each reply asked for again is published whole, in an annex after the record, in a code block, with its SHA-256"
-      " (#5697 A2)", asked_comments[2], f"Anexo do registro acima: resposta pedida de novo 1 de 1 (SHA-256 da resposta inteira:"
-      f" `{sha_of(HALF_R)}`), como o revisor a escreveu.\n\n````text\n{HALF_R}\n````{review.FOOT}")
+      " (#5697 A2)", asked_comments[2], f"Anexo do registro acima: resposta pedida de novo 1 de 1 (SHA-256 do texto inteiro:"
+      f" `{sha_of(HALF_R)}`), como o revisor o escreveu.\n\n````text\n{HALF_R}\n````{review.FOOT}")
+BESIDE_R = "1. Veredito: CHANGES\n2. A1: written beside a tool call.\nVEREDITO: CHANGES"
+beside_run = loop([said(BESIDE_R, calls=[READ_A]), said("Vou ler mais.", calls=[READ_A]), said(FULL_DONE)])
+beside_rec = record_of(beside_run)
+beside_comments = review.record_comments(beside_rec, FULL_DONE, WHO, BY, DOC)
+check("each text written beside a tool call is in the record, with its SHA-256, and published whole after the record, in"
+      " an annex of its own, in a code block, in order, and the record counts them (#5713 A2 of GPT-6.1 Terra)",
+      (beside_rec["said"], len(beside_comments), beside_comments[2], beside_comments[3].split("\n")[0],
+       "textos escritos ao lado de uma chamada de ferramenta: 2 |" in beside_comments[1]),
+      ([{"text": BESIDE_R, "sha256": sha_of(BESIDE_R)}, {"text": "Vou ler mais.", "sha256": sha_of("Vou ler mais.")}], 4,
+       f"Anexo do registro acima: texto escrito ao lado de uma chamada de ferramenta 1 de 2 (SHA-256 do texto inteiro:"
+       f" `{sha_of(BESIDE_R)}`), como o revisor o escreveu.\n\n````text\n{BESIDE_R}\n````{review.FOOT}",
+       f"Anexo do registro acima: texto escrito ao lado de uma chamada de ferramenta 2 de 2 (SHA-256 do texto inteiro:"
+       f" `{sha_of('Vou ler mais.')}`), como o revisor o escreveu.", True))
+three = record_of(loop([said(calls=[READ_A]), said(calls=[READ_A]), said(FULL_DONE)]))
+check("a model or a provider that served more than one attempt is listed once, in the order it first served",
+      (three["served"], three["providers"], three["attempts"]), (["m-served"], ["P", "Q"], 3))
+short_run = loop([said(FULL_DONE)])
+short_check, short_attempts = short_run[5]
+short_rec = review.run_record({**short_run[0], "run": short_check}, short_run[4], [], 5697, H40, B40, "m", False)
+check("an attempt the run bounded but never recorded (an interruption between the two) is not counted among the"
+      " attempts, and its call is counted in the cost at its bound, as a cost not known, never at zero",
+      (short_rec["attempts"], short_rec["gens"], short_rec["cost_known"],
+       short_rec["cost_exact"] == review.spent_exactly([{"cost": None}], short_check.bounds), short_rec["cost"] > 0),
+      (0, [], False, True, True))
 conf_rec = got_records["a conference in form"]
 conf_comments = review.record_comments(conf_rec, CONF_DONE, "Gemini 4 Neon (Google)", BY, "docs/outside-review-api-conference-request-tests.md", reviewed=F40)
 check("a conference is published as a conference, with its own first line, and its record names the head reviewed;"

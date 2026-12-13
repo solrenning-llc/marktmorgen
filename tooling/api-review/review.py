@@ -3881,7 +3881,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         except BaseException:
             place(); raise
 
-RESULT_KEYS = {"answer", "ended", "why", "nudges", "asked", "notice", "run"}   # what run_turns returns
+RESULT_KEYS = {"answer", "ended", "why", "nudges", "asked", "said", "notice", "run"}   # what run_turns returns
 with open(__file__, "rb") as _program:   # this file as it was when the module was loaded, for the record (RA (c))
     PROGRAM_SHA256 = hashlib.sha256(_program.read()).hexdigest()
 
@@ -3898,13 +3898,15 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, fi
     its record too), whether every cost was known (cost_known), whether the spending passed the cost cap (past_cap) and the run's caps
     (budget, max_turns);
     how the run ended, why, why the limit notice went and how many answers were asked for again, with the text of each
-    and its SHA-256 (asked); whether it is a conference, the form of the answer (conf_check or full_check, by conference) and its verdict; and the
+    and its SHA-256 (asked), and the text of each reply that also called a tool, with its SHA-256 (said, #5713 A2);
+    whether it is a conference, the form of the answer (conf_check or full_check, by conference) and its verdict; and the
     reasons, read from the run alone, why the run does not count as a review or a conference (not_counted, in RA (c)'s
     words): cut by a cap (the limit notice went, or the answer ended for length), stopped, out of form, or, in a complete
     review, the verdict CONFERIR. An empty list means none of these: whether a CHANGES left something the diff touches
     unchecked, or a conference left its Part B unfinished, is read in the reviewer's text, not here."""
     need(type(result) is dict and isinstance(result.get("run"), RunCheck) and RESULT_KEYS <= set(result)
-         and isinstance(result["answer"], str) and isinstance(result["asked"], list), "result is what run_turns returned")
+         and isinstance(result["answer"], str) and isinstance(result["asked"], list) and isinstance(result["said"], list),
+         "result is what run_turns returned")
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
     need(messages and messages[0].get("role") == "user" and isinstance(messages[0].get("content"), str),
@@ -3935,6 +3937,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, fi
             "past_cap": not fits(spending, said_exactly(run.budget)), "budget": run.budget, "max_turns": run.max_turns,
             "ended": result["ended"], "why": result["why"], "notice": run.notice, "nudges": result["nudges"],
             "asked": [{"text": t, "sha256": sha(t)} for t in result["asked"]],
+            "said": [{"text": t, "sha256": sha(t)} for t in result["said"]],
             "conference": conference, "form": form, "verdict": verdict, "not_counted": reasons}
 
 
@@ -3986,7 +3989,8 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     many comments as it needs, each piece at most COMMENT_TEXT characters, cut at a line end, so the pieces joined are
     the text; then the record, a table of its fields, saying who published it (by) and the request text it was made from
     (request_doc), and, for a conference, the head reviewed (reviewed); then, in annexes, each reply asked for again,
-    whole, in a code block, with its SHA-256 (#5697 A2). A run with no answer has no comment of the reviewer's text,
+    whole, in a code block, with its SHA-256 (#5697 A2), and after them each text written beside a tool call, the same
+    way (#5713 A2 of GPT-6.1 Terra: a finding written there counts too). A run with no answer has no comment of the reviewer's text,
     only the record, which says why. Every value from outside (a model's or a provider's name, an id, a reason) is in a
     code span, on one line, so none is read as markdown, a link or a mention. Each comment ends with FOOT, and one past
     GITHUB_COMMENT characters is refused, never published cut."""
@@ -4023,7 +4027,8 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
             ("Identificadores das chamadas na API", ids), ("Tentativas", str(record["attempts"])),
             ("Como terminou", cell(record["ended"]) + ("; motivo: " + cell(record["why"]) if record["why"] else "")
              + "; aviso de limite: " + (cell(record["notice"]) if record["notice"] else "não mandado")
-             + f"; respostas pedidas de novo: {len(record['asked'])}"),
+             + f"; respostas pedidas de novo: {len(record['asked'])}"
+             + f"; textos escritos ao lado de uma chamada de ferramenta: {len(record['said'])}"),
             ("Tetos da execução", f"US$ {record['budget']}; {record['max_turns']} vezes"),
             ("Custo", "no máximo " + dollars_up(record["cost_exact"])
              + ("; todos os custos conhecidos" if record["cost_known"] else "; com custo desconhecido, contado pelo máximo que a chamada podia custar")
@@ -4034,12 +4039,14 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     out.append(f"Registro da execução (regra RA (c)), publicado por {by}, que rodou o programa: isso não é verificação "
                "independente de quem o roda (RA (d)).\n\n| Campo | Valor |\n| --- | --- |\n"
                + "\n".join(f"| {k} | {v} |" for k, v in rows) + FOOT)
-    for n, asked in enumerate(record["asked"], 1):
-        parts = pieces(asked["text"], COMMENT_TEXT // 3)   # room for the fence, at most one more than the piece
-        for k, part in enumerate(parts, 1):
-            out.append(f"Anexo do registro acima: resposta pedida de novo {n} de {len(record['asked'])}"
-                       + (f", parte {k} de {len(parts)}" if len(parts) > 1 else "")
-                       + f" (SHA-256 da resposta inteira: `{asked['sha256']}`), como o revisor a escreveu.\n\n" + fenced(part) + FOOT)
+    for what, texts in (("resposta pedida de novo", record["asked"]),
+                        ("texto escrito ao lado de uma chamada de ferramenta", record["said"])):   # #5713 A2
+        for n, text in enumerate(texts, 1):
+            parts = pieces(text["text"], COMMENT_TEXT // 3)   # room for the fence, at most one more than the piece
+            for k, part in enumerate(parts, 1):
+                out.append(f"Anexo do registro acima: {what} {n} de {len(texts)}"
+                           + (f", parte {k} de {len(parts)}" if len(parts) > 1 else "")
+                           + f" (SHA-256 do texto inteiro: `{text['sha256']}`), como o revisor o escreveu.\n\n" + fenced(part) + FOOT)
     # a comment past what GitHub takes would be refused or cut there: the run's comments are refused here instead
     need(all(len(c) <= GITHUB_COMMENT for c in out), f"a comment of this run passes {GITHUB_COMMENT} characters")
     return out

@@ -6934,11 +6934,14 @@ check("the record of a complete review that ended on its own holds the PR, head,
         "request_sha256": sha_of("the request"), "program_sha256": PROGRAM_SHA, "answer_sha256": sha_of(FULL_DONE),
         "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False,
         "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
-        "conference": False, "form": "ok", "verdict": "READY", "not_counted": []}, True, fractions.Fraction(2, 1000)))
+        "cuts": 0, "conference": False, "form": "ok", "verdict": "READY", "not_counted": []}, True, fractions.Fraction(2, 1000)))
 HALF_R = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"
 records = {
     "cut by the turn cap, out of form": (loop([said(calls=[READ_A]), said("answer with no form")], max_turns=2), {}),
     "ended for length": (loop([said("half an answer", finish="length")]), {}),
+    "one reply with tool calls cut for length": (loop([said(calls=[READ_A], finish="length"), said(FULL_DONE)]), {}),
+    "two replies with tool calls cut for length": (loop([said(calls=[READ_A], finish="length")] * 2 + [said(FULL_DONE)]), {}),
+    "the final reply cut for length, calling a tool": (loop([said(calls=[READ_A]), said("half", calls=[READ_A], finish="length")], max_turns=1), {}),
     "stopped after a reply asked for again": (loop([said(HALF_R), said(stop="the cap")]), {}),
     "stopped before any call": (loop([said(FULL_DONE)], budget=1e-9), {}),
     "CONFERIR": (loop([said("Revisão.\n" + IR + "VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 1")]), {}),
@@ -6948,13 +6951,18 @@ records = {
                                 {"conference": True, "first_line": CONF_FIRST}),
 }
 got_records = {name: record_of(run, **how) for name, (run, how) in records.items()}
-check("the record says why a run does not count, read from the run alone: cut by the limit notice or by an answer that"
-      " ended for length, stopped (with why), out of form (no items 1 to 4 included), or with the verdict CONFERIR; a"
+check("the record says why a run does not count, read from the run alone: cut by the limit notice, by an answer that"
+      " ended for length or by replies with tool calls that ended for length, as many as run_turns counted, whose calls"
+      " were not run (#5713 A1 and A6), stopped (with why), out of form (no items 1 to 4 included), or with the verdict CONFERIR; a"
       " conference is read by its"
       " own form and its verdict is its first closing line (RA (c))",
       {name: (r["ended"], r["form"], r["verdict"], r["not_counted"]) for name, r in got_records.items()},
       {"cut by the turn cap, out of form": ("turns", "bad", None, ["cortada: o aviso de limite foi mandado (turns)", "fora do formato (bad)"]),
        "ended for length": ("tokens", "bad", None, ["cortada: a resposta terminou por tamanho", "fora do formato (bad)"]),
+       "one reply with tool calls cut for length": ("natural", "ok", "READY", ["cortada: 1 resposta com chamada de ferramenta terminou por tamanho"]),
+       "two replies with tool calls cut for length": ("natural", "ok", "READY", ["cortada: 2 respostas com chamada de ferramenta terminaram por tamanho"]),
+       "the final reply cut for length, calling a tool": ("tokens", "bad", None, ["cortada: o aviso de limite foi mandado (turns)",
+           "cortada: a resposta terminou por tamanho", "cortada: 1 resposta com chamada de ferramenta terminou por tamanho", "fora do formato (bad)"]),
        "stopped after a reply asked for again": ("stopped", "bad", None, ["parada: Stopped: the cap", "fora do formato (bad)"]),
        "stopped before any call": ("stopped", "bad", None, [got_records["stopped before any call"]["no_answer"], "fora do formato (bad)"]),
        "CONFERIR": ("natural", "ok", "CONFERIR", ["diz que algo ficou sem conferir (CONFERIR)"]),
@@ -7000,11 +7008,14 @@ def record_refused(**change):
     try: review.run_record(**args); return None
     except review.RequestError as e: return str(e)
 check("a record of what is not a run's result, of a head or base that is not a full ID, of no PR, of no model, of no"
-      " request, of attempts that do not match the run's bounds, or of a conference with no first line is refused",
+      " request, of attempts that do not match the run's bounds, or of a conference with no first line is refused; so is"
+      " a result whose cuts is not a whole number from 0 up, or has no cuts",
       [record_refused(result={"answer": ""}) is not None and record_refused(result={**loop([said(FULL_DONE)])[0], "run": None}) is not None, record_refused(head="abc") is not None, record_refused(pr=0) is not None,
        record_refused(model="") is not None, record_refused(messages=[]) is not None, record_refused(attempts=[{"cost": 0.001}] * 3) is not None,
-       record_refused(conference=True) is not None],
-      [True] * 7)
+       record_refused(conference=True) is not None,
+       [record_refused(result={**loop([said(FULL_DONE)])[0], "run": loop([said(FULL_DONE)])[5][0], "cuts": c}) is not None for c in (True, -1, 1.0, None)],
+       record_refused(result={k: v for k, v in {**loop([said(FULL_DONE)])[0], "run": loop([said(FULL_DONE)])[5][0]}.items() if k != "cuts"}) is not None],
+      [True] * 7 + [[True] * 4, True])
 # 10. The comments of a run (RA (c), DC (g)): the reviewer's text under the publisher's line, the record, the annexes.
 WHO, BY, DOC = "GPT-6.1 Terra (OpenAI)", 'Claude 2, sessão "revisores", autora deste PR', "docs/outside-review-api-full-request-tests.md"
 FULL_ANSWER = rec_full and FULL_DONE
@@ -7046,6 +7057,14 @@ check("each text written beside a tool call is in the record, with its SHA-256, 
        f" `{sha_of(BESIDE_R)}`), como o revisor o escreveu.\n\n````text\n{BESIDE_R}\n````{review.FOOT}",
        f"Anexo do registro acima: texto escrito ao lado de uma chamada de ferramenta 2 de 2 (SHA-256 do texto inteiro:"
        f" `{sha_of('Vou ler mais.')}`), como o revisor o escreveu.", True))
+cut_comments = review.record_comments(got_records["two replies with tool calls cut for length"], FULL_DONE, WHO, BY, DOC)
+check("the record of a run counts in how it ended the replies with tool calls cut for length, and says it does not count"
+      " for them (#5713 A1 and A6)",
+      (got_records["two replies with tool calls cut for length"]["cuts"], rec_full["cuts"],
+       "; respostas com chamada de ferramenta cortadas por tamanho: 2;" in cut_comments[1],
+       "; respostas com chamada de ferramenta cortadas por tamanho: 0;" in full_comments[1],
+       "cortada: 2 respostas com chamada de ferramenta terminaram por tamanho" in cut_comments[1]),
+      (2, 0, True, True, True))
 three = record_of(loop([said(calls=[READ_A]), said(calls=[READ_A]), said(FULL_DONE)]))
 check("a model or a provider that served more than one attempt is listed once, in the order it first served",
       (three["served"], three["providers"], three["attempts"]), (["m-served"], ["P", "Q"], 3))

@@ -3881,7 +3881,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         except BaseException:
             place(); raise
 
-RESULT_KEYS = {"answer", "ended", "why", "nudges", "asked", "said", "notice", "run"}   # what run_turns returns
+RESULT_KEYS = {"answer", "ended", "why", "nudges", "asked", "said", "cuts", "notice", "run"}   # what run_turns returns
 with open(__file__, "rb") as _program:   # this file as it was when the module was loaded, for the record (RA (c))
     PROGRAM_SHA256 = hashlib.sha256(_program.read()).hexdigest()
 
@@ -3898,14 +3898,17 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, fi
     its record too), whether every cost was known (cost_known), whether the spending passed the cost cap (past_cap) and the run's caps
     (budget, max_turns);
     how the run ended, why, why the limit notice went and how many answers were asked for again, with the text of each
-    and its SHA-256 (asked), and the text of each reply that also called a tool, with its SHA-256 (said, #5713 A2);
+    and its SHA-256 (asked), the text of each reply that also called a tool, with its SHA-256 (said, #5713 A2), and how
+    many replies with tool calls ended for length (cuts, as run_turns counts them, #5713 A1 and A6);
     whether it is a conference, the form of the answer (conf_check or full_check, by conference) and its verdict; and the
     reasons, read from the run alone, why the run does not count as a review or a conference (not_counted, in RA (c)'s
-    words): cut by a cap (the limit notice went, or the answer ended for length), stopped, out of form, or, in a complete
+    words): cut by a cap (the limit notice went, the answer ended for length, or a reply with tool calls ended for length,
+    so its calls were not run, #5713 A1), stopped, out of form, or, in a complete
     review, the verdict CONFERIR. An empty list means none of these: whether a CHANGES left something the diff touches
     unchecked, or a conference left its Part B unfinished, is read in the reviewer's text, not here."""
     need(type(result) is dict and isinstance(result.get("run"), RunCheck) and RESULT_KEYS <= set(result)
-         and isinstance(result["answer"], str) and isinstance(result["asked"], list) and isinstance(result["said"], list),
+         and isinstance(result["answer"], str) and isinstance(result["asked"], list) and isinstance(result["said"], list)
+         and type(result["cuts"]) is int and result["cuts"] >= 0,
          "result is what run_turns returned")
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
@@ -3925,6 +3928,8 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, fi
     reasons = []
     if run.notice is not None: reasons.append(f"cortada: o aviso de limite foi mandado ({run.notice})")
     if result["ended"] == "tokens": reasons.append("cortada: a resposta terminou por tamanho")
+    if result["cuts"] == 1: reasons.append("cortada: 1 resposta com chamada de ferramenta terminou por tamanho")
+    if result["cuts"] > 1: reasons.append(f"cortada: {result['cuts']} respostas com chamada de ferramenta terminaram por tamanho")
     if result["ended"] == "stopped": reasons.append("parada: " + result["why"])
     if form != "ok": reasons.append(f"fora do formato ({form})")
     if verdict == "CONFERIR": reasons.append("diz que algo ficou sem conferir (CONFERIR)")
@@ -3937,7 +3942,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, fi
             "past_cap": not fits(spending, said_exactly(run.budget)), "budget": run.budget, "max_turns": run.max_turns,
             "ended": result["ended"], "why": result["why"], "notice": run.notice, "nudges": result["nudges"],
             "asked": [{"text": t, "sha256": sha(t)} for t in result["asked"]],
-            "said": [{"text": t, "sha256": sha(t)} for t in result["said"]],
+            "said": [{"text": t, "sha256": sha(t)} for t in result["said"]], "cuts": result["cuts"],
             "conference": conference, "form": form, "verdict": verdict, "not_counted": reasons}
 
 
@@ -4028,6 +4033,7 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
             ("Como terminou", cell(record["ended"]) + ("; motivo: " + cell(record["why"]) if record["why"] else "")
              + "; aviso de limite: " + (cell(record["notice"]) if record["notice"] else "não mandado")
              + f"; respostas pedidas de novo: {len(record['asked'])}"
+             + f"; respostas com chamada de ferramenta cortadas por tamanho: {record['cuts']}"
              + f"; textos escritos ao lado de uma chamada de ferramenta: {len(record['said'])}"),
             ("Tetos da execução", f"US$ {record['budget']}; {record['max_turns']} vezes"),
             ("Custo", "no máximo " + dollars_up(record["cost_exact"])

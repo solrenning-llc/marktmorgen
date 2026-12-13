@@ -3323,19 +3323,34 @@ check("parse_stream closes the reply however the reading ends, unless told not t
       " it itself (#5699 A1 of GPT-6.1 Terra)",
       [read_closing(c, items) for c in (None, True, False) for items in ([COST_PRICED], [CUT_PART])],
       [(True, "hi"), (True, "the reply ended before its [DONE]")] * 2 + [(False, "hi"), (False, "the reply ended before its [DONE]")])
-def read_done(items, late=False):
-    """parse_stream on items with done, the reply late (its call past its end) or not: how the reading ended, and what
-    done had, as the text each reply it had says, and whether it was the very reply given back."""
-    reply, had = Lines(items), []
+def read_done(items, late=False, stop=False):
+    """parse_stream on items with done, the reply late (its call past its end) or not, interrupted (KeyboardInterrupt,
+    raised by a trace) as whole_unicode returns with stop: how the reading ended, and what done had, as the text and the
+    count of tool calls each reply it had said when done had it, and whether it was the very reply given back."""
+    reply, had, fired = Lines(items), [], []
     if late: reply.late = True
-    try: r = review.parse_stream(reply, done=had.append); out = "returned"
-    except (review.Permanent, review.Transient) as e: r, out = None, type(e).__name__
-    return out, [h["text"] for h in had], all(h is r for h in had)
+    def done(x): had.append((x, x["text"], len(x["calls"])))
+    def trace(frame, event, arg):
+        if event == "call": return trace if frame.f_code is review.whole_unicode.__code__ else None
+        if event == "return" and not fired: fired.append(True); raise KeyboardInterrupt("as whole_unicode returns")
+        return trace
+    if stop: sys.settrace(trace)
+    try: r = review.parse_stream(reply, done=done); out = "returned"
+    except (review.Permanent, review.Transient, KeyboardInterrupt) as e: r, out = None, type(e).__name__
+    finally: sys.settrace(None)
+    return out, [(t, c) for _, t, c in had], all(h is r for h, _, _ in had)
 DONE_ERROR = b'data: {"id":"g6","usage":{"cost":0.02},"error":{"code":401,"message":"no"}}\n\ndata: [DONE]\n\n'
-check("done gets the reply once, read whole, its pieces joined, and only a reply read whole: never one cut before its"
-      " [DONE], one with an error event or one read past its call's end (#5700 A1 of GPT-6.1 Terra)",
-      [read_done([COST_PRICED]), read_done([CUT_PART]), read_done([DONE_ERROR]), read_done([COST_PRICED], late=True)],
-      [("returned", ["hi"], True), ("Transient", [], True), ("Permanent", [], True), ("Transient", [], True)])
+DONE_LONE = b'data: {"id":"g7","choices":[{"delta":{"content":"\\ud800"}}]}\n\ndata: [DONE]\n\n'   # half of a character
+DONE_PIECES = (b'data: {"id":"g8","choices":[{"delta":{"content":"h","tool_calls":[{"index":0,"id":"c","function":{"name":"f","arguments":"{"}}]}}]}\n\n'
+               b'data: {"id":"g8","choices":[{"delta":{"content":"i","tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}\n\ndata: [DONE]\n\n')
+check("done gets the reply once, read whole, its pieces already joined when it gets it, and only a reply that parse_stream"
+      " gives back whole: never one cut before its [DONE], one with an error event, one with half of a character"
+      " (whole_unicode), one read past its call's end, or one interrupted as it is checked, before done has it (#5700 A1"
+      " of GPT-6.1 Terra; #5705 LEVE 2 of GPT-6.1 Terra and LEVE of Gemini 4 Neon)",
+      [read_done([COST_PRICED]), read_done([DONE_PIECES]), read_done([CUT_PART]), read_done([DONE_ERROR]),
+       read_done([DONE_LONE]), read_done([COST_PRICED], late=True), read_done([COST_PRICED], stop=True)],
+      [("returned", [("hi", 0)], True), ("returned", [("hi", 1)], True), ("Transient", [], True), ("Permanent", [], True),
+       ("Transient", [], True), ("Transient", [], True), ("KeyboardInterrupt", [], True)])
 check("a reply brings something when its text is not only blanks or it has a tool call (brings), as attempt_of reads it",
       [review.brings({"text": t, "calls": c}) for t, c in (("hi", []), ("  \n\t", []), ("", []), ("", [{"name": "x"}]))],
       [True, False, False, True])

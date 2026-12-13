@@ -1411,8 +1411,9 @@ def read_stream(reply, r, done=None):
             raise Transient("the reply could not be read: TimeoutError: the call passed its deadline")
         settle()
         whole_unicode(r)
-        # the last step: done is given the reply only once it is read whole, and with no Python step between the two
-        # when done is a list's append
+        # the last step: done is given the reply only once it is read whole and checked; an interruption before done
+        # has it (as whole_unicode returns, say) leaves the reply not read whole, as one before the [DONE] does. When
+        # done is a list's append, the reply is in the list as soon as done is called, with no Python step in between
         if done is not None: done(r)
 
     def settle():

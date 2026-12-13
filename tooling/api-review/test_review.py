@@ -3508,18 +3508,118 @@ def turn_with(patch, answers, cls=None):
         try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "returned"
         except KeyboardInterrupt: out = "KeyboardInterrupt"
         except review.Stopped as e: out = str(e)
+        except Exception as e: out = f"{type(e).__name__}: {e}"
     finally: setattr(owner, name, real)
     return (out, [(a["outcome"], a["gen"], a["cost"], a["cost_seen"], a["reached"]) for a in attempts],
             children[-1].poll() is not None and children[-1].stdout.closed)
 INTERRUPTED = ("interrupted", None, None, None, True)
+ARRIVED = ("interrupted", "g1", None, 0.25, True)   # interrupted, with the call's ID and the cost its reply claims
 def parse_stream(real):
-    def read_then_interrupted(reply):
-        real(reply); raise KeyboardInterrupt()
+    def read_then_interrupted(reply, into=None):
+        real(reply, into=into); raise KeyboardInterrupt()
     return read_then_interrupted
-check("an interruption right after the reply was read whole leaves the attempt as interrupted, its cost unknown, ends"
-      " the child and goes on (#5600 A8)", turn_with(parse_stream, [TEXT_COST]), ("KeyboardInterrupt", [INTERRUPTED], True))
+check("an interruption right after the reply was read whole leaves the attempt as interrupted, its cost unknown, with the"
+      " call's ID and the cost its reply claims, ends the child and goes on (#5600 A8, #5705)",
+      turn_with(parse_stream, [TEXT_COST]), ("KeyboardInterrupt", [ARRIVED], True))
 def parse_stream(real):
-    def interrupted_after_the_child_ended(reply):
+    def read_then_failed(reply, into=None):
+        real(reply, into=into); raise RuntimeError("after the read")
+    return read_then_failed
+check("an ordinary error the attempt does not expect, once the reply was read, leaves the record saying it, its cost"
+      " unknown, with the call's ID and the cost its reply claims (#5705)",
+      turn_with(parse_stream, [TEXT_COST]), ("RuntimeError: after the read", [("RuntimeError: after the read", "g1", None, 0.25, True)], True))
+def interrupted_mid_read(real):
+    got = bytearray()
+    def read1(self, n=-1):
+        if b"\n\n" in got: raise KeyboardInterrupt()   # the first event has arrived whole
+        out = real(self, n); got.extend(out); return out
+    return read1
+check("an interruption while the reply is read, after its first event and before its [DONE], leaves the attempt as"
+      " interrupted, its cost unknown, with the call's ID and the cost that event claims, and ends the child (#5705)",
+      turn_with(interrupted_mid_read, [drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST.split(b"data: [DONE]")[0], then=b"")], cls="read1"),
+      ("KeyboardInterrupt", [ARRIVED], True))
+def refused_then(stop, broken=False):
+    """call_model on a refusal (402) whose body says the call's ID and a cost, with attempt_of raising stop, after it
+    left the error's partial as no dict when broken: how the turn ends, and the attempt's outcome, status, ID, cost and
+    cost seen."""
+    url, _ = serve_many([sends(status(402, b"No", b'{"id":"g402","usage":{"cost":5.0}}'))])
+    real, attempts = review.attempt_of, []
+    def attempt_of(r, error, price=None):
+        if broken: error.partial = "broken"
+        raise stop
+    review.attempt_of = attempt_of
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally: review.attempt_of = real
+    a = attempts[-1]
+    return out, (a["outcome"], a["status"], a["gen"], a["cost"], a["cost_seen"])
+check("a refused call whose record is not yet complete, interrupted or left by an ordinary error the attempt does not"
+      " expect, keeps what the refusal's own body says, with its status (#5707 LEVE of Gemini 4 Neon)",
+      [refused_then(KeyboardInterrupt()), refused_then(RuntimeError("in the record"))],
+      [("KeyboardInterrupt", ("interrupted", 402, "g402", None, 5.0)),
+       ("RuntimeError", ("RuntimeError: in the record", 402, "g402", None, 5.0))])
+check("what a record not yet complete cannot read (a partial left as no dict) leaves the record as it is, and the"
+      " interruption, or the ordinary error, goes on as it was (#5707 N12 of GPT-6.1 Terra)",
+      [refused_then(KeyboardInterrupt(), broken=True), refused_then(RuntimeError("in the record"), broken=True)],
+      [("KeyboardInterrupt", ("interrupted", None, None, None, None)),
+       ("RuntimeError", ("RuntimeError: in the record", None, None, None, None))])
+class Telling(review.Transient):
+    """An error whose message, as it is told, empties what had arrived with it."""
+    def __str__(self):
+        self.partial["usage"], self.partial["gen"] = {}, None
+        return "told"
+def told_after_read():
+    e = Telling("x"); e.partial = {"gen": "g9", "usage": {"cost": 25.0}, "reached": True}
+    a = review.attempt_of(None, e)
+    return a["gen"], a["cost_seen"]
+check("attempt_of reads what had arrived before it tells the error, so an error whose message changes its partial never"
+      " takes the call's ID or the cost seen from the record (#5707 MÉDIO of GPT-6.1 Terra)", told_after_read(), ("g9", 25.0))
+def into_refused():
+    reply, kept = Lines([COST]), ["keep me"]
+    try: review.parse_stream(reply, into=kept); out = "returned"
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    return out, kept, reply.closed
+def into_subclass():
+    import collections
+    kept, reply = collections.OrderedDict(), Lines([COST])
+    try: r = review.parse_stream(reply, into=kept); out = (r is kept, kept.get("gen"))
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    return out, reply.closed
+def into_faked():
+    """An into that only claims to be a dict (its __class__ says dict): refused by its real class, never cleared."""
+    class Faked:
+        __class__ = property(lambda self: dict)
+        def __init__(self): self.cleared = False
+        def clear(self): self.cleared = True
+        def update(self, other): pass
+    kept, reply = Faked(), Lines([COST])
+    try: review.parse_stream(reply, into=kept); out = "returned"
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    return out, kept.cleared, reply.closed
+def into_interrupted():
+    """parse_stream with into, interrupted (KeyboardInterrupt, raised by a trace) as into is filled: whether the reply was
+    closed."""
+    import inspect
+    lines, first = inspect.getsourcelines(review.parse_stream)
+    at = first + next(i for i, l in enumerate(lines) if "into.clear()" in l)
+    reply, fired = Lines([COST]), []
+    def trace(frame, event, arg):
+        if event == "call": return trace if frame.f_code is review.parse_stream.__code__ else None
+        if event == "line" and frame.f_lineno == at and not fired: fired.append(True); raise KeyboardInterrupt()
+        return trace
+    sys.settrace(trace)
+    try: review.parse_stream(reply, into={}); out = "returned"
+    except KeyboardInterrupt: out = "KeyboardInterrupt"
+    finally: sys.settrace(None)
+    return out, bool(fired), reply.closed
+check("parse_stream takes only a dict (a subclass of one too, by its real class) as into, refused before it is changed,"
+      " and closes the reply however filling into ends, an interruption included (#5707 A6, A8 and A12)",
+      (into_refused(), into_subclass(), into_faked(), into_interrupted()),
+      (("TypeError: into is not a dict", ["keep me"], True), ((True, "g1"), True),
+       ("TypeError: into is not a dict", False, True), ("KeyboardInterrupt", True, True)))
+def parse_stream(real):
+    def interrupted_after_the_child_ended(reply, into=None):
         reply.proc.wait(timeout=LATE); raise KeyboardInterrupt()
     return interrupted_after_the_child_ended
 check("an interruption before the reply is read, its child already ended, still lets go of the child's output (N3 of"
@@ -3547,7 +3647,7 @@ def failed_close(real):
 check("a close interrupted, or failed, before it ended the child of a reply whose server keeps it open after its [DONE]:"
       " the child is ended, and the attempt recorded (#5600 A4 and A5)",
       (turn_with(interrupted_close, [OPEN_AFTER_DONE], cls="close"), turn_with(failed_close, [OPEN_AFTER_DONE], cls="close")),
-      (("KeyboardInterrupt", [INTERRUPTED], True), ("returned", [("reply", "g1", 0.25, 0.25, True)], True)))
+      (("KeyboardInterrupt", [ARRIVED], True), ("returned", [("reply", "g1", 0.25, 0.25, True)], True)))
 # The run's spending (RA (c)): the model's prices, the most one call can cost, and what was spent, never zero.
 def listing(*endpoints): return {"data": {"id": "m", "endpoints": list(endpoints)}}
 def endpoint(tag, name=None, **pricing): return {"tag": tag, "provider_name": tag if name is None else name, "pricing": pricing}
@@ -5326,8 +5426,8 @@ def turn_two_failures(errors=None):
         if not armed[0]: return real_end(proc)
         calls.append(proc)
         raise errors[min(len(calls), len(errors)) - 1]
-    def read(reply):
-        try: return real_model(reply)
+    def read(reply, into=None):
+        try: return real_model(reply, into=into)
         finally: armed[0] = True
     review.end_child, review.parse_stream = failing, read
     try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
@@ -5370,8 +5470,8 @@ def turn_unexpected(raising, fail_end):
         if not (armed[0] and fail_end): return real_end(proc)
         calls.append(proc)
         raise errors[min(len(calls), 2) - 1]
-    def read(reply):
-        try: real_model(reply)
+    def read(reply, into=None):
+        try: real_model(reply, into=into)
         finally: armed[0] = True
         raise raising
     review.end_child, review.parse_stream = failing, read

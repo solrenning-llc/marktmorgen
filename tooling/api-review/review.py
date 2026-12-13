@@ -20,9 +20,10 @@ model the read tools, answer_call answers each call of them and answer_calls a r
 command that checks the links of the copy a test is to run in, and test_steps the commands of one test file's run,
 that check first and then the file's own, chosen by the file's name, a .ts file's by a launcher that node reads as
 text (RUN_ONE) (RA (e)); limit_notice gives the limit notice of a complete review or of a conference, read from
-docs/outside-review-api-limit-notices.md (RA (c)). The run of one reviewer (its loop of turns, the sending of the
-limit notice and its record) comes in the next PRs, in this same file. README.md lists what these parts guarantee and
-what they do not.
+docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns of one review, from its request to its
+answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)). The record of a
+run and the command line come in the next PRs, in this same file. README.md lists what these parts guarantee and what
+they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -1347,7 +1348,7 @@ ITEM_AFTER_NAME = r"[ \t]*(?:[:.\-–—*_`(]|$)"
 # from a finding written in its place: each narrower rule refused a real report (#5699 A8 and A9, #5700 A15 and A22 of
 # GPT-6.1 Terra, #5699 A11 of Gemini 4 Neon), each wider one took a finding (#5699 A2, #5700 A9 and A23 of GPT-6.1
 # Terra). This reading only decides whether the answer is in form, so an answer that lost the body of the review (its
-# closing lines alone, #5697 A1 of GPT-6.1 Terra) is out of form, and the turns of a review (a next PR) ask for it again:
+# closing lines alone, #5697 A1 of GPT-6.1 Terra) is out of form, and the turns of a review (run_turns) ask for it again:
 # a finding written in the place of an item is not lost, since the review is published whole and its findings count
 # (ZA (b)), and a review whose item 4 does not say its tests does not count (RA (e)); who counts the review reads that
 # (DC (j)).
@@ -2761,6 +2762,12 @@ class Stopped(Exception):
     attempt failed."""
 
 
+class Refused(Stopped):
+    """The turn stops because the API refused the call with an error the same call would only repeat (Permanent: a
+    refused key, no credit, a bad request); the run then ends with no answer, as RA (c) says of a call the key refuses
+    (#5716 A3 of GPT-6.1 Terra)."""
+
+
 def whole_count(v):
     """Whether v is a count of tokens: a whole number, zero or more (true is not a number here)."""
     return type(v) is int and v >= 0
@@ -2934,8 +2941,8 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
 
     Tried again, after the next wait of WAITS: an empty reply, and an attempt that failed with an error that the same
     call might not repeat (Transient, or a call past its end). The turn stops (Stopped) on an error that the same call
-    would only repeat (Permanent), on an empty reply that ended for length, on the third empty reply, and once WAITS is
-    spent."""
+    would only repeat (Permanent), on an empty reply that ended for length or that the provider stopped (its
+    finish_reason not in ENDS: content_filter, error), on the third empty reply, and once WAITS is spent."""
     empties, last = 0, None
     for n in range(len(WAITS) + 1):
         if n: sleep(WAITS[n - 1])
@@ -2996,10 +3003,12 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                 child_left(attempts, *left)
         if left is not None: child_left(attempts, *left)
         outcome = attempts[-1]["outcome"]
-        if isinstance(error, Permanent): raise Stopped(outcome)
+        if isinstance(error, Permanent): raise Refused(outcome)
         if error is None and outcome == "reply": return r
         if error is None:
             if r["finish"] == "length": raise Stopped("an empty reply that ended for length")
+            if r["finish"] not in ENDS:   # the provider stopped it: asked again, it would only stop it again (#5716 A2)
+                raise Stopped(safe_text(f"an empty reply the provider stopped (finish_reason {r['finish']})"))
             empties += 1
             if empties > MAX_EMPTY: raise Stopped(safe_text(f"three empty replies (finish={r['finish']})"))
         last = outcome
@@ -3395,7 +3404,9 @@ def carried_most(r, max_tokens, price):
     hold that block (#5612 A3, as GPT-6.1 Terra kept it open). max_tokens must be a count of tokens (#5612 A4). A reply
     that says it used more output tokens, or more reasoning tokens, than max_tokens, whether its cost is known or not,
     raises Overran (#5613 A2; #5614 A3, N1 of Gemini 4 Neon), whether the count is a whole number or a decimal one
-    (#5615 A2, N2 of GPT-6.1 Terra)."""
+    (#5615 A2, N2 of GPT-6.1 Terra). A reply one of whose usages said more output tokens, or more reasoning tokens, than
+    the last one (r["said"], said_counts) has counts that contradict one another, and gets max_tokens too (#5716 A1 of
+    GPT-6.1 Terra: a reply that said 88 reasoning tokens and then 1 was counted at the last 3 output tokens)."""
     if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("max_tokens is a count of tokens")
     usage = r.get("usage") or {}
     od = usage.get("completion_tokens_details")
@@ -3404,6 +3415,8 @@ def carried_most(r, max_tokens, price):
     usage = r["usage"]
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
     if r["reasoning"] and said is not None and said < 1: return max_tokens
+    most = r.get("said") or {}
+    if most.get("output", 0) > usage["completion_tokens"] or most.get("reasoning", 0) > (said or 0): return max_tokens
     return usage["completion_tokens"]
 
 
@@ -3669,6 +3682,203 @@ def limit_notice(doc, conference):
     lines = parts[4 if conference else 2].split("\n")
     start, end = notice_edges(lines)   # the block is not blank, so a line is left
     return "\n".join(lines[start:end])
+
+
+# One review's turns (RA (c)): the read tools, the limit notice and the answer asked for again.
+# What a complete review's reply out of form gets: it asks for the whole answer again, never for its end alone, so an
+# answer whose closing lines were wrong is not followed by those lines alone, without its findings (#5697 A1 of
+# GPT-6.1 Terra). The program measured used it only for a reply with no VEREDITO line, and said "Continue".
+NUDGE = ("Sua resposta não trouxe chamada de ferramenta nem a resposta final no formato pedido. Use as ferramentas ou "
+         "envie a resposta final inteira de novo: os itens 1 a 4 e, no fim, as três linhas do fecho (VEREDITO, ACHADOS e "
+         "PREEXISTENTES). Só a resposta que você enviar agora será lida.")
+MAX_NUDGES = 2   # answers out of form asked for again in one run, at most
+ENDS = frozenset({"stop", "tool_calls", "length", None})   # the finish_reason of a reply the provider did not stop (#5716 A2)
+
+
+def run_turns(first, tools, conference, model, provider, effort, max_tokens, budget, max_turns, dearest, price, notice,
+              messages, attempts, first_line=None, call=call_model, kept=None):
+    """The turns of one review, from its request (first, the text sent first) to its answer, with the read tools
+    (tools, a Tools) given to the model as tool_decls gives them, each call answered by answer_calls. Each body asks for
+    model, with the providers of provider (the order and no fallback that call_most needs), effort and max_tokens. The
+    run's point of check is a RunCheck with its cost cap (budget), its turn cap (max_turns) and the model's dearest
+    prices (dearest); each turn is one call (call, call_model with its price, given the run's point of check as its
+    next_body and attempts itself), and attempts, given empty, gets each attempt as call_model records it. messages,
+    given empty, gets the conversation: the request, each reply with its tool calls, its reasoning blocks (sent back,
+    as the providers ask for a conversation with tool calls) and its text, and each tool's result. A reply that is not
+    sent back (the answer, or one that passed its call's max_tokens) is put in messages with its text and its reasoning
+    blocks. Each tool call goes back with its own id, so each result answers exactly one call. A reply call_model read
+    never repeats an id (parse_stream puts a piece with an id seen before into that call, and refuses one under another
+    index); a call whose id the reply left empty is given one of its own (call_<turn>_<index>_<n>), and so is an id
+    repeated by a call other than call_model (#5699 B3 of GPT-6.1 Terra), and an id that an earlier turn of the run
+    already gave, by the provider or by run_turns, so each id answers one call in the whole conversation (#5700 achado 3
+    of Gemini 4 Neon).
+
+    kept, when given (an empty dict), gets for the record what messages cannot hold: the run's RunCheck (run), before
+    the first call, and each reply as call returned it (replies), whole, with its text, its tool calls, its reasoning
+    blocks and its reasoning as text (thinking), the calls of a reply that passed its call's max_tokens included, which
+    are never answered. A reply is put there by the first instruction after call returns it: an interruption that comes
+    after call returned and before that instruction leaves the reply out of kept and out of messages, and its attempt in
+    attempts still has, as call_model records it, the call's ID, the cost the reply claims and its tokens, so the call
+    can be found on the API's activity page and the run still counts it.
+
+    What these hold however the run ends, a return, an error that call or a read tool raises, and one interruption
+    (KeyboardInterrupt, SystemExit) at any line of run_turns or inside call included: every body that has an attempt in
+    attempts is the start of messages, message for message, so messages holds all that was sent (its end may hold a
+    reply and results that no call sent back yet); the limit notice is in messages exactly when the call that carries
+    it has its attempt in attempts (call_model records the attempt before anything of it is sent, so a body that was
+    given and never recorded was never sent), and once only; and kept holds the RunCheck and every reply that call
+    returned, but, as said above, the last one when the interruption came right after it was returned. An empty reply,
+    which call_model tries again and never returns, is not kept: its attempt is in attempts (#5699 N3 of GPT-6.1 Terra).
+
+    After each turn the run calls RunCheck.check, which checks that turn's attempts, the last one included, against
+    its call's max_tokens: one that passed it stops the run (Overran) before its tool calls are answered, and a run
+    that call_model stopped (Stopped) after such an attempt is told as Overran, as RunCheck tells it before an attempt
+    (#5621 A6).
+
+    The limit notice (notice, limit_notice) goes in the body at the call RunCheck says it is due, after the conversation
+    so far, and stays in that place in every body after it: once the call with it has answered, it is put into messages.
+    A reply that ended for length gets CUT for each of its tool calls, none of which is run, since its calls may not be
+    all it meant to send (#5713 achado 1 of GPT-6.1 Terra); once the limit notice went, REFUSED comes first, so such a
+    reply to the notice gets REFUSED, as below (#5713 N2 of GPT-6.1 Terra). A reply to the notice that still calls a tool gets REFUSED for each call, and one turn more is sent, with the same tools and
+    tool_choice "none", so the conversation's start stays the same for the provider's cache; that turn's text is the
+    answer, whatever it holds. A reply with no tool call before the notice is the answer when it is in the asked form: a
+    conference's (conf_check, its first line first_line) or a complete review's, its three closing lines (full_check,
+    its form ok); otherwise, unless it ended for length (asked again, it would end the same), it is asked for again, at
+    most MAX_NUDGES times in a run: a conference with again, which says what is wrong, and a complete review with NUDGE.
+    The reply then asked for is a turn like any other, so the caps count it. Each result is wrapped (answer_calls) for a
+    model of Google, whose route passes on only the first JSON object of a tool result's text.
+
+    The reasoning a reply sends back that the body's bytes may not hold is counted for every turn after it
+    (carried_most, summed over the replies whose reasoning goes back: one with tool calls, and one asked for again).
+    Returns the answer, how the run ended ("natural", "cost" or "turns" when the limit notice went for that reason,
+    "tokens" when the answer's reply ended for length, or "stopped" when RunCheck or call_model stopped it, Stopped or
+    Overran, whose text is then the reason, told), that reason or None, how many answers were asked for again, why the
+    notice went (RunCheck.notice) and the run's RunCheck (run), whose bounds and caps, one for each attempt, check and
+    past_cap give the record what the run spent at the most and whether it passed its cost cap, as a dict. However the
+    run ends, the result also gives the text of each reply asked for again (asked), out of form, in order, so no text the
+    reviewer wrote as its answer is left out of what the record shows (#5697 A2 of GPT-6.1 Terra), and the text of each
+    reply that also called a tool, when that text is not blank (said), in order, so a finding written beside a tool call,
+    after the limit notice too, is never left out either (#5713 achado 2 of GPT-6.1 Terra), but for the reply that ends
+    the run, whose text is the answer, tool calls or not (#5713 N3 of GPT-6.1 Terra); and how many replies with tool
+    calls ended for length (cuts), however the run ends: each whose calls got CUT or REFUSED, the reply that ends the
+    run (whose calls are never answered) and the reply that stops it as Overran, none of whose calls was run, so the
+    record can say that the run was cut there, though it may have gone on (#5713 achado 1 and A6 of GPT-6.1 Terra); in
+    a run stopped, the
+    answer is the text of the last reply asked for again or, after it, of the reply that passed its call's max_tokens
+    or that the provider stopped, when that text is not blank, or "" when there is none (#5698 A2 of GPT-6.1 Terra, N2
+    and N3 of Gemini 4 Neon), and "" when the API refused the call (Refused), whose run RA (c) says ends with no answer;
+    the text of each reply asked for again is still in asked (#5716 A3 of GPT-6.1 Terra). A reply the provider stopped
+    (its finish_reason not in ENDS: content_filter, error) is neither an answer that ends the run on its own nor one
+    asked for again, which would only be stopped the same way: it stops the run, its tool calls not answered (#5716 A2
+    of GPT-6.1 Terra). Any other error leaves run_turns as it was raised, and the caller
+    that gave kept has the RunCheck there."""
+    need(not messages and not attempts, "a run starts with no messages and no attempts")
+    need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
+    if conference: need(isinstance(first_line, str) and first_line != "", "a conference needs the first line it asks for")
+    decls, wrap = tool_decls(conference), model.startswith("google/")
+    noticed = {"role": "user", "content": notice}
+    carrier = []   # how many attempts there were when the first body with the notice was given: its attempt's index
+
+    def in_messages(): return any(m is noticed for m in messages)
+
+    def build(with_notice, use_tools):
+        body = {"model": model, "provider": provider, "stream": True, "usage": {"include": True}, "reasoning": {"effort": effort},
+                "max_tokens": max_tokens, "tools": decls,
+                "messages": messages + ([noticed] if with_notice and not in_messages() else [])}
+        if not use_tools: body["tool_choice"] = "none"
+        return body
+
+    run = RunCheck(budget, max_turns, dearest, build)
+
+    def next_body(given):
+        """The run's point of check as call gets it: RunCheck's body, and, for the first body with the limit notice,
+        the index its attempt will have in attempts."""
+        if given is not attempts: raise ValueError("call gives next_body the run's own attempts")
+        body = run(given)
+        if run.noticed and not carrier: carrier.append(len(given))
+        return body
+
+    def place():
+        """Puts the limit notice into messages once the call that carries it has its attempt in attempts, and once
+        only; asked after every call and on every way out of the run."""
+        if carrier and len(attempts) > carrier[0] and not in_messages(): messages.append(noticed)
+
+    replies = []   # each reply with text or a tool call, as call read it
+    given = set()   # every tool call's id the run has given, in all its turns
+    if kept is not None: kept.update(run=run, replies=replies)
+    messages.append({"role": "user", "content": first})
+    carried, nudges, use_tools = 0, 0, True
+    asked = []   # the text of each reply asked for again, in order: the run's result gives them all (#5697 A2)
+    said = []   # the text of each reply that also called a tool, when not blank, in order (#5713 achado 2)
+    cuts = 0   # the replies with tool calls that ended for length, none of whose calls was run (#5713 achado 1)
+    stop_answer = ""   # the answer of a run that stops: the last reply asked for again, or one past its max_tokens (#5698 A2)
+
+    def reply_of(r, content):
+        """A reply as it goes into messages: content and, when the reply sent any, its reasoning blocks."""
+        return {"role": "assistant", "content": content, **({"reasoning_details": r["reasoning"]} if r["reasoning"] else {})}
+
+    def ended(r, how):
+        messages.append(reply_of(r, r["text"]))
+        cut_here = 1 if r["calls"] and r["finish"] == "length" else 0   # the reply that ends the run, its calls never answered (#5713 A6)
+        return {"answer": r["text"], "ended": "tokens" if r["finish"] == "length" else how, "why": None,
+                "nudges": nudges, "asked": list(asked), "said": list(said), "cuts": cuts + cut_here, "notice": run.notice, "run": run}
+
+    try:
+        while True:
+            run.start_turn(carried, use_tools)
+            r = call(next_body, attempts, price)
+            replies.append(r)   # the first instruction after call returns it
+            place()
+            try: run.check(attempts)
+            except Overran:
+                messages.append(reply_of(r, r["text"]))
+                if r["calls"] and r["finish"] == "length": cuts += 1   # its calls are never answered (#5713 A6)
+                if r["text"].strip(): stop_answer = r["text"]   # the answer of the run that stops here (#5698 A2, N2 of Gemini 4 Neon)
+                raise
+            if r["finish"] not in ENDS:   # the provider stopped the reply: no end of its own, nor asked again (#5716 A2)
+                messages.append(reply_of(r, r["text"]))
+                if r["text"].strip(): stop_answer = r["text"]
+                raise Stopped(safe_text(f"the provider stopped the reply (finish_reason {r['finish']})"))
+            if run.notice is not None and not (use_tools and r["calls"]): return ended(r, run.notice)
+            if not r["calls"]:
+                form = conf_check(r["text"], first_line)[0] if conference else full_check(r["text"])[0]
+                if form == "ok" or r["finish"] == "length" or nudges >= MAX_NUDGES: return ended(r, "natural")
+                nudges = nudges + 1
+                asked.append(r["text"])
+                stop_answer = r["text"]
+                messages.append(reply_of(r, r["text"]))
+                messages.append({"role": "user", "content": again(form, first_line) if conference else NUDGE})
+                if r["reasoning"]: carried += carried_most(r, max_tokens, price)   # its reasoning goes back too
+                continue
+            ids = []
+            for i, c in enumerate(r["calls"]):
+                k, n = c["id"], 0
+                while not k or k in given: n += 1; k = f"call_{run.turn}_{i}_{n}"
+                given.add(k)   # a set, so a reply with many calls takes no time in proportion to their square (#5716 A4)
+                ids.append(k)
+            if r["text"].strip(): said.append(r["text"])
+            if r["finish"] == "length": cuts += 1
+            messages.append({**reply_of(r, r["text"] or None),
+                             "tool_calls": [{"id": k, "type": "function", "function": {"name": c["name"], "arguments": c["args"]}}
+                                            for k, c in zip(ids, r["calls"])]})
+            results = answer_calls(tools, [(c["name"], c["args"]) for c in r["calls"]], wrap=wrap, refuse=run.notice is not None,
+                                    cut=r["finish"] == "length")
+            messages.extend({"role": "tool", "tool_call_id": k, "content": out} for k, out in zip(ids, results))
+            if r["reasoning"]: carried += carried_most(r, max_tokens, price)
+            use_tools = run.notice is None
+    except (Stopped, Overran) as e:
+        stop = e
+        if isinstance(e, Stopped):
+            try: run.check(attempts)
+            except Overran as over: stop = over
+        return {"answer": "" if isinstance(e, Refused) else stop_answer, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
+                "asked": list(asked), "said": list(said), "cuts": cuts, "notice": run.notice, "run": run}
+    finally:
+        # the notice of a call that was recorded and then failed, whatever the error; an interruption that arrives
+        # while this puts it in does not leave it out: it is put in, and the interruption goes on
+        try: place()
+        except BaseException:
+            place(); raise
 
 
 # The check of a copy's links: the first command of a test run (RA (e)). With the copy as the working directory, it

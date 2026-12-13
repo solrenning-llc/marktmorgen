@@ -1098,7 +1098,7 @@ def permanent(code):
     return type(code) is int and 400 <= code < 500 and code not in (408, 429)
 
 
-def parse_stream(reply):
+def parse_stream(reply, into=None):
     """One streamed reply of the API, read from reply (the HTTP reply, whose read1(n) gives what has already arrived),
     its lines split as they arrive (stream_lines), so no more than MAX_SSE_LINE bytes and one read is ever held of one
     line: a line longer than MAX_SSE_LINE is refused there, never read further. The reply is read as the event stream
@@ -1114,8 +1114,12 @@ def parse_stream(reply):
     reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
     and the reply is closed (when it can be) however the reading ends. A reply read past its call's end (a Call gone
     late) is never whole, even with its [DONE]: it fails as a cut, with what had arrived, unless an error event among
-    what had arrived decides first, as above (#5591 A2 and N10)."""
+    what had arrived decides first, as above (#5591 A2 and N10). into, when given, is a dict of the caller's that the
+    reply is read into as it arrives, so what had arrived of it (its ID, the cost it claims) is the caller's on every way
+    out of the reading, an interruption included."""
     r = {"text": "", "calls": [], "reasoning": [], "thinking": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
+    if into is not None:
+        into.clear(); into.update(r); r = into
     try:
         read_stream(reply, r)
         whole_unicode(r)
@@ -2382,16 +2386,24 @@ def attempt_of(r, error, price=None):
     said, also after a failure of the stream and in a refusal's own body (said_counts), each when it is a number (None
     otherwise), so the run can check each attempt against its call's max_tokens (RunCheck; #5618)."""
     got = r if r is not None else getattr(error, "partial", None) or {}
-    usage = got.get("usage") or {}
-    said = got.get("said") or {}
-    output, reasoning = said.get("output"), said.get("reasoning")
     if error is None: outcome = "reply" if (r["text"].strip() or r["calls"]) else "empty"
     else: outcome = safe_text(told(error))   # never raising in its place (#5624 N7 of GPT-6.1 Terra)
-    return {"outcome": outcome, "status": getattr(error, "status", None), "gen": got.get("gen"),
-            "cost": known_cost(r, price) if error is None else None, "cost_seen": usage.get("cost"),
-            "served": got.get("served"), "provider": got.get("provider"), "finish": got.get("finish"),
+    a = arrived(got)
+    return {"outcome": outcome, "status": getattr(error, "status", None), "gen": a["gen"],
+            "cost": known_cost(r, price) if error is None else None, "cost_seen": a["cost_seen"],
+            "served": a["served"], "provider": a["provider"], "finish": a["finish"],
             "reached": bool(got.get("reached")) if error is None else True,
-            "output": output, "reasoning": reasoning}
+            "output": a["output"], "reasoning": a["reasoning"]}
+
+
+def arrived(got):
+    """What an attempt's record keeps of what had arrived of its reply (got, read whole or not): the generation ID, the
+    cost the reply claims (cost_seen, never a proof of what was paid), the model and provider that served it, how it
+    finished, and the most output and reasoning tokens that any event said."""
+    usage, said = got.get("usage") or {}, got.get("said") or {}
+    return {"gen": got.get("gen"), "cost_seen": usage.get("cost"), "served": got.get("served"),
+            "provider": got.get("provider"), "finish": got.get("finish"), "output": said.get("output"),
+            "reasoning": said.get("reasoning")}
 
 
 def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):
@@ -2414,7 +2426,8 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
     Each attempt is appended to attempts as it is sent, as "interrupted", its cost unknown, and completed as it ends
     (attempt_of): how it ended ("reply", "empty" or the error), the refusal's status, the generation ID, the cost, the
     cost seen, the model and provider that served it, how it finished and whether it may have reached the model. An
-    interruption (KeyboardInterrupt, SystemExit) before the attempt ended leaves it "interrupted", its cost unknown, and
+    interruption (KeyboardInterrupt, SystemExit) before the attempt ended leaves it "interrupted", its cost unknown, with
+    what had arrived of the reply (arrived: its call ID, the cost it claims, the model and provider that served it), and
     goes on; one that comes once the attempt's record is complete, while its child is being ended, leaves the record as
     the attempt ended: what was sent and read does not change (#5611 A5). All of it is in one try, so the attempt is in
     the record whenever anything of it was sent, and the reply's child, if it still runs, is ended on every way out of
@@ -2445,19 +2458,31 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         own = []   # the attempt's child, given by open_call as soon as it starts (#5610 A2)
         ending = []   # each failure to end that child within the call, as text (open_call)
         escaping, added = None, False   # an ordinary error the attempt did not expect, on its way out (#5645 LEVE 2)
+        seen = {}   # what has arrived of the reply, read into as it comes (parse_stream's into)
+        sent = {"outcome": "interrupted", "status": None, "gen": None, "cost": None, "cost_seen": None,
+                "served": None, "provider": None, "finish": None, "reached": True, "output": None, "reasoning": None}
         try:
-            attempts.append({"outcome": "interrupted", "status": None, "gen": None, "cost": None, "cost_seen": None,
-                             "served": None, "provider": None, "finish": None, "reached": True, "output": None, "reasoning": None})
+            attempts.append(sent)
             added = True
-            try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own, ending_failures=ending))
+            try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own, ending_failures=ending), into=seen)
             except (Permanent, Transient, TimeoutError) as e: error = e
             attempts[-1] = attempt_of(r, error, price)
         except Exception as e:
             # an ordinary error that the attempt did not expect leaves it with its record saying the error (told, so an
             # error whose message cannot be written is said by its type), its cost unknown, and is raised as it was, or,
-            # when the child cannot be ended, as the context of ChildLeft below (#5645 LEVE 2 of GPT-6.1 Terra)
+            # when the child cannot be ended, as the context of ChildLeft below (#5645 LEVE 2 of GPT-6.1 Terra); a
+            # record not yet complete keeps what had arrived of the reply, as below
             escaping = e
-            if added: attempts[-1]["outcome"] = safe_text(told(e))
+            if added:
+                if attempts[-1] is sent: sent.update(arrived(seen))
+                attempts[-1]["outcome"] = safe_text(told(e))
+            raise
+        except BaseException:
+            # an interruption before the attempt's record was complete (it is still the one appended as it was sent)
+            # leaves it "interrupted", its cost unknown, with what had arrived of the reply: its call ID and the cost it
+            # claims, so the call can be found on the API's activity page, and the run still counts it at its most. A
+            # record already complete stays as the attempt ended (#5611 A5).
+            if added and attempts[-1] is sent: sent.update(arrived(seen))
             raise
         finally:
             # the failures to end the child within the call go into the record after how the attempt ended, each once

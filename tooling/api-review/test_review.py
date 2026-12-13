@@ -3313,6 +3313,32 @@ check("a close interrupted, or failed, before it ended the child of a reply whos
       " the child is ended, and the attempt recorded (#5600 A4 and A5)",
       (turn_with(interrupted_close, [OPEN_AFTER_DONE], cls="close"), turn_with(failed_close, [OPEN_AFTER_DONE], cls="close")),
       (("KeyboardInterrupt", [INTERRUPTED], True), ("returned", [("reply", "g1", 0.25, 0.25, True)], True)))
+def read_closing(close, items):
+    """parse_stream on items, with close given (or not, None): whether the reply was closed, and how the reading ended."""
+    reply = Lines(items)
+    try: out = (review.parse_stream(reply) if close is None else review.parse_stream(reply, close=close))["text"]
+    except review.Transient as e: out = str(e)
+    return reply.closed, out
+check("parse_stream closes the reply however the reading ends, unless told not to (close=False), for a caller that closes"
+      " it itself (#5699 A1 of GPT-6.1 Terra)",
+      [read_closing(c, items) for c in (None, True, False) for items in ([COST_PRICED], [CUT_PART])],
+      [(True, "hi"), (True, "the reply ended before its [DONE]")] * 2 + [(False, "hi"), (False, "the reply ended before its [DONE]")])
+def read_done(items, late=False):
+    """parse_stream on items with done, the reply late (its call past its end) or not: how the reading ended, and what
+    done had, as the text each reply it had says, and whether it was the very reply given back."""
+    reply, had = Lines(items), []
+    if late: reply.late = True
+    try: r = review.parse_stream(reply, done=had.append); out = "returned"
+    except (review.Permanent, review.Transient) as e: r, out = None, type(e).__name__
+    return out, [h["text"] for h in had], all(h is r for h in had)
+DONE_ERROR = b'data: {"id":"g6","usage":{"cost":0.02},"error":{"code":401,"message":"no"}}\n\ndata: [DONE]\n\n'
+check("done gets the reply once, read whole, its pieces joined, and only a reply read whole: never one cut before its"
+      " [DONE], one with an error event or one read past its call's end (#5700 A1 of GPT-6.1 Terra)",
+      [read_done([COST_PRICED]), read_done([CUT_PART]), read_done([DONE_ERROR]), read_done([COST_PRICED], late=True)],
+      [("returned", ["hi"], True), ("Transient", [], True), ("Permanent", [], True), ("Transient", [], True)])
+check("a reply brings something when its text is not only blanks or it has a tool call (brings), as attempt_of reads it",
+      [review.brings({"text": t, "calls": c}) for t, c in (("hi", []), ("  \n\t", []), ("", []), ("", [{"name": "x"}]))],
+      [True, False, False, True])
 # The run's spending (RA (c)): the model's prices, the most one call can cost, and what was spent, never zero.
 def listing(*endpoints): return {"data": {"id": "m", "endpoints": list(endpoints)}}
 def endpoint(tag, name=None, **pricing): return {"tag": tag, "provider_name": tag if name is None else name, "pricing": pricing}

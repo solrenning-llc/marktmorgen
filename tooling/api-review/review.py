@@ -1098,7 +1098,7 @@ def permanent(code):
     return type(code) is int and 400 <= code < 500 and code not in (408, 429)
 
 
-def parse_stream(reply):
+def parse_stream(reply, close=True, done=None):
     """One streamed reply of the API, read from reply (the HTTP reply, whose read1(n) gives what has already arrived),
     its lines split as they arrive (stream_lines), so no more than MAX_SSE_LINE bytes and one read is ever held of one
     line: a line longer than MAX_SSE_LINE is refused there, never read further. The reply is read as the event stream
@@ -1112,13 +1112,14 @@ def parse_stream(reply):
     cost and the counts of tokens alone (salvage), up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
     the reading goes on after it in the same way, so a cost sent after it is kept. reached says whether the model was
     reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
-    and the reply is closed (when it can be) however the reading ends. A reply read past its call's end (a Call gone
-    late) is never whole, even with its [DONE]: it fails as a cut, with what had arrived, unless an error event among
+    and the reply is closed (when it can be) however the reading ends, unless close is False: then its caller closes it,
+    as one that keeps the reply before the reply's child is ended does (#5699 A1 of GPT-6.1 Terra). done, when given,
+    gets the reply as soon as it is read whole (read_stream), before it is given back. A reply read past its
+    call's end (a Call gone late) is never whole, even with its [DONE]: it fails as a cut, with what had arrived, unless an error event among
     what had arrived decides first, as above (#5591 A2 and N10)."""
     r = {"text": "", "calls": [], "reasoning": [], "thinking": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
     try:
-        read_stream(reply, r)
-        whole_unicode(r)
+        read_stream(reply, r, done)
     except (Permanent, Transient) as e:
         # What goes with an error is always valid Unicode: half of a character left in its text, in a tool call's name
         # or arguments, or in the reasoning (it could not be written) is shown as U+FFFD there. That text is never an
@@ -1134,9 +1135,9 @@ def parse_stream(reply):
     finally:
         # Closing what is left of the reply cannot change what was read, nor the error the reading ended with: a failure
         # to close it is not an error of the call, whatever error the reply raises for it.
-        close = getattr(reply, "close", None)
+        shut = getattr(reply, "close", None) if close else None
         try:
-            if close: close()
+            if shut: shut()
         except Exception: pass
     return r
 
@@ -1365,15 +1366,18 @@ def new_state():
             "size": 0, "meta": 0, "held": {}}
 
 
-def read_stream(reply, r):
+def read_stream(reply, r, done=None):
     """The lines of one reply, read into r, event by event, as the event stream defines it: the values of an event's
     data fields are joined with "\n" and read as one JSON object at the empty line that ends the event; other fields
     are skipped (the first line of one is kept in r["odd"]), and an event with no data is not read. The event whose data
     is [DONE] ends the reply. What arrives in pieces is kept as a list of pieces and joined once, at the end or at the
     error: a text grown piece by piece would be copied whole at each piece. Everything kept is counted before it is kept
-    (count and put)."""
+    (count and put). At the [DONE], with no failure, the pieces are joined, the reply is checked whole (whole_unicode)
+    and, last, done (when given) gets it: from then on the reply is read whole, whatever comes after, so a caller can
+    keep it then, also on the way out of an interruption (#5700 A1, A10 and A24 of GPT-6.1 Terra)."""
     st = new_state()
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
+    settled = False
 
     def take(d, quiet=False):
         """One event's object, read into r: its ID, its cost and the counts of tokens it says (salvage) alone after a
@@ -1405,6 +1409,21 @@ def read_stream(reply, r):
         if failed or first: raise failed or first
         if getattr(reply, "late", False) is True:
             raise Transient("the reply could not be read: TimeoutError: the call passed its deadline")
+        settle()
+        whole_unicode(r)
+        # the last step: done is given the reply only once it is read whole, and with no Python step between the two
+        # when done is a list's append
+        if done is not None: done(r)
+
+    def settle():
+        """The pieces joined into r, once (the [DONE] and the way out both ask for it)."""
+        nonlocal settled
+        if settled: return
+        r["text"] = joined(st["text"])
+        r["calls"] = [{"id": c["id"], "name": joined(c["name"]), "args": joined(c["args"])} for c in (st["slots"][k] for k in st["order"])]
+        r["thinking"] = joined(st["thinking"])
+        r["reasoning"] = [{k: (joined(v) if k in TEXT_FIELDS else v) for k, v in b.items()} for b in st["blocks"]]
+        settled = True
 
     def gathered():
         """The data of the event gathered so far, its values joined with "\n"."""
@@ -1505,11 +1524,7 @@ def read_stream(reply, r):
                 spoil(Transient(f"an event of the reply passes {MAX_SSE_LINE} bytes"))
                 continue
             values.append(value)
-    finally:
-        r["text"] = joined(st["text"])
-        r["calls"] = [{"id": c["id"], "name": joined(c["name"]), "args": joined(c["args"])} for c in (st["slots"][k] for k in st["order"])]
-        r["thinking"] = joined(st["thinking"])
-        r["reasoning"] = [{k: (joined(v) if k in TEXT_FIELDS else v) for k, v in b.items()} for b in st["blocks"]]
+    finally: settle()
 
 
 def salvage(d, r, st):
@@ -2371,6 +2386,12 @@ def child_left(attempts, tries, last):
     raise ChildLeft(safe_text(f"the attempt's child could not be ended ({'; then '.join(said)}), after {attempts[-1]['outcome']}")) from last
 
 
+def brings(r):
+    """Whether a reply read whole brings something: text that is not only blanks, or a tool call. One that does not is
+    empty, and call_model tries it again."""
+    return bool(r["text"].strip() or r["calls"])
+
+
 def attempt_of(r, error, price=None):
     """An attempt's record, from the reply read whole (r) or from the error it ended with and what had arrived of it (the
     error's own partial). The cost is known only from a reply read whole whose cost holds against its own tokens
@@ -2385,7 +2406,7 @@ def attempt_of(r, error, price=None):
     usage = got.get("usage") or {}
     said = got.get("said") or {}
     output, reasoning = said.get("output"), said.get("reasoning")
-    if error is None: outcome = "reply" if (r["text"].strip() or r["calls"]) else "empty"
+    if error is None: outcome = "reply" if brings(r) else "empty"
     else: outcome = safe_text(told(error))   # never raising in its place (#5624 N7 of GPT-6.1 Terra)
     return {"outcome": outcome, "status": getattr(error, "status", None), "gen": got.get("gen"),
             "cost": known_cost(r, price) if error is None else None, "cost_seen": usage.get("cost"),

@@ -2492,6 +2492,43 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             if not added or not ending or attempts[-1]["outcome"] is said_as[0]: return
             said_as[0] = attempts[-1]["outcome"] + "".join(f" ({said})" for said in ending)
             attempts[-1]["outcome"] = said_as[0]
+        def end_own():
+            # it always lets go of the child's pipes; a failure here hides nothing of the attempt, and one that
+            # stays, tried twice, stops the turn below, never on the way out of an interruption (#5624 N2). Each
+            # different failure of the two tries is kept, told apart by its whole text, so a first one is never
+            # hidden by the last (#5636 LEVE 1 of GPT-6.1 Terra, #5641 LEVE of GPT-6.1 Terra), the last kept as the
+            # cause (#5636 N10); the record lists those failures (unended)
+            left, ended = None, []
+            try:
+                for proc in own:
+                    tries, last = [], None
+                    for _ in range(2):
+                        try:
+                            end_child(proc); tries, last = [], None; break
+                        except Exception as e:
+                            last = e
+                            if all(told(e) != told(f) for f in tries): tries.append(e)
+                    if not tries: ended.append(proc)
+                    elif left is None: left = (tries, last)
+                if left is not None and added: attempts[-1]["unended"] = [exact_text(told(f)) for f in left[0]]
+            except BaseException:
+                # an interruption while the children are ended, or before what is left of them is recorded: each
+                # child not yet ended is ended again, tried twice, as any end, before the interruption goes on, and
+                # each different failure of one still running after both is said in the record, so it never leaves
+                # a child running unsaid (#5699 A10, #5700 A3, A11 and A13 of GPT-6.1 Terra, A18 of Gemini 4 Neon)
+                for rest in own:
+                    if any(rest is p for p in ended): continue
+                    fails = []
+                    for _ in range(2):
+                        try:
+                            end_child(rest); fails = []; break
+                        except Exception as f:
+                            if exact_text(told(f)) not in fails: fails.append(exact_text(told(f)))
+                    if added and fails:
+                        said = attempts[-1].setdefault("unended", [])
+                        said.extend(f for f in fails if f not in said)
+                raise
+            return left
         escaping, added = None, False   # an ordinary error the attempt did not expect, on its way out (#5645 LEVE 2)
         read = False   # the attempt is in the record as a reply, which keep has had or is having
         got = []   # the reply, as soon as read_stream has read it whole (done), so it is kept on every way out
@@ -2568,41 +2605,11 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                 say_ending()
                 raise
             finally:
-                # it always lets go of the child's pipes; a failure here hides nothing of the attempt, and one that
-                # stays, tried twice, stops the turn below, never on the way out of an interruption (#5624 N2). Each
-                # different failure of the two tries is kept, told apart by its whole text, so a first one is never
-                # hidden by the last (#5636 LEVE 1 of GPT-6.1 Terra, #5641 LEVE of GPT-6.1 Terra), the last kept as the
-                # cause (#5636 N10); the record lists those failures (unended)
-                left, ended = None, []
-                try:
-                    for proc in own:
-                        tries, last = [], None
-                        for _ in range(2):
-                            try:
-                                end_child(proc); tries, last = [], None; break
-                            except Exception as e:
-                                last = e
-                                if all(told(e) != told(f) for f in tries): tries.append(e)
-                        if not tries: ended.append(proc)
-                        elif left is None: left = (tries, last)
-                    if left is not None and added: attempts[-1]["unended"] = [exact_text(told(f)) for f in left[0]]
-                except BaseException:
-                    # an interruption while the children are ended, or before what is left of them is recorded: each
-                    # child not yet ended is ended again, tried twice, as any end, before the interruption goes on, and
-                    # each different failure of one still running after both is said in the record, so it never leaves
-                    # a child running unsaid (#5699 A10, #5700 A3, A11 and A13 of GPT-6.1 Terra, A18 of Gemini 4 Neon)
-                    for rest in own:
-                        if any(rest is p for p in ended): continue
-                        fails = []
-                        for _ in range(2):
-                            try:
-                                end_child(rest); fails = []; break
-                            except Exception as f:
-                                if exact_text(told(f)) not in fails: fails.append(exact_text(told(f)))
-                        if added and fails:
-                            said = attempts[-1].setdefault("unended", [])
-                            said.extend(f for f in fails if f not in said)
-                    raise
+                # the ending is a function of its own, defined before the attempt (end_own), so this finally is short:
+                # Python 3.10 enters a finally from an error at its first step with a check for a signal, unless that
+                # step is the entry of a try (SETUP_FINALLY), which a long finally needs to widen (EXTENDED_ARG), a
+                # step before the try (#5703 A1 of GPT-6.1 Terra, the way in from an error)
+                left = end_own()
                 if left is not None and escaping is not None and sys.exc_info()[1] is escaping:
                     # on the way out of an ordinary error, a child that cannot be ended stops the turn as below, with
                     # that error as the context; never on the way out of an interruption (#5624 N2, #5645 LEVE 2), one

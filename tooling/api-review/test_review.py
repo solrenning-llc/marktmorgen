@@ -3210,12 +3210,12 @@ check("a signal before the call is sent stops it before it is sent, and one whil
        ("KeyboardInterrupt", [], ["interrupted"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None),
        ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply (a failure)"], [False], True, None),
        ("KeyboardInterrupt", [], ["Transient: HTTP 503: no"], [False], True, None)])
-def own_handler(raised=KeyboardInterrupt, where="recorded", stream=None):
+def own_handler(raised=KeyboardInterrupt, where="recorded", stream=None, seen=False):
     """call_model with keep, a SIGUSR1 whose handler of the program's raises raised (KeyboardInterrupt, or an ordinary
     error), sent once where says: "recorded" (as the attempt's record is made, before it is stored), "streamed" (right
     after the reply is read whole and given to done) or "keep" (first thing in keep): what left the call, what keep had,
-    how the attempt ended, and whether SIGUSR1's handler is the program's still. stream is the reply (TEXT_COST when
-    not given)."""
+    how the attempt ended, and whether SIGUSR1's handler is the program's still, and with seen also the id and the cost
+    that each attempt's record says (gen, cost_seen). stream is the reply (TEXT_COST when not given)."""
     url, _ = serve_many([stream or TEXT_COST])
     real_of, real_read, given, attempts, fired = review.attempt_of, review.read_stream, [], [], []
     def stop(signum, frame): raise raised("own handler")
@@ -3238,7 +3238,8 @@ def own_handler(raised=KeyboardInterrupt, where="recorded", stream=None):
     finally:
         review.attempt_of, review.read_stream = real_of, real_read
         signal.signal(signal.SIGUSR1, old)
-    return out, given, [a["outcome"] for a in attempts], same
+    said = [[a["outcome"] for a in attempts]] + ([[(a["gen"], a["cost_seen"]) for a in attempts]] if seen else [])
+    return (out, given, *said, same)
 check("an interruption that a handler of the program's raises for another signal (SIGUSR1), once the reply is read"
       " whole, leaves the reply recorded and kept, and the handler as it was (#5700 A24 of GPT-6.1 Terra); an ordinary"
       " error that the handler raises (RuntimeError) once the reply is read whole, as the record is made or right after"
@@ -3274,12 +3275,13 @@ check("whether a reply read whole goes to keep, on an ordinary error after it, i
       [("RuntimeError", ["hi"], ["RuntimeError: no record"]), ("RuntimeError", [], ["RuntimeError: no record"]),
        ("RuntimeError", [], ["RuntimeError: no record"])])
 check("an error of the read's kind (TimeoutError, Transient or Permanent) that a handler of the program's raises once the"
-      " reply is read whole is no error of the read: the reply is kept, the record says the error with the reply's cost,"
-      " the error goes on as it came and the call is not sent again (#5703 MÉDIO 2 of GPT-6.1 Terra, ALTO 1 of Gemini 4"
-      " Neon)",
-      [own_handler(k, "streamed") for k in (TimeoutError, review.Transient, review.Permanent)],
-      [("TimeoutError", ["hi"], ["TimeoutError: own handler"], True), ("Transient", ["hi"], ["Transient: own handler"], True),
-       ("Permanent", ["hi"], ["Permanent: own handler"], True)])
+      " reply is read whole is no error of the read: the reply is kept, the record says the error with the reply's id and"
+      " cost, the error goes on as it came and the call is not sent again (#5703 MÉDIO 2 of GPT-6.1 Terra, ALTO 1 of"
+      " Gemini 4 Neon; N12 of the conference of GPT-6.1 Terra)",
+      [own_handler(k, "streamed", seen=True) for k in (TimeoutError, review.Transient, review.Permanent)],
+      [("TimeoutError", ["hi"], ["TimeoutError: own handler"], [("g1", 0.25)], True),
+       ("Transient", ["hi"], ["Transient: own handler"], [("g1", 0.25)], True),
+       ("Permanent", ["hi"], ["Permanent: own handler"], [("g1", 0.25)], True)])
 def interrupted_failing(where):
     """call_model with keep, interrupted (KeyboardInterrupt) once the reply is read whole, while an ordinary error comes
     on the way out: where is "keep" (the interruption comes in keep, which then fails with an OSError when given the
@@ -3308,45 +3310,54 @@ check("on the way out of an interruption, an ordinary error of keep or of the re
       " place, and whether the reply goes to keep is read on the reply itself (#5703 ALTO 2 of Gemini 4 Neon)",
       [interrupted_failing("keep"), interrupted_failing("record")],
       [("KeyboardInterrupt", ["hi", "hi"], ["reply"]), ("KeyboardInterrupt", ["hi"], ["interrupted"])])
-def finally_entered():
-    """call_model on a reply read whole, its child a process of its own that sleeps, interrupted (KeyboardInterrupt, raised
-    by a trace) at the first step of its outer finally, once: what left the call, whether the child still runs, how the
-    attempt ended and what keep had."""
+def finally_entered(way):
+    """call_model whose child is a process of its own that sleeps, its reply read whole ("normal") or its open failing
+    with an ordinary error once the child started ("error"), interrupted (KeyboardInterrupt, raised by a trace) once, as
+    its outer finally is entered that way, at the first step where the interpreter may handle a signal there: CPython
+    3.10 handles one as it enters a finally from an error, unless that step is the entry of a try (SETUP_FINALLY), and
+    goes on from one step to the next with no check; 3.11 and later handle one only at a function's start, a backward
+    jump or a call, never as an error's handler is entered (PUSH_EXC_INFO) (Python/ceval.c of 3.10 and 3.11,
+    Python/bytecodes.c of 3.12 to 3.14), so the step taken there is earlier than any where they can. What left the call,
+    whether it was interrupted, whether the child still runs, how the attempt ended and what keep had."""
     import dis as dis_mod, inspect
     lines, first = inspect.getsourcelines(review.call_model)
     at = next(i for i, s in enumerate(lines) if s == "        finally:\n")
     line = first + next(i for i in range(at + 1, len(lines)) if lines[i].strip() and not lines[i].strip().startswith("#"))
+    code = review.call_model.__code__
+    starts, at_line, steps = dict(dis_mod.findlinestarts(code)), None, []
+    for ins in dis_mod.get_instructions(code):
+        at_line = starts.get(ins.offset, at_line)
+        steps.append((ins, at_line))
+    # the finally's two ways in: each load of say_ending on its first line, back to the first step of that way in
+    loads = [i for i, (ins, ln) in enumerate(steps) if ln == line and ins.argval == "say_ending" and ins.opname.startswith("LOAD")]
+    k = loads[0 if way == "normal" else 1]
+    while k and (steps[k - 1][1] == line or steps[k - 1][0].opname in ("PUSH_EXC_INFO", "EXTENDED_ARG")): k -= 1
+    passed = ("SETUP_FINALLY", "SETUP_WITH", "BEFORE_ASYNC_WITH", "YIELD_FROM") if sys.version_info < (3, 11) else ("PUSH_EXC_INFO",)
+    while steps[k][0].opname in passed: k += 1
+    where = steps[k][0].offset
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     class Reply:
         def __init__(self): self.data = io.BytesIO(COST_PRICED)
         def read1(self, n): return self.data.read(n)
         def close(self): pass
     def opened(body, own, **k):
-        own.append(child); return Reply()
+        own.append(child)
+        if way == "error": raise RuntimeError("opened")
+        return Reply()
     real_open, given, attempts, fired = review.open_reply, [], [], []
-    # the first instruction of that line where a signal's interruption can run: CPython 3.10's eval loop runs none
-    # before SETUP_FINALLY, SETUP_WITH, BEFORE_ASYNC_WITH and YIELD_FROM, and EXTENDED_ARG goes straight on to the
-    # instruction it widens (Python/ceval.c, 3.10); 3.11 and later are taken to run one at any instruction
-    code = review.call_model.__code__
-    starts, at_line = dict(dis_mod.findlinestarts(code)), None
-    skipped = ("EXTENDED_ARG", "SETUP_FINALLY", "SETUP_WITH", "BEFORE_ASYNC_WITH", "YIELD_FROM")
-    for ins in dis_mod.get_instructions(code):
-        at_line = starts.get(ins.offset, at_line)
-        if at_line == line and not (sys.version_info < (3, 11) and ins.opname in skipped):
-            where = ins.offset; break
-    # an instruction that opens the line is met by its line event; another by its opcode event (CPython 3.12 sends
-    # no opcode event to a frame that asks for them only once it runs, 3.10 does)
-    kind = "line" if starts.get(where) == line else "opcode"
+    # the step is met by its opcode event or, where it opens a line, by its line event (CPython 3.12 may send no opcode
+    # event to a frame that asks for them only once it runs)
     def trace(frame, event, arg):
-        if frame.f_code is code:
-            if kind == "opcode": frame.f_trace_opcodes = True
-            if event == kind and frame.f_lasti == where and not fired:
-                fired.append(True); raise KeyboardInterrupt("at the finally")
+        frame.f_trace_opcodes = True
+        if frame.f_code is code and event in ("line", "opcode") and frame.f_lasti == where and not fired:
+            fired.append(True); raise KeyboardInterrupt("at the finally")
         return trace
+    def call():
+        return review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, keep=lambda r: given.append(r["text"]))
     review.open_reply = opened
     try:
         sys.settrace(trace)
-        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, keep=lambda r: given.append(r["text"])); out = "returned"
+        try: call(); out = "returned"
         except BaseException as e: out = type(e).__name__
         finally: sys.settrace(None)
         running = child.poll() is None
@@ -3355,9 +3366,11 @@ def finally_entered():
         if child.poll() is None: child.kill()
         child.wait()
     return out, bool(fired), running, [a["outcome"] for a in attempts], given
-check("an interruption that comes at the first step of call_model's outer finally where a signal's can run still ends the"
-      " attempt's child: that step is in the try whose finally ends it (#5703 MÉDIO 1 of GPT-6.1 Terra)",
-      finally_entered(), ("KeyboardInterrupt", True, False, ["reply"], ["hi"]))
+check("an interruption that comes as call_model's outer finally is entered, at the first step where a signal may be"
+      " handled there, by the normal way in or from an ordinary error, still ends the attempt's child: that step is in"
+      " the try whose finally ends it (#5703 MÉDIO 1 and A1 of GPT-6.1 Terra)",
+      [finally_entered("normal"), finally_entered("error")],
+      [("KeyboardInterrupt", True, False, ["reply"], ["hi"]), ("KeyboardInterrupt", True, False, ["RuntimeError: opened"], [])])
 def said_once():
     """call_model whose child's end within the call failed once ("a failure"), its write in the record interrupted as
     it returns, once: what left the call and how the attempt ended."""

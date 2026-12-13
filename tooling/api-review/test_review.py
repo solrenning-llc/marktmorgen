@@ -1466,6 +1466,62 @@ check("a complete review is in form only with the items 1 to 4 the request asks 
       [review.full_check(x + CLOSE_R)[0] for x in FULL_OUT + FULL_IN + FULL_ANY],
       ["items"] * len(FULL_OUT) + ["ok"] * (len(FULL_IN) + len(FULL_ANY)))
 CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
+CM_CASES = (
+    ('- ```\n  1. Veredito\n  2. b\n  3. nenhum\n  4. Testes\n  ```', '111111'),
+    ('1. Veredito: READY\n2. nenhum\n- ```\n  code\n  ```\n3. nenhum\n4. Testes', '0011100'),
+    ('```code``` não abre bloco\n1. a', '00'),
+    ('``` ``foo`` ``` é código\n1. a', '00'),
+    ('```x```\n```\ncode\n```\n1. a', '01110'),
+    ('1. ```\n   x\n   ```\n2. y', '1110'),
+    ('> ```\n> x\n```\n1. a', '1111'),
+    ('- a\nb\n  ```\n1. a', '0010'),
+    ('-\n\n  ```\nx', '0011'),
+    ('    ```\n1. a', '00'),
+    ('1.     ```\n2. a', '00'),
+    ('-\t```\n\tx\n\t```\n1. a', '1110'),
+    ('text\n2. ```\n1. a', '000'),
+    ('1. text\n2. ```\n   x\n   ```\n3. a', '01110'),
+    ('~~~ `x`\nx\n~~~\n1. a', '1110'),
+    ('```\n``` x\n```\n1. a', '1110'),
+    ('````\n```\n````\n1. a', '1110'),
+    ('> ```\nx\n1. a', '100'),
+    ('- > ```\n  > x\n1. a', '110'),
+    ('* * *\n```\nx', '011'),
+    ('# h\n```\n```\n1. a', '0110'),
+    ('- a\n\n      ```\n1. a', '0000'),
+    ('1. a\n   - ```\n     x\n   y\n4. b', '01100'),
+    ('text\n===\n2. ```', '001'),
+    ('* * *\n\t```', '00'),
+    ('1) x\n> ```', '01'),
+    ('-\t```\n  x', '10'),
+    ('-\n     ```', '01'),
+    ('# h\n2. ```', '01'),
+    ('- text\n# h\n  ~~~\ntext', '0011'),
+    ('   - x\n* * *\n\t\t```', '000'),
+    ('1) x\n~~~', '01'),
+    ('--\n \t```', '00'),
+    ('>    ```\n> x\n1. a', '110'),
+)
+check("the lines in a fenced block of code are read as CommonMark 0.31.2 reads them, with the block quotes, list items,"
+      " lazy lines, paragraphs, indented code, headings and breaks around the fences: each case gives the lines"
+      " commonmark.js 0.31.2 puts in a fenced block (#5701 A2, N2 and N3 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      ["".join("1" if x else "0" for x in review.in_fenced_code(d.split("\n"))) for d, _ in CM_CASES], [b for _, b in CM_CASES])
+LIST_QUOTED = "- ```\n  1. Veredito\n  2. Achados\n  3. nenhum\n  4. Testes\n  ```\n"
+LIST_VALID = "1. Veredito: READY\n2. nenhum\n- ```\n  code\n  ```\n3. nenhum\n4. Testes\n"
+INLINE_VALID = "1. Veredito: READY\n2. nenhum\n```code``` não abre bloco\n``` ``foo`` ``` é código\n3. nenhum\n4. Testes\n"
+INLINE_THEN_BLOCK = "1. Veredito: READY\n```x``` é código\n```\n1. a\n```\n2. nenhum\n3. nenhum\n4. Testes\n"
+CONF_LIST_QUOTED = "- ```\n" + "".join("  " + l + "\n" for l in IC.splitlines()) + "  ```\n"
+CONF_LIST_VALID = "1. Parte A: nenhum\n- ```\n  code\n  ```\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Testes\n"
+# After the first line, a paragraph, "2. ```" goes on with it (an ordered list item from 2 does not interrupt one), so the
+# fence indented by three after it opens a block that holds the items: the first line is read with the rest.
+CONF_AFTER_FIRST = "2. ```\n   x\n   ```\n" + IC
+check("items quoted in a block of code opened in a list item are not items, and a block of code in a list item, closed by"
+      " its indented fence, or three backticks with another on the line (code within a line), leave the items after them"
+      " in form, in a complete review and in a conference, whose first line is read with the rest (#5701 A2, N2 and N3 of"
+      " GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      ([review.full_check(x + CLOSE_R)[0] for x in (LIST_QUOTED, LIST_VALID, INLINE_VALID, INLINE_THEN_BLOCK)],
+       [review.conf_check(f"{first}\n{x}{CLOSE_C}", first)[0] for x in (CONF_LIST_QUOTED, CONF_LIST_VALID, CONF_AFTER_FIRST)]),
+      (["items", "ok", "ok", "ok"], ["items", "ok", "items"]))
 FENCED_OUT = ("```\n{0}```\n", "~~~text\n{0}~~~\n", "```\n{0}", "```\n~~~\n{0}```\n", "````\n```\n{0}````\n",
               "```\n```x\n{0}```\n", "   ```\n{0}   ```\n")
 FENCED_IN = ("```\n{0}```\n{0}", "```\nx\n`````\n{0}", "   ~~~\nx\n  ~~~~ \n{0}", "```py\n1. a\n```\n{0}", "``\n{0}``\n")
@@ -6468,6 +6524,15 @@ check("a run asks again for a reply that only quotes the items in a block of cod
        refused_by(lambda: review.review_block("completa", H40, FENCED_QUOTE, 5701))),
       ("natural", 1, FULL_DONE, [FENCED_QUOTE], "natural", 0, HEADED, [], "taken",
        "a complete review that counted ends in READY or CHANGES, in form"))
+list_quote, list_valid = loop([said(LIST_QUOTED + CLOSE_R), said(FULL_DONE)]), loop([said(LIST_VALID + CLOSE_R)])
+check("a run asks again for a reply that only quotes the items in a block of code opened in a list item, and keeps one"
+      " with a block of code in a list item or code within a line before its later items; a review block takes those and"
+      " refuses the first (#5701 A2, N2 and N3 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      tuple(r[0].get(k) for r in (list_quote, list_valid) for k in ("ended", "nudges", "answer")) + tuple(
+          refused_by(lambda x=x: review.review_block("completa", H40, x + CLOSE_R, 5701))
+          for x in (LIST_QUOTED, LIST_VALID, INLINE_VALID, INLINE_THEN_BLOCK)),
+      ("natural", 1, FULL_DONE, "natural", 0, LIST_VALID + CLOSE_R,
+       "a complete review that counted ends in READY or CHANGES, in form", "taken", "taken", "taken"))
 check("NUDGE asks for the whole answer again, its items 1 to 4 and its three closing lines, and says only the answer sent"
       " now is read, as again does for a conference: never for its end alone (#5697 A1 of GPT-6.1 Terra)",
       [w in review.NUDGE for w in ("resposta final inteira de novo", "itens 1 a 4", "três linhas do fecho",

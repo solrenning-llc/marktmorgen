@@ -9,8 +9,9 @@
  * spends, an attempt whose cost is unknown at the most its call could cost, or at the cost its reply said when that is
  * more, and the run's point of check before every
  * attempt (RunCheck); the fetch of the model's public price listing (fetch_listing); and the read tools as the model
- * gets them, with the answer to each call and to each round of calls (tool_decls, answer_call and answer_calls); and the
- * limit notices, read from their file (limit_notice); the run of one reviewer
+ * gets them, with the answer to each call and to each round of calls (tool_decls, answer_call and answer_calls); the
+ * check of the links of a copy a test runs in (links_step) and the commands of a test run, chosen by the file's name,
+ * with their launcher (test_steps); and the limit notices, read from their file (limit_notice); the run of one reviewer
  * comes in the next PRs. The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */

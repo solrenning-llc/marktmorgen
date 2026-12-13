@@ -3290,7 +3290,8 @@ def sse_ok(events):
 PRICE = {"input": 1e-7, "cached": 1e-8, "output": 1e-6}   # dollars per token, the cheapest of each: 1,000 in from no cache and 100 out cost at least $0.0002
 COST_PRICED = b'data: {"id":"g1","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens":100,"completion_tokens_details":{"reasoning_tokens":0},"cost":0.25},"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
 TEXT_COST = sse_ok(COST_PRICED)
-EMPTY_COST = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":0},"cost":0.01},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+EMPTY_COST_EVENT = b'data: {"id":"g2","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":0},"cost":0.01},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+EMPTY_COST = sse_ok(EMPTY_COST_EVENT)
 EMPTY_LENGTH = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":0},"cost":0.01},"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')
 TEXT_NO_COST = sse_ok(SSE)
 CUT_PART = b'data: {"id":"g3","usage":{"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'
@@ -3444,12 +3445,13 @@ check("a signal before the call is sent stops it before it is sent, and one whil
        ("KeyboardInterrupt", [], ["interrupted"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None),
        ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply (a failure)"], [False], True, None),
        ("KeyboardInterrupt", [], ["Transient: HTTP 503: no"], [False], True, None)])
-def own_handler(raised=KeyboardInterrupt, where="recorded"):
+def own_handler(raised=KeyboardInterrupt, where="recorded", stream=None):
     """call_model with keep, a SIGUSR1 whose handler of the program's raises raised (KeyboardInterrupt, or an ordinary
     error), sent once where says: "recorded" (as the attempt's record is made, before it is stored), "streamed" (right
     after the reply is read whole and given to done) or "keep" (first thing in keep): what left the call, what keep had,
-    how the attempt ended, and whether SIGUSR1's handler is the program's still."""
-    url, _ = serve_many([TEXT_COST])
+    how the attempt ended, and whether SIGUSR1's handler is the program's still. stream is the reply (TEXT_COST when
+    not given)."""
+    url, _ = serve_many([stream or TEXT_COST])
     real_of, real_read, given, attempts, fired = review.attempt_of, review.read_stream, [], [], []
     def stop(signum, frame): raise raised("own handler")
     def fire():
@@ -3480,6 +3482,14 @@ check("an interruption that a handler of the program's raises for another signal
       [own_handler()] + [own_handler(RuntimeError, w) for w in ("recorded", "streamed", "keep")],
       [("KeyboardInterrupt", ["hi"], ["reply"], True), ("RuntimeError", ["hi"], ["RuntimeError: own handler"], True),
        ("RuntimeError", ["hi"], ["RuntimeError: own handler"], True), ("RuntimeError", ["hi"], ["reply"], True)])
+SPACES_COST = sse_ok(EMPTY_COST_EVENT.replace(b'"delta":{}', b'"delta":{"content":"   \\n"}'))   # a reply of blanks only, empty
+check("an empty reply read whole, which keep never has, is not given to keep when a handler of the program's raises"
+      " an interruption or an ordinary error (RuntimeError) once it is read, as the record is made or right after it is"
+      " read: the record says it, or the error (#5702 N2 of the conference of GPT-6.1 Terra)",
+      [own_handler(KeyboardInterrupt, "recorded", EMPTY_COST)] + [own_handler(RuntimeError, w, EMPTY_COST) for w in ("recorded", "streamed")]
+      + [own_handler(RuntimeError, "streamed", SPACES_COST)],
+      [("KeyboardInterrupt", [], ["empty"], True), ("RuntimeError", [], ["RuntimeError: own handler"], True),
+       ("RuntimeError", [], ["RuntimeError: own handler"], True), ("RuntimeError", [], ["RuntimeError: own handler"], True)])
 def said_once():
     """call_model whose child's end within the call failed once ("a failure"), its write in the record interrupted as
     it returns, once: what left the call and how the attempt ended."""

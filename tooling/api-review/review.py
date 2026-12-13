@@ -2764,14 +2764,15 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # when the child cannot be ended, as the context of ChildLeft below (#5645 LEVE 2 of GPT-6.1 Terra). When it
             # comes once the reply was read whole (got), as a handler of a signal may raise one, the record says the
             # error with the cost and the rest the reply says, and the reply is handed to keep first, so what the
-            # reviewer sent is never lost, also when writing the error is interrupted (#5702 N1 of GPT-6.1 Terra); an
-            # error of keep itself, there, is passed over, since the first error goes on, and an error of keep leaves
-            # the record as it is.
+            # reviewer sent is never lost, also when writing the error is interrupted (#5702 N1 of GPT-6.1 Terra), but
+            # only a reply that keep would have had: an empty one stays in the record alone (#5702 N2 of the conference
+            # of GPT-6.1 Terra); an error of keep itself, there, is passed over, since the first error goes on, and an
+            # error of keep leaves the record as it is.
             escaping = e
             if added and not read and got:   # first the record of the reply read whole, and the reply kept
                 try: attempts[-1] = attempt_of(got[0], None, price)
                 except Exception: pass
-            if got and keep is not None:
+            if got and keep is not None and (read or attempts[-1]["outcome"] == "reply"):   # never an empty reply
                 try: keep(got[0])
                 except Exception: pass
             if added and not read: attempts[-1] = dict(attempts[-1], outcome=safe_text(told(e)))

@@ -719,9 +719,10 @@ MAX_NESTING = 20             # lists and objects inside one another in a call's 
 # what a tool call gets when the round's results have reached MAX_ROUND_CHARS, and after the reading limit
 OVER_ROUND = "error: this round's reading limit was reached; ask for this again in the next round."
 REFUSED = "error: the reading limit of this review was reached; write the final answer now, without calling tools."
-# what each tool call of a reply that ended for length gets: the reply was cut at its max_tokens, so a call may be cut
-# too, its arguments short or gone, and a call left with no arguments would run with the defaults (#5713 achado 1 of
-# GPT-6.1 Terra: list_dir would list head/ when its path was cut off)
+# what each tool call of a reply that ended for length gets: the reply was cut at its max_tokens, so its calls may not be
+# all it meant to send, and the last one may be cut too; none is run, and the model is told, so it sends again what it
+# still needs (#5713 achado 1 of GPT-6.1 Terra; a call cut before its arguments would only get the error of its missing
+# argument, answer_call, #5713 N1 of Gemini 4 Neon)
 CUT = "error: your reply was cut at its max_tokens, so this call may be incomplete; it was not run. Send it again if you still need it."
 TOOL_PARAMETERS = {   # each read tool's arguments, with their JSON types, and those it cannot go without
     "read_file": ({"path": "string", "start_line": "integer", "end_line": "integer", "from_char": "integer"}, ("path",)),
@@ -3723,8 +3724,9 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
 
     The limit notice (notice, limit_notice) goes in the body at the call RunCheck says it is due, after the conversation
     so far, and stays in that place in every body after it: once the call with it has answered, it is put into messages.
-    A reply that ended for length gets CUT for each of its tool calls, none of which is run, since any of them may be
-    cut (#5713 achado 1 of GPT-6.1 Terra). A reply to the notice that still calls a tool gets REFUSED for each call, and one turn more is sent, with the same tools and
+    A reply that ended for length gets CUT for each of its tool calls, none of which is run, since its calls may not be
+    all it meant to send (#5713 achado 1 of GPT-6.1 Terra); once the limit notice went, REFUSED comes first, so such a
+    reply to the notice gets REFUSED, as below (#5713 N2 of GPT-6.1 Terra). A reply to the notice that still calls a tool gets REFUSED for each call, and one turn more is sent, with the same tools and
     tool_choice "none", so the conversation's start stays the same for the provider's cache; that turn's text is the
     answer, whatever it holds. A reply with no tool call before the notice is the answer when it is in the asked form: a
     conference's (conf_check, its first line first_line) or a complete review's, its three closing lines (full_check,
@@ -3743,7 +3745,10 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     run ends, the result also gives the text of each reply asked for again (asked), out of form, in order, so no text the
     reviewer wrote as its answer is left out of what the record shows (#5697 A2 of GPT-6.1 Terra), and the text of each
     reply that also called a tool, when that text is not blank (said), in order, so a finding written beside a tool call,
-    after the limit notice too, is never left out either (#5713 achado 2 of GPT-6.1 Terra); in a run stopped, the
+    after the limit notice too, is never left out either (#5713 achado 2 of GPT-6.1 Terra), but for the reply that ends
+    the run, whose text is the answer, tool calls or not (#5713 N3 of GPT-6.1 Terra); and how many replies with tool
+    calls ended for length (cuts), whose calls got CUT or REFUSED and were not run, so the record can say that the run
+    was cut there, though it went on (#5713 achado 1 of GPT-6.1 Terra); in a run stopped, the
     answer is the text of the last reply asked for again or, after it, of the reply that passed its call's max_tokens
     when that text is not blank, or "" when there is none (#5698 A2 of GPT-6.1 Terra, N2 and N3 of Gemini 4 Neon). Any other error leaves run_turns as it was raised, and the caller
     that gave kept has the RunCheck there."""
@@ -3785,6 +3790,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     carried, nudges, use_tools = 0, 0, True
     asked = []   # the text of each reply asked for again, in order: the run's result gives them all (#5697 A2)
     said = []   # the text of each reply that also called a tool, when not blank, in order (#5713 achado 2)
+    cuts = 0   # the replies with tool calls that ended for length, none of whose calls was run (#5713 achado 1)
     stop_answer = ""   # the answer of a run that stops: the last reply asked for again, or one past its max_tokens (#5698 A2)
 
     def reply_of(r, content):
@@ -3794,7 +3800,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     def ended(r, how):
         messages.append(reply_of(r, r["text"]))
         return {"answer": r["text"], "ended": "tokens" if r["finish"] == "length" else how, "why": None,
-                "nudges": nudges, "asked": list(asked), "said": list(said), "notice": run.notice, "run": run}
+                "nudges": nudges, "asked": list(asked), "said": list(said), "cuts": cuts, "notice": run.notice, "run": run}
 
     try:
         while True:
@@ -3825,6 +3831,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
                 ids.append(k)
             given.update(ids)
             if r["text"].strip(): said.append(r["text"])
+            if r["finish"] == "length": cuts += 1
             messages.append({**reply_of(r, r["text"] or None),
                              "tool_calls": [{"id": k, "type": "function", "function": {"name": c["name"], "arguments": c["args"]}}
                                             for k, c in zip(ids, r["calls"])]})
@@ -3839,7 +3846,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
             try: run.check(attempts)
             except Overran as over: stop = over
         return {"answer": stop_answer, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
-                "asked": list(asked), "said": list(said), "notice": run.notice, "run": run}
+                "asked": list(asked), "said": list(said), "cuts": cuts, "notice": run.notice, "run": run}
     finally:
         # the notice of a call that was recorded and then failed, whatever the error; an interruption that arrives
         # while this puts it in does not leave it out: it is put in, and the interruption goes on

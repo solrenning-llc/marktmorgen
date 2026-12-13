@@ -6421,7 +6421,7 @@ check("a complete review reads with its tools and ends on its own: the reply's t
       " the conversation sent, and the answer in form ends the run, with every body holding the tools and no tool_choice",
       (full_end[0], [r for r, _ in full_end[1]], full_end[1][2][1] == A_READ,
        [("tools" in b, "tool_choice" in b, b["provider"], b["reasoning"]) for b in full_end[2]], full_end[2][1]["messages"][1]["tool_calls"]),
-      ({"answer": FULL_DONE, "ended": "natural", "why": None, "nudges": 0, "asked": [], "said": [], "notice": None}, ["user", "assistant", "tool", "assistant"], True,
+      ({"answer": FULL_DONE, "ended": "natural", "why": None, "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": None}, ["user", "assistant", "tool", "assistant"], True,
        [(True, False, KEPT, {"effort": "high"})] * 2, [{"id": "c10", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "head/a.txt"}'}}]))
 nudged = loop([said("thinking"), said("still"), said("more")])
 check("a complete review's reply with no tool call and no VEREDITO line is asked for again with NUDGE, twice at most; the"
@@ -6437,10 +6437,18 @@ check("a reply that ended for length is never asked for again, since it would en
 cut_calls = loop([said("partial", calls=[READ_A, ("list_dir", "")], finish="length"), said(FULL_DONE)])
 cut_google = loop([said(calls=[("list_dir", "")], finish="length"), said(FULL_DONE)], model="google/g")
 check("each tool call of a reply that ended for length gets CUT and is not run, a call that looks whole and one cut"
-      " before its arguments (which would run with the defaults) alike, wrapped for Google too; the run goes on (#5713"
+      " before its arguments (which would get the error of its missing path) alike, wrapped for Google too; the run goes"
+      " on, and its result counts the reply in cuts (#5713 achado 1 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      (cut_calls[0]["ended"], cut_calls[0]["answer"], [c for r, c in cut_calls[1] if r == "tool"], [c for r, c in cut_google[1] if r == "tool"],
+       cut_calls[0]["cuts"], cut_google[0]["cuts"]),
+      ("natural", FULL_DONE, [review.CUT] * 2, [json.dumps({"output": review.CUT}, ensure_ascii=False)], 1, 1))
+cut_notice = loop([said(calls=[READ_A], finish="length"), said(calls=[READ_A], finish="length"), said("final")], max_turns=2)
+cut_stop = loop([said(calls=[READ_A], finish="length"), said(stop="the cap")])
+check("a reply to the limit notice that ended for length gets REFUSED for each call, which comes first, and is counted in"
+      " cuts with every other reply with tool calls that ended for length; a run stopped keeps the count too (#5713 N2 and"
       " achado 1 of GPT-6.1 Terra)",
-      (cut_calls[0]["ended"], cut_calls[0]["answer"], [c for r, c in cut_calls[1] if r == "tool"], [c for r, c in cut_google[1] if r == "tool"]),
-      ("natural", FULL_DONE, [review.CUT] * 2, [json.dumps({"output": review.CUT}, ensure_ascii=False)]))
+      ([c for r, c in cut_notice[1] if r == "tool"], cut_notice[0]["cuts"], cut_notice[0]["ended"], cut_stop[0]["ended"], cut_stop[0]["cuts"]),
+      ([review.CUT, review.REFUSED], 2, "turns", "stopped", 1))
 BESIDE = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"   # findings written beside a tool call
 said_ready = loop([said("Vou ler a.txt.", calls=[READ_A]), said("  ", calls=[READ_A]), said(BESIDE, calls=[READ_A]), said(FULL_DONE)], max_turns=3)
 said_stop = loop([said(calls=[READ_A]), said(calls=[READ_A]), said(BESIDE, calls=[READ_A]), said(stop="the cap")], max_turns=3)
@@ -6453,11 +6461,11 @@ turns = loop([said(calls=[READ_A]), said(calls=[READ_A]), said(calls=[READ_A, RE
 notice_full = review.limit_notice(NOTICES, False)
 check("at the last call the turn cap allows, the limit notice goes after the conversation so far and stays in that place;"
       " the reply to it that still calls tools gets REFUSED for each call and one turn more, with the same tools and"
-      " tool_choice none, whose text is the answer even with a tool call in it",
+      " tool_choice none, whose text is the answer even with a tool call in it, and not in said (#5713 N3 of GPT-6.1 Terra)",
       (turns[0], [r for r, _ in turns[1]].count("user"), turns[1].index(("user", notice_full)), turns[1][7:9],
        turns[2][2]["messages"][-1]["content"] == notice_full, [b.get("tool_choice") for b in turns[2]], ["tools" in b for b in turns[2]],
        [m["content"] for m in turns[2][3]["messages"]].count(notice_full), turns[1][-1]),
-      ({"answer": "final", "ended": "turns", "why": None, "nudges": 0, "asked": [], "said": [], "notice": "turns"}, 2, 5, [("tool", review.REFUSED)] * 2,
+      ({"answer": "final", "ended": "turns", "why": None, "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": "turns"}, 2, 5, [("tool", review.REFUSED)] * 2,
        True, [None, None, None, "none"], [True] * 4, 1, ("assistant", "final")))
 quiet = loop([said(calls=[READ_A]), said("answer with no form")], max_turns=2)
 check("the reply to the limit notice with no tool call is the answer, never asked for again, whatever its form",
@@ -6553,19 +6561,20 @@ def loop_oracle(script, max_turns):
     """What run_turns must do for a complete review whose replies are script, each (text, calls, finish), with the turn
     cap max_turns and a cost far from its cap, worked out turn by turn from RA (c) and the docstring alone: the roles
     and texts of the conversation, the tool_choice of each body and the run's result."""
-    roles, choices, nudges, noticed, use_tools, asked, said_ = [("user", "the request")], [], 0, False, True, [], []
+    roles, choices, nudges, noticed, use_tools, asked, said_, cuts = [("user", "the request")], [], 0, False, True, [], [], 0
     for turn, (text, calls, finish) in enumerate(script, 1):
         choices.append(None if use_tools else "none")
         if turn == max_turns: roles.append(("user", notice_full)); noticed = True
         def end(how):
             roles.append(("assistant", text))
             return {"answer": text, "ended": "tokens" if finish == "length" else how, "why": None, "nudges": nudges,
-                    "asked": list(asked), "said": list(said_), "notice": "turns" if noticed else None}, roles, choices
+                    "asked": list(asked), "said": list(said_), "cuts": cuts, "notice": "turns" if noticed else None}, roles, choices
         if noticed and not (use_tools and calls): return end("turns")
         if not calls:
             if text == FULL_DONE or finish == "length" or nudges >= review.MAX_NUDGES: return end("natural")   # the one drawn in form
             nudges += 1; asked.append(text); roles += [("assistant", text), ("user", review.NUDGE)]; continue
         if text.strip(): said_.append(text)
+        if finish == "length": cuts += 1
         roles.append(("assistant", text or None))
         roles += [("tool", review.REFUSED if noticed else review.CUT if finish == "length" else A_READ if c == READ_A else NO_TOOL_SAYS)
                   for c in calls]

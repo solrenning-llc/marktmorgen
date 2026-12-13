@@ -3273,6 +3273,91 @@ check("whether a reply read whole goes to keep, on an ordinary error after it, i
       [record_fails(s) for s in (TEXT_COST, EMPTY_COST, SPACES_COST)],
       [("RuntimeError", ["hi"], ["RuntimeError: no record"]), ("RuntimeError", [], ["RuntimeError: no record"]),
        ("RuntimeError", [], ["RuntimeError: no record"])])
+check("an error of the read's kind (TimeoutError, Transient or Permanent) that a handler of the program's raises once the"
+      " reply is read whole is no error of the read: the reply is kept, the record says the error with the reply's cost,"
+      " the error goes on as it came and the call is not sent again (#5703 MÉDIO 2 of GPT-6.1 Terra, ALTO 1 of Gemini 4"
+      " Neon)",
+      [own_handler(k, "streamed") for k in (TimeoutError, review.Transient, review.Permanent)],
+      [("TimeoutError", ["hi"], ["TimeoutError: own handler"], True), ("Transient", ["hi"], ["Transient: own handler"], True),
+       ("Permanent", ["hi"], ["Permanent: own handler"], True)])
+def interrupted_failing(where):
+    """call_model with keep, interrupted (KeyboardInterrupt) once the reply is read whole, while an ordinary error comes
+    on the way out: where is "keep" (the interruption comes in keep, which then fails with an OSError when given the
+    reply again) or "record" (attempt_of fails each time once the reply is read). What left the call, what keep had and
+    how the attempt ended."""
+    url, _ = serve_many([TEXT_COST])
+    real_of, real_read, given, attempts = review.attempt_of, review.read_stream, [], []
+    def keep(r):
+        if where == "keep":
+            given.append(r["text"])
+            if len(given) == 1: raise KeyboardInterrupt("in keep")
+            raise OSError("disk full")
+        given.append(r["text"])
+    def fails(*a, **k): raise RuntimeError("no record")
+    def streamed(*a, **k):
+        out = real_read(*a, **k)
+        review.attempt_of = fails
+        raise KeyboardInterrupt("read")
+    if where == "record": review.read_stream = streamed
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep); out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally: review.attempt_of, review.read_stream = real_of, real_read
+    return out, given, [a["outcome"] for a in attempts]
+check("on the way out of an interruption, an ordinary error of keep or of the record never takes the interruption's"
+      " place, and whether the reply goes to keep is read on the reply itself (#5703 ALTO 2 of Gemini 4 Neon)",
+      [interrupted_failing("keep"), interrupted_failing("record")],
+      [("KeyboardInterrupt", ["hi", "hi"], ["reply"]), ("KeyboardInterrupt", ["hi"], ["interrupted"])])
+def finally_entered():
+    """call_model on a reply read whole, its child a process of its own that sleeps, interrupted (KeyboardInterrupt, raised
+    by a trace) at the first step of its outer finally, once: what left the call, whether the child still runs, how the
+    attempt ended and what keep had."""
+    import dis as dis_mod, inspect
+    lines, first = inspect.getsourcelines(review.call_model)
+    at = next(i for i, s in enumerate(lines) if s == "        finally:\n")
+    line = first + next(i for i in range(at + 1, len(lines)) if lines[i].strip() and not lines[i].strip().startswith("#"))
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    class Reply:
+        def __init__(self): self.data = io.BytesIO(COST_PRICED)
+        def read1(self, n): return self.data.read(n)
+        def close(self): pass
+    def opened(body, own, **k):
+        own.append(child); return Reply()
+    real_open, given, attempts, fired = review.open_reply, [], [], []
+    # the first instruction of that line where a signal's interruption can run: CPython 3.10's eval loop runs none
+    # before SETUP_FINALLY, SETUP_WITH, BEFORE_ASYNC_WITH and YIELD_FROM, and EXTENDED_ARG goes straight on to the
+    # instruction it widens (Python/ceval.c, 3.10); 3.11 and later are taken to run one at any instruction
+    code = review.call_model.__code__
+    starts, at_line = dict(dis_mod.findlinestarts(code)), None
+    skipped = ("EXTENDED_ARG", "SETUP_FINALLY", "SETUP_WITH", "BEFORE_ASYNC_WITH", "YIELD_FROM")
+    for ins in dis_mod.get_instructions(code):
+        at_line = starts.get(ins.offset, at_line)
+        if at_line == line and not (sys.version_info < (3, 11) and ins.opname in skipped):
+            where = ins.offset; break
+    # an instruction that opens the line is met by its line event; another by its opcode event (CPython 3.12 sends
+    # no opcode event to a frame that asks for them only once it runs, 3.10 does)
+    kind = "line" if starts.get(where) == line else "opcode"
+    def trace(frame, event, arg):
+        if frame.f_code is code:
+            if kind == "opcode": frame.f_trace_opcodes = True
+            if event == kind and frame.f_lasti == where and not fired:
+                fired.append(True); raise KeyboardInterrupt("at the finally")
+        return trace
+    review.open_reply = opened
+    try:
+        sys.settrace(trace)
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, keep=lambda r: given.append(r["text"])); out = "returned"
+        except BaseException as e: out = type(e).__name__
+        finally: sys.settrace(None)
+        running = child.poll() is None
+    finally:
+        review.open_reply = real_open
+        if child.poll() is None: child.kill()
+        child.wait()
+    return out, bool(fired), running, [a["outcome"] for a in attempts], given
+check("an interruption that comes at the first step of call_model's outer finally where a signal's can run still ends the"
+      " attempt's child: that step is in the try whose finally ends it (#5703 MÉDIO 1 of GPT-6.1 Terra)",
+      finally_entered(), ("KeyboardInterrupt", True, False, ["reply"], ["hi"]))
 def said_once():
     """call_model whose child's end within the call failed once ("a failure"), its write in the record interrupted as
     it returns, once: what left the call and how the attempt ended."""

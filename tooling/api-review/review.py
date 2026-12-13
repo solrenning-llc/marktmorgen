@@ -2484,6 +2484,14 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
         own = []   # the attempt's child, given by open_call as soon as it starts (#5610 A2)
         ending = []   # each failure to end that child within the call, as text (open_call)
         said_as = [None]   # the outcome of the record once it says those failures (say_ending)
+        def say_ending():
+            # the failures to end the child within the call go into the record after how the attempt ended, each once,
+            # and the record is not changed again once it says them: whether it says them is known by the outcome
+            # written, never by its words, which may end as a failure does (#5702 N5 of GPT-6.1 Terra); the outcome is
+            # written in one step, so an interruption leaves it written or not; nothing before the attempt is added
+            if not added or not ending or attempts[-1]["outcome"] is said_as[0]: return
+            said_as[0] = attempts[-1]["outcome"] + "".join(f" ({said})" for said in ending)
+            attempts[-1]["outcome"] = said_as[0]
         escaping, added = None, False   # an ordinary error the attempt did not expect, on its way out (#5645 LEVE 2)
         read = False   # the attempt is in the record as a reply, which keep has had or is having
         got = []   # the reply, as soon as read_stream has read it whole (done), so it is kept on every way out
@@ -2496,7 +2504,13 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # reply kept (#5699 A1 of GPT-6.1 Terra)
             try: r = parse_stream(open_reply(body, url=url, proxies=proxies, own=own, ending_failures=ending), close=False,
                                   done=got.append)
-            except (Permanent, Transient, TimeoutError) as e: error = e
+            except (Permanent, Transient, TimeoutError) as e:
+                # an error of the read, never one that comes once the reply was read whole (got), since giving it to
+                # done is the read's last step: such an error, as a handler of a signal may raise, goes on as an
+                # ordinary one, below, with the reply recorded and kept, and the call is not sent again (#5703 MÉDIO 2
+                # of GPT-6.1 Terra, ALTO 1 of Gemini 4 Neon)
+                if got: raise
+                error = e
             attempts[-1] = attempt_of(r, error, price)
             read = error is None and attempts[-1]["outcome"] == "reply"
             # keep has the reply as soon as it is read and recorded, before its child is ended, so it is kept on every
@@ -2530,29 +2544,28 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # goes on; one before that leaves the attempt "interrupted", as before. No handler of a signal is changed
             # (#5700 A1, A10, A17 and A24 of GPT-6.1 Terra, A19 of Gemini 4 Neon). keep may so have the same reply
             # twice, when the interruption came in it or right after it: a caller that keeps the replies keeps it once.
-            # A second interruption while this is done goes on at once.
+            # An ordinary error of the record or of keep, here, is passed over, so the interruption goes on, and
+            # whether the reply goes to keep is read on the reply itself (brings), as on the way out of an ordinary
+            # error (#5703 ALTO 2 of Gemini 4 Neon). A second interruption while this is done goes on at once.
             if added and (got or error is not None):
-                attempts[-1] = attempt_of(got[0] if got else None, error, price)
-                read = error is None and attempts[-1]["outcome"] == "reply"
-                if read and keep is not None: keep(got[0])
+                try:
+                    attempts[-1] = attempt_of(got[0] if got else None, error, price)
+                    read = error is None and attempts[-1]["outcome"] == "reply"
+                except Exception: pass
+                if got and error is None and keep is not None and (read or brings(got[0])):
+                    try: keep(got[0])
+                    except Exception: pass
             raise
         finally:
             # the child is ended in a finally of its own, so an interruption while the record is completed here still
-            # ends it (#5700 A3 and A13); Python enters a finally with no check for a signal before its first step
-            def say_ending():
-                # the failures to end the child within the call go into the record after how the attempt ended, each
-                # once, and the record is not changed again once it says them: whether it says them is known by the
-                # outcome written, never by its words, which may end as a failure does (#5702 N5 of GPT-6.1 Terra); the
-                # outcome is written in one step, so an interruption leaves it written or not
-                if not ending or attempts[-1]["outcome"] is said_as[0]: return
-                said_as[0] = attempts[-1]["outcome"] + "".join(f" ({said})" for said in ending)
-                attempts[-1]["outcome"] = said_as[0]
-            try:
-                if added: say_ending()
+            # ends it (#5700 A3 and A13); the finally's first step is already in that try, its body on the try's own
+            # line, so an interruption that comes as the finally is entered is in it too (#5703 MÉDIO 1 of GPT-6.1 Terra:
+            # say_ending was defined here, before the try, and a try's line alone is a step before its body)
+            try: say_ending()
             except BaseException:
                 # an interruption while they are written: they are written before it goes on (#5700, the end of the
                 # child no longer waits for a signal)
-                if added: say_ending()
+                say_ending()
                 raise
             finally:
                 # it always lets go of the child's pipes; a failure here hides nothing of the attempt, and one that

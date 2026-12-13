@@ -20,9 +20,10 @@ model the read tools, answer_call answers each call of them and answer_calls a r
 command that checks the links of the copy a test is to run in, and test_steps the commands of one test file's run,
 that check first and then the file's own, chosen by the file's name, a .ts file's by a launcher that node reads as
 text (RUN_ONE) (RA (e)); limit_notice gives the limit notice of a complete review or of a conference, read from
-docs/outside-review-api-limit-notices.md (RA (c)). The run of one reviewer (its loop of turns, the sending of the
-limit notice and its record) comes in the next PRs, in this same file. README.md lists what these parts guarantee and
-what they do not.
+docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns of one review, from its request to its
+answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)). The record of a
+run and the command line come in the next PRs, in this same file. README.md lists what these parts guarantee and what
+they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -1341,7 +1342,7 @@ ITEM_AFTER_NAME = r"[ \t]*(?:[:.\-–—*_`(]|$)"
 # from a finding written in its place: each narrower rule refused a real report (#5699 A8 and A9, #5700 A15 and A22 of
 # GPT-6.1 Terra, #5699 A11 of Gemini 4 Neon), each wider one took a finding (#5699 A2, #5700 A9 and A23 of GPT-6.1
 # Terra). This reading only decides whether the answer is in form, so an answer that lost the body of the review (its
-# closing lines alone, #5697 A1 of GPT-6.1 Terra) is out of form, and the turns of a review (a next PR) ask for it again:
+# closing lines alone, #5697 A1 of GPT-6.1 Terra) is out of form, and the turns of a review (run_turns) ask for it again:
 # a finding written in the place of an item is not lost, since the review is published whole and its findings count
 # (ZA (b)), and a review whose item 4 does not say its tests does not count (RA (e)); who counts the review reads that
 # (DC (j)).

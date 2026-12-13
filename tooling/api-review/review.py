@@ -1248,8 +1248,9 @@ def cm_blocks(rows, tops=None):
     item that began empty and has had no other line, where a blank line stops continuing them. The tests hold it against
     the reference implementation (commonmark.js 0.31.2) on cases of each kind. With tops, a list, it also gets, for each
     row, whether the row is at the first level of the answer: in no container, or the first line of a list item that is
-    in none (#5711 MÉDIO of GPT-6.1 Terra). A row in a block quote, in a list item it does not start, in an item of an
-    item, or the lazy continuation of a paragraph in an item, is not."""
+    in none, also when that line opens a list or a block quote in the item, as in "4. - test.py: passed" (#5711 MÉDIO of
+    GPT-6.1 Terra, N1 of Gemini 4 Neon in its conference). A row in a block quote, in a list item it does not start, in
+    an item of an item that does not start a top item, or the lazy continuation of a paragraph in an item, is not."""
     out, stack, stops, leaf, para, text = [], [], [], None, False, []
     if tops is None: tops = []
     # text: the lines of the paragraph open, as commonmark.js keeps them, read when a line of = or - comes under it
@@ -1310,7 +1311,7 @@ def cm_blocks(rows, tops=None):
             if item[2]: stops.append(len(stack))
             stack.append(["l", " " * item[0], item[2]])
             p, para = item[1], False
-        tops.append(i == 0 and (not stack or (len(stack) == 1 and stack[0] is not CM_QUOTED)))
+        tops.append(i == 0 and (not stack or stack[0] is not CM_QUOTED))   # a top item's first line, whatever it opens
         indented = t.startswith("    ", p)
         mark = None if indented else cm_fence(ln, p)
         kind = 0 if indented or mark else cm_html(ln, p, para)

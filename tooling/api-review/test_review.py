@@ -1602,22 +1602,34 @@ check("the lines in a fenced block of code are read in time in proportion to the
       " seconds, and a tag whose unquoted value holds no-break blanks took seconds on a few thousand) is read in less"
       " than 10 seconds (#5701 N5 and #5711 MÉDIO of GPT-6.1 Terra, #5711 ALTO of Gemini 4 Neon)", slow, (0, len(SLOW), True))
 # Which lines are at the first level of an answer, as commonmark.js 0.31.2 puts them (blank lines, "-", left out): in no
-# block quote or list item, or the first line of a list item in none. Headings after the list of item 1 has ended,
-# indented by three or not; a list nested in another list; the lazy line of an item's paragraph; a block quote around a
-# list; a list item inside an item; indented code in an item; an empty item continued; an HTML block.
+# block quote or list item, or the first line of a list item in none, also when that line opens a list or a block quote
+# in the item. Headings after the list of item 1 has ended, indented by three or not; a list nested in another list; the
+# lazy line of an item's paragraph; a block quote around a list; a list item inside an item; indented code in an item;
+# an empty item continued; an HTML block; items whose first line opens a list, a block quote or an ordered list.
 CM_FIRST_CASES = [("1. Veredito: READY\n## 2. Achados\n   ## 3. Problemas\n   ## 4. Testes", "1111"),
                   ("**1. Veredito**\n- x\n  2. Achados\n  3. y\n  4. z", "11000"), ("1. Veredito\n**2. Achados**\n\n**3. y**", "10-1"),
-                  ("> 1. x\n2. y\n> z", "010"), ("1. a\n   - b\n   c\n2. d\n\n   e\nf", "1001-00"), ("- 1. x\n  2. y\n3. z", "001"),
+                  ("> 1. x\n2. y\n> z", "010"), ("1. a\n   - b\n   c\n2. d\n\n   e\nf", "1001-00"), ("- 1. x\n  2. y\n3. z", "101"),
                   ("1. a\n\n    code\n2. b", "1-01"), ("   1. a\n      2. b\n     3. c", "100"), ("1.\n   x\n2. y", "101"),
-                  ("<div>\n1. x\n\n1. y", "00-1")]
+                  ("<div>\n1. x\n\n1. y", "00-1"), ("1. Veredito\n2. - ALTO a\n3. nenhum\n4. - t passou", "1111"),
+                  ("1. a\n2. > b\n3. 1. c\n4. - - d", "1111"), ("1. a\n   2. - b", "10")]
 # Link reference definitions: a paragraph of definitions alone makes no setext heading of the line of = or - under it,
-# which goes on the paragraph, so an HTML block of type 7 or a list from 2 after it does not interrupt it; a definition
-# that is not one (no destination, a label of blanks, text after the title) leaves the heading.
+# which goes on the paragraph, so an HTML block of type 7 or a list from 2 after it does not interrupt it, but a line of
+# three - or more is a thematic break, which ends the paragraph (#5711 N2 of GPT-6.1 Terra in its conference); a
+# definition that is not one (no destination, a label of blanks, text after the title) leaves the heading. A control
+# character in a destination, and a backslash before a line feed in a label, are taken, as commonmark.js 0.31.2 takes
+# them (#5711 N2 of Gemini 4 Neon in its conference, which commonmark.js does not bear out).
 CM_REFERENCE_CASES = [("[a]: /url\n===\n<a>\n1. x", "0000"), ("[a]: /url\n===\n2. ```\n   1. x\n   ```", "0000f"),
                       ("[a]: /u 'b'\n[c]: <d>\n--\n<a>", "0000"), ("[a]:\n/u\n===\n<a>", "0000"), ("[a]: /u x\n===\n<a>", "00h"),
                       ("[ ]: /u\n===\n<a>", "00h"), ("[a]:\n===\n<a>", "00h"), ("foo\n===\n<a>", "00h"),
-                      ("[a]: /u\n===\n===\n<a>", "000h"), ("- [a]: /u\n  ===\n  <a>", "000")]
+                      ("[a]: /u\n===\n===\n<a>", "000h"), ("- [a]: /u\n  ===\n  <a>", "000"), ("[a]: /u\n---\n<a>", "00h"),
+                      ("[a]: /u\x01\n===\n<a>", "000"), ("[a]: /u\x7f\n===\n<a>", "000"), ("[a\\\n]: /u\n===\n<a>", "0000")]
 NESTED_AFTER_BOLD = "**1. Veredito: READY**\n- x\n  2. nenhum\n  3. nenhum\n  4. Testes\n"
+# items whose first line opens a list, a block quote or an ordered list in the item are items (#5711 N1 of Gemini 4 Neon)
+OPENING_ITEMS = ("1. Veredito: CHANGES\n2. - ALTO a.ts:1\n3. nenhum\n4. Testes\n",
+                 "1. Veredito: READY\n2. nenhum\n3. nenhum\n4. - `test.py`: passou\n",
+                 "1. Veredito: READY\n2. nenhum\n3. nenhum\n4. > todos passaram\n",
+                 "1. Veredito: READY\n2. nenhum\n3. nenhum\n4. 1. test_a passou\n")
+OPENING_CONF = "1. Parte A: nenhum\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. - `test.py`: passou\n"
 HEADINGS_AFTER_LIST = "1. Veredito: READY\n## 2. Achados\n   ## 3. nenhum\n   ## 4. Testes\n"
 check("an item is a line at the first level of the answer, as commonmark.js 0.31.2 reads the containers: each case gives"
       " the lines it puts in no container or at the start of a list item in none; headings indented by three after the"
@@ -1626,6 +1638,11 @@ check("an item is a line at the first level of the answer, as commonmark.js 0.31
       (["".join("-" if not r.strip() else "1" if x else "0" for r, x in zip(d.split("\n"), review.cm_first(d.split("\n"))))
         for d, _ in CM_FIRST_CASES], review.full_check(HEADINGS_AFTER_LIST + CLOSE_R)[0], review.full_check(NESTED_AFTER_BOLD + CLOSE_R)[0]),
       ([b for _, b in CM_FIRST_CASES], "ok", "items"))
+check("an item whose first line opens a list, a block quote or an ordered list in it is an item, in a complete review"
+      " and in a conference, as the first line of a list item in none (#5711 N1 of Gemini 4 Neon in its conference)",
+      ([review.full_check(x + CLOSE_R)[0] for x in OPENING_ITEMS],
+       review.conf_check(f"Conferência do PR #1 no head {H40}\n{OPENING_CONF}{CLOSE_C}", f"Conferência do PR #1 no head {H40}")[0]),
+      (["ok"] * 4, "ok"))
 check("a line of = or - under a paragraph of link reference definitions alone is no setext heading, as commonmark.js"
       " 0.31.2 reads it, so the lines after it that cannot interrupt a paragraph stay in it: each case gives the lines it"
       " puts in a fenced block or an HTML block, and a review after such a paragraph is in form (#5711 LEVE of Gemini 4"

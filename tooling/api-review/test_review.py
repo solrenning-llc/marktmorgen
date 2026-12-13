@@ -2,7 +2,7 @@
 sends one call, on throwaway git repositories and folders, fake replies and local servers on the loopback: nothing real
 is touched and no network outside this machine is used.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
-import io, os, shutil, subprocess, sys, tempfile
+import io, os, shutil, signal, subprocess, sys, tempfile, threading, time
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -3055,7 +3055,8 @@ def sse_ok(events):
 PRICE = {"input": 1e-7, "cached": 1e-8, "output": 1e-6}   # dollars per token, the cheapest of each: 1,000 in from no cache and 100 out cost at least $0.0002
 COST_PRICED = b'data: {"id":"g1","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens":100,"completion_tokens_details":{"reasoning_tokens":0},"cost":0.25},"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
 TEXT_COST = sse_ok(COST_PRICED)
-EMPTY_COST = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":0},"cost":0.01},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+EMPTY_COST_EVENT = b'data: {"id":"g2","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":0},"cost":0.01},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+EMPTY_COST = sse_ok(EMPTY_COST_EVENT)
 EMPTY_LENGTH = sse_ok(b'data: {"id":"g2","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens":0,"completion_tokens_details":{"reasoning_tokens":0},"cost":0.01},"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')
 TEXT_NO_COST = sse_ok(SSE)
 CUT_PART = b'data: {"id":"g3","usage":{"cost":0.05},"choices":[{"delta":{"content":"h"}}]}\n\n'
@@ -3077,6 +3078,296 @@ def turn(answers, body={"model": "m", "stream": True}, next_body=None):
     return out, rows, waits, [json.loads(b) for b in got] == sent[:len(got)] and len(got) == len(attempts)
 check("a reply with its text and its cost is returned at the first attempt, recorded with its ID and its cost",
       turn([TEXT_COST]), (("reply", "hi"), [("reply", None, "g1", 0.25, 0.25)], [], True))
+def kept_turn(answers):
+    """call_model on a local server that gives answers, with keep: how it ends, what keep was given (as the attempts
+    stood then), and whether what it returned is the reply keep was given."""
+    url, _ = serve_many(answers)
+    attempts, given = [], []
+    def keep(r): given.append((r["text"], [a["outcome"] for a in attempts]))
+    try:
+        r = review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={},
+                              keep=lambda x: (keep(x), given_objects.append(x)))
+        out = ("reply", r["text"], bool(given_objects) and r is given_objects[-1])
+    except review.Stopped as e: out = ("Stopped", str(e))
+    return out, given
+given_objects = []
+def keep_fails(r): raise KeyboardInterrupt()
+def kept_raises():
+    url, _ = serve_many([TEXT_COST])
+    attempts = []
+    try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep_fails); return "returned"
+    except KeyboardInterrupt: return ("interrupted in keep", [a["outcome"] for a in attempts])
+def kept_child(error):
+    """call_model with keep, on a reply whose child end_child cannot end once the reply is read: end_child raises error
+    wherever it is called, in call_model as it ends the attempt's child or in closing the reply (Call.close) as it is
+    read. What left the call, the texts keep had and how the attempts ended. A child left running is ended here."""
+    url, _ = serve_many([TEXT_COST])
+    real, given, attempts = review.end_child, [], []
+    def failing(proc): raise error
+    review.end_child, before = failing, len(children)
+    try:
+        try:
+            review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={},
+                              keep=lambda r: given.append(r["text"]))
+            out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally:
+        review.end_child = real
+        for child in children[before:]: real(child)
+    return out, given, [a["outcome"].split(" (")[0] for a in attempts]
+check("call_model gives keep the reply as soon as it is read, before its child is ended, by call_model or in closing the"
+      " reply: a child that cannot be ended (ChildLeft) and an interruption while it is ended leave the reply kept, its"
+      " attempt a reply (#5699 B1 and A1 of GPT-6.1 Terra)",
+      [kept_child(OSError("no end")), kept_child(KeyboardInterrupt())],
+      [("ChildLeft", ["hi"], ["reply"]), ("KeyboardInterrupt", ["hi"], ["reply"])])
+def interrupted_once():
+    """call_model with keep, whose first end of the attempt's child is interrupted: what left the call, the texts keep
+    had, how the attempt ended and whether the child was still running when the call left."""
+    url, _ = serve_many([TEXT_COST])
+    real, given, attempts, first = review.end_child, [], [], [True]
+    def once(proc):
+        if first[0]: first[0] = False; raise KeyboardInterrupt()
+        real(proc)
+    review.end_child, before = once, len(children)
+    try:
+        try:
+            review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={},
+                              keep=lambda r: given.append(r["text"]))
+            out = "returned"
+        except BaseException as e: out = type(e).__name__
+        running = [child.poll() is None for child in children[before:]]
+    finally:
+        review.end_child = real
+        for child in children[before:]: real(child)
+    return out, given, [a["outcome"] for a in attempts], running
+check("an interruption at the first end of the attempt's child is followed by one more end before it goes on: the reply"
+      " is kept and no child is left running (#5699 A10 of GPT-6.1 Terra)", interrupted_once(),
+      ("KeyboardInterrupt", ["hi"], ["reply"], [False]))
+def with_sigint(f, *args):
+    """f(*args) with SIGINT's handler Python's own, as a program started in the foreground has it, put back after: a
+    program started in the background by a shell has SIGINT ignored, and then Python installs no handler for it."""
+    before = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try: return f(*args)
+    finally: signal.signal(signal.SIGINT, before)
+def signalled(where):
+    """call_model with keep, a real SIGINT raised once where says: "sent" (as the attempt is put in the record, before
+    the call is sent), "read" (once the reply is opened, before it is read), "checked" (as the reply, its [DONE] read, is
+    checked whole, before it is given to done), "streamed" (right after the reply is read whole and given to done),
+    "recorded" (right after the attempt's record is made, before keep), "keep" (first thing in keep), "end" (at the start
+    of the end of the attempt's child, before the child is ended) or "refused" (right after the record of a refusal is
+    made). What left the call, the texts keep had, how the attempt ended, whether the child was still running, whether
+    SIGINT's handler was put back, and how many requests the server read."""
+    url, got = serve_many([sends(status(503, b"Busy")) if where == "refused" else TEXT_COST])
+    real_of, real_open, real_whole, real_read = review.attempt_of, review.open_reply, review.whole_unicode, review.read_stream
+    given, attempts, before, fired = [], [], len(children), []
+    def fire():
+        # once: what call_model does again on the way out of the interruption does not raise it again
+        if not fired: fired.append(True); signal.raise_signal(signal.SIGINT)
+    def recorded(*a, **k):
+        out = real_of(*a, **k); fire(); return out
+    def checked(*a, **k):
+        fire(); return real_whole(*a, **k)
+    def streamed(*a, **k):
+        out = real_read(*a, **k); fire(); return out
+    class Boom(str):
+        def __format__(self, spec): fire(); return str.__format__(self, spec)
+    class Recorded(list):
+        def append(self, item):
+            if where == "sent": signal.raise_signal(signal.SIGINT)
+            super().append(item)
+    attempts = Recorded()
+    def opened(*a, **k):
+        out = real_open(*a, **k)
+        if where == "read": signal.raise_signal(signal.SIGINT)
+        else: k["ending_failures"].append(Boom("a failure"))
+        return out
+    def keep(r):
+        if where == "keep": fire()
+        given.append(r["text"])
+    if where in ("recorded", "refused"): review.attempt_of = recorded
+    if where == "checked": review.whole_unicode = checked
+    if where == "streamed": review.read_stream = streamed
+    if where in ("read", "end"): review.open_reply = opened
+    try:
+        try:
+            review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep)
+            out = "returned"
+        except BaseException as e: out = type(e).__name__
+        running = [child.poll() is None for child in children[before:]]
+    finally:
+        review.attempt_of, review.open_reply, review.whole_unicode, review.read_stream = real_of, real_open, real_whole, real_read
+        for child in children[before:]: review.end_child(child)
+    return (out, given, [a["outcome"] for a in attempts], running, signal.getsignal(signal.SIGINT) is signal.default_int_handler,
+            len(got) if where == "sent" else None)
+check("a signal before the call is sent stops it before it is sent, and one while the reply is read, until it is read"
+      " whole, leaves the attempt interrupted, as before; one that comes once the reply is read whole (given to done),"
+      " after the record, in keep, or at the start of the end of the child, leaves the reply recorded and kept, the child"
+      " not left running, and goes on; one right after a refusal is recorded leaves the refusal in the record; SIGINT's"
+      " handler is never changed (#5700 A1, A3, A10, A13, A17, A24 and N5 of GPT-6.1 Terra, N3 and A19 of Gemini 4 Neon)",
+      [with_sigint(signalled, w) for w in ("sent", "read", "checked", "streamed", "recorded", "keep", "end", "refused")],
+      [("KeyboardInterrupt", [], [], [], True, 0), ("KeyboardInterrupt", [], ["interrupted"], [False], True, None),
+       ("KeyboardInterrupt", [], ["interrupted"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None),
+       ("KeyboardInterrupt", ["hi"], ["reply"], [False], True, None), ("KeyboardInterrupt", ["hi"], ["reply (a failure)"], [False], True, None),
+       ("KeyboardInterrupt", [], ["Transient: HTTP 503: no"], [False], True, None)])
+def own_handler(raised=KeyboardInterrupt, where="recorded", stream=None):
+    """call_model with keep, a SIGUSR1 whose handler of the program's raises raised (KeyboardInterrupt, or an ordinary
+    error), sent once where says: "recorded" (as the attempt's record is made, before it is stored), "streamed" (right
+    after the reply is read whole and given to done) or "keep" (first thing in keep): what left the call, what keep had,
+    how the attempt ended, and whether SIGUSR1's handler is the program's still. stream is the reply (TEXT_COST when
+    not given)."""
+    url, _ = serve_many([stream or TEXT_COST])
+    real_of, real_read, given, attempts, fired = review.attempt_of, review.read_stream, [], [], []
+    def stop(signum, frame): raise raised("own handler")
+    def fire():
+        if not fired: fired.append(True); signal.raise_signal(signal.SIGUSR1)
+    def recorded(*a, **k):
+        out = real_of(*a, **k); fire(); return out
+    def streamed(*a, **k):
+        out = real_read(*a, **k); fire(); return out
+    def keep(r):
+        if where == "keep": fire()
+        given.append(r["text"])
+    old = signal.signal(signal.SIGUSR1, stop)
+    if where == "recorded": review.attempt_of = recorded
+    if where == "streamed": review.read_stream = streamed
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep); out = "returned"
+        except BaseException as e: out = type(e).__name__
+        same = signal.getsignal(signal.SIGUSR1) is stop
+    finally:
+        review.attempt_of, review.read_stream = real_of, real_read
+        signal.signal(signal.SIGUSR1, old)
+    return out, given, [a["outcome"] for a in attempts], same
+check("an interruption that a handler of the program's raises for another signal (SIGUSR1), once the reply is read"
+      " whole, leaves the reply recorded and kept, and the handler as it was (#5700 A24 of GPT-6.1 Terra); an ordinary"
+      " error that the handler raises (RuntimeError) once the reply is read whole, as the record is made or right after"
+      " the reply is read, leaves the reply kept and the record saying the error, and in keep, the reply kept and"
+      " recorded; the error goes on (#5702 N1 of GPT-6.1 Terra)",
+      [own_handler()] + [own_handler(RuntimeError, w) for w in ("recorded", "streamed", "keep")],
+      [("KeyboardInterrupt", ["hi"], ["reply"], True), ("RuntimeError", ["hi"], ["RuntimeError: own handler"], True),
+       ("RuntimeError", ["hi"], ["RuntimeError: own handler"], True), ("RuntimeError", ["hi"], ["reply"], True)])
+SPACES_COST = sse_ok(EMPTY_COST_EVENT.replace(b'"delta":{}', b'"delta":{"content":"   \\n"}'))   # a reply of blanks only, empty
+check("an empty reply read whole, which keep never has, is not given to keep when a handler of the program's raises"
+      " an interruption or an ordinary error (RuntimeError) once it is read, as the record is made or right after it is"
+      " read: the record says it, or the error (#5702 N2 of the conference of GPT-6.1 Terra)",
+      [own_handler(KeyboardInterrupt, "recorded", EMPTY_COST)] + [own_handler(RuntimeError, w, EMPTY_COST) for w in ("recorded", "streamed")]
+      + [own_handler(RuntimeError, "streamed", SPACES_COST)],
+      [("KeyboardInterrupt", [], ["empty"], True), ("RuntimeError", [], ["RuntimeError: own handler"], True),
+       ("RuntimeError", [], ["RuntimeError: own handler"], True), ("RuntimeError", [], ["RuntimeError: own handler"], True)])
+def record_fails(stream):
+    """call_model with keep, where attempt_of fails each time with an ordinary error (RuntimeError), so the record of the
+    reply read whole cannot be made, also on the way out: what left the call, what keep had and how the attempt ended."""
+    url, _ = serve_many([stream])
+    real_of, given, attempts = review.attempt_of, [], []
+    def fails(*a, **k): raise RuntimeError("no record")
+    review.attempt_of = fails
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=lambda r: given.append(r["text"])); out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally: review.attempt_of = real_of
+    return out, given, [a["outcome"] for a in attempts]
+check("whether a reply read whole goes to keep, on an ordinary error after it, is read on the reply itself, never on its"
+      " record: when attempt_of fails each time, a reply with text is still kept and an empty one, also of blanks only,"
+      " is not (#5702 N4 of the second conference of GPT-6.1 Terra, N2 of the second of Gemini 4 Neon)",
+      [record_fails(s) for s in (TEXT_COST, EMPTY_COST, SPACES_COST)],
+      [("RuntimeError", ["hi"], ["RuntimeError: no record"]), ("RuntimeError", [], ["RuntimeError: no record"]),
+       ("RuntimeError", [], ["RuntimeError: no record"])])
+def said_once():
+    """call_model whose child's end within the call failed once ("a failure"), its write in the record interrupted as
+    it returns, once: what left the call and how the attempt ended."""
+    url, _ = serve_many([TEXT_COST])
+    real_open, attempts, fired = review.open_reply, [], []
+    def opened(*a, **k):
+        out = real_open(*a, **k); k["ending_failures"].append("a failure"); return out
+    def tracer(frame, event, arg):
+        if frame.f_code.co_name != "say_ending": return None
+        def local(frame, event, arg):
+            if event == "return" and not fired: fired.append(True); raise KeyboardInterrupt()
+            return local
+        return local
+    review.open_reply = opened
+    sys.settrace(tracer)
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally:
+        sys.settrace(None); review.open_reply = real_open
+    return out, [a["outcome"] for a in attempts], bool(fired)
+check("the failures to end the child within the call, their write in the record interrupted once it was done, are said"
+      " once (#5700: written again on the way out of an interruption)", said_once(),
+      ("KeyboardInterrupt", ["reply (a failure)"], True))
+def ending_like_error():
+    """call_model whose attempt fails, as its child's end within the call failed once ("a failure"), with an error whose
+    message already ends as that failure is said: what left the call and how the attempt ended."""
+    real_open, attempts = review.open_reply, []
+    def opened(*a, **k):
+        k["ending_failures"].append("a failure"); raise review.Permanent("boom (a failure)")
+    review.open_reply = opened
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url="http://127.0.0.1:9/", proxies={}); out = "returned"
+        except BaseException as e: out = type(e).__name__
+    finally:
+        review.open_reply = real_open
+    return out, [a["outcome"] for a in attempts]
+check("the failure to end the child within the call is said in the record also when the attempt's error already ends"
+      " as that failure is said: whether it was said is known by the outcome written, not by its words (#5702 N5 of"
+      " GPT-6.1 Terra)", ending_like_error(), ("Stopped", ["Permanent: boom (a failure) (a failure)"]))
+def held_and_unended():
+    """call_model whose keep gets a real SIGINT and whose child cannot be ended: what left the call, what keep had, the
+    record's unended and whether the child was still running when the call left."""
+    url, _ = serve_many([TEXT_COST])
+    real, attempts, given, before = review.end_child, [], [], len(children)
+    def stuck(proc): raise OSError("stuck")
+    def keep(r):
+        if not given and not fired: fired.append(True); signal.raise_signal(signal.SIGINT)
+        given.append(r["text"])
+    fired = []
+    review.end_child = stuck
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep); out = "returned"
+        except BaseException as e: out = type(e).__name__
+        running = [child.poll() is None for child in children[before:]]
+    finally:
+        review.end_child = real
+        for child in children[before:]: real(child)
+    return out, given, attempts[-1].get("unended"), running
+check("a child that cannot be ended is said in the record (unended) also when an interruption in keep leaves the call,"
+      " the reply kept again on its way out, before child_left could say it (#5700 A11 of GPT-6.1 Terra, A18 of Gemini 4"
+      " Neon)",
+      with_sigint(held_and_unended), ("KeyboardInterrupt", ["hi"], ["OSError: stuck"], [True]))
+def unended_after_interruption(failing):
+    """call_model whose first end of the child is interrupted and whose next failing ends fail: what left the call, the
+    record's unended and whether the child was still running when the call left."""
+    url, _ = serve_many([TEXT_COST])
+    real, attempts, tries, before = review.end_child, [], [0], len(children)
+    def ends(proc):
+        tries[0] += 1
+        if tries[0] == 1: raise KeyboardInterrupt()
+        if tries[0] <= 1 + failing: raise OSError("stuck")
+        real(proc)
+    review.end_child = ends
+    try:
+        try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "returned"
+        except BaseException as e: out = type(e).__name__
+        running = [child.poll() is None for child in children[before:]]
+    finally:
+        review.end_child = real
+        for child in children[before:]: real(child)
+    return out, attempts[-1].get("unended"), running
+check("after an interruption while the child is ended, the end is tried twice, as any end: one failure, and the child"
+      " is ended; two, and the failure is said in the attempt's record (unended), once; the interruption goes on (#5700"
+      " MÉDIO and LEVE of GPT-6.1 Terra)", [unended_after_interruption(n) for n in (1, 2)],
+      [("KeyboardInterrupt", None, [False]), ("KeyboardInterrupt", ["OSError: stuck"], [True])])
+check("call_model gives keep the reply it returns, once, after its attempt is recorded and before it returns, also after"
+      " an attempt tried again, and never a refused attempt or one stopped; an interruption in keep leaves the reply's"
+      " attempt recorded; an empty reply, tried again, is never given to keep (#5698 A3 of GPT-6.1 Terra, N3 of GPT-6.1"
+      " Terra and N1 of Gemini 4 Neon, #5699 N3 of GPT-6.1 Terra)",
+      [kept_turn([TEXT_COST]), kept_turn([sends(status(503, b"Busy")), TEXT_COST]), kept_turn([sends(status(401, b"No"))]), kept_raises(),
+       kept_turn([EMPTY_COST, TEXT_COST])],
+      [(("reply", "hi", True), [("hi", ["reply"])]), (("reply", "hi", True), [("hi", ["Transient: HTTP 503: no", "reply"])]),
+       (("Stopped", "Permanent: HTTP 401: no"), []), ("interrupted in keep", ["reply"]),
+       (("reply", "hi", True), [("hi", ["empty", "reply"])])])
 check("a refusal that the same call might not repeat (429, 503, 408, 500) is tried again after the first wait, with the"
       " body asked for again; its cost is unknown, never zero, and the run counts it at the most it could have cost",
       [turn([sends(status(c, b"Busy")), TEXT_COST]) for c in (429, 503, 408, 500)],
@@ -3278,13 +3569,14 @@ def turn_with(patch, answers, cls=None):
             children[-1].poll() is not None and children[-1].stdout.closed)
 INTERRUPTED = ("interrupted", None, None, None, True)
 def parse_stream(real):
-    def read_then_interrupted(reply):
-        real(reply); raise KeyboardInterrupt()
+    def read_then_interrupted(reply, close=True, done=None):
+        real(reply, close, done); raise KeyboardInterrupt()
     return read_then_interrupted
-check("an interruption right after the reply was read whole leaves the attempt as interrupted, its cost unknown, ends"
-      " the child and goes on (#5600 A8)", turn_with(parse_stream, [TEXT_COST]), ("KeyboardInterrupt", [INTERRUPTED], True))
+check("an interruption right after the reply was read whole leaves the attempt as it ended, a reply with its cost, ends"
+      " the child and goes on (#5600 A8; the reply read whole is no longer lost, #5700 A1 of GPT-6.1 Terra)",
+      turn_with(parse_stream, [TEXT_COST]), ("KeyboardInterrupt", [("reply", "g1", 0.25, 0.25, True)], True))
 def parse_stream(real):
-    def interrupted_after_the_child_ended(reply):
+    def interrupted_after_the_child_ended(reply, close=True, done=None):
         reply.proc.wait(timeout=LATE); raise KeyboardInterrupt()
     return interrupted_after_the_child_ended
 check("an interruption before the reply is read, its child already ended, still lets go of the child's output (N3 of"
@@ -3309,10 +3601,21 @@ def interrupted_close(real):
 def failed_close(real):
     def close(self): raise OSError("close failed")
     return close
-check("a close interrupted, or failed, before it ended the child of a reply whose server keeps it open after its [DONE]:"
-      " the child is ended, and the attempt recorded (#5600 A4 and A5)",
+check("call_model never closes the reply as it reads it, so a close that would be interrupted, or fail, changes nothing:"
+      " the child of a reply whose server keeps it open after its [DONE] is ended by call_model, once the reply is"
+      " recorded, and the attempt is a reply (#5600 A4 and A5, #5699 A1 of GPT-6.1 Terra)",
       (turn_with(interrupted_close, [OPEN_AFTER_DONE], cls="close"), turn_with(failed_close, [OPEN_AFTER_DONE], cls="close")),
-      (("KeyboardInterrupt", [INTERRUPTED], True), ("returned", [("reply", "g1", 0.25, 0.25, True)], True)))
+      (("returned", [("reply", "g1", 0.25, 0.25, True)], True),) * 2)
+def read_closing(close, items):
+    """parse_stream on items, with close given (or not, None): whether the reply was closed, and how the reading ended."""
+    reply = Lines(items)
+    try: out = (review.parse_stream(reply) if close is None else review.parse_stream(reply, close=close))["text"]
+    except review.Transient as e: out = str(e)
+    return reply.closed, out
+check("parse_stream closes the reply however the reading ends, unless told not to (close=False), as call_model tells it"
+      " (#5699 A1 of GPT-6.1 Terra)",
+      [read_closing(c, items) for c in (None, True, False) for items in ([COST_PRICED], [CUT_PART])],
+      [(True, "hi"), (True, "the reply ended before its [DONE]")] * 2 + [(False, "hi"), (False, "the reply ended before its [DONE]")])
 # The run's spending (RA (c)): the model's prices, the most one call can cost, and what was spent, never zero.
 def listing(*endpoints): return {"data": {"id": "m", "endpoints": list(endpoints)}}
 def endpoint(tag, name=None, **pricing): return {"tag": tag, "provider_name": tag if name is None else name, "pricing": pricing}
@@ -5091,8 +5394,8 @@ def turn_two_failures(errors=None):
         if not armed[0]: return real_end(proc)
         calls.append(proc)
         raise errors[min(len(calls), len(errors)) - 1]
-    def read(reply):
-        try: return real_model(reply)
+    def read(reply, close=True, done=None):
+        try: return real_model(reply, close, done)
         finally: armed[0] = True
     review.end_child, review.parse_stream = failing, read
     try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "reply"
@@ -5123,44 +5426,64 @@ check("a child the turn cannot end, tried twice with two different failures, sto
 class InterruptingStr(OSError):
     """An error whose own message, when written, raises an interruption."""
     def __str__(self): raise KeyboardInterrupt
-def turn_unexpected(raising, fail_end):
+def turn_unexpected(raising, fail_end, given=None):
     """A turn whose one attempt reads its reply whole and then fails with raising, an ordinary error the attempt does not
     expect; when fail_end, its child then cannot be ended (OSError("first"), then PermissionError("again")): what the
     turn raised, the error it carries as its context, the outcomes recorded, the failures the record lists and the
-    costs recorded."""
+    costs recorded. With given, a list, the call has a keep that puts in it the text of each reply it gets."""
     url, _ = serve_many([TEXT_COST])
     real_end, real_model, before, attempts, armed = review.end_child, review.parse_stream, len(children), [], [False]
+    keep = None if given is None else (lambda r: given.append(r["text"]))
     errors, calls = [OSError("first"), PermissionError("again")], []
     def failing(proc):
         if not (armed[0] and fail_end): return real_end(proc)
         calls.append(proc)
         raise errors[min(len(calls), 2) - 1]
-    def read(reply):
-        try: real_model(reply)
+    def read(reply, close=True, done=None):
+        try: real_model(reply, close, done)
         finally: armed[0] = True
         raise raising
     review.end_child, review.parse_stream = failing, read
-    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out, context = "reply", None
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep); out, context = "reply", None
     except BaseException as e: out, context = f"{type(e).__name__}: {got_or_raised(lambda: str(e))}", (e.__context__ is raising) if e is not raising else "itself"
     finally: review.end_child, review.parse_stream = real_end, real_model
     for proc in children[before:]: real_end(proc)
     return out, context, [a["outcome"] for a in attempts], [a.get("unended") for a in attempts], [a["cost"] for a in attempts]
-check("an ordinary error that the attempt does not expect is raised as it was, the attempt's record saying it, its cost"
-      " unknown, also one whose __notes__ raises; when the attempt's child then cannot be ended, the turn stops with"
+check("an ordinary error that the attempt does not expect, once its reply was read whole, is raised as it was, the"
+      " attempt's record saying it, with the cost the reply said (#5702 N1 of GPT-6.1 Terra), also one whose __notes__"
+      " raises; when the attempt's child then cannot be ended, the turn stops with"
       " ChildLeft, which says each failure after that error and carries it as its context, and the record lists the"
       " failures (#5645 LEVE 2 and N4 of GPT-6.1 Terra); an interruption that comes while the error is being recorded"
-      " leaves as the interruption, never as ChildLeft, also when the child cannot be ended (#5645 N5 of GPT-6.1 Terra)",
+      " leaves as the interruption, never as ChildLeft, also when the child cannot be ended (#5645 N5 of GPT-6.1 Terra),"
+      " the record saying the reply read whole, and still listing the failures of the child left running (#5700 A11 of"
+      " GPT-6.1 Terra)",
       [turn_unexpected(OSError("poll failed"), False), turn_unexpected(OSError("poll failed"), True),
        turn_unexpected(NotesRaise("poll failed"), True), turn_unexpected(InterruptingStr(), True),
        turn_unexpected(InterruptingStr(), False)],
-      [("OSError: poll failed", "itself", ["OSError: poll failed"], [None], [None]),
+      [("OSError: poll failed", "itself", ["OSError: poll failed"], [None], [0.25]),
        ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after OSError:"
-        " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [None]),
+        " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [0.25]),
        ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after"
         " NotesRaise: poll failed", True, ["NotesRaise: poll failed"], [["OSError: first", "PermissionError: again"]],
-        [None]),
-       ("KeyboardInterrupt: ", True, ["interrupted"], [None], [None]),
-       ("KeyboardInterrupt: ", True, ["interrupted"], [None], [None])])
+        [0.25]),
+       ("KeyboardInterrupt: ", True, ["reply"], [["OSError: first", "PermissionError: again"]], [0.25]),
+       ("KeyboardInterrupt: ", True, ["reply"], [None], [0.25])])
+kept_error, kept_interrupted = [], []
+def keep_fails():
+    """call_model whose keep raises its own error each time (ValueError, with the number of the call): what left the
+    call, how many times keep was called and how the attempt ended."""
+    url, _ = serve_many([TEXT_COST])
+    calls, attempts = [], []
+    def keep(r): calls.append(r["text"]); raise ValueError(f"keep {len(calls)}")
+    try: review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}, keep=keep); out = "returned"
+    except BaseException as e: out = f"{type(e).__name__}: {e}"
+    return out, len(calls), [a["outcome"] for a in attempts]
+check("the reply read whole is handed to keep before an ordinary error that came after it is written in the record, so"
+      " it is kept also when writing the error interrupts; an error of keep itself is raised as it was, the first one,"
+      " keep given the reply once more and the record as it is (#5702 N1 of GPT-6.1 Terra)",
+      (turn_unexpected(OSError("poll failed"), False, kept_error)[2], kept_error,
+       turn_unexpected(InterruptingStr(), False, kept_interrupted)[2], kept_interrupted, keep_fails()),
+      (["OSError: poll failed"], ["hi"], ["reply"], ["hi"], ("ValueError: keep 1", 2, ["reply"])))
 class SysWithoutException:
     """The sys module as Python 3.10 has it: without sys.exception, which came in 3.11."""
     def __getattr__(self, name):
@@ -5176,7 +5499,7 @@ check("on Python 3.10, which has no sys.exception, a turn whose child cannot be 
       " (#5649 LEVE of GPT-6.1 Terra)",
       on_python_310(lambda: turn_unexpected(OSError("poll failed"), True)),
       ("ChildLeft: the attempt's child could not be ended (OSError: first; then PermissionError: again), after OSError:"
-       " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [None]))
+       " poll failed", True, ["OSError: poll failed"], [["OSError: first", "PermissionError: again"]], [0.25]))
 HUGE = b"1e9999999999999999999"
 def said_or_error(text):
     """said_value of the JSON number text as exact_float reads it, or the type of what it raised."""

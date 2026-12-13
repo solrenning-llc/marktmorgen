@@ -9,8 +9,9 @@
  * spends, an attempt whose cost is unknown at the most its call could cost, or at the cost its reply said when that is
  * more, and the run's point of check before every
  * attempt (RunCheck); the fetch of the model's public price listing (fetch_listing); and the read tools as the model
- * gets them, with the answer to each call and to each round of calls (tool_decls, answer_call and answer_calls); and the
- * limit notices, read from their file (limit_notice); the run of one reviewer
+ * gets them, with the answer to each call and to each round of calls (tool_decls, answer_call and answer_calls); the
+ * check of the links of a copy a test runs in (links_step) and the commands of a test run, chosen by the file's name,
+ * with their launcher (test_steps); and the limit notices, read from their file (limit_notice); the run of one reviewer
  * comes in the next PRs. The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
@@ -38,6 +39,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
-is("and runs at least 553 checks", Number(total ?? 0) >= 553, true);
+is("and runs at least 566 checks", Number(total ?? 0) >= 566, true);
 
 done();

@@ -2,7 +2,7 @@
 sends one call, on throwaway git repositories and folders, fake replies and local servers on the loopback: nothing real
 is touched and no network outside this machine is used.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
-import io, os, shutil, subprocess, sys, tempfile
+import io, os, shutil, signal, subprocess, sys, tempfile, threading, time
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1315,6 +1315,8 @@ def bad(call):
     try: call(); return "made"
     except review.RequestError as e: return str(e)
 H40, B40, F40 = "a" * 40, "b" * 40, "c" * 40
+IR = "1. Veredito: x\n2. nenhum\n3. nenhum\n4. Testes: nenhum\n"   # the items of a complete review, before its closing lines
+IC = "1. Parte A: nenhum\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Testes: nenhum\n"   # and of a conference
 DIFF = "diff --git a/x b/x\n+{{PR}} @@RESPOSTA@@ ===== DIFF DO PR =====\n"
 tpl = doc(review.FULL_REQUEST)
 req = review.full_request(tpl, 5600, H40, B40, 44, 40, DIFF)
@@ -1325,7 +1327,7 @@ check("an empty diff, a template without a marker, or one with a marker it does 
       (bad(lambda: review.full_request(tpl, 1, H40, B40, 44, 40, " \n")), bad(lambda: review.full_request(tpl.replace("{{BASE}}", "x"), 1, H40, B40, 44, 40, DIFF)),
        bad(lambda: review.full_request(tpl + "{{OTHER}}", 1, H40, B40, 44, 40, DIFF))),
       ("empty diff", "the request text needs the marker {{BASE}}", "a marker was left in the request"))
-RV = "1. Veredito: CHANGES\n2. MÉDIO lib/a.ts:1 ...\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0\n"
+RV = "1. Veredito: CHANGES\n2. MÉDIO lib/a.ts:1 ...\n3. nenhum\n4. Testes: nenhum\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0\n"
 blocks = [review.review_block("completa", H40, RV, 5600), review.review_block("conferencia", H40, "sem fecho\n", 5600, why="cortada pelo teto de turnos")]
 check("a review block says who reviewed which head, and a run that did not count says why",
       (blocks[0].startswith(f"Revisão completa do PR #5600, feita por você no head {H40}. Como foi escrita:\n\n1. Veredito"), "Esta execução não contou: cortada pelo teto de turnos." in blocks[1]),
@@ -1362,9 +1364,9 @@ check("the read-only texts of RA (c) are filled without test runs, and neither t
       (True, False, False, True, False, False, "a marker was left in the request", "a marker was left in the request",
        "the request text needs the marker {{RUNS}}", "the request text needs the marker @@RUNS@@", "runs is a whole number above zero, not 0"))
 quoted = "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\nmais texto, cortado"
-conf_ok = f"{review.first_line(5600, H40)}\nParte A ...\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
+conf_ok = f"{review.first_line(5600, H40)}\n{IC}VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
 check("a review that counted is read by its closing lines and never ends in CONFERIR; the reason a run did not count is one line (#5569 A2, GPT-6.1 Terra 2, Gemini 4 Neon 2)",
-      (bad(lambda: review.review_block("completa", H40, "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0\n", 5600)),
+      (bad(lambda: review.review_block("completa", H40, IR + "VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0\n", 5600)),
        bad(lambda: review.review_block("completa", H40, quoted, 5600)), bad(lambda: review.review_block("conferencia", H40, "x\nVEREDITO: CHANGES\n", 5600)),
        bad(lambda: review.review_block("conferencia", H40, conf_ok.replace(H40, F40), 5600)), review.review_block("conferencia", H40, conf_ok, 5600).endswith(conf_ok),
        review.review_block("completa", H40, "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 0\n", 5600, why="terminou em CONFERIR").count("Esta execução não contou: terminou em CONFERIR."),
@@ -1397,18 +1399,302 @@ check("a focal review by API enters only as a run that did not count, with the r
        review.review_block("focal", H40, "sem achados\n", 5600, by_api=False).startswith(f"Revisão focal do PR #5600, feita por você no head {H40}, fora da API.")),
       ("a focal review by API does not count (RA (a)): give why", 1, True))
 first = review.first_line(5600, F40)
-ok_conf = f"{first}\nParte A ...\nVEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
+ok_conf = f"{first}\n{IC}VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0\n"
 check("the form of a conference answer",
       [review.conf_check(x, first)[0] for x in (ok_conf, ok_conf.replace("NOVOS: 0", "NOVOS: 1"), ok_conf.replace("READY", "CHANGES"),
        ok_conf.replace(first, "Conferência"), ok_conf.replace("FORA: 0", "**FORA: 0**"), ok_conf + "\n", ok_conf.replace("\n", "\r\n"),
        ok_conf.replace("ABERTOS: 0", "ABERTOS: ０"), ok_conf.replace("NOVOS: 0\n", "NOVOS: 0\n\n"))],
       ["ok", "incoherent", "incoherent", "first-line", "bad", "bad", "ok", "bad", "bad"])
 check("the form of a complete review",
-      [review.full_check(x)[0] for x in ("x\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1\nPREEXISTENTES: 0",
-       "x\nVEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 2", "x\nVEREDITO: CONFERIR\nACHADOS: 1\nPREEXISTENTES: 0", "x\nVEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0",
-       "x\nVEREDITO: READY\n\nACHADOS: 0\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n", "x\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n\n",
-       "x\nVEREDITO: READY\nACHADOS: ٠\nPREEXISTENTES: 0", "x\nVEREDITO: READY\nACHADOS: 1234567\nPREEXISTENTES: 0")],
-      ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad"])
+      [review.full_check(x)[0] for x in (IR + "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", IR + "VEREDITO: READY\nACHADOS: 1\nPREEXISTENTES: 0",
+       IR + "VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 2", IR + "VEREDITO: CONFERIR\nACHADOS: 1\nPREEXISTENTES: 0", IR + "VEREDITO: CHANGES\nACHADOS: 0\nPREEXISTENTES: 0",
+       IR + "VEREDITO: READY\n\nACHADOS: 0\nPREEXISTENTES: 0", IR + "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n", IR + "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0\n\n",
+       IR + "VEREDITO: READY\nACHADOS: ٠\nPREEXISTENTES: 0", IR + "VEREDITO: READY\nACHADOS: 1234567\nPREEXISTENTES: 0",
+       "VEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0", "\n \n\nVEREDITO: CHANGES\nACHADOS: 1\nPREEXISTENTES: 0")],
+      ["ok", "incoherent", "ok", "incoherent", "incoherent", "bad", "ok", "bad", "bad", "bad", "items", "items"])
+CLOSE_R = "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0"
+# Out of form: the items missing, out of order, indented as a list, item 1 not named Veredito, or numbered otherwise.
+FULL_OUT = ("", "\t\n", "Segue o fecho.\n", "1. Veredito: READY\n", "1. Veredito\n2. b\n4. Testes\n3. nenhum\n",
+            "1. Veredito\n2. b\n3. nenhum\n4.5 Testes\n", "    1. Veredito\n    2. b\n    3. nenhum\n    4. Testes\n",
+            "1. a\n2. b\n3. nenhum\n4. Testes\n", "1. Veredito: CHANGES\n2. Achados:\n   3. nenhum\n   4. Testes\n",
+            "1. Veredito ainda não\n2. b\n3. nenhum\n4. Testes\n")
+# In form, what items 2 to 4 say not judged: findings written in the place of items 3 and 4, at the first level or under
+# their names, are read by who counts the review (DC (j)), not by the form (#5699 A2 and B2, #5700 A9 and A23 of GPT-6.1
+# Terra: the comment above item_titled says why).
+FULL_ANY = ("1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n",
+            "1. Veredito: CHANGES\n2. x\n3. Problemas anteriores à atualização de x.py\n   MÉDIO — y.\n4. Testes ausentes em z.py\n   LEVE — w.\n",
+            "1. Veredito: CHANGES\n2. x\n3. nenhum\n4. x.py:3 — y\n") + tuple(
+            f"1. Veredito: CHANGES\n2. x\n3. nenhum\n4. {four}\n" for four in (
+                "Testes ausentes em y.py:2 — LEVE, corrigir", "Testes ausentes em y.py:2, LEVE, corrigir", "**LEVE** — testes ausentes",
+                "Testes ausentes em x.py (MÉDIO)", "Código lido inteiro", "Testes: a sonda do achado MÉDIO em x.py:2 passou em head e falhou em base"))
+# In form: items named as the request names them, a grade within a line of item 4, and a finding before a later item 4.
+FULL_IN = (IR, "**1. Veredito: READY**\n## 2. Achados\n3. **PREEXISTENTES:** nenhum.\n4. Testes\n",
+           "texto\n1. Veredito\nmais\n2. MÉDIO — a.ts:1\n3. Problemas PREEXISTENTES\n4. Testes\nfim\n",
+           "1. Veredito: CHANGES\n2. Achados:\n3. MÉDIO x\n4. LEVE y\n3. nenhum\n4. Testes\n",
+           "1. Veredito: CHANGES\n2. x\n3. **PREEXISTENTE** — LEVE — y\n4. Testes\n", "  1. Veredito\n  2. b\n  3. nenhum\n  4. Testes\n",
+           "1. Veredito: CHANGES\n2. Achados:\n3. nenhum\n4. Testes ausentes\n   LEVE — x\n4. Testes rodados: todos passaram\n",
+           "1. **Veredito: CHANGES**\n2. **Achado**\n3. **PREEXISTENTE**\n4. **Testes**\n",
+           "1. Veredito: READY\n2. nenhum\n3. Problemas anteriores: nenhum\n4. O que foi conferido\n",
+           "1. Veredito: READY\n2. nenhum\n3. PREEXISTENTES:\n- LEVE — x.py:1, já na base\n4. Testes\n") + tuple(
+           f"1. Veredito: READY\n2. nenhum\n3. {three}\n4. Testes\n" for three in (
+               "Nada.", "Não houve problemas anteriores.", "Não há problemas preexistentes.", "Problemas **PREEXISTENTES**: nenhum.",
+               "Problemas `PREEXISTENTES`: nenhum.", "Nenhum problema preexistente (a falta de histórico do git é esperada).",
+               "Não há problemas preexistentes no salto do laço.", "Não foram encontrados problemas preexistentes nos testes unit.",
+               "Sem problemas preexistentes em init.py.", "Nenhum problema anterior.", "Não houve problema anterior.",
+               "Não foi encontrado problema anterior.", "Sem problema anterior.", "Não há nenhum problema preexistente.",
+               "Não encontrei nenhum problema preexistente.", "Não foi encontrado nenhum problema preexistente.",
+               "Não existe nenhum problema preexistente.")) + tuple(
+           f"1. Veredito: READY\n2. nenhum\n3. nenhum\n4. {four}\n" for four in (
+               "Testes rodados (a falta de um init, o salto do laço, uma nota leve)", "Testes ausentes em x.py (MÉDIO)",
+               "Testes: a sonda do achado (MÉDIO) passou em head e falhou em base", "Testes: a sonda do achado [ALTO] passou",
+               "Não rodei testes na revisão estática; conferi o diff e os chamadores", "Nenhum teste rodado", "Sem testes",
+               "Testes: sonda que reproduz o achado MÉDIO passou em head e falhou em base",
+               "Testes\n- `probe.py`: passou; o achado LEVE foi confirmado",
+               "Foi conferido: código, testes e regras aplicáveis; nada ficou sem conferir.",
+               "O que foi verificado: o diff e os chamadores", "Foram executados os testes de x.py", "Verifiquei o diff inteiro",
+               "Verificação: o diff lido inteiro", "Execução dos testes: todos passaram",
+               "Código e regras aplicáveis conferidos: li o diff, chamadores e testes", "Conferido: diff e chamadores",
+               "Testes e conferência"))
+check("a complete review is in form only with the items 1 to 4 the request asks for before its closing lines, each at the"
+      " start of a line, at most three blanks in, in order, after at most the ** or __ of bold or the #s of a heading, item 1"
+      " named Veredito, followed only by a mark or the end of the line: its closing lines alone, after blank lines, after a"
+      " sentence, after some of the items, after the items out of order, indented by four, with no Veredito, with an item"
+      " numbered as a decimal, with items 3 and 4 in a list inside item 2, or with an item 1 that goes on with words are out"
+      " of form; items 2 to 4 of any title and with anything under them, findings written in their place included, and"
+      " items indented by two are in form (#5697 A1, #5698 A1 and N2 of GPT-6.1 Terra, A13 of Gemini 4 Neon; what items 2 to"
+      " 4 say is not judged, #5700 A9, A15, A22 and A23 of GPT-6.1 Terra)",
+      [review.full_check(x + CLOSE_R)[0] for x in FULL_OUT + FULL_IN + FULL_ANY],
+      ["items"] * len(FULL_OUT) + ["ok"] * (len(FULL_IN) + len(FULL_ANY)))
+CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
+CM_CASES = (
+    ('- ```\n  1. Veredito\n  2. b\n  3. nenhum\n  4. Testes\n  ```', '111111'),
+    ('1. Veredito: READY\n2. nenhum\n- ```\n  code\n  ```\n3. nenhum\n4. Testes', '0011100'),
+    ('```code``` não abre bloco\n1. a', '00'),
+    ('``` ``foo`` ``` é código\n1. a', '00'),
+    ('```x```\n```\ncode\n```\n1. a', '01110'),
+    ('1. ```\n   x\n   ```\n2. y', '1110'),
+    ('> ```\n> x\n```\n1. a', '1111'),
+    ('- a\nb\n  ```\n1. a', '0010'),
+    ('-\n\n  ```\nx', '0011'),
+    ('    ```\n1. a', '00'),
+    ('1.     ```\n2. a', '00'),
+    ('-\t```\n\tx\n\t```\n1. a', '1110'),
+    ('text\n2. ```\n1. a', '000'),
+    ('1. text\n2. ```\n   x\n   ```\n3. a', '01110'),
+    ('~~~ `x`\nx\n~~~\n1. a', '1110'),
+    ('```\n``` x\n```\n1. a', '1110'),
+    ('````\n```\n````\n1. a', '1110'),
+    ('> ```\nx\n1. a', '100'),
+    ('- > ```\n  > x\n1. a', '110'),
+    ('* * *\n```\nx', '011'),
+    ('# h\n```\n```\n1. a', '0110'),
+    ('- a\n\n      ```\n1. a', '0000'),
+    ('1. a\n   - ```\n     x\n   y\n4. b', '01100'),
+    ('text\n===\n2. ```', '001'),
+    ('* * *\n\t```', '00'),
+    ('1) x\n> ```', '01'),
+    ('-\t```\n  x', '10'),
+    ('-\n     ```', '01'),
+    ('# h\n2. ```', '01'),
+    ('- text\n# h\n  ~~~\ntext', '0011'),
+    ('   - x\n* * *\n\t\t```', '000'),
+    ('1) x\n~~~', '01'),
+    ('--\n \t```', '00'),
+    ('>    ```\n> x\n1. a', '110'),
+    ('-\n  x\n\n  ```\n  y\nz', '000110'),
+    ('> x\n- y\n\n  ```\n  a\nz', '000110'),
+    ('- - - ```\n      x\n      ```', '111'),
+    ('- > ```\n\n  > x', '100'),
+    ('* *\n  ```\nx', '010'),
+)
+check("the lines in a fenced block of code are read as CommonMark 0.31.2 reads them, with the block quotes, list items,"
+      " lazy lines, paragraphs, indented code, headings and breaks around the fences: each case gives the lines"
+      " commonmark.js 0.31.2 puts in a fenced block (#5701 A2, N2 and N3 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      ["".join("1" if k == "f" else "0" for k in review.cm_blocks(d.split("\n"))) for d, _ in CM_CASES], [b for _, b in CM_CASES])
+LIST_QUOTED = "- ```\n  1. Veredito\n  2. Achados\n  3. nenhum\n  4. Testes\n  ```\n"
+LIST_VALID = "1. Veredito: READY\n2. nenhum\n- ```\n  code\n  ```\n3. nenhum\n4. Testes\n"
+INLINE_VALID = "1. Veredito: READY\n2. nenhum\n```code``` não abre bloco\n``` ``foo`` ``` é código\n3. nenhum\n4. Testes\n"
+INLINE_THEN_BLOCK = "1. Veredito: READY\n```x``` é código\n```\n1. a\n```\n2. nenhum\n3. nenhum\n4. Testes\n"
+CONF_LIST_QUOTED = "- ```\n" + "".join("  " + l + "\n" for l in IC.splitlines()) + "  ```\n"
+CONF_LIST_VALID = "1. Parte A: nenhum\n- ```\n  code\n  ```\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Testes\n"
+# After the first line, a paragraph, "2. ```" goes on with it (an ordered list item from 2 does not interrupt one), so the
+# fence indented by three after it opens a block that holds the items: the first line is read with the rest.
+CONF_AFTER_FIRST = "2. ```\n   x\n   ```\n" + IC
+check("items quoted in a block of code opened in a list item are not items, and a block of code in a list item, closed by"
+      " its indented fence, or three backticks with another on the line (code within a line), leave the items after them"
+      " in form, in a complete review and in a conference, whose first line is read with the rest (#5701 A2, N2 and N3 of"
+      " GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      ([review.full_check(x + CLOSE_R)[0] for x in (LIST_QUOTED, LIST_VALID, INLINE_VALID, INLINE_THEN_BLOCK)],
+       [review.conf_check(f"{first}\n{x}{CLOSE_C}", first)[0] for x in (CONF_LIST_QUOTED, CONF_LIST_VALID, CONF_AFTER_FIRST)]),
+      (["items", "ok", "ok", "ok"], ["items", "ok", "items"]))
+CM_HTML_CASES = (
+    ('<div>\n```\n</div>\n1. a', 'hhhh'),
+    ('<div>\n\n```\nx\n```', 'h0fff'),
+    ('<pre>\n```\n\n```\n</pre>\n```\nx', 'hhhhhff'),
+    ('<!-- x -->\n```\nx\n```', 'hfff'),
+    ('<!--\n```\n-->\n```\nx', 'hhhff'),
+    ('text\n<a>\n```\nx', '00ff'),
+    ('<a>\n```\nx', 'hhh'),
+    ('> <div>\n> ```\n```\nx', 'hhff'),
+    ('- <div>\n  ```\n```\nx', 'hhff'),
+    ('<?\n```\n?>\n```', 'hhhf'),
+    ('<![CDATA[\n```\n]]>\n~~~', 'hhhf'),
+    ('<!X\n```\n>\n```', 'hhhf'),
+    ('<ſcript>\n```\nx', '0ff'),
+    ('<SCRIPT>\n```\n</script>\n```', 'hhhf'),
+    ('x\n<div>\n```\nx', '0hhh'),
+    ('<x-y z=1/>\n```', 'hh'),
+    ('<a b=`c`>\n```\nx', '0ff'),
+    ('    <div>\n```\nx', '0ff'),
+    ('- a\n<div>\n  ```', '0hh'),
+    ('- a\n<a>\n  ```', '00f'),
+    ('<pre>x</pre>\n```\nx', 'hff'),
+    ('<div>```\nx\n```', 'hhh'),
+    ('< div>\n```\nx', '0ff'),
+    ('<a\tb>\n```', 'hh'),
+    ('<p/>\n```\n\n```\nx', 'hh0ff'),
+    ('<a> x\n```\nx', '0ff'),
+    ('<p/> x\n```', 'hh'),
+    ('x\n<p/>\n```', '0hh'),
+)
+HTML_VALID = "1. Veredito: READY\n2. nenhum\n<div>\n```\n</div>\n\n3. nenhum\n4. Testes\n"
+CONF_HTML_VALID = "1. Parte A: nenhum\n<div>\n```\n</div>\n\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Testes\n"
+HIDDEN = "<!--\n1. Veredito: READY\n2. nenhum\n3. nenhum\n4. Testes\n-->\n"
+CONF_HIDDEN = "<!--\n" + IC + "-->\n"
+IN_DIV = "<div>\n1. Veredito: READY\n2. nenhum\n3. nenhum\n4. Testes\n"
+HEADED_INDENTED = "# 1. Veredito: READY\n   # 2. Achados\n   # 3. nenhum\n   # 4. Testes\n"
+WIDE_ITEM = "1.   Veredito: READY\n   2. nenhum\n   3. nenhum\n   4. Testes\n"
+check("items written only in an HTML comment, which is not shown, or inside an HTML block, which is raw HTML and not"
+      " markdown, are not items, in a complete review and in a conference; a heading item 1 holds no list, so headings"
+      " indented by three after it are items, and a list item 1 with three blanks after its point holds a list only from"
+      " its own content column (#5702 N2 and N3 of GPT-6.1 Terra)",
+      ([review.full_check(x + CLOSE_R)[0] for x in (HIDDEN, IN_DIV, HEADED_INDENTED, WIDE_ITEM, HIDDEN + HTML_VALID)],
+       [review.conf_check(f"{first}\n{x}{CLOSE_C}", first)[0] for x in (CONF_HIDDEN, CONF_HIDDEN + IC)]),
+      (["items", "items", "ok", "ok", "ok"], ["items", "ok"]))
+check("a fence inside an HTML block, of each of the seven types, is part of the block, not a fence, and a blank line, the"
+      " end of the block's container or the line with its end closes it: each case gives the lines commonmark.js 0.31.2"
+      " puts in a fenced block, and a review with three backticks inside a <div> before its later items is in form, in a"
+      " complete review and in a conference (#5701 N7 of GPT-6.1 Terra)",
+      (["".join(k or "0" for k in review.cm_blocks(d.split("\n"))) for d, _ in CM_HTML_CASES],
+       review.full_check(HTML_VALID + CLOSE_R)[0], review.conf_check(f"{first}\n{CONF_HTML_VALID}{CLOSE_C}", first)[0]),
+      ([b for _, b in CM_HTML_CASES], "ok", "ok"))
+# Texts as long as a reply may be, each with a line or lines that made the reading take time growing with the square of
+# their length: the containers a long line opens or continues, the blank lines after many, the blanks before a line's
+# text, an HTML tag of many attributes. Each is read in a child, which must end within the time given.
+LONG = review.MAX_REPLY_CHARS - 50_000
+SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, "items": ["- " * (LONG // 2 - 1) + "x"],
+        "ordered items": ["1. " * (LONG // 3 - 1) + "x"], "blank lines after items": ["1. " * (LONG // 6) + "x"] + [""] * (LONG // 2),
+        "blanks after items": ["- " * (LONG // 4) + "x", " " * (LONG // 2) + "x"], "breaks": ["* " * (LONG // 2 - 1) + "x"],
+        "attributes": ["<a" + " b=c" * (LONG // 4 - 1) + "!"], "short lines": ["> - 1. x"] * (LONG // 9),
+        "a value of blanks an attribute may hold": ["<a x=" + "\xa0" * (LONG - 6) + "!"],
+        "attributes of blanks": ["<a" + " a=\xa0\xa0" * (LONG // 6) + "!"]}
+try:
+    slow = subprocess.run([sys.executable, "-I", "-c", "import json, sys, time; sys.path.insert(0, sys.argv[1]); import review\n"
+                           "for rows in json.loads(sys.stdin.read()).values():\n"
+                           "    t = time.monotonic(); review.cm_blocks(rows); print(round(time.monotonic() - t, 1))",
+                           os.path.dirname(os.path.abspath(review.__file__))], input=json.dumps(SLOW), capture_output=True,
+                          text=True, timeout=120)
+    slow = (slow.returncode, len(slow.stdout.split()), all(float(x) < 10 for x in slow.stdout.split()))
+except subprocess.TimeoutExpired:
+    slow = "not read in 120 seconds"
+check("the lines in a fenced block of code are read in time in proportion to the text: each of the texts as long as a"
+      " reply that took time growing with the square of their length (a line of almost two million \">\" took 104"
+      " seconds, and a tag whose unquoted value holds no-break blanks took seconds on a few thousand) is read in less"
+      " than 10 seconds (#5701 N5 and #5711 MÉDIO of GPT-6.1 Terra, #5711 ALTO of Gemini 4 Neon)", slow, (0, len(SLOW), True))
+# Which lines are at the first level of an answer, as commonmark.js 0.31.2 puts them (blank lines, "-", left out): in no
+# block quote or list item, or the first line of a list item in none, also when that line opens a list or a block quote
+# in the item. Headings after the list of item 1 has ended, indented by three or not; a list nested in another list; the
+# lazy line of an item's paragraph; a block quote around a list; a list item inside an item; indented code in an item;
+# an empty item continued; an HTML block; items whose first line opens a list, a block quote or an ordered list.
+CM_FIRST_CASES = [("1. Veredito: READY\n## 2. Achados\n   ## 3. Problemas\n   ## 4. Testes", "1111"),
+                  ("**1. Veredito**\n- x\n  2. Achados\n  3. y\n  4. z", "11000"), ("1. Veredito\n**2. Achados**\n\n**3. y**", "10-1"),
+                  ("> 1. x\n2. y\n> z", "010"), ("1. a\n   - b\n   c\n2. d\n\n   e\nf", "1001-00"), ("- 1. x\n  2. y\n3. z", "101"),
+                  ("1. a\n\n    code\n2. b", "1-01"), ("   1. a\n      2. b\n     3. c", "100"), ("1.\n   x\n2. y", "101"),
+                  ("<div>\n1. x\n\n1. y", "00-1"), ("1. Veredito\n2. - ALTO a\n3. nenhum\n4. - t passou", "1111"),
+                  ("1. a\n2. > b\n3. 1. c\n4. - - d", "1111"), ("1. a\n   2. - b", "10")]
+# Link reference definitions: a paragraph of definitions alone makes no setext heading of the line of = or - under it,
+# which goes on the paragraph, so an HTML block of type 7 or a list from 2 after it does not interrupt it, but a line of
+# three - or more is a thematic break, which ends the paragraph (#5711 N2 of GPT-6.1 Terra in its conference); a
+# definition that is not one (no destination, a label of blanks, text after the title) leaves the heading. A control
+# character in a destination, and a backslash before a line feed in a label, are taken, as commonmark.js 0.31.2 takes
+# them (#5711 N2 of Gemini 4 Neon in its conference, which commonmark.js does not bear out).
+CM_REFERENCE_CASES = [("[a]: /url\n===\n<a>\n1. x", "0000"), ("[a]: /url\n===\n2. ```\n   1. x\n   ```", "0000f"),
+                      ("[a]: /u 'b'\n[c]: <d>\n--\n<a>", "0000"), ("[a]:\n/u\n===\n<a>", "0000"), ("[a]: /u x\n===\n<a>", "00h"),
+                      ("[ ]: /u\n===\n<a>", "00h"), ("[a]:\n===\n<a>", "00h"), ("foo\n===\n<a>", "00h"),
+                      ("[a]: /u\n===\n===\n<a>", "000h"), ("- [a]: /u\n  ===\n  <a>", "000"), ("[a]: /u\n---\n<a>", "00h"),
+                      ("[a]: /u\x01\n===\n<a>", "000"), ("[a]: /u\x7f\n===\n<a>", "000"), ("[a\\\n]: /u\n===\n<a>", "0000")]
+NESTED_AFTER_BOLD = "**1. Veredito: READY**\n- x\n  2. nenhum\n  3. nenhum\n  4. Testes\n"
+# items whose first line opens a list, a block quote or an ordered list in the item are items (#5711 N1 of Gemini 4 Neon)
+OPENING_ITEMS = ("1. Veredito: CHANGES\n2. - ALTO a.ts:1\n3. nenhum\n4. Testes\n",
+                 "1. Veredito: READY\n2. nenhum\n3. nenhum\n4. - `test.py`: passou\n",
+                 "1. Veredito: READY\n2. nenhum\n3. nenhum\n4. > todos passaram\n",
+                 "1. Veredito: READY\n2. nenhum\n3. nenhum\n4. 1. test_a passou\n")
+OPENING_CONF = "1. Parte A: nenhum\n2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. - `test.py`: passou\n"
+HEADINGS_AFTER_LIST = "1. Veredito: READY\n## 2. Achados\n   ## 3. nenhum\n   ## 4. Testes\n"
+check("an item is a line at the first level of the answer, as commonmark.js 0.31.2 reads the containers: each case gives"
+      " the lines it puts in no container or at the start of a list item in none; headings indented by three after the"
+      " list of item 1 has ended are items, and items nested in a list after item 1 in bold are not (#5711 MÉDIO, LEVE"
+      " and PREEXISTENTE of GPT-6.1 Terra)",
+      (["".join("-" if not r.strip() else "1" if x else "0" for r, x in zip(d.split("\n"), review.cm_first(d.split("\n"))))
+        for d, _ in CM_FIRST_CASES], review.full_check(HEADINGS_AFTER_LIST + CLOSE_R)[0], review.full_check(NESTED_AFTER_BOLD + CLOSE_R)[0]),
+      ([b for _, b in CM_FIRST_CASES], "ok", "items"))
+check("an item whose first line opens a list, a block quote or an ordered list in it is an item, in a complete review"
+      " and in a conference, as the first line of a list item in none (#5711 N1 of Gemini 4 Neon in its conference)",
+      ([review.full_check(x + CLOSE_R)[0] for x in OPENING_ITEMS],
+       review.conf_check(f"Conferência do PR #1 no head {H40}\n{OPENING_CONF}{CLOSE_C}", f"Conferência do PR #1 no head {H40}")[0]),
+      (["ok"] * 4, "ok"))
+check("a line of = or - under a paragraph of link reference definitions alone is no setext heading, as commonmark.js"
+      " 0.31.2 reads it, so the lines after it that cannot interrupt a paragraph stay in it: each case gives the lines it"
+      " puts in a fenced block or an HTML block, and a review after such a paragraph is in form (#5711 LEVE of Gemini 4"
+      " Neon)", (["".join(k or "0" for k in review.cm_blocks(d.split("\n"))) for d, _ in CM_REFERENCE_CASES],
+                 review.full_check("[a]: /url\n===\n<a>\n1. Veredito: READY\n2. nenhum\n3. nenhum\n4. Testes\n" + CLOSE_R)[0]),
+      ([b for _, b in CM_REFERENCE_CASES], "ok"))
+FENCED_OUT = ("```\n{0}```\n", "~~~text\n{0}~~~\n", "```\n{0}", "```\n~~~\n{0}```\n", "````\n```\n{0}````\n",
+              "```\n```x\n{0}```\n", "   ```\n{0}   ```\n")
+FENCED_IN = ("```\n{0}```\n{0}", "```\nx\n`````\n{0}", "   ~~~\nx\n  ~~~~ \n{0}", "```py\n1. a\n```\n{0}", "``\n{0}``\n")
+check("a heading can hold its item in bold, and lines inside a code block, fenced by three or more backticks or tildes"
+      " and closed by a fence of the same mark, at least as long, with nothing after it, are not items (two backticks open no block): items quoted only"
+      " inside a block, closed or not, are out of form, and items after a closed block are in form, in a complete review"
+      " and in a conference (#5701 MÉDIO and MÉDIO of GPT-6.1 Terra)",
+      ([review.full_check(f.format(IR) + CLOSE_R)[0] for f in FENCED_OUT + FENCED_IN],
+       [review.conf_check(f"{first}\n" + f.format(IC) + CLOSE_C, first)[0] for f in FENCED_OUT + FENCED_IN],
+       [review.full_check(x + CLOSE_R)[0] for x in (
+           "## **1. Veredito: READY**\n## **2. Achados**\n## __3. nenhum__\n### **4. Testes**\n",
+           "## **1. Veredito: CHANGES**\n2. x\n3. nenhum\n4. Testes\n", "#**1. Veredito**\n2. x\n3. nenhum\n4. Testes\n")],
+       review.conf_check(f"{first}\n## **1. Parte A**\n## **2. Parte B**\n## **3. FORA DA CORREÇÃO**\n## **4. Testes**\n" + CLOSE_C, first)[0]),
+      (["items"] * len(FENCED_OUT) + ["ok"] * len(FENCED_IN), ["items"] * len(FENCED_OUT) + ["ok"] * len(FENCED_IN),
+       ["ok", "ok", "ok"], "ok"))
+check("a conference is in form only with the items 1 to 4 the request asks for between its first line and its closing"
+      " lines, each at the start of a line, in order: its first line and closing lines alone, or with a sentence or some"
+      " of the items between them, are out of form, and asked for again with what is missing (#5697 A1 of GPT-6.1 Terra)",
+      ([review.conf_check(x, first)[0] for x in (f"{first}\n{CLOSE_C}", f"{first}\nSegue o fecho.\n{CLOSE_C}",
+                                                  f"{first}\n1. Parte A: nenhum\n2. Parte B: nenhum\n{CLOSE_C}", f"{first}\n{IC}{CLOSE_C}")],
+       "faltam os itens 1 a 4" in review.again("items", first)), (["items", "items", "items", "ok"], True))
+NESTED = "1. Parte A:\n   1. A1 CORRIGIDO\n   2. A2 CORRIGIDO\n   3. A3 CORRIGIDO\n   4. A4 CORRIGIDO\n"
+MENTIONS = "1. Parte A:\n2. A2 continua aberto, ver a Parte B\n3. A3 é da FORA DA CORREÇÃO\n4. A4 CORRIGIDO\n"
+UNCHECKED = ["1. A1 corrigido", "2. Parte B não foi conferida", "3. FORA DA CORREÇÃO não foi examinada", "4. Testes não rodados"]
+check("a conference's items are at the start of their lines, each named as the request names it (Parte A, Parte B, FORA DA"
+      " CORREÇÃO), followed only by a mark or the end of the line: a Part A holding a list of four, indented or not, one"
+      " whose lines name Parte B and FORA DA CORREÇÃO further on, and one whose lines start with them and go on with words,"
+      " indented by three or not, are not taken for the four items; items indented by two (all, or all after item 1), in"
+      " bold or as headings are, and"
+      " an item 4 of any title follows (#5698 A1 and N2 of GPT-6.1 Terra)",
+      [review.conf_check(x, first)[0] for x in (f"{first}\n{NESTED}{CLOSE_C}", f"{first}\n{NESTED.replace('   ', '')}{CLOSE_C}",
+                                                  f"{first}\n{MENTIONS}{CLOSE_C}", f"{first}\n1. Parte A:\n" + "".join(r + "\n" for r in UNCHECKED) + CLOSE_C,
+                                                  f"{first}\n1. Parte A:\n" + "".join("   " + r + "\n" for r in UNCHECKED) + CLOSE_C,
+                                                  f"{first}\n1. Parte A:\n" + "".join("   " + l + "\n" for l in IC.splitlines()[1:]) + CLOSE_C,
+                                                  f"{first}\n{NESTED}2. Parte B: nenhum\n3. FORA DA CORREÇÃO: nada\n4. Não é defeito: x\n{CLOSE_C}",
+                                                  f"{first}\n**1. Parte A**\n# 2. Parte B\n3. **FORA DA CORREÇÃO:** nada\n4. Testes\n{CLOSE_C}",
+                                                  f"{first}\n" + "".join("  " + l + "\n" for l in IC.splitlines()) + CLOSE_C,
+                                                  f"{first}\n__1. Parte A__\n__2. Parte B__\n__3. FORA DA CORREÇÃO__\n__4. Testes__\n{CLOSE_C}",
+                                                  f"{first}\n1. Parte A — x\n2. Parte B (nenhum)\n3. FORA DA CORREÇÃO\n4. x\n{CLOSE_C}",
+                                                  f"{first}\n1. Parte A: x\n  2. Parte B: x\n  3. FORA DA CORREÇÃO: nada\n  4. x\n{CLOSE_C}")],
+      ["items"] * 6 + ["ok"] * 6)
+check("a conference pasted from outside the API keeps the form of DC (g) with no items asked, and one by API needs them"
+      " (#5698 A4 of GPT-6.1 Terra)",
+      (review.review_block("conferencia", H40, conf_ok.replace(IC, "Parte A: x\n"), 5600, by_api=False).endswith(conf_ok.replace(IC, "Parte A: x\n")),
+       bad(lambda: review.review_block("conferencia", H40, conf_ok.replace(IC, "Parte A: x\n"), 5600))),
+      (True, "a conference that counted is in the form of DC (g), for this PR and head"))
 check("an answer out of form is asked again, whole, from the first line", review.again("bad", first).endswith("Só a resposta que você enviar agora será lida.") and f'"{first}"' in review.again("bad", first), True)
 
 # 4. The call to the API and its streamed reply, against fake replies: no network, no cost.

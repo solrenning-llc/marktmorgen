@@ -3323,12 +3323,15 @@ check("parse_stream closes the reply however the reading ends, unless told not t
       " it itself (#5699 A1 of GPT-6.1 Terra)",
       [read_closing(c, items) for c in (None, True, False) for items in ([COST_PRICED], [CUT_PART])],
       [(True, "hi"), (True, "the reply ended before its [DONE]")] * 2 + [(False, "hi"), (False, "the reply ended before its [DONE]")])
-def read_done(items, late=False, stop=False):
+def read_done(items, late=False, stop=False, shut=False):
     """parse_stream on items with done, the reply late (its call past its end) or not, interrupted (KeyboardInterrupt,
-    raised by a trace) as whole_unicode returns with stop: how the reading ended, and what done had, as the text and the
+    raised by a trace) as whole_unicode returns with stop, or as the reply is closed with shut: how the reading ended, and what done had, as the text and the
     count of tool calls each reply it had said when done had it, and whether it was the very reply given back."""
     reply, had, fired = Lines(items), [], []
     if late: reply.late = True
+    if shut:
+        def close(): raise KeyboardInterrupt("as the reply is closed")
+        reply.close = close
     def done(x): had.append((x, x["text"], len(x["calls"])))
     def trace(frame, event, arg):
         if event == "call": return trace if frame.f_code is review.whole_unicode.__code__ else None
@@ -3345,12 +3348,14 @@ DONE_PIECES = (b'data: {"id":"g8","choices":[{"delta":{"content":"h","tool_calls
                b'data: {"id":"g8","choices":[{"delta":{"content":"i","tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}\n\ndata: [DONE]\n\n')
 check("done gets the reply once, read whole, its pieces already joined when it gets it, and only a reply that parse_stream"
       " gives back whole: never one cut before its [DONE], one with an error event, one with half of a character"
-      " (whole_unicode), one read past its call's end, or one interrupted as it is checked, before done has it (#5700 A1"
-      " of GPT-6.1 Terra; #5705 LEVE 2 of GPT-6.1 Terra and LEVE of Gemini 4 Neon)",
+      " (whole_unicode), one read past its call's end, or one interrupted as it is checked, before done has it; an interruption"
+      " as the reply is closed, after done has it, does not take it from done (#5700 A1 of GPT-6.1 Terra; #5705 LEVE 2"
+      " and N9 of GPT-6.1 Terra and LEVE of Gemini 4 Neon)",
       [read_done([COST_PRICED]), read_done([DONE_PIECES]), read_done([CUT_PART]), read_done([DONE_ERROR]),
-       read_done([DONE_LONE]), read_done([COST_PRICED], late=True), read_done([COST_PRICED], stop=True)],
+       read_done([DONE_LONE]), read_done([COST_PRICED], late=True), read_done([COST_PRICED], stop=True),
+       read_done([COST_PRICED], shut=True)],
       [("returned", [("hi", 0)], True), ("returned", [("hi", 1)], True), ("Transient", [], True), ("Permanent", [], True),
-       ("Transient", [], True), ("Transient", [], True), ("KeyboardInterrupt", [], True)])
+       ("Transient", [], True), ("Transient", [], True), ("KeyboardInterrupt", [], True), ("KeyboardInterrupt", [("hi", 0)], False)])
 check("a reply brings something when its text is not only blanks or it has a tool call (brings), as attempt_of reads it",
       [review.brings({"text": t, "calls": c}) for t, c in (("hi", []), ("  \n\t", []), ("", []), ("", [{"name": "x"}]))],
       [True, False, False, True])

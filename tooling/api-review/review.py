@@ -1115,13 +1115,14 @@ def parse_stream(reply, into=None):
     and the reply is closed (when it can be) however the reading ends. A reply read past its call's end (a Call gone
     late) is never whole, even with its [DONE]: it fails as a cut, with what had arrived, unless an error event among
     what had arrived decides first, as above (#5591 A2 and N10). into, when given, is a dict of the caller's that the
-    reply is read into as it arrives, so what had been read of it (each event read to the empty line that ends it: its
-    ID, the cost it claims) is the caller's on every way out of the reading, an interruption included. into must be a
-    dict (TypeError otherwise, before it is changed); the reply is closed however that fails."""
+    reply is read into as it arrives, so what had been kept of it (its ID, the cost it claims) is the caller's on every
+    way out of the reading, an interruption included: each event is kept once it is read whole (at the empty line that
+    ends it, or where the reading ends before it), and an event whose reading an interruption cuts is not. into must be
+    a dict (TypeError otherwise, before it is changed); the reply is closed however that fails."""
     r = {"text": "", "calls": [], "reasoning": [], "thinking": "", "usage": {}, "served": None, "provider": None, "gen": None, "finish": None, "odd": None, "reached": False}
     try:
         if into is not None:
-            if type(into) is not dict: raise TypeError("into is not a dict")
+            if not isinstance(into, dict): raise TypeError("into is not a dict")
             into.clear(); into.update(r); r = into
         read_stream(reply, r)
         whole_unicode(r)
@@ -2406,6 +2407,14 @@ def so_far(seen, error):
     return dict(arrived(got), status=getattr(error, "status", None))
 
 
+def fill_record(record, seen, error):
+    """The record not yet complete, given what had arrived (so_far); a failure to read it (what an error's own message
+    may have left in its partial, say) leaves the record as it is and never takes the place of the error or of the
+    interruption on its way out (#5707 N12 of GPT-6.1 Terra)."""
+    try: record.update(so_far(seen, error))
+    except Exception: pass
+
+
 def arrived(got):
     """What an attempt's record keeps of what had arrived of its reply (got, read whole or not): the generation ID, the
     cost the reply claims (cost_seen, never a proof of what was paid), the model and provider that served it, how it
@@ -2484,7 +2493,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # record not yet complete keeps what had arrived of the reply, as below
             escaping = e
             if added:
-                if attempts[-1] is sent: sent.update(so_far(seen, error))
+                if attempts[-1] is sent: fill_record(sent, seen, error)
                 attempts[-1]["outcome"] = safe_text(told(e))
             raise
         except BaseException:
@@ -2492,7 +2501,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
             # leaves it "interrupted", its cost unknown, with what had arrived of the reply (so_far): its call ID and the
             # cost it claims, so the call can be found on the API's activity page, and the run still counts it at its
             # most. A record already complete stays as the attempt ended (#5611 A5).
-            if added and attempts[-1] is sent: sent.update(so_far(seen, error))
+            if added and attempts[-1] is sent: fill_record(sent, seen, error)
             raise
         finally:
             # the failures to end the child within the call go into the record after how the attempt ended, each once

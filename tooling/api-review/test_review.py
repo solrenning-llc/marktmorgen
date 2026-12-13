@@ -3303,12 +3303,15 @@ check("an interruption while the reply is read, after its first event and before
       " interrupted, its cost unknown, with the call's ID and the cost that event claims, and ends the child (#5705)",
       turn_with(interrupted_mid_read, [drips(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + COST.split(b"data: [DONE]")[0], then=b"")], cls="read1"),
       ("KeyboardInterrupt", [ARRIVED], True))
-def refused_then(stop):
-    """call_model on a refusal (402) whose body says the call's ID and a cost, with attempt_of raising stop: how the turn
-    ends, and the attempt's outcome, status, ID, cost and cost seen."""
+def refused_then(stop, broken=False):
+    """call_model on a refusal (402) whose body says the call's ID and a cost, with attempt_of raising stop, after it
+    left the error's partial as no dict when broken: how the turn ends, and the attempt's outcome, status, ID, cost and
+    cost seen."""
     url, _ = serve_many([sends(status(402, b"No", b'{"id":"g402","usage":{"cost":5.0}}'))])
     real, attempts = review.attempt_of, []
-    def attempt_of(r, error, price=None): raise stop
+    def attempt_of(r, error, price=None):
+        if broken: error.partial = "broken"
+        raise stop
     review.attempt_of = attempt_of
     try:
         try: review.call_model(lambda seen: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={}); out = "returned"
@@ -3321,6 +3324,11 @@ check("a refused call whose record is not yet complete, interrupted or left by a
       [refused_then(KeyboardInterrupt()), refused_then(RuntimeError("in the record"))],
       [("KeyboardInterrupt", ("interrupted", 402, "g402", None, 5.0)),
        ("RuntimeError", ("RuntimeError: in the record", 402, "g402", None, 5.0))])
+check("what a record not yet complete cannot read (a partial left as no dict) leaves the record as it is, and the"
+      " interruption, or the ordinary error, goes on as it was (#5707 N12 of GPT-6.1 Terra)",
+      [refused_then(KeyboardInterrupt(), broken=True), refused_then(RuntimeError("in the record"), broken=True)],
+      [("KeyboardInterrupt", ("interrupted", None, None, None, None)),
+       ("RuntimeError", ("RuntimeError: in the record", None, None, None, None))])
 class Telling(review.Transient):
     """An error whose message, as it is told, empties what had arrived with it."""
     def __str__(self):
@@ -3337,6 +3345,12 @@ def into_refused():
     try: review.parse_stream(reply, into=kept); out = "returned"
     except Exception as e: out = f"{type(e).__name__}: {e}"
     return out, kept, reply.closed
+def into_subclass():
+    import collections
+    kept, reply = collections.OrderedDict(), Lines([COST])
+    try: r = review.parse_stream(reply, into=kept); out = (r is kept, kept.get("gen"))
+    except Exception as e: out = f"{type(e).__name__}: {e}"
+    return out, reply.closed
 def into_interrupted():
     """parse_stream with into, interrupted (KeyboardInterrupt, raised by a trace) as into is filled: whether the reply was
     closed."""
@@ -3353,9 +3367,10 @@ def into_interrupted():
     except KeyboardInterrupt: out = "KeyboardInterrupt"
     finally: sys.settrace(None)
     return out, bool(fired), reply.closed
-check("parse_stream takes only a dict as into, refused before it is changed, and closes the reply however filling into"
-      " ends, an interruption included (#5707 LEVE of GPT-6.1 Terra and of Gemini 4 Neon)",
-      (into_refused(), into_interrupted()), (("TypeError: into is not a dict", ["keep me"], True), ("KeyboardInterrupt", True, True)))
+check("parse_stream takes only a dict (a subclass of one too) as into, refused before it is changed, and closes the reply"
+      " however filling into ends, an interruption included (#5707 LEVE of GPT-6.1 Terra and of Gemini 4 Neon, N11 of"
+      " GPT-6.1 Terra)", (into_refused(), into_subclass(), into_interrupted()),
+      (("TypeError: into is not a dict", ["keep me"], True), ((True, "g1"), True), ("KeyboardInterrupt", True, True)))
 def parse_stream(real):
     def interrupted_after_the_child_ended(reply, into=None):
         reply.proc.wait(timeout=LATE); raise KeyboardInterrupt()

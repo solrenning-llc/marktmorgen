@@ -1590,7 +1590,9 @@ check("a fence inside an HTML block, of each of the seven types, is part of the 
       ([b for _, b in CM_HTML_CASES], "ok", "ok"))
 # Texts as long as a reply may be, each with a line or lines that made the reading take time growing with the square of
 # their length: the containers a long line opens or continues, the blank lines after many, the blanks before a line's
-# text, an HTML tag of many attributes. Each is read in a child, which must end within the time given.
+# text, an HTML tag of many attributes. Each is read in a child, which must end within the time given. The time is the
+# child's CPU time (time.process_time), which the load of other processes on a busy runner does not count; the quadratic
+# reading it guards against is CPU time, so it still counts that (#5714: the wall clock failed on a busy CI runner).
 LONG = review.MAX_REPLY_CHARS - 50_000
 SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, "items": ["- " * (LONG // 2 - 1) + "x"],
         "ordered items": ["1. " * (LONG // 3 - 1) + "x"], "blank lines after items": ["1. " * (LONG // 6) + "x"] + [""] * (LONG // 2),
@@ -1601,7 +1603,7 @@ SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, 
 try:
     slow = subprocess.run([sys.executable, "-I", "-c", "import json, sys, time; sys.path.insert(0, sys.argv[1]); import review\n"
                            "for rows in json.loads(sys.stdin.read()).values():\n"
-                           "    t = time.monotonic(); review.cm_blocks(rows); print(round(time.monotonic() - t, 1))",
+                           "    t = time.process_time(); review.cm_blocks(rows); print(round(time.process_time() - t, 1))",
                            os.path.dirname(os.path.abspath(review.__file__))], input=json.dumps(SLOW), capture_output=True,
                           text=True, timeout=120)
     slow = (slow.returncode, len(slow.stdout.split()), all(float(x) < 10 for x in slow.stdout.split()))

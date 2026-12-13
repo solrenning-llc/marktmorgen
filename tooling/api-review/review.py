@@ -936,8 +936,13 @@ WRONG = {"bad": "as últimas cinco linhas não estão na forma pedida (VEREDITO,
                   "(1. Parte A, 2. Parte B, 3. FORA DA CORREÇÃO e o item 4)"}
 # A line that may be an item of the answer: at most three blanks before it, as a list of the first level may have them
 # (#5698 N2 of GPT-6.1 Terra: items indented by two blanks were out of form), at most the ** or __ of bold or the #s of a
-# heading, its number, 1 to 4, a point, and its title, after any blanks, * and _. The blanks, the number and the title.
-ITEM = re.compile(r"( {0,3})(?:\*\*|__|#{1,6}[ \t]*)?([1-4])\.(?![0-9])[ \t*_]*(.*)")
+# heading, or both, the #s first ("## **1. Veredito**", #5701 MÉDIO of GPT-6.1 Terra), its number, 1 to 4, a point, and
+# its title, after any blanks, * and _. The blanks, the number and the title.
+ITEM = re.compile(r"( {0,3})(?:#{1,6}[ \t]*)?(?:\*\*|__)?([1-4])\.(?![0-9])[ \t*_]*(.*)")
+# The fence that opens or closes a block of code, as markdown writes it: at most three blanks, then three ` or ~ or
+# more, and what follows on its line. A line inside a block of code is not an item (#5701 MÉDIO of GPT-6.1 Terra: the
+# form of the request quoted in a block was taken for the items).
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 # The name each item's title is, as the request names the item (casefolded), followed only by blanks and then a mark
 # (:, ., a dash, a parenthesis, * _ or `) or the end of the line; None, a title read otherwise. The request writes
 # "2. Parte B:", so a line that goes on with words, such as "2. Parte B não foi conferida" in a list inside Part A, is
@@ -1082,10 +1087,19 @@ def has_items(rows, conference):
     them, each a line of ITEM whose title is that of the item (item_titled, for a conference or a complete review). A
     line with as many blanks before it as the column where the text of item 1 starts, or more, is of a list inside an
     item, as markdown reads it, and is not taken for an item (#5698 A1 of GPT-6.1 Terra: a list in Part A, indented by
-    three, was taken for the items). Of the 403 complete reviews and 536 conferences received until 12/12/2026, none has
+    three, was taken for the items), nor is a line inside a block of code, from its opening fence to the fence that closes
+    it or to the end (FENCE, #5701 MÉDIO of GPT-6.1 Terra). Of the 403 complete reviews and 536 conferences received until 12/12/2026, none has
     another form under this reading than under the one it replaced."""
-    want, column = 0, None
+    want, column, fence = 0, None, None
     for row in rows:
+        f = FENCE.match(row)
+        if fence is not None:
+            # the block closes at a fence of its own character, at least as long, with nothing but blanks after it
+            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) and not f.group(2).strip(" \t"): fence = None
+            continue
+        if f:
+            fence = f.group(1)
+            continue
         m = ITEM.match(row)
         if not m or (column is not None and len(m.group(1)) >= column): continue
         if int(m.group(2)) != want + 1 or not item_titled(m.group(3).lstrip("*_` "), conference, want): continue

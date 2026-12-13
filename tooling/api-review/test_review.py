@@ -1466,6 +1466,21 @@ check("a complete review is in form only with the items 1 to 4 the request asks 
       [review.full_check(x + CLOSE_R)[0] for x in FULL_OUT + FULL_IN + FULL_ANY],
       ["items"] * len(FULL_OUT) + ["ok"] * (len(FULL_IN) + len(FULL_ANY)))
 CLOSE_C = "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
+FENCED_OUT = ("```\n{0}```\n", "~~~text\n{0}~~~\n", "```\n{0}", "```\n~~~\n{0}```\n", "````\n```\n{0}````\n",
+              "```\n```x\n{0}```\n", "   ```\n{0}   ```\n")
+FENCED_IN = ("```\n{0}```\n{0}", "```\nx\n`````\n{0}", "   ~~~\nx\n  ~~~~ \n{0}", "```py\n1. a\n```\n{0}", "``\n{0}``\n")
+check("a heading can hold its item in bold, and lines inside a code block, fenced by three or more backticks or tildes"
+      " and closed by a fence of the same mark, at least as long, with nothing after it, are not items (two backticks open no block): items quoted only"
+      " inside a block, closed or not, are out of form, and items after a closed block are in form, in a complete review"
+      " and in a conference (#5701 MÉDIO and MÉDIO of GPT-6.1 Terra)",
+      ([review.full_check(f.format(IR) + CLOSE_R)[0] for f in FENCED_OUT + FENCED_IN],
+       [review.conf_check(f"{first}\n" + f.format(IC) + CLOSE_C, first)[0] for f in FENCED_OUT + FENCED_IN],
+       [review.full_check(x + CLOSE_R)[0] for x in (
+           "## **1. Veredito: READY**\n## **2. Achados**\n## __3. nenhum__\n### **4. Testes**\n",
+           "## **1. Veredito: CHANGES**\n2. x\n3. nenhum\n4. Testes\n", "#**1. Veredito**\n2. x\n3. nenhum\n4. Testes\n")],
+       review.conf_check(f"{first}\n## **1. Parte A**\n## **2. Parte B**\n## **3. FORA DA CORREÇÃO**\n## **4. Testes**\n" + CLOSE_C, first)[0]),
+      (["items"] * len(FENCED_OUT) + ["ok"] * len(FENCED_IN), ["items"] * len(FENCED_OUT) + ["ok"] * len(FENCED_IN),
+       ["ok", "ok", "ok"], "ok"))
 check("a conference is in form only with the items 1 to 4 the request asks for between its first line and its closing"
       " lines, each at the start of a line, in order: its first line and closing lines alone, or with a sentence or some"
       " of the items between them, are out of form, and asked for again with what is missing (#5697 A1 of GPT-6.1 Terra)",
@@ -6434,6 +6449,25 @@ check("a reply asked for again that sends back its closing lines alone is asked 
       " result, so the findings of the first are not lost (#5697 A1 of GPT-6.1 Terra, in its conference)",
       (closing_only[0]["answer"], closing_only[0]["nudges"], closing_only[0]["asked"], closing_only[0]["ended"]),
       (FULL_DONE, 2, [HALF, CLOSING_ONLY], "natural"))
+FENCED_QUOTE = ("Formato pedido:\n```\n1. Veredito\n2. Achados\n3. Problemas PREEXISTENTES\n4. Testes\n```\n"
+                "VEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")
+HEADED = ("## **1. Veredito: READY**\n## **2. Achados**\nnenhum\n## **3. Problemas PREEXISTENTES**\nnenhum\n## **4. Testes**\n"
+          "rodados\nVEREDITO: READY\nACHADOS: 0\nPREEXISTENTES: 0")
+def refused_by(call):
+    try:
+        call()
+    except review.RequestError as e:
+        return str(e)
+    return "taken"
+fenced_quote, headed = loop([said(FENCED_QUOTE), said(FULL_DONE)]), loop([said(HEADED)])
+check("a run asks again for a reply that only quotes the items in a block of code before a READY close, and keeps one"
+      " whose items are headings in bold; a review block takes the second and refuses the first (#5701 MÉDIO and MÉDIO"
+      " of GPT-6.1 Terra)",
+      tuple(r[0].get(k) for r in (fenced_quote, headed) for k in ("ended", "nudges", "answer", "asked")) + (
+       refused_by(lambda: review.review_block("completa", H40, HEADED, 5701)),
+       refused_by(lambda: review.review_block("completa", H40, FENCED_QUOTE, 5701))),
+      ("natural", 1, FULL_DONE, [FENCED_QUOTE], "natural", 0, HEADED, [], "taken",
+       "a complete review that counted ends in READY or CHANGES, in form"))
 check("NUDGE asks for the whole answer again, its items 1 to 4 and its three closing lines, and says only the answer sent"
       " now is read, as again does for a conference: never for its end alone (#5697 A1 of GPT-6.1 Terra)",
       [w in review.NUDGE for w in ("resposta final inteira de novo", "itens 1 a 4", "três linhas do fecho",

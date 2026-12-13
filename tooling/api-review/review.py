@@ -2762,6 +2762,12 @@ class Stopped(Exception):
     attempt failed."""
 
 
+class Refused(Stopped):
+    """The turn stops because the API refused the call with an error the same call would only repeat (Permanent: a
+    refused key, no credit, a bad request); the run then ends with no answer, as RA (c) says of a call the key refuses
+    (#5716 A3 of GPT-6.1 Terra)."""
+
+
 def whole_count(v):
     """Whether v is a count of tokens: a whole number, zero or more (true is not a number here)."""
     return type(v) is int and v >= 0
@@ -2997,7 +3003,7 @@ def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxie
                 child_left(attempts, *left)
         if left is not None: child_left(attempts, *left)
         outcome = attempts[-1]["outcome"]
-        if isinstance(error, Permanent): raise Stopped(outcome)
+        if isinstance(error, Permanent): raise Refused(outcome)
         if error is None and outcome == "reply": return r
         if error is None:
             if r["finish"] == "length": raise Stopped("an empty reply that ended for length")
@@ -3396,7 +3402,9 @@ def carried_most(r, max_tokens, price):
     hold that block (#5612 A3, as GPT-6.1 Terra kept it open). max_tokens must be a count of tokens (#5612 A4). A reply
     that says it used more output tokens, or more reasoning tokens, than max_tokens, whether its cost is known or not,
     raises Overran (#5613 A2; #5614 A3, N1 of Gemini 4 Neon), whether the count is a whole number or a decimal one
-    (#5615 A2, N2 of GPT-6.1 Terra)."""
+    (#5615 A2, N2 of GPT-6.1 Terra). A reply one of whose usages said more output tokens, or more reasoning tokens, than
+    the last one (r["said"], said_counts) has counts that contradict one another, and gets max_tokens too (#5716 A1 of
+    GPT-6.1 Terra: a reply that said 88 reasoning tokens and then 1 was counted at the last 3 output tokens)."""
     if not (type(max_tokens) is int and max_tokens > 0): raise ValueError("max_tokens is a count of tokens")
     usage = r.get("usage") or {}
     od = usage.get("completion_tokens_details")
@@ -3405,6 +3413,8 @@ def carried_most(r, max_tokens, price):
     usage = r["usage"]
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
     if r["reasoning"] and said is not None and said < 1: return max_tokens
+    most = r.get("said") or {}
+    if most.get("output", 0) > usage["completion_tokens"] or most.get("reasoning", 0) > (said or 0): return max_tokens
     return usage["completion_tokens"]
 
 
@@ -3680,6 +3690,7 @@ NUDGE = ("Sua resposta não trouxe chamada de ferramenta nem a resposta final no
          "envie a resposta final inteira de novo: os itens 1 a 4 e, no fim, as três linhas do fecho (VEREDITO, ACHADOS e "
          "PREEXISTENTES). Só a resposta que você enviar agora será lida.")
 MAX_NUDGES = 2   # answers out of form asked for again in one run, at most
+ENDS = frozenset({"stop", "tool_calls", "length", None})   # the finish_reason of a reply the provider did not stop (#5716 A2)
 
 
 def run_turns(first, tools, conference, model, provider, effort, max_tokens, budget, max_turns, dearest, price, notice,
@@ -3752,7 +3763,12 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     record can say that the run was cut there, though it may have gone on (#5713 achado 1 and A6 of GPT-6.1 Terra); in
     a run stopped, the
     answer is the text of the last reply asked for again or, after it, of the reply that passed its call's max_tokens
-    when that text is not blank, or "" when there is none (#5698 A2 of GPT-6.1 Terra, N2 and N3 of Gemini 4 Neon). Any other error leaves run_turns as it was raised, and the caller
+    or that the provider stopped, when that text is not blank, or "" when there is none (#5698 A2 of GPT-6.1 Terra, N2
+    and N3 of Gemini 4 Neon), and "" when the API refused the call (Refused), whose run RA (c) says ends with no answer;
+    the text of each reply asked for again is still in asked (#5716 A3 of GPT-6.1 Terra). A reply the provider stopped
+    (its finish_reason not in ENDS: content_filter, error) is neither an answer that ends the run on its own nor one
+    asked for again, which would only be stopped the same way: it stops the run, its tool calls not answered (#5716 A2
+    of GPT-6.1 Terra). Any other error leaves run_turns as it was raised, and the caller
     that gave kept has the RunCheck there."""
     need(not messages and not attempts, "a run starts with no messages and no attempts")
     need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
@@ -3786,7 +3802,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         if carrier and len(attempts) > carrier[0] and not in_messages(): messages.append(noticed)
 
     replies = []   # each reply with text or a tool call, as call read it
-    given = set()   # every tool call's id the run has put in messages, in all its turns
+    given = set()   # every tool call's id the run has given, in all its turns
     if kept is not None: kept.update(run=run, replies=replies)
     messages.append({"role": "user", "content": first})
     carried, nudges, use_tools = 0, 0, True
@@ -3817,6 +3833,10 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
                 if r["calls"] and r["finish"] == "length": cuts += 1   # its calls are never answered (#5713 A6)
                 if r["text"].strip(): stop_answer = r["text"]   # the answer of the run that stops here (#5698 A2, N2 of Gemini 4 Neon)
                 raise
+            if r["finish"] not in ENDS:   # the provider stopped the reply: no end of its own, nor asked again (#5716 A2)
+                messages.append(reply_of(r, r["text"]))
+                if r["text"].strip(): stop_answer = r["text"]
+                raise Stopped(safe_text(f"the provider stopped the reply (finish_reason {r['finish']})"))
             if run.notice is not None and not (use_tools and r["calls"]): return ended(r, run.notice)
             if not r["calls"]:
                 form = conf_check(r["text"], first_line)[0] if conference else full_check(r["text"])[0]
@@ -3831,9 +3851,9 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
             ids = []
             for i, c in enumerate(r["calls"]):
                 k, n = c["id"], 0
-                while not k or k in ids or k in given: n += 1; k = f"call_{run.turn}_{i}_{n}"
+                while not k or k in given: n += 1; k = f"call_{run.turn}_{i}_{n}"
+                given.add(k)   # a set, so a reply with many calls takes no time in proportion to their square (#5716 A4)
                 ids.append(k)
-            given.update(ids)
             if r["text"].strip(): said.append(r["text"])
             if r["finish"] == "length": cuts += 1
             messages.append({**reply_of(r, r["text"] or None),
@@ -3849,7 +3869,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         if isinstance(e, Stopped):
             try: run.check(attempts)
             except Overran as over: stop = over
-        return {"answer": stop_answer, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
+        return {"answer": "" if isinstance(e, Refused) else stop_answer, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
                 "asked": list(asked), "said": list(said), "cuts": cuts, "notice": run.notice, "run": run}
     finally:
         # the notice of a call that was recorded and then failed, whatever the error; an interruption that arrives

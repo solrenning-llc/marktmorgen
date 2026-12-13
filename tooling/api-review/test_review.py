@@ -3380,6 +3380,16 @@ check("a refusal that the same call might not repeat (429, 503, 408, 500) is tri
        for c in (429, 503, 408, 500)])
 check("a 4xx other than 408 and 429 stops the turn at once, never tried again", turn([sends(status(401, b"No"))]),
       (("Stopped", "Permanent: HTTP 401: no"), [("Permanent: HTTP 401: no", 401, None, None, None)], [], True))
+def stop_kind(answers):
+    """The type of the Stopped that call_model raises on a local server that gives answers, or "reply"."""
+    url, got = serve_many(answers)
+    try: review.call_model(lambda seen: {"model": "m", "stream": True}, [], PRICE, sleep=lambda s: None, url=url, proxies={}); return "reply"
+    except review.Stopped as e: return type(e).__name__
+check("a turn the API refused with an error the same call would only repeat (a refused key, no credit, a bad request)"
+      " stops as Refused, a Stopped of its own, so the run can end with no answer, as RA (c) says; a turn stopped for any"
+      " other reason stops as Stopped (#5716 A3 of GPT-6.1 Terra)",
+      [stop_kind([sends(status(c, b"No"))]) for c in (401, 402, 403, 400)] + [stop_kind([EMPTY_COST] * 3), stop_kind([EMPTY_LENGTH])],
+      ["Refused"] * 4 + ["Stopped"] * 2)
 check("a request read whole and then dropped with no answer is tried again, its cost unknown",
       turn([lambda conn: None, TEXT_COST]),
       (("reply", "hi"), [(DROPPED, None, None, None, None), ("reply", None, "g1", 0.25, 0.25)], [15], True))
@@ -3887,6 +3897,16 @@ check("the reasoning a reply sent back can bring is bounded by the output tokens
                           "Overran: the reply says it used 101 output tokens, more than the call's max_tokens 100"]
       + ["Overran: the reply says it used 8000 reasoning tokens, more than the call's max_tokens 100"] * 2
       + [50] + [100] + ["ValueError: max_tokens is a count of tokens"] * 5)
+COUNTS = counted(completion_tokens=3, completion_tokens_details=thought(1), cost=0.25)
+check("a reply one of whose usages said more output tokens, or more reasoning tokens, than the last one has counts that"
+      " contradict one another, and gets max_tokens, its cost known or not; one whose most counts are its last ones, or"
+      " that kept none, gets the output tokens it said (#5716 A1 of GPT-6.1 Terra: 88 reasoning tokens said, then 1)",
+      [carried_or_error(reply_of(COUNTS, reasoning=BLOCK, said=most), 100)
+       for most in ({"output": 90, "reasoning": 88}, {"output": 3, "reasoning": 88}, {"output": 90, "reasoning": 1},
+                    {"output": 3, "reasoning": 1}, {"output": 3}, {})]
+      + [carried_or_error(reply_of(counted(completion_tokens=3, cost=0.25), reasoning=BLOCK, said={"output": 3, "reasoning": 2}), 100),
+         carried_or_error(reply_of(COUNTS, reasoning=BLOCK), 100)],
+      [100, 100, 100, 3, 3, 3, 100, 3])
 check("a reply that says, as a decimal number, that it used more output or more reasoning tokens than max_tokens raises"
       " Overran too: the count is not a whole number, but it still says the provider passed the cap; a decimal count within"
       " the cap gives max_tokens, its cost unknown (#5615 A2, N2 of GPT-6.1 Terra)",
@@ -6460,6 +6480,48 @@ check("cuts counts every reply with tool calls that ended for length, however th
       " answered (#5713 A6 of GPT-6.1 Terra)",
       [(r[0]["ended"], r[0]["cuts"], [c for x, c in r[1] if x == "tool"]) for r in (cut_final, cut_over)],
       [("tokens", 1, [review.REFUSED]), ("stopped", 1, [])])
+FILTERED = "I cannot help with that."
+stopped_by = {why: loop(replies) for why, replies in (
+    ("filtered in form", [said(FULL_DONE, finish="content_filter"), said(FULL_DONE)]),
+    ("filtered out of form", [said(FILTERED, finish="content_filter"), said(FULL_DONE)]),
+    ("error with tool calls", [said(calls=[READ_A], finish="error"), said(FULL_DONE)]),
+    ("filtered, empty", [said(calls=[READ_A], finish="content_filter"), said(FULL_DONE)]))}
+check("a reply the provider stopped (content_filter, error) stops the run: it is not taken as an answer that ends the run"
+      " on its own, nor asked for again, and none of its tool calls is answered; its text is the run's answer when not"
+      " blank, and the reason says the provider stopped it (#5716 A2 of GPT-6.1 Terra)",
+      {why: (r[0]["ended"], r[0]["answer"], r[0]["nudges"], len(r[2]), [x for x, _ in r[1]], "the provider stopped the reply" in (r[0]["why"] or ""))
+       for why, r in stopped_by.items()},
+      {"filtered in form": ("stopped", FULL_DONE, 0, 1, ["user", "assistant"], True),
+       "filtered out of form": ("stopped", FILTERED, 0, 1, ["user", "assistant"], True),
+       "error with tool calls": ("stopped", "", 0, 1, ["user", "assistant"], True),
+       "filtered, empty": ("stopped", "", 0, 1, ["user", "assistant"], True)})
+ends_kept = [loop(replies)[0]["ended"] for replies in ([said(FULL_DONE, finish=None)], [said(calls=[READ_A], finish="tool_calls"), said(FULL_DONE)],
+                                                         [said(FULL_DONE, finish="stop")])]
+check("a reply that ended with no finish_reason, for its tool calls or on its own goes on as before",
+      ends_kept, ["natural"] * 3)
+class CountedId(str):
+    """A tool call's id that counts how many times it is compared: a list of ids compares each new one with every id
+    before it, a set with almost none."""
+    compared = 0
+    def __eq__(self, other): CountedId.compared += 1; return str.__eq__(self, other)
+    __hash__ = str.__hash__
+MANY = 2000
+many_ids = [CountedId(f"id-{i}") for i in range(MANY)]
+CountedId.compared = 0
+many_run = loop([said(calls=[READ_A] * MANY, ids=many_ids), said(calls=[READ_A] * MANY, ids=many_ids), said(FULL_DONE)])
+many_tool_ids = [m["tool_call_id"] for m in many_run[4] if m["role"] == "tool"]
+check("each tool call's id is checked against the run's set of ids given, so a reply with many calls takes no time in"
+      " proportion to their square: 2,000 calls, twice with the same ids, compare ids fewer times than there are calls,"
+      " and each call still gets an id of its own in the whole conversation (#5716 A4 of Gemini 4 Neon)",
+      (many_run[0]["ended"], CountedId.compared < MANY, len(many_tool_ids), len(set(many_tool_ids)), many_tool_ids[:MANY] == many_ids),
+      ("natural", True, 2 * MANY, 2 * MANY, True))
+refused_run = loop([said("thinking"), said(boom=review.Refused("Permanent: HTTP 401: no"))])
+stopped_run = loop([said("thinking"), said(stop="the cap")])
+check("a run whose call the API refused (Refused) ends with no answer, as RA (c) says of a call the key refuses, and the"
+      " reply asked for again before it is still in asked; a run stopped for another reason keeps that reply as its answer"
+      " (#5716 A3 of GPT-6.1 Terra)",
+      [(r[0]["ended"], r[0]["answer"], r[0]["asked"]) for r in (refused_run, stopped_run)],
+      [("stopped", "", ["thinking"]), ("stopped", "thinking", ["thinking"])])
 cut_stop = loop([said(calls=[READ_A], finish="length"), said(stop="the cap")])
 check("a reply to the limit notice that ended for length gets REFUSED for each call, which comes first, and is counted in"
       " cuts with every other reply with tool calls that ended for length; a run stopped keeps the count too (#5713 N2 and"

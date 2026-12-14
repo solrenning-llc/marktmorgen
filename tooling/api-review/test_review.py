@@ -4197,6 +4197,74 @@ check("a reply whose earlier event said more output tokens, or more reasoning to
       [said_before({"output": 90, "reasoning": 1}), said_before({"output": 3, "reasoning": 2}), said_before({"output": 3, "reasoning": 1}),
        said_before({}), said_before(None), probed()],
       [None, None, 0.00011, 0.00011, 0.00011, (None, {"output": 90, "reasoning": 88})])
+def got_or_raised(f):
+    """What f gives, or the error it raised, written out, its message too when it can be: a check of something that must
+    not raise never stops the suite."""
+    try: return f()
+    except BaseException as e:
+        try: return f"raised {type(e).__name__}: {e}"
+        except BaseException: return f"raised {type(e).__name__}"
+def floor_events(first, last, price):
+    """known_cost at price of a reply with text read as a stream of two usage events, first and last (the last with the
+    cost), and the usages it kept."""
+    events = [{"id": "g", "usage": first, "choices": [{"delta": {"content": "review"}}]},
+              {"id": "g", "usage": last, "choices": [{"delta": {}, "finish_reason": "stop"}]}]
+    r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n").encode()))
+    return review.attempt_of(r, None, price)["cost"], r.get("usages")
+def split(prompt, out, reasoning, cost=None, cached=0, written=0):
+    u = {"prompt_tokens": prompt, "prompt_tokens_details": {"cached_tokens": cached, "cache_write_tokens": written},
+         "completion_tokens": out, "completion_tokens_details": thought(reasoning)}
+    return u if cost is None else dict(u, cost=cost)
+DEAR_OUT = {"input": 1e-7, "cached": 1e-8, "output": 1e-5, "reasoning": 1e-7}
+check("a cost below the least an earlier usage of the reply could have cost is unknown, though no output or reasoning"
+      " count went down: more input tokens first, fewer cached or more written tokens first, or fewer reasoning tokens of"
+      " the same output when an output token is dearer; a cost at or above every usage's floor holds (#5722, A1 of GPT-6.1"
+      " Terra and A2 and A3 of Gemini 4 Neon in #5721)",
+      [floor_events(split(10000, 3, 1), split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
+       floor_events(split(10000, 3, 1), split(1000, 3, 1, 0.0011), PROBE_PRICE)[0],
+       floor_events(split(1000, 3, 1, cached=0), split(1000, 3, 1, 0.00002, cached=1000), PROBE_PRICE)[0],
+       floor_events(split(1000, 3, 1, written=1000), split(1000, 3, 1, 0.00011), dict(PROBE_PRICE, written=1e-6))[0],
+       floor_events(split(1000, 90, 0), split(1000, 90, 89, 0.00012), DEAR_OUT)[0],
+       floor_events(split(1000, 90, 0), split(1000, 90, 89, 0.0011), DEAR_OUT)[0],
+       floor_events(split(1000, 3, 1), split(1000, 3, 1, 0.00011), PROBE_PRICE)],
+      [None, 0.0011, None, None, None, 0.0011, (0.00011, [(1000, 0, 0, 3, 1)])])
+check("each usage is kept once, its counts in order, a count it does not say as None (50,000 input tokens with no cache"
+      " split are at least 50,000 cached ones; 5,000 are below the cost), and a usage that says no count is not kept; an"
+      " earlier count too large for a float, and more usages than are kept, make the reply's cost unknown",
+      [floor_events({"prompt_tokens": 50000}, split(1000, 3, 1, 0.00011), PROBE_PRICE), floor_events({"prompt_tokens": 5000}, split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
+       floor_events({"id": "x"}, split(1000, 3, 1, 0.00011), PROBE_PRICE)[1], got_or_raised(lambda: floor_events({"prompt_tokens": 10 ** 400}, split(1000, 3, 1, 0.00011), PROBE_PRICE)[0]),
+       review.known_cost(reply_of(split(1000, 3, 1, 0.00011), text="review", said={"more": True}), PROBE_PRICE),
+       review.known_cost(reply_of(split(1000, 3, 1, 0.00011), text="review", said={}), PROBE_PRICE)],
+      [(None, [(50000, None, None, None, None), (1000, 0, 0, 3, 1)]), 0.00011, [(1000, 0, 0, 3, 1)], None, None, 0.00011])
+def kept_usages():
+    """What said_counts keeps of USAGES_MOST + 1 different usages and then one already kept."""
+    kept = {}
+    for n in range(1, review.USAGES_MOST + 2): review.said_counts({"prompt_tokens": n}, kept)
+    review.said_counts({"prompt_tokens": 1}, kept)
+    return len(kept["usages"]) == review.USAGES_MOST, kept["usages"][0], kept["said"].get("more")
+check("said_counts keeps USAGES_MOST different usages and marks the reply when one more comes",
+      got_or_raised(kept_usages), (True, (1, None, None, None, None), True))
+CHEAP = {"input": 3e-7, "cached": 2e-7, "written": 1e-7, "output": 5e-6, "reasoning": 4e-6, "request": 1e-4}
+check("an earlier usage's least floor prices each part whose split it gives at its own price, and each part it leaves"
+      " open, or whose counts contradict one another, at the cheapest price that part could have been billed at; a count"
+      " it does not say adds nothing; a count no float holds, or a floor past the largest float, gives None; all the output said as reasoning is priced as"
+      " reasoning",
+      got_or_raised(lambda: [review.least_floor((1000, 100, 50, 10, 4), CHEAP) == review.priced_floor(split(1000, 10, 4, cached=100, written=50), CHEAP),
+       round(review.least_floor((1000, None, None, None, None), CHEAP), 12), round(review.least_floor((1000, 900, 200, None, None), CHEAP), 12),
+       round(review.least_floor((None, None, None, 10, None), CHEAP), 12), round(review.least_floor((None, None, None, 10, 20), CHEAP), 12),
+       round(review.least_floor((None, None, None, None, 10), CHEAP), 12), round(review.least_floor((None,) * 5, CHEAP), 12),
+       review.least_floor((10 ** 400, None, None, None, None), CHEAP), round(review.least_floor((None, None, None, 10, 10), dict(CHEAP, reasoning=1e-5)), 12),
+       review.least_floor((10 ** 308, None, None, None, None), dict(CHEAP, input=10.0, cached=10.0, written=10.0))]),
+      [True, round(1000 * 1e-7 + 1e-4, 12), round(1000 * 1e-7 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12),
+       round(10 * 4e-6 + 1e-4, 12), 1e-4, None, round(10 * 1e-5 + 1e-4, 12), None])
+TIERED = review.ProviderPrices({"P": ((None, PROBE_PRICE), (2000, dict(PROBE_PRICE, input=1e-6)))})
+def tiered(first):
+    events = [{"id": "g", "provider": "P", "usage": first, "choices": [{"delta": {"content": "review"}}]},
+              {"id": "g", "usage": split(1000, 3, 1, 0.0011), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
+    r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n").encode()))
+    return review.known_cost(r, TIERED)
+check("an earlier usage is priced at every tier its own input tokens may fall in, not only the tiers of the last usage",
+      [tiered(split(1500, 3, 1)), tiered(split(3000, 3, 1)), tiered({"completion_tokens": 3})], [0.0011, None, 0.0011])
 def body_for(notice, tools):
     """A run's request, a dict: the request, the limit notice after it when notice, and one tool when tools."""
     return {"model": "m", "stream": True, "max_tokens": 100, "provider": KEPT,
@@ -4684,13 +4752,6 @@ check("open_call with method \"GET\" and an empty body has its child send a GET 
       opened_get(), (200, b"GET / HTTP/1.1", False, True, b"{}", 0))
 # A failure to end a call's child goes in the call's own list (ending_failures), never on an error: the error the call
 # ends with stays the one raised, with its call ID and its cost, and the attempt's record says each failure once.
-def got_or_raised(f):
-    """What f gives, or the error it raised, written out, its message too when it can be: a check of something that must
-    not raise never stops the suite."""
-    try: return f()
-    except BaseException as e:
-        try: return f"raised {type(e).__name__}: {e}"
-        except BaseException: return f"raised {type(e).__name__}"
 def raised_inside(where, error, end_fails, end=None, answer=None):
     """A GET by open_call, its reply read with read1 to its end, with error raised in where, while the call waits
     ("open_call": for the reply's headers; "read1": for its body, once the reply was returned), or none, with error None,

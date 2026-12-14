@@ -4249,7 +4249,7 @@ CHEAP = {"input": 3e-7, "cached": 2e-7, "written": 1e-7, "output": 5e-6, "reason
 check("an earlier usage's least floor prices each part whose split it gives at its own price, and each part it leaves"
       " open, or whose counts contradict one another, at the cheapest price that part could have been billed at; a count"
       " it does not say adds nothing; a count that is not a whole number from 0 to USAGE_COUNT_MOST, in any part, or a floor"
-      " past the largest float, even reached through prices given as whole numbers, gives None (#5723, N2 of Gemini 4 Neon and N28 of GPT-6.1 Terra in their conferences); all the output said as"
+      " past the largest float, even reached through prices given as whole numbers, a request price of 0 too, gives None (#5723, N2 of Gemini 4 Neon and N28 of GPT-6.1 Terra in their conferences; #5726, A2 of GPT-6.1 Terra and A4 of Gemini 4 Neon); all the output said as"
       " reasoning is priced as reasoning",
       got_or_raised(lambda: [review.least_floor((1000, 100, 50, 10, 4), CHEAP) == review.priced_floor(split(1000, 10, 4, cached=100, written=50), CHEAP),
        round(review.least_floor((1000, None, None, None, None), CHEAP), 12), round(review.least_floor((1000, 900, 200, None, None), CHEAP), 12),
@@ -4262,18 +4262,23 @@ check("an earlier usage's least floor prices each part whose split it gives at i
        round(review.least_floor((None, None, None, None, 2 ** 53), CHEAP), 2),
        [review.least_floor(c, WHOLE_HUGE) for c in ((2, None, None, None, None), (2, 1, 1, None, None), (None, None, None, 2, None),
                                                     (None, None, None, 2, 1), (None, None, None, None, 2))],
-       review.least_floor((2, None, None, 3, None), {"input": 2, "cached": 1, "output": 5})]),
+       review.least_floor((2, None, None, 3, None), {"input": 2, "cached": 1, "output": 5}),
+       [review.least_floor(c, dict(WHOLE_HUGE, request=0)) for c in ((2, None, None, None, None), (2, 1, 1, None, None), (None, None, None, 2, None),
+                                                                    (None, None, None, 2, 1), (None, None, None, None, 2), (2, 0, 0, 2, 1))],
+       review.least_floor((2, None, None, 3, None), {"input": 2, "cached": 1, "output": 5, "request": 0})]),
       [True, round(1000 * 1e-7 + 1e-4, 12), round(1000 * 1e-7 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12),
        round(10 * 4e-6 + 1e-4, 12), 1e-4, None, round(10 * 1e-5 + 1e-4, 12), None, [None] * 6, round(2 ** 53 * 4e-6 + 1e-4, 2),
-       [None] * 5, 17.0])
+       [None] * 5, 17.0, [None] * 6, 17])
 LAST = split(1000, 3, 1, 0.00011)
 HUGE_IN = {"input": 10 ** 308, "cached": 10 ** 308, "output": 1e-6}   # input prices as whole numbers, near a float's largest (#5723 N28)
 check("a reply whose earlier usage's least floor is past the largest float, at input prices given as whole numbers, has"
-      " an unknown cost, with no error, and the same reply without that usage the cost it claims (#5723, N28 of GPT-6.1"
-      " Terra in its conference)",
+      " an unknown cost, with no error, a request price of 0 too, and the same reply without that usage the cost it claims"
+      " (#5723, N28 of GPT-6.1 Terra in its conference; #5726, A2 of GPT-6.1 Terra and A4 of Gemini 4 Neon)",
       [got_or_raised(lambda: floor_events({"prompt_tokens": 2}, split(1, 1, 0, 1.7e308, cached=1), HUGE_IN)[0]),
-       got_or_raised(lambda: floor_events({"id": "x"}, split(1, 1, 0, 1.7e308, cached=1), HUGE_IN)[0])],
-      [None, 1.7e308])
+       got_or_raised(lambda: floor_events({"id": "x"}, split(1, 1, 0, 1.7e308, cached=1), HUGE_IN)[0]),
+       got_or_raised(lambda: floor_events({"prompt_tokens": 2}, split(1, 1, 0, 1.7e308, cached=1), dict(HUGE_IN, request=0))[0]),
+       got_or_raised(lambda: floor_events({"id": "x"}, split(1, 1, 0, 1.7e308, cached=1), dict(HUGE_IN, request=0))[0])],
+      [None, 1.7e308, None, 1.7e308])
 def odd_kept(*usages):
     """What said_counts keeps of usages, in order: the usages kept and whether a count was not a whole number from 0 to
     USAGE_COUNT_MOST."""

@@ -2825,12 +2825,15 @@ def least_floor(counts, price):
     prices (priced_floor's): each part whose split it gives priced at its own price, and each part whose split it leaves
     open (a count it does not say, or counts that contradict one another) priced at the cheapest price that part could
     have been billed at: the input tokens at the cheapest of an input, a cached and a written token, the output tokens at
-    the cheaper of an output and a reasoning token. A count it does not say adds nothing. So this is never above what
-    any bill consistent with that usage could be (#5722). None when a count is not a whole number from 0 to
+    the cheaper of an output and a reasoning token. A count it does not say adds nothing, and a usage that does not say
+    its input total adds nothing for its input, the cached and written tokens it says included (#5724, a defect older
+    than #5722, A1 of GPT-6.1 Terra in #5726). So this is never above what any bill consistent with that usage could
+    be (#5722). None when a count is not a whole number from 0 to
     USAGE_COUNT_MOST, which said_counts never keeps (#5723, N2 of Gemini 4 Neon in its conference: a count too large for
     a float in a part other than the input total was priced as zero), and when the floor is past the largest float,
     whether it reaches it as a float or as a whole number a float cannot hold (#5723, N28 of GPT-6.1 Terra in its
-    conference: prices given as whole numbers made the sum raise OverflowError)."""
+    conference: prices given as whole numbers made the sum raise OverflowError; #5726, A2 of GPT-6.1 Terra and A4 of
+    Gemini 4 Neon: so did a sum left a whole number by a request price of 0, at math.isfinite)."""
     if not all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for n in counts): return None
     prompt, cached, written, out, reasoning = counts
     cheapest_in = min(price["input"], price["cached"], price.get("written", price["input"]))
@@ -2845,8 +2848,8 @@ def least_floor(counts, price):
         elif out is not None: total += out * cheapest_out
         elif reasoning is not None: total += reasoning * cheapest_out
         total += price.get("request", 0.0)
+        return total if math.isfinite(total) else None
     except OverflowError: return None
-    return total if math.isfinite(total) else None
 
 
 def known_cost(r, price):
@@ -2895,8 +2898,10 @@ def known_cost(r, price):
     most = r.get("said") or {}
     if most.get("output", 0) > usage["completion_tokens"] or most.get("reasoning", 0) > (said or 0): return None
     # every usage the reply said, earlier ones too, bounds what it paid: a cost below the least that any of them could
-    # have cost, at every set of prices that may have billed it, is unknown (#5722); so is the cost of a reply with more
-    # usages than are kept, or with a count that is not a whole number from 0 to USAGE_COUNT_MOST (#5723)
+    # have cost (least_floor), at every set of prices that may have billed it, is unknown (#5722); so is the cost of a
+    # reply with more usages than are kept, or with a count that is not a whole number from 0 to USAGE_COUNT_MOST
+    # (#5723). A usage that does not say its input total is priced at the tiers of the last usage, and adds nothing for
+    # its input (#5724, #5725: defects older than #5722, A1 of GPT-6.1 Terra in #5726)
     if most.get("more") or most.get("odd"): return None
     for counts in r.get("usages") or ():
         those = (tiers_for(tiers, counts[0]) if counts[0] is not None else sets) if isinstance(price, ProviderPrices) else sets

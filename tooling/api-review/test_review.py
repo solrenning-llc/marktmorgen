@@ -4257,6 +4257,23 @@ check("an earlier usage's least floor prices each part whose split it gives at i
        review.least_floor((10 ** 308, None, None, None, None), dict(CHEAP, input=10.0, cached=10.0, written=10.0))]),
       [True, round(1000 * 1e-7 + 1e-4, 12), round(1000 * 1e-7 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12),
        round(10 * 4e-6 + 1e-4, 12), 1e-4, None, round(10 * 1e-5 + 1e-4, 12), None])
+LAST = split(1000, 3, 1, 0.00011)
+def odd_kept(*usages):
+    """What said_counts keeps of usages, in order: the usages kept and whether a count was not a whole number from 0 to
+    USAGE_COUNT_MOST."""
+    kept = {}
+    for u in usages: review.said_counts(u, kept)
+    return kept.get("usages"), kept.get("said", {}).get("odd")
+check("an earlier usage with a count that is not a whole number from 0 to USAGE_COUNT_MOST (negative, decimal or past it)"
+      " is not kept and makes the reply's cost unknown, as such a count in the last usage does (#5723, A1 to A3 of GPT-6.1"
+      " Terra and A1 and A2 of Gemini 4 Neon); a count of USAGE_COUNT_MOST is kept; 3000.0 and 3000 are not one usage",
+      got_or_raised(lambda: [floor_events(split(1000, 3, 1, cached=-1000), LAST, PROBE_PRICE), floor_events(split(10000, -100000, None), LAST, PROBE_PRICE)[0],
+       floor_events(split(1000.0, 3, 1), LAST, PROBE_PRICE)[0], floor_events(split(1000, 3, 1, written=2 ** 53 + 1), LAST, PROBE_PRICE)[0],
+       odd_kept({"prompt_tokens": 2 ** 53}), odd_kept({"prompt_tokens": 2 ** 53 + 1}), odd_kept({"prompt_tokens": 1.5}),
+       odd_kept({"prompt_tokens": 3000.0}, {"prompt_tokens": 3000}), odd_kept(*[{"prompt_tokens": 10 ** 2400 + n} for n in range(64)]),
+       review.known_cost(reply_of(LAST, text="review", said={"odd": True}), PROBE_PRICE), getattr(review, "USAGE_COUNT_MOST", None)]),
+      [(None, [(1000, 0, 0, 3, 1)]), None, None, None, ([(2 ** 53, None, None, None, None)], None), ([], True), ([], True),
+       ([(3000, None, None, None, None)], True), ([], True), None, 2 ** 53])
 TIERED = review.ProviderPrices({"P": ((None, PROBE_PRICE), (2000, dict(PROBE_PRICE, input=1e-6)))})
 def tiered(first):
     events = [{"id": "g", "provider": "P", "usage": first, "choices": [{"delta": {"content": "review"}}]},

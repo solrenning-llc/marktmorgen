@@ -2070,6 +2070,7 @@ def usage(d, r, st, cost_only=False):
 
 USAGES_MOST = 64   # the different usages of one reply kept for known_cost; one more makes its cost unknown
 USAGE_COUNTS = ("prompt", "cached", "written", "output", "reasoning")   # the counts of a usage, as said_counts keeps them
+USAGE_COUNT_MOST = 2 ** 53   # the largest count of a kept usage: a float holds every whole number up to it exactly
 
 
 def said_counts(u, r):
@@ -2080,7 +2081,10 @@ def said_counts(u, r):
     (said_value); anything else is not read here. Each usage that says a count is also kept in r["usages"], its counts
     (USAGE_COUNTS, None for one it does not say), each different one once, USAGES_MOST at most, and r["said"]["more"]
     set when there are more, so known_cost holds the cost to the floor of every usage the reply said, not only of its
-    last (#5722)."""
+    last (#5722). A usage with a count that is not a whole number from 0 to USAGE_COUNT_MOST (a negative one, a decimal
+    one, one past it) is not kept, and r["said"]["odd"] is set: such a reply's cost is unknown, as it is when its last
+    usage has such a count (#5723, A1 to A3 of GPT-6.1 Terra and A1 and A2 of Gemini 4 Neon: a negative count made a
+    floor wrong either way, a decimal one was priced at another usage's tiers, and counts of any size were kept)."""
     pd, od = u.get("prompt_tokens_details"), u.get("completion_tokens_details")
     pd, od = pd if isinstance(pd, dict) else {}, od if isinstance(od, dict) else {}
     said = r.setdefault("said", {})
@@ -2090,7 +2094,9 @@ def said_counts(u, r):
     counts = tuple(said_value(v) for v in (u.get("prompt_tokens"), pd.get("cached_tokens"), pd.get("cache_write_tokens"),
                                            u.get("completion_tokens"), od.get("reasoning_tokens")))
     usages = r.setdefault("usages", [])
-    if any(n is not None for n in counts) and counts not in usages:
+    if all(n is None for n in counts): return
+    if not all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for n in counts): said["odd"] = True
+    elif counts not in usages:
         if len(usages) < USAGES_MOST: usages.append(counts)
         else: said["more"] = True
 
@@ -2884,8 +2890,9 @@ def known_cost(r, price):
     most = r.get("said") or {}
     if most.get("output", 0) > usage["completion_tokens"] or most.get("reasoning", 0) > (said or 0): return None
     # every usage the reply said, earlier ones too, bounds what it paid: a cost below the least that any of them could
-    # have cost, at every set of prices that may have billed it, is unknown (#5722)
-    if most.get("more"): return None
+    # have cost, at every set of prices that may have billed it, is unknown (#5722); so is the cost of a reply with more
+    # usages than are kept, or with a count that is not a whole number from 0 to USAGE_COUNT_MOST (#5723)
+    if most.get("more") or most.get("odd"): return None
     for counts in r.get("usages") or ():
         those = (tiers_for(tiers, counts[0]) if counts[0] is not None else sets) if isinstance(price, ProviderPrices) else sets
         for p in those or sets:

@@ -7154,7 +7154,7 @@ records = {
 got_records = {name: record_of(run, **how) for name, (run, how) in records.items()}
 check("the record says why a run does not count, read from the run alone: cut by the limit notice, by an answer that"
       " ended for length or by replies with tool calls that ended for length, as many as run_turns counted, whose calls"
-      " were not run (#5713 A1 and A6), stopped (with why), out of form (no items 1 to 4 included), or with the verdict CONFERIR; a"
+      " were not run (#5713 A1 and A6), or by the cost cap stopping the next call (#5729 achado 2), stopped (with why), out of form (no items 1 to 4 included), or with the verdict CONFERIR; a"
       " conference is read by its"
       " own form and its verdict is its first closing line (RA (c))",
       {name: (r["ended"], r["form"], r["verdict"], r["not_counted"]) for name, r in got_records.items()},
@@ -7165,7 +7165,8 @@ check("the record says why a run does not count, read from the run alone: cut by
        "the final reply cut for length, calling a tool": ("tokens", "bad", None, ["cortada: o aviso de limite foi mandado (turns)",
            "cortada: a resposta terminou por tamanho", "cortada: 1 resposta com chamada de ferramenta terminou por tamanho", "fora do formato (bad)"]),
        "stopped after a reply asked for again": ("stopped", "bad", None, ["parada: Stopped: the cap", "fora do formato (bad)"]),
-       "stopped before any call": ("stopped", "bad", None, [got_records["stopped before any call"]["no_answer"], "fora do formato (bad)"]),
+       "stopped before any call": ("stopped", "bad", None, ["cortada: a chamada seguinte não cabia no que restava do teto de custo",
+                                                            got_records["stopped before any call"]["no_answer"], "fora do formato (bad)"]),
        "CONFERIR": ("natural", "ok", "CONFERIR", ["diz que algo ficou sem conferir (CONFERIR)"]),
        "with no items": ("natural", "items", "CHANGES", ["fora do formato (items)"]),
        "a conference in form": ("natural", "ok", "READY", []),
@@ -7208,6 +7209,7 @@ def record_refused(**change):
     args.update(change)
     try: review.run_record(**args); return None
     except review.RequestError as e: return str(e)
+    except Exception as e: return type(e).__name__
 check("a record of what is not a run's result, of a head or base that is not a full ID, of no PR, of no model, of no"
       " request, of attempts that do not match the run's bounds, or that is not said to be a conference or not (True or"
       " False; #5728 A9 of Gemini 4 Neon) is refused; so is a result whose cuts is not a whole number from 0 up, or has no cuts",
@@ -7262,6 +7264,62 @@ check("each attempt over its bound also gives, as text, the two exact numbers th
         exact_of(o, "cost_exact") is not None and exact_of(o, "bound_exact") is not None
         and exact_of(o, "cost_exact") > exact_of(o, "bound_exact")) for o in dear_over],
       [(True, True, True)] * 2)
+def made_refused(make):
+    """The message of the RequestError make raises, the type of any other error, or None."""
+    try: make(); return None
+    except review.RequestError as e: return str(e)
+    except Exception as e: return type(e).__name__
+ERR = review.ChildLeft("the child left")
+boomed = loop([said("Escrito ao lado.", calls=[READ_A], finish="length"), said("sem forma"), said(boom=ERR)])
+boomed_kept, (_, boomed_attempts) = boomed[6], boomed[5]
+rec_err = None if made_refused(lambda: review.error_result(boomed_kept, ERR)) else review.run_record(
+    review.error_result(boomed_kept, ERR), boomed[4], boomed_attempts, 5697, H40, B40, "m", False)
+full_kept = full_end[6]
+check("a run an error ended gets its record too, from what run_turns left in kept: no answer, stopped with the error as"
+      " why, the texts asked for again and written beside a tool call and the replies cut as the run had them; kept holds"
+      " that state however the run ends, a return included; a kept of a run that never started, or no error, is refused"
+      " (#5729 achado 1 of GPT-6.1 Terra)",
+      (boomed[0], rec_err and (rec_err["ended"], rec_err["why"], rec_err["answer_sha256"], rec_err["no_answer"], rec_err["nudges"],
+                               [t["text"] for t in rec_err["asked"]], [t["text"] for t in rec_err["said"]], rec_err["cuts"],
+                               rec_err["attempts"], rec_err["request_sha256"] is not None, rec_err["not_counted"]),
+       full_kept.get("state"), made_refused(lambda: review.error_result({}, ERR)), made_refused(lambda: review.error_result(boomed_kept, "boom"))),
+      ({"raised": "ChildLeft"}, ("stopped", "the run ended with an error: ChildLeft: the child left", None,
+                                 "parada: the run ended with an error: ChildLeft: the child left", 1, ["sem forma"], ["Escrito ao lado."], 1,
+                                 3, True, ["cortada: 1 resposta com chamada de ferramenta terminou por tamanho",
+                                           "parada: the run ended with an error: ChildLeft: the child left", "fora do formato (bad)"]),
+       {"nudges": 0, "asked": [], "said": [], "cuts": 0}, "kept is what run_turns left of a run that started", "error is what run_turns raised"))
+capped = loop([said(FULL_DONE)], budget=1e-9)
+rec_capped = record_of(capped)
+check("a run the cost cap stopped before a call is recorded as cut by the cap, and stopped, with no request sent and so no"
+      " SHA-256 of it; a run that sent its request has it (#5729 achados 2 and 3 of GPT-6.1 Terra)",
+      (capped[0]["ended"], rec_capped["attempts"], rec_capped["request_sha256"], rec_capped["not_counted"][:1],
+       rec_capped["not_counted"][1].startswith("parada: "), rec_full["request_sha256"] == sha_of("the request"), rec_full["not_counted"]),
+      ("stopped", 0, None, ["cortada: a chamada seguinte não cabia no que restava do teto de custo"], True, True, []))
+seen_run = loop([said(calls=[READ_A], cost=None), said(FULL_DONE)])
+seen_run[5][1][0]["cost_seen"] = 25.0
+rec_seen = record_of(seen_run)
+seen_over = rec_seen["over_bound"]
+check("an attempt whose cost is not known but whose reply said a cost above its call's bound, which the spending counts,"
+      " is among those over their bound, said not to be known; a known one is said to be known (#5729 achado 1 of Gemini"
+      " 4 Neon)",
+      ([(o["attempt"], o["cost"], o.get("known"), fractions.Fraction(o["cost_exact"]) == 25) for o in seen_over], rec_seen["past_cap"],
+       [o.get("known") for o in rec_dear["over_bound"]], rec_unknown["over_bound"]),
+      ([(1, 25.0, False, True)], True, [True, True], []))
+blank = loop([said(calls=[READ_A]), said(FULL_DONE)])
+blank[0]["answer"] = " \n\t"
+rec_blank = record_of(blank)
+check("a blank answer is no answer: no SHA-256 of it, and the record says the answer came empty (#5729 achado 2 of Gemini"
+      " 4 Neon)", (rec_blank["answer_sha256"], rec_blank["no_answer"]), (None, "a resposta veio vazia"))
+def result_with(**change):
+    got = loop([said(FULL_DONE)])
+    return {**got[0], "run": got[5][0], **change}
+check("a result with an ending run_turns never gives, a stop with no reason or a reason with no stop, a count of answers"
+      " asked for again that is not a whole number from 0 up, or texts that are not texts, and messages or attempts that"
+      " are not what run_turns left, are refused, never left to raise another error (#5729 achado 3 of Gemini 4 Neon)",
+      [record_refused(result=result_with(**c)) for c in ({"ended": "bogus"}, {"ended": "stopped", "why": None}, {"why": "a reason"},
+                                                         {"nudges": "bad"}, {"nudges": -1}, {"nudges": True}, {"asked": [123]}, {"said": [123]})]
+      + [record_refused(messages=m) for m in ([123], "abc")] + [record_refused(attempts=a) for a in ([{}], "x")],
+      ["result is what run_turns returned"] * 8 + ["messages start with the request sent"] * 2 + ["attempts are as call_model records them"] * 2)
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

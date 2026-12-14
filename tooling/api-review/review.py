@@ -22,7 +22,8 @@ that check first and then the file's own, chosen by the file's name, a .ts file'
 text (RUN_ONE) (RA (e)); limit_notice gives the limit notice of a complete review or of a conference, read from
 docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns of one review, from its request to its
 answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)); and run_record
-reads what run_turns gave and left into the fields of the run's record (RA (c)). The run's comments for the PR and the
+reads what run_turns gave and left into the fields of the run's record, error_result giving the result of a run an
+error ended (RA (c)). The run's comments for the PR and the
 command line come in the next PRs, in this same file. README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
@@ -3625,6 +3626,7 @@ class RunCheck:
         self.turn, self.carried, self.tools = 0, 0, True
         self.noticed = False   # whether a body with the limit notice was given in this turn
         self.notice = None   # why the limit notice went: "cost" or "turns"; None before it
+        self.capped = False   # whether the cost cap stopped a call: the run is then cut by it (RA (c), #5729 achado 2 of GPT-6.1 Terra)
 
     def start_turn(self, carried, tools=True):
         """A new turn, with the reasoning it sends back that the body's bytes do not hold (carried, a count of tokens). After
@@ -3708,6 +3710,7 @@ class RunCheck:
         # the cap is a stop: a call whose worst cost does not fit what is left of it is never sent, nor is any call
         # when what was spent is not a finite number
         if not fits(spending, budget, bound):
+            self.capped = True
             raise Stopped(f"the call's worst cost, US${bound:.6f}, does not fit what is left of the cost cap of US${self.budget} (RA (c))")
         # nothing is kept of a body refused before this point, the notice included (#5620 A5)
         self.notice, self.noticed = notice, notice is not None
@@ -3841,7 +3844,9 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     (its finish_reason not in ENDS: content_filter, error) is neither an answer that ends the run on its own nor one
     asked for again, which would only be stopped the same way: it stops the run, its tool calls not answered (#5716 A2
     of GPT-6.1 Terra). Any other error leaves run_turns as it was raised, and the caller
-    that gave kept has the RunCheck there."""
+    that gave kept has the RunCheck there, and, in state, how many answers were asked for again, their texts, the texts
+    written beside a tool call and the replies with tool calls cut for length, as they were when the run ended, so
+    error_result gives the record of that run too (#5729 achado 1 of GPT-6.1 Terra)."""
     need(not messages and not attempts, "a run starts with no messages and no attempts")
     need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
     if conference: need(isinstance(first_line, str) and first_line != "", "a conference needs the first line it asks for")
@@ -3882,6 +3887,12 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     said = []   # the text of each reply that also called a tool, when not blank, in order (#5713 achado 2)
     cuts = 0   # the replies with tool calls that ended for length, none of whose calls was run (#5713 achado 1)
     stop_answer = ""   # the answer of a run that stops: the last reply asked for again, or one past its max_tokens (#5698 A2)
+
+    def keep_state():
+        """Puts in kept, when given, what the result says of how many answers were asked for again, their texts, the
+        texts written beside a tool call and the replies with tool calls cut for length, as they are now (#5729 achado 1
+        of GPT-6.1 Terra)."""
+        if kept is not None: kept["state"] = {"nudges": nudges, "asked": list(asked), "said": list(said), "cuts": cuts}
 
     def reply_of(r, content):
         """A reply as it goes into messages: content and, when the reply sent any, its reasoning blocks."""
@@ -3944,13 +3955,29 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         return {"answer": "" if isinstance(e, Refused) else stop_answer, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
                 "asked": list(asked), "said": list(said), "cuts": cuts, "notice": run.notice, "run": run}
     finally:
-        # the notice of a call that was recorded and then failed, whatever the error; an interruption that arrives
-        # while this puts it in does not leave it out: it is put in, and the interruption goes on
-        try: place()
+        # the notice of a call that was recorded and then failed, whatever the error, and the run's state in kept, for
+        # the record of a run an error ended (error_result); an interruption that arrives while this puts them in does
+        # not leave them out: they are put in, and the interruption goes on
+        try: place(); keep_state()
         except BaseException:
-            place(); raise
+            place(); keep_state(); raise
 
 RESULT_KEYS = {"answer", "ended", "why", "nudges", "asked", "said", "cuts", "notice", "run"}   # what run_turns returns
+ENDINGS = ("natural", "cost", "turns", "tokens", "stopped")   # how run_turns says a run ended
+
+
+def error_result(kept, error):
+    """The result of a run that run_turns left with an error (error, what it raised) instead of a result, as run_record
+    reads it: no answer, ended as stopped, why the error, and the run's RunCheck and state from kept, so that run gets
+    its record too, as RA (c) asks of every run (#5729 achado 1 of GPT-6.1 Terra). A kept with no RunCheck or no
+    state is of a run that never started, which sent nothing: refused."""
+    need(type(kept) is dict and isinstance(kept.get("run"), RunCheck) and type(kept.get("state")) is dict,
+         "kept is what run_turns left of a run that started")
+    need(isinstance(error, BaseException), "error is what run_turns raised")
+    state, run = kept["state"], kept["run"]
+    return {"answer": "", "ended": "stopped", "why": safe_text("the run ended with an error: " + told(error, 500)),
+            "nudges": state["nudges"], "asked": list(state["asked"]), "said": list(state["said"]), "cuts": state["cuts"],
+            "notice": run.notice, "run": run}
 with open(__file__, "rb") as _program:   # this file as it was when the module was loaded, for the record (RA (c))
     PROGRAM_SHA256 = hashlib.sha256(_program.read()).hexdigest()
 
@@ -3960,14 +3987,17 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     (messages, whose first message is the request sent) and the attempts (attempts), with the PR (pr), the head and the
     base reviewed (full IDs) and the model asked for (model). It holds the PR, head, base and model; the models and the
     providers that served the attempts, each once, in the order they first served (served, providers); the SHA-256 of
-    the request sent, of this program's file as it was when the module was loaded and of the answer (None when the run brought no answer, and no_answer then
-    says why); the id each attempt's call got in the API, in order, an attempt with none left out, and how many attempts
-    there were; what the run spent at the most (cost, a float never below it, and cost_exact, the exact number: each attempt at its cost when known, at its call's bound when not,
-    never at zero, as RunCheck counts it, but with no attempt checked against its max_tokens, so a run that Overran gets
+    the request sent (None when no call was sent: a call is sent only once its attempt is recorded; #5729 achado 3 of
+    GPT-6.1 Terra), of this program's file as it was when the module was loaded and of the answer (None when the run
+    brought no answer, a blank one included, and no_answer then says why; #5729 achado 2 of Gemini 4 Neon); the id each attempt's call got in the API, in order, an attempt with none left out, and how many attempts
+    there were; what the run spent at the most (cost, a float never below it, and cost_exact, the exact number: each
+    attempt at its cost when known and, when not, at the larger of its call's bound and the cost the reply itself said
+    (cost_seen), never at zero, as spent_exactly counts it (#5729 achado 4 of GPT-6.1 Terra), but with no attempt checked against its max_tokens, so a run that Overran gets
     its record too), whether every cost was known (cost_known), whether the spending passed the cost cap (past_cap), the
-    attempts whose known cost passed the most their call could cost (over_bound: each with its number, from 1, its id in
-    the API or None, its cost as the reply said it and the bound the run counted it against before sending it, and the
-    two exact numbers compared, as text, the cost as said_exactly reads it and the bound as exact_bound does, so the
+    attempts whose cost passed the most their call could cost, the known cost or, when it is not known, the cost the
+    reply said (over_bound: each with its number, from 1, its id in the API or None, its cost as the reply said it,
+    and whether that cost is known (spent_exactly counts a cost not known at the larger of the two; #5729 achado 1 of
+    Gemini 4 Neon), the bound the run counted it against before sending it, and the two exact numbers compared, as text, the cost as said_exactly reads it and the bound as exact_bound does, so the
     comparison can be made again from what is published; #5728 A2 of GPT-6.1 Terra) and the run's caps (budget,
     max_turns);
     how the run ended, why, why the limit notice went and how many answers were asked for again, with the text of each
@@ -3977,18 +4007,22 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     conference of this PR and head, first_line(pr, head), or full_check, by conference; #5728 A8 and A9 of Gemini 4
     Neon) and its verdict; and the
     reasons, read from the run alone, why the run does not count as a review or a conference (not_counted, in RA (c)'s
-    words): cut by a cap (the limit notice went, the answer ended for length, or a reply with tool calls ended for length,
-    so its calls were not run, #5713 A1), stopped, out of form, or, in a complete
+    words): cut by a cap (the limit notice went, the answer ended for length, a reply with tool calls ended for length,
+    so its calls were not run, #5713 A1, or the cost cap stopped the next call, #5729 achado 2 of GPT-6.1 Terra), stopped, out of form, or, in a complete
     review, the verdict CONFERIR. An empty list means none of these: whether a CHANGES left something the diff touches
     unchecked, or a conference left its Part B unfinished, is read in the reviewer's text, not here."""
     need(type(result) is dict and isinstance(result.get("run"), RunCheck) and RESULT_KEYS <= set(result)
          and isinstance(result["answer"], str) and isinstance(result["asked"], list) and isinstance(result["said"], list)
-         and type(result["cuts"]) is int and result["cuts"] >= 0,
-         "result is what run_turns returned")
+         and all(isinstance(t, str) for t in result["asked"] + result["said"])
+         and type(result["cuts"]) is int and result["cuts"] >= 0 and type(result["nudges"]) is int and result["nudges"] >= 0
+         and result["ended"] in ENDINGS
+         and (isinstance(result["why"], str) if result["ended"] == "stopped" else result["why"] is None),
+         "result is what run_turns returned")   # #5729 achado 3 of Gemini 4 Neon
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
-    need(messages and messages[0].get("role") == "user" and isinstance(messages[0].get("content"), str),
-         "messages start with the request sent")
+    need(type(messages) is list and messages and type(messages[0]) is dict and messages[0].get("role") == "user"
+         and isinstance(messages[0].get("content"), str), "messages start with the request sent")
+    need(type(attempts) is list and all(type(a) is dict and "cost" in a for a in attempts), "attempts are as call_model records them")
     need(type(conference) is bool, "conference is True or False")
     run, answer = result["run"], result["answer"]
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -4000,25 +4034,32 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     if conference: form, verdict = conf_check(answer, first_line(pr, head))[0], None
     else: form, verdict = full_check(answer)[:2]
     if conference and form != "bad": verdict = lines_of(answer)[-5][len("VEREDITO: "):]
+    over = []   # each attempt whose cost passed its call's bound: the known cost, or else the one the reply said (#5729 achado 1 of Gemini 4 Neon)
+    for n, (a, b) in enumerate(zip(attempts, run.bounds), 1):
+        cost, known = (a["cost"], True) if a["cost"] is not None else (a.get("cost_seen"), False)
+        if known or said_value(cost) is not None:
+            if said_exactly(cost) > exact_bound(b):
+                over.append({"attempt": n, "gen": a.get("gen") or None, "cost": cost, "known": known, "bound": b,
+                             "cost_exact": str(said_exactly(cost)), "bound_exact": str(exact_bound(b))})
     reasons = []
     if run.notice is not None: reasons.append(f"cortada: o aviso de limite foi mandado ({run.notice})")
     if result["ended"] == "tokens": reasons.append("cortada: a resposta terminou por tamanho")
     if result["cuts"] == 1: reasons.append("cortada: 1 resposta com chamada de ferramenta terminou por tamanho")
     if result["cuts"] > 1: reasons.append(f"cortada: {result['cuts']} respostas com chamada de ferramenta terminaram por tamanho")
+    if run.capped: reasons.append("cortada: a chamada seguinte não cabia no que restava do teto de custo")   # #5729 achado 2
     if result["ended"] == "stopped": reasons.append("parada: " + result["why"])
     if form != "ok": reasons.append(f"fora do formato ({form})")
     if verdict == "CONFERIR": reasons.append("diz que algo ficou sem conferir (CONFERIR)")
     return {"pr": pr, "head": head, "base": base, "model": model, "served": once("served"), "providers": once("provider"),
-            "request_sha256": sha(messages[0]["content"]), "program_sha256": PROGRAM_SHA256,
-            "answer_sha256": sha(answer) if answer else None,
-            "no_answer": None if answer else ("parada: " + result["why"] if result["ended"] == "stopped" else "a resposta veio vazia"),
+            # the request was sent only when a call has its attempt (#5729 achado 3 of GPT-6.1 Terra); an answer that
+            # is blank is no answer, as everywhere else (#5729 achado 2 of Gemini 4 Neon)
+            "request_sha256": sha(messages[0]["content"]) if attempts else None, "program_sha256": PROGRAM_SHA256,
+            "answer_sha256": sha(answer) if answer.strip() else None,
+            "no_answer": None if answer.strip() else ("parada: " + result["why"] if result["ended"] == "stopped" else "a resposta veio vazia"),
             "gens": [a["gen"] for a in attempts if a.get("gen")], "attempts": len(attempts),
             "cost": at_least(spending), "cost_exact": spending, "cost_known": all(a.get("cost") is not None for a in done),
             "past_cap": not fits(spending, said_exactly(run.budget)),
-            "over_bound": [{"attempt": n, "gen": a.get("gen") or None, "cost": a["cost"], "bound": b,
-                            "cost_exact": str(said_exactly(a["cost"])), "bound_exact": str(exact_bound(b))}
-                           for n, (a, b) in enumerate(zip(attempts, run.bounds), 1)
-                           if a.get("cost") is not None and said_exactly(a["cost"]) > exact_bound(b)],
+            "over_bound": over,
             "budget": run.budget, "max_turns": run.max_turns,
             "ended": result["ended"], "why": result["why"], "notice": run.notice, "nudges": result["nudges"],
             "asked": [{"text": t, "sha256": sha(t)} for t in result["asked"]],

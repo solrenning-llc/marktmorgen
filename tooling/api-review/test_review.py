@@ -7275,19 +7275,67 @@ boomed_kept, (_, boomed_attempts) = boomed[6], boomed[5]
 rec_err = None if made_refused(lambda: review.error_result(boomed_kept, ERR)) else review.run_record(
     review.error_result(boomed_kept, ERR), boomed[4], boomed_attempts, 5697, H40, B40, "m", False)
 full_kept = full_end[6]
-check("a run an error ended gets its record too, from what run_turns left in kept: no answer, stopped with the error as"
-      " why, the texts asked for again and written beside a tool call and the replies cut as the run had them; kept holds"
-      " that state however the run ends, a return included; a kept of a run that never started, or no error, is refused"
-      " (#5729 achado 1 of GPT-6.1 Terra)",
+check("a run an error ended gets its record too, from what run_turns left in kept: the answer a stop would have (the"
+      " last reply asked for again), stopped with the error as why, the texts asked for again and written beside a tool"
+      " call and the replies cut as the run had them; kept holds that state however the run ends, a return included; a"
+      " kept of a run that never started, or no error, is refused (#5729 achado 1 of GPT-6.1 Terra)",
       (boomed[0], rec_err and (rec_err["ended"], rec_err["why"], rec_err["answer_sha256"], rec_err["no_answer"], rec_err["nudges"],
                                [t["text"] for t in rec_err["asked"]], [t["text"] for t in rec_err["said"]], rec_err["cuts"],
                                rec_err["attempts"], rec_err["request_sha256"] is not None, rec_err["not_counted"]),
        full_kept.get("state"), made_refused(lambda: review.error_result({}, ERR)), made_refused(lambda: review.error_result(boomed_kept, "boom"))),
-      ({"raised": "ChildLeft"}, ("stopped", "the run ended with an error: ChildLeft: the child left", None,
-                                 "parada: the run ended with an error: ChildLeft: the child left", 1, ["sem forma"], ["Escrito ao lado."], 1,
+      ({"raised": "ChildLeft"}, ("stopped", "the run ended with an error: ChildLeft: the child left", sha_of("sem forma"),
+                                 None, 1, ["sem forma"], ["Escrito ao lado."], 1,
                                  3, True, ["cortada: 1 resposta com chamada de ferramenta terminou por tamanho",
                                            "parada: the run ended with an error: ChildLeft: the child left", "fora do formato (bad)"]),
-       {"nudges": 0, "asked": [], "said": [], "cuts": 0}, "kept is what run_turns left of a run that started", "error is what run_turns raised"))
+       {"nudges": 0, "asked": [], "said": [], "cuts": 0, "placed": 2, "stop_answer": ""}, "kept is what run_turns left of a run that started",
+       "error is what run_turns raised"))
+def loop_late(replies, at, error=ERR):
+    """loop, with the run's check raising error when it checks the attempts of turn at (from 1): after that turn's reply
+    came, before the run took it in (#5729 A1 of GPT-6.1 Terra, second look)."""
+    check_was = review.RunCheck.check
+    def check_late(self, attempts, *rest, **named):
+        if len(attempts) == at and not rest and not named: raise error   # the check after the turn, not the one before it
+        return check_was(self, attempts, *rest, **named)
+    review.RunCheck.check = check_late
+    try: return loop(replies)
+    finally: review.RunCheck.check = check_was
+def late_record(got):
+    """run_record of error_result for a run an error ended, or the error's text when either refuses."""
+    try: return review.run_record(review.error_result(got[6], ERR), got[4], got[5][1], 5697, H40, B40, "m", False)
+    except Exception as e: return told_error(e)
+def told_error(e): return f"{type(e).__name__}: {e}"
+late_text = loop_late([said(calls=[READ_A]), said("Achado escrito antes do erro.")], 2)
+late_cut = loop_late([said(calls=[READ_A]), said("Ao lado, cortado.", calls=[READ_A], finish="length")], 2)
+late_blank = loop_late([said("sem forma"), said(" \n", calls=[READ_A], finish="length")], 2)
+check("a reply that came before an error but that the run had not yet taken in is in the record as the reply that stops"
+      " a run as Overran is: its text, when not blank, is the answer, and it counts in cuts when it called a tool and ended"
+      " for length; a blank one leaves the answer a stop would have (#5729 A1 of GPT-6.1 Terra, second look)",
+      [(g[0], g[6].get("state", {}).get("placed"), r if isinstance(r, str) else (r["answer_sha256"], r["cuts"], r["asked"] and [t["text"] for t in r["asked"]], r["said"]))
+       for g, r in ((g, late_record(g)) for g in (late_text, late_cut, late_blank))],
+      [({"raised": "ChildLeft"}, 1, (sha_of("Achado escrito antes do erro."), 0, [], [])),
+       ({"raised": "ChildLeft"}, 1, (sha_of("Ao lado, cortado."), 1, [], [])),
+       ({"raised": "ChildLeft"}, 1, (sha_of("sem forma"), 1, ["sem forma"], []))])
+check("the state kept counts the reply with tool calls that ends the run for length, as the result does, and the one"
+      " that stops it as Overran, and has taken every reply in when the run ends, the one the provider stopped included,"
+      " whose text is the answer a stop has (#5729 N3 of GPT-6.1 Terra and N1 of Gemini 4 Neon)",
+      [(r[0]["cuts"], r[6]["state"]["cuts"], r[6]["state"].get("placed"), len(r[6]["replies"]), r[6]["state"].get("stop_answer"))
+       for r in (cut_final, cut_over, stopped_by["filtered out of form"])],
+      [(1, 1, 2, 2, ""), (1, 1, 1, 1, ""), (0, 0, 1, 1, FILTERED)])
+bad_states = [dict(boomed_kept, state=st) for st in (
+    {}, dict(boomed_kept["state"], nudges="bad"), dict(boomed_kept["state"], nudges=-1), dict(boomed_kept["state"], cuts=-1),
+    dict(boomed_kept["state"], asked=123), dict(boomed_kept["state"], asked=[123]), dict(boomed_kept["state"], said=[1]),
+    dict(boomed_kept["state"], placed=9), dict(boomed_kept["state"], placed="0"), dict(boomed_kept["state"], stop_answer=None),
+    dict(boomed_kept["state"], placed=-1))] + [dict(boomed_kept, replies=None), dict(boomed_kept, replies=[123] * 3)]
+check("error_result refuses a kept whose state or replies are not what run_turns leaves, never raising another error"
+      " (#5729 N2 of Gemini 4 Neon)",
+      [made_refused(lambda k=k: review.error_result(k, ERR)) for k in bad_states],
+      ["kept is what run_turns left of a run that started"] * 13)
+class Listed(list): pass
+listed = loop([said(calls=[READ_A]), said(FULL_DONE)])
+check("run_record takes the messages and the attempts in a subclass of list, as run_turns does (#5729 N2 of GPT-6.1"
+      " Terra)",
+      made_refused(lambda: review.run_record({**listed[0], "run": listed[5][0]}, Listed(listed[4]), Listed(listed[5][1]), 5697, H40, B40,
+                                             "m", False)), None)
 capped = loop([said(FULL_DONE)], budget=1e-9)
 rec_capped = record_of(capped)
 check("a run the cost cap stopped before a call is recorded as cut by the cap, and stopped, with no request sent and so no"

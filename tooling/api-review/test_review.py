@@ -11394,6 +11394,54 @@ check("TEST_REVIEW_SHARE names a share as index/total, unset is the whole suite,
       [share_of(None), share_of("1/2"), share_of("2/2"), share_of("3/3")]
       + [refused_share(s) is not None for s in ("", "0/2", "3/2", "1", "1/", "/2", "a/2", "1/2/3", "-1/2", " 1/2", "١/٢")],
       [None, (1, 2), (2, 2), (3, 3)] + [True] * 11)
+class Reads(io.BytesIO):
+    """An output whose reads are counted: the bytes read, in all."""
+    def __init__(self, data): super().__init__(data); self.read_bytes = 0
+    def read(self, n=-1):
+        got = super().read(n); self.read_bytes += len(got); return got
+def end_of(data, chars):
+    """output_end of data at chars, with the bytes it read."""
+    f = Reads(data); return review.output_end(f, chars), f.read_bytes
+check("the end of a test's output is its last characters, read from at most 4 bytes a character from its end, so a long"
+      " output costs no more to read than a short one; a character cut where the reading starts is left out whole, a"
+      " byte that is not UTF-8 is shown as U+FFFD, and a first line says how many bytes are not shown (RA (e))",
+      [end_of(b"short\n", 10), end_of(b"x" * 10_000_000 + b"END", 5), end_of(("\u00e9" * 30).encode(), 10),
+       end_of("a\u20ac".encode() * 10, 4), end_of(b"ab\xffcd", 10), end_of(b"\xff" * 50, 3), end_of(b"", 10),
+       end_of(("\u20ac" * 20).encode(), 10)],
+      [("short\n", 6), ("[the first 9999998 bytes of this output are not shown]\nxxEND", 20),
+       ("[the first 40 bytes of this output are not shown]\n" + "\u00e9" * 10, 40),
+       ("[the first 32 bytes of this output are not shown]\na\u20aca\u20ac", 16),
+       ("ab\ufffdcd", 5), ("[the first 47 bytes of this output are not shown]\n\ufffd\ufffd\ufffd", 12), ("", 0),
+       ("[the first 30 bytes of this output are not shown]\n" + "\u20ac" * 10, 40)])
+def fails_of(data): return review.fail_lines(io.BytesIO(data))
+check("the lines of a test's output that report a failure are FAIL or failing as a word, AssertionError and a Python"
+      " traceback's head anywhere, and \"not ok\" and a number, or a word ending in Error after blanks, at the start; a"
+      " passing line of tests/check.ts is not one, even when its name says failing; the last line counts with no line"
+      " feed after it (RA (e))",
+      fails_of(b"ok\n  ok    a check whose name says failing\nFAIL a\nnot ok 3 b\n   TypeError: c\nxFAILED d\n"
+               b"AssertionError [ERR]: e\nTraceback (most recent call last):\n3 failing\nnot ok x\nan Error here\n"
+               b"ok\tFAIL\nlast FAIL"),
+      (["FAIL a", "not ok 3 b", "   TypeError: c", "AssertionError [ERR]: e", "Traceback (most recent call last):",
+        "3 failing", "last FAIL"], 7))
+PIECE = review.OUTPUT_PIECE
+check("the failure lines are read from the whole output, a piece at a time: a FAIL across two pieces of a long line is"
+      " found, and one whose letter before it lay in the piece before is not taken as a word; the first 100 are shown,"
+      " each cut at 300 characters, and all are counted; a byte that is not UTF-8 is shown as U+FFFD (RA (e))",
+      [fails_of(b"x" * (PIECE - 2) + b" FAIL y\n"),
+       fails_of(b"a" * (PIECE - review.OUTPUT_OVERLAP) + b"FAIL " + b"b" * (review.OUTPUT_OVERLAP - 5) + b"c\n")[1],
+       fails_of(b"y" * (3 * PIECE) + b" FAIL")[1],
+       (lambda r: (len(r[0]), r[1], r[0][0], r[0][-1]) if r[0] else r)(
+           fails_of(b"".join(b"FAIL %d\n" % i for i in range(250)))),
+       (lambda r: (len(r[0][0]), r[0][0][:6]) if r[0] else r)(fails_of(b"FAIL " + b"z" * 5000)),
+       fails_of(b"FAIL \xff\n")],
+      [(["x" * 300], 1), 0, 1, (100, 250, "FAIL 0", "FAIL 99"), (300, "FAIL z"), (["FAIL \ufffd"], 1)])
+LONG_LINE = Reads(b"q" * (24 * PIECE) + b" FAIL")
+tracemalloc.start()
+long_fails = review.fail_lines(LONG_LINE)
+long_peak = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+check("a line of any length costs a few pieces of memory: one of 24 MiB is read whole, once, with less than 6 MiB at"
+      " the most (RA (e))", (long_fails[1], LONG_LINE.read_bytes, long_peak < 6 * PIECE), (1, 24 * PIECE + 5, True))
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)
 print(f"{heavy[1]} of the {heavy[0]} checks marked share() made in this run; their numbers add up to {heavy[2]}.")

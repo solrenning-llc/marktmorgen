@@ -30,7 +30,8 @@ comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) na
 reply. review_full makes one complete review, only reading the code, from the commits to the record and the comments,
 and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
 command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
-nothing. README.md lists what these parts guarantee and what they do not.
+nothing. output_end and fail_lines give what the model gets of a test's output: its end, and the lines that report a
+failure (RA (e)). README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import unicodedata
@@ -4920,6 +4921,74 @@ def test_steps(path, args=(), packages=None):
     if re.search(r"\.(mjs|js|cjs)$", path): return [first, ["node", path, *args]]
     if path.endswith(".py"): return [first, ["python3", path, *args]]
     raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
+
+
+# What the model gets of a test's output (RA (e)): its end, and the lines that report a failure, read from the whole
+# output, so a failure printed early is not lost when only the end of a long output is shown.
+OUTPUT_END_CHARS = 20_000         # the characters of the end of an output the model gets
+FAIL_LINES_MOST, FAIL_LINE_CHARS = 100, 300   # the failure lines shown, and the characters shown of each
+# A line reports a failure when it has, anywhere, FAIL or failing as a word, AssertionError (node's assert) or the head
+# of a Python traceback, or when it starts with "not ok" and a number (TAP) or, after blanks, with a word ending in
+# Error; a passing line of tests/check.ts ("  ok    <name>") does not, even when its name says "failing".
+FAIL_ANYWHERE = re.compile(rb"\bFAIL\b|AssertionError|Traceback \(most recent call last\)|\bfailing\b")
+FAIL_AT_START = re.compile(rb"not ok \d|\s*\w*Error\b")
+PASS_LINE = re.compile(rb"\s*ok\s")
+OUTPUT_PIECE = 1 << 20   # an output is read this many bytes at a time, and a line's start is read from this many
+OUTPUT_OVERLAP = 64      # bytes kept of the piece before, more than the longest text FAIL_ANYWHERE finds and one
+
+
+def output_end(f, chars=OUTPUT_END_CHARS):
+    """The end of a test's output, f, a binary file open for reading and seeking, as text: its last chars characters at
+    most, read from its last 4 * chars bytes at most (a character is 4 bytes at most), so a long output costs no more
+    to read than a short one. A character cut at the start of what is read is left out whole: its bytes are read as
+    one character each, and what is read then holds more than chars characters, so they are never among the last ones.
+    A byte that is not UTF-8 is shown as U+FFFD. When the output does not fit, a first line says how many of its bytes
+    are not shown."""
+    size = f.seek(0, 2)
+    start = max(0, size - 4 * chars)
+    f.seek(start)
+    data = f.read(size - start)
+    text = data.decode("utf-8", "surrogateescape")
+    if len(text) > chars:
+        start += len(text[:-chars].encode("utf-8", "surrogateescape"))
+        text = text[-chars:]
+    shown = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return (f"[the first {start} bytes of this output are not shown]\n" if start else "") + shown
+
+
+def fail_lines(f):
+    """The lines of a test's whole output, f, a binary file open for reading and seeking, that report a failure
+    (FAIL_ANYWHERE, FAIL_AT_START, not PASS_LINE): the first FAIL_LINES_MOST of them, each cut at FAIL_LINE_CHARS
+    characters (a byte that is not UTF-8 shown as U+FFFD), and how many there are in all. The output is read
+    OUTPUT_PIECE bytes at a time, and of each line only its start (OUTPUT_PIECE bytes) and the last OUTPUT_OVERLAP
+    bytes read are kept, so a line of any length costs a few pieces of memory: a text FAIL_ANYWHERE finds is found
+    across two pieces, and its word boundaries are read from the bytes around it. A line's start, read for
+    FAIL_AT_START and PASS_LINE, is its first OUTPUT_PIECE bytes. The last line counts also with no line feed after
+    it."""
+    found, count = [], 0
+    head, carry, hit, open_line = b"", b"", False, False
+    def finish():
+        nonlocal count
+        if (hit or FAIL_AT_START.match(head)) and not PASS_LINE.match(head):
+            count += 1
+            if len(found) < FAIL_LINES_MOST:
+                found.append(head[:4 * FAIL_LINE_CHARS].decode("utf-8", "replace")[:FAIL_LINE_CHARS])
+    f.seek(0)
+    while chunk := f.read(OUTPUT_PIECE):
+        at = 0
+        while at < len(chunk):
+            feed = chunk.find(b"\n", at)
+            piece = chunk[at:len(chunk) if feed < 0 else feed]
+            if len(head) < OUTPUT_PIECE: head += piece[:OUTPUT_PIECE - len(head)]
+            # a match that starts at the window's first byte, after a carry, lay whole in the window before
+            window = carry + piece
+            hit = hit or bool(FAIL_ANYWHERE.search(window, 1 if carry else 0))
+            carry, open_line = window[-OUTPUT_OVERLAP:], True
+            if feed < 0: break
+            finish()
+            head, carry, hit, open_line, at = b"", b"", False, False, feed + 1
+    if open_line: finish()
+    return found, count
 
 
 PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program

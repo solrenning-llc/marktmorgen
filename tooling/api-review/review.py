@@ -32,8 +32,9 @@ and publishes nothing, and recorded gives them for a run an interruption left in
 command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
 nothing. output_end and fail_lines give what the model gets of a test's output: its end, and the lines that report a
 failure (RA (e)); make_test_copy and put_files make the copy a test runs in, from the commit's objects, with the files
-the model writes and copies from the other copy and a record of each (RA (e)). README.md lists what these parts
-guarantee and what they do not.
+the model writes and copies from the other copy and a record of each; and RunGroup, folder_bytes and run_limited bound a
+test's run, its memory and processes in control groups of its own, its folder's disk and its time, and end every process
+it left (RA (e)). README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import unicodedata
@@ -5285,6 +5286,179 @@ def put_files(repo, dest, source, writes=(), copies=()):
         record.append({"path": path, "how": how, "replaced": replaced, "bytes": len(data),
                        "sha256": hashlib.sha256(data).hexdigest()})
     return record
+
+
+# The limits of one test run (RA (e)): its time, its memory and processes (in control groups of its own), and the disk
+# its folder takes (its copy and its output). With no control groups to bound it, no test runs.
+TEST_SECONDS = 600               # the run's time, after which it is ended
+TEST_MEMORY_BYTES = 4 << 30      # the memory of all its processes together, swap included
+TEST_PROCESSES = 512             # its processes and threads together
+TEST_DISK_BYTES = 2 << 30        # the files and folders under its folder, its copy and its output included
+ENTRY_BYTES = 4096               # what each of them counts for at least, so empty ones are bounded too (524,288 of them)
+CGROUP_ROOT = "/sys/fs/cgroup"
+TEST_GRACE = 15                  # the seconds a run may last after TEST_SECONDS, ending itself, before it is ended
+END_ROUNDS, END_PAUSE = 100, 0.05   # the rounds in which every process left in a run's groups is ended, and the pause
+
+
+class RunGroup:
+    """The control groups of one test run, made at once under root: with cgroup v2 (root has cgroup.controllers, and
+    memory and pids in its cgroup.subtree_control), one group with memory.max, memory.swap.max 0 and pids.max; with
+    cgroup v1, one group in root/memory, with memory.limit_in_bytes and, where the system has it,
+    memory.memsw.limit_in_bytes (memory and swap together), and one in root/pids, with pids.max. With neither, or when
+    a limit cannot be written, SystemExit, after removing what was made: no test runs without its limits; whatever else
+    stops the making (an interruption) is raised as it is once what was made is removed. join() puts the calling process
+    into them (in a child, before it starts its command); end() ends every process left in them and removes them,
+    end_processes() only ends them and remove() only removes them."""
+
+    def __init__(self, root=CGROUP_ROOT):
+        name = "api-review-run-" + os.urandom(8).hex()
+        def read(path):
+            try:
+                with open(path) as f: return f.read().split()
+            except FileNotFoundError: return None
+        enabled = read(os.path.join(root, "cgroup.subtree_control"))
+        if read(os.path.join(root, "cgroup.controllers")) is not None:
+            if not enabled or not {"memory", "pids"} <= set(enabled):
+                raise SystemExit(f"no test runs: {root} does not give memory and pids to its groups"
+                                 " (cgroup.subtree_control)")
+            self.v2, self.groups = True, [os.path.join(root, name)]
+            limits = [(self.groups[0], "memory.max", TEST_MEMORY_BYTES), (self.groups[0], "memory.swap.max", 0),
+                      (self.groups[0], "pids.max", TEST_PROCESSES)]
+        elif os.path.isdir(os.path.join(root, "memory")) and os.path.isdir(os.path.join(root, "pids")):
+            self.v2, self.groups = False, [os.path.join(root, "memory", name), os.path.join(root, "pids", name)]
+            limits = [(self.groups[0], "memory.limit_in_bytes", TEST_MEMORY_BYTES),
+                      (self.groups[1], "pids.max", TEST_PROCESSES)]
+            if os.path.exists(os.path.join(root, "memory", "memory.memsw.limit_in_bytes")):
+                limits.insert(1, (self.groups[0], "memory.memsw.limit_in_bytes", TEST_MEMORY_BYTES))
+        else:
+            raise SystemExit(f"no test runs: no control groups with memory and pids under {root}")
+        try:
+            for group in self.groups: os.mkdir(group, 0o755)
+            for group, limit, value in limits: self.write(group, limit, value)
+        except BaseException as e:
+            # Their names are random, so whatever has them is this call's, made or half made; and no process is in a
+            # group yet (join comes after), so they are only removed.
+            try: self.remove()
+            except SystemExit as left: raise SystemExit(f"no test runs: the run's limits could not be set; {left}") from e
+            if isinstance(e, OSError):
+                raise SystemExit(f"no test runs: the run's limits could not be set ({described(e)})") from None
+            raise
+
+    @staticmethod
+    def write(group, name, value):
+        """Writes value to the file name of group."""
+        with open(os.path.join(group, name), "w") as f: f.write(str(value))
+
+    def join(self):
+        """Puts the calling process into the run's groups."""
+        for group in self.groups: self.write(group, "cgroup.procs", os.getpid())
+
+    def left(self):
+        """The processes still in the run's groups; a group already removed has none."""
+        pids = set()
+        for group in self.groups:
+            try:
+                with open(os.path.join(group, "cgroup.procs")) as f: pids |= {int(x) for x in f.read().split()}
+            except FileNotFoundError: pass
+        return pids
+
+    def memory_killed(self):
+        """Whether the system ended a process of the run for its memory limit (oom_kill, in memory.events with cgroup v2
+        and in memory.oom_control with cgroup v1)."""
+        path = os.path.join(self.groups[0], "memory.events" if self.v2 else "memory.oom_control")
+        try:
+            with open(path) as f: fields = dict(line.split() for line in f if len(line.split()) == 2)
+        except FileNotFoundError: return False
+        return int(fields.get("oom_kill", 0)) > 0
+
+    def end(self):
+        """Ends every process left in the run's groups and removes them."""
+        self.end_processes(); self.remove()
+
+    def end_processes(self):
+        """Ends every process left in the run's groups: no process can start one more (pids.max 0), and each is sent
+        SIGKILL, in rounds until none is left (END_ROUNDS at most, END_PAUSE apart), by the kernel itself where it can
+        (cgroup.kill, with cgroup v2). A process that is still there after the last round is an error that says so: never
+        a run whose processes may still be going."""
+        for _ in range(END_ROUNDS):
+            pids = self.left()
+            if not pids: return
+            self.write(self.groups[-1], "pids.max", 0)
+            if self.v2 and os.path.exists(os.path.join(self.groups[0], "cgroup.kill")):
+                self.write(self.groups[0], "cgroup.kill", 1)
+            else:
+                for pid in pids: self.kill(pid)
+            time.sleep(END_PAUSE)
+        pids = self.left()
+        if pids: raise SystemExit(f"processes of a test run could not be ended: {sorted(pids)[:20]}")
+
+    def kill(self, pid):
+        """Sends SIGKILL to pid, a process of the run's groups. The process is held (pidfd) before its number is looked
+        for in the groups again, so a number that another process has taken since is never sent it; nor is 0, which the
+        kernel lists for a process this one cannot see, and which would be this process's own group."""
+        if not pid: return
+        try: held = os.pidfd_open(pid)
+        except ProcessLookupError: return
+        try:
+            if pid in self.left(): signal.pidfd_send_signal(held, signal.SIGKILL)
+        except ProcessLookupError: pass
+        finally: os.close(held)
+
+    def remove(self):
+        """Removes the run's groups, once no process is left in them; a group that cannot be removed is an error that
+        says so."""
+        for group in self.groups:
+            for _ in range(END_ROUNDS):
+                try: os.rmdir(group); break
+                except FileNotFoundError: break
+                except OSError: time.sleep(END_PAUSE)
+            else: raise SystemExit(f"a test run's control group could not be removed: {group}")
+
+
+def folder_bytes(path, most):
+    """The disk space the files and folders under path take (st_blocks, and ENTRY_BYTES at least for each), counted until
+    it passes most. A link counts as itself and is not followed; a file or folder that goes away while it is counted, or
+    is no longer a folder, counts no further; and what cannot be counted for any other reason (a path too long) counts
+    as more than most, so it is never taken for no space. A file removed while a process still has it open is not
+    counted: only the run's time bounds it."""
+    total, todo = 0, [path]
+    try:
+        while todo and total <= most:
+            try:
+                with os.scandir(todo.pop()) as entries:
+                    for e in entries:
+                        try: size, folder = e.stat(follow_symlinks=False).st_blocks * 512, e.is_dir(follow_symlinks=False)
+                        except FileNotFoundError: continue
+                        total += max(size, ENTRY_BYTES)
+                        if folder: todo.append(e.path)
+                        if total > most: break
+            except (FileNotFoundError, NotADirectoryError): pass
+    except OSError: return most + 1
+    return total
+
+
+def run_limited(command, cwd, folder, out, err, group, seconds=TEST_SECONDS, poll=1.0):
+    """Runs command (a list of arguments) with cwd as its working directory, its output written to out and err (open
+    files), inside group (a RunGroup, joined before the command starts, so every process it starts is in it), and
+    watches folder every poll seconds: when what is under it takes more than TEST_DISK_BYTES (folder_bytes), or the run
+    lasts more than seconds and TEST_GRACE more (the command is meant to end itself at seconds), every process of the
+    run is ended. Every process left in group is also ended when the command ends, and whatever stops this call (an
+    interruption), so nothing it started goes on; the caller removes group after. Returns (exit code, the limit passed:
+    "disk", "time", "memory" or None)."""
+    start, limit, proc = time.monotonic(), None, None
+    try:
+        proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, preexec_fn=group.join)
+        while proc.poll() is None:
+            try: proc.wait(poll)
+            except subprocess.TimeoutExpired: pass
+            if proc.poll() is not None: break
+            if folder_bytes(folder, TEST_DISK_BYTES) > TEST_DISK_BYTES: limit = "disk"
+            elif time.monotonic() - start > seconds + TEST_GRACE: limit = "time"
+            if limit: group.end_processes(); proc.wait()
+    finally:
+        group.end_processes()
+        if proc: proc.wait()
+    return proc.returncode, limit or ("memory" if group.memory_killed() else None)
 
 
 PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program

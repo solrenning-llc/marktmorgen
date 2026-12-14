@@ -21,9 +21,9 @@ command that checks the links of the copy a test is to run in, and test_steps th
 that check first and then the file's own, chosen by the file's name, a .ts file's by a launcher that node reads as
 text (RUN_ONE) (RA (e)); limit_notice gives the limit notice of a complete review or of a conference, read from
 docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns of one review, from its request to its
-answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)). The record of a
-run and the command line come in the next PRs, in this same file. README.md lists what these parts guarantee and what
-they do not.
+answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)); and run_record
+reads what run_turns gave and left into the fields of the run's record (RA (c)). The run's comments for the PR and the
+command line come in the next PRs, in this same file. README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -3949,6 +3949,81 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         try: place()
         except BaseException:
             place(); raise
+
+RESULT_KEYS = {"answer", "ended", "why", "nudges", "asked", "said", "cuts", "notice", "run"}   # what run_turns returns
+with open(__file__, "rb") as _program:   # this file as it was when the module was loaded, for the record (RA (c))
+    PROGRAM_SHA256 = hashlib.sha256(_program.read()).hexdigest()
+
+
+def run_record(result, messages, attempts, pr, head, base, model, conference):
+    """The record of one run (RA (c)), as a dict, read from what run_turns gave and left: its result, the conversation
+    (messages, whose first message is the request sent) and the attempts (attempts), with the PR (pr), the head and the
+    base reviewed (full IDs) and the model asked for (model). It holds the PR, head, base and model; the models and the
+    providers that served the attempts, each once, in the order they first served (served, providers); the SHA-256 of
+    the request sent, of this program's file as it was when the module was loaded and of the answer (None when the run brought no answer, and no_answer then
+    says why); the id each attempt's call got in the API, in order, an attempt with none left out, and how many attempts
+    there were; what the run spent at the most (cost, a float never below it, and cost_exact, the exact number: each attempt at its cost when known, at its call's bound when not,
+    never at zero, as RunCheck counts it, but with no attempt checked against its max_tokens, so a run that Overran gets
+    its record too), whether every cost was known (cost_known), whether the spending passed the cost cap (past_cap), the
+    attempts whose known cost passed the most their call could cost (over_bound: each with its number, from 1, its id in
+    the API or None, its cost as the reply said it and the bound the run counted it against before sending it, and the
+    two exact numbers compared, as text, the cost as said_exactly reads it and the bound as exact_bound does, so the
+    comparison can be made again from what is published; #5728 A2 of GPT-6.1 Terra) and the run's caps (budget,
+    max_turns);
+    how the run ended, why, why the limit notice went and how many answers were asked for again, with the text of each
+    and its SHA-256 (asked), the text of each reply that also called a tool, with its SHA-256 (said, #5713 A2), and how
+    many replies with tool calls ended for length (cuts, as run_turns counts them, #5713 A1 and A6);
+    whether it is a conference (True or False), the form of the answer (conf_check, with the first line DC (g) asks of a
+    conference of this PR and head, first_line(pr, head), or full_check, by conference; #5728 A8 and A9 of Gemini 4
+    Neon) and its verdict; and the
+    reasons, read from the run alone, why the run does not count as a review or a conference (not_counted, in RA (c)'s
+    words): cut by a cap (the limit notice went, the answer ended for length, or a reply with tool calls ended for length,
+    so its calls were not run, #5713 A1), stopped, out of form, or, in a complete
+    review, the verdict CONFERIR. An empty list means none of these: whether a CHANGES left something the diff touches
+    unchecked, or a conference left its Part B unfinished, is read in the reviewer's text, not here."""
+    need(type(result) is dict and isinstance(result.get("run"), RunCheck) and RESULT_KEYS <= set(result)
+         and isinstance(result["answer"], str) and isinstance(result["asked"], list) and isinstance(result["said"], list)
+         and type(result["cuts"]) is int and result["cuts"] >= 0,
+         "result is what run_turns returned")
+    need_ids(head, base, pr=pr)
+    need(isinstance(model, str) and model, "model is the model asked for")
+    need(messages and messages[0].get("role") == "user" and isinstance(messages[0].get("content"), str),
+         "messages start with the request sent")
+    need(type(conference) is bool, "conference is True or False")
+    run, answer = result["run"], result["answer"]
+    sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
+    given = len(run.bounds)
+    need(len(attempts) in (given, given - 1), f"{len(attempts)} attempts and {given} bounds")
+    done = list(attempts) + [{"cost": None}] * (given - len(attempts))
+    spending = spent_exactly(done, run.bounds)
+    once = lambda key: list(dict.fromkeys(a.get(key) for a in attempts if a.get(key)))
+    if conference: form, verdict = conf_check(answer, first_line(pr, head))[0], None
+    else: form, verdict = full_check(answer)[:2]
+    if conference and form != "bad": verdict = lines_of(answer)[-5][len("VEREDITO: "):]
+    reasons = []
+    if run.notice is not None: reasons.append(f"cortada: o aviso de limite foi mandado ({run.notice})")
+    if result["ended"] == "tokens": reasons.append("cortada: a resposta terminou por tamanho")
+    if result["cuts"] == 1: reasons.append("cortada: 1 resposta com chamada de ferramenta terminou por tamanho")
+    if result["cuts"] > 1: reasons.append(f"cortada: {result['cuts']} respostas com chamada de ferramenta terminaram por tamanho")
+    if result["ended"] == "stopped": reasons.append("parada: " + result["why"])
+    if form != "ok": reasons.append(f"fora do formato ({form})")
+    if verdict == "CONFERIR": reasons.append("diz que algo ficou sem conferir (CONFERIR)")
+    return {"pr": pr, "head": head, "base": base, "model": model, "served": once("served"), "providers": once("provider"),
+            "request_sha256": sha(messages[0]["content"]), "program_sha256": PROGRAM_SHA256,
+            "answer_sha256": sha(answer) if answer else None,
+            "no_answer": None if answer else ("parada: " + result["why"] if result["ended"] == "stopped" else "a resposta veio vazia"),
+            "gens": [a["gen"] for a in attempts if a.get("gen")], "attempts": len(attempts),
+            "cost": at_least(spending), "cost_exact": spending, "cost_known": all(a.get("cost") is not None for a in done),
+            "past_cap": not fits(spending, said_exactly(run.budget)),
+            "over_bound": [{"attempt": n, "gen": a.get("gen") or None, "cost": a["cost"], "bound": b,
+                            "cost_exact": str(said_exactly(a["cost"])), "bound_exact": str(exact_bound(b))}
+                           for n, (a, b) in enumerate(zip(attempts, run.bounds), 1)
+                           if a.get("cost") is not None and said_exactly(a["cost"]) > exact_bound(b)],
+            "budget": run.budget, "max_turns": run.max_turns,
+            "ended": result["ended"], "why": result["why"], "notice": run.notice, "nudges": result["nudges"],
+            "asked": [{"text": t, "sha256": sha(t)} for t in result["asked"]],
+            "said": [{"text": t, "sha256": sha(t)} for t in result["said"]], "cuts": result["cuts"],
+            "conference": conference, "form": form, "verdict": verdict, "not_counted": reasons}
 
 
 # The check of a copy's links: the first command of a test run (RA (e)). With the copy as the working directory, it

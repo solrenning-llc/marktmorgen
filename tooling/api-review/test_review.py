@@ -7113,6 +7113,155 @@ for name, (script, turns, end, window) in CUT_RUNS.items():
            sorted({got[1] for _, got in after} - {"interrupted"}), any(got[3] for _, got in after),
            whole[2]["line"] > 40, whole[2]["stage"] >= 3, whole[2]["write"] >= 2),
           ([], end, False, [], [], window, True, True, True))
+# 9. The record of a run (RA (c)): what run_turns gave and left, read into the record's fields.
+import fractions, hashlib, math
+def sha_of(text): return hashlib.sha256(text.encode("utf-8")).hexdigest()
+with open(review.__file__, "rb") as f: PROGRAM_SHA = hashlib.sha256(f.read()).hexdigest()
+def record_of(got, conference=False, fill=True):
+    """run_record of a run made by loop, with each attempt given an id, the model that served it and its provider."""
+    run, attempts = got[5]
+    if fill:
+        for i, a in enumerate(attempts, 1): a.update(gen=f"gen-{i}", served="m-served", provider="P" if i == 1 else "Q")
+    return review.run_record({**got[0], "run": run}, got[4], attempts, 5697, H40, B40, "m", conference)
+CONF_FIRST_R = review.first_line(5697, H40)
+CONF_DONE_R = CONF_DONE.replace(CONF_FIRST, CONF_FIRST_R)
+rec_full = record_of(loop([said(calls=[READ_A]), said(FULL_DONE)]))
+check("the record of a complete review that ended on its own holds the PR, head, base and model, the models and"
+      " providers that served, each once, the SHA-256 of the request sent, of the program and of the answer, the id of"
+      " each call in order, what it spent, its caps, how it ended, the form and verdict of the answer, and no reason it"
+      " does not count",
+      ({k: v for k, v in rec_full.items() if k not in ("cost", "cost_exact")}, 0.002 <= rec_full["cost"] < 0.0021, rec_full["cost_exact"]),
+      ({"pr": 5697, "head": H40, "base": B40, "model": "m", "served": ["m-served"], "providers": ["P", "Q"],
+        "request_sha256": sha_of("the request"), "program_sha256": PROGRAM_SHA, "answer_sha256": sha_of(FULL_DONE),
+        "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False,
+        "over_bound": [], "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
+        "cuts": 0, "conference": False, "form": "ok", "verdict": "READY", "not_counted": []}, True, fractions.Fraction(2, 1000)))
+HALF_R = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"
+records = {
+    "cut by the turn cap, out of form": (loop([said(calls=[READ_A]), said("answer with no form")], max_turns=2), {}),
+    "ended for length": (loop([said("half an answer", finish="length")]), {}),
+    "one reply with tool calls cut for length": (loop([said(calls=[READ_A], finish="length"), said(FULL_DONE)]), {}),
+    "two replies with tool calls cut for length": (loop([said(calls=[READ_A], finish="length")] * 2 + [said(FULL_DONE)]), {}),
+    "the final reply cut for length, calling a tool": (loop([said(calls=[READ_A]), said("half", calls=[READ_A], finish="length")], max_turns=1), {}),
+    "stopped after a reply asked for again": (loop([said(HALF_R), said(stop="the cap")]), {}),
+    "stopped before any call": (loop([said(FULL_DONE)], budget=1e-9), {}),
+    "CONFERIR": (loop([said("Revisão.\n" + IR + "VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 1")]), {}),
+    "with no items": (loop([said(SENTENCE_CLOSING)] * 3), {}),
+    "a conference in form": (loop([said(CONF_DONE_R)], conference=True, first_line=CONF_FIRST_R), {"conference": True}),
+    "a conference incoherent": (loop([said(CONF_DONE_R.replace("NOVOS: 0", "NOVOS: 1"))] * 3, conference=True, first_line=CONF_FIRST_R),
+                                {"conference": True}),
+}
+got_records = {name: record_of(run, **how) for name, (run, how) in records.items()}
+check("the record says why a run does not count, read from the run alone: cut by the limit notice, by an answer that"
+      " ended for length or by replies with tool calls that ended for length, as many as run_turns counted, whose calls"
+      " were not run (#5713 A1 and A6), stopped (with why), out of form (no items 1 to 4 included), or with the verdict CONFERIR; a"
+      " conference is read by its"
+      " own form and its verdict is its first closing line (RA (c))",
+      {name: (r["ended"], r["form"], r["verdict"], r["not_counted"]) for name, r in got_records.items()},
+      {"cut by the turn cap, out of form": ("turns", "bad", None, ["cortada: o aviso de limite foi mandado (turns)", "fora do formato (bad)"]),
+       "ended for length": ("tokens", "bad", None, ["cortada: a resposta terminou por tamanho", "fora do formato (bad)"]),
+       "one reply with tool calls cut for length": ("natural", "ok", "READY", ["cortada: 1 resposta com chamada de ferramenta terminou por tamanho"]),
+       "two replies with tool calls cut for length": ("natural", "ok", "READY", ["cortada: 2 respostas com chamada de ferramenta terminaram por tamanho"]),
+       "the final reply cut for length, calling a tool": ("tokens", "bad", None, ["cortada: o aviso de limite foi mandado (turns)",
+           "cortada: a resposta terminou por tamanho", "cortada: 1 resposta com chamada de ferramenta terminou por tamanho", "fora do formato (bad)"]),
+       "stopped after a reply asked for again": ("stopped", "bad", None, ["parada: Stopped: the cap", "fora do formato (bad)"]),
+       "stopped before any call": ("stopped", "bad", None, [got_records["stopped before any call"]["no_answer"], "fora do formato (bad)"]),
+       "CONFERIR": ("natural", "ok", "CONFERIR", ["diz que algo ficou sem conferir (CONFERIR)"]),
+       "with no items": ("natural", "items", "CHANGES", ["fora do formato (items)"]),
+       "a conference in form": ("natural", "ok", "READY", []),
+       "a conference incoherent": ("natural", "incoherent", "READY", ["fora do formato (incoherent)"])})
+stopped_after = got_records["stopped after a reply asked for again"]
+none_sent = got_records["stopped before any call"]
+check("a run stopped after a reply asked for again has that text as its answer, with its SHA-256, and each reply asked"
+      " for again in the record, with its SHA-256; a run stopped before any call has no answer, says why, and spent"
+      " nothing, with no attempt and no id (#5697 A2)",
+      (stopped_after["answer_sha256"], stopped_after["no_answer"], stopped_after["asked"],
+       none_sent["answer_sha256"], none_sent["no_answer"].startswith("parada: ") and "does not fit" in none_sent["no_answer"],
+       none_sent["attempts"], none_sent["gens"], none_sent["cost"], none_sent["served"]),
+      (sha_of(HALF_R), None, [{"text": HALF_R, "sha256": sha_of(HALF_R)}], None, True, 0, [], 0, []))
+unknown = loop([said(calls=[READ_A], cost=None), said(FULL_DONE)])
+rec_unknown = record_of(unknown)
+dear_run = loop([said(calls=[READ_A], cost=18.0), said(FULL_DONE, cost=5.0)], budget=20.0)
+rec_dear = record_of(dear_run)
+check("a cost not known is counted at its call's bound, never at zero, and the record says not every cost was known;"
+      " a reply whose cost takes the spending past the cost cap is recorded as past it, and the run as cut by the notice",
+      (rec_unknown["cost_known"], rec_unknown["cost"] == review.spent(unknown[5][1], unknown[5][0].bounds), rec_unknown["cost"] > 0.001,
+       rec_dear["past_cap"], rec_dear["cost"] >= 23.0, rec_dear["notice"], rec_dear["not_counted"][:1]),
+      (False, True, True, True, True, "cost", ["cortada: o aviso de limite foi mandado (cost)"]))
+over = loop([said(FULL_DONE, output=101)])
+rec_over = record_of(over)
+check("a run stopped as Overran gets its record too, with its attempt counted at its cost, the reply's text as its answer"
+      " and the reason it stopped among those it did not count (#5698 A2 of GPT-6.1 Terra)",
+      (rec_over["ended"], rec_over["no_answer"], rec_over["answer_sha256"] == hashlib.sha256(FULL_DONE.encode()).hexdigest(),
+       any(r.startswith("parada: ") and "Overran" in r for r in rec_over["not_counted"]), rec_over["attempts"], 0.001 <= rec_over["cost"] < 0.0011),
+      ("stopped", None, True, True, 1, True))
+gapped = loop([said(calls=[READ_A]), said(FULL_DONE)])
+for a, g in zip(gapped[5][1], (None, "gen-b")): a.update(gen=g, served=None, provider=None)
+rec_gapped = record_of(gapped, fill=False)
+check("an attempt with no id, model or provider is left out of those lists, and still counted among the attempts",
+      (rec_gapped["gens"], rec_gapped["served"], rec_gapped["providers"], rec_gapped["attempts"]), (["gen-b"], [], [], 2))
+def record_refused(**change):
+    got = loop([said(FULL_DONE)])
+    run, attempts = got[5]
+    args = dict(result={**got[0], "run": run}, messages=got[4], attempts=attempts, pr=5697, head=H40, base=B40, model="m",
+                conference=False)
+    args.update(change)
+    try: review.run_record(**args); return None
+    except review.RequestError as e: return str(e)
+check("a record of what is not a run's result, of a head or base that is not a full ID, of no PR, of no model, of no"
+      " request, of attempts that do not match the run's bounds, or that is not said to be a conference or not (True or"
+      " False; #5728 A9 of Gemini 4 Neon) is refused; so is a result whose cuts is not a whole number from 0 up, or has no cuts",
+      [record_refused(result={"answer": ""}) is not None and record_refused(result={**loop([said(FULL_DONE)])[0], "run": None}) is not None, record_refused(head="abc") is not None, record_refused(pr=0) is not None,
+       record_refused(model="") is not None, record_refused(messages=[]) is not None, record_refused(attempts=[{"cost": 0.001}] * 3) is not None,
+       [record_refused(conference=c) for c in (None, 0, 1, "yes")] == ["conference is True or False"] * 4,
+       [record_refused(result={**loop([said(FULL_DONE)])[0], "run": loop([said(FULL_DONE)])[5][0], "cuts": c}) is not None for c in (True, -1, 1.0, None)],
+       record_refused(result={k: v for k, v in {**loop([said(FULL_DONE)])[0], "run": loop([said(FULL_DONE)])[5][0]}.items() if k != "cuts"}) is not None],
+      [True] * 7 + [[True] * 4, True])
+conf_other = {name: record_of(loop([said(text)] * 3, conference=True, first_line=CONF_FIRST_R), conference=True)
+              for name, text in (("another PR", CONF_DONE), ("a blank first line", "\n" + CONF_DONE_R.split("\n", 1)[1]))}
+check("a conference is read against the first line DC (g) asks of a conference of the record's own PR and head, so one"
+      " whose first line names another PR, or is blank, is out of form and does not count (#5728 A8 of Gemini 4 Neon)",
+      {name: (r["form"], r["not_counted"]) for name, r in conf_other.items()},
+      {name: ("first-line", ["fora do formato (first-line)"]) for name in conf_other})
+BESIDE_R = "1. Veredito: CHANGES\n2. A1: written beside a tool call.\nVEREDITO: CHANGES"
+beside_rec = record_of(loop([said(BESIDE_R, calls=[READ_A]), said("Vou ler mais.", calls=[READ_A]), said(FULL_DONE)]))
+check("each text written beside a tool call is in the record, in order, with its SHA-256 (#5713 A2 of GPT-6.1 Terra)",
+      beside_rec["said"], [{"text": BESIDE_R, "sha256": sha_of(BESIDE_R)}, {"text": "Vou ler mais.", "sha256": sha_of("Vou ler mais.")}])
+two_cut = got_records["two replies with tool calls cut for length"]
+check("the record of a run counts the replies with tool calls cut for length, and says it does not count for them"
+      " (#5713 A1 and A6)",
+      (two_cut["cuts"], rec_full["cuts"], "cortada: 2 respostas com chamada de ferramenta terminaram por tamanho" in two_cut["not_counted"]),
+      (2, 0, True))
+three = record_of(loop([said(calls=[READ_A]), said(calls=[READ_A]), said(FULL_DONE)]))
+check("a model or a provider that served more than one attempt is listed once, in the order it first served",
+      (three["served"], three["providers"], three["attempts"]), (["m-served"], ["P", "Q"], 3))
+short_run = loop([said(FULL_DONE)])
+short_check, short_attempts = short_run[5]
+short_rec = review.run_record({**short_run[0], "run": short_check}, short_run[4], [], 5697, H40, B40, "m", False)
+check("an attempt the run bounded but never recorded (an interruption between the two) is not counted among the"
+      " attempts, and its call is counted in the cost at its bound, as a cost not known, never at zero",
+      (short_rec["attempts"], short_rec["gens"], short_rec["cost_known"],
+       short_rec["cost_exact"] == review.spent_exactly([{"cost": None}], short_check.bounds), short_rec["cost"] > 0),
+      (0, [], False, True, True))
+dear_over = rec_dear.get("over_bound") or []
+def exact_of(o, key):
+    """The exact number an over_bound entry gives as text, or None when it gives none or not one."""
+    try: return fractions.Fraction(o[key])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError): return None
+check("the record names each attempt whose known cost passed the most its call could cost, with its number, its id in"
+      " the API, its cost as said and the bound the run counted it against before sending it (#5728 A2 of GPT-6.1 Terra)",
+      ([(o.get("attempt"), o.get("cost")) if isinstance(o, dict) else o for o in dear_over],
+       [o.get("gen") for o in dear_over if isinstance(o, dict)] == rec_dear["gens"] and len(rec_dear["gens"]) == 2,
+       [o.get("bound") for o in dear_over if isinstance(o, dict)] == dear_run[5][0].bounds,
+       [b < c for b, c in zip(dear_run[5][0].bounds, (18.0, 5.0))], rec_full.get("over_bound"), rec_unknown.get("over_bound")),
+      ([(1, 18.0), (2, 5.0)], True, True, [True, True], [], []))
+check("each attempt over its bound also gives, as text, the two exact numbers the run compared, the cost as said_exactly"
+      " reads it and the bound as exact_bound does, so the comparison can be made again from them alone, the cost above"
+      " the bound (#5728 A2 of GPT-6.1 Terra, second look)",
+      [(exact_of(o, "cost_exact") == review.said_exactly(o["cost"]), exact_of(o, "bound_exact") == fractions.Fraction(o["bound"]),
+        exact_of(o, "cost_exact") is not None and exact_of(o, "bound_exact") is not None
+        and exact_of(o, "cost_exact") > exact_of(o, "bound_exact")) for o in dear_over],
+      [(True, True, True)] * 2)
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

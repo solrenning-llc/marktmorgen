@@ -16,7 +16,8 @@
  * from what run_turns gave and left (run_record), also of a run that run_turns left before it made its point of
  * check (unstarted_result), with the run's comments for the PR (record_comments); one complete
  * review, from the commits to its record and comments (review_full); and the command line, which writes them to
- * stdout as one JSON text (main and run_json). The program's tests run them on throwaway git repositories and folders,
+ * stdout as one JSON text (main and run_json); and what the model gets of a test's output, its end and the lines that
+ * report a failure (output_end and fail_lines). The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
 import { createHash } from "node:crypto";
@@ -41,6 +42,6 @@ part("the program's own tests, share 1 of 2");
 // TEST_SHARD, which deals the sorted files out in turn, puts them in two different jobs.
 const files = readdirSync("tests").filter((f) => f.endsWith(".test.ts")).sort();
 is("the two shares' files sort next to each other", files.indexOf("api-review-tool.test.ts") - files.indexOf("api-review-tool-2.test.ts"), 1);
-runShare(1, 858);
+runShare(1, 862);
 
 done();

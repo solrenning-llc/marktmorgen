@@ -4098,6 +4098,29 @@ check("a reply that brings reasoning, as a block or as text, and says it used no
        review.known_cost(reply_of(one_token(None, 0.0011), reasoning=BLOCK), DEAR_THINKING),
        spent_or_error([{"cost": review.known_cost(reply_of(one_token(0, 0.0002), reasoning=BLOCK), DEAR_THINKING)}], [0.1])],
       [None, None, 0.0002, 0.0011, None, None, 0.1])
+def said_before(said, cost=0.00011):
+    """known_cost at PROBE_PRICE of a reply with text whose last usage says 1,000 input tokens and 3 output tokens, 1 of
+    them reasoning, with what its earlier events said (said_counts) when said is given."""
+    usage = counted(completion_tokens=3, completion_tokens_details=thought(1), cost=cost)
+    return review.known_cost(reply_of(usage, text="review", **({} if said is None else {"said": said})), PROBE_PRICE)
+PROBE_PRICE = {"input": 1e-7, "cached": 1e-8, "output": 1e-6}
+def probed():
+    """The attempt's cost and what was said of the reply of #5717's probe, read as a stream: an earlier event says 90 output
+    tokens, 88 of them reasoning, and the last usage 3, 1 of them reasoning, at a cost of $0.00011."""
+    first = {"id": "g", "usage": {"completion_tokens": 90, "completion_tokens_details": thought(88)},
+             "choices": [{"delta": {"content": "review", "reasoning_details": BLOCK}}]}
+    last = {"id": "g", "usage": counted(completion_tokens=3, completion_tokens_details=thought(1), cost=0.00011),
+            "choices": [{"delta": {}, "finish_reason": "stop"}]}
+    r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(x) + "\n\n" for x in (first, last)) + "data: [DONE]\n\n").encode()))
+    return review.attempt_of(r, None, PROBE_PRICE)["cost"], r["said"]
+check("a reply whose earlier event said more output tokens, or more reasoning tokens, than its last usage has an unknown"
+      " cost, so the run counts it at the most its call could have cost: the floor of the last usage could be below what"
+      " it was billed for; as many as the last usage, or no earlier count, and the cost holds as before; read as a stream,"
+      " the reply of the probe of #5717 (90 output tokens said first, 3 last) has an unknown cost (#5717, N2 of GPT-6.1"
+      " Terra in #5716)",
+      [said_before({"output": 90, "reasoning": 1}), said_before({"output": 3, "reasoning": 2}), said_before({"output": 3, "reasoning": 1}),
+       said_before({}), said_before(None), probed()],
+      [None, None, 0.00011, 0.00011, 0.00011, (None, {"output": 90, "reasoning": 88})])
 def body_for(notice, tools):
     """A run's request, a dict: the request, the limit notice after it when notice, and one tool when tools."""
     return {"model": "m", "stream": True, "max_tokens": 100, "provider": KEPT,

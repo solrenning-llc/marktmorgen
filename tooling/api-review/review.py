@@ -2811,7 +2811,9 @@ def known_cost(r, price):
     when it wrote text or a tool call (#5613 A6, N10 of GPT-6.1 Terra and N1 of Gemini 4 Neon: the split it gives
     cannot be priced, whichever price is the dearer), and with at least one input token, since every call sends a body
     (#5619, #5617 A4 of GPT-6.1 Terra: a reply that says it read none could have its cost known below what the call
-    cost). price is the cheapest price of each kind (priced_floor), or the
+    cost), and with no more output or reasoning tokens said by an earlier event of the reply than its last usage says
+    (said_counts, #5717, N2 of GPT-6.1 Terra in #5716: the tokens it was billed for are then open, and the floor of the
+    last usage could be below what it paid). price is the cheapest price of each kind (priced_floor), or the
     prices of the provider that served the reply, by its name, out of ProviderPrices (prices_of), at every tier that
     may apply to the input tokens the reply says it used: the greatest of their whole floors (tiers_for, #5615 A4; #5617 A1). A reply that names no provider, or one
     the listing does not give, has an unknown cost, since the floor of another provider could be below what it paid
@@ -2839,6 +2841,10 @@ def known_cost(r, price):
     said = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
     if (r["thinking"] or r["reasoning"]) and said is not None and said < 1: return None
     if (r["text"] or r["calls"]) and said is not None and usage["completion_tokens"] - said < 1: return None
+    # an earlier event of the reply that said more output or reasoning tokens than its last usage (said_counts) leaves
+    # the tokens it was billed for open, so the floor of the last usage could be below what it paid (#5717)
+    most = r.get("said") or {}
+    if most.get("output", 0) > usage["completion_tokens"] or most.get("reasoning", 0) > (said or 0): return None
     # The floor is a sum of floats; a cost that misses it only by the float's own error still holds.
     return cost if cost >= floor * (1 - 1e-9) else None
 

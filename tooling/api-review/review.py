@@ -3956,7 +3956,7 @@ with open(__file__, "rb") as _program:   # this file as it was when the module w
     PROGRAM_SHA256 = hashlib.sha256(_program.read()).hexdigest()
 
 
-def run_record(result, messages, attempts, pr, head, base, model, conference, first_line=None):
+def run_record(result, messages, attempts, pr, head, base, model, conference):
     """The record of one run (RA (c)), as a dict, read from what run_turns gave and left: its result, the conversation
     (messages, whose first message is the request sent) and the attempts (attempts), with the PR (pr), the head and the
     base reviewed (full IDs) and the model asked for (model). It holds the PR, head, base and model; the models and the
@@ -3965,12 +3965,15 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, fi
     says why); the id each attempt's call got in the API, in order, an attempt with none left out, and how many attempts
     there were; what the run spent at the most (cost, a float never below it, and cost_exact, the exact number: each attempt at its cost when known, at its call's bound when not,
     never at zero, as RunCheck counts it, but with no attempt checked against its max_tokens, so a run that Overran gets
-    its record too), whether every cost was known (cost_known), whether the spending passed the cost cap (past_cap) and the run's caps
-    (budget, max_turns);
+    its record too), whether every cost was known (cost_known), whether the spending passed the cost cap (past_cap), the
+    number of each attempt, from 1, whose known cost passed the most its call could cost (over_bound: the bound the run
+    counted it against before sending it; #5728 A2 of GPT-6.1 Terra) and the run's caps (budget, max_turns);
     how the run ended, why, why the limit notice went and how many answers were asked for again, with the text of each
     and its SHA-256 (asked), the text of each reply that also called a tool, with its SHA-256 (said, #5713 A2), and how
     many replies with tool calls ended for length (cuts, as run_turns counts them, #5713 A1 and A6);
-    whether it is a conference, the form of the answer (conf_check or full_check, by conference) and its verdict; and the
+    whether it is a conference (True or False), the form of the answer (conf_check, with the first line DC (g) asks of a
+    conference of this PR and head, first_line(pr, head), or full_check, by conference; #5728 A8 and A9 of Gemini 4
+    Neon) and its verdict; and the
     reasons, read from the run alone, why the run does not count as a review or a conference (not_counted, in RA (c)'s
     words): cut by a cap (the limit notice went, the answer ended for length, or a reply with tool calls ended for length,
     so its calls were not run, #5713 A1), stopped, out of form, or, in a complete
@@ -3984,7 +3987,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, fi
     need(isinstance(model, str) and model, "model is the model asked for")
     need(messages and messages[0].get("role") == "user" and isinstance(messages[0].get("content"), str),
          "messages start with the request sent")
-    need(not conference or isinstance(first_line, str), "a conference needs its first line")
+    need(type(conference) is bool, "conference is True or False")
     run, answer = result["run"], result["answer"]
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
     given = len(run.bounds)
@@ -3992,7 +3995,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, fi
     done = list(attempts) + [{"cost": None}] * (given - len(attempts))
     spending = spent_exactly(done, run.bounds)
     once = lambda key: list(dict.fromkeys(a.get(key) for a in attempts if a.get(key)))
-    if conference: form, verdict = conf_check(answer, first_line)[0], None
+    if conference: form, verdict = conf_check(answer, first_line(pr, head))[0], None
     else: form, verdict = full_check(answer)[:2]
     if conference and form != "bad": verdict = lines_of(answer)[-5][len("VEREDITO: "):]
     reasons = []
@@ -4009,7 +4012,10 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, fi
             "no_answer": None if answer else ("parada: " + result["why"] if result["ended"] == "stopped" else "a resposta veio vazia"),
             "gens": [a["gen"] for a in attempts if a.get("gen")], "attempts": len(attempts),
             "cost": at_least(spending), "cost_exact": spending, "cost_known": all(a.get("cost") is not None for a in done),
-            "past_cap": not fits(spending, said_exactly(run.budget)), "budget": run.budget, "max_turns": run.max_turns,
+            "past_cap": not fits(spending, said_exactly(run.budget)),
+            "over_bound": [n for n, (a, b) in enumerate(zip(attempts, run.bounds), 1)
+                           if a.get("cost") is not None and said_exactly(a["cost"]) > exact_bound(b)],
+            "budget": run.budget, "max_turns": run.max_turns,
             "ended": result["ended"], "why": result["why"], "notice": run.notice, "nudges": result["nudges"],
             "asked": [{"text": t, "sha256": sha(t)} for t in result["asked"]],
             "said": [{"text": t, "sha256": sha(t)} for t in result["said"]], "cuts": result["cuts"],
@@ -4033,6 +4039,7 @@ def pieces(text, size=COMMENT_TEXT):
 
 
 CELL_CHARS = 200   # the most of one value from outside shown in a cell; an id of the API is far shorter
+LIST_CHARS = 2_000   # the most a list of values from outside takes in the record's table; a longer one goes to an annex
 
 
 def cell(value):
@@ -4044,6 +4051,19 @@ def cell(value):
     return f"`{text}`" if text.strip() else "`-`"
 
 
+def listed(values, joiner):
+    """A list of values from outside (ids, models, providers) for the record: (its cell, whether it goes whole to an
+    annex). The cell shows each value, in a code span, joined by joiner, when cell shows every one whole and they take at
+    most LIST_CHARS characters; otherwise it says how many there are, and the list goes whole to an annex, so a value is
+    never published cut or changed (an id must find its call in the API's activity page) and the record never passes
+    what one comment holds (#5728 A3 and A4 of GPT-6.1 Terra)."""
+    if not values: return "nenhum", False
+    shown = [cell(v) for v in values]
+    if all(f"`{v}`" == c for v, c in zip(values, shown)) and sum(len(c) + len(joiner) for c in shown) <= LIST_CHARS:
+        return joiner.join(shown), False
+    return f"{len(values)}, inteiros no anexo abaixo", True
+
+
 def fenced(text):
     """text in a code block whose fence is longer than any run of backticks in it, so text never ends the block."""
     fence = "`" * max(4, 1 + max((len(m) for m in re.findall(r"`+", text)), default=0))
@@ -4052,9 +4072,11 @@ def fenced(text):
 
 def dollars_up(x):
     """A spending in dollars (an exact number, as spent_exactly gives it), to the next ten-thousandth up, never below
-    it; one that is not a finite number says so."""
+    it, written from its digits with no decimal context, whose precision could round it down (#5728 A5 of GPT-6.1 Terra
+    and A7 of Gemini 4 Neon); one that is not a finite number says so."""
     if isinstance(x, float) and not math.isfinite(x): return "desconhecido (sem limite finito)"
-    return "US$ " + str(decimal.Decimal(math.ceil(fractions.Fraction(x) * 10_000)).scaleb(-4))
+    whole, part = divmod(math.ceil(fractions.Fraction(x) * 10_000), 10_000)   # integers: no decimal context rounds them
+    return f"US$ {whole}.{part:04}"
 
 
 def record_comments(record, answer, who, by, request_doc, reviewed=None):
@@ -4065,18 +4087,26 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     the text; then the record, a table of its fields, saying who published it (by) and the request text it was made from
     (request_doc), and, for a conference, the head reviewed (reviewed); then, in annexes, each reply asked for again,
     whole, in a code block, with its SHA-256 (#5697 A2), and after them each text written beside a tool call, the same
-    way (#5713 A2 of GPT-6.1 Terra: a finding written there counts too). A run with no answer has no comment of the reviewer's text,
-    only the record, which says why. Every value from outside (a model's or a provider's name, an id, a reason) is in a
-    code span, on one line, so none is read as markdown, a link or a mention. Each comment ends with FOOT, and one past
-    GITHUB_COMMENT characters is refused, never published cut."""
-    conference = record["conference"]
+    way (#5713 A2 of GPT-6.1 Terra: a finding written there counts too). A run with no answer has no comment of the reviewer's text:
+    its record says why, and the annexes still hold each text it wrote (#5728 A6 of GPT-6.1 Terra). A text longer than
+    one comment goes in as many comments as it needs, each piece in a code block (fenced), so no part of it is read as
+    markdown that another comment opened (an HTML comment that a code block cut in two would let hide the rest; #5728 A1
+    of GPT-6.1 Terra), and the pieces joined are the text. Every value from outside (a model's or a provider's name, an
+    id, a reason) is in a code span, on one line, so none is read as markdown, a link or a mention; a list of them that
+    cell would change or that is long goes whole to an annex, one value a line as JSON text (listed). Each comment ends
+    with FOOT, and one past GITHUB_COMMENT characters is refused, never published cut. request_doc is the request text
+    of the run's kind: the complete review's or the conference's, with tests or read-only (#5728 A10 of Gemini 4 Neon)."""
+    conference = record.get("conference")
+    need(type(conference) is bool, "the record says whether it is a conference")
     need((reviewed is not None) == conference, "a conference, and only a conference, gives the head reviewed")
+    need(isinstance(answer, str), "the answer is a text")
     need(answer == "" if record["answer_sha256"] is None else
          hashlib.sha256(answer.encode("utf-8")).hexdigest() == record["answer_sha256"], "the answer is the one the record holds")
     for name, text in (("who", who), ("by", by)):
-        need(isinstance(text, str) and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f`|*_\[\]<>@]", text),
+        need(isinstance(text, str) and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
              f"{name} is one line of plain text")
-    need(re.fullmatch(r"docs/outside-review-api-[a-z-]+\.md", request_doc or ""), "request_doc is the path of a request text")
+    need(request_doc in ((CONFERENCE_REQUEST, CONFERENCE_REQUEST_READ) if conference else (FULL_REQUEST, FULL_REQUEST_READ)),
+         "request_doc is the request text of this kind of run")
     if conference: need_ids(reviewed)
     kind = KINDS[conference]
     pr, head = record["pr"], record["head"]
@@ -4086,20 +4116,24 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
         first = (f"**{record['verdict']}** — {kind} do PR #{pr} no head {head}, feita por {who}, por API." if not reasons
                  else f"**NÃO CONTA** — {kind} do PR #{pr} no head {head}, feita por {who}, por API: "
                       + "; ".join(cell(r) for r in reasons) + ".")
-        parts = pieces(answer)
-        for k, part in enumerate(parts, 1):
-            top = first if k == 1 else f"Continuação ({k} de {len(parts)}) do texto de {who} acima, sem nenhuma palavra mudada."
-            out.append(top + "\n\n" + part + FOOT)
-    ids = "<br>".join(cell(g) for g in record["gens"]) or "nenhum"
+        if len(answer) <= COMMENT_TEXT: out.append(first + "\n\n" + answer + FOOT)
+        else:
+            parts = pieces(answer, COMMENT_TEXT // 3)   # room for the fence, at most one more than the piece
+            out.append(first + f" O texto passa do que cabe num comentário: vai em {len(parts)} blocos de código, sem nenhuma"
+                       " palavra mudada, e os blocos, juntos, são o texto.\n\n" + fenced(parts[0]) + FOOT)
+            out += [f"Continuação ({k} de {len(parts)}) do texto de {who} acima, sem nenhuma palavra mudada.\n\n" + fenced(part) + FOOT
+                    for k, part in enumerate(parts[1:], 2)]
+    lists = {"gens": ("identificadores das chamadas na API", "<br>"), "served": ("modelos que atenderam", ", "),
+             "providers": ("fornecedores que atenderam", ", ")}
+    shown = {key: listed(record[key], joiner) for key, (_, joiner) in lists.items()}
     rows = [("Revisor", f"{who}, por API (OpenRouter)"), ("Tipo", kind), ("PR e head", f"#{pr} @ `{head}`"),
             ("Base", f"`{record['base']}`"), *([("Head revisado", f"`{reviewed}`")] if conference else []),
             ("Modelo pedido", cell(record["model"])),
-            ("Modelos que atenderam", ", ".join(cell(m) for m in record["served"]) or "nenhum"),
-            ("Fornecedores que atenderam", ", ".join(cell(m) for m in record["providers"]) or "nenhum"),
+            ("Modelos que atenderam", shown["served"][0]), ("Fornecedores que atenderam", shown["providers"][0]),
             ("Texto do pedido", f"`{request_doc}`"), ("SHA-256 do pedido enviado", f"`{record['request_sha256']}`"),
             ("SHA-256 da resposta", f"`{record['answer_sha256']}`" if record["answer_sha256"] else "sem resposta: " + cell(record["no_answer"])),
             ("SHA-256 do programa", f"`{record['program_sha256']}`"),
-            ("Identificadores das chamadas na API", ids), ("Tentativas", str(record["attempts"])),
+            ("Identificadores das chamadas na API", shown["gens"][0]), ("Tentativas", str(record["attempts"])),
             ("Como terminou", cell(record["ended"]) + ("; motivo: " + cell(record["why"]) if record["why"] else "")
              + "; aviso de limite: " + (cell(record["notice"]) if record["notice"] else "não mandado")
              + f"; respostas pedidas de novo: {len(record['asked'])}"
@@ -4109,12 +4143,20 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
             ("Custo", "no máximo " + dollars_up(record["cost_exact"])
              + ("; todos os custos conhecidos" if record["cost_known"] else "; com custo desconhecido, contado pelo máximo que a chamada podia custar")
              + ("; passou do teto de custo" if record["past_cap"] else "")),
+            ("Tentativas que custaram mais que o máximo da própria chamada",
+             ", ".join(f"n.º {n}" for n in record["over_bound"]) or "nenhuma"),
             ("Formato da resposta", cell(record["form"]) + ("; veredito " + cell(record["verdict"]) if record["verdict"] else "")),
             ("Conta", "não: " + "; ".join(cell(r) for r in record["not_counted"]) if record["not_counted"] else
              "nenhum motivo lido da execução a impede; se algo ficou sem conferir, o texto do revisor diz")]
     out.append(f"Registro da execução (regra RA (c)), publicado por {by}, que rodou o programa: isso não é verificação "
                "independente de quem o roda (RA (d)).\n\n| Campo | Valor |\n| --- | --- |\n"
                + "\n".join(f"| {k} | {v} |" for k, v in rows) + FOOT)
+    for key, (what, _) in lists.items():
+        if not shown[key][1]: continue
+        parts = pieces("\n".join(json.dumps(v, ensure_ascii=True, default=str) for v in record[key]), COMMENT_TEXT // 3)
+        for k, part in enumerate(parts, 1):
+            out.append(f"Anexo do registro acima: {what}, inteiros, um por linha, cada um como texto JSON"
+                       + (f", parte {k} de {len(parts)}" if len(parts) > 1 else "") + ".\n\n" + fenced(part) + FOOT)
     for what, texts in (("resposta pedida de novo", record["asked"]),
                         ("texto escrito ao lado de uma chamada de ferramenta", record["said"])):   # #5713 A2
         for n, text in enumerate(texts, 1):

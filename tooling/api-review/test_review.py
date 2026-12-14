@@ -7117,12 +7117,14 @@ for name, (script, turns, end, window) in CUT_RUNS.items():
 import fractions, hashlib, math
 def sha_of(text): return hashlib.sha256(text.encode("utf-8")).hexdigest()
 with open(review.__file__, "rb") as f: PROGRAM_SHA = hashlib.sha256(f.read()).hexdigest()
-def record_of(got, conference=False, first_line=None, fill=True):
+def record_of(got, conference=False, fill=True):
     """run_record of a run made by loop, with each attempt given an id, the model that served it and its provider."""
     run, attempts = got[5]
     if fill:
         for i, a in enumerate(attempts, 1): a.update(gen=f"gen-{i}", served="m-served", provider="P" if i == 1 else "Q")
-    return review.run_record({**got[0], "run": run}, got[4], attempts, 5697, H40, B40, "m", conference, first_line)
+    return review.run_record({**got[0], "run": run}, got[4], attempts, 5697, H40, B40, "m", conference)
+CONF_FIRST_R = review.first_line(5697, H40)
+CONF_DONE_R = CONF_DONE.replace(CONF_FIRST, CONF_FIRST_R)
 rec_full = record_of(loop([said(calls=[READ_A]), said(FULL_DONE)]))
 check("the record of a complete review that ended on its own holds the PR, head, base and model, the models and"
       " providers that served, each once, the SHA-256 of the request sent, of the program and of the answer, the id of"
@@ -7132,7 +7134,7 @@ check("the record of a complete review that ended on its own holds the PR, head,
       ({"pr": 5697, "head": H40, "base": B40, "model": "m", "served": ["m-served"], "providers": ["P", "Q"],
         "request_sha256": sha_of("the request"), "program_sha256": PROGRAM_SHA, "answer_sha256": sha_of(FULL_DONE),
         "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False,
-        "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
+        "over_bound": [], "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
         "cuts": 0, "conference": False, "form": "ok", "verdict": "READY", "not_counted": []}, True, fractions.Fraction(2, 1000)))
 HALF_R = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"
 records = {
@@ -7145,9 +7147,9 @@ records = {
     "stopped before any call": (loop([said(FULL_DONE)], budget=1e-9), {}),
     "CONFERIR": (loop([said("Revisão.\n" + IR + "VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 1")]), {}),
     "with no items": (loop([said(SENTENCE_CLOSING)] * 3), {}),
-    "a conference in form": (loop([said(CONF_DONE)], conference=True, first_line=CONF_FIRST), {"conference": True, "first_line": CONF_FIRST}),
-    "a conference incoherent": (loop([said(CONF_DONE.replace("NOVOS: 0", "NOVOS: 1"))] * 3, conference=True, first_line=CONF_FIRST),
-                                {"conference": True, "first_line": CONF_FIRST}),
+    "a conference in form": (loop([said(CONF_DONE_R)], conference=True, first_line=CONF_FIRST_R), {"conference": True}),
+    "a conference incoherent": (loop([said(CONF_DONE_R.replace("NOVOS: 0", "NOVOS: 1"))] * 3, conference=True, first_line=CONF_FIRST_R),
+                                {"conference": True}),
 }
 got_records = {name: record_of(run, **how) for name, (run, how) in records.items()}
 check("the record says why a run does not count, read from the run alone: cut by the limit notice, by an answer that"
@@ -7202,16 +7204,16 @@ def record_refused(**change):
     got = loop([said(FULL_DONE)])
     run, attempts = got[5]
     args = dict(result={**got[0], "run": run}, messages=got[4], attempts=attempts, pr=5697, head=H40, base=B40, model="m",
-                conference=False, first_line=None)
+                conference=False)
     args.update(change)
     try: review.run_record(**args); return None
     except review.RequestError as e: return str(e)
 check("a record of what is not a run's result, of a head or base that is not a full ID, of no PR, of no model, of no"
-      " request, of attempts that do not match the run's bounds, or of a conference with no first line is refused; so is"
-      " a result whose cuts is not a whole number from 0 up, or has no cuts",
+      " request, of attempts that do not match the run's bounds, or that is not said to be a conference or not (True or"
+      " False; #5728 A9 of Gemini 4 Neon) is refused; so is a result whose cuts is not a whole number from 0 up, or has no cuts",
       [record_refused(result={"answer": ""}) is not None and record_refused(result={**loop([said(FULL_DONE)])[0], "run": None}) is not None, record_refused(head="abc") is not None, record_refused(pr=0) is not None,
        record_refused(model="") is not None, record_refused(messages=[]) is not None, record_refused(attempts=[{"cost": 0.001}] * 3) is not None,
-       record_refused(conference=True) is not None,
+       [record_refused(conference=c) for c in (None, 0, 1, "yes")] == ["conference is True or False"] * 4,
        [record_refused(result={**loop([said(FULL_DONE)])[0], "run": loop([said(FULL_DONE)])[5][0], "cuts": c}) is not None for c in (True, -1, 1.0, None)],
        record_refused(result={k: v for k, v in {**loop([said(FULL_DONE)])[0], "run": loop([said(FULL_DONE)])[5][0]}.items() if k != "cuts"}) is not None],
       [True] * 7 + [[True] * 4, True])
@@ -7234,6 +7236,12 @@ check("a run that does not count is published with NÃO CONTA and its reasons in
       cut_comments[0].split("\n")[0],
       f"**NÃO CONTA** — revisão completa do PR #5697 no head {H40}, feita por {WHO}, por API: `cortada: o aviso de limite foi"
       " mandado (turns)`; `fora do formato (bad)`.")
+conf_other = {name: record_of(loop([said(text)] * 3, conference=True, first_line=CONF_FIRST_R), conference=True)
+              for name, text in (("another PR", CONF_DONE), ("a blank first line", "\n" + CONF_DONE_R.split("\n", 1)[1]))}
+check("a conference is read against the first line DC (g) asks of a conference of the record's own PR and head, so one"
+      " whose first line names another PR, or is blank, is out of form and does not count (#5728 A8 of Gemini 4 Neon)",
+      {name: (r["form"], r["not_counted"]) for name, r in conf_other.items()},
+      {name: ("first-line", ["fora do formato (first-line)"]) for name in conf_other})
 none_comments = review.record_comments(none_sent, "", WHO, BY, DOC)
 check("a run with no answer is published only with its record, which says there was no answer and why, and that no call"
       " was made", (len(none_comments), "| SHA-256 da resposta | sem resposta: `parada:" in none_comments[0],
@@ -7276,46 +7284,127 @@ check("an attempt the run bounded but never recorded (an interruption between th
        short_rec["cost_exact"] == review.spent_exactly([{"cost": None}], short_check.bounds), short_rec["cost"] > 0),
       (0, [], False, True, True))
 conf_rec = got_records["a conference in form"]
-conf_comments = review.record_comments(conf_rec, CONF_DONE, "Gemini 4 Neon (Google)", BY, "docs/outside-review-api-conference-request-tests.md", reviewed=F40)
+conf_comments = review.record_comments(conf_rec, CONF_DONE_R, "Gemini 4 Neon (Google)", BY, "docs/outside-review-api-conference-request-tests.md", reviewed=F40)
 check("a conference is published as a conference, with its own first line, and its record names the head reviewed;"
       " a conference with no head reviewed, or a review with one, is refused",
       (conf_comments[0].split("\n")[0], f"| Head revisado | `{F40}` |" in conf_comments[1],
-       notice_refused_of(lambda: review.record_comments(conf_rec, CONF_DONE, WHO, BY, DOC)),
+       notice_refused_of(lambda: review.record_comments(conf_rec, CONF_DONE_R, WHO, BY, DOC)),
        notice_refused_of(lambda: review.record_comments(rec_full, FULL_DONE, WHO, BY, DOC, reviewed=F40))),
       (f"**READY** — conferência do PR #5697 no head {H40}, feita por Gemini 4 Neon (Google), por API.",
        True, "a conference, and only a conference, gives the head reviewed", "a conference, and only a conference, gives the head reviewed"))
+import decimal, json
+def comments_or_none(*args, **kwargs):
+    """record_comments, or [] when it refuses, so a check fails instead of stopping the suite."""
+    try: return review.record_comments(*args, **kwargs)
+    except review.RequestError: return []
+def nth(items, i):
+    """items[i], or "" when there is no such item, so a check fails instead of stopping the suite."""
+    return items[i] if i < len(items) else ""
 LONG = "".join(f"linha {i} " + "x" * 90 + "\n" for i in range(1500)) + "y" * 70_000 + "\n`````fim"
 long_rec = dict(rec_full, answer_sha256=sha_of(LONG), asked=[{"text": LONG, "sha256": sha_of(LONG)}])
-long_comments = review.record_comments(long_rec, LONG, WHO, BY, DOC)
-texts = [c[:-len(review.FOOT)].split("\n\n", 1)[1] for c in long_comments if not c.startswith(("Registro", "Anexo"))]
+long_comments = comments_or_none(long_rec, LONG, WHO, BY, DOC)
+text_comments = [c for c in long_comments if not c.startswith(("Registro", "Anexo"))]
+def unfenced(comment):
+    """The piece a comment holds in its code block, and whether the block is exactly fenced(piece)."""
+    body = comment[:-len(review.FOOT)].split("\n\n", 1)[1]
+    fence = body.split("text\n", 1)[0]
+    piece = body[len(fence) + len("text\n"):-len(fence) - 1]
+    return piece, body == review.fenced(piece)
+texts = [unfenced(c) for c in text_comments]
 annexes = [c for c in long_comments if c.startswith("Anexo")]
 check("a text longer than a comment is published in as many comments as it needs, each under GitHub's 65,536 characters,"
-      " cut at a line end when one is in reach, so the pieces joined are the text with no word changed; and an annex holds"
-      " its piece in a fence longer than any run of backticks in it",
-      ("".join(texts) == LONG, len(texts), max(len(c) for c in long_comments) < 65_536, long_comments[1].split("\n")[0],
-       all(t.endswith("\n") for t in texts[:2]), "``````text" in annexes[-1]),
-      (True, len(review.pieces(LONG)), True, f"Continuação (2 de {len(texts)}) do texto de {WHO} acima, sem nenhuma palavra mudada.", True, True))
+      " each piece in a code block whose fence is longer than any run of backticks in it, cut at a line end when one is in"
+      " reach, so the pieces joined are the text with no word changed and none is read as markdown another comment opened"
+      " (#5728 A1 of GPT-6.1 Terra); and an annex holds its piece in such a fence too",
+      ("".join(t for t, _ in texts) == LONG, all(ok for _, ok in texts), len(texts), max((len(c) for c in long_comments), default=10**6) < 65_536,
+       nth(text_comments, 0).split("\n")[0].endswith(f"O texto passa do que cabe num comentário: vai em {len(texts)} blocos de código,"
+                                                " sem nenhuma palavra mudada, e os blocos, juntos, são o texto."),
+       nth(text_comments, 1).split("\n")[0], all(t.endswith("\n") for t, _ in texts[:2]), "``````text" in annexes[-1]),
+      (True, True, len(review.pieces(LONG, review.COMMENT_TEXT // 3)), True, True,
+       f"Continuação (2 de {len(texts)}) do texto de {WHO} acima, sem nenhuma palavra mudada.", True, True))
+HIDING = "Início.\n```text\n" + "z" * 50 + "\n" * 61_000 + "<!-- abre um comentário HTML\n```\nA1: achado.\nVEREDITO: CHANGES\n"
+hiding_comments = comments_or_none(dict(rec_full, answer_sha256=sha_of(HIDING)), HIDING, WHO, BY, DOC)
+hiding = [unfenced(c) for c in hiding_comments if not c.startswith(("Registro", "Anexo"))]
+check("a code block of the text cut between two comments never lets a line of it, such as the start of an HTML comment,"
+      " be read as markdown in the next one: every piece is in its own code block (#5728 A1 of GPT-6.1 Terra)",
+      (len(hiding) > 1, all(ok for _, ok in hiding), "".join(t for t, _ in hiding) == HIDING,
+       any(t.startswith("<!--") or "\n<!--" in t for t, _ in hiding[1:])), (True, True, True, True))
+fit = "y" * review.COMMENT_TEXT
+check("a text that fits in one comment is published as it is, with no code block around it",
+      review.record_comments(dict(rec_full, answer_sha256=sha_of(fit)), fit, WHO, BY, DOC)[0].split("\n\n", 1)[1][:-len(review.FOOT)] == fit, True)
 odd = dict(rec_full, served=["m`|\nx @someone"], gens=["id|`\u2028y"], providers=[])
-odd_comment = review.record_comments(odd, FULL_DONE, WHO, BY, DOC)[1]
-check("a value from outside is shown in a code span, on one line, with no backtick and no bar, so it ends neither the span"
-      " nor the cell and is never read as markdown or a mention",
-      ("| Modelos que atenderam | `m'/ x @someone` |" in odd_comment, "`id/' y`" in odd_comment, "| Fornecedores que atenderam | nenhum |" in odd_comment),
-      (True, True, True))
+odd_comments = comments_or_none(odd, FULL_DONE, WHO, BY, DOC)
+check("a value from outside that cell would change (a backtick, a bar, a line break) is never shown changed: the cell says"
+      " how many values there are and an annex holds them whole, one a line as JSON text, in a code block, so none ends"
+      " the block or is read as markdown or a mention (#5728 A4 of GPT-6.1 Terra); an empty list says none",
+      ("| Modelos que atenderam | 1, inteiros no anexo abaixo |" in nth(odd_comments, 1),
+       "| Identificadores das chamadas na API | 1, inteiros no anexo abaixo |" in nth(odd_comments, 1),
+       "| Fornecedores que atenderam | nenhum |" in nth(odd_comments, 1), len(odd_comments),
+       nth(odd_comments, 2), nth(odd_comments, 3).split("\n")[0]),
+      (True, True, True, 4,
+       "Anexo do registro acima: identificadores das chamadas na API, inteiros, um por linha, cada um como texto JSON.\n\n"
+       + review.fenced(json.dumps("id|`\u2028y")) + review.FOOT,
+       "Anexo do registro acima: modelos que atenderam, inteiros, um por linha, cada um como texto JSON."))
 long_id = dict(rec_full, gens=["g" * 1000])
-many_ids = dict(rec_full, gens=["h" * 500] * 400)
-check("a value from outside longer than CELL_CHARS is shown cut, with how long it was; a record past what GitHub takes in"
-      " one comment is refused, never published cut",
-      (f"`{'g' * 200}... (cortado: 1000 caracteres)`" in review.record_comments(long_id, FULL_DONE, WHO, BY, DOC)[1],
-       notice_refused_of(lambda: review.record_comments(many_ids, FULL_DONE, WHO, BY, DOC))),
-      (True, "a comment of this run passes 65536 characters"))
-check("a spending is shown to the next ten-thousandth up, never below it, and one with no finite bound says so",
-      [review.dollars_up(x) for x in (fractions.Fraction(11, 100_000), fractions.Fraction(1, 10), fractions.Fraction(2), 0.1, math.inf, math.nan)],
-      ["US$ 0.0002", "US$ 0.1000", "US$ 2.0000", "US$ 0.1001", "desconhecido (sem limite finito)", "desconhecido (sem limite finito)"])
-check("the answer must be the one the record holds, who and by are one line of plain text, and the request text is a"
-      " path of one", [notice_refused_of(f) for f in (
-          lambda: review.record_comments(rec_full, "other", WHO, BY, DOC), lambda: review.record_comments(rec_full, FULL_DONE, "a\nb", BY, DOC),
-          lambda: review.record_comments(rec_full, FULL_DONE, WHO, "x @y", DOC), lambda: review.record_comments(rec_full, FULL_DONE, WHO, BY, "../x.md"))],
-      ["the answer is the one the record holds", "who is one line of plain text", "by is one line of plain text", "request_doc is the path of a request text"])
+many_ids = dict(rec_full, gens=[f"{i:03}" + "h" * 497 for i in range(400)])
+plain_many = dict(rec_full, gens=[f"gen-{i:06}" for i in range(200)])
+long_id_comments = comments_or_none(long_id, FULL_DONE, WHO, BY, DOC)
+many_comments = comments_or_none(many_ids, FULL_DONE, WHO, BY, DOC)
+many_annex = "".join(unfenced(c)[0] for c in many_comments if c.startswith("Anexo"))
+check("an id longer than CELL_CHARS, or ids that would take more than LIST_CHARS of the table, go whole to an annex, never"
+      " cut, so each finds its call in the API's activity page and the record never passes what one comment holds; ids"
+      " past what one annex holds go in parts (#5728 A3 and A4 of GPT-6.1 Terra)",
+      (json.dumps("g" * 1000) in nth(long_id_comments, 2), "| Identificadores das chamadas na API | 1, inteiros no anexo abaixo |" in nth(long_id_comments, 1),
+       [json.loads(l) for l in many_annex.splitlines()] == many_ids["gens"], max((len(c) for c in many_comments), default=10**6) < 65_536,
+       "| Identificadores das chamadas na API | 400, inteiros no anexo abaixo |" in nth(many_comments, 1),
+       ", parte 1 de " in nth(many_comments, 2).split("\n")[0],
+       "| Identificadores das chamadas na API | 200, inteiros no anexo abaixo |" in nth(comments_or_none(plain_many, FULL_DONE, WHO, BY, DOC), 1)),
+      (True, True, True, True, True, True, True))
+check("a spending is shown to the next ten-thousandth up, never below it, from its digits, whatever the precision of the"
+      " decimal context and however large it is (#5728 A5 of GPT-6.1 Terra and A7 of Gemini 4 Neon), and one with no"
+      " finite bound says so",
+      [review.dollars_up(x) for x in (fractions.Fraction(11, 100_000), fractions.Fraction(1, 10), fractions.Fraction(2), 0.1,
+                                      fractions.Fraction(10**28 + 1, 10_000), math.inf, math.nan)]
+      + [all(fractions.Fraction(review.dollars_up(x)[4:]) >= fractions.Fraction(x) for x in (1e300, fractions.Fraction(10**400 + 1)))],
+      ["US$ 0.0002", "US$ 0.1000", "US$ 2.0000", "US$ 0.1001", "US$ 1000000000000000000000000.0001",
+       "desconhecido (sem limite finito)", "desconhecido (sem limite finito)", True])
+with decimal.localcontext() as low:
+    low.prec = 2
+    low_shown = review.dollars_up(fractions.Fraction(101, 10_000))
+check("a decimal context of low precision never rounds the spending shown down", low_shown, "US$ 0.0101")
+def refused_any(make):
+    """The message of the RequestError make raises, the type of any other error, or None."""
+    try: make(); return None
+    except review.RequestError as e: return str(e)
+    except Exception as e: return type(e).__name__
+check("the answer must be a text and the one the record holds, who and by are one line of plain text (no control"
+      " character, no line or paragraph separator), the request text is the one of the run's kind, and the record says"
+      " whether it is a conference (#5728 A9 and A10 of Gemini 4 Neon)", [refused_any(f) for f in (
+          lambda: review.record_comments(rec_full, "other", WHO, BY, DOC), lambda: review.record_comments(rec_full, None, WHO, BY, DOC),
+          lambda: review.record_comments(rec_full, FULL_DONE, "a\nb", BY, DOC), lambda: review.record_comments(rec_full, FULL_DONE, "a\u2028b", BY, DOC),
+          lambda: review.record_comments(rec_full, FULL_DONE, WHO, "x\x7fy", DOC), lambda: review.record_comments(rec_full, FULL_DONE, WHO, "x @y", DOC),
+          lambda: review.record_comments(rec_full, FULL_DONE, WHO, BY, "../x.md"), lambda: review.record_comments(rec_full, FULL_DONE, WHO, BY, 123),
+          lambda: review.record_comments(rec_full, FULL_DONE, WHO, BY, "docs/outside-review-api-limit-notices.md"),
+          lambda: review.record_comments(rec_full, FULL_DONE, WHO, BY, "docs/outside-review-api-conference-request-tests.md"),
+          lambda: review.record_comments(conf_rec, CONF_DONE_R, WHO, BY, DOC, reviewed=F40),
+          lambda: review.record_comments(dict(rec_full, conference=None), FULL_DONE, WHO, BY, DOC))]
+      + [refused_any(lambda: review.record_comments(rec_full, FULL_DONE, WHO, BY, d)) for d in (review.FULL_REQUEST, review.FULL_REQUEST_READ)],
+      ["the answer is the one the record holds", "the answer is a text", "who is one line of plain text", "who is one line of plain text",
+       "by is one line of plain text", "by is one line of plain text"] + ["request_doc is the request text of this kind of run"] * 5
+      + ["the record says whether it is a conference", None, None])
+dear_record = next(c for c in review.record_comments(rec_dear, dear_run[0]["answer"], WHO, BY, DOC) if c.startswith("Registro"))
+check("the record names each attempt whose known cost passed the most its call could cost, the bound the run counted it"
+      " against before sending it, and the table says so, or that there was none (#5728 A2 of GPT-6.1 Terra)",
+      (rec_dear.get("over_bound"), [b < c for b, c in zip(dear_run[5][0].bounds, (18.0, 5.0))], rec_full.get("over_bound"), rec_unknown.get("over_bound"),
+       "| Tentativas que custaram mais que o máximo da própria chamada | n.º 1, n.º 2 |" in dear_record,
+       "| Tentativas que custaram mais que o máximo da própria chamada | nenhuma |" in full_comments[1]),
+      ([1, 2], [True, True], [], [], True, True))
+silent_stop = record_of(loop([said("Achei um defeito.", calls=[READ_A]), said(stop="the cap")]))
+silent_comments = comments_or_none(silent_stop, "", WHO, BY, DOC)
+check("a run with no answer has no comment of the reviewer's text, and its record is followed by an annex for each text it"
+      " wrote beside a tool call, as the README says (#5728 A6 of GPT-6.1 Terra)",
+      (silent_stop["answer_sha256"], len(silent_comments), nth(silent_comments, 0).startswith("Registro"), "Achei um defeito." in nth(silent_comments, 1)),
+      (None, 2, True, True))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

@@ -2082,8 +2082,8 @@ def said_counts(u, r):
     (USAGE_COUNTS, None for one it does not say), each different one once, USAGES_MOST at most, and r["said"]["more"]
     set when there are more, so known_cost holds the cost to the floor of every usage the reply said, not only of its
     last (#5722). A usage with a count that is not a whole number from 0 to USAGE_COUNT_MOST (a negative one, a decimal
-    one, one past it) is not kept, and r["said"]["odd"] is set: such a reply's cost is unknown, as it is when its last
-    usage has such a count (#5723, A1 to A3 of GPT-6.1 Terra and A1 and A2 of Gemini 4 Neon: a negative count made a
+    one, one past it) is not kept, and r["said"]["odd"] is set: such a reply's cost is unknown, whichever of its usages
+    has such a count, the last one too, since every usage of the reply is read here (#5723, A1 to A3 of GPT-6.1 Terra and A1 and A2 of Gemini 4 Neon: a negative count made a
     floor wrong either way, a decimal one was priced at another usage's tiers, and counts of any size were kept)."""
     pd, od = u.get("prompt_tokens_details"), u.get("completion_tokens_details")
     pd, od = pd if isinstance(pd, dict) else {}, od if isinstance(od, dict) else {}
@@ -2826,21 +2826,22 @@ def least_floor(counts, price):
     open (a count it does not say, or counts that contradict one another) priced at the cheapest price that part could
     have been billed at: the input tokens at the cheapest of an input, a cached and a written token, the output tokens at
     the cheaper of an output and a reasoning token. A count it does not say adds nothing. So this is never above what
-    any bill consistent with that usage could be (#5722). None when a count is too large for a float."""
+    any bill consistent with that usage could be (#5722). None when a count is not a whole number from 0 to
+    USAGE_COUNT_MOST, which said_counts never keeps (#5723, N2 of Gemini 4 Neon in its conference: a count too large for
+    a float in a part other than the input total was priced as zero), and when the floor is past the largest float."""
+    if not all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for n in counts): return None
     prompt, cached, written, out, reasoning = counts
     cheapest_in = min(price["input"], price["cached"], price.get("written", price["input"]))
     cheapest_out = min(price["output"], price.get("reasoning", price["output"]))
-    try:
-        if prompt is None: total = 0.0
-        elif cached is not None and written is not None and cached + written <= prompt:
-            total = (prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
-        else: total = prompt * cheapest_in
-        if out is not None and reasoning is not None and reasoning <= out:
-            total += (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"])
-        elif out is not None: total += out * cheapest_out
-        elif reasoning is not None: total += reasoning * cheapest_out
-        total += price.get("request", 0.0)
-    except OverflowError: return None
+    if prompt is None: total = 0.0
+    elif cached is not None and written is not None and cached + written <= prompt:
+        total = (prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
+    else: total = prompt * cheapest_in
+    if out is not None and reasoning is not None and reasoning <= out:
+        total += (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"])
+    elif out is not None: total += out * cheapest_out
+    elif reasoning is not None: total += reasoning * cheapest_out
+    total += price.get("request", 0.0)
     return total if math.isfinite(total) else None
 
 

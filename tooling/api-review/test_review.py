@@ -4247,16 +4247,20 @@ check("said_counts keeps USAGES_MOST different usages and marks the reply when o
 CHEAP = {"input": 3e-7, "cached": 2e-7, "written": 1e-7, "output": 5e-6, "reasoning": 4e-6, "request": 1e-4}
 check("an earlier usage's least floor prices each part whose split it gives at its own price, and each part it leaves"
       " open, or whose counts contradict one another, at the cheapest price that part could have been billed at; a count"
-      " it does not say adds nothing; a count no float holds, or a floor past the largest float, gives None; all the output said as reasoning is priced as"
-      " reasoning",
+      " it does not say adds nothing; a count that is not a whole number from 0 to USAGE_COUNT_MOST, in any part, or a floor"
+      " past the largest float, gives None (#5723, N2 of Gemini 4 Neon in its conference); all the output said as"
+      " reasoning is priced as reasoning",
       got_or_raised(lambda: [review.least_floor((1000, 100, 50, 10, 4), CHEAP) == review.priced_floor(split(1000, 10, 4, cached=100, written=50), CHEAP),
        round(review.least_floor((1000, None, None, None, None), CHEAP), 12), round(review.least_floor((1000, 900, 200, None, None), CHEAP), 12),
        round(review.least_floor((None, None, None, 10, None), CHEAP), 12), round(review.least_floor((None, None, None, 10, 20), CHEAP), 12),
        round(review.least_floor((None, None, None, None, 10), CHEAP), 12), round(review.least_floor((None,) * 5, CHEAP), 12),
        review.least_floor((10 ** 400, None, None, None, None), CHEAP), round(review.least_floor((None, None, None, 10, 10), dict(CHEAP, reasoning=1e-5)), 12),
-       review.least_floor((10 ** 308, None, None, None, None), dict(CHEAP, input=10.0, cached=10.0, written=10.0))]),
+       review.least_floor((2 ** 53, None, None, None, None), dict(CHEAP, input=1e300, cached=1e300, written=1e300)),
+       [review.least_floor(c, CHEAP) for c in ((None, 10 ** 400, None, None, None), (1000, 10 ** 400, 0, None, None), (None, None, None, 10, 10 ** 400),
+                                               (1000, -1, 0, None, None), (None, None, None, 10.0, None), (None, None, 2 ** 53 + 1, None, None))],
+       round(review.least_floor((None, None, None, None, 2 ** 53), CHEAP), 2)]),
       [True, round(1000 * 1e-7 + 1e-4, 12), round(1000 * 1e-7 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12),
-       round(10 * 4e-6 + 1e-4, 12), 1e-4, None, round(10 * 1e-5 + 1e-4, 12), None])
+       round(10 * 4e-6 + 1e-4, 12), 1e-4, None, round(10 * 1e-5 + 1e-4, 12), None, [None] * 6, round(2 ** 53 * 4e-6 + 1e-4, 2)])
 LAST = split(1000, 3, 1, 0.00011)
 def odd_kept(*usages):
     """What said_counts keeps of usages, in order: the usages kept and whether a count was not a whole number from 0 to
@@ -4265,15 +4269,16 @@ def odd_kept(*usages):
     for u in usages: review.said_counts(u, kept)
     return kept.get("usages"), kept.get("said", {}).get("odd")
 check("an earlier usage with a count that is not a whole number from 0 to USAGE_COUNT_MOST (negative, decimal or past it)"
-      " is not kept and makes the reply's cost unknown, as such a count in the last usage does (#5723, A1 to A3 of GPT-6.1"
+      " is not kept and makes the reply's cost unknown, in any usage, the last one too (#5723, A1 to A3 of GPT-6.1"
       " Terra and A1 and A2 of Gemini 4 Neon); a count of USAGE_COUNT_MOST is kept; 3000.0 and 3000 are not one usage",
       got_or_raised(lambda: [floor_events(split(1000, 3, 1, cached=-1000), LAST, PROBE_PRICE), floor_events(split(10000, -100000, None), LAST, PROBE_PRICE)[0],
        floor_events(split(1000.0, 3, 1), LAST, PROBE_PRICE)[0], floor_events(split(1000, 3, 1, written=2 ** 53 + 1), LAST, PROBE_PRICE)[0],
        odd_kept({"prompt_tokens": 2 ** 53}), odd_kept({"prompt_tokens": 2 ** 53 + 1}), odd_kept({"prompt_tokens": 1.5}),
        odd_kept({"prompt_tokens": 3000.0}, {"prompt_tokens": 3000}), odd_kept(*[{"prompt_tokens": 10 ** 2400 + n} for n in range(64)]),
-       review.known_cost(reply_of(LAST, text="review", said={"odd": True}), PROBE_PRICE), getattr(review, "USAGE_COUNT_MOST", None)]),
+       review.known_cost(reply_of(LAST, text="review", said={"odd": True}), PROBE_PRICE), getattr(review, "USAGE_COUNT_MOST", None),
+       floor_events({"completion_tokens": 3}, split(2 ** 53 + 1, 3, 1, 1e12), PROBE_PRICE)[0], floor_events({"completion_tokens": 3}, split(2 ** 53, 3, 1, 1e12), PROBE_PRICE)[0]]),
       [(None, [(1000, 0, 0, 3, 1)]), None, None, None, ([(2 ** 53, None, None, None, None)], None), ([], True), ([], True),
-       ([(3000, None, None, None, None)], True), ([], True), None, 2 ** 53])
+       ([(3000, None, None, None, None)], True), ([], True), None, 2 ** 53, None, 1e12])
 TIERED = review.ProviderPrices({"P": ((None, PROBE_PRICE), (2000, dict(PROBE_PRICE, input=1e-6)))})
 def tiered(first):
     events = [{"id": "g", "provider": "P", "usage": first, "choices": [{"delta": {"content": "review"}}]},

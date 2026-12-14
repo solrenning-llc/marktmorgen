@@ -1609,11 +1609,15 @@ TIMED_READ = ("import json, sys, time; sys.path.insert(0, sys.argv[1]); import r
               "    t = time.process_time(); review.cm_blocks(rows); print(round(time.process_time() - t, 1))")
 REVIEW_DIR = os.path.dirname(os.path.abspath(review.__file__))
 began = time.monotonic()
-waited = subprocess.run([sys.executable, "-I", "-c", TIMED_READ, REVIEW_DIR, "waits"], input=json.dumps({"a": [""], "b": [""]}),
-                        capture_output=True, text=True, timeout=60)
+try:   # the same wall-clock bound as the child below, and its end is this check's failure, never the suite's (#5718 N3)
+    waited = subprocess.run([sys.executable, "-I", "-c", TIMED_READ, REVIEW_DIR, "waits"], input=json.dumps({"a": [""], "b": [""]}),
+                            capture_output=True, text=True, timeout=120)
+    waited = (waited.returncode, waited.stdout.split(), time.monotonic() - began >= 1.0)
+except subprocess.TimeoutExpired:
+    waited = "not ended in 120 seconds"
 check("the time of each text is the child's CPU time, so a half second the child spends waiting, as for the CPU on a busy"
       " runner, counts as no time, while the child did wait (#5714; #5718 A1 of GPT-6.1 Terra)",
-      (waited.returncode, waited.stdout.split(), time.monotonic() - began >= 1.0), (0, ["0.0", "0.0"], True))
+      waited, (0, ["0.0", "0.0"], True))
 try:
     slow = subprocess.run([sys.executable, "-I", "-c", TIMED_READ, REVIEW_DIR], input=json.dumps(SLOW), capture_output=True,
                           text=True, timeout=120)

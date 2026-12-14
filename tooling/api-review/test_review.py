@@ -1600,11 +1600,22 @@ SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, 
         "attributes": ["<a" + " b=c" * (LONG // 4 - 1) + "!"], "short lines": ["> - 1. x"] * (LONG // 9),
         "a value of blanks an attribute may hold": ["<a x=" + "\xa0" * (LONG - 6) + "!"],
         "attributes of blanks": ["<a" + " a=\xa0\xa0" * (LONG // 6) + "!"]}
+# The child that times each text; with "waits" after the folder, the reading is a half-second sleep instead, which
+# takes no CPU, as a child waiting on a busy runner does: the check below that it counts none of it keeps the wall
+# clock from coming back (#5718 A1 of GPT-6.1 Terra).
+TIMED_READ = ("import json, sys, time; sys.path.insert(0, sys.argv[1]); import review\n"
+              "if sys.argv[2:] == ['waits']: review.cm_blocks = lambda rows: time.sleep(0.5)\n"
+              "for rows in json.loads(sys.stdin.read()).values():\n"
+              "    t = time.process_time(); review.cm_blocks(rows); print(round(time.process_time() - t, 1))")
+REVIEW_DIR = os.path.dirname(os.path.abspath(review.__file__))
+began = time.monotonic()
+waited = subprocess.run([sys.executable, "-I", "-c", TIMED_READ, REVIEW_DIR, "waits"], input=json.dumps({"a": [""], "b": [""]}),
+                        capture_output=True, text=True, timeout=60)
+check("the time of each text is the child's CPU time, so a half second the child spends waiting, as for the CPU on a busy"
+      " runner, counts as no time, while the child did wait (#5714; #5718 A1 of GPT-6.1 Terra)",
+      (waited.returncode, waited.stdout.split(), time.monotonic() - began >= 1.0), (0, ["0.0", "0.0"], True))
 try:
-    slow = subprocess.run([sys.executable, "-I", "-c", "import json, sys, time; sys.path.insert(0, sys.argv[1]); import review\n"
-                           "for rows in json.loads(sys.stdin.read()).values():\n"
-                           "    t = time.process_time(); review.cm_blocks(rows); print(round(time.process_time() - t, 1))",
-                           os.path.dirname(os.path.abspath(review.__file__))], input=json.dumps(SLOW), capture_output=True,
+    slow = subprocess.run([sys.executable, "-I", "-c", TIMED_READ, REVIEW_DIR], input=json.dumps(SLOW), capture_output=True,
                           text=True, timeout=120)
     slow = (slow.returncode, len(slow.stdout.split()), all(float(x) < 10 for x in slow.stdout.split()))
 except subprocess.TimeoutExpired:

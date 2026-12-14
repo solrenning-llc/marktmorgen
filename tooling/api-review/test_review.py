@@ -7372,6 +7372,10 @@ with decimal.localcontext() as low:
     low.prec = 2
     low_shown = review.dollars_up(fractions.Fraction(101, 10_000))
 check("a decimal context of low precision never rounds the spending shown down", low_shown, "US$ 0.0101")
+check("a negative spending is written with its sign, rounded up, never below it, and never as the floor of its"
+      " ten-thousandths (#5728 A13, N1 of Gemini 4 Neon)", [review.dollars_up(x) for x in (fractions.Fraction(-1, 10_000), fractions.Fraction(-15, 100_000),
+                                                                 fractions.Fraction(-3, 2), fractions.Fraction(-20_001, 10_000))],
+      ["US$ -0.0001", "US$ -0.0001", "US$ -1.5000", "US$ -2.0001"])
 def refused_any(make):
     """The message of the RequestError make raises, the type of any other error, or None."""
     try: make(); return None
@@ -7393,12 +7397,45 @@ check("the answer must be a text and the one the record holds, who and by are on
        "by is one line of plain text", "by is one line of plain text"] + ["request_doc is the request text of this kind of run"] * 5
       + ["the record says whether it is a conference", None, None])
 dear_record = next(c for c in review.record_comments(rec_dear, dear_run[0]["answer"], WHO, BY, DOC) if c.startswith("Registro"))
-check("the record names each attempt whose known cost passed the most its call could cost, the bound the run counted it"
-      " against before sending it, and the table says so, or that there was none (#5728 A2 of GPT-6.1 Terra)",
-      (rec_dear.get("over_bound"), [b < c for b, c in zip(dear_run[5][0].bounds, (18.0, 5.0))], rec_full.get("over_bound"), rec_unknown.get("over_bound"),
-       "| Tentativas que custaram mais que o máximo da própria chamada | n.º 1, n.º 2 |" in dear_record,
+def annex_values(comments):
+    """The values of the annex comments, their code blocks joined in order and read one JSON text a line."""
+    text = "".join(c.split("```text\n", 1)[-1].rsplit("\n```", 1)[0] for c in comments)
+    return [json.loads(line) for line in text.splitlines()]
+dear_over = rec_dear.get("over_bound") or []
+dear_annex = next((c for c in review.record_comments(rec_dear, dear_run[0]["answer"], WHO, BY, DOC)
+                   if c.startswith("Anexo do registro acima: tentativas que custaram mais")), "")
+check("the record names each attempt whose known cost passed the most its call could cost, with its id in the API, its"
+      " cost and the bound the run counted it against before sending it, the table says how many and the annex has each"
+      " whole, or the table says there was none (#5728 A2 of GPT-6.1 Terra)",
+      ([(o.get("attempt"), o.get("cost")) if isinstance(o, dict) else o for o in dear_over],
+       [o.get("gen") for o in dear_over if isinstance(o, dict)] == rec_dear["gens"] and len(rec_dear["gens"]) == 2,
+       [o.get("bound") for o in dear_over if isinstance(o, dict)] == dear_run[5][0].bounds,
+       [b < c for b, c in zip(dear_run[5][0].bounds, (18.0, 5.0))], rec_full.get("over_bound"), rec_unknown.get("over_bound"),
+       "| Tentativas que custaram mais que o máximo da própria chamada | 2, inteiras no anexo abaixo, com o custo, o máximo e o"
+       " identificador de cada uma |" in dear_record,
+       annex_values([dear_annex]) == dear_over,
+       dear_annex.startswith("Anexo do registro acima: tentativas que custaram mais que o máximo da própria chamada, inteiras,"
+                             " uma por linha, cada uma como texto JSON.\n\n"),
        "| Tentativas que custaram mais que o máximo da própria chamada | nenhuma |" in full_comments[1]),
-      ([1, 2], [True, True], [], [], True, True))
+      ([(1, 18.0), (2, 5.0)], True, True, [True, True], [], [], True, True, True, True))
+many_dear = dict(rec_full, over_bound=[{"attempt": n, "gen": None if n % 2 else f"gen-{n:07}", "cost": 1e-9, "bound": 0.0}
+                                       for n in range(1, 7_001)])
+many_dear_comments = comments_or_none(many_dear, FULL_DONE, WHO, BY, DOC)
+many_dear_lines = annex_values((many_dear_comments or [])[2:])
+check("7,000 attempts that each passed their call's most keep the record within one comment, and every one is in the"
+      " annex, in parts, whole (#5728 A11, N4 of GPT-6.1 Terra)",
+      (bool(many_dear_comments),
+       "| Tentativas que custaram mais que o máximo da própria chamada | 7000, inteiras no anexo abaixo," in nth(many_dear_comments, 1),
+       many_dear_lines == many_dear["over_bound"]),
+      (True, True, True))
+spaced = dict(rec_full, gens=[" gen-1", "gen-2"], providers=["p "])
+spaced_comments = comments_or_none(spaced, FULL_DONE, WHO, BY, DOC)
+check("a value with a space at either end, which a code span would drop, goes whole to the annex, not to the table"
+      " (#5728 A4 of GPT-6.1 Terra, second look)",
+      ("| Identificadores das chamadas na API | 2, inteiros no anexo abaixo |" in nth(spaced_comments, 1),
+       "| Fornecedores que atenderam | 1, inteiros no anexo abaixo |" in nth(spaced_comments, 1),
+       json.dumps(" gen-1") in "".join((spaced_comments or [])[2:]), json.dumps("p ") in "".join((spaced_comments or [])[2:])),
+      (True, True, True, True))
 silent_stop = record_of(loop([said("Achei um defeito.", calls=[READ_A]), said(stop="the cap")]))
 silent_comments = comments_or_none(silent_stop, "", WHO, BY, DOC)
 check("a run with no answer has no comment of the reviewer's text, and its record is followed by an annex for each text it"

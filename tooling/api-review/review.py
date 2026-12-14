@@ -3966,8 +3966,9 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     there were; what the run spent at the most (cost, a float never below it, and cost_exact, the exact number: each attempt at its cost when known, at its call's bound when not,
     never at zero, as RunCheck counts it, but with no attempt checked against its max_tokens, so a run that Overran gets
     its record too), whether every cost was known (cost_known), whether the spending passed the cost cap (past_cap), the
-    number of each attempt, from 1, whose known cost passed the most its call could cost (over_bound: the bound the run
-    counted it against before sending it; #5728 A2 of GPT-6.1 Terra) and the run's caps (budget, max_turns);
+    attempts whose known cost passed the most their call could cost (over_bound: each with its number, from 1, its id in
+    the API or None, its cost as the reply said it and the bound the run counted it against before sending it; #5728 A2
+    of GPT-6.1 Terra) and the run's caps (budget, max_turns);
     how the run ended, why, why the limit notice went and how many answers were asked for again, with the text of each
     and its SHA-256 (asked), the text of each reply that also called a tool, with its SHA-256 (said, #5713 A2), and how
     many replies with tool calls ended for length (cuts, as run_turns counts them, #5713 A1 and A6);
@@ -4013,7 +4014,8 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
             "gens": [a["gen"] for a in attempts if a.get("gen")], "attempts": len(attempts),
             "cost": at_least(spending), "cost_exact": spending, "cost_known": all(a.get("cost") is not None for a in done),
             "past_cap": not fits(spending, said_exactly(run.budget)),
-            "over_bound": [n for n, (a, b) in enumerate(zip(attempts, run.bounds), 1)
+            "over_bound": [{"attempt": n, "gen": a.get("gen") or None, "cost": a["cost"], "bound": b}
+                           for n, (a, b) in enumerate(zip(attempts, run.bounds), 1)
                            if a.get("cost") is not None and said_exactly(a["cost"]) > exact_bound(b)],
             "budget": run.budget, "max_turns": run.max_turns,
             "ended": result["ended"], "why": result["why"], "notice": run.notice, "nudges": result["nudges"],
@@ -4056,10 +4058,11 @@ def listed(values, joiner):
     annex). The cell shows each value, in a code span, joined by joiner, when cell shows every one whole and they take at
     most LIST_CHARS characters; otherwise it says how many there are, and the list goes whole to an annex, so a value is
     never published cut or changed (an id must find its call in the API's activity page) and the record never passes
-    what one comment holds (#5728 A3 and A4 of GPT-6.1 Terra)."""
+    what one comment holds (#5728 A3 and A4 of GPT-6.1 Terra); a value with a space at either end goes to the annex too,
+    since a code span drops one space at each end (#5728 A4 of GPT-6.1 Terra, second look)."""
     if not values: return "nenhum", False
     shown = [cell(v) for v in values]
-    if all(f"`{v}`" == c for v, c in zip(values, shown)) and sum(len(c) + len(joiner) for c in shown) <= LIST_CHARS:
+    if all(f"`{v}`" == c and str(v) == str(v).strip() for v, c in zip(values, shown)) and sum(len(c) + len(joiner) for c in shown) <= LIST_CHARS:
         return joiner.join(shown), False
     return f"{len(values)}, inteiros no anexo abaixo", True
 
@@ -4075,8 +4078,9 @@ def dollars_up(x):
     it, written from its digits with no decimal context, whose precision could round it down (#5728 A5 of GPT-6.1 Terra
     and A7 of Gemini 4 Neon); one that is not a finite number says so."""
     if isinstance(x, float) and not math.isfinite(x): return "desconhecido (sem limite finito)"
-    whole, part = divmod(math.ceil(fractions.Fraction(x) * 10_000), 10_000)   # integers: no decimal context rounds them
-    return f"US$ {whole}.{part:04}"
+    n = math.ceil(fractions.Fraction(x) * 10_000)   # integers: no decimal context rounds them
+    whole, part = divmod(abs(n), 10_000)   # of the size, so a negative is never written as its floor (#5728 A13, N1 of Gemini 4 Neon)
+    return f"US$ {'-' if n < 0 else ''}{whole}.{part:04}"
 
 
 def record_comments(record, answer, who, by, request_doc, reviewed=None):
@@ -4143,19 +4147,23 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
             ("Custo", "no máximo " + dollars_up(record["cost_exact"])
              + ("; todos os custos conhecidos" if record["cost_known"] else "; com custo desconhecido, contado pelo máximo que a chamada podia custar")
              + ("; passou do teto de custo" if record["past_cap"] else "")),
-            ("Tentativas que custaram mais que o máximo da própria chamada",
-             ", ".join(f"n.º {n}" for n in record["over_bound"]) or "nenhuma"),
+            ("Tentativas que custaram mais que o máximo da própria chamada",   # in the annex, never past one comment (#5728 A11)
+             f"{len(record['over_bound'])}, inteiras no anexo abaixo, com o custo, o máximo e o identificador de cada uma"
+             if record["over_bound"] else "nenhuma"),
             ("Formato da resposta", cell(record["form"]) + ("; veredito " + cell(record["verdict"]) if record["verdict"] else "")),
             ("Conta", "não: " + "; ".join(cell(r) for r in record["not_counted"]) if record["not_counted"] else
              "nenhum motivo lido da execução a impede; se algo ficou sem conferir, o texto do revisor diz")]
     out.append(f"Registro da execução (regra RA (c)), publicado por {by}, que rodou o programa: isso não é verificação "
                "independente de quem o roda (RA (d)).\n\n| Campo | Valor |\n| --- | --- |\n"
                + "\n".join(f"| {k} | {v} |" for k, v in rows) + FOOT)
-    for key, (what, _) in lists.items():
-        if not shown[key][1]: continue
-        parts = pieces("\n".join(json.dumps(v, ensure_ascii=True, default=str) for v in record[key]), COMMENT_TEXT // 3)
+    annexes = [(what + ", inteiros, um por linha, cada um", record[key]) for key, (what, _) in lists.items() if shown[key][1]]
+    if record["over_bound"]:
+        annexes.append(("tentativas que custaram mais que o máximo da própria chamada, inteiras, uma por linha, cada uma",
+                        record["over_bound"]))
+    for what, values in annexes:
+        parts = pieces("\n".join(json.dumps(v, ensure_ascii=True, default=str) for v in values), COMMENT_TEXT // 3)
         for k, part in enumerate(parts, 1):
-            out.append(f"Anexo do registro acima: {what}, inteiros, um por linha, cada um como texto JSON"
+            out.append(f"Anexo do registro acima: {what} como texto JSON"
                        + (f", parte {k} de {len(parts)}" if len(parts) > 1 else "") + ".\n\n" + fenced(part) + FOOT)
     for what, texts in (("resposta pedida de novo", record["asked"]),
                         ("texto escrito ao lado de uma chamada de ferramenta", record["said"])):   # #5713 A2

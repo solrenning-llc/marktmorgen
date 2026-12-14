@@ -1600,16 +1600,22 @@ SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, 
         "attributes of blanks": ["<a" + " a=\xa0\xa0" * (LONG // 6) + "!"]}
 # The child that times each text by its own CPU time (time.process_time()), which the load of other processes does not
 # count, so a child waiting for the CPU on a busy runner counts none of that wait (#5714; #5718 A1 of GPT-6.1 Terra).
-# Its CPU is bounded by the system (RLIMIT_CPU, CPU_GUARD seconds, above the 11 texts at 10 seconds each), so a reading
-# that runs away is ended there, by SIGXCPU, whatever the load. No child of these checks is bounded by the wall clock,
-# which a child kept off the CPU long enough would pass with no defect (#5718 A2, A3 and N4 of GPT-6.1 Terra; #5719): a
-# child that hangs without using the CPU is left to the job's own time limit. With "waits" after the folder, the
+# Its CPU is bounded by the system (RLIMIT_CPU, CPU_GUARD seconds, above the 11 texts at 10 seconds each, or a lower
+# limit the child inherits, which it keeps: #5720 A1 of GPT-6.1 Terra), so a reading that runs away is ended there, by
+# SIGXCPU, whatever the load. No child of these checks has a wall-clock bound of its own, which a child kept off the CPU
+# long enough would pass with no defect (#5718 A2, A3 and N4 of GPT-6.1 Terra; #5719); a child that hangs without using
+# the CPU is left to the time limit of the whole file, which tests/api-review-tool.test.ts runs in 540 seconds at most,
+# and which a runner that kept the whole file off the CPU that long would still pass (#5720 A2 of GPT-6.1 Terra). With
+# "limit", the child says the CPU limit it set and ends. With "waits" after the folder, the
 # reading is a half-second sleep, which takes no CPU; with "spins", it spins under a CPU bound of 1 second, and ends by
 # itself, with code 3, only after 5 seconds of CPU, so a child the bound did not end fails its check, never hangs it.
 CPU_GUARD = 120
 TIMED_READ = ("import json, resource, sys, time; sys.path.insert(0, sys.argv[1]); import review\n"
               f"cap = 1 if sys.argv[2:] == ['spins'] else {CPU_GUARD}\n"
-              "resource.setrlimit(resource.RLIMIT_CPU, (cap, resource.getrlimit(resource.RLIMIT_CPU)[1]))\n"
+              "soft, hard = resource.getrlimit(resource.RLIMIT_CPU)\n"
+              "cap = min(c for c in (cap, soft, hard) if c != resource.RLIM_INFINITY)\n"
+              "resource.setrlimit(resource.RLIMIT_CPU, (cap, hard))\n"
+              "if sys.argv[2:] == ['limit']: print(*resource.getrlimit(resource.RLIMIT_CPU)); sys.exit()\n"
               "def spin(rows):\n    while time.process_time() < 5: pass\n    sys.exit(3)\n"
               "if sys.argv[2:] == ['spins']: review.cm_blocks = spin\n"
               "if sys.argv[2:] == ['waits']: review.cm_blocks = lambda rows: time.sleep(0.5)\n"
@@ -1628,8 +1634,20 @@ def kept_off():
         return subprocess.CompletedProcess(command, 0, "0.0\n", "")
     try: return timed_read(["waits"], {"a": [""]}, run).returncode
     except subprocess.TimeoutExpired as e: return f"ended by a wall-clock timeout of {e.timeout} seconds"
-check("no child of the in-time reading checks is bounded by the wall clock, so one kept off the CPU however long, as on a"
-      " busy runner, never fails them with no defect (#5718 A3 and N4 of GPT-6.1 Terra; #5719)", kept_off(), 0)
+check("no child of the in-time reading checks has a wall-clock bound of its own, so one kept off the CPU however long, as"
+      " on a busy runner, never fails them by such a bound; the whole file keeps its caller's time limit (#5718 A3 and N4"
+      " of GPT-6.1 Terra; #5719; #5720 A2 of GPT-6.1 Terra)", kept_off(), 0)
+def limit_under(inherited):
+    """The CPU limit, soft and hard, the child sets when it inherits inherited (soft and hard, -1 for none)."""
+    def run(command, **kwargs):
+        return subprocess.run(command, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, inherited), **kwargs)
+    got = timed_read(["limit"], {}, run)
+    return (got.returncode, got.stdout.split()) if got.returncode else [int(x) for x in got.stdout.split()]
+INFINITE = resource.RLIM_INFINITY
+check("the child's CPU limit is CPU_GUARD, or a lower limit it inherits, soft or hard, which it keeps, and never one it"
+      " cannot set (#5720 A1 of GPT-6.1 Terra)",
+      [limit_under(x) for x in ((INFINITE, INFINITE), (60, 60), (1, INFINITE), (300, 300), (200, INFINITE))],
+      [[CPU_GUARD, INFINITE], [60, 60], [1, INFINITE], [CPU_GUARD, 300], [CPU_GUARD, INFINITE]])
 began = time.monotonic()
 waited = timed_read(["waits"], {"a": [""], "b": [""]})
 check("the time of each text is the child's CPU time, so a half second the child spends waiting, as for the CPU on a busy"

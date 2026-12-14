@@ -1602,7 +1602,7 @@ SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, 
 # count, so a child waiting for the CPU on a busy runner counts none of that wait (#5714; #5718 A1 of GPT-6.1 Terra).
 # Its CPU is bounded by the system (RLIMIT_CPU, CPU_GUARD seconds, above the 11 texts at 10 seconds each, or a lower
 # limit the child inherits, which it keeps: #5720 A1 of GPT-6.1 Terra), so a reading that runs away is ended there, by
-# SIGXCPU, whatever the load. No child of these checks has a wall-clock bound of its own, which a child kept off the CPU
+# SIGXCPU (or by SIGKILL, when its hard limit is reached with its soft one), whatever the load. No child of these checks has a wall-clock bound of its own, which a child kept off the CPU
 # long enough would pass with no defect (#5718 A2, A3 and N4 of GPT-6.1 Terra; #5719); a child that hangs without using
 # the CPU is left to the time limit of the whole file, which tests/api-review-tool.test.ts runs in 540 seconds at most,
 # and which a runner that kept the whole file off the CPU that long would still pass (#5720 A2 of GPT-6.1 Terra). With
@@ -1623,7 +1623,7 @@ TIMED_READ = ("import json, resource, sys, time; sys.path.insert(0, sys.argv[1])
               "    t = time.process_time(); review.cm_blocks(rows); print(round(time.process_time() - t, 1))")
 REVIEW_DIR = os.path.dirname(os.path.abspath(review.__file__))
 def timed_read(mode, texts, run=subprocess.run):
-    """TIMED_READ on texts (names to lists of lines) in mode (["waits"], ["spins"] or []), by run, with no wall-clock
+    """TIMED_READ on texts (names to lists of lines) in mode (["waits"], ["spins"], ["limit"] or []), by run, with no wall-clock
     timeout: every child of these checks is run here."""
     return run([sys.executable, "-I", "-c", TIMED_READ, REVIEW_DIR, *mode], input=json.dumps(texts), capture_output=True, text=True)
 def kept_off():
@@ -1644,17 +1644,43 @@ def limit_under(inherited):
     got = timed_read(["limit"], {}, run)
     return (got.returncode, got.stdout.split()) if got.returncode else [int(x) for x in got.stdout.split()]
 INFINITE = resource.RLIM_INFINITY
+# Each limit the child is given to inherit, with what it must set then.
+LIMIT_CASES = (((INFINITE, INFINITE), [CPU_GUARD, INFINITE]), ((60, 60), [60, 60]), ((1, 1), [1, 1]), ((1, INFINITE), [1, INFINITE]),
+               ((300, 300), [CPU_GUARD, 300]), ((200, INFINITE), [CPU_GUARD, INFINITE]))
+def settable(cases, hard):
+    """The cases whose limit a process whose hard CPU limit is hard can give its child: none with a hard limit above it,
+    which the system would refuse to raise, so this file still runs whole under a finite hard limit it inherits (#5720
+    N1 of Gemini 4 Neon); (1, 1) is always among them."""
+    return [c for c in cases if hard == INFINITE or c[0][1] != INFINITE and c[0][1] <= hard]
+LIMITS_HERE = settable(LIMIT_CASES, resource.getrlimit(resource.RLIMIT_CPU)[1])
 check("the child's CPU limit is CPU_GUARD, or a lower limit it inherits, soft or hard, which it keeps, and never one it"
-      " cannot set (#5720 A1 of GPT-6.1 Terra)",
-      [limit_under(x) for x in ((INFINITE, INFINITE), (60, 60), (1, INFINITE), (300, 300), (200, INFINITE))],
-      [[CPU_GUARD, INFINITE], [60, 60], [1, INFINITE], [CPU_GUARD, 300], [CPU_GUARD, INFINITE]])
+      " cannot set (#5720 A1 of GPT-6.1 Terra)", [limit_under(i) for i, _ in LIMITS_HERE], [w for _, w in LIMITS_HERE])
+check("under a finite hard CPU limit of its own, this file gives its child only the limits it can, so it still runs whole"
+      " (#5720 N1 of Gemini 4 Neon)", ([i for i, _ in settable(LIMIT_CASES, 300)], [i for i, _ in settable(LIMIT_CASES, 1)]),
+      ([(60, 60), (1, 1), (300, 300)], [(1, 1)]))
 began = time.monotonic()
 waited = timed_read(["waits"], {"a": [""], "b": [""]})
 check("the time of each text is the child's CPU time, so a half second the child spends waiting, as for the CPU on a busy"
       " runner, counts as no time, while the child did wait (#5714; #5718 A1 of GPT-6.1 Terra)",
       (waited.returncode, waited.stdout.split(), time.monotonic() - began >= 1.0), (0, ["0.0", "0.0"], True))
-check("the child's CPU is bounded by the system, so a reading that runs away is ended there, by SIGXCPU, whatever the"
-      " load (#5719)", timed_read(["spins"], {"a": [""]}).returncode, -signal.SIGXCPU)
+def cpu_end(hard):
+    """The signal by which the system ends a child that spins under a CPU bound of 1 second (soft) and the hard limit
+    hard: SIGXCPU, or SIGKILL when the hard limit is 1 second too, since the system ends a process at its hard limit by
+    SIGKILL (#5720 A1 of GPT-6.1 Terra)."""
+    return -signal.SIGKILL if hard != INFINITE and hard <= 1 else -signal.SIGXCPU
+def spun_under(inherited):
+    """How a spinning child that inherits inherited (soft and hard CPU limits) ends."""
+    def run(command, **kwargs):
+        return subprocess.run(command, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, inherited), **kwargs)
+    return timed_read(["spins"], {"a": [""]}, run).returncode
+SPIN_CASES = settable((((1, 1), cpu_end(1)), ((1, 2), cpu_end(2)), ((INFINITE, INFINITE), cpu_end(INFINITE))),
+                      resource.getrlimit(resource.RLIMIT_CPU)[1])
+check("the child's CPU is bounded by the system, so a reading that runs away is ended there, by SIGXCPU, or by SIGKILL"
+      " when the child inherits a hard limit of 1 second, whatever the load (#5719; #5720 A1 of GPT-6.1 Terra)",
+      ([spun_under(i) for i, _ in SPIN_CASES], timed_read(["spins"], {"a": [""]}).returncode),
+      ([w for _, w in SPIN_CASES], cpu_end(resource.getrlimit(resource.RLIMIT_CPU)[1])))
+check("and the signal expected is SIGKILL only at a hard limit of 1 second or less (#5720 A1 of GPT-6.1 Terra)",
+      [cpu_end(h) for h in (1, 2, 300, INFINITE)], [-signal.SIGKILL, -signal.SIGXCPU, -signal.SIGXCPU, -signal.SIGXCPU])
 slow = timed_read([], SLOW)
 slow = (slow.returncode, len(slow.stdout.split()), all(float(x) < 10 for x in slow.stdout.split()))
 check("the lines in a fenced block of code are read in time in proportion to the text: each of the texts as long as a"

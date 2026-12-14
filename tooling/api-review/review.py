@@ -2068,17 +2068,37 @@ def usage(d, r, st, cost_only=False):
     if bad: raise bad
 
 
+USAGES_MOST = 64   # the different usages of one reply kept for known_cost; one more makes its cost unknown
+USAGE_COUNTS = ("prompt", "cached", "written", "output", "reasoning")   # the counts of a usage, as said_counts keeps them
+USAGE_COUNT_MOST = 2 ** 53   # the largest count of a kept usage: a float holds every whole number up to it exactly
+
+
 def said_counts(u, r):
     """Keeps in r["said"] the most output and the most reasoning tokens that any usage of the reply said, read from every
     event, also after a failure of the stream (salvage) and from a refusal's own body (error_trace), and whatever cap
     the rest of the usage passed, so a reply that once said it passed its call's max_tokens is never taken as within it
     because a later count was lower, or because the count came after a failure (#5618; #5620 A3, A4). A count is a number
-    (said_value); anything else is not read here."""
-    od = u.get("completion_tokens_details")
+    (said_value); anything else is not read here. Each usage that says a count is also kept in r["usages"], its counts
+    (USAGE_COUNTS, None for one it does not say), each different one once, USAGES_MOST at most, and r["said"]["more"]
+    set when there are more, so known_cost holds the cost to the floor of every usage the reply said, not only of its
+    last (#5722). A usage with a count that is not a whole number from 0 to USAGE_COUNT_MOST (a negative one, a decimal
+    one, one past it) is not kept, and r["said"]["odd"] is set: such a reply's cost is unknown, whichever of its usages
+    has such a count, the last one too, since every usage of the reply is read here (#5723, A1 to A3 of GPT-6.1 Terra and A1 and A2 of Gemini 4 Neon: a negative count made a
+    floor wrong either way, a decimal one was priced at another usage's tiers, and counts of any size were kept)."""
+    pd, od = u.get("prompt_tokens_details"), u.get("completion_tokens_details")
+    pd, od = pd if isinstance(pd, dict) else {}, od if isinstance(od, dict) else {}
     said = r.setdefault("said", {})
-    for key, v in (("output", u.get("completion_tokens")), ("reasoning", od.get("reasoning_tokens") if isinstance(od, dict) else None)):
+    for key, v in (("output", u.get("completion_tokens")), ("reasoning", od.get("reasoning_tokens"))):
         n = said_value(v)
         if n is not None and (key not in said or n > said[key]): said[key] = n
+    counts = tuple(said_value(v) for v in (u.get("prompt_tokens"), pd.get("cached_tokens"), pd.get("cache_write_tokens"),
+                                           u.get("completion_tokens"), od.get("reasoning_tokens")))
+    usages = r.setdefault("usages", [])
+    if all(n is None for n in counts): return
+    if not all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for n in counts): said["odd"] = True
+    elif counts not in usages:
+        if len(usages) < USAGES_MOST: usages.append(counts)
+        else: said["more"] = True
 
 
 def said_value(v):
@@ -2800,6 +2820,38 @@ def priced_floor(usage, price):
     except OverflowError: return None
 
 
+def least_floor(counts, price):
+    """The least a call could have cost by one usage the reply said (counts, as said_counts keeps them), at one set of
+    prices (priced_floor's): each part whose split it gives priced at its own price, and each part whose split it leaves
+    open (a count it does not say, or counts that contradict one another) priced at the cheapest price that part could
+    have been billed at: the input tokens at the cheapest of an input, a cached and a written token, the output tokens at
+    the cheaper of an output and a reasoning token. A count it does not say adds nothing, and a usage that does not say
+    its input total adds nothing for its input, the cached and written tokens it says included (#5724, a defect older
+    than #5722, A1 of GPT-6.1 Terra in #5726). So this is never above what any bill consistent with that usage could
+    be (#5722). None when a count is not a whole number from 0 to
+    USAGE_COUNT_MOST, which said_counts never keeps (#5723, N2 of Gemini 4 Neon in its conference: a count too large for
+    a float in a part other than the input total was priced as zero), and when the floor is past the largest float,
+    whether it reaches it as a float or as a whole number a float cannot hold (#5723, N28 of GPT-6.1 Terra in its
+    conference: prices given as whole numbers made the sum raise OverflowError; #5726, A2 of GPT-6.1 Terra and A4 of
+    Gemini 4 Neon: so did a sum left a whole number by a request price of 0, at math.isfinite)."""
+    if not all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for n in counts): return None
+    prompt, cached, written, out, reasoning = counts
+    cheapest_in = min(price["input"], price["cached"], price.get("written", price["input"]))
+    cheapest_out = min(price["output"], price.get("reasoning", price["output"]))
+    try:
+        if prompt is None: total = 0.0
+        elif cached is not None and written is not None and cached + written <= prompt:
+            total = (prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
+        else: total = prompt * cheapest_in
+        if out is not None and reasoning is not None and reasoning <= out:
+            total += (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"])
+        elif out is not None: total += out * cheapest_out
+        elif reasoning is not None: total += reasoning * cheapest_out
+        total += price.get("request", 0.0)
+        return total if math.isfinite(total) else None
+    except OverflowError: return None
+
+
 def known_cost(r, price):
     """The cost of a reply read whole, taken as known only when it holds against the reply's own tokens: given, and not
     below the least those tokens could have cost (priced_floor, which needs the whole split of its tokens the reply
@@ -2845,6 +2897,18 @@ def known_cost(r, price):
     # the tokens it was billed for open, so the floor of the last usage could be below what it paid (#5717)
     most = r.get("said") or {}
     if most.get("output", 0) > usage["completion_tokens"] or most.get("reasoning", 0) > (said or 0): return None
+    # every usage the reply said, earlier ones too, bounds what it paid: a cost below the least that any of them could
+    # have cost (least_floor), at every set of prices that may have billed it, is unknown (#5722); so is the cost of a
+    # reply with more usages than are kept, or with a count that is not a whole number from 0 to USAGE_COUNT_MOST
+    # (#5723). A usage that does not say its input total is priced at the tiers of the last usage, and adds nothing for
+    # its input (#5724, #5725: defects older than #5722, A1 of GPT-6.1 Terra in #5726)
+    if most.get("more") or most.get("odd"): return None
+    for counts in r.get("usages") or ():
+        those = (tiers_for(tiers, counts[0]) if counts[0] is not None else sets) if isinstance(price, ProviderPrices) else sets
+        for p in those or sets:
+            least = least_floor(counts, p)
+            if least is None: return None
+            floor = max(floor, least)
     # The floor is a sum of floats; a cost that misses it only by the float's own error still holds.
     return cost if cost >= floor * (1 - 1e-9) else None
 

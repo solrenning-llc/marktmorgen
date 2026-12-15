@@ -28,8 +28,9 @@ error_result gives the result of a run an error ended, from what run_turns kept 
 reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
 comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
 reply. review_full makes one complete review, only reading the code, from the commits to the record and the comments,
-and publishes nothing, and recorded gives them for a run an interruption left in state. The command line comes in the
-next PR, in this same file. README.md lists what these parts guarantee and what they do not.
+and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
+command line ("full"), which writes the run's record and comments to files (write_run) and publishes nothing. README.md
+lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -4809,5 +4810,97 @@ def recorded(state):
     return record, record_comments(record, result["answer"], state["who"], state["by"], FULL_REQUEST_DOC)
 
 
+def record_json(record):
+    """The record as JSON text that JSON reads: a cost said as a number no float holds exactly (Inexact) is written as its
+    text, as record_comments writes it, and a number that is not finite (a cost that overflowed a float), which JSON
+    does not have, as its text too ("inf"), never as Infinity (#5734 A9 of Gemini 4 Neon)."""
+    def value(v):
+        if isinstance(v, Inexact): return v.text
+        if isinstance(v, float) and not math.isfinite(v): return str(v)
+        if isinstance(v, dict): return {k: value(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)): return [value(x) for x in v]
+        return v
+    return json.dumps(value(record), ensure_ascii=False, indent=1, allow_nan=False, default=str)
+
+
+def write_run(out, record, comments):
+    """The files of one run in out, the empty folder main made for it before anything was sent (so no file of another
+    run is ever taken for this one's, and a folder that cannot be made stops the run before it costs anything): the
+    record (record_json) in record.json, and each comment as it is to be published, in order, as comment-01.md,
+    comment-02.md, ..., with as many digits as the last number needs, so the names sorted are the order (#5734 A4)."""
+    need(os.path.isdir(out) and not os.listdir(out), "out is the empty folder made for this run")
+    with open(os.path.join(out, "record.json"), "x", encoding="utf-8") as f: f.write(record_json(record))
+    width = max(2, len(str(len(comments))))
+    for i, text in enumerate(comments, 1):
+        with open(os.path.join(out, f"comment-{i:0{width}}.md"), "x", encoding="utf-8") as f: f.write(text)
+
+
+def provider_json(text):
+    """--provider as JSON, each name given once at any depth and with no NaN or Infinity (#5734 A8 of Gemini 4 Neon)."""
+    return json.loads(text, object_pairs_hook=unique_names, parse_constant=not_json)
+
+
+def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
+    """The command line: "full", one complete review by API (review_full), with its files written to --out
+    (write_run). It publishes nothing. --out is made before anything is sent, so a folder that exists, or cannot be
+    made, stops the run before it costs anything (#5734 A1); when review_full raises before the run's point of check,
+    the folder, still empty, is removed, and so is the copies' folder that state names, if it is still there (#5735
+    A8), while a folder state names only as maybe_copy, which may not be this run's, is never removed, only named on
+    stderr; when an interruption leaves review_full after the run's point of check, the run's files are written from what
+    it kept (recorded), the copy is removed if it is still there, and the interruption is raised again (#5735 A1).
+    The reviewer is named by the model and its price listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the run counts as far
+    as the run shows (its record's not_counted is empty), 1 when it does not; after the files are written, it raises
+    again an interruption that ended the run, or else the error of a copy that could not be removed (#5734 A2)."""
+    import argparse
+    parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    full = sub.add_parser("full", help="one complete review, only reading the code, from the commits to the comments")
+    for name, kind, what in (("--repo", str, "the repository"), ("--pr", int, "the PR's number"),
+                             ("--head", str, "the head, a full ID"), ("--base", str, "the base, a full ID"),
+                             ("--model", str, "the model, as OpenRouter names it"),
+                             ("--provider", provider_json, "the providers, as JSON: order, allow_fallbacks false"),
+                             ("--effort", str, "the reasoning effort"), ("--max-tokens", int, "each call's max_tokens"),
+                             ("--budget", float, "the run's cost cap, in dollars"), ("--max-turns", int, "the run's turn cap"),
+                             ("--by", str, "who publishes"),
+                             ("--work", str, "an existing folder for the copies"), ("--out", str, "a new folder for the run's files")):
+        full.add_argument(name, type=kind, required=True, help=what)
+    args = parser.parse_args(argv)
+    os.mkdir(args.out)
+    state = {}
+    try:
+        record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model, args.provider,
+                                                    args.effort, args.max_tokens, args.budget, args.max_turns, args.by,
+                                                    args.work, api_url=api_url, listing_url=listing_url, proxies=proxies,
+                                                    state=state)
+    except BaseException:
+        if "run" not in state.get("kept", {}):
+            # before the run's point of check nothing was sent: the copies' folder, if an interruption left it there
+            # (state names it from before it is made; #5735 A8), is removed, and so is the folder of the files
+            if state.get("copy") and os.path.lexists(state["copy"]):
+                try: remove_copy(state["copy"])
+                except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
+            # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever
+            # runs the command to look at (review_full's state)
+            if state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
+                sys.stderr.write(f"a folder for the copies may be left, not removed since it may not be this run's: {state['maybe_copy']!r}\n")
+            os.rmdir(args.out)
+            raise
+        # an interruption left review_full after the run's point of check, before it gave the run (#5735 A1): its files
+        # are written all the same, the copy is removed if it is still there, and the interruption is raised again
+        write_run(args.out, *recorded(state))
+        if os.path.lexists(state["copy"]):
+            try: remove_copy(state["copy"])
+            except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
+        raise
+    write_run(args.out, record, comments)
+    if error is not None and not isinstance(error, Exception):
+        if left is not None: sys.stderr.write(f"the copies were not removed: {type(left).__name__}: {str(left)[:500]}\n")
+        raise error
+    if left is not None: raise left
+    return 0 if not record["not_counted"] else 1
+
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)
+elif __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

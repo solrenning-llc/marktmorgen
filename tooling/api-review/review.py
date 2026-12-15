@@ -24,8 +24,9 @@ docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns
 answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)); and run_record
 reads what run_turns gave and left into the fields of the run's record, and record_comments writes the run's
 comments for the PR from them: the reviewer's text under the publisher's line, the record and its annexes (RA (c)).
-error_result gives the result of a run an error ended, from what run_turns kept of it. The command line comes in the
-next PR, in this same file. README.md lists what these parts guarantee and what they do not.
+error_result gives the result of a run an error ended, from what run_turns kept of it. main is the command line of a
+complete review, only reading the code ("full", review_full), which writes the run's record and comments to files
+(write_run) and publishes nothing. README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -4463,5 +4464,95 @@ def test_steps(path, args=(), packages=None):
     raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
 
 
+PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program
+FULL_REQUEST_DOC = "docs/outside-review-api-full-request.md"     # RA (c): the complete review's request, read only
+NOTICES_DOC = "docs/outside-review-api-limit-notices.md"         # RA (c): the limit notices
+
+
+def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, who, by, work,
+                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
+    """One complete review by API, only reading the code (RA (c)), from the commits to the comments for the PR, which
+    it gives and does not publish: the record of the run (run_record) and its comments (record_comments), in order.
+    repo is the repository, pr the PR, head and base full IDs; model the model's name, provider the providers that may
+    serve it (a dict: order, allow_fallbacks false and, optionally, data_collection, as call_most asks), effort and
+    max_tokens each call's, budget and max_turns the run's caps; who names the reviewer and by the publisher, as
+    record_comments writes them. The request (full_request) and the limit notice (limit_notice) are read from docs,
+    this program's own checkout, never from the PR's copies; the rounds of reading are the turn cap less one.
+
+    Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
+    prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
+    head and the base are written (make_trees) in a new folder under work, which is removed however the run ends
+    (remove_copy). The run (run_turns) calls the API at api_url (call_model), with proxies (None: the environment's).
+    A run that run_turns leaves by an error after its point of check was made is recorded all the same, with what it
+    kept (error_result), and its record and comments are given with the error: a run that sent a call is never left
+    out of what is published, whatever ended it. An interruption (an error that is not an Exception) is recorded the
+    same way and then raised again by main, after the files are written. An error before the run's point of check was
+    made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is.
+
+    Returns (record, comments, error): error is None when run_turns returned, or the error it raised."""
+    need(type(provider) is dict and type(provider.get("order")) is list and provider["order"], "provider gives the order of providers")
+    with open(os.path.join(docs, FULL_REQUEST_DOC), encoding="utf-8") as f: template = f.read()
+    with open(os.path.join(docs, NOTICES_DOC), encoding="utf-8") as f: notice = limit_notice(f.read(), False)
+    ending = []
+    listing = fetch_listing(model, proxies=proxies, url=listing_url, ending_failures=ending)
+    if ending: raise SystemExit("the listing's child may still run: " + "; ".join(map(str, ending)))
+    cheapest, dearest = prices_of(listing, provider["order"])
+    first = full_request(template, pr, head, base, max_turns - 1, None, make_diff(repo, base, head))
+    root = tempfile.mkdtemp(prefix="api-review-", dir=work)
+    messages, attempts, kept, error = [], [], {}, None
+    try:
+        make_trees(repo, head, base, root)
+        call = lambda next_body, attempts_, price: call_model(next_body, attempts_, price, url=api_url, proxies=proxies)
+        try:
+            result = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns, dearest,
+                               cheapest, notice, messages, attempts, call=call, kept=kept)
+        except BaseException as e:
+            if "run" not in kept: raise
+            result, error = error_result(kept, e), e
+    finally:
+        remove_copy(root)
+    record = run_record(result, messages, attempts, pr, head, base, model, False)
+    return record, record_comments(record, result["answer"], who, by, FULL_REQUEST_DOC), error
+
+
+def write_run(out, record, comments):
+    """The files of one run in out, a folder that must not exist yet (it is made here, so no file of another run is
+    ever taken for this one's): record.json, the record, and comment-01.md, comment-02.md, ..., each comment as it is
+    to be published, in order. The exact cost (a fraction) is written as its text."""
+    os.mkdir(out)
+    with open(os.path.join(out, "record.json"), "x", encoding="utf-8") as f:
+        json.dump(record, f, ensure_ascii=False, indent=1, default=str)
+    for i, text in enumerate(comments, 1):
+        with open(os.path.join(out, f"comment-{i:02}.md"), "x", encoding="utf-8") as f: f.write(text)
+
+
+def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
+    """The command line: "full", one complete review by API (review_full), with its files written to --out
+    (write_run). It publishes nothing. Returns 0 when the run counts as far as the run shows (its record's not_counted
+    is empty), 1 when it does not, and raises again an interruption that ended the run, after the files are written."""
+    import argparse
+    parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    full = sub.add_parser("full", help="one complete review, only reading the code, from the commits to the comments")
+    for name, kind, what in (("--repo", str, "the repository"), ("--pr", int, "the PR's number"),
+                             ("--head", str, "the head, a full ID"), ("--base", str, "the base, a full ID"),
+                             ("--model", str, "the model, as OpenRouter names it"),
+                             ("--provider", json.loads, "the providers, as JSON: order, allow_fallbacks false"),
+                             ("--effort", str, "the reasoning effort"), ("--max-tokens", int, "each call's max_tokens"),
+                             ("--budget", float, "the run's cost cap, in dollars"), ("--max-turns", int, "the run's turn cap"),
+                             ("--who", str, "the reviewer, as the comments name it"), ("--by", str, "who publishes"),
+                             ("--work", str, "an existing folder for the copies"), ("--out", str, "a new folder for the run's files")):
+        full.add_argument(name, type=kind, required=True, help=what)
+    args = parser.parse_args(argv)
+    record, comments, error = review_full(args.repo, args.pr, args.head, args.base, args.model, args.provider, args.effort,
+                                          args.max_tokens, args.budget, args.max_turns, args.who, args.by, args.work,
+                                          api_url=api_url, listing_url=listing_url, proxies=proxies)
+    write_run(args.out, record, comments)
+    if error is not None and not isinstance(error, Exception): raise error
+    return 0 if not record["not_counted"] else 1
+
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)
+elif __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

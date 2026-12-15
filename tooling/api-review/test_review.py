@@ -7598,6 +7598,35 @@ check("a run with no answer has no comment of the reviewer's text, and its recor
       " wrote beside a tool call, as the README says (#5728 A6 of GPT-6.1 Terra)",
       (silent_stop["answer_sha256"], len(silent_comments), nth(silent_comments, 0).startswith("Registro"), "Achei um defeito." in nth(silent_comments, 1)),
       (None, 2, True, True))
+blank_comments = comments_or_none(rec_blank, blank[0]["answer"], WHO, BY, DOC)
+check("a blank answer, which the record reads as no answer, is published only with its record, which says the answer"
+      " came empty, never with a comment of the reviewer's text; a text that is not blank, given with such a record, is"
+      " refused (#5731 MÉDIO of GPT-6.1 Terra and Gemini 4 Neon)",
+      (len(blank_comments), nth(blank_comments, 0).startswith("Registro"),
+       "| SHA-256 da resposta | sem resposta: `a resposta veio vazia` |" in nth(blank_comments, 0),
+       refused_any(lambda: review.record_comments(rec_blank, "a text", WHO, BY, DOC)),
+       len(comments_or_none(rec_blank, "", WHO, BY, DOC))),
+      (1, True, True, "the answer is the one the record holds", 1))
+CONF_DOC = "docs/outside-review-api-conference-request-tests.md"
+conf_other_text = {"another PR": CONF_DONE, "a blank first line": "\n" + CONF_DONE_R.split("\n", 1)[1]}
+check("a conference whose first line names another PR, or is blank, is published with NÃO CONTA and the reason in the"
+      " first line, never with a verdict (#5731 LEVE of Gemini 4 Neon)",
+      {name: nth(comments_or_none(r, conf_other_text[name], WHO, BY, CONF_DOC, reviewed=F40), 0).split("\n")[0]
+       for name, r in conf_other.items()},
+      {name: f"**NÃO CONTA** — conferência do PR #5697 no head {H40}, feita por {WHO}, por API: `fora do formato (first-line)`."
+       for name in conf_other})
+inexact_cost = review.Inexact("18.123456789012345678901234567890")
+inexact_rec = dict(rec_full, over_bound=[{"attempt": 1, "gen": "gen-1", "cost": inexact_cost, "known": False, "bound": 0.5,
+                                          "cost_exact": "18.123456789012345678901234567890", "bound_exact": "0.5"}])
+inexact_annex = [c for c in comments_or_none(inexact_rec, FULL_DONE, WHO, BY, DOC) if c.startswith("Anexo do registro acima: tentativas")]
+check("a cost a reply said as a number no float holds exactly is written in the annex as its text, never as the name of"
+      " an object of the program (#5731 LEVE of Gemini 4 Neon)",
+      [o.get("cost") for o in annex_values(inexact_annex)], ["18.123456789012345678901234567890"])
+check("a head reviewed that is not a full commit ID is refused, and so is a run whose comments would pass what GitHub"
+      " takes in one comment, never published cut (#5731 LEVE of Gemini 4 Neon)",
+      (refused_any(lambda: review.record_comments(conf_rec, CONF_DONE_R, WHO, BY, CONF_DOC, reviewed="abc")),
+       refused_any(lambda: review.record_comments(dict(rec_full, not_counted=["r" * 300] * 400), FULL_DONE, WHO, BY, DOC))),
+      ("a commit is its full ID, not 'abc'", f"a comment of this run passes {review.GITHUB_COMMENT} characters"))
 # 11. The command line (review_full, write_run, main): one complete review by API from the commits to the files of
 # its comments, against a local listing server and a local API server, publishing nothing.
 CLI_REPO = new_repo("clirepo")

@@ -24,8 +24,10 @@ docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns
 answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)); and run_record
 reads what run_turns gave and left into the fields of the run's record, and record_comments writes the run's
 comments for the PR from them: the reviewer's text under the publisher's line, the record and its annexes (RA (c)).
-error_result gives the result of a run an error ended, from what run_turns kept of it. The command line comes in the
-next PR, in this same file. README.md lists what these parts guarantee and what they do not.
+error_result gives the result of a run an error ended, from what run_turns kept of it. review_full makes one complete
+review, only reading the code, from the commits to the record and the comments, and publishes nothing; the command
+line that runs it comes in the next PR, in this same file. README.md lists what these parts guarantee and what they do
+not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -4168,6 +4170,19 @@ def dollars_up(x):
     return f"US$ {'-' if n < 0 else ''}{whole}.{part:04}"
 
 
+def need_plain(name, text):
+    """who or by, the reviewer and the publisher as the comments name them: one line of plain text, at most 200
+    characters, with nothing markdown reads, that UTF-8 can write (no half of a character, as a byte of the command line
+    that is not UTF-8 is read; #5734 A1 of GPT-6.1 Terra, conference) (record_comments; review_full checks them before
+    anything is sent, #5734 A7)."""
+    written = isinstance(text, str) and len(text) <= 200   # the size first, so a long text is never encoded (#5734 A14)
+    if written:
+        try: text.encode("utf-8")
+        except UnicodeEncodeError: written = False
+    need(written and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
+         f"{name} is one line of plain text")
+
+
 def record_comments(record, answer, who, by, request_doc, reviewed=None):
     """The comments of one run for the PR (RA (c), DC (g)), from its record (run_record) and its answer, in the order
     they are published: the reviewer's text, whole and with no word changed, under one line of the publisher (with the
@@ -4193,9 +4208,7 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     # MÉDIO of GPT-6.1 Terra and Gemini 4 Neon)
     need(not answer.strip() if record["answer_sha256"] is None else
          hashlib.sha256(answer.encode("utf-8")).hexdigest() == record["answer_sha256"], "the answer is the one the record holds")
-    for name, text in (("who", who), ("by", by)):
-        need(isinstance(text, str) and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
-             f"{name} is one line of plain text")
+    for name, text in (("who", who), ("by", by)): need_plain(name, text)
     need(request_doc in ((CONFERENCE_REQUEST, CONFERENCE_REQUEST_READ) if conference else (FULL_REQUEST, FULL_REQUEST_READ)),
          "request_doc is the request text of this kind of run")
     if conference: need_ids(reviewed)
@@ -4478,6 +4491,76 @@ def test_steps(path, args=(), packages=None):
     if re.search(r"\.(mjs|js|cjs)$", path): return [first, ["node", path, *args]]
     if path.endswith(".py"): return [first, ["python3", path, *args]]
     raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
+
+
+PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program
+FULL_REQUEST_DOC = "docs/outside-review-api-full-request.md"     # RA (c): the complete review's request, read only
+NOTICES_DOC = "docs/outside-review-api-limit-notices.md"         # RA (c): the limit notices
+
+
+def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, who, by, work,
+                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
+    """One complete review by API, only reading the code (RA (c)), from the commits to the comments for the PR, which
+    it gives and does not publish: the record of the run (run_record) and its comments (record_comments), in order.
+    repo is the repository, pr the PR, head and base full IDs; model the model's name, provider the providers that may
+    serve it (a dict: order, allow_fallbacks false and, optionally, data_collection, as call_most asks), effort and
+    max_tokens each call's, budget and max_turns the run's caps; who names the reviewer and by the publisher, as
+    record_comments writes them. The request (full_request) and the limit notice (limit_notice) are read from docs,
+    this program's own checkout, never from the PR's copies; the rounds of reading are the turn cap less one.
+
+    Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
+    prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
+    head and the base are written (make_trees) in a new folder under work, which is removed however the run ends
+    (remove_copy). The run (run_turns) calls the API at api_url (call_model), with proxies (None: the environment's).
+    A run that run_turns leaves by an error after its point of check was made is recorded all the same, with what it
+    kept (error_result), and its record and comments are given with the error: a run that sent a call is never left
+    out of what is published, whatever ended it. An interruption (an error that is not an Exception) is recorded the
+    same way and given as the error, for whoever calls to raise it again once the record and the comments are kept. An error before the run's point of check was
+    made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
+    argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
+    a count of tokens, who and by as record_comments writes them; #5734 A3, A7 and A8), so a wrong one never stops a
+    run that already cost. The copy's removal failing, or interrupted, after the run's point of check was made does
+    not lose the run: it is given as left, and the record and comments are made all the same (#5734 A2).
+
+    Returns (record, comments, error, left): error is None when run_turns returned, or the error it raised; left is
+    None when the copy was removed, or the error its removal raised."""
+    # every argument the run reads is checked before anything is sent, so a wrong one never stops a run that already
+    # cost (#5734 A3, A7 and A8): the providers as call_most asks for them, the effort the reviewers were measured at
+    # (RA (b)), each call's max_tokens and the names the comments write; the caps are checked by RunCheck, before
+    # the run's point of check exists
+    need(type(provider) is dict and set(provider) - {"data_collection"} == {"order", "allow_fallbacks"}
+         and provider["allow_fallbacks"] is False and type(provider["order"]) is list and provider["order"]
+         and all(type(p) is str for p in provider["order"]) and provider.get("data_collection", "deny") in ("deny", "allow"),
+         "provider gives the order of providers, with no fallback, as call_most asks")
+    need(effort == "high", "the effort is high, the one the reviewers were measured at (RA (b))")
+    need(type(max_tokens) is int and max_tokens > 0, "max_tokens is a count of tokens")
+    for name, text in (("who", who), ("by", by)): need_plain(name, text)
+    with open(os.path.join(docs, FULL_REQUEST_DOC), encoding="utf-8") as f: template = f.read()
+    with open(os.path.join(docs, NOTICES_DOC), encoding="utf-8") as f: notice = limit_notice(f.read(), False)
+    ending = []
+    listing = fetch_listing(model, proxies=proxies, url=listing_url, ending_failures=ending)
+    if ending: raise SystemExit("the listing's child may still run: " + "; ".join(map(str, ending)))
+    cheapest, dearest = prices_of(listing, provider["order"])
+    first = full_request(template, pr, head, base, max_turns - 1, None, make_diff(repo, base, head))
+    root = tempfile.mkdtemp(prefix="api-review-", dir=work)
+    messages, attempts, kept, error = [], [], {}, None
+    try:
+        make_trees(repo, head, base, root)
+        call = lambda next_body, attempts_, price: call_model(next_body, attempts_, price, url=api_url, proxies=proxies)
+        try:
+            result = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns, dearest,
+                               cheapest, notice, messages, attempts, call=call, kept=kept)
+        except BaseException as e:
+            if "run" not in kept: raise
+            result, error = error_result(kept, e), e
+    finally:
+        left = None
+        try: remove_copy(root)
+        except BaseException as e:
+            if "run" not in kept: raise
+            left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)
+    record = run_record(result, messages, attempts, pr, head, base, model, False)
+    return record, record_comments(record, result["answer"], who, by, FULL_REQUEST_DOC), error, left
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

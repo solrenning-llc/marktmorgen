@@ -2091,7 +2091,7 @@ check("after a reply that filled its cap, and after a large usage field, a 402 l
       (partial_of(full + [ev(id="g", usage={"cost": 0.3}, error={"code": 402, "message": "credit"})]),
        partial_of([ev(id="g", usage={"big": "x" * (review.MAX_META_CHARS + 1), "cost": 0.3}, error={"code": 402, "message": "credit"})]),
        stream_error_named([ev(id="g", usage={"big": "x" * (review.MAX_META_CHARS + 1), "cost": 0.3}), DONE])),
-      (("Permanent", "g", 0.3, None, True), ("Permanent", "g", 0.3, None, True), f"Transient: the reply's model, provider, finish and usage pass {review.MAX_META_CHARS} characters"))
+      (("Permanent", "g", 0.3, None, True), ("Permanent", "g", 0.3, None, True), f"Transient: the reply's provider, finish and usage pass {review.MAX_META_CHARS} characters"))
 
 # The findings of #5573's full reviews (398d8f48b9).
 # A failure of the lines themselves, and a line nested too deeply to be read, are Transient with what had arrived
@@ -2166,7 +2166,7 @@ check("with a bad cost and a field over the cap before the token count, the coun
       (type(e3).__name__, e3.partial["usage"], stream_error_named([ev(usage={"cost": -1, "big": over, "prompt_tokens": 123}), DONE]),
        stream_error_named([ev(usage={"big": over, "prompt_tokens": 123, "cost": 0.3}), DONE]), partial_of([ev(id="g", usage={"big": over, "prompt_tokens": 123, "cost": 0.3}), DONE])),
       ("Permanent", {"prompt_tokens": 123}, "Transient: the reply's cost is not a number of dollars, zero or more",
-       f"Transient: the reply's model, provider, finish and usage pass {review.MAX_META_CHARS} characters", ("Transient", "g", 0.3, None, True)))
+       f"Transient: the reply's provider, finish and usage pass {review.MAX_META_CHARS} characters", ("Transient", "g", 0.3, None, True)))
 # The findings of #5574's full reviews (82d82639b3).
 # One choice is asked: a reply with another choice is refused, never mixed into the first's text (#5574 A1, GPT-6.1
 # Terra 1).
@@ -3604,14 +3604,14 @@ def twice_event(error_twice, after=b""):
     return str(e), p["gen"], p["served"], p["provider"], p["finish"], p["usage"], p["text"], p.get("said")
 check("an event whose error is given twice keeps its other fields, as an event with another field that cannot be read"
       " does: the model, the provider, how it finished, the token counts and the text; after an earlier failure, only its"
-      " ID, its cost and the counts of tokens it says, as any event after a failure (#5611 A3, N3 of GPT-6.1 Terra and of"
-      " Gemini 4 Neon; #5628)",
+      " ID, its model, its cost and the counts of tokens it says, as any event after a failure (#5611 A3, N3 of GPT-6.1"
+      " Terra and of Gemini 4 Neon; #5628; the model, #5739 A1 of GPT-6.1 Terra)",
       (twice_event(True), twice_event(False)[2:],
        twice_event(True, b'data: {"id":"g14","model":["x"]}\n\n')),
       (("the reply gives its error more than once", "g14", "m", "P", "stop",
         {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi", {"output": 5}),
        (None, "P", "stop", {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi", {"output": 5}),
-       ("the reply's model is not a str", "g14", None, None, None, {"cost": 0.01}, "", {"output": 5})))
+       ("the reply's model is not a str", "g14", "m", None, None, {"cost": 0.01}, "", {"output": 5})))
 def reached(answers):
     """Whether each attempt of a turn on answers may have reached the model."""
     url, _ = serve_many(answers)
@@ -7879,6 +7879,48 @@ check("the second model has a cap of its own: kept also when the first model lef
 check("served_reasons counts the replies that named two models, in the plural when more than one did (#5736 A1)",
       review.served_reasons(T, [{"served": T, "outcome": "Transient: x", "two_models": True}] * 2 + [attempt(T)]),
       ["2 respostas deram dois modelos diferentes"])
+# The findings of #5739's complete reviews (99bba0f4e3).
+MX = "minimax/minimax-m3.1-flash"
+bad_id_then_g = review.attempt_of(None, error_with([ev(id="g" * (review.MAX_ID_CHARS + 1), model=T, choices=[{"delta": {"content": "a"}}]),
+                                                  ev(model=G, choices=[{"delta": {"content": "b"}}]), DONE]))
+check("an event read after the first failure still has its model read, so a model other than the first is kept as the"
+      " second and a run with it never counts, also when a later attempt is served by the model asked for (#5739 A1 of"
+      " GPT-6.1 Terra)", (bad_id_then_g.get("served"), bad_id_then_g.get("served_also"), bad_id_then_g.get("two_models"),
+                          review.served_reasons(T, [bad_id_then_g, attempt(T)])),
+      (T, G, True, ["atendida por outro modelo que não o pedido: google/gemini-4-neon", "1 resposta deu dois modelos diferentes"]))
+try: provider_full = review.attempt_of(parse([ev(id="g", provider="p" * (review.MAX_META_CHARS - 40), choices=[{"delta": {"content": "a"}}]),
+                                              ev(id="g", model=G, choices=[{"delta": {}, "finish_reason": "stop"}]), DONE]), None)
+except review.Transient as e: provider_full = {"error": str(e)}
+check("the first model has a cap of its own too: kept also when the provider left no room in MAX_META_CHARS, so a run"
+      " it served never counts (#5739 A2 of GPT-6.1 Terra)",
+      (provider_full.get("served"), review.served_reasons(T, [provider_full, attempt(T)])),
+      (G, ["atendida por outro modelo que não o pedido: google/gemini-4-neon"]))
+third_error = error_with([ev(id="g", model=T, choices=[{"delta": {"content": "a"}}]), ev(id="g", model=G, choices=[{"delta": {"content": "b"}}]),
+                          ev(id="g", model=MX, error={"code": 500, "message": "oops"}), DONE])
+third_after = error_with([ev(id="g", model=T, choices=[{"delta": {"content": "a"}}]), ev(id="g", model=G, choices=[{"delta": {"content": "b"}}]),
+                          ev(id="g", model=MX, choices=[{"delta": {"content": "c"}}]), DONE])
+check("a model a later event names, the error event's or one after the failure, never replaces the second (#5739 A3 of"
+      " GPT-6.1 Terra, A5 of Gemini 4 Neon)",
+      [(e.partial.get("served"), e.partial.get("served_also"), review.served_reasons(T, [review.attempt_of(None, e)]))
+       for e in (third_error, third_after)],
+      [(T, G, ["atendida por outro modelo que não o pedido: google/gemini-4-neon", "1 resposta deu dois modelos diferentes"])] * 2)
+class InterruptsOnSet(dict):
+    """A record that an interruption stops at any item set one at a time."""
+    def __setitem__(self, k, v): raise KeyboardInterrupt
+two_at_once = InterruptsOnSet(served=T)
+check("that a reply named two models and the second model are kept in one step, never one item at a time, so an"
+      " interruption never keeps one without the other (#5739 A4 of GPT-6.1 Terra)",
+      (_raised(review.meta, {"model": G}, two_at_once, review.new_state(), "model", "served"), dict(two_at_once)),
+      ("Transient", {"served": T, "two_models": True, "served_also": G}))
+check("the body of a refusal (error_trace) is still read for its ID, its cost and its counts of tokens alone, never for a"
+      " model, which no reply served (#5739 A1)",
+      {k: v for k, v in review.error_trace(json.dumps({"id": "g", "model": G, "usage": {"cost": 0.2}}).encode(), True).items()
+       if k not in ("said", "usages")}, {"gen": "g", "usage": {"cost": 0.2}, "reached": True})
+long_first = error_with([ev(id="g", model="w" * (review.MAX_META_CHARS + 1), choices=[{"delta": {"content": "a"}}]), DONE])
+check("a model past MAX_META_CHARS fails the reply, kept cut, and is another model whatever the model asked for",
+      (str(long_first), long_first and long_first.partial.get("served") == CUT_NAME,
+       long_first and review.served_reasons(CUT_NAME, [review.attempt_of(None, long_first)])),
+      (f"the reply's model passes {review.MAX_META_CHARS} characters", True, ["atendida por outro modelo que não o pedido: " + CUT_NAME]))
 check("need_plain refuses every control character, U+0080 to U+009F too, and takes a name with an accent or an emoji"
       " (#5736 N3 of GPT-6.1 Terra)",
       [_raised(review.need_plain, "who", w) for w in ("Revisor" + chr(0x85) + "x", chr(0x9F) + "Revisor", "Revisor" + chr(0x80),

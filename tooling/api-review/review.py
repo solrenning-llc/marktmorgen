@@ -24,10 +24,11 @@ docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns
 answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)); and run_record
 reads what run_turns gave and left into the fields of the run's record, and record_comments writes the run's
 comments for the PR from them: the reviewer's text under the publisher's line, the record and its annexes (RA (c)).
-error_result gives the result of a run an error ended, from what run_turns kept of it. need_plain, held_text and
-reviewer_name are checks a complete review makes that do not depend on its run: the names the comments write, the texts
-RA (c) holds by their SHA-256 and the reviewers RA (b) names. The complete review and its command line come in the next
-PRs, in this same file. README.md lists what these parts guarantee and what they do not.
+error_result gives the result of a run an error ended, from what run_turns kept of it. need_plain, held_text,
+reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
+comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
+reply. The complete review and its command line come in the next PRs, in this same file. README.md lists what these
+parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -1550,7 +1551,8 @@ def again(fmt, first):
 MAX_SSE_LINE = 4 << 20           # one line of the API's event stream, and the data of one event
 MAX_STREAM_BYTES = 32 << 20      # all the lines of one reply, as they arrive
 MAX_REPLY_CHARS = 2_000_000      # what is kept of the text of one reply
-MAX_META_CHARS = 1 << 16         # kept apart: the model, the provider, how it finished and the usage other than the cost
+MODEL_NAME_CUT = 100             # a second model a reply names is said in its error by this many characters
+MAX_META_CHARS = 1 << 16         # kept apart: the provider, how it finished and the usage other than the cost; each model the same
 READ_BYTES = 1 << 16            # what one read asks for, of what has already arrived
 MAX_ID_CHARS = 1000              # the call's ID, kept apart too, as the cost is: neither is ever left out for room
 NEW_PART = 100                   # counted for each tool call or reasoning block begun, so their number is bounded too
@@ -1580,8 +1582,8 @@ def parse_stream(reply, into=None):
     when the same call would only repeat it (a 4xx other than 408 and 429) and Transient otherwise; an event that cannot
     be read, a failure of the reply itself (a dropped connection) and a stream that ends before its [DONE] are Transient
     too. The error carries what had arrived (partial), so the cost and the generation ID of a call that did reach the
-    model are never lost: after an event that cannot be read, the events that follow are still read for the ID, the
-    cost and the counts of tokens alone (salvage), up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
+    model are never lost: after an event that cannot be read, the events that follow are still read for the ID, the model,
+    the cost and the counts of tokens alone (salvage), up to the [DONE], and only then is the first failure raised; the first error event decides instead, and
     the reading goes on after it in the same way, so a cost sent after it is kept. reached says whether the model was
     reached: an event brought an ID, a usage or a choice (an error event alone does not). Reading stops at the [DONE],
     and the reply is closed (when it can be) however the reading ends. A reply read past its call's end (a Call gone
@@ -1659,10 +1661,10 @@ def piece(d, name, kind):
 
 def count(st, n, meta=False):
     """n more characters kept of the reply, refused before they are kept when they would pass the cap: what is kept never
-    passes it, also on an error line, whose error then decides. The model, the provider, how the reply finished and the
-    usage other than its cost (meta) have a cap of their own, MAX_META_CHARS; the call's ID and its cost are kept apart
-    from both caps, so nothing else kept ever leaves them out of what goes with an error."""
-    key, cap, what = ("meta", MAX_META_CHARS, "the reply's model, provider, finish and usage") if meta else ("size", MAX_REPLY_CHARS, "the reply")
+    passes it, also on an error line, whose error then decides. The provider, how the reply finished and the usage other
+    than its cost (meta) have a cap of their own, MAX_META_CHARS; the call's ID, its cost and the models that served it
+    (meta) are kept apart from both caps, so nothing else kept ever leaves them out of what goes with an error."""
+    key, cap, what = ("meta", MAX_META_CHARS, "the reply's provider, finish and usage") if meta else ("size", MAX_REPLY_CHARS, "the reply")
     if st[key] + n > cap: raise Transient(f"{what} pass {cap} characters" if meta else f"{what} passes {cap} characters")
     st[key] += n
 
@@ -1855,11 +1857,11 @@ def read_stream(reply, r):
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
-        """One event's object, read into r: its ID, its cost and the counts of tokens it says (salvage) alone after a
+        """One event's object, read into r: its ID, its model, its cost and the counts of tokens it says (salvage) alone after a
         failure (first) or an error event (failed), otherwise all of it. The first error event is read whole, even after a failure, so the ID, the cost,
         the model, the provider or how the reply finished that it brings are kept; a field of it that cannot be read
         never hides its error. It decides, but the reading goes on, every event after it (another error event too) read
-        for its ID, its cost and its counts of tokens alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
+        for its ID, its model, its cost and its counts of tokens alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
         ends. quiet: a failure of its fields is not kept (the reading ends for another reason, which decides)."""
         nonlocal first, failed
         r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
@@ -1895,7 +1897,7 @@ def read_stream(reply, r):
 
     def spoil(e):
         """An event that cannot be read (a line that is not UTF-8, data over the cap): what was gathered of it before is
-        read for its ID, its cost and its counts of tokens alone, and its error, if it sends one, is not raised (the event is broken, and its
+        read for its ID, its model, its cost and its counts of tokens alone, and its error, if it sends one, is not raised (the event is broken, and its
         failure decides); the rest of it, up to its empty line, [DONE] included, is never read, and the next event is."""
         nonlocal first, spoiled
         data = gathered()
@@ -1944,8 +1946,8 @@ def read_stream(reply, r):
     try:
         while True:
             # The first error event's error (failed), or else the first failure of an event that can be read past
-            # (first), is raised at the end, after the events that follow it were read for the ID, the cost and the
-            # counts of tokens alone (salvage);
+            # (first), is raised at the end, after the events that follow it were read for the ID, the model, the cost
+            # and the counts of tokens alone (salvage);
             # what ends the reading (a failure of the reply, the caps on a line and on all of them, the end of the
             # stream) raises it too, if there is one.
             try: raw = next(lines)
@@ -1991,12 +1993,15 @@ def read_stream(reply, r):
         r["reasoning"] = [{k: (joined(v) if k in TEXT_FIELDS else v) for k, v in b.items()} for b in st["blocks"]]
 
 
-def salvage(d, r, st):
+def salvage(d, r, st, models=True):
     """An event after the first failure or an error event: only its ID, its cost and the counts of tokens it says
-    (said_counts, #5628 achado leve of Gemini 4 Neon) are read, so the cost of the call is not lost. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
+    (said_counts, #5628 achado leve of Gemini 4 Neon) are read, so the cost of the call is not lost, and the model it
+    names, so a model other than the first is kept as the second (meta), whatever failed before (#5739 A1 of GPT-6.1
+    Terra); not models, the body of a refusal (error_trace), whose model no reply served. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
     pieces are shut."""
     if pieces_in(d): st["shut"] = True
-    for read in (lambda: meta(d, r, st, "id", "gen"), lambda: usage(d, r, st, cost_only=True)):
+    for read in (lambda: meta(d, r, st, "id", "gen"), *([lambda: meta(d, r, st, "model", "served")] if models else []),
+                 lambda: usage(d, r, st, cost_only=True)):
         try: read()
         except Transient: pass
 
@@ -2034,11 +2039,32 @@ def read_line(d, r, st):
 
 
 def meta(d, r, st, name, key):
-    """The ID, the model or the provider of an event, kept when the event gives it. The ID has a cap of its own, so no other
-    field ever leaves it out; the model and the provider are counted in MAX_META_CHARS."""
+    """The ID, the model or the provider of an event, kept when the event gives it. The ID has a cap of its own, and so
+    does each model the reply names, so no other field ever leaves them out; the provider is counted in MAX_META_CHARS."""
     v = piece(d, name, str)
     if not v: return
     whole(v, name)
+    # Each model the reply names is kept apart from MAX_META_CHARS, with a cap of its own the size of it, so what the
+    # provider, the finish and the usage took of it never leaves a model out (#5736 A8, #5739 A2 of GPT-6.1 Terra). A
+    # model is kept whole up to that cap, so two that differ never read alike (#5736 A10); past it, by its first
+    # MAX_META_CHARS characters and an ellipsis, longer than any model kept whole, so it always reads as another model
+    # (served_reasons), and the reply fails. A reply whose events name two models is never read as the reply of either
+    # (#5735 A3 of GPT-6.1 Terra): the second model (served_also) is kept first, in one item, and then that it did
+    # (two_models); a second model kept is itself a reply that named two wherever it is read (arrived, served_reasons),
+    # so an interruption between the two, whatever the record's class, never loses either (#5739 A4 of GPT-6.1 Terra),
+    # and the second is never replaced by a
+    # model a later event names, which an error event or an event after the failure may still bring (#5739 A3 of GPT-6.1
+    # Terra, A5 of Gemini 4 Neon): what is kept stays two models, bounded. The error says each by its first 100
+    # characters, as every other error of the reply cuts what the reply wrote (#5736 A4 of Gemini 4 Neon)
+    if name == "model":
+        kept = v if len(v) <= MAX_META_CHARS else v[:MAX_META_CHARS] + "\u2026"
+        if r.get(key) is None: r[key] = kept
+        elif r[key] != kept:
+            if "served_also" not in r: r["served_also"] = kept
+            r["two_models"] = True
+            raise Transient(f"the reply names two models: {r[key][:MODEL_NAME_CUT]!r} and {v[:MODEL_NAME_CUT]!r}")
+        if len(v) > MAX_META_CHARS: raise Transient(f"the reply's model passes {MAX_META_CHARS} characters")
+        return
     if name == "id":
         if len(v) > MAX_ID_CHARS: raise Transient(f"the reply's id passes {MAX_ID_CHARS} characters")
         r[key] = v
@@ -2178,7 +2204,7 @@ def reasoning_block(rd, st):
 def shut_pieces(read, p, st):
     """One piece of the reasoning or of a tool call, read by read, while the pieces are open. Once a piece is refused,
     or anything else may have left one unread (choices that fail, an event that cannot be read, an event read for its ID,
-    cost and counts of tokens alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
+    model, cost and counts of tokens alone whose choices may carry one), the pieces are shut: every later piece of the reasoning or of a tool
     call is skipped, with nothing kept or counted and no error of its own, so the first failure, already raised or kept,
     is the one the reply ends with. What goes with the error is what was kept before it: a refused piece of the
     reasoning keeps nothing, and a piece of a tool call that passes the cap keeps what of it was counted before the
@@ -2763,7 +2789,7 @@ def error_trace(body, whole):
     if whole and text is not None:
         try: d = json.loads(text, parse_constant=not_json, parse_float=exact_float, object_pairs_hook=unique_names)
         except (ValueError, RecursionError): d = None
-        if isinstance(d, dict): salvage(d, trace, new_state())
+        if isinstance(d, dict): salvage(d, trace, new_state(), models=False)
     return trace
 
 
@@ -2944,7 +2970,10 @@ def attempt_of(r, error, price=None):
             "cost": known_cost(r, price) if error is None else None, "cost_seen": a["cost_seen"],
             "served": a["served"], "provider": a["provider"], "finish": a["finish"],
             "reached": bool(got.get("reached")) if error is None else True,
-            "output": a["output"], "reasoning": a["reasoning"]}
+            "output": a["output"], "reasoning": a["reasoning"],
+            # the second model of a reply that named two (meta), only then (#5736 A1 of GPT-6.1 Terra), read with the
+            # rest of what had arrived, before the error is told (#5736 N2 of Gemini 4 Neon)
+            **{k: a[k] for k in ("served_also", "two_models") if k in a}}
 
 
 def so_far(seen, error):
@@ -2966,11 +2995,14 @@ def fill_record(record, seen, error):
 def arrived(got):
     """What an attempt's record keeps of what had arrived of its reply (got, read whole or not): the generation ID, the
     cost the reply claims (cost_seen, never a proof of what was paid), the model and provider that served it, how it
-    finished, and the most output and reasoning tokens that any event said."""
+    finished, and the most output and reasoning tokens that any event said; and, of a reply that named two models (meta),
+    the second (served_also), only then, so an attempt keeps it however its record is made: whole (attempt_of) or not yet
+    complete, as an interruption leaves it (so_far; #5736 A1 of GPT-6.1 Terra and N2 of Gemini 4 Neon)."""
     usage, said = got.get("usage") or {}, got.get("said") or {}
     return {"gen": got.get("gen"), "cost_seen": usage.get("cost"), "served": got.get("served"),
             "provider": got.get("provider"), "finish": got.get("finish"), "output": said.get("output"),
-            "reasoning": said.get("reasoning")}
+            "reasoning": said.get("reasoning"), **({"served_also": got["served_also"]} if got.get("served_also") else {}),
+            **({"two_models": True} if got.get("two_models") or got.get("served_also") else {})}
 
 
 def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):
@@ -4093,7 +4125,9 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     if result["ended"] == "stopped": reasons.append("parada: " + result["why"])
     if form != "ok": reasons.append(f"fora do formato ({form})")
     if verdict == "CONFERIR": reasons.append("diz que algo ficou sem conferir (CONFERIR)")
-    return {"pr": pr, "head": head, "base": base, "model": model, "served": once("served"), "providers": once("provider"),
+    # the models that served: each attempt's, and the second of a reply that named two (#5736 N1 of Gemini 4 Neon)
+    served = list(dict.fromkeys(m for a in attempts for m in (a.get("served"), a.get("served_also")) if m))
+    return {"pr": pr, "head": head, "base": base, "model": model, "served": served, "providers": once("provider"),
             # a request was given to a call only when a call has its attempt (#5729 achado 3 of GPT-6.1 Terra); an answer that
             # is blank is no answer, as everywhere else (#5729 achado 2 of Gemini 4 Neon)
             "request_sha256": sha(messages[0]["content"]) if attempts else None, "program_sha256": PROGRAM_SHA256,
@@ -4528,6 +4562,25 @@ def reviewer_name(model, listing):
     need(isinstance(data, dict) and data.get("id") == model and data.get("name") == listed,
          f"the price listing gives {model} the name {listed!r}")
     return published
+
+
+def served_reasons(model, attempts):
+    """Why a run asked of model does not count, read from the model that served each attempt (attempts, as call_model
+    records them; #5735 A3 of GPT-6.1 Terra): an attempt another model served, and a reply read whole that does not say
+    which model served it. A reply whose events name two models fails as it is read (meta), and its attempt keeps that
+    it did (two_models), a reason in itself, and the second model (served_also), so the other is a reason whichever came
+    first, also when a later attempt is served by the model asked for (#5736 A1 of GPT-6.1 Terra). A model longer than
+    MAX_META_CHARS was kept cut (meta), so it is another model whatever the model asked for (#5736 A10)."""
+    other = list(dict.fromkeys(m for a in attempts for m in (a.get("served"), a.get("served_also"))
+                               if m and (m != model or len(m) > MAX_META_CHARS)))
+    unnamed = sum(1 for a in attempts if a.get("outcome") in ("reply", "empty") and not a.get("served"))
+    two = sum(1 for a in attempts if a.get("two_models") or a.get("served_also"))   # a reply that named two models is a reason in itself (#5736 A1)
+    reasons = ["atendida por outro modelo que não o pedido: " + ", ".join(other)] if other else []
+    if two == 1: reasons.append("1 resposta deu dois modelos diferentes")
+    if two > 1: reasons.append(f"{two} respostas deram dois modelos diferentes")
+    if unnamed == 1: reasons.append("1 resposta lida não diz o modelo que a atendeu")
+    if unnamed > 1: reasons.append(f"{unnamed} respostas lidas não dizem o modelo que as atendeu")
+    return reasons
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

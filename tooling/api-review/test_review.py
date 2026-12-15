@@ -7328,14 +7328,77 @@ check("the result of every run, and what error_result gives, is what its kept re
       + [made_or_error(lambda r=r: all(r[0][k] == review.error_result(r[6], ERR)[k] for k in ("nudges", "asked", "said", "cuts")))
          for r in tallied[:4]]
       + [made_or_error(lambda r=r: review.error_result(r[6], ERR)["cuts"]) for r in tallied[4:]],
-      [(0, ["call", "answer"], (0, [], [], 0, "")), (1, ["call", "answer"], (0, [], [], 1, "")),
+      [(0, ["call", "answer"], (0, [], [], 0, full_end[0].get("answer"))), (1, ["call", "answer"], (0, [], [], 1, "final, cut")),
        (1, ["stop"], (0, [], [], 1, "")), (0, ["stop"], (0, [], [], 0, FILTERED))] + [True] * 4 + [1, 1])
+def loop_ended(replies, error=ERR, **named):
+    """loop, with error raised by the tally of the reply that ends the run, after its kind is put in and before the
+    result is given (#5732 ALTO of Gemini 4 Neon, MÉDIO of GPT-6.1 Terra); tally is itself again when it returns."""
+    tally_was = review.tally
+    def tally_late(replies_, kinds_):
+        if kinds_ and kinds_[-1] == "answer": raise error
+        return tally_was(replies_, kinds_)
+    review.tally = tally_late
+    try: return loop(replies, **named)
+    finally: review.tally = tally_was
+ended_call = loop_ended([said(calls=[READ_A]), said(FULL_DONE)])
+ended_asked = loop_ended([said("sem forma"), said(FULL_DONE)])
+ended_cut = loop_ended([said(calls=[READ_A]), said("Cortada no fim.", finish="length")])
+check("an error after the kind of the reply that ends the run was put in leaves that reply's text the answer, never the"
+      " text of an earlier reply asked for again or none, and a reply that ends the run cut for length with no tool call"
+      " is said in why (#5732 ALTO of Gemini 4 Neon, MÉDIO and LEVE of GPT-6.1 Terra)",
+      [(g[0], g[6].get("kinds"), r if isinstance(r, str) else (r["answer_sha256"], [t["text"] for t in r["asked"]], r["why"]))
+       for g, r in ((g, late_record(g)) for g in (ended_call, ended_asked, ended_cut))],
+      [({"raised": "ChildLeft"}, ["call", "answer"], (sha_of(FULL_DONE), [], "the run ended with an error: ChildLeft: the child left")),
+       ({"raised": "ChildLeft"}, ["asked", "answer"], (sha_of(FULL_DONE), ["sem forma"], "the run ended with an error: ChildLeft: the child left")),
+       ({"raised": "ChildLeft"}, ["call", "answer"], (sha_of("Cortada no fim."), [], "the run ended with an error: ChildLeft: the child"
+                                                     " left; the last reply ended for length"))])
+late_plain_cut = loop_late([said(calls=[READ_A]), said("Cortada sem chamada.", finish="length")], 2)
+late_plain = late_record(late_plain_cut)
+check("a reply that came before an error, with no tool call and cut for length, is said in why as the last reply that"
+      " ended for length; a reply that ended normally is not, nor one with tool calls cut for length, which counts in"
+      " cuts (#5732 LEVE of GPT-6.1 Terra)",
+      (late_plain if isinstance(late_plain, str) else (late_plain["answer_sha256"], late_plain["why"]),
+       [(lambda r: r if isinstance(r, str) else (r["why"], r["cuts"]))(late_record(g)) for g in (late_text, late_cut)]),
+      ((sha_of("Cortada sem chamada."), "the run ended with an error: ChildLeft: the child left; the last reply ended for length"),
+       [("the run ended with an error: ChildLeft: the child left", 0), ("the run ended with an error: ChildLeft: the child left", 1)]))
+class FirstFails(list):
+    """messages whose first append raises ERR: the request never goes in."""
+    def append(self, item): raise ERR
+def run_bare(call, messages=None, max_turns=45):
+    """run_turns of a complete review with call as the call, its messages (a new list when not given) and an empty kept:
+    (the error it raised, or None, messages, attempts, kept)."""
+    messages, attempts, kept = [] if messages is None else messages, [], {}
+    try: review.run_turns("the request", review.Tools(LOOP), False, "m", KEPT, "high", 100, 20.0, max_turns, dict(DEAR, model="m"),
+                          None, review.limit_notice(NOTICES, False), messages, attempts, call=call, kept=kept); raised = None
+    except BaseException as e: raised = e
+    return raised, messages, attempts, kept
+def never_called(*_): raise AssertionError("no call is made before the request is in messages")
+first_failed = run_bare(never_called, FirstFails())
+check("an error while the request goes into messages leaves kept empty, so error_result refuses it as a run that never"
+      " started and sent nothing, never giving a result that run_record then refuses (#5732 MÉDIO of Gemini 4 Neon)",
+      (type(first_failed[0]).__name__, first_failed[3], made_refused(lambda: review.error_result(first_failed[3], ERR))),
+      ("ChildLeft", {}, "kept is what run_turns left of a run that started"))
+def call_noticed_then(error):
+    """A call that gets its body, the limit notice in it, and raises error before its attempt is recorded."""
+    def call(next_body, attempts_, price):
+        next_body(attempts_)
+        raise error
+    return call
+unsent = run_bare(call_noticed_then(ERR), max_turns=1)
+sent = loop([said(boom=ERR)], max_turns=1)
+check("the notice is in the result of a run an error ended only when the attempt that carries it was recorded, and so"
+      " its message is in messages; a notice decided for a call that failed before its attempt was recorded was never"
+      " sent (#5732 LEVE of GPT-6.1 Terra)",
+      (unsent[3]["run"].notice, unsent[2], made_or_error(lambda: review.error_result(unsent[3], ERR)["notice"]),
+       sent[6]["run"].notice, made_or_error(lambda: review.error_result(sent[6], ERR)["notice"])),
+      ("turns", [], None, "turns", "turns"))
 bad_kept = [{}, dict(boomed_kept, run=None), dict(boomed_kept, kinds=None), dict(boomed_kept, kinds=("call", "asked")),
             dict(boomed_kept, kinds=Listed(["call", "asked"])), dict(boomed_kept, kinds=["call", "bogus"]),
             dict(boomed_kept, kinds=["answer", "asked"]), dict(boomed_kept, kinds=["stop"]), dict(boomed_kept, kinds=[]),
             dict(boomed_kept, kinds=["call", "asked", "asked"]), dict(boomed_kept, replies=None), dict(boomed_kept, replies=[123] * 2),
             dict(boomed_kept, replies=[{"text": "a", "calls": []}] * 2), dict(boomed_kept, replies=[{"text": 1, "calls": [], "finish": "stop"}] * 2),
-            dict(boomed_kept, replies=Listed(boomed_kept["replies"]))]
+            dict(boomed_kept, replies=Listed(boomed_kept["replies"])), dict(boomed_kept, messages=None),
+            dict(boomed_kept, messages="the request"), dict(boomed_kept, noticed=None)]
 check("error_result refuses a kept whose replies or kinds are not what run_turns leaves (more than one reply with no"
       " kind, a kind not in REPLY_KINDS, a reply after the one that ends or stops the run, a reply not as call_model gives it),"
       " never raising another error (#5729 N2 of Gemini 4 Neon)",

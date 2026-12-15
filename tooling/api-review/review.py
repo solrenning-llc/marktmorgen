@@ -27,10 +27,11 @@ comments for the PR from them: the reviewer's text under the publisher's line, t
 error_result gives the result of a run an error ended, from what run_turns kept of it. need_plain, held_text,
 reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
 comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
-reply. The complete review and its command line come in the next PRs, in this same file. README.md lists what these
-parts guarantee and what they do not.
+reply. review_full makes one complete review, only reading the code, from the commits to the record and the comments,
+and publishes nothing, and recorded gives them for a run an interruption left in state. The command line comes in the
+next PR, in this same file. README.md lists what these parts guarantee and what they do not.
 """
-import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
@@ -4581,6 +4582,115 @@ def served_reasons(model, attempts):
     if unnamed == 1: reasons.append("1 resposta lida não diz o modelo que a atendeu")
     if unnamed > 1: reasons.append(f"{unnamed} respostas lidas não dizem o modelo que as atendeu")
     return reasons
+
+
+def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, by, work, *, state,
+                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
+    """One complete review by API, only reading the code (RA (c)), from the commits to the comments for the PR, which
+    it gives and does not publish: the record of the run (run_record) and its comments (record_comments), in order.
+    repo is the repository, pr the PR, head and base full IDs; model the model's name, provider the providers that may
+    serve it (a dict: order, allow_fallbacks false and, optionally, data_collection, as call_most asks), effort and
+    max_tokens each call's, budget and max_turns the run's caps; by names the publisher, as record_comments writes it,
+    and the reviewer is named by the model (reviewer_name), which must be one RA (b) names and the one the price listing
+    names so (#5735 A3 and A5); work is an existing folder for the copies (#5735 A4 of Gemini 4 Neon). The request (full_request) and the limit notice (limit_notice)
+    are read from docs, this program's own checkout, never from the PR's copies, and only when each is the text RA (c)
+    holds, by its SHA-256 (held_text; #5735 A2); the rounds of reading are the turn cap less one.
+
+    state, which every caller gives (#5735 A1), is an empty dict that gets what makes the run's record and comments
+    (recorded) and the path of the copies' folder (copy), a new name under work with 128 random bits, before that folder
+    is made (#5735 A8 of Gemini 4 Neon): whenever the folder exists, state names it. The folder is made (os.mkdir, only
+    by its owner) in a step of its own: if the name was already taken, state stops naming it, and the folder, not this
+    call's, is never removed; if an interruption comes in that step, the folder, if it was made, is removed before the
+    interruption goes on. An interruption that comes after the run's point of check and before review_full gives the
+    record and the comments (in its last steps, or while it removes the copies or makes the record) leaves the run
+    there, for whoever calls to record it with recorded; and one that comes after the folder was made and before
+    review_full removes it leaves the folder, for whoever calls to remove it if it is still there, by state's copy
+    (#5735 A1 of GPT-6.1 Terra).
+
+    Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
+    prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
+    head and the base are written (make_trees) in a new folder under work, which is removed however the run ends
+    (remove_copy). The run (run_turns) calls the API at api_url (call_model), with proxies (None: the environment's).
+    A run that run_turns leaves by an error after its point of check was made is recorded all the same, with what it
+    kept (error_result), and its record and comments are given with the error: a run that sent a call is never left
+    out of what is published, whatever ended it. An interruption (an error that is not an Exception) is recorded the
+    same way and given as the error, for whoever calls to raise it again once the record and the comments are kept. An error before the run's point of check was
+    made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
+    argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
+    a count of tokens, the model a reviewer RA (b) names, by as record_comments writes it, work an existing folder,
+    and the texts the ones RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a
+    run that already cost. The copy's removal failing, or interrupted, after the run's point of check was made does
+    not lose the run: it is given as left, and the record and comments are made all the same (#5734 A2).
+
+    Returns (record, comments, error, left): error is None when run_turns returned, or the error it raised; left is
+    None when the copy was removed, or the error its removal raised."""
+    # every argument the run reads is checked before anything is sent, so a wrong one never stops a run that already
+    # cost (#5734 A3, A7 and A8; #5735 A2 to A4): the providers as call_most asks for them, the effort the reviewers
+    # were measured at (RA (b)), each call's max_tokens, the model, the publisher's name, the copies' folder and the
+    # texts; the caps are checked by RunCheck, before
+    # the run's point of check exists
+    need(type(provider) is dict and set(provider) - {"data_collection"} == {"order", "allow_fallbacks"}
+         and provider["allow_fallbacks"] is False and type(provider["order"]) is list and provider["order"]
+         and all(type(p) is str for p in provider["order"]) and provider.get("data_collection", "deny") in ("deny", "allow"),
+         "provider gives the order of providers, with no fallback, as call_most asks")
+    need(effort == "high", "the effort is high, the one the reviewers were measured at (RA (b))")
+    need(type(max_tokens) is int and max_tokens > 0, "max_tokens is a count of tokens")
+    need(model in REVIEWERS, "the model is a reviewer RA (b) names")   # again with its listing, by reviewer_name
+    need_plain("by", by)
+    need(type(work) is str and work and os.path.isdir(work), "work is an existing folder")
+    need(type(state) is dict and not state, "state is an empty dict")
+    template = held_text(docs, FULL_REQUEST_DOC)
+    notice = limit_notice(held_text(docs, NOTICES_DOC), False)
+    ending = []
+    listing = fetch_listing(model, proxies=proxies, url=listing_url, ending_failures=ending)
+    if ending: raise SystemExit("the listing's child may still run: " + "; ".join(map(str, ending)))
+    who = reviewer_name(model, listing)
+    cheapest, dearest = prices_of(listing, provider["order"])
+    first = full_request(template, pr, head, base, max_turns - 1, None, make_diff(repo, base, head))
+    root = os.path.join(work, "api-review-" + secrets.token_hex(16))
+    messages, attempts, kept, error = [], [], {}, None
+    state.update(copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by, who=who)
+    try: os.mkdir(root, 0o700)
+    except FileExistsError:
+        del state["copy"]   # not this call's folder: never removed
+        raise
+    except BaseException:
+        if os.path.lexists(root): os.rmdir(root)   # made by this call, still empty
+        raise
+    try:
+        make_trees(repo, head, base, root)
+        call = lambda next_body, attempts_, price: call_model(next_body, attempts_, price, url=api_url, proxies=proxies)
+        try:
+            state["result"] = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns,
+                                        dearest, cheapest, notice, messages, attempts, call=call, kept=kept)
+        except BaseException as e:
+            if "run" not in kept: raise
+            error = state["error"] = e
+    finally:
+        left = None
+        try: remove_copy(root)
+        except BaseException as e:
+            if "run" not in kept: raise
+            left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)
+    return (*recorded(state), error, left)
+
+
+def recorded(state):
+    """The record and the comments of the run review_full keeps in state (a dict review_full filled), once its point of
+    check was made: from the result run_turns gave, or else from what it kept, with the error that ended it (state's
+    error, or, when the run ended by an interruption that left review_full before that was kept, an interruption), by
+    error_result. review_full makes them so, and whoever calls makes them so when an interruption left review_full
+    before it gave them (#5735 A1). The reviewer is the one review_full named by its listing (reviewer_name). A run that
+    a model other than the one asked for served, or with a reply read whole that does not say which model served it,
+    does not count: the record says so among the reasons (not_counted, by served_reasons), and the comments with it
+    (#5735 A3)."""
+    need(type(state) is dict and "run" in state.get("kept", {}), "the run's point of check was made")
+    result = state.get("result") or error_result(state["kept"], state.get("error") or KeyboardInterrupt())
+    record = run_record(result, state["messages"], state["attempts"], *state["of"], False)
+    # a reply that another model served, or that does not say which served it, is never published as the review of the
+    # model asked for (#5735 A3)
+    record["not_counted"].extend(served_reasons(record["model"], state["attempts"]))
+    return record, record_comments(record, result["answer"], state["who"], state["by"], FULL_REQUEST_DOC)
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

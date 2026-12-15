@@ -24,8 +24,8 @@ docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns
 answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)); and run_record
 reads what run_turns gave and left into the fields of the run's record, and record_comments writes the run's
 comments for the PR from them: the reviewer's text under the publisher's line, the record and its annexes (RA (c)).
-The record of a run an error ended and the command line come in the next PRs, in this same file. README.md lists
-what these parts guarantee and what they do not.
+error_result gives the result of a run an error ended, from what run_turns kept of it. The command line comes in the
+next PR, in this same file. README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -3793,7 +3793,11 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     are never answered. A reply is put there by the first instruction after call returns it: an interruption that comes
     after call returned and before that instruction leaves the reply out of kept and out of messages, and its attempt in
     attempts still has, as call_model records it, the call's ID, the cost the reply claims and its tokens, so the call
-    can be found on the API's activity page and the run still counts it.
+    can be found on the API's activity page and the run still counts it. kept also gets the kind of each reply (kinds,
+    REPLY_KINDS), in the order of the replies, each put in by one instruction once it is known; what the result says of
+    the replies (the answers asked for again, the texts said beside a tool call, the cuts, the answer of a run that
+    stops) is computed from these two lists (tally), never kept apart, so an interruption at any line counts nothing
+    twice or half, and a run an error ended gets its result from them too (error_result).
 
     What these hold however the run ends, a return, an error that call or a read tool raises, and one interruption
     (KeyboardInterrupt, SystemExit) at any line of run_turns or inside call included: every body that has an attempt in
@@ -3879,13 +3883,10 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
 
     replies = []   # each reply with text or a tool call, as call read it
     given = set()   # every tool call's id the run has given, in all its turns
-    if kept is not None: kept.update(run=run, replies=replies)
+    kinds = []   # the kind of each reply of replies, in order, each put in by one instruction once it is known (REPLY_KINDS)
+    if kept is not None: kept.update(run=run, replies=replies, kinds=kinds)
     messages.append({"role": "user", "content": first})
-    carried, nudges, use_tools = 0, 0, True
-    asked = []   # the text of each reply asked for again, in order: the run's result gives them all (#5697 A2)
-    said = []   # the text of each reply that also called a tool, when not blank, in order (#5713 achado 2)
-    cuts = 0   # the replies with tool calls that ended for length, none of whose calls was run (#5713 achado 1)
-    stop_answer = ""   # the answer of a run that stops: the last reply asked for again, or one past its max_tokens (#5698 A2)
+    carried, use_tools = 0, True
 
     def reply_of(r, content):
         """A reply as it goes into messages: content and, when the reply sent any, its reasoning blocks."""
@@ -3893,9 +3894,10 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
 
     def ended(r, how):
         messages.append(reply_of(r, r["text"]))
-        cut_here = 1 if r["calls"] and r["finish"] == "length" else 0   # the reply that ends the run, its calls never answered (#5713 A6)
+        kinds.append("answer")   # the reply that ends the run, its calls never answered, counted in cuts (#5713 A6)
+        nudges, asked, said, cuts, _ = tally(replies, kinds)
         return {"answer": r["text"], "ended": "tokens" if r["finish"] == "length" else how, "why": None,
-                "nudges": nudges, "asked": list(asked), "said": list(said), "cuts": cuts + cut_here, "notice": run.notice, "run": run}
+                "nudges": nudges, "asked": asked, "said": said, "cuts": cuts, "notice": run.notice, "run": run}
 
     try:
         while True:
@@ -3906,20 +3908,17 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
             try: run.check(attempts)
             except Overran:
                 messages.append(reply_of(r, r["text"]))
-                if r["calls"] and r["finish"] == "length": cuts += 1   # its calls are never answered (#5713 A6)
-                if r["text"].strip(): stop_answer = r["text"]   # the answer of the run that stops here (#5698 A2, N2 of Gemini 4 Neon)
+                kinds.append("stop")   # its calls are never answered (#5713 A6); its text the answer (#5698 A2, N2 of Gemini 4 Neon)
                 raise
             if r["finish"] not in ENDS:   # the provider stopped the reply: no end of its own, nor asked again (#5716 A2)
                 messages.append(reply_of(r, r["text"]))
-                if r["text"].strip(): stop_answer = r["text"]
+                kinds.append("stop")
                 raise Stopped(safe_text(f"the provider stopped the reply (finish_reason {r['finish']})"))
             if run.notice is not None and not (use_tools and r["calls"]): return ended(r, run.notice)
             if not r["calls"]:
                 form = conf_check(r["text"], first_line)[0] if conference else full_check(r["text"])[0]
-                if form == "ok" or r["finish"] == "length" or nudges >= MAX_NUDGES: return ended(r, "natural")
-                nudges = nudges + 1
-                asked.append(r["text"])
-                stop_answer = r["text"]
+                if form == "ok" or r["finish"] == "length" or kinds.count("asked") >= MAX_NUDGES: return ended(r, "natural")
+                kinds.append("asked")
                 messages.append(reply_of(r, r["text"]))
                 messages.append({"role": "user", "content": again(form, first_line) if conference else NUDGE})
                 if r["reasoning"]: carried += carried_most(r, max_tokens, price)   # its reasoning goes back too
@@ -3930,8 +3929,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
                 while not k or k in given: n += 1; k = f"call_{run.turn}_{i}_{n}"
                 given.add(k)   # a set, so a reply with many calls takes no time in proportion to their square (#5716 A4)
                 ids.append(k)
-            if r["text"].strip(): said.append(r["text"])
-            if r["finish"] == "length": cuts += 1
+            kinds.append("call")
             messages.append({**reply_of(r, r["text"] or None),
                              "tool_calls": [{"id": k, "type": "function", "function": {"name": c["name"], "arguments": c["args"]}}
                                             for k, c in zip(ids, r["calls"])]})
@@ -3945,8 +3943,9 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
         if isinstance(e, Stopped):
             try: run.check(attempts)
             except Overran as over: stop = over
+        nudges, asked, said, cuts, stop_answer = tally(replies, kinds)
         return {"answer": "" if isinstance(e, Refused) else stop_answer, "ended": "stopped", "why": safe_text(told(stop)), "nudges": nudges,
-                "asked": list(asked), "said": list(said), "cuts": cuts, "notice": run.notice, "run": run}
+                "asked": asked, "said": said, "cuts": cuts, "notice": run.notice, "run": run}
     finally:
         # the notice of a call that was recorded and then failed, whatever the error; an interruption that arrives
         # while this puts it in does not leave it out: it is put in, and the interruption goes on
@@ -3956,6 +3955,53 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
 
 RESULT_KEYS = {"answer", "ended", "why", "nudges", "asked", "said", "cuts", "notice", "run"}   # what run_turns returns
 ENDINGS = ("natural", "cost", "turns", "tokens", "stopped")   # how run_turns says a run ended
+REPLY_KINDS = ("asked", "call", "answer", "stop")   # the kinds of a reply that run_turns puts in kept["kinds"]
+
+
+def tally(replies, kinds):
+    """What the result of a run says of its replies, read from them (replies) and their kinds (kinds, one for each of the
+    first replies, as run_turns puts them in, REPLY_KINDS): how many answers were asked for again (nudges) and the text of
+    each (asked), in order; the text of each reply that also called a tool ("call"), when not blank (said); how many
+    replies with tool calls ended for length (cuts), each of whose calls got CUT or REFUSED ("call"), the one that ends
+    the run ("answer") and the one that stops it ("stop"); and the answer of a run that stops: the text of the last
+    reply asked for again or, after it, of the reply that stops the run, when that text is not blank, or "" when there
+    is none. Each kind is put in by one instruction, so however a run ends, an interruption included, nothing is
+    counted twice or half (#5729 N5 of GPT-6.1 Terra, N3 of Gemini 4 Neon), and a reply whose kind is not in yet is
+    left to who reads them (error_result)."""
+    asked, said, cuts, stop_answer = [], [], 0, ""
+    for r, kind in zip(replies, kinds):
+        if r["calls"] and r["finish"] == "length": cuts += 1
+        if kind == "asked": asked.append(r["text"]); stop_answer = r["text"]
+        elif kind == "call" and r["text"].strip(): said.append(r["text"])
+        elif kind == "stop" and r["text"].strip(): stop_answer = r["text"]
+    return len(asked), asked, said, cuts, stop_answer
+
+
+def error_result(kept, error):
+    """The result of a run that run_turns left with an error (error, what it raised) instead of a result, as run_record
+    reads it, so that run gets its record too, as RA (c) asks of every run (#5729 achado 1 of GPT-6.1 Terra): ended as
+    stopped, why the error, the run's RunCheck from kept and, from its replies and their kinds (tally), the answers
+    asked for again, the texts said beside a tool call, the cuts and, as the answer, the one a stop would have. A reply
+    that arrived (the last in kept's replies) and has no kind yet is taken in as the reply that stops a run is: its
+    text, when not blank, is the answer, and it counts in cuts when it called a tool and ended for length, so no text
+    the reviewer wrote is left out (#5729 A1 of GPT-6.1 Terra). A kept with no RunCheck, no replies or no kinds is of a
+    run that never started, which sent nothing, and one whose replies or kinds are not what run_turns leaves (more than
+    one reply with no kind, a kind not in REPLY_KINDS, a reply after the one that ends or stops the run) is not of a run:
+    both refused (#5729 N2 of Gemini 4 Neon). messages and the attempts may be of a subclass of list, as run_turns
+    takes them; replies and kinds are as run_turns makes them."""
+    need(type(kept) is dict and isinstance(kept.get("run"), RunCheck) and type(kept.get("replies")) is list
+         and type(kept.get("kinds")) is list, "kept is what run_turns left of a run that started")
+    replies, kinds = kept["replies"], kept["kinds"]
+    need(len(kinds) <= len(replies) <= len(kinds) + 1 and all(k in REPLY_KINDS for k in kinds)
+         and all(k in ("asked", "call") for k in kinds[:-1])
+         and (len(replies) == len(kinds) or not kinds or kinds[-1] in ("asked", "call"))
+         and all(type(r) is dict and type(r.get("text")) is str and type(r.get("calls")) is list and "finish" in r
+                 for r in replies), "kept is what run_turns left of a run that started")
+    need(isinstance(error, BaseException), "error is what run_turns raised")
+    run = kept["run"]
+    nudges, asked, said, cuts, answer = tally(replies, kinds + ["stop"] * (len(replies) - len(kinds)))
+    return {"answer": answer, "ended": "stopped", "why": safe_text("the run ended with an error: " + told(error, 500)),
+            "nudges": nudges, "asked": asked, "said": said, "cuts": cuts, "notice": run.notice, "run": run}
 
 
 with open(__file__, "rb") as _program:   # this file as it was when the module was loaded, for the record (RA (c))

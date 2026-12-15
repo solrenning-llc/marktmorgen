@@ -8042,8 +8042,9 @@ real_make_trees, modes = review.make_trees, []
 def make_trees_seen(repo, head, base, root):
     modes.append(os.stat(root).st_mode & 0o777)
     return real_make_trees(repo, head, base, root)
+work_umask = tempfile.mkdtemp(dir=TMP)   # made before the umask, so the test can list it where it does not run as root
 review.make_trees, old_umask = make_trees_seen, os.umask(0o777)
-try: cli_umask, _, cli_umask_left = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+try: cli_umask, _, cli_umask_left = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], work=work_umask)
 finally: review.make_trees = real_make_trees; os.umask(old_umask)
 check("the copies' folder is its owner's to read and write whatever the umask, so a run under umask 777 makes its copies"
       " (#5740 A3 of GPT-6.1 Terra)",

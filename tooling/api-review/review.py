@@ -4204,20 +4204,24 @@ def dollars_up(x):
     return f"US$ {'-' if n < 0 else ''}{whole}.{part:04}"
 
 
+NOT_PLAIN = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029`|*_\[\]<>@~#:]|www\.|\bgh-\d|\b[0-9a-f]{7,40}\b", re.I)
+
+
 def need_plain(name, text):
     """who or by, the reviewer and the publisher as the comments name them: one line of plain text, at most 200
     characters, without a control character (U+0000 to U+001F and U+007F to U+009F; #5736 N3 of GPT-6.1 Terra), a line or
     paragraph separator, or the characters markdown uses for code, tables, emphasis, links, HTML and
-    mentions (the backtick, | * _ [ ] < > @), that UTF-8 can write (no half of a character, as a byte of the command line
-    that is not UTF-8 is read; #5734 A1 of GPT-6.1 Terra, conference) (record_comments; the complete review checks them
-    before anything is sent, #5734 A7). Other markdown, such as ~~ or a bare address, is not refused: the reviewer's
-    name is the program's (REVIEWERS), and the publisher's is the caller's (#5736 A3 of GPT-6.1 Terra)."""
+    mentions (the backtick, | * _ [ ] < > @), nor what GitHub shows as other than the text: the tilde of a strikethrough
+    (~~), an address it makes a link of (a scheme's colon, as in https:, or www.), an emoji's short code (its colons),
+    a reference to an issue or a pull request (# or GH- and a digit) and a word of 7 to 40 hexadecimal digits, which it
+    may make a link to a commit (#5737), so the name shown is the name the record says; that UTF-8 can write (no half
+    of a character, as a byte of the command line that is not UTF-8 is read; #5734 A1 of GPT-6.1 Terra, conference)
+    (record_comments; the complete review checks them before anything is sent, #5734 A7)."""
     written = isinstance(text, str) and len(text) <= 200   # the size first, so a long text is never encoded (#5734 A14)
     if written:
         try: text.encode("utf-8")
         except UnicodeEncodeError: written = False
-    need(written and text.strip() and not re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029`|*_\[\]<>@]", text),
-         f"{name} is one line of plain text")
+    need(written and text.strip() and not NOT_PLAIN.search(text), f"{name} is one line of plain text")
 
 
 def record_comments(record, answer, who, by, request_doc, reviewed=None):

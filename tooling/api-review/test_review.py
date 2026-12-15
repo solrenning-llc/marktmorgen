@@ -7934,6 +7934,17 @@ check("need_plain refuses every control character, U+0080 to U+009F too, and tak
       [_raised(review.need_plain, "who", w) for w in ("Revisor" + chr(0x85) + "x", chr(0x9F) + "Revisor", "Revisor" + chr(0x80),
                                                     "Revisor ação", "Revisor " + chr(0x1F600), "Revisor" + chr(0xA0) + "x")],
       ["RequestError", "RequestError", "RequestError", "returned", "returned", "returned"])
+check("need_plain refuses what GitHub shows as other than the text: a strikethrough, an address, an emoji's short code,"
+      " a reference to an issue and a word a commit's SHA may be, in either case, and takes the names in use and words"
+      " that only look alike (#5737)",
+      [_raised(review.need_plain, "by", w) for w in (
+          "~~Revisor~~", "Revisor ~ x", "https://example.com", "Revisor http:x", "www.example.com", "Revisor WWW.example.com",
+          "Revisor :smile:", "Revisor #5", "owner/repo#5", "Revisor GH-12", "Revisor gh-1", "Revisor deadbee",
+          "Revisor 0123456789ABCDEF0123456789abcdef01234567")]
+      + [_raised(review.need_plain, "by", w) for w in (
+          'Claude 2, sessão "revisores"', "GPT-6.1 Terra (OpenAI), por API", "Gemini 4 Neon (Google)", "Revisor abcdef",
+          "Revisor 2026", "Revisor high-5", "Revisor www", "Revisor " + "deadbeef" * 5 + "a")],
+      ["RequestError"] * 13 + ["returned"] * 8)
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

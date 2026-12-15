@@ -2041,11 +2041,16 @@ def meta(d, r, st, name, key):
     v = piece(d, name, str)
     if not v: return
     whole(v, name)
-    # a reply whose events name two models is never read as the reply of either (#5735 A3 of GPT-6.1 Terra); the second
-    # is kept too (served_also), so the attempt's record names both (#5736 A1 of GPT-6.1 Terra), and the error says each
-    # by its first 100 characters, as every other error of the reply cuts what the reply wrote (#5736 A4 of Gemini 4 Neon)
+    # a reply whose events name two models is never read as the reply of either (#5735 A3 of GPT-6.1 Terra). That it did
+    # is kept apart from the caps, as the ID is, so it is never lost (two_models); the second model is kept too
+    # (served_also), counted in MAX_META_CHARS, by its first 100 characters and, when cut, marked with an ellipsis, so it
+    # never reads as the model asked for (#5736 A1 of GPT-6.1 Terra, first conference, and N2); with no room left in the
+    # cap, two_models alone says it. The error says each by its first 100 characters, as every other error of the reply
+    # cuts what the reply wrote (#5736 A4 of Gemini 4 Neon)
     if name == "model" and r.get(key) not in (None, v):
-        r["served_also"] = v[:MODEL_NAME_CUT]
+        r["two_models"] = True
+        try: put(st, r, "served_also", v if len(v) <= MODEL_NAME_CUT else v[:MODEL_NAME_CUT] + "\u2026", meta=True)
+        except Transient: pass
         raise Transient(f"the reply names two models: {r[key][:MODEL_NAME_CUT]!r} and {v[:MODEL_NAME_CUT]!r}")
     if name == "id":
         if len(v) > MAX_ID_CHARS: raise Transient(f"the reply's id passes {MAX_ID_CHARS} characters")
@@ -2953,8 +2958,9 @@ def attempt_of(r, error, price=None):
             "served": a["served"], "provider": a["provider"], "finish": a["finish"],
             "reached": bool(got.get("reached")) if error is None else True,
             "output": a["output"], "reasoning": a["reasoning"],
-            # the second model of a reply that named two (meta), only then (#5736 A1 of GPT-6.1 Terra)
-            **({"served_also": got["served_also"]} if got.get("served_also") else {})}
+            # the second model of a reply that named two (meta), only then (#5736 A1 of GPT-6.1 Terra), read with the
+            # rest of what had arrived, before the error is told (#5736 N2 of Gemini 4 Neon)
+            **{k: a[k] for k in ("served_also", "two_models") if k in a}}
 
 
 def so_far(seen, error):
@@ -2976,11 +2982,14 @@ def fill_record(record, seen, error):
 def arrived(got):
     """What an attempt's record keeps of what had arrived of its reply (got, read whole or not): the generation ID, the
     cost the reply claims (cost_seen, never a proof of what was paid), the model and provider that served it, how it
-    finished, and the most output and reasoning tokens that any event said."""
+    finished, and the most output and reasoning tokens that any event said; and, of a reply that named two models (meta),
+    the second (served_also), only then, so an attempt keeps it however its record is made: whole (attempt_of) or not yet
+    complete, as an interruption leaves it (so_far; #5736 A1 of GPT-6.1 Terra and N2 of Gemini 4 Neon)."""
     usage, said = got.get("usage") or {}, got.get("said") or {}
     return {"gen": got.get("gen"), "cost_seen": usage.get("cost"), "served": got.get("served"),
             "provider": got.get("provider"), "finish": got.get("finish"), "output": said.get("output"),
-            "reasoning": said.get("reasoning")}
+            "reasoning": said.get("reasoning"), **({"served_also": got["served_also"]} if got.get("served_also") else {}),
+            **({"two_models": True} if got.get("two_models") else {})}
 
 
 def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):
@@ -4103,7 +4112,9 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     if result["ended"] == "stopped": reasons.append("parada: " + result["why"])
     if form != "ok": reasons.append(f"fora do formato ({form})")
     if verdict == "CONFERIR": reasons.append("diz que algo ficou sem conferir (CONFERIR)")
-    return {"pr": pr, "head": head, "base": base, "model": model, "served": once("served"), "providers": once("provider"),
+    # the models that served: each attempt's, and the second of a reply that named two (#5736 N1 of Gemini 4 Neon)
+    served = list(dict.fromkeys(m for a in attempts for m in (a.get("served"), a.get("served_also")) if m))
+    return {"pr": pr, "head": head, "base": base, "model": model, "served": served, "providers": once("provider"),
             # a request was given to a call only when a call has its attempt (#5729 achado 3 of GPT-6.1 Terra); an answer that
             # is blank is no answer, as everywhere else (#5729 achado 2 of Gemini 4 Neon)
             "request_sha256": sha(messages[0]["content"]) if attempts else None, "program_sha256": PROGRAM_SHA256,
@@ -4182,7 +4193,8 @@ def dollars_up(x):
 
 def need_plain(name, text):
     """who or by, the reviewer and the publisher as the comments name them: one line of plain text, at most 200
-    characters, without a control character or the characters markdown uses for code, tables, emphasis, links, HTML and
+    characters, without a control character (U+0000 to U+001F and U+007F to U+009F; #5736 N3 of GPT-6.1 Terra), a line or
+    paragraph separator, or the characters markdown uses for code, tables, emphasis, links, HTML and
     mentions (the backtick, | * _ [ ] < > @), that UTF-8 can write (no half of a character, as a byte of the command line
     that is not UTF-8 is read; #5734 A1 of GPT-6.1 Terra, conference) (record_comments; the complete review checks them
     before anything is sent, #5734 A7). Other markdown, such as ~~ or a bare address, is not refused: the reviewer's
@@ -4191,7 +4203,7 @@ def need_plain(name, text):
     if written:
         try: text.encode("utf-8")
         except UnicodeEncodeError: written = False
-    need(written and text.strip() and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
+    need(written and text.strip() and not re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029`|*_\[\]<>@]", text),
          f"{name} is one line of plain text")
 
 
@@ -4542,12 +4554,15 @@ def reviewer_name(model, listing):
 def served_reasons(model, attempts):
     """Why a run asked of model does not count, read from the model that served each attempt (attempts, as call_model
     records them; #5735 A3 of GPT-6.1 Terra): an attempt another model served, and a reply read whole that does not say
-    which model served it. A reply whose events name two models fails as it is read (meta), and its attempt keeps the
-    second (served_also), so the other is a reason whichever came first, also when a later attempt is served by the
-    model asked for (#5736 A1 of GPT-6.1 Terra)."""
+    which model served it. A reply whose events name two models fails as it is read (meta), and its attempt keeps that
+    it did (two_models), a reason in itself, and the second model (served_also), so the other is a reason whichever came
+    first, also when a later attempt is served by the model asked for (#5736 A1 of GPT-6.1 Terra)."""
     other = list(dict.fromkeys(m for a in attempts for m in (a.get("served"), a.get("served_also")) if m and m != model))
     unnamed = sum(1 for a in attempts if a.get("outcome") in ("reply", "empty") and not a.get("served"))
+    two = sum(1 for a in attempts if a.get("two_models"))   # a reply that named two models is a reason in itself (#5736 A1)
     reasons = ["atendida por outro modelo que não o pedido: " + ", ".join(other)] if other else []
+    if two == 1: reasons.append("1 resposta deu dois modelos diferentes")
+    if two > 1: reasons.append(f"{two} respostas deram dois modelos diferentes")
     if unnamed == 1: reasons.append("1 resposta lida não diz o modelo que a atendeu")
     if unnamed > 1: reasons.append(f"{unnamed} respostas lidas não dizem o modelo que as atendeu")
     return reasons

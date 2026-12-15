@@ -3987,8 +3987,9 @@ def error_result(kept, error):
     that arrived (the last in kept's replies) and has no kind yet is taken in as the reply that stops a run is: its
     text, when not blank, is the answer, and it counts in cuts when it called a tool and ended for length, so no text
     the reviewer wrote is left out (#5729 A1 of GPT-6.1 Terra); when the last reply called no tool and ended for
-    length, a cut that no count holds, why says so (#5732 LEVE of GPT-6.1 Terra). The notice is the run's only when its message is in
-    the run's messages, put there once the attempt that carries it was recorded (#5732 LEVE of GPT-6.1 Terra). A kept with no RunCheck, no replies or no kinds is of a
+    length, a cut that no count holds, why says so, before the error's text (#5732 LEVE of GPT-6.1 Terra, N2 of Gemini 4
+    Neon). The notice is the run's only when its message is in the run's messages, put there once the attempt that
+    carries it was recorded (#5732 LEVE of GPT-6.1 Terra), and run_record reads it from the result. A kept with no RunCheck, no replies or no kinds is of a
     run that never started, which sent nothing, and one whose replies or kinds are not what run_turns leaves (more than
     one reply with no kind, a kind not in REPLY_KINDS, a reply after the one that ends or stops the run) is not of a run:
     both refused (#5729 N2 of Gemini 4 Neon). messages and the attempts may be of a subclass of list, as run_turns
@@ -4007,10 +4008,11 @@ def error_result(kept, error):
     nudges, asked, said, cuts, answer = tally(replies, kinds + ["stop"] * (len(replies) - len(kinds)))
     # the last reply, with no tool call, cut for length: its cut is in no count (#5732 LEVE of GPT-6.1 Terra)
     last = replies[-1] if replies else None
-    cut = "; the last reply ended for length" if last and not last["calls"] and last["finish"] == "length" else ""
+    # before the error's text, so a cell that cuts a long reason never leaves it out (#5732 N2 of Gemini 4 Neon)
+    cut = " after its last reply ended for length" if last and not last["calls"] and last["finish"] == "length" else ""
     # the notice was sent only when the attempt that carries it was recorded: then it is in messages (#5732 LEVE of GPT-6.1 Terra)
     sent = any(m is kept["noticed"] for m in kept["messages"])
-    return {"answer": answer, "ended": "stopped", "why": safe_text("the run ended with an error: " + told(error, 500) + cut),
+    return {"answer": answer, "ended": "stopped", "why": safe_text("the run ended with an error" + cut + ": " + told(error, 500)),
             "nudges": nudges, "asked": asked, "said": said, "cuts": cuts, "notice": run.notice if sent else None, "run": run}
 
 
@@ -4053,7 +4055,8 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
          and all(isinstance(t, str) for t in result["asked"] + result["said"])
          and type(result["cuts"]) is int and result["cuts"] >= 0 and type(result["nudges"]) is int and result["nudges"] >= 0
          and result["ended"] in ENDINGS
-         and (isinstance(result["why"], str) if result["ended"] == "stopped" else result["why"] is None),
+         and (isinstance(result["why"], str) if result["ended"] == "stopped" else result["why"] is None)
+         and result["notice"] in (None, result["run"].notice),   # the notice sent, or none (#5732 A2 of GPT-6.1 Terra)
          "result is what run_turns returned")   # #5729 achado 3 of Gemini 4 Neon
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
@@ -4080,7 +4083,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
                 over.append({"attempt": n, "gen": a.get("gen") or None, "cost": cost, "known": known, "bound": b,
                              "cost_exact": str(said_exactly(cost)), "bound_exact": str(exact_bound(b))})
     reasons = []
-    if run.notice is not None: reasons.append(f"cortada: o aviso de limite foi mandado ({run.notice})")
+    if result["notice"] is not None: reasons.append(f"cortada: o aviso de limite foi mandado ({result['notice']})")
     if result["ended"] == "tokens": reasons.append("cortada: a resposta terminou por tamanho")
     if result["cuts"] == 1: reasons.append("cortada: 1 resposta com chamada de ferramenta terminou por tamanho")
     if result["cuts"] > 1: reasons.append(f"cortada: {result['cuts']} respostas com chamada de ferramenta terminaram por tamanho")
@@ -4099,7 +4102,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
             "past_cap": not fits(spending, said_exactly(run.budget)),
             "over_bound": over,
             "budget": run.budget, "max_turns": run.max_turns,
-            "ended": result["ended"], "why": result["why"], "notice": run.notice, "nudges": result["nudges"],
+            "ended": result["ended"], "why": result["why"], "notice": result["notice"], "nudges": result["nudges"],
             "asked": [{"text": t, "sha256": sha(t)} for t in result["asked"]],
             "said": [{"text": t, "sha256": sha(t)} for t in result["said"]], "cuts": result["cuts"],
             "conference": conference, "form": form, "verdict": verdict, "not_counted": reasons}

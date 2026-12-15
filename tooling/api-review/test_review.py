@@ -7350,8 +7350,8 @@ check("an error after the kind of the reply that ends the run was put in leaves 
        for g, r in ((g, late_record(g)) for g in (ended_call, ended_asked, ended_cut))],
       [({"raised": "ChildLeft"}, ["call", "answer"], (sha_of(FULL_DONE), [], "the run ended with an error: ChildLeft: the child left")),
        ({"raised": "ChildLeft"}, ["asked", "answer"], (sha_of(FULL_DONE), ["sem forma"], "the run ended with an error: ChildLeft: the child left")),
-       ({"raised": "ChildLeft"}, ["call", "answer"], (sha_of("Cortada no fim."), [], "the run ended with an error: ChildLeft: the child"
-                                                     " left; the last reply ended for length"))])
+       ({"raised": "ChildLeft"}, ["call", "answer"], (sha_of("Cortada no fim."), [], "the run ended with an error after its last reply"
+                                                     " ended for length: ChildLeft: the child left"))])
 late_plain_cut = loop_late([said(calls=[READ_A]), said("Cortada sem chamada.", finish="length")], 2)
 late_plain = late_record(late_plain_cut)
 check("a reply that came before an error, with no tool call and cut for length, is said in why as the last reply that"
@@ -7359,7 +7359,7 @@ check("a reply that came before an error, with no tool call and cut for length, 
       " cuts (#5732 LEVE of GPT-6.1 Terra)",
       (late_plain if isinstance(late_plain, str) else (late_plain["answer_sha256"], late_plain["why"]),
        [(lambda r: r if isinstance(r, str) else (r["why"], r["cuts"]))(late_record(g)) for g in (late_text, late_cut)]),
-      ((sha_of("Cortada sem chamada."), "the run ended with an error: ChildLeft: the child left; the last reply ended for length"),
+      ((sha_of("Cortada sem chamada."), "the run ended with an error after its last reply ended for length: ChildLeft: the child left"),
        [("the run ended with an error: ChildLeft: the child left", 0), ("the run ended with an error: ChildLeft: the child left", 1)]))
 class FirstFails(list):
     """messages whose first append raises ERR: the request never goes in."""
@@ -7392,6 +7392,33 @@ check("the notice is in the result of a run an error ended only when the attempt
       (unsent[3]["run"].notice, unsent[2], made_or_error(lambda: review.error_result(unsent[3], ERR)["notice"]),
        sent[6]["run"].notice, made_or_error(lambda: review.error_result(sent[6], ERR)["notice"])),
       ("turns", [], None, "turns", "turns"))
+def record_or_error(result, got):
+    """run_record of result for the run got (as run_bare or loop leaves it), or the error's text when it refuses."""
+    messages, attempts = (got[1], got[2]) if len(got) == 4 else (got[4], got[5][1])
+    try: return review.run_record(result, messages, attempts, 5697, H40, B40, "m", False)
+    except Exception as e: return f"{type(e).__name__}: {e}"
+unsent_rec = record_or_error(review.error_result(unsent[3], ERR), unsent)
+sent_rec = record_or_error(review.error_result(sent[6], ERR), sent)
+check("the record reads the notice from the result, so a notice that was never sent is neither in the record nor among"
+      " the reasons the run does not count, and a sent one is; a result whose notice is not the run's, or none, is"
+      " refused (#5732 A2 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      ([r if isinstance(r, str) else (r["notice"], any("aviso de limite" in x for x in r["not_counted"])) for r in (unsent_rec, sent_rec)],
+       made_refused(lambda: review.run_record({**review.error_result(unsent[3], ERR), "notice": "cost"}, unsent[1], unsent[2],
+                                              5697, H40, B40, "m", False))),
+      ([(None, False), ("turns", True)], "result is what run_turns returned"))
+LONG_ERR = review.ChildLeft("x" * 400)
+long_cut = loop_late([said(calls=[READ_A]), said("Cortada sem chamada.", finish="length")], 2, error=LONG_ERR)
+def long_cut_comments():
+    """The comments of the record of long_cut, or [] when anything refuses, so a check fails instead of stopping the suite."""
+    try: return review.record_comments(review.run_record(review.error_result(long_cut[6], LONG_ERR), long_cut[4], long_cut[5][1],
+                                                         5697, H40, B40, "m", False), "Cortada sem chamada.", "GPT-6.1 Terra (OpenAI)",
+                                       "Claude 2", "docs/outside-review-api-full-request-tests.md")
+    except Exception: return []
+long_comments = long_cut_comments()
+check("a reply cut for length is said before the error's text, so a long error, which a cell cuts, never leaves it out of"
+      " the comments (#5732 A3 of GPT-6.1 Terra, N2 of Gemini 4 Neon)",
+      [w in (long_comments or [""])[0].split("\n")[0] for w in ("after its last reply ended for length", "(cortado:")]
+      + ["after its last reply ended for length" in (long_comments + ["", ""])[1]], [True, True, True])
 bad_kept = [{}, dict(boomed_kept, run=None), dict(boomed_kept, kinds=None), dict(boomed_kept, kinds=("call", "asked")),
             dict(boomed_kept, kinds=Listed(["call", "asked"])), dict(boomed_kept, kinds=["call", "bogus"]),
             dict(boomed_kept, kinds=["answer", "asked"]), dict(boomed_kept, kinds=["stop"]), dict(boomed_kept, kinds=[]),

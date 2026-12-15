@@ -4502,7 +4502,9 @@ HELD_TEXTS = {FULL_REQUEST_DOC: "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2
               NOTICES_DOC: "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"}
 # the reviewers RA (b) names whose name on OpenRouter is known here, with the name the comments give each: the reviewer
 # a run is published under is the model it asked for, never a name given apart (#5735 A3 of GPT-6.1 Terra)
-REVIEWERS = {"openai/gpt-6.1-terra": "GPT-6.1 Terra (OpenAI)", "google/gemini-4-neon": "Gemini 4 Neon (Google)"}
+# (#5735 A5: the three reviewers RA (b) names, MiniMax M3.1 Flash too)
+REVIEWERS = {"openai/gpt-6.1-terra": "GPT-6.1 Terra (OpenAI)", "google/gemini-4-neon": "Gemini 4 Neon (Google)",
+             "minimax/minimax-m3.1-flash": "MiniMax M3.1 Flash (MiniMax)"}
 
 
 def held_text(docs, path):
@@ -4512,8 +4514,8 @@ def held_text(docs, path):
     return data.decode("utf-8")
 
 
-def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, by, work,
-                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None, state=None):
+def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, by, work, *, state,
+                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     """One complete review by API, only reading the code (RA (c)), from the commits to the comments for the PR, which
     it gives and does not publish: the record of the run (run_record) and its comments (record_comments), in order.
     repo is the repository, pr the PR, head and base full IDs; model the model's name, provider the providers that may
@@ -4524,8 +4526,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     are read from docs, this program's own checkout, never from the PR's copies, and only when each is the text RA (c)
     holds, by its SHA-256 (held_text; #5735 A2); the rounds of reading are the turn cap less one.
 
-    state, when given, is an empty dict that gets what makes the run's record and comments (recorded) and the folder
-    of the copies (copy), as soon as the copies' folder exists: an interruption that comes after the run's point of
+    state, which every caller gives (#5735 A1), is an empty dict that gets what makes the run's record and comments
+    (recorded) and the folder of the copies (copy), in the statement after the one that makes the copies' folder: an
+    interruption that comes after the run's point of
     check and before review_full gives them (in its last steps, or while it removes the copies or makes the record)
     leaves the run there, for whoever calls to record it with recorded and to remove the copy, if it is still there
     (#5735 A1 of GPT-6.1 Terra).
@@ -4561,7 +4564,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     need(model in REVIEWERS, "the model is a reviewer RA (b) names")
     need_plain("by", by)
     need(type(work) is str and work and os.path.isdir(work), "work is an existing folder")
-    need(state is None or (type(state) is dict and not state), "state is an empty dict")
+    need(type(state) is dict and not state, "state is an empty dict")
     template = held_text(docs, FULL_REQUEST_DOC)
     notice = limit_notice(held_text(docs, NOTICES_DOC), False)
     ending = []
@@ -4571,7 +4574,6 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     first = full_request(template, pr, head, base, max_turns - 1, None, make_diff(repo, base, head))
     root = tempfile.mkdtemp(prefix="api-review-", dir=work)
     messages, attempts, kept, error = [], [], {}, None
-    state = {} if state is None else state
     state.update(copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by)
     try:
         make_trees(repo, head, base, root)
@@ -4596,10 +4598,14 @@ def recorded(state):
     check was made: from the result run_turns gave, or else from what it kept, with the error that ended it (state's
     error, or, when the run ended by an interruption that left review_full before that was kept, an interruption), by
     error_result. review_full makes them so, and whoever calls makes them so when an interruption left review_full
-    before it gave them (#5735 A1)."""
+    before it gave them (#5735 A1). A run that a model other than the one asked for served does not count: the record
+    says so among the reasons (not_counted), and the comments with it (#5735 A3)."""
     need(type(state) is dict and "run" in state.get("kept", {}), "the run's point of check was made")
     result = state.get("result") or error_result(state["kept"], state.get("error") or KeyboardInterrupt())
     record = run_record(result, state["messages"], state["attempts"], *state["of"], False)
+    # a reply that another model served is never published as the review of the model asked for (#5735 A3)
+    other = [m for m in record["served"] if m != record["model"]]
+    if other: record["not_counted"].append("atendida por outro modelo que não o pedido: " + ", ".join(other))
     return record, record_comments(record, result["answer"], REVIEWERS[record["model"]], state["by"], FULL_REQUEST_DOC)
 
 

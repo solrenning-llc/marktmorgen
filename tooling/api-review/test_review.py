@@ -1804,7 +1804,7 @@ class Lines:
 def parse(reply):
     """parse_stream over a reply, or over a list of lines and exceptions read as one."""
     return review.parse_stream(reply if hasattr(reply, "read1") else Lines(reply))
-def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None):
+def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None, served="m-served"):
     """A streamed reply in pieces, as the API sends it: the reasoning split in two (as a block and as text), the text
     split in two, each call's arguments split in two, then how it finished and the usage."""
     out = [b": OPENROUTER PROCESSING\n\n"]
@@ -1813,7 +1813,7 @@ def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None
             out.append(ev(id=gen, choices=[{"delta": {"reasoning": part, "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": part}]}}]))
     h = len(text) // 2
     for part in (text[:h], text[h:]):
-        if part: out.append(ev(id=gen, model="m-served", provider="P", choices=[{"delta": {"content": part}}]))
+        if part: out.append(ev(id=gen, model=served, provider="P", choices=[{"delta": {"content": part}}]))
     for i, (name, args) in enumerate(calls):
         a = json.dumps(args); k = len(a) // 2
         out.append(ev(id=gen, choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": name, "arguments": a[:k]}}]}}]))
@@ -7724,10 +7724,10 @@ CLI_BASE = commit(CLI_REPO, {"lib/a.ts": "export const a = 1;\n"})
 CLI_HEAD = commit(CLI_REPO, {"lib/a.ts": "export const a = 2;\n"})
 CLI_PROVIDER = {"order": ["openai/flex", "openai"], "allow_fallbacks": False}
 CLI_LISTING = json.dumps(LISTED).encode()
-def cli_reply(text="", calls=(), gen="gen-c"):
-    """A reply as the API streams it, with text, tool calls, or both."""
-    return sse_ok(b"".join(sse(text, calls, cost=0.001, gen=gen)))
-def cli_run(replies, listing=None, work=None, **change):
+def cli_reply(text="", calls=(), gen="gen-c", served="openai/gpt-6.1-terra"):
+    """A reply as the API streams it, with text, tool calls, or both, served by the model served names."""
+    return sse_ok(b"".join(sse(text, calls, cost=0.001, gen=gen, served=served)))
+def cli_run(replies, listing=None, work=None, state=None, **change):
     """review_full of the PR 5800 of CLI_REPO, with the listing (CLI_LISTING when not given) and the API replies served
     locally: (record, comments, error, left) or the error raised, with the requests the API got and the work folder's
     entries after the run."""
@@ -7735,7 +7735,7 @@ def cli_run(replies, listing=None, work=None, **change):
     listing_url, _ = serve(json_ok(CLI_LISTING) if listing is None else listing)
     api_url, got = serve_many(replies) if replies else ("http://127.0.0.1:9/", [])   # no reply: the API is never called
     args = dict(repo=CLI_REPO, pr=5800, head=CLI_HEAD, base=CLI_BASE, model="openai/gpt-6.1-terra", provider=CLI_PROVIDER,
-                effort="high", max_tokens=1000, budget=1.0, max_turns=5, by=BY, work=work,
+                effort="high", max_tokens=1000, budget=1.0, max_turns=5, by=BY, work=work, state={} if state is None else state,
                 api_url=api_url, listing_url=listing_url + "{}/endpoints", proxies={})
     args.update(change)
     try: out = review.review_full(**args)
@@ -7874,7 +7874,7 @@ before_cwd = sorted(os.listdir("."))
 work_refused = []
 for bad in ("", None, os.path.join(TMP, "no-such-work"), os.path.join(DOCS, "AGENTS.md"), b"."):
     try: review.review_full(CLI_REPO, 5800, CLI_HEAD, CLI_BASE, "openai/gpt-6.1-terra", CLI_PROVIDER, "high", 1000, 1.0, 5, BY, bad,
-                            api_url="http://127.0.0.1:9/", listing_url="http://127.0.0.1:9/{}", proxies={})
+                            state={}, api_url="http://127.0.0.1:9/", listing_url="http://127.0.0.1:9/{}", proxies={})
     except BaseException as e: work_refused.append((type(e).__name__, str(e)))
     else: work_refused.append("returned")
 check("review_full refuses, before anything is read or sent and with no folder made, a copies' folder that is empty,"
@@ -7897,16 +7897,42 @@ check("review_full sends the request and the limit notice only when each is the 
       (held_ok[2] if isinstance(held_ok, tuple) else held_ok, len(held_ok_bodies), tampered),
       (None, 2, [("RequestError", "docs/outside-review-api-full-request.md is the text RA (c) holds (its SHA-256)", 0, []),
                  ("RequestError", "docs/outside-review-api-limit-notices.md is the text RA (c) holds (its SHA-256)", 0, [])]))
-ra_pins = open(os.path.join(DOCS, "tests", "agents-ra-section.test.ts"), encoding="utf-8").read()
-check("the SHA-256 review_full holds each text by is the one tests/agents-ra-section.test.ts pins, and is the text's own",
-      [(f'[{"FULL" if path == review.FULL_REQUEST_DOC else "NOTICES"}, ' in ra_pins and f'"{digest}"]' in ra_pins,
-        hashlib.sha256(open(os.path.join(DOCS, path), "rb").read()).hexdigest() == digest) for path, digest in review.HELD_TEXTS.items()],
-      [(True, True)] * 2)
-gem, gem_bodies, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], model="google/gemini-4-neon",
-                             listing=json_ok(json.dumps({"data": {**LISTED["data"], "id": "google/gemini-4-neon"}}).encode()))
-check("the reviewer a run is published under is the model it asked for (#5735 A3 of GPT-6.1 Terra)",
-      ([b["model"] for b in gem_bodies], gem[1][0].split("\n")[0] if isinstance(gem, tuple) else gem),
-      (["google/gemini-4-neon"] * 2, f"**READY** — revisão completa do PR #5800 no head {CLI_HEAD}, feita por Gemini 4 Neon (Google), por API."))
+def ra_pinned(source):
+    """The SHA-256 tests/agents-ra-section.test.ts (its source) pins each text by, read from each entry of PINS, by the
+    path its constant names (#5735 A6 of GPT-6.1 Terra and A7 of Gemini 4 Neon)."""
+    paths = dict(re.findall(r'^const (\w+) = "([^"\n]+)";$', source, re.M))
+    return {paths[name]: digest for name, digest in re.findall(r'^  \[(\w+), \w+, "([0-9a-f]{64})"\],?$', source, re.M)}
+ra_source = open(os.path.join(DOCS, "tests", "agents-ra-section.test.ts"), encoding="utf-8").read()
+pinned = ra_pinned(ra_source)
+swapped = ra_source.replace(review.HELD_TEXTS[review.FULL_REQUEST_DOC], "F" * 64).replace(
+    review.HELD_TEXTS[review.NOTICES_DOC], review.HELD_TEXTS[review.FULL_REQUEST_DOC]).replace("F" * 64, review.HELD_TEXTS[review.NOTICES_DOC])
+check("review_full holds exactly the request of the complete review and the limit notices, each by the SHA-256"
+      " tests/agents-ra-section.test.ts pins in its own entry, which is the text's own; the reading of the pins tells"
+      " two pins swapped between their entries (#5735 A6 and A7)",
+      (sorted(review.HELD_TEXTS), {path: pinned.get(path) for path in review.HELD_TEXTS} == review.HELD_TEXTS,
+       [hashlib.sha256(open(os.path.join(DOCS, path), "rb").read()).hexdigest() == digest for path, digest in review.HELD_TEXTS.items()],
+       {path: ra_pinned(swapped).get(path) for path in review.HELD_TEXTS} == review.HELD_TEXTS),
+      (sorted([review.FULL_REQUEST_DOC, review.NOTICES_DOC]), True, [True, True], False))
+def listed_as(model):
+    """The listing of CLI_LISTING, as the listing of model."""
+    return json_ok(json.dumps({"data": {**LISTED["data"], "id": model}}).encode())
+named = []
+for model, name in (("google/gemini-4-neon", "Gemini 4 Neon (Google)"), ("minimax/minimax-m3.1-flash", "MiniMax M3.1 Flash (MiniMax)")):
+    out, bodies, _ = cli_run([cli_reply(calls=[CLI_READ], served=model), cli_reply(FULL_DONE, served=model)], model=model,
+                             listing=listed_as(model))
+    named.append(([b["model"] for b in bodies], out[1][0].split("\n")[0] if isinstance(out, tuple) else out))
+check("the reviewer a run is published under is the model it asked for, any of the three RA (b) names (#5735 A3 of"
+      " GPT-6.1 Terra and A5)", named,
+      [(["google/gemini-4-neon"] * 2, f"**READY** — revisão completa do PR #5800 no head {CLI_HEAD}, feita por Gemini 4 Neon (Google), por API."),
+       (["minimax/minimax-m3.1-flash"] * 2, f"**READY** — revisão completa do PR #5800 no head {CLI_HEAD}, feita por MiniMax M3.1 Flash (MiniMax), por API.")])
+other, other_bodies, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE, served="google/gemini-4-neon")])
+other_record, other_comments = (other[0], other[1]) if isinstance(other, tuple) else ({}, [other])
+check("a run whose reply another model served does not count, and its comments say so, with the model that served it"
+      " (#5735 A3 of GPT-6.1 Terra)",
+      (len(other_bodies), other_record.get("served"), other_record.get("not_counted"), other_comments[0].split("\n")[0]),
+      (2, ["google/gemini-4-neon"], ["atendida por outro modelo que não o pedido: google/gemini-4-neon"],
+       f"**NÃO CONTA** — revisão completa do PR #5800 no head {CLI_HEAD}, feita por GPT-6.1 Terra (OpenAI), por API: "
+       "`atendida por outro modelo que não o pedido: google/gemini-4-neon`."))
 real_run_record = review.run_record
 def record_interrupted(*args, **kwargs):
     """run_record, but interrupted the first time it is called, as a KeyboardInterrupt while the record is made."""
@@ -7932,8 +7958,10 @@ check("an interruption that comes while the record is made leaves review_full, a
       ("KeyboardInterrupt", 2, [], False, "READY", [], True, "KeyboardInterrupt", "stopped",
        "the run ended with an error: KeyboardInterrupt: ", 1))
 check("recorded refuses a state with no point of check, and review_full refuses a state that is not an empty dict",
-      [_raised(review.recorded, {}), _raised(review.recorded, {"kept": {}}), cli_refused(state={"x": 1})[:2], cli_refused(state=[])[:2]],
-      ["RequestError", "RequestError", ("RequestError", "state is an empty dict"), ("RequestError", "state is an empty dict")])
+      [_raised(review.recorded, {}), _raised(review.recorded, {"kept": {}}), cli_refused(state={"x": 1})[:2], cli_refused(state=[])[:2],
+       _raised(lambda: review.review_full(CLI_REPO, 5800, CLI_HEAD, CLI_BASE, "openai/gpt-6.1-terra", CLI_PROVIDER, "high", 1000,
+                                          1.0, 5, BY, TMP, api_url="http://127.0.0.1:9/", listing_url="http://127.0.0.1:9/{}", proxies={}))],
+      ["RequestError", "RequestError", ("RequestError", "state is an empty dict"), ("RequestError", "state is an empty dict"), "TypeError"])
 class NeverEncoded(str):
     """A name whose encoding is a failure of the test: need_plain checks its size first (#5734 A14)."""
     def encode(self, *args, **kwargs): raise AssertionError("encoded")

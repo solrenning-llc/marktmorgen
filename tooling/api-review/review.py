@@ -4496,17 +4496,39 @@ def test_steps(path, args=(), packages=None):
 PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program
 FULL_REQUEST_DOC = "docs/outside-review-api-full-request.md"     # RA (c): the complete review's request, read only
 NOTICES_DOC = "docs/outside-review-api-limit-notices.md"         # RA (c): the limit notices
+# the SHA-256 of each text as RA (c) holds it (tests/agents-ra-section.test.ts): a text that is not the one held is never
+# sent (#5735 A2 of GPT-6.1 Terra)
+HELD_TEXTS = {FULL_REQUEST_DOC: "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b",
+              NOTICES_DOC: "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"}
+# the reviewers RA (b) names whose name on OpenRouter is known here, with the name the comments give each: the reviewer
+# a run is published under is the model it asked for, never a name given apart (#5735 A3 of GPT-6.1 Terra)
+REVIEWERS = {"openai/gpt-6.1-terra": "GPT-6.1 Terra (OpenAI)", "google/gemini-4-neon": "Gemini 4 Neon (Google)"}
 
 
-def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, who, by, work,
-                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
+def held_text(docs, path):
+    """The text at path in docs, this program's own checkout, when its SHA-256 is the one RA (c) holds (HELD_TEXTS)."""
+    with open(os.path.join(docs, path), "rb") as f: data = f.read()
+    need(hashlib.sha256(data).hexdigest() == HELD_TEXTS[path], f"{path} is the text RA (c) holds (its SHA-256)")
+    return data.decode("utf-8")
+
+
+def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, by, work,
+                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None, state=None):
     """One complete review by API, only reading the code (RA (c)), from the commits to the comments for the PR, which
     it gives and does not publish: the record of the run (run_record) and its comments (record_comments), in order.
     repo is the repository, pr the PR, head and base full IDs; model the model's name, provider the providers that may
     serve it (a dict: order, allow_fallbacks false and, optionally, data_collection, as call_most asks), effort and
-    max_tokens each call's, budget and max_turns the run's caps; who names the reviewer and by the publisher, as
-    record_comments writes them. The request (full_request) and the limit notice (limit_notice) are read from docs,
-    this program's own checkout, never from the PR's copies; the rounds of reading are the turn cap less one.
+    max_tokens each call's, budget and max_turns the run's caps; by names the publisher, as record_comments writes it,
+    and the reviewer is named by the model (REVIEWERS), which must be one RA (b) names (#5735 A3); work is an existing
+    folder for the copies (#5735 A4 of Gemini 4 Neon). The request (full_request) and the limit notice (limit_notice)
+    are read from docs, this program's own checkout, never from the PR's copies, and only when each is the text RA (c)
+    holds, by its SHA-256 (held_text; #5735 A2); the rounds of reading are the turn cap less one.
+
+    state, when given, is an empty dict that gets what makes the run's record and comments (recorded) and the folder
+    of the copies (copy), as soon as the copies' folder exists: an interruption that comes after the run's point of
+    check and before review_full gives them (in its last steps, or while it removes the copies or makes the record)
+    leaves the run there, for whoever calls to record it with recorded and to remove the copy, if it is still there
+    (#5735 A1 of GPT-6.1 Terra).
 
     Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
     prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
@@ -4518,15 +4540,17 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     same way and given as the error, for whoever calls to raise it again once the record and the comments are kept. An error before the run's point of check was
     made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
     argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
-    a count of tokens, who and by as record_comments writes them; #5734 A3, A7 and A8), so a wrong one never stops a
+    a count of tokens, the model a reviewer RA (b) names, by as record_comments writes it, work an existing folder,
+    and the texts the ones RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a
     run that already cost. The copy's removal failing, or interrupted, after the run's point of check was made does
     not lose the run: it is given as left, and the record and comments are made all the same (#5734 A2).
 
     Returns (record, comments, error, left): error is None when run_turns returned, or the error it raised; left is
     None when the copy was removed, or the error its removal raised."""
     # every argument the run reads is checked before anything is sent, so a wrong one never stops a run that already
-    # cost (#5734 A3, A7 and A8): the providers as call_most asks for them, the effort the reviewers were measured at
-    # (RA (b)), each call's max_tokens and the names the comments write; the caps are checked by RunCheck, before
+    # cost (#5734 A3, A7 and A8; #5735 A2 to A4): the providers as call_most asks for them, the effort the reviewers
+    # were measured at (RA (b)), each call's max_tokens, the model, the publisher's name, the copies' folder and the
+    # texts; the caps are checked by RunCheck, before
     # the run's point of check exists
     need(type(provider) is dict and set(provider) - {"data_collection"} == {"order", "allow_fallbacks"}
          and provider["allow_fallbacks"] is False and type(provider["order"]) is list and provider["order"]
@@ -4534,9 +4558,12 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
          "provider gives the order of providers, with no fallback, as call_most asks")
     need(effort == "high", "the effort is high, the one the reviewers were measured at (RA (b))")
     need(type(max_tokens) is int and max_tokens > 0, "max_tokens is a count of tokens")
-    for name, text in (("who", who), ("by", by)): need_plain(name, text)
-    with open(os.path.join(docs, FULL_REQUEST_DOC), encoding="utf-8") as f: template = f.read()
-    with open(os.path.join(docs, NOTICES_DOC), encoding="utf-8") as f: notice = limit_notice(f.read(), False)
+    need(model in REVIEWERS, "the model is a reviewer RA (b) names")
+    need_plain("by", by)
+    need(type(work) is str and work and os.path.isdir(work), "work is an existing folder")
+    need(state is None or (type(state) is dict and not state), "state is an empty dict")
+    template = held_text(docs, FULL_REQUEST_DOC)
+    notice = limit_notice(held_text(docs, NOTICES_DOC), False)
     ending = []
     listing = fetch_listing(model, proxies=proxies, url=listing_url, ending_failures=ending)
     if ending: raise SystemExit("the listing's child may still run: " + "; ".join(map(str, ending)))
@@ -4544,23 +4571,36 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     first = full_request(template, pr, head, base, max_turns - 1, None, make_diff(repo, base, head))
     root = tempfile.mkdtemp(prefix="api-review-", dir=work)
     messages, attempts, kept, error = [], [], {}, None
+    state = {} if state is None else state
+    state.update(copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by)
     try:
         make_trees(repo, head, base, root)
         call = lambda next_body, attempts_, price: call_model(next_body, attempts_, price, url=api_url, proxies=proxies)
         try:
-            result = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns, dearest,
-                               cheapest, notice, messages, attempts, call=call, kept=kept)
+            state["result"] = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns,
+                                        dearest, cheapest, notice, messages, attempts, call=call, kept=kept)
         except BaseException as e:
             if "run" not in kept: raise
-            result, error = error_result(kept, e), e
+            error = state["error"] = e
     finally:
         left = None
         try: remove_copy(root)
         except BaseException as e:
             if "run" not in kept: raise
             left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)
-    record = run_record(result, messages, attempts, pr, head, base, model, False)
-    return record, record_comments(record, result["answer"], who, by, FULL_REQUEST_DOC), error, left
+    return (*recorded(state), error, left)
+
+
+def recorded(state):
+    """The record and the comments of the run review_full keeps in state (a dict review_full filled), once its point of
+    check was made: from the result run_turns gave, or else from what it kept, with the error that ended it (state's
+    error, or, when the run ended by an interruption that left review_full before that was kept, an interruption), by
+    error_result. review_full makes them so, and whoever calls makes them so when an interruption left review_full
+    before it gave them (#5735 A1)."""
+    need(type(state) is dict and "run" in state.get("kept", {}), "the run's point of check was made")
+    result = state.get("result") or error_result(state["kept"], state.get("error") or KeyboardInterrupt())
+    record = run_record(result, state["messages"], state["attempts"], *state["of"], False)
+    return record, record_comments(record, result["answer"], REVIEWERS[record["model"]], state["by"], FULL_REQUEST_DOC)
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

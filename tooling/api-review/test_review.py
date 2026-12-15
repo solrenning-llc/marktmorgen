@@ -7783,11 +7783,102 @@ check("reviewer_name gives the name the comments give each of the three reviewer
        "the price listing gives minimax/minimax-m3.1-flash the name 'MiniMax: MiniMax M3.1 Flash'",
        "the price listing gives minimax/minimax-m3.1-flash the name 'MiniMax: MiniMax M3.1 Flash'",
        "the price listing gives google/gemini-4-neon the name 'Google: Gemini 4 Neon'"))
+T = "openai/gpt-6.1-terra"
+def attempt(served, outcome="reply"): return {"served": served, "outcome": outcome}
+check("served_reasons: a run whose attempts the model asked for served counts; one another model served does not, with"
+      " each other model once; a reply read whole that does not say which model served it does not count either, and a"
+      " failed attempt that says nothing is not a reason (#5735 A3 of GPT-6.1 Terra)",
+      [review.served_reasons(T, [attempt(T), attempt(T, "empty"), attempt(None, "Transient: cut")]),
+       review.served_reasons(T, [attempt(T), attempt("google/gemini-4-neon"), attempt("x/y", "Transient: cut"), attempt("google/gemini-4-neon")]),
+       review.served_reasons(T, [attempt(T), attempt(None)]), review.served_reasons(T, [attempt(None), attempt(None, "empty")]),
+       review.served_reasons(T, [])],
+      [[], ["atendida por outro modelo que não o pedido: google/gemini-4-neon, x/y"], ["1 resposta lida não diz o modelo que a atendeu"],
+       ["2 respostas lidas não dizem o modelo que as atendeu"], []])
+two_models = [ev(id="g", model=T, choices=[{"delta": {"content": "a"}}]),
+              ev(id="g", model="google/gemini-4-neon", choices=[{"delta": {"content": "b"}}]),
+              ev(id="g", choices=[{"delta": {}, "finish_reason": "stop"}]), DONE]
+same_model = [ev(id="g", model=T, choices=[{"delta": {"content": "a"}}]), ev(id="g", model=T, choices=[{"delta": {"content": "b"}}]),
+              ev(id="g", choices=[{"delta": {}, "finish_reason": "stop"}]), DONE]
+check("a reply whose events name two models fails as it is read, never kept as the reply of either; one that names the"
+      " same model in each event is read (#5735 A3 of GPT-6.1 Terra)",
+      (stream_error_named(two_models), parse(same_model)["served"], parse(same_model)["text"]),
+      ("Transient: the reply names two models: 'openai/gpt-6.1-terra' and 'google/gemini-4-neon'", T, "ab"))
 check("REVIEWERS holds exactly the three reviewers RA (b) names, each with the name the comments give it and the name"
       " OpenRouter's price listing gives the model, read on 15/12/2026 (#5736 A2 of GPT-6.1 Terra)", review.REVIEWERS,
       {"openai/gpt-6.1-terra": ("GPT-6.1 Terra (OpenAI)", "OpenAI: GPT-6.1 Terra"),
        "google/gemini-4-neon": ("Gemini 4 Neon (Google)", "Google: Gemini 4 Neon"),
        "minimax/minimax-m3.1-flash": ("MiniMax M3.1 Flash (MiniMax)", "MiniMax: MiniMax M3.1 Flash")})
+G = "google/gemini-4-neon"
+def two_named(first, second):
+    """The events of a reply whose first event names first and second names second."""
+    return [ev(id="g", model=first, choices=[{"delta": {"content": "a"}}]), ev(id="g", model=second, choices=[{"delta": {"content": "b"}}]),
+            ev(id="g", choices=[{"delta": {}, "finish_reason": "stop"}]), DONE]
+def attempt_of_two(first, second):
+    """The record of an attempt whose reply named first and then second."""
+    e = error_with(two_named(first, second))
+    return review.attempt_of(None, e)
+served_t_then_g, served_g_then_t = attempt_of_two(T, G), attempt_of_two(G, T)
+read_t = review.attempt_of(parse(same_model), None)
+check("an attempt whose reply named two models keeps both, whichever came first, and served_reasons gives the other as a"
+      " reason, also when a later attempt is served by the model asked for; an attempt of one model keeps no second"
+      " (#5736 A1 of GPT-6.1 Terra)",
+      ((served_t_then_g["served"], served_t_then_g.get("served_also")), (served_g_then_t["served"], served_g_then_t.get("served_also")),
+       review.served_reasons(T, [served_t_then_g, read_t]), review.served_reasons(T, [served_g_then_t, read_t]), "served_also" in read_t),
+      ((T, G), (G, T), ["atendida por outro modelo que não o pedido: google/gemini-4-neon", "1 resposta deu dois modelos diferentes"],
+       ["atendida por outro modelo que não o pedido: google/gemini-4-neon", "1 resposta deu dois modelos diferentes"], False))
+class TellsAndForgets(review.Transient):
+    """An error whose message, as it is told, takes the second model out of what had arrived."""
+    def __str__(self):
+        self.partial.pop("served_also", None)
+        return "told"
+forgets = TellsAndForgets("told")
+forgets.partial = {"served": T, "served_also": G}
+check("an attempt keeps the second model of a reply that named two also when its record is not yet complete, as an"
+      " interruption leaves it (so_far), and reads it before the error is told, so a message that changes what had"
+      " arrived cannot take it out (#5736 N2 of Gemini 4 Neon)",
+      (review.so_far({"served": T, "served_also": G}, KeyboardInterrupt()).get("served_also"),
+       review.attempt_of(None, forgets).get("served_also"), "served_also" in review.so_far({"served": T}, KeyboardInterrupt())),
+      (G, G, False))
+two_got = loop([said(calls=[READ_A]), said(FULL_DONE)])
+for i, a in enumerate(two_got[5][1], 1): a.update(gen=f"gen-{i}", served=T, provider="P")
+two_got[5][1][0]["served_also"] = G
+check("the record's models that served name the second model of a reply that named two, after the first, each once"
+      " (#5736 N1 of Gemini 4 Neon)", record_of(two_got, fill=False)["served"], [T, G])
+long_error = error_with(two_named("m" * 60000, "x" * 3000000))
+check("the error of a reply that named two models says each by its first 100 characters, however long the names, and"
+      " keeps the second by its first MAX_META_CHARS characters and an ellipsis when it is longer (#5736 A4 of Gemini 4"
+      " Neon, and A10)", (str(long_error), long_error.partial.get("served_also")),
+      (f"the reply names two models: {'m' * 100!r} and {'x' * 100!r}", "x" * review.MAX_META_CHARS + "\u2026"))
+LONG_ASKED = "p" * 100
+cut_alike = review.attempt_of(None, error_with(two_named(LONG_ASKED, LONG_ASKED + "y")))
+full_cap = error_with(two_named("q" * (review.MAX_META_CHARS - 20), "z/other"))
+check("a second model is kept whole, so one that differs from the model asked for only past its first 100 characters"
+      " still reads as another, and a reply that named two models is a reason in itself, so a run with one never counts"
+      " (#5736 A1 of GPT-6.1 Terra, first conference)",
+      (cut_alike.get("served_also"), cut_alike.get("two_models"),
+       review.served_reasons(LONG_ASKED, [cut_alike, review.attempt_of(parse(same_model), None) | {"served": LONG_ASKED}])),
+      (LONG_ASKED + "y", True, ["atendida por outro modelo que não o pedido: " + LONG_ASKED + "y",
+                                 "1 resposta deu dois modelos diferentes"]))
+N6_ASKED = "x" * 100 + "\u2026"
+n6 = review.attempt_of(None, error_with(two_named(N6_ASKED, "x" * 100 + "y")))
+CUT_NAME = "w" * review.MAX_META_CHARS + "\u2026"
+past_cap = review.attempt_of(None, error_with(two_named("w/first", "w" * (review.MAX_META_CHARS + 1))))
+check("a second model that differs from the model asked for is never kept as it, also when the model asked for ends"
+      " with an ellipsis (#5736 A10, N6 of GPT-6.1 Terra); one past MAX_META_CHARS, kept cut, is another model whatever"
+      " the model asked for, and longer than any model kept whole",
+      (n6.get("served_also"), review.served_reasons(N6_ASKED, [n6]), past_cap.get("served_also") == CUT_NAME,
+       review.served_reasons(CUT_NAME, [past_cap]), len(CUT_NAME) > review.MAX_META_CHARS),
+      ("x" * 100 + "y", ["atendida por outro modelo que não o pedido: " + "x" * 100 + "y", "1 resposta deu dois modelos diferentes"],
+       True, ["atendida por outro modelo que não o pedido: w/first, " + CUT_NAME, "1 resposta deu dois modelos diferentes"], True))
+full_cap_attempt = review.attempt_of(None, full_cap)
+check("the second model has a cap of its own: kept also when the first model left no room in MAX_META_CHARS, so the"
+      " attempt and the record's models name it (#5736 A8 of GPT-6.1 Terra)",
+      (full_cap.partial.get("served_also"), full_cap.partial.get("two_models"), full_cap_attempt.get("served_also"),
+       review.served_reasons("q" * (review.MAX_META_CHARS - 20), [full_cap_attempt])),
+      ("z/other", True, "z/other", ["atendida por outro modelo que não o pedido: z/other", "1 resposta deu dois modelos diferentes"]))
+check("served_reasons counts the replies that named two models, in the plural when more than one did (#5736 A1)",
+      review.served_reasons(T, [{"served": T, "outcome": "Transient: x", "two_models": True}] * 2 + [attempt(T)]),
+      ["2 respostas deram dois modelos diferentes"])
 check("need_plain refuses every control character, U+0080 to U+009F too, and takes a name with an accent or an emoji"
       " (#5736 N3 of GPT-6.1 Terra)",
       [_raised(review.need_plain, "who", w) for w in ("Revisor" + chr(0x85) + "x", chr(0x9F) + "Revisor", "Revisor" + chr(0x80),

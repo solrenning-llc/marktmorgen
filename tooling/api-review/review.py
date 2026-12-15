@@ -4171,8 +4171,12 @@ def dollars_up(x):
 
 def need_plain(name, text):
     """who or by, the reviewer and the publisher as the comments name them: one line of plain text, at most 200
-    characters, with nothing markdown reads (record_comments; review_full checks them before anything is sent, #5734 A2)."""
-    need(isinstance(text, str) and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
+    characters, with nothing markdown reads, that UTF-8 can write (no half of a character, as a byte of the command line
+    that is not UTF-8 is read; #5734 A1 of GPT-6.1 Terra, conference) (record_comments; review_full checks them before
+    anything is sent, #5734 A7)."""
+    try: written = isinstance(text, str) and bool(text.encode("utf-8"))
+    except UnicodeEncodeError: written = False
+    need(written and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
          f"{name} is one line of plain text")
 
 
@@ -4511,14 +4515,14 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     same way and then raised again by main, after the files are written. An error before the run's point of check was
     made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
     argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
-    a count of tokens, who and by as record_comments writes them; #5734 A2, A4 and A5), so a wrong one never stops a
+    a count of tokens, who and by as record_comments writes them; #5734 A3, A7 and A8), so a wrong one never stops a
     run that already cost. The copy's removal failing, or interrupted, after the run's point of check was made does
-    not lose the run: it is given as left, and the record and comments are made all the same (#5734 A3).
+    not lose the run: it is given as left, and the record and comments are made all the same (#5734 A2).
 
     Returns (record, comments, error, left): error is None when run_turns returned, or the error it raised; left is
     None when the copy was removed, or the error its removal raised."""
     # every argument the run reads is checked before anything is sent, so a wrong one never stops a run that already
-    # cost (#5734 A2, A4 and A5): the providers as call_most asks for them, the effort the reviewers were measured at
+    # cost (#5734 A3, A7 and A8): the providers as call_most asks for them, the effort the reviewers were measured at
     # (RA (b)), each call's max_tokens and the names the comments write; the caps are checked by RunCheck, before
     # the run's point of check exists
     need(type(provider) is dict and set(provider) - {"data_collection"} == {"order", "allow_fallbacks"}
@@ -4551,7 +4555,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
         try: remove_copy(root)
         except BaseException as e:
             if "run" not in kept: raise
-            left = e   # the run is recorded all the same, and main raises this after the files (#5734 A3)
+            left = e   # the run is recorded all the same, and main raises this after the files (#5734 A2)
     record = run_record(result, messages, attempts, pr, head, base, model, False)
     return record, record_comments(record, result["answer"], who, by, FULL_REQUEST_DOC), error, left
 
@@ -4559,7 +4563,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
 def record_json(record):
     """The record as JSON text that JSON reads: a cost said as a number no float holds exactly (Inexact) is written as its
     text, as record_comments writes it, and a number that is not finite (a cost that overflowed a float), which JSON
-    does not have, as its text too ("inf"), never as Infinity (#5734 A6 of Gemini 4 Neon)."""
+    does not have, as its text too ("inf"), never as Infinity (#5734 A9 of Gemini 4 Neon)."""
     def value(v):
         if isinstance(v, Inexact): return v.text
         if isinstance(v, float) and not math.isfinite(v): return str(v)
@@ -4573,7 +4577,7 @@ def write_run(out, record, comments):
     """The files of one run in out, the empty folder main made for it before anything was sent (so no file of another
     run is ever taken for this one's, and a folder that cannot be made stops the run before it costs anything): the
     record (record_json) in record.json, and each comment as it is to be published, in order, as comment-01.md,
-    comment-02.md, ..., with as many digits as the last number needs, so the names sorted are the order (#5734 A7)."""
+    comment-02.md, ..., with as many digits as the last number needs, so the names sorted are the order (#5734 A4)."""
     need(os.path.isdir(out) and not os.listdir(out), "out is the empty folder made for this run")
     with open(os.path.join(out, "record.json"), "x", encoding="utf-8") as f: f.write(record_json(record))
     width = max(2, len(str(len(comments))))
@@ -4582,7 +4586,7 @@ def write_run(out, record, comments):
 
 
 def provider_json(text):
-    """--provider as JSON, each name given once at any depth and with no NaN or Infinity (#5734 A5 of Gemini 4 Neon)."""
+    """--provider as JSON, each name given once at any depth and with no NaN or Infinity (#5734 A8 of Gemini 4 Neon)."""
     return json.loads(text, object_pairs_hook=unique_names, parse_constant=not_json)
 
 
@@ -4592,7 +4596,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     made, stops the run before it costs anything (#5734 A1); when review_full raises, the folder, still empty, is
     removed. --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the run counts as far
     as the run shows (its record's not_counted is empty), 1 when it does not; after the files are written, it raises
-    again an interruption that ended the run, or else the error of a copy that could not be removed (#5734 A3)."""
+    again an interruption that ended the run, or else the error of a copy that could not be removed (#5734 A2)."""
     import argparse
     parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
     sub = parser.add_subparsers(dest="command", required=True)

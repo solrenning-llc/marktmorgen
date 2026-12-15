@@ -7773,7 +7773,8 @@ listing_named = lambda model, name: {"data": {**LISTED["data"], "id": model, "na
 check("reviewer_name gives the name the comments give each of the three reviewers RA (b) names, when the price listing"
       " gives the model the name held for it; another model, and a listing that names another model or gives it another"
       " name, are refused (#5735 A3 and A5 of GPT-6.1 Terra)",
-      ([review.reviewer_name(m, listing_named(m, listed)) for m, (_, listed) in review.REVIEWERS.items()],
+      ([review.reviewer_name(m, listing_named(m, listed)) for m, listed in (("openai/gpt-6.1-terra", "OpenAI: GPT-6.1 Terra"),
+        ("google/gemini-4-neon", "Google: Gemini 4 Neon"), ("minimax/minimax-m3.1-flash", "MiniMax: MiniMax M3.1 Flash"))],
        refused_any(lambda: review.reviewer_name("openai/gpt-6.1", listing_named("openai/gpt-6.1", "OpenAI: GPT-6.1"))),
        refused_any(lambda: review.reviewer_name("minimax/minimax-m3.1-flash", listing_named("minimax/minimax-m3.1-flash", "MiniMax: MiniMax M3"))),
        refused_any(lambda: review.reviewer_name("minimax/minimax-m3.1-flash", listing_named("minimax/minimax-m3", "MiniMax: MiniMax M3.1 Flash"))),
@@ -7802,6 +7803,34 @@ check("a reply whose events name two models fails as it is read, never kept as t
       " same model in each event is read (#5735 A3 of GPT-6.1 Terra)",
       (stream_error_named(two_models), parse(same_model)["served"], parse(same_model)["text"]),
       ("Transient: the reply names two models: 'openai/gpt-6.1-terra' and 'google/gemini-4-neon'", T, "ab"))
+check("REVIEWERS holds exactly the three reviewers RA (b) names, each with the name the comments give it and the name"
+      " OpenRouter's price listing gives the model, read on 15/12/2026 (#5736 A2 of GPT-6.1 Terra)", review.REVIEWERS,
+      {"openai/gpt-6.1-terra": ("GPT-6.1 Terra (OpenAI)", "OpenAI: GPT-6.1 Terra"),
+       "google/gemini-4-neon": ("Gemini 4 Neon (Google)", "Google: Gemini 4 Neon"),
+       "minimax/minimax-m3.1-flash": ("MiniMax M3.1 Flash (MiniMax)", "MiniMax: MiniMax M3.1 Flash")})
+G = "google/gemini-4-neon"
+def two_named(first, second):
+    """The events of a reply whose first event names first and second names second."""
+    return [ev(id="g", model=first, choices=[{"delta": {"content": "a"}}]), ev(id="g", model=second, choices=[{"delta": {"content": "b"}}]),
+            ev(id="g", choices=[{"delta": {}, "finish_reason": "stop"}]), DONE]
+def attempt_of_two(first, second):
+    """The record of an attempt whose reply named first and then second."""
+    e = error_with(two_named(first, second))
+    return review.attempt_of(None, e)
+served_t_then_g, served_g_then_t = attempt_of_two(T, G), attempt_of_two(G, T)
+read_t = review.attempt_of(parse(same_model), None)
+check("an attempt whose reply named two models keeps both, whichever came first, and served_reasons gives the other as a"
+      " reason, also when a later attempt is served by the model asked for; an attempt of one model keeps no second"
+      " (#5736 A1 of GPT-6.1 Terra)",
+      ((served_t_then_g["served"], served_t_then_g.get("served_also")), (served_g_then_t["served"], served_g_then_t.get("served_also")),
+       review.served_reasons(T, [served_t_then_g, read_t]), review.served_reasons(T, [served_g_then_t, read_t]), "served_also" in read_t),
+      ((T, G), (G, T), ["atendida por outro modelo que não o pedido: google/gemini-4-neon"],
+       ["atendida por outro modelo que não o pedido: google/gemini-4-neon"], False))
+long_error = error_with(two_named("m" * 60000, "x" * 3000000))
+check("the error of a reply that named two models says each by its first 100 characters, and keeps the second by them"
+      " too, however long the names (#5736 A4 of Gemini 4 Neon)",
+      (str(long_error), long_error.partial.get("served_also")),
+      (f"the reply names two models: {'m' * 100!r} and {'x' * 100!r}", "x" * 100))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

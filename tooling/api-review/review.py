@@ -4176,7 +4176,9 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     need(type(conference) is bool, "the record says whether it is a conference")
     need((reviewed is not None) == conference, "a conference, and only a conference, gives the head reviewed")
     need(isinstance(answer, str), "the answer is a text")
-    need(answer == "" if record["answer_sha256"] is None else
+    # a blank answer is no answer, as the record reads it (run_record): it has no comment of the reviewer's text (#5731
+    # MÉDIO of GPT-6.1 Terra and Gemini 4 Neon)
+    need(not answer.strip() if record["answer_sha256"] is None else
          hashlib.sha256(answer.encode("utf-8")).hexdigest() == record["answer_sha256"], "the answer is the one the record holds")
     for name, text in (("who", who), ("by", by)):
         need(isinstance(text, str) and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
@@ -4187,7 +4189,7 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     kind = KINDS[conference]
     pr, head = record["pr"], record["head"]
     out = []
-    if answer:
+    if record["answer_sha256"] is not None:
         reasons = record["not_counted"]
         first = (f"**{record['verdict']}** — {kind} do PR #{pr} no head {head}, feita por {who}, por API." if not reasons
                  else f"**NÃO CONTA** — {kind} do PR #{pr} no head {head}, feita por {who}, por API: "
@@ -4235,7 +4237,9 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
         annexes.append(("tentativas que custaram mais que o máximo da própria chamada, inteiras, uma por linha, cada uma",
                         record["over_bound"]))
     for what, values in annexes:
-        parts = pieces("\n".join(json.dumps(v, ensure_ascii=True, default=str) for v in values), COMMENT_TEXT // 3)
+        # a cost a reply said as a number no float holds exactly (Inexact) is written as its text (#5731 LEVE of Gemini 4 Neon)
+        parts = pieces("\n".join(json.dumps(v, ensure_ascii=True, default=lambda o: o.text if isinstance(o, Inexact) else str(o))
+                                 for v in values), COMMENT_TEXT // 3)
         for k, part in enumerate(parts, 1):
             out.append(f"Anexo do registro acima: {what} como texto JSON"
                        + (f", parte {k} de {len(parts)}" if len(parts) > 1 else "") + ".\n\n" + fenced(part) + FOOT)

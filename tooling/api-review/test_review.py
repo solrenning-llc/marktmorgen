@@ -7735,8 +7735,8 @@ check("a head reviewed that is not a full commit ID is refused, and so is a run 
       (refused_any(lambda: review.record_comments(conf_rec, CONF_DONE_R, WHO, BY, CONF_DOC, reviewed="abc")),
        refused_any(lambda: review.record_comments(dict(rec_full, not_counted=["r" * 300] * 400), FULL_DONE, WHO, BY, DOC))),
       ("a commit is its full ID, not 'abc'", f"a comment of this run passes {review.GITHUB_COMMENT} characters"))
-# 11. review_full: one complete review by API from the commits to its record and comments, against a local listing
-# server and a local API server, publishing nothing.
+# 11. review_full and its command line (write_run, main): one complete review by API from the commits to its record
+# and comments and to their files, against a local listing server and a local API server, publishing nothing.
 CLI_REPO = new_repo("clirepo")
 CLI_BASE = commit(CLI_REPO, {"lib/a.ts": "export const a = 1;\n"})
 CLI_HEAD = commit(CLI_REPO, {"lib/a.ts": "export const a = 2;\n"})
@@ -7834,6 +7834,54 @@ finally: review.fetch_listing = real_fetch_listing
 check("a listing whose call's child may still run stops the review with why, before anything is sent to the API or a copy"
       " is made", (type(cli_unended).__name__, str(cli_unended), cli_unended_bodies, cli_unended_left),
       ("SystemExit", "the listing's child may still run: the child did not end", [], []))
+def cli_main(replies, out, argv=()):
+    """main with the command line of cli_run's review, writing to out: what it returned or raised."""
+    listing_url, _ = serve(json_ok(CLI_LISTING))
+    api_url, got = serve_many(replies) if replies else ("http://127.0.0.1:9/", [])
+    cli_main.got = got   # the requests the API got, read after main returns
+    work = tempfile.mkdtemp(dir=TMP)
+    line = ["full", "--repo", CLI_REPO, "--pr", "5800", "--head", CLI_HEAD, "--base", CLI_BASE, "--model", "openai/gpt-6.1-terra",
+            "--provider", json.dumps(CLI_PROVIDER), "--effort", "high", "--max-tokens", "1000", "--budget", "1", "--max-turns", "5",
+            "--by", BY, "--work", work, "--out", out, *argv]
+    cli_main.work = work
+    try: return review.main(line, api_url=api_url, listing_url=listing_url + "{}/endpoints", proxies={})
+    except BaseException as e: return type(e).__name__
+CLI_OUT = os.path.join(TMP, "cli-out")
+cli_code = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_OUT)
+cli_files = sorted(os.listdir(CLI_OUT)) if os.path.isdir(CLI_OUT) else []
+cli_written = [open(os.path.join(CLI_OUT, f), encoding="utf-8").read() for f in cli_files if f.startswith("comment-")]
+cli_json = json.load(open(os.path.join(CLI_OUT, "record.json"), encoding="utf-8")) if "record.json" in cli_files else {}
+CLI_TAKEN = os.path.join(TMP, "cli-taken")
+os.mkdir(CLI_TAKEN)
+for name in ("record.json", "comment-01.md"): open(os.path.join(CLI_TAKEN, name), "w").write("another run")
+cli_taken = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_TAKEN)
+cli_taken_sent = len(cli_main.got)
+check("main writes the run's record and each comment, whole, as it is to be published and in order, to a new folder, and"
+      " returns 0 for a run that counts; a folder that already exists is refused before anything is sent to the API"
+      " (#5734 A1), and no file of it is written over",
+      (cli_code, cli_files, cli_written == cli_comments, len(cli_written), (cli_json.get("pr"), cli_json.get("verdict"), cli_json.get("not_counted")),
+       cli_taken, cli_taken_sent, sorted(os.listdir(CLI_TAKEN)), [open(os.path.join(CLI_TAKEN, n)).read() for n in sorted(os.listdir(CLI_TAKEN))]),
+      (0, ["comment-01.md", "comment-02.md", "record.json"], True, 2, (5800, "READY", []), "FileExistsError", 0,
+       ["comment-01.md", "record.json"], ["another run", "another run"]))
+real_call_model = review.call_model
+def interrupted(*args, **kwargs): raise KeyboardInterrupt()
+review.call_model = interrupted
+CLI_STOPPED = os.path.join(TMP, "cli-stopped")
+try: cli_stop = cli_main([], CLI_STOPPED)
+finally: review.call_model = real_call_model
+stop_json = json.load(open(os.path.join(CLI_STOPPED, "record.json"), encoding="utf-8")) if os.path.isfile(os.path.join(CLI_STOPPED, "record.json")) else {}
+check("an interruption during a call is recorded too, with its files written, and then raised again by main",
+      (cli_stop, stop_json.get("ended"), stop_json.get("why"), sorted(os.listdir(CLI_STOPPED)) if os.path.isdir(CLI_STOPPED) else None),
+      ("KeyboardInterrupt", "stopped", "the run ended with an error: KeyboardInterrupt: ", ["comment-01.md", "record.json"]))
+check("main returns 1 for a run that does not count", cli_main([cli_reply(calls=[CLI_READ]), sends(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}")],
+                                                               os.path.join(TMP, "cli-bad")), 1)
+CLI_OTHER = os.path.join(TMP, "cli-other")
+os.mkdir(CLI_OTHER)
+open(os.path.join(CLI_OTHER, "comment-03.md"), "w").write("another run")
+check("main refuses a folder that already exists even when no file of this run is in it, so a file of another run is never"
+      " taken for this one's, before anything is sent to the API (#5734 A1)",
+      (cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_OTHER), len(cli_main.got), sorted(os.listdir(CLI_OTHER))),
+      ("FileExistsError", 0, ["comment-03.md"]))
 # #5734: every argument is checked before anything is sent, so a wrong one never stops a run that already cost
 import contextlib, fractions
 # the checks a complete review makes that do not depend on its run (#5734 and #5735)
@@ -8355,6 +8403,141 @@ check("recorded refuses a state with no point of check, kept not a dict among th
        _raised(lambda: review.review_full(CLI_REPO, 5800, CLI_HEAD, CLI_BASE, "openai/gpt-6.1-terra", CLI_PROVIDER, "high", 1000,
                                           1.0, 5, BY, TMP, api_url="http://127.0.0.1:9/", listing_url="http://127.0.0.1:9/{}", proxies={}))],
       ["RequestError"] * 5 + [("RequestError", "state is an empty dict"), ("RequestError", "state is an empty dict"), "TypeError"])
+real_review_full = review.review_full
+def full_then_interrupted(*args, **kwargs):
+    """review_full with the copy kept (its removal does nothing) and then an interruption, as one that comes after the
+    run's point of check and before review_full returns, while the copy is still there."""
+    review.remove_copy = lambda dest: None
+    try: real_review_full(*args, **kwargs)
+    finally: review.remove_copy = real_remove_copy
+    raise KeyboardInterrupt()
+review.review_full = full_then_interrupted
+CLI_ESCAPED = os.path.join(TMP, "cli-escaped")
+try: cli_escaped = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_ESCAPED)
+finally: review.review_full = real_review_full
+check("main writes the files of a run an interruption took out of review_full after its point of check, from what it"
+      " kept, removes the copy that was still there and raises the interruption again (#5735 A1)",
+      (cli_escaped, sorted(os.listdir(CLI_ESCAPED)) if os.path.isdir(CLI_ESCAPED) else None,
+       json.load(open(os.path.join(CLI_ESCAPED, "record.json"), encoding="utf-8")).get("verdict") if os.path.isdir(CLI_ESCAPED) else None,
+       sorted(os.listdir(cli_main.work))),
+      ("KeyboardInterrupt", ["comment-01.md", "comment-02.md", "record.json"], "READY", []))
+def full_then_interrupted_kept(*args, **kwargs):
+    """full_then_interrupted, with the copy's removal failing afterwards too."""
+    try: full_then_interrupted(*args, **kwargs)
+    finally: review.remove_copy = remove_fails(OSError("the copy could not be removed"))
+review.review_full = full_then_interrupted_kept
+CLI_ESCAPED_KEPT = os.path.join(TMP, "cli-escaped-kept")
+told_kept = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_kept): cli_escaped_kept = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_ESCAPED_KEPT)
+finally: review.review_full, review.remove_copy = real_review_full, real_remove_copy
+check("when that copy cannot be removed, main still writes the run's files, says so and raises the interruption (#5735 A1)",
+      (cli_escaped_kept, sorted(os.listdir(CLI_ESCAPED_KEPT)) if os.path.isdir(CLI_ESCAPED_KEPT) else None,
+       len(os.listdir(cli_main.work)), told_kept.getvalue()),
+      ("KeyboardInterrupt", ["comment-01.md", "comment-02.md", "record.json"], 0,
+       "the copies were not removed: OSError: the copy could not be removed\n"))
+def full_left_copy(*args, state, **kwargs):
+    """review_full that makes the copies' folder state names, as review_full does, and is interrupted before the run's
+    point of check, before it removes the folder."""
+    state["copy"] = os.path.join(args[11], "api-review-" + "cd" * 16)
+    os.mkdir(state["copy"], 0o700)
+    open(os.path.join(state["copy"], "f"), "w").write("x")
+    raise KeyboardInterrupt()
+review.review_full = full_left_copy
+CLI_LEFT_COPY = os.path.join(TMP, "cli-left-copy")
+try: cli_left_copy = cli_main([], CLI_LEFT_COPY)
+finally: review.review_full = real_review_full
+check("main removes the copies' folder an interruption left before the run's point of check, by state's copy, removes"
+      " the folder of the files, and raises the interruption again (#5735 A8)",
+      (cli_left_copy, sorted(os.listdir(cli_main.work)), os.path.lexists(CLI_LEFT_COPY)), ("KeyboardInterrupt", [], False))
+def full_left_unproved(*args, state, **kwargs):
+    """review_full interrupted after naming the copies' folder as maybe_copy and before proving it its own, with a folder
+    there that may be another's."""
+    state["maybe_copy"] = os.path.join(args[11], "api-review-" + "ef" * 16)
+    os.mkdir(state["maybe_copy"], 0o700)
+    raise KeyboardInterrupt()
+review.review_full = full_left_unproved
+CLI_UNPROVED = os.path.join(TMP, "cli-unproved")
+told_unproved = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_unproved): cli_unproved = cli_main([], CLI_UNPROVED)
+finally: review.review_full = real_review_full
+unproved = os.path.join(cli_main.work, "api-review-" + "ef" * 16)
+check("main never removes a folder state names only as maybe_copy, which may not be this run's, and names it on stderr;"
+      " it removes the folder of the files and raises the interruption again",
+      (cli_unproved, os.path.isdir(unproved), os.path.lexists(CLI_UNPROVED), told_unproved.getvalue()),
+      ("KeyboardInterrupt", True, False, f"a folder for the copies may be left, not removed since it may not be this run's: {unproved!r}\n"))
+if os.path.isdir(unproved): os.rmdir(unproved)
+review.run_record = record_interrupted
+CLI_RECORD_STOP = os.path.join(TMP, "cli-record-stop")
+told_record = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_record): cli_record_stop = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_RECORD_STOP)
+finally: review.run_record = real_run_record
+check("main writes the files of a run an interruption took out of review_full while the record was made, after the copy"
+      " was removed, and raises the interruption again, with nothing to remove and nothing said (#5735 A1)",
+      (cli_record_stop, sorted(os.listdir(CLI_RECORD_STOP)) if os.path.isdir(CLI_RECORD_STOP) else None,
+       sorted(os.listdir(cli_main.work)), told_record.getvalue()),
+      ("KeyboardInterrupt", ["comment-01.md", "comment-02.md", "record.json"], [], ""))
+review.remove_copy = remove_fails(OSError("the copy could not be removed"))
+CLI_LEFT = os.path.join(TMP, "cli-left")
+try: cli_left_code = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_LEFT)
+finally: review.remove_copy = real_remove_copy
+review.remove_copy = remove_fails(OSError("the copy could not be removed"))
+review.call_model = interrupted
+CLI_LEFT_STOP = os.path.join(TMP, "cli-left-stop")
+told = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told): cli_left_stop = cli_main([], CLI_LEFT_STOP)
+finally: review.remove_copy, review.call_model = real_remove_copy, real_call_model
+check("main writes the files of a run whose copy could not be removed and then raises the removal's error; with an"
+      " interruption too, it raises the interruption and says that the copies were not removed (#5734 A2)",
+      (cli_left_code, sorted(os.listdir(CLI_LEFT)) if os.path.isdir(CLI_LEFT) else None,
+       cli_left_stop, sorted(os.listdir(CLI_LEFT_STOP)) if os.path.isdir(CLI_LEFT_STOP) else None, told.getvalue()),
+      ("OSError", ["comment-01.md", "comment-02.md", "record.json"], "KeyboardInterrupt", ["comment-01.md", "record.json"],
+       "the copies were not removed: OSError: the copy could not be removed\n"))
+quiet = io.StringIO()
+with contextlib.redirect_stderr(quiet):
+    cli_missing = cli_main([cli_reply(FULL_DONE)], os.path.join(TMP, "no-such-folder", "out")); missing_sent = len(cli_main.got)
+    CLI_EFFORT = os.path.join(TMP, "cli-effort")
+    cli_effort = cli_main([cli_reply(FULL_DONE)], CLI_EFFORT, ("--effort", "low")); effort_sent = len(cli_main.got)
+    CLI_TWICE = os.path.join(TMP, "cli-twice")
+    cli_twice = cli_main([cli_reply(FULL_DONE)], CLI_TWICE, ("--provider", '{"order": ["openai/flex", "openai"], "order": ["x"], "allow_fallbacks": false}'))
+    twice_sent = len(cli_main.got)
+    CLI_NAN = os.path.join(TMP, "cli-nan")
+    cli_nan = cli_main([cli_reply(FULL_DONE)], CLI_NAN, ("--provider", '{"order": ["openai/flex", "openai"], "allow_fallbacks": false, "n": NaN}'))
+    nan_sent = len(cli_main.got)
+check("main stops before anything is sent to the API when --out cannot be made, or when review_full refuses an argument"
+      " (then the folder it made is removed), and reads --provider with each name once and no NaN (#5734 A1 and A8)",
+      (cli_missing, missing_sent, cli_effort, effort_sent, os.path.exists(CLI_EFFORT), cli_twice, twice_sent, os.path.exists(CLI_TWICE),
+       cli_nan, nan_sent, os.path.exists(CLI_NAN)),
+      ("FileNotFoundError", 0, "RequestError", 0, False, "SystemExit", 0, False, "SystemExit", 0, False))
+check("--provider is read with each name once and no NaN or Infinity",
+      [_raised(review.provider_json, t) for t in ('{"a": 1, "a": 2}', '{"a": {"b": 1, "b": 1}}', '[Infinity]', '{"a": -Infinity}', '{"a": [1]}')],
+      ["ValueError"] * 4 + ["returned"])
+WRITTEN = os.path.join(TMP, "written")
+os.mkdir(WRITTEN)
+review.write_run(WRITTEN, {"cost": float("inf"), "cost_exact": float("-inf"), "over_bound": [{"cost": review.Inexact("0.900000000000000000001")}],
+                           "pair": (review.Inexact("1e400"), 2), "share": fractions.Fraction(1, 3), "name": "ação"}, ["a", "b"])
+written_json = json.loads(open(os.path.join(WRITTEN, "record.json"), encoding="utf-8").read(), parse_constant=review.not_json)
+check("write_run writes the record as JSON that JSON reads: a number that is not finite and a cost no float holds exactly"
+      " as their text, at any depth (#5734 A9)", written_json,
+      {"cost": "inf", "cost_exact": "-inf", "over_bound": [{"cost": "0.900000000000000000001"}], "pair": ["1e400", 2], "share": "1/3", "name": "ação"})
+MANY = os.path.join(TMP, "many")
+os.mkdir(MANY)
+many = [f"comment {i}" for i in range(1, 102)]
+review.write_run(MANY, {}, many)
+many_names = sorted(n for n in os.listdir(MANY) if n.startswith("comment-"))
+check("write_run names the comments with as many digits as the last number needs, so the names sorted are the order of"
+      " publication, past 99 comments too (#5734 A4)",
+      (many_names[:2], many_names[-1], [open(os.path.join(MANY, n), encoding="utf-8").read() for n in many_names] == many),
+      (["comment-001.md", "comment-002.md"], "comment-101.md", True))
+NOT_EMPTY = os.path.join(TMP, "not-empty")
+os.mkdir(NOT_EMPTY)
+open(os.path.join(NOT_EMPTY, "x"), "w").write("another run")
+check("write_run writes only to the empty folder made for the run",
+      [_raised(review.write_run, NOT_EMPTY, {}, ["a"]), _raised(review.write_run, os.path.join(TMP, "never-made"), {}, ["a"])],
+      ["RequestError", "RequestError"])
 class NeverEncoded(str):
     """A name whose encoding is a failure of the test: need_plain checks its size first (#5734 A14)."""
     def encode(self, *args, **kwargs): raise AssertionError("encoded")

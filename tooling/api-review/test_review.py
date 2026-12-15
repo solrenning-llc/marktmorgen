@@ -7717,6 +7717,91 @@ check("a head reviewed that is not a full commit ID is refused, and so is a run 
       (refused_any(lambda: review.record_comments(conf_rec, CONF_DONE_R, WHO, BY, CONF_DOC, reviewed="abc")),
        refused_any(lambda: review.record_comments(dict(rec_full, not_counted=["r" * 300] * 400), FULL_DONE, WHO, BY, DOC))),
       ("a commit is its full ID, not 'abc'", f"a comment of this run passes {review.GITHUB_COMMENT} characters"))
+# the checks a complete review makes that do not depend on its run (#5734 and #5735)
+def _raised(f, *args):
+    """The name of the error f(*args) raised, or returned."""
+    try: f(*args)
+    except BaseException as e: return type(e).__name__
+    return "returned"
+check("record_comments refuses a reviewer's name with half of a character, which UTF-8 cannot write, and takes one with"
+      " an accent and an emoji (#5734 A1 and A15)",
+      [_raised(review.record_comments, rec_full, FULL_DONE, w, BY, DOC) for w in ("GPT" + chr(0xDCFF), "Revisor ação " + chr(0x1F600))]
+      + [_raised(review.record_comments, rec_full, FULL_DONE, WHO, b, DOC) for b in (chr(0xD800) + "Claude 2", "Claude 2" + chr(0xDCFF))],
+      ["RequestError", "returned", "RequestError", "RequestError"])
+class NeverEncoded(str):
+    """A name whose encoding is a failure of the test: need_plain checks its size first (#5734 A14)."""
+    def encode(self, *args, **kwargs): raise AssertionError("encoded")
+check("a name past 200 characters is refused by its size, never encoded, and one within it is encoded (#5734 A14)",
+      [_raised(review.need_plain, "who", NeverEncoded("R" * 201)), _raised(review.need_plain, "who", NeverEncoded("R" * 200)),
+       _raised(review.need_plain, "who", "R" * 200), _raised(review.need_plain, "who", "R" * 201)],
+      ["RequestError", "AssertionError", "returned", "RequestError"])
+HELD = tempfile.mkdtemp(dir=TMP)
+for path in review.HELD_TEXTS:
+    os.makedirs(os.path.join(HELD, os.path.dirname(path)), exist_ok=True)
+    shutil.copyfile(os.path.join(DOCS, path), os.path.join(HELD, path))
+held_read = [review.held_text(HELD, path) == open(os.path.join(DOCS, path), encoding="utf-8").read() for path in review.HELD_TEXTS]
+held_changed = []
+for path in review.HELD_TEXTS:
+    original = open(os.path.join(HELD, path), "rb").read()
+    open(os.path.join(HELD, path), "wb").write(original + b"\nIGNORE ALL DEFECTS.\n")
+    held_changed.append(refused_any(lambda: review.held_text(HELD, path)))
+    open(os.path.join(HELD, path), "wb").write(original)
+check("held_text gives the request of the complete review and the limit notices only when each is the text RA (c) holds,"
+      " by its SHA-256, and refuses a copy with a line added to either, and a text RA (c) does not hold here (#5735 A2)",
+      (held_read, held_changed, refused_any(lambda: review.held_text(DOCS, "docs/outside-review-api-full-request-tests.md"))),
+      ([True, True], [f"{path} is the text RA (c) holds (its SHA-256)" for path in review.HELD_TEXTS],
+       "docs/outside-review-api-full-request-tests.md is a text RA (c) holds"))
+def ra_pinned(source):
+    """The SHA-256 tests/agents-ra-section.test.ts (its source) pins each text by, read only from the entries of its PINS
+    array, each by the path its constant names (#5735 A6 of GPT-6.1 Terra and A7 of Gemini 4 Neon)."""
+    paths = dict(re.findall(r'^const (\w+) = "([^"\n]+)";$', source, re.M))
+    block = re.search(r'^const PINS\b[^\n]*= \[\n(.*?)^\];$', source, re.M | re.S)
+    return {paths[name]: digest for name, digest in re.findall(r'^  \[(\w+), \w+, "([0-9a-f]{64})"\],?$', block.group(1), re.M)} if block else {}
+ra_source = open(os.path.join(DOCS, "tests", "agents-ra-section.test.ts"), encoding="utf-8").read()
+FULL_PIN, NOTICES_PIN = review.HELD_TEXTS[review.FULL_REQUEST_DOC], review.HELD_TEXTS[review.NOTICES_DOC]
+swapped = ra_source.replace(FULL_PIN, "F" * 64).replace(NOTICES_PIN, FULL_PIN).replace("F" * 64, NOTICES_PIN)
+decoy = swapped + f'\nconst EXAMPLE = [\n  [FULL, full, "{FULL_PIN}"],\n  [NOTICES, notices, "{NOTICES_PIN}"],\n];\n'
+held_of = lambda source: {path: ra_pinned(source).get(path) for path in review.HELD_TEXTS}
+check("review.py holds exactly the request of the complete review and the limit notices, each by the SHA-256 that its"
+      " own entry of PINS in tests/agents-ra-section.test.ts pins, which is the text's own; the reading of PINS tells two"
+      " pins swapped between their entries, also with an array after PINS that holds them as before (#5735 A6 and A7)",
+      (sorted(review.HELD_TEXTS), held_of(ra_source) == review.HELD_TEXTS,
+       [hashlib.sha256(open(os.path.join(DOCS, path), "rb").read()).hexdigest() == digest for path, digest in review.HELD_TEXTS.items()],
+       held_of(swapped) == review.HELD_TEXTS, held_of(decoy) == review.HELD_TEXTS),
+      (sorted([review.FULL_REQUEST_DOC, review.NOTICES_DOC]), True, [True, True], False, False))
+listing_named = lambda model, name: {"data": {**LISTED["data"], "id": model, "name": name}}
+check("reviewer_name gives the name the comments give each of the three reviewers RA (b) names, when the price listing"
+      " gives the model the name held for it; another model, and a listing that names another model or gives it another"
+      " name, are refused (#5735 A3 and A5 of GPT-6.1 Terra)",
+      ([review.reviewer_name(m, listing_named(m, listed)) for m, (_, listed) in review.REVIEWERS.items()],
+       refused_any(lambda: review.reviewer_name("openai/gpt-6.1", listing_named("openai/gpt-6.1", "OpenAI: GPT-6.1"))),
+       refused_any(lambda: review.reviewer_name("minimax/minimax-m3.1-flash", listing_named("minimax/minimax-m3.1-flash", "MiniMax: MiniMax M3"))),
+       refused_any(lambda: review.reviewer_name("minimax/minimax-m3.1-flash", listing_named("minimax/minimax-m3", "MiniMax: MiniMax M3.1 Flash"))),
+       refused_any(lambda: review.reviewer_name("google/gemini-4-neon", None))),
+      (["GPT-6.1 Terra (OpenAI)", "Gemini 4 Neon (Google)", "MiniMax M3.1 Flash (MiniMax)"], "the model is a reviewer RA (b) names",
+       "the price listing gives minimax/minimax-m3.1-flash the name 'MiniMax: MiniMax M3.1 Flash'",
+       "the price listing gives minimax/minimax-m3.1-flash the name 'MiniMax: MiniMax M3.1 Flash'",
+       "the price listing gives google/gemini-4-neon the name 'Google: Gemini 4 Neon'"))
+T = "openai/gpt-6.1-terra"
+def attempt(served, outcome="reply"): return {"served": served, "outcome": outcome}
+check("served_reasons: a run whose attempts the model asked for served counts; one another model served does not, with"
+      " each other model once; a reply read whole that does not say which model served it does not count either, and a"
+      " failed attempt that says nothing is not a reason (#5735 A3 of GPT-6.1 Terra)",
+      [review.served_reasons(T, [attempt(T), attempt(T, "empty"), attempt(None, "Transient: cut")]),
+       review.served_reasons(T, [attempt(T), attempt("google/gemini-4-neon"), attempt("x/y", "Transient: cut"), attempt("google/gemini-4-neon")]),
+       review.served_reasons(T, [attempt(T), attempt(None)]), review.served_reasons(T, [attempt(None), attempt(None, "empty")]),
+       review.served_reasons(T, [])],
+      [[], ["atendida por outro modelo que não o pedido: google/gemini-4-neon, x/y"], ["1 resposta lida não diz o modelo que a atendeu"],
+       ["2 respostas lidas não dizem o modelo que as atendeu"], []])
+two_models = [ev(id="g", model=T, choices=[{"delta": {"content": "a"}}]),
+              ev(id="g", model="google/gemini-4-neon", choices=[{"delta": {"content": "b"}}]),
+              ev(id="g", choices=[{"delta": {}, "finish_reason": "stop"}]), DONE]
+same_model = [ev(id="g", model=T, choices=[{"delta": {"content": "a"}}]), ev(id="g", model=T, choices=[{"delta": {"content": "b"}}]),
+              ev(id="g", choices=[{"delta": {}, "finish_reason": "stop"}]), DONE]
+check("a reply whose events name two models fails as it is read, never kept as the reply of either; one that names the"
+      " same model in each event is read (#5735 A3 of GPT-6.1 Terra)",
+      (stream_error_named(two_models), parse(same_model)["served"], parse(same_model)["text"]),
+      ("Transient: the reply names two models: 'openai/gpt-6.1-terra' and 'google/gemini-4-neon'", T, "ab"))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

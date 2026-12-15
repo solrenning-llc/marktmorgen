@@ -24,8 +24,11 @@ docs/outside-review-api-limit-notices.md (RA (c)); and run_turns makes the turns
 answer, with the read tools, the sending of the limit notice and the answer asked for again (RA (c)); and run_record
 reads what run_turns gave and left into the fields of the run's record, and record_comments writes the run's
 comments for the PR from them: the reviewer's text under the publisher's line, the record and its annexes (RA (c)).
-error_result gives the result of a run an error ended, from what run_turns kept of it. The command line comes in the
-next PR, in this same file. README.md lists what these parts guarantee and what they do not.
+error_result gives the result of a run an error ended, from what run_turns kept of it. need_plain, held_text,
+reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
+comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
+reply. The complete review and its command line come in the next PRs, in this same file. README.md lists what these
+parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -2037,6 +2040,8 @@ def meta(d, r, st, name, key):
     v = piece(d, name, str)
     if not v: return
     whole(v, name)
+    # a reply whose events name two models is never read as the reply of either (#5735 A3 of GPT-6.1 Terra)
+    if name == "model" and r.get(key) not in (None, v): raise Transient(f"the reply names two models: {r[key]!r} and {v!r}")
     if name == "id":
         if len(v) > MAX_ID_CHARS: raise Transient(f"the reply's id passes {MAX_ID_CHARS} characters")
         r[key] = v
@@ -4168,6 +4173,19 @@ def dollars_up(x):
     return f"US$ {'-' if n < 0 else ''}{whole}.{part:04}"
 
 
+def need_plain(name, text):
+    """who or by, the reviewer and the publisher as the comments name them: one line of plain text, at most 200
+    characters, with nothing markdown reads, that UTF-8 can write (no half of a character, as a byte of the command line
+    that is not UTF-8 is read; #5734 A1 of GPT-6.1 Terra, conference) (record_comments; the complete review checks them
+    before anything is sent, #5734 A7)."""
+    written = isinstance(text, str) and len(text) <= 200   # the size first, so a long text is never encoded (#5734 A14)
+    if written:
+        try: text.encode("utf-8")
+        except UnicodeEncodeError: written = False
+    need(written and text.strip() and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
+         f"{name} is one line of plain text")
+
+
 def record_comments(record, answer, who, by, request_doc, reviewed=None):
     """The comments of one run for the PR (RA (c), DC (g)), from its record (run_record) and its answer, in the order
     they are published: the reviewer's text, whole and with no word changed, under one line of the publisher (with the
@@ -4193,9 +4211,7 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     # MÉDIO of GPT-6.1 Terra and Gemini 4 Neon)
     need(not answer.strip() if record["answer_sha256"] is None else
          hashlib.sha256(answer.encode("utf-8")).hexdigest() == record["answer_sha256"], "the answer is the one the record holds")
-    for name, text in (("who", who), ("by", by)):
-        need(isinstance(text, str) and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
-             f"{name} is one line of plain text")
+    for name, text in (("who", who), ("by", by)): need_plain(name, text)
     need(request_doc in ((CONFERENCE_REQUEST, CONFERENCE_REQUEST_READ) if conference else (FULL_REQUEST, FULL_REQUEST_READ)),
          "request_doc is the request text of this kind of run")
     if conference: need_ids(reviewed)
@@ -4478,6 +4494,52 @@ def test_steps(path, args=(), packages=None):
     if re.search(r"\.(mjs|js|cjs)$", path): return [first, ["node", path, *args]]
     if path.endswith(".py"): return [first, ["python3", path, *args]]
     raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
+
+
+PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program
+FULL_REQUEST_DOC = "docs/outside-review-api-full-request.md"     # RA (c): the complete review's request, read only
+NOTICES_DOC = "docs/outside-review-api-limit-notices.md"         # RA (c): the limit notices
+# the SHA-256 of each text as RA (c) holds it (PINS in tests/agents-ra-section.test.ts): a text that is not the one held
+# is never sent (#5735 A2 of GPT-6.1 Terra)
+HELD_TEXTS = {FULL_REQUEST_DOC: "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b",
+              NOTICES_DOC: "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"}
+# the three reviewers RA (b) names, each with the name the comments give it and the name OpenRouter's price listing
+# gives the model (read on 15/12/2026), so a run is published under the model it asked for and the listing confirms the
+# model is that reviewer (#5735 A3 of GPT-6.1 Terra, A5 of GPT-6.1 Terra)
+REVIEWERS = {"openai/gpt-6.1-terra": ("GPT-6.1 Terra (OpenAI)", "OpenAI: GPT-6.1 Terra"),
+             "google/gemini-4-neon": ("Gemini 4 Neon (Google)", "Google: Gemini 4 Neon"),
+             "minimax/minimax-m3.1-flash": ("MiniMax M3.1 Flash (MiniMax)", "MiniMax: MiniMax M3.1 Flash")}
+
+
+def held_text(docs, path):
+    """The text at path in docs, this program's own checkout, when its SHA-256 is the one RA (c) holds (HELD_TEXTS)."""
+    need(path in HELD_TEXTS, f"{path} is a text RA (c) holds")
+    with open(os.path.join(docs, path), "rb") as f: data = f.read()
+    need(hashlib.sha256(data).hexdigest() == HELD_TEXTS[path], f"{path} is the text RA (c) holds (its SHA-256)")
+    return data.decode("utf-8")
+
+
+def reviewer_name(model, listing):
+    """The name the comments give the reviewer model is, when model is one of the reviewers RA (b) names (REVIEWERS) and
+    its price listing (fetch_listing) gives it the name REVIEWERS holds for it (#5735 A3 and A5 of GPT-6.1 Terra)."""
+    need(model in REVIEWERS, "the model is a reviewer RA (b) names")
+    published, listed = REVIEWERS[model]
+    data = listing.get("data") if isinstance(listing, dict) else None
+    need(isinstance(data, dict) and data.get("id") == model and data.get("name") == listed,
+         f"the price listing gives {model} the name {listed!r}")
+    return published
+
+
+def served_reasons(model, attempts):
+    """Why a run asked of model does not count, read from the model that served each attempt (attempts, as call_model
+    records them; #5735 A3 of GPT-6.1 Terra): an attempt another model served, and a reply read whole that does not say
+    which model served it. A reply whose events name two models fails as it is read (meta)."""
+    other = list(dict.fromkeys(a["served"] for a in attempts if a.get("served") and a["served"] != model))
+    unnamed = sum(1 for a in attempts if a.get("outcome") in ("reply", "empty") and not a.get("served"))
+    reasons = ["atendida por outro modelo que não o pedido: " + ", ".join(other)] if other else []
+    if unnamed == 1: reasons.append("1 resposta lida não diz o modelo que a atendeu")
+    if unnamed > 1: reasons.append(f"{unnamed} respostas lidas não dizem o modelo que as atendeu")
+    return reasons
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

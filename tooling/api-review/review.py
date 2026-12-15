@@ -4592,7 +4592,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     serve it (a dict: order, allow_fallbacks false and, optionally, data_collection, as call_most asks), effort and
     max_tokens each call's, budget and max_turns the run's caps; by names the publisher, as record_comments writes it,
     and the reviewer is named by the model (reviewer_name), which must be one RA (b) names and the one the price listing
-    names so (#5735 A3 and A5); work is an existing folder for the copies (#5735 A4 of Gemini 4 Neon). The request (full_request) and the limit notice (limit_notice)
+    names so (#5735 A3 and A5); work is an existing folder for the copies, named from the root and without '..' (#5735 A4 of Gemini 4 Neon). The request (full_request) and the limit notice (limit_notice)
     are read from docs, this program's own checkout, never from the PR's copies, and only when each is the text RA (c)
     holds, by its SHA-256 (held_text; #5735 A2); the rounds of reading are the turn cap less one.
 
@@ -4617,8 +4617,8 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     same way and given as the error, for whoever calls to raise it again once the record and the comments are kept. An error before the run's point of check was
     made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
     argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
-    a count of tokens, the model a reviewer RA (b) names, by as record_comments writes it, work an existing folder,
-    and the texts the ones RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a
+    a count of tokens, budget and max_turns the caps RunCheck takes, max_turns above one, the model a reviewer RA
+    (b) names, by as record_comments writes it, work an existing folder named from the root and without "..", and the texts the ones RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a
     run that already cost. The copy's removal failing, or interrupted, after the run's point of check was made does
     not lose the run: it is given as left, and the record and comments are made all the same (#5734 A2).
 
@@ -4626,18 +4626,23 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     None when the copy was removed, or the error its removal raised."""
     # every argument the run reads is checked before anything is sent, so a wrong one never stops a run that already
     # cost (#5734 A3, A7 and A8; #5735 A2 to A4): the providers as call_most asks for them, the effort the reviewers
-    # were measured at (RA (b)), each call's max_tokens, the model, the publisher's name, the copies' folder and the
-    # texts; the caps are checked by RunCheck, before
-    # the run's point of check exists
+    # were measured at (RA (b)), each call's max_tokens, the caps as RunCheck asks for them, the turn cap above one so
+    # that the request has a round of reading, the model, the publisher's name, the copies' folder and the texts, all
+    # before the listing is read (#5740 of Gemini 4 Neon)
     need(type(provider) is dict and set(provider) - {"data_collection"} == {"order", "allow_fallbacks"}
          and provider["allow_fallbacks"] is False and type(provider["order"]) is list and provider["order"]
          and all(type(p) is str for p in provider["order"]) and provider.get("data_collection", "deny") in ("deny", "allow"),
          "provider gives the order of providers, with no fallback, as call_most asks")
     need(effort == "high", "the effort is high, the one the reviewers were measured at (RA (b))")
     need(type(max_tokens) is int and max_tokens > 0, "max_tokens is a count of tokens")
+    need(type(budget) in (int, float) and math.isfinite(budget) and budget > 0, "budget is a number of dollars above zero")
+    need(type(max_turns) is int and max_turns > 1, "max_turns is a number of turns above one: the rounds of reading are one less")
     need(model in REVIEWERS, "the model is a reviewer RA (b) names")   # again with its listing, by reviewer_name
     need_plain("by", by)
-    need(type(work) is str and work and os.path.isdir(work), "work is an existing folder")
+    # named from the root and without "..", as make_trees asks of the copies' folder, so it is refused before the listing
+    # is read and state's copy names the same folder wherever the caller is when it reads it (#5740 of Gemini 4 Neon)
+    need(type(work) is str and os.path.isabs(work) and ".." not in work.split(os.sep) and os.path.isdir(work),
+         "work is an existing folder, named from the root and without '..'")
     need(type(state) is dict and not state, "state is an empty dict")
     template = held_text(docs, FULL_REQUEST_DOC)
     notice = limit_notice(held_text(docs, NOTICES_DOC), False)
@@ -4648,18 +4653,36 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     cheapest, dearest = prices_of(listing, provider["order"])
     first = full_request(template, pr, head, base, max_turns - 1, None, make_diff(repo, base, head))
     root = os.path.join(work, "api-review-" + secrets.token_hex(16))
+    # a name already taken is never named in state, so the caller's cleanup by state's copy never reaches a folder that
+    # is not this call's (#5740 A2 of GPT-6.1 Terra); mkdir refuses one taken after this look, as below
+    if os.path.lexists(root): raise FileExistsError(f"the copies' folder is taken: {root!r}")
     messages, attempts, kept, error = [], [], {}, None
-    state.update(copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by, who=who)
-    try: os.mkdir(root, 0o700)
+    names = set(cheapest)   # the names the listing gives the providers the run lets serve the model
+    state.update(copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by, who=who,
+                 providers=sorted(names))
+    try:
+        os.mkdir(root, 0o700)
+        os.chmod(root, 0o700)   # whatever the umask, the folder is its owner's to write in (#5740 A3 of GPT-6.1 Terra)
     except FileExistsError:
         del state["copy"]   # not this call's folder: never removed
         raise
     except BaseException:
-        if os.path.lexists(root): os.rmdir(root)   # made by this call, still empty
+        if os.path.lexists(root):
+            # made by this call, still empty; a folder rmdir cannot remove, not empty, is not this call's: state stops
+            # naming it, so the caller never removes it (#5740 A2 of GPT-6.1 Terra)
+            try: os.rmdir(root)
+            except OSError:
+                del state["copy"]
         raise
     try:
         make_trees(repo, head, base, root)
-        call = lambda next_body, attempts_, price: call_model(next_body, attempts_, price, url=api_url, proxies=proxies)
+        def call(next_body, attempts_, price):
+            # a reply that a provider the run did not ask for served is not bounded by the prices the run checks its
+            # cost against: the run stops right after that call, before another, and does not count (recorded; #5740 A1
+            # of GPT-6.1 Terra)
+            got = call_model(next_body, attempts_, price, url=api_url, proxies=proxies)
+            outside(names, attempts_)
+            return got
         try:
             state["result"] = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns,
                                         dearest, cheapest, notice, messages, attempts, call=call, kept=kept)
@@ -4675,6 +4698,27 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     return (*recorded(state), error, left)
 
 
+def outside_providers(names, attempts):
+    """The providers that served an attempt (attempts, as call_model records them) and are not among names, the
+    providers the run lets serve the model, by the names its listing gives them (prices_of), in order, once each."""
+    return list(dict.fromkeys(a["provider"] for a in attempts if a.get("provider") is not None and a.get("provider") not in names))
+
+
+def outside(names, attempts):
+    """Stops the run (RuntimeError) once an attempt was served by a provider the run did not ask for (outside_providers):
+    the cost the run checks is bounded by the prices of its own providers alone (#5740 A1 of GPT-6.1 Terra)."""
+    other = outside_providers(names, attempts)
+    if other: raise RuntimeError("a reply was served by a provider the run did not ask for, whose cost the run's prices do"
+                                 " not bound: " + ", ".join(repr(p[:MODEL_NAME_CUT]) for p in other))
+
+
+def provider_reasons(names, attempts):
+    """Why a run does not count, from the provider that served each attempt: one served by a provider the run did not
+    ask for (outside_providers), whose cost the run's prices do not bound (#5740 A1 of GPT-6.1 Terra)."""
+    other = outside_providers(names, attempts)
+    return ["atendida por um fornecedor que a execução não pediu, cujo custo os preços pedidos não limitam: " + ", ".join(other)] if other else []
+
+
 def recorded(state):
     """The record and the comments of the run review_full keeps in state (a dict review_full filled), once its point of
     check was made: from the result run_turns gave, or else from what it kept, with the error that ended it (state's
@@ -4684,12 +4728,14 @@ def recorded(state):
     a model other than the one asked for served, or with a reply read whole that does not say which model served it,
     does not count: the record says so among the reasons (not_counted, by served_reasons), and the comments with it
     (#5735 A3)."""
-    need(type(state) is dict and "run" in state.get("kept", {}), "the run's point of check was made")
+    need(type(state) is dict and type(state.get("kept")) is dict and "run" in state["kept"], "the run's point of check was made")
     result = state.get("result") or error_result(state["kept"], state.get("error") or KeyboardInterrupt())
     record = run_record(result, state["messages"], state["attempts"], *state["of"], False)
     # a reply that another model served, or that does not say which served it, is never published as the review of the
     # model asked for (#5735 A3)
     record["not_counted"].extend(served_reasons(record["model"], state["attempts"]))
+    # nor one that a provider the run did not ask for served, whose cost the run's prices do not bound (#5740 A1)
+    record["not_counted"].extend(provider_reasons(state["providers"], state["attempts"]))
     return record, record_comments(record, result["answer"], state["who"], state["by"], FULL_REQUEST_DOC)
 
 

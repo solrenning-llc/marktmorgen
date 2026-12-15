@@ -1804,7 +1804,7 @@ class Lines:
 def parse(reply):
     """parse_stream over a reply, or over a list of lines and exceptions read as one."""
     return review.parse_stream(reply if hasattr(reply, "read1") else Lines(reply))
-def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None, served="m-served"):
+def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None, served="m-served", provider="P"):
     """A streamed reply in pieces, as the API sends it: the reasoning split in two (as a block and as text), the text
     split in two, each call's arguments split in two, then how it finished and the usage. Each event of the text and of
     the calls names the model that served it (served), so a reply of calls alone says it too."""
@@ -1814,7 +1814,7 @@ def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None
             out.append(ev(id=gen, choices=[{"delta": {"reasoning": part, "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": part}]}}]))
     h = len(text) // 2
     for part in (text[:h], text[h:]):
-        if part: out.append(ev(id=gen, model=served, provider="P", choices=[{"delta": {"content": part}}]))
+        if part: out.append(ev(id=gen, model=served, provider=provider, choices=[{"delta": {"content": part}}]))
     for i, (name, args) in enumerate(calls):
         a = json.dumps(args); k = len(a) // 2
         out.append(ev(id=gen, model=served, choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": name, "arguments": a[:k]}}]}}]))
@@ -7726,9 +7726,10 @@ CLI_BASE = commit(CLI_REPO, {"lib/a.ts": "export const a = 1;\n"})
 CLI_HEAD = commit(CLI_REPO, {"lib/a.ts": "export const a = 2;\n"})
 CLI_PROVIDER = {"order": ["openai/flex", "openai"], "allow_fallbacks": False}
 CLI_LISTING = json.dumps(LISTED).encode()
-def cli_reply(text="", calls=(), gen="gen-c", served="openai/gpt-6.1-terra"):
-    """A reply as the API streams it, with text, tool calls, or both, served by the model served names."""
-    return sse_ok(b"".join(sse(text, calls, cost=0.001, gen=gen, served=served)))
+def cli_reply(text="", calls=(), gen="gen-c", served="openai/gpt-6.1-terra", provider="openai/flex"):
+    """A reply as the API streams it, with text, tool calls, or both, served by the model served names and, on its
+    text, by the provider provider names (one of CLI_PROVIDER's, as CLI_LISTING names it, unless changed)."""
+    return sse_ok(b"".join(sse(text, calls, cost=0.001, gen=gen, served=served, provider=provider)))
 def cli_run(replies, listing=None, work=None, state=None, **change):
     """review_full of the PR 5800 of CLI_REPO, with the listing (CLI_LISTING when not given) and the API replies served
     locally: (record, comments, error, left) or the error raised, with the requests the API got and the work folder's
@@ -7791,11 +7792,19 @@ check("a run that an error ends after its first call is recorded all the same: n
 cli_none, cli_none_bodies, cli_none_left = cli_run([], listing=sends(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}"))
 check("an error before the run's point of check (here, the price listing) is raised as it is, with nothing sent to the"
       " API and no copy made", (type(cli_none).__name__, cli_none_bodies, cli_none_left), ("Permanent", [], []))
-cli_early, cli_early_bodies, cli_early_left = cli_run([], budget=0.0)
-check("an error run_turns raises before the run's point of check is made (here, a budget that is not above zero) is"
-      " raised as it is, never taken for a run that sent a call: nothing is sent to the API and the copies are removed",
+def early_run(**change):
+    """cli_run with the run's point of check refused as run_turns makes it (RunCheck raising): an error run_turns raises
+    before its point of check, now that review_full checks the caps first (#5740 of Gemini 4 Neon)."""
+    real = review.RunCheck
+    def refused(*args, **kwargs): raise ValueError("the run's point of check could not be made")
+    review.RunCheck = refused
+    try: return cli_run([])
+    finally: review.RunCheck = real
+cli_early, cli_early_bodies, cli_early_left = early_run()
+check("an error run_turns raises before the run's point of check is made (here, RunCheck refusing it) is raised as it"
+      " is, never taken for a run that sent a call: nothing is sent to the API and the copies are removed",
       (type(cli_early).__name__, str(cli_early), cli_early_bodies, cli_early_left),
-      ("ValueError", "budget is a number of dollars above zero", [], []))
+      ("ValueError", "the run's point of check could not be made", [], []))
 real_fetch_listing = review.fetch_listing
 def listing_unended(model, ending_failures, **kw):
     """fetch_listing, but the child of its call could not be ended: the failure is put in ending_failures."""
@@ -7857,7 +7866,7 @@ def remove_fails(error):
 review.remove_copy = remove_fails(OSError("the copy could not be removed"))
 try:
     cli_kept, cli_kept_bodies, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
-    cli_kept_early, cli_kept_early_bodies, _ = cli_run([], budget=0.0)
+    cli_kept_early, cli_kept_early_bodies, _ = early_run()
 finally: review.remove_copy = real_remove_copy
 review.remove_copy = remove_fails(KeyboardInterrupt())
 try: cli_kept_stop, _, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
@@ -7876,14 +7885,18 @@ check("the copy's removal failing, or interrupted, after the run's point of chec
 # interruption leaves before review_full gives its record
 before_cwd = sorted(os.listdir("."))
 work_refused = []
-for bad in ("", None, os.path.join(TMP, "no-such-work"), os.path.join(DOCS, "AGENTS.md"), b"."):
+for bad in ("", None, os.path.join(TMP, "no-such-work"), os.path.join(DOCS, "AGENTS.md"), b".", ".",
+            os.path.relpath(TMP), os.path.join(TMP, ".."), os.path.join(TMP, "..", os.path.basename(TMP))):
     try: review.review_full(CLI_REPO, 5800, CLI_HEAD, CLI_BASE, "openai/gpt-6.1-terra", CLI_PROVIDER, "high", 1000, 1.0, 5, BY, bad,
                             state={}, api_url="http://127.0.0.1:9/", listing_url="http://127.0.0.1:9/{}", proxies={})
     except BaseException as e: work_refused.append((type(e).__name__, str(e)))
     else: work_refused.append("returned")
 check("review_full refuses, before anything is read or sent and with no folder made, a copies' folder that is empty,"
-      " None, missing, a file or not text (#5735 A4 of Gemini 4 Neon)",
-      (work_refused, sorted(os.listdir(".")) == before_cwd), ([("RequestError", "work is an existing folder")] * 5, True))
+      " None, missing, a file or not text (#5735 A4 of Gemini 4 Neon), and one that exists but is named from the current"
+      " folder or with '..', which make_trees refuses and which state's copy would name apart from where the caller is"
+      " (#5740 of Gemini 4 Neon)",
+      (work_refused, sorted(os.listdir(".")) == before_cwd),
+      ([("RequestError", "work is an existing folder, named from the root and without '..'")] * 9, True))
 TAMPERED = tempfile.mkdtemp(dir=TMP)
 for path in (review.FULL_REQUEST_DOC, review.NOTICES_DOC):
     os.makedirs(os.path.join(TAMPERED, os.path.dirname(path)), exist_ok=True)
@@ -7986,11 +7999,75 @@ check("state names the copies' folder before the folder is made, with a name of 
        sorted(os.listdir(TAKEN)), sorted(os.listdir(os.path.join(TAKEN, "api-review-" + "ab" * 16)))),
       ([(True, True, True)], [0], None, [], "KeyboardInterrupt", 0, [], [True],
        "FileExistsError", 0, False, ["api-review-" + "ab" * 16], ["theirs"]))
-check("recorded refuses a state with no point of check, and review_full refuses a state that is not an empty dict",
-      [_raised(review.recorded, {}), _raised(review.recorded, {"kept": {}}), cli_refused(state={"x": 1})[:2], cli_refused(state=[])[:2],
+# #5740 of GPT-6.1 Terra: a provider the run did not ask for, a folder taken as it is made, and the umask
+cli_other, cli_other_bodies, cli_other_left = cli_run([cli_reply("Lendo.", calls=[CLI_READ], provider="openai/fast"),
+                                                       cli_reply(FULL_DONE)])
+other_record, other_comments, other_error, _ = cli_other if isinstance(cli_other, tuple) else ({}, [], cli_other, None)
+check("a run whose reply a provider it did not ask for served stops before another call and does not count, with that"
+      " provider among the reasons: its cost is not bounded by the run's prices (#5740 A1 of GPT-6.1 Terra)",
+      (type(other_error).__name__, str(other_error), len(cli_other_bodies), other_record.get("ended"),
+       other_record.get("not_counted", [])[-1:], cli_other_left),
+      ("RuntimeError", "a reply was served by a provider the run did not ask for, whose cost the run's prices do not bound:"
+       " 'openai/fast'", 1, "stopped", ["atendida por um fornecedor que a execução não pediu, cujo custo os preços pedidos não limitam: openai/fast"], []))
+def mkdir_theirs(path, *args, **kwargs):
+    """os.mkdir for the copies' folder of review_full as if another made it first, with a file in it, and an
+    interruption came before mkdir raised."""
+    if not os.path.basename(path).startswith("api-review-"): return real_mkdir(path, *args, **kwargs)
+    real_mkdir(path)
+    open(os.path.join(path, "theirs"), "w").write("not this call's")
+    raise KeyboardInterrupt
+theirs_state, theirs_work = {}, tempfile.mkdtemp(dir=TMP)
+os.mkdir = mkdir_theirs
+try: cli_theirs, cli_theirs_bodies, cli_theirs_left = cli_run([cli_reply(FULL_DONE)], work=theirs_work, state=theirs_state)
+finally: os.mkdir = real_mkdir
+check("a folder another made under the copies' name, as an interruption comes, is left as it is and state stops naming"
+      " it, so the caller's cleanup never removes it (#5740 A2 of GPT-6.1 Terra)",
+      (type(cli_theirs).__name__, len(cli_theirs_bodies), "copy" in theirs_state,
+       [sorted(os.listdir(os.path.join(theirs_work, name))) for name in cli_theirs_left]),
+      ("KeyboardInterrupt", 0, False, [["theirs"]]))
+def mkdir_stopped(path, *args, **kwargs):
+    """os.mkdir for the copies' folder of review_full, interrupted before it makes anything."""
+    if not os.path.basename(path).startswith("api-review-"): return real_mkdir(path, *args, **kwargs)
+    raise KeyboardInterrupt
+empty_state, empty_work = {}, tempfile.mkdtemp(dir=TMP)
+os.mkdir(os.path.join(empty_work, "api-review-" + "cd" * 16))
+review.secrets.token_hex, os.mkdir = (lambda n: "cd" * n), mkdir_stopped
+try: cli_empty, cli_empty_bodies, cli_empty_left = cli_run([cli_reply(FULL_DONE)], work=empty_work, state=empty_state)
+finally: review.secrets.token_hex, os.mkdir = real_token, real_mkdir
+check("a name already taken, by an empty folder, is never named in state nor removed, also when an interruption would"
+      " come as the folder is made (#5740 A2 of GPT-6.1 Terra)",
+      (type(cli_empty).__name__, len(cli_empty_bodies), "copy" in empty_state, cli_empty_left),
+      ("FileExistsError", 0, False, ["api-review-" + "cd" * 16]))
+real_make_trees, modes = review.make_trees, []
+def make_trees_seen(repo, head, base, root):
+    modes.append(os.stat(root).st_mode & 0o777)
+    return real_make_trees(repo, head, base, root)
+review.make_trees, old_umask = make_trees_seen, os.umask(0o777)
+try: cli_umask, _, cli_umask_left = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+finally: review.make_trees = real_make_trees; os.umask(old_umask)
+check("the copies' folder is its owner's to read and write whatever the umask, so a run under umask 777 makes its copies"
+      " (#5740 A3 of GPT-6.1 Terra)",
+      (modes, cli_umask[2] if isinstance(cli_umask, tuple) else cli_umask,
+       cli_umask[0].get("verdict") if isinstance(cli_umask, tuple) else None, cli_umask_left),
+      ([0o700], None, "READY", []))
+caps_refused = []
+for budget, max_turns in ((0.0, 5), (-1.0, 5), (float("nan"), 5), (True, 5), ("1", 5), (1.0, 1), (1.0, 0), (1.0, "5"), (1.0, None), (1.0, 5.0)):
+    listing_url, listing_got = serve(json_ok(CLI_LISTING))
+    try: review.review_full(CLI_REPO, 5800, CLI_HEAD, CLI_BASE, "openai/gpt-6.1-terra", CLI_PROVIDER, "high", 1000, budget, max_turns,
+                            BY, TMP, state={}, api_url="http://127.0.0.1:9/", listing_url=listing_url + "{}/endpoints", proxies={})
+    except BaseException as e: caps_refused.append((type(e).__name__, str(e), len(listing_got)))
+    else: caps_refused.append("returned")
+check("review_full refuses, before the listing is read, a cost cap that is not a number of dollars above zero and a turn"
+      " cap that is not a whole number above one, which would leave the request no round of reading (#5740 of Gemini 4 Neon)",
+      caps_refused, [("RequestError", "budget is a number of dollars above zero", 0)] * 5
+      + [("RequestError", "max_turns is a number of turns above one: the rounds of reading are one less", 0)] * 5)
+check("recorded refuses a state with no point of check, kept not a dict among them (#5740 of Gemini 4 Neon), and"
+      " review_full refuses a state that is not an empty dict",
+      [_raised(review.recorded, {}), _raised(review.recorded, {"kept": {}}), _raised(review.recorded, {"kept": None}),
+       _raised(review.recorded, {"kept": 123}), _raised(review.recorded, {"kept": ["run"]}), cli_refused(state={"x": 1})[:2], cli_refused(state=[])[:2],
        _raised(lambda: review.review_full(CLI_REPO, 5800, CLI_HEAD, CLI_BASE, "openai/gpt-6.1-terra", CLI_PROVIDER, "high", 1000,
                                           1.0, 5, BY, TMP, api_url="http://127.0.0.1:9/", listing_url="http://127.0.0.1:9/{}", proxies={}))],
-      ["RequestError", "RequestError", ("RequestError", "state is an empty dict"), ("RequestError", "state is an empty dict"), "TypeError"])
+      ["RequestError"] * 5 + [("RequestError", "state is an empty dict"), ("RequestError", "state is an empty dict"), "TypeError"])
 class NeverEncoded(str):
     """A name whose encoding is a failure of the test: need_plain checks its size first (#5734 A14)."""
     def encode(self, *args, **kwargs): raise AssertionError("encoded")

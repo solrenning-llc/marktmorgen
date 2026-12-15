@@ -7743,7 +7743,7 @@ def cli_run(replies, listing=None, work=None, **change):
     return out, [json.loads(body) for body in got], sorted(os.listdir(work))
 CLI_READ = ("read_file", {"path": "head/lib/a.ts"})
 cli_ok, cli_bodies, cli_left = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
-cli_record, cli_comments, cli_error = cli_ok if isinstance(cli_ok, tuple) else ({}, [], cli_ok)
+cli_record, cli_comments, cli_error, cli_copy_error = cli_ok if isinstance(cli_ok, tuple) else ({}, [], cli_ok, None)
 cli_request = review.full_request(open(os.path.join(DOCS, "docs", "outside-review-api-full-request.md"), encoding="utf-8").read(),
                                   5800, CLI_HEAD, CLI_BASE, 4, None, review.make_diff(CLI_REPO, CLI_BASE, CLI_HEAD))
 check("the command line's complete review reads the price listing, makes the request from the read-only text of RA (c)"
@@ -7755,12 +7755,12 @@ check("the command line's complete review reads the price listing, makes the req
        "export const a = 2;" in cli_bodies[1]["messages"][2]["content"] if len(cli_bodies) > 1 else None,
        (cli_record.get("pr"), cli_record.get("head"), cli_record.get("base"), cli_record.get("verdict"), cli_record.get("not_counted")),
        cli_record.get("request_sha256") == hashlib.sha256(cli_request.encode()).hexdigest(),
-       cli_comments[0].split("\n")[0] if cli_comments else None, len(cli_comments), cli_left),
+       cli_comments[0].split("\n")[0] if cli_comments else None, len(cli_comments), cli_left, cli_copy_error),
       (None, 2, True, [("openai/gpt-6.1-terra", CLI_PROVIDER, True)] * 2, True, (5800, CLI_HEAD, CLI_BASE, "READY", []), True,
-       f"**READY** — revisão completa do PR #5800 no head {CLI_HEAD}, feita por {WHO}, por API.", 2, []))
+       f"**READY** — revisão completa do PR #5800 no head {CLI_HEAD}, feita por {WHO}, por API.", 2, [], None))
 cli_bad, cli_bad_bodies, cli_bad_left = cli_run([cli_reply("Lendo o arquivo.", calls=[CLI_READ]),
                                                  sends(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}")])
-bad_record, bad_comments, bad_error = cli_bad if isinstance(cli_bad, tuple) else ({}, [], cli_bad)
+bad_record, bad_comments, bad_error, _ = cli_bad if isinstance(cli_bad, tuple) else ({}, [], cli_bad, None)
 check("a run the API stops after its first call (a status that is not tried again) is recorded as stopped, with no"
       " answer, why, that it does not count, and the text the reviewer wrote beside a tool call, published with the"
       " record; the copies are removed",
@@ -7776,7 +7776,7 @@ def fails_second(next_body, attempts, price, **kw):
 review.call_model = fails_second
 try: cli_err, cli_err_bodies, cli_err_left = cli_run([cli_reply("Lendo o arquivo.", calls=[CLI_READ])])
 finally: review.call_model = real_call_model
-err_record, err_comments, err_error = cli_err if isinstance(cli_err, tuple) else ({}, [], cli_err)
+err_record, err_comments, err_error, _ = cli_err if isinstance(cli_err, tuple) else ({}, [], cli_err, None)
 check("a run that an error ends after its first call is recorded all the same: no answer, why (the error), that it does"
       " not count, and the text the reviewer wrote beside a tool call, published with the record; the error is given,"
       " not raised, and the copies are removed",
@@ -7809,7 +7809,8 @@ check("a listing whose call's child may still run stops the review with why, bef
 def cli_main(replies, out, argv=()):
     """main with the command line of cli_run's review, writing to out: what it returned or raised."""
     listing_url, _ = serve(json_ok(CLI_LISTING))
-    api_url, _ = serve_many(replies) if replies else ("http://127.0.0.1:9/", [])
+    api_url, got = serve_many(replies) if replies else ("http://127.0.0.1:9/", [])
+    cli_main.got = got   # the requests the API got, read after main returns
     work = tempfile.mkdtemp(dir=TMP)
     line = ["full", "--repo", CLI_REPO, "--pr", "5800", "--head", CLI_HEAD, "--base", CLI_BASE, "--model", "openai/gpt-6.1-terra",
             "--provider", json.dumps(CLI_PROVIDER), "--effort", "high", "--max-tokens", "1000", "--budget", "1", "--max-turns", "5",
@@ -7825,11 +7826,13 @@ CLI_TAKEN = os.path.join(TMP, "cli-taken")
 os.mkdir(CLI_TAKEN)
 for name in ("record.json", "comment-01.md"): open(os.path.join(CLI_TAKEN, name), "w").write("another run")
 cli_taken = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_TAKEN)
+cli_taken_sent = len(cli_main.got)
 check("main writes the run's record and each comment, whole, as it is to be published and in order, to a new folder, and"
-      " returns 0 for a run that counts; a folder that already exists is refused, and no file of it is written over",
+      " returns 0 for a run that counts; a folder that already exists is refused before anything is sent to the API"
+      " (#5734 A1), and no file of it is written over",
       (cli_code, cli_files, cli_written == cli_comments, len(cli_written), (cli_json.get("pr"), cli_json.get("verdict"), cli_json.get("not_counted")),
-       cli_taken, sorted(os.listdir(CLI_TAKEN)), [open(os.path.join(CLI_TAKEN, n)).read() for n in sorted(os.listdir(CLI_TAKEN))]),
-      (0, ["comment-01.md", "comment-02.md", "record.json"], True, 2, (5800, "READY", []), "FileExistsError",
+       cli_taken, cli_taken_sent, sorted(os.listdir(CLI_TAKEN)), [open(os.path.join(CLI_TAKEN, n)).read() for n in sorted(os.listdir(CLI_TAKEN))]),
+      (0, ["comment-01.md", "comment-02.md", "record.json"], True, 2, (5800, "READY", []), "FileExistsError", 0,
        ["comment-01.md", "record.json"], ["another run", "another run"]))
 real_call_model = review.call_model
 def interrupted(*args, **kwargs): raise KeyboardInterrupt()
@@ -7847,8 +7850,123 @@ CLI_OTHER = os.path.join(TMP, "cli-other")
 os.mkdir(CLI_OTHER)
 open(os.path.join(CLI_OTHER, "comment-03.md"), "w").write("another run")
 check("main refuses a folder that already exists even when no file of this run is in it, so a file of another run is never"
-      " taken for this one's", (cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_OTHER), sorted(os.listdir(CLI_OTHER))),
-      ("FileExistsError", ["comment-03.md"]))
+      " taken for this one's, before anything is sent to the API (#5734 A1)",
+      (cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_OTHER), len(cli_main.got), sorted(os.listdir(CLI_OTHER))),
+      ("FileExistsError", 0, ["comment-03.md"]))
+# #5734: every argument is checked before anything is sent, so a wrong one never stops a run that already cost
+import contextlib, fractions
+def _raised(f, *args):
+    """The name of the error f(*args) raised, or returned."""
+    try: f(*args)
+    except BaseException as e: return type(e).__name__
+    return "returned"
+def cli_refused(**change):
+    """review_full with one argument changed: what it raised, the requests the API got and the work folder's entries."""
+    out, bodies, left = cli_run([cli_reply(FULL_DONE)], **change)
+    return (type(out).__name__, str(out), len(bodies), left)
+PROVIDER_REFUSED = ("RequestError", "provider gives the order of providers, with no fallback, as call_most asks", 0, [])
+check("review_full refuses, before anything is sent to the API and with no copy made, providers that are not exactly an"
+      " order of names with no fallback (a fallback, no allow_fallbacks, another key, a data_collection other than deny or"
+      " allow, an empty order or one with a name that is not text, a list), an effort other than high (RA (b)), a"
+      " max_tokens that is not a count of tokens, and a reviewer or publisher name that is not one line of plain text"
+      " (#5734 A2, A4 and A5)",
+      [cli_refused(provider={"order": ["openai/flex", "openai"], "allow_fallbacks": True}), cli_refused(provider={"order": ["openai/flex", "openai"]}),
+       cli_refused(provider={**CLI_PROVIDER, "sort": "price"}), cli_refused(provider={**CLI_PROVIDER, "data_collection": "maybe"}),
+       cli_refused(provider={"order": [], "allow_fallbacks": False}), cli_refused(provider={"order": ["openai", 1], "allow_fallbacks": False}),
+       cli_refused(provider=[["order", ["openai"]]]),
+       cli_refused(effort="low"), cli_refused(max_tokens=0), cli_refused(max_tokens=True), cli_refused(who="GPT-6.1 *Terra*"),
+       cli_refused(by="Claude_2")],
+      [PROVIDER_REFUSED] * 7 + [("RequestError", "the effort is high, the one the reviewers were measured at (RA (b))", 0, []),
+       ("RequestError", "max_tokens is a count of tokens", 0, []), ("RequestError", "max_tokens is a count of tokens", 0, []),
+       ("RequestError", "who is one line of plain text", 0, []), ("RequestError", "by is one line of plain text", 0, [])])
+cli_deny, cli_deny_bodies, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], provider={**CLI_PROVIDER, "data_collection": "deny"})
+check("providers with a data_collection of deny are taken, and sent as given",
+      (cli_deny[2] if isinstance(cli_deny, tuple) else cli_deny, [b["provider"] for b in cli_deny_bodies]),
+      (None, [{**CLI_PROVIDER, "data_collection": "deny"}] * 2))
+real_remove_copy = review.remove_copy
+def remove_fails(error):
+    """remove_copy that removes the copy and then raises error, as a failure or an interruption after it would."""
+    def remove(dest):
+        real_remove_copy(dest)
+        raise error
+    return remove
+review.remove_copy = remove_fails(OSError("the copy could not be removed"))
+try:
+    cli_kept, cli_kept_bodies, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+    cli_kept_early, cli_kept_early_bodies, _ = cli_run([], budget=0.0)
+finally: review.remove_copy = real_remove_copy
+review.remove_copy = remove_fails(KeyboardInterrupt())
+try: cli_kept_stop, _, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+finally: review.remove_copy = real_remove_copy
+kept_record, kept_comments, kept_error, kept_left = cli_kept if isinstance(cli_kept, tuple) else ({}, [], cli_kept, None)
+check("the copy's removal failing, or interrupted, after the run's point of check was made does not lose the run: the"
+      " record and the comments are made all the same, and the removal's error is given as left; before the point of"
+      " check, when nothing was sent, it is raised (#5734 A3)",
+      (kept_error, type(kept_left).__name__, str(kept_left), len(cli_kept_bodies), kept_record.get("verdict"), len(kept_comments),
+       type(cli_kept_stop[3]).__name__ if isinstance(cli_kept_stop, tuple) else cli_kept_stop,
+       cli_kept_stop[0].get("verdict") if isinstance(cli_kept_stop, tuple) else None,
+       type(cli_kept_early).__name__, str(cli_kept_early), cli_kept_early_bodies),
+      (None, "OSError", "the copy could not be removed", 2, "READY", 2, "KeyboardInterrupt", "READY",
+       "OSError", "the copy could not be removed", []))
+review.remove_copy = remove_fails(OSError("the copy could not be removed"))
+CLI_LEFT = os.path.join(TMP, "cli-left")
+try: cli_left_code = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_LEFT)
+finally: review.remove_copy = real_remove_copy
+review.remove_copy = remove_fails(OSError("the copy could not be removed"))
+review.call_model = interrupted
+CLI_LEFT_STOP = os.path.join(TMP, "cli-left-stop")
+told = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told): cli_left_stop = cli_main([], CLI_LEFT_STOP)
+finally: review.remove_copy, review.call_model = real_remove_copy, real_call_model
+check("main writes the files of a run whose copy could not be removed and then raises the removal's error; with an"
+      " interruption too, it raises the interruption and says that the copies were not removed (#5734 A3)",
+      (cli_left_code, sorted(os.listdir(CLI_LEFT)) if os.path.isdir(CLI_LEFT) else None,
+       cli_left_stop, sorted(os.listdir(CLI_LEFT_STOP)) if os.path.isdir(CLI_LEFT_STOP) else None, told.getvalue()),
+      ("OSError", ["comment-01.md", "comment-02.md", "record.json"], "KeyboardInterrupt", ["comment-01.md", "record.json"],
+       "the copies were not removed: OSError: the copy could not be removed\n"))
+quiet = io.StringIO()
+with contextlib.redirect_stderr(quiet):
+    cli_missing = cli_main([cli_reply(FULL_DONE)], os.path.join(TMP, "no-such-folder", "out")); missing_sent = len(cli_main.got)
+    CLI_EFFORT = os.path.join(TMP, "cli-effort")
+    cli_effort = cli_main([cli_reply(FULL_DONE)], CLI_EFFORT, ("--effort", "low")); effort_sent = len(cli_main.got)
+    CLI_TWICE = os.path.join(TMP, "cli-twice")
+    cli_twice = cli_main([cli_reply(FULL_DONE)], CLI_TWICE, ("--provider", '{"order": ["openai/flex", "openai"], "order": ["x"], "allow_fallbacks": false}'))
+    twice_sent = len(cli_main.got)
+    CLI_NAN = os.path.join(TMP, "cli-nan")
+    cli_nan = cli_main([cli_reply(FULL_DONE)], CLI_NAN, ("--provider", '{"order": ["openai/flex", "openai"], "allow_fallbacks": false, "n": NaN}'))
+    nan_sent = len(cli_main.got)
+check("main stops before anything is sent to the API when --out cannot be made, or when review_full refuses an argument"
+      " (then the folder it made is removed), and reads --provider with each name once and no NaN (#5734 A1 and A5)",
+      (cli_missing, missing_sent, cli_effort, effort_sent, os.path.exists(CLI_EFFORT), cli_twice, twice_sent, os.path.exists(CLI_TWICE),
+       cli_nan, nan_sent, os.path.exists(CLI_NAN)),
+      ("FileNotFoundError", 0, "RequestError", 0, False, "SystemExit", 0, False, "SystemExit", 0, False))
+check("--provider is read with each name once and no NaN or Infinity",
+      [_raised(review.provider_json, t) for t in ('{"a": 1, "a": 2}', '{"a": {"b": 1, "b": 1}}', '[Infinity]', '{"a": -Infinity}', '{"a": [1]}')],
+      ["ValueError"] * 4 + ["returned"])
+WRITTEN = os.path.join(TMP, "written")
+os.mkdir(WRITTEN)
+review.write_run(WRITTEN, {"cost": float("inf"), "cost_exact": float("-inf"), "over_bound": [{"cost": review.Inexact("0.900000000000000000001")}],
+                           "pair": (review.Inexact("1e400"), 2), "share": fractions.Fraction(1, 3), "name": "ação"}, ["a", "b"])
+written_json = json.loads(open(os.path.join(WRITTEN, "record.json"), encoding="utf-8").read(), parse_constant=review.not_json)
+check("write_run writes the record as JSON that JSON reads: a number that is not finite and a cost no float holds exactly"
+      " as their text, at any depth (#5734 A6)", written_json,
+      {"cost": "inf", "cost_exact": "-inf", "over_bound": [{"cost": "0.900000000000000000001"}], "pair": ["1e400", 2], "share": "1/3", "name": "ação"})
+MANY = os.path.join(TMP, "many")
+os.mkdir(MANY)
+many = [f"comment {i}" for i in range(1, 102)]
+review.write_run(MANY, {}, many)
+many_names = sorted(n for n in os.listdir(MANY) if n.startswith("comment-"))
+check("write_run names the comments with as many digits as the last number needs, so the names sorted are the order of"
+      " publication, past 99 comments too (#5734 A7)",
+      (many_names[:2], many_names[-1], [open(os.path.join(MANY, n), encoding="utf-8").read() for n in many_names] == many),
+      (["comment-001.md", "comment-002.md"], "comment-101.md", True))
+NOT_EMPTY = os.path.join(TMP, "not-empty")
+os.mkdir(NOT_EMPTY)
+open(os.path.join(NOT_EMPTY, "x"), "w").write("another run")
+check("write_run writes only to the empty folder made for the run",
+      [_raised(review.write_run, NOT_EMPTY, {}, ["a"]), _raised(review.write_run, os.path.join(TMP, "never-made"), {}, ["a"])],
+      ["RequestError", "RequestError"])
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

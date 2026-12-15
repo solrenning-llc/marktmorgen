@@ -4169,6 +4169,13 @@ def dollars_up(x):
     return f"US$ {'-' if n < 0 else ''}{whole}.{part:04}"
 
 
+def need_plain(name, text):
+    """who or by, the reviewer and the publisher as the comments name them: one line of plain text, at most 200
+    characters, with nothing markdown reads (record_comments; review_full checks them before anything is sent, #5734 A2)."""
+    need(isinstance(text, str) and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
+         f"{name} is one line of plain text")
+
+
 def record_comments(record, answer, who, by, request_doc, reviewed=None):
     """The comments of one run for the PR (RA (c), DC (g)), from its record (run_record) and its answer, in the order
     they are published: the reviewer's text, whole and with no word changed, under one line of the publisher (with the
@@ -4194,9 +4201,7 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     # MÉDIO of GPT-6.1 Terra and Gemini 4 Neon)
     need(not answer.strip() if record["answer_sha256"] is None else
          hashlib.sha256(answer.encode("utf-8")).hexdigest() == record["answer_sha256"], "the answer is the one the record holds")
-    for name, text in (("who", who), ("by", by)):
-        need(isinstance(text, str) and text.strip() and len(text) <= 200 and not re.search(r"[\x00-\x1f\x7f\u2028\u2029`|*_\[\]<>@]", text),
-             f"{name} is one line of plain text")
+    for name, text in (("who", who), ("by", by)): need_plain(name, text)
     need(request_doc in ((CONFERENCE_REQUEST, CONFERENCE_REQUEST_READ) if conference else (FULL_REQUEST, FULL_REQUEST_READ)),
          "request_doc is the request text of this kind of run")
     if conference: need_ids(reviewed)
@@ -4504,10 +4509,25 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     kept (error_result), and its record and comments are given with the error: a run that sent a call is never left
     out of what is published, whatever ended it. An interruption (an error that is not an Exception) is recorded the
     same way and then raised again by main, after the files are written. An error before the run's point of check was
-    made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is.
+    made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
+    argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
+    a count of tokens, who and by as record_comments writes them; #5734 A2, A4 and A5), so a wrong one never stops a
+    run that already cost. The copy's removal failing, or interrupted, after the run's point of check was made does
+    not lose the run: it is given as left, and the record and comments are made all the same (#5734 A3).
 
-    Returns (record, comments, error): error is None when run_turns returned, or the error it raised."""
-    need(type(provider) is dict and type(provider.get("order")) is list and provider["order"], "provider gives the order of providers")
+    Returns (record, comments, error, left): error is None when run_turns returned, or the error it raised; left is
+    None when the copy was removed, or the error its removal raised."""
+    # every argument the run reads is checked before anything is sent, so a wrong one never stops a run that already
+    # cost (#5734 A2, A4 and A5): the providers as call_most asks for them, the effort the reviewers were measured at
+    # (RA (b)), each call's max_tokens and the names the comments write; the caps are checked by RunCheck, before
+    # the run's point of check exists
+    need(type(provider) is dict and set(provider) - {"data_collection"} == {"order", "allow_fallbacks"}
+         and provider["allow_fallbacks"] is False and type(provider["order"]) is list and provider["order"]
+         and all(type(p) is str for p in provider["order"]) and provider.get("data_collection", "deny") in ("deny", "allow"),
+         "provider gives the order of providers, with no fallback, as call_most asks")
+    need(effort == "high", "the effort is high, the one the reviewers were measured at (RA (b))")
+    need(type(max_tokens) is int and max_tokens > 0, "max_tokens is a count of tokens")
+    for name, text in (("who", who), ("by", by)): need_plain(name, text)
     with open(os.path.join(docs, FULL_REQUEST_DOC), encoding="utf-8") as f: template = f.read()
     with open(os.path.join(docs, NOTICES_DOC), encoding="utf-8") as f: notice = limit_notice(f.read(), False)
     ending = []
@@ -4527,26 +4547,52 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             if "run" not in kept: raise
             result, error = error_result(kept, e), e
     finally:
-        remove_copy(root)
+        left = None
+        try: remove_copy(root)
+        except BaseException as e:
+            if "run" not in kept: raise
+            left = e   # the run is recorded all the same, and main raises this after the files (#5734 A3)
     record = run_record(result, messages, attempts, pr, head, base, model, False)
-    return record, record_comments(record, result["answer"], who, by, FULL_REQUEST_DOC), error
+    return record, record_comments(record, result["answer"], who, by, FULL_REQUEST_DOC), error, left
+
+
+def record_json(record):
+    """The record as JSON text that JSON reads: a cost said as a number no float holds exactly (Inexact) is written as its
+    text, as record_comments writes it, and a number that is not finite (a cost that overflowed a float), which JSON
+    does not have, as its text too ("inf"), never as Infinity (#5734 A6 of Gemini 4 Neon)."""
+    def value(v):
+        if isinstance(v, Inexact): return v.text
+        if isinstance(v, float) and not math.isfinite(v): return str(v)
+        if isinstance(v, dict): return {k: value(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)): return [value(x) for x in v]
+        return v
+    return json.dumps(value(record), ensure_ascii=False, indent=1, allow_nan=False, default=str)
 
 
 def write_run(out, record, comments):
-    """The files of one run in out, a folder that must not exist yet (it is made here, so no file of another run is
-    ever taken for this one's): record.json, the record, and comment-01.md, comment-02.md, ..., each comment as it is
-    to be published, in order. The exact cost (a fraction) is written as its text."""
-    os.mkdir(out)
-    with open(os.path.join(out, "record.json"), "x", encoding="utf-8") as f:
-        json.dump(record, f, ensure_ascii=False, indent=1, default=str)
+    """The files of one run in out, the empty folder main made for it before anything was sent (so no file of another
+    run is ever taken for this one's, and a folder that cannot be made stops the run before it costs anything): the
+    record (record_json) in record.json, and each comment as it is to be published, in order, as comment-01.md,
+    comment-02.md, ..., with as many digits as the last number needs, so the names sorted are the order (#5734 A7)."""
+    need(os.path.isdir(out) and not os.listdir(out), "out is the empty folder made for this run")
+    with open(os.path.join(out, "record.json"), "x", encoding="utf-8") as f: f.write(record_json(record))
+    width = max(2, len(str(len(comments))))
     for i, text in enumerate(comments, 1):
-        with open(os.path.join(out, f"comment-{i:02}.md"), "x", encoding="utf-8") as f: f.write(text)
+        with open(os.path.join(out, f"comment-{i:0{width}}.md"), "x", encoding="utf-8") as f: f.write(text)
+
+
+def provider_json(text):
+    """--provider as JSON, each name given once at any depth and with no NaN or Infinity (#5734 A5 of Gemini 4 Neon)."""
+    return json.loads(text, object_pairs_hook=unique_names, parse_constant=not_json)
 
 
 def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     """The command line: "full", one complete review by API (review_full), with its files written to --out
-    (write_run). It publishes nothing. Returns 0 when the run counts as far as the run shows (its record's not_counted
-    is empty), 1 when it does not, and raises again an interruption that ended the run, after the files are written."""
+    (write_run). It publishes nothing. --out is made before anything is sent, so a folder that exists, or cannot be
+    made, stops the run before it costs anything (#5734 A1); when review_full raises, the folder, still empty, is
+    removed. --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the run counts as far
+    as the run shows (its record's not_counted is empty), 1 when it does not; after the files are written, it raises
+    again an interruption that ended the run, or else the error of a copy that could not be removed (#5734 A3)."""
     import argparse
     parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -4554,18 +4600,26 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     for name, kind, what in (("--repo", str, "the repository"), ("--pr", int, "the PR's number"),
                              ("--head", str, "the head, a full ID"), ("--base", str, "the base, a full ID"),
                              ("--model", str, "the model, as OpenRouter names it"),
-                             ("--provider", json.loads, "the providers, as JSON: order, allow_fallbacks false"),
+                             ("--provider", provider_json, "the providers, as JSON: order, allow_fallbacks false"),
                              ("--effort", str, "the reasoning effort"), ("--max-tokens", int, "each call's max_tokens"),
                              ("--budget", float, "the run's cost cap, in dollars"), ("--max-turns", int, "the run's turn cap"),
                              ("--who", str, "the reviewer, as the comments name it"), ("--by", str, "who publishes"),
                              ("--work", str, "an existing folder for the copies"), ("--out", str, "a new folder for the run's files")):
         full.add_argument(name, type=kind, required=True, help=what)
     args = parser.parse_args(argv)
-    record, comments, error = review_full(args.repo, args.pr, args.head, args.base, args.model, args.provider, args.effort,
-                                          args.max_tokens, args.budget, args.max_turns, args.who, args.by, args.work,
-                                          api_url=api_url, listing_url=listing_url, proxies=proxies)
+    os.mkdir(args.out)
+    try:
+        record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model, args.provider,
+                                                    args.effort, args.max_tokens, args.budget, args.max_turns, args.who,
+                                                    args.by, args.work, api_url=api_url, listing_url=listing_url, proxies=proxies)
+    except BaseException:
+        os.rmdir(args.out)
+        raise
     write_run(args.out, record, comments)
-    if error is not None and not isinstance(error, Exception): raise error
+    if error is not None and not isinstance(error, Exception):
+        if left is not None: sys.stderr.write(f"the copies were not removed: {type(left).__name__}: {str(left)[:500]}\n")
+        raise error
+    if left is not None: raise left
     return 0 if not record["not_counted"] else 1
 
 

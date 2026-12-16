@@ -2915,16 +2915,20 @@ def priced_floor(usage, price):
     GPT-6.1 Terra; every reply of GPT-6.1 Terra and Gemini 4 Neon measured so far, 4,134, gives the whole split). None
     also when the counts are not whole numbers, zero or more, with the cached and written ones together no more than
     the input ones and the reasoning ones no more than the output ones (#5611 A2), or when a count is too large for a
-    float (#5611 A4)."""
+    float (#5611 A4), or when the floor is past the largest float, whether it reaches it as a float or as a whole number
+    a float cannot hold, as prices given as whole numbers with a request price of 0 leave it (#5727)."""
     prompt, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
     pd, od = usage.get("prompt_tokens_details"), usage.get("completion_tokens_details")
     if not (isinstance(pd, dict) and isinstance(od, dict)): return None
     cached, written, reasoning = pd.get("cached_tokens"), pd.get("cache_write_tokens"), od.get("reasoning_tokens")
     if not all(whole_count(n) for n in (prompt, out, cached, written, reasoning)): return None
     if cached + written > prompt or reasoning > out: return None
+    # a sum of prices given as whole numbers stays a whole number, which may pass the largest float without raising
+    # here and then raise where known_cost compares it with the cost: math.isfinite reads it as a float (#5727)
     try:
-        return ((prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
-                + (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"]) + price.get("request", 0.0))
+        total = ((prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
+                 + (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"]) + price.get("request", 0.0))
+        return total if math.isfinite(total) else None
     except OverflowError: return None
 
 

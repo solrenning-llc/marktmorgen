@@ -8211,23 +8211,33 @@ def cut_unnamed(named):
 review.time.sleep = sleep_seen
 try:
     cut_runs = [cli_run([cut_unnamed(False), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
-                cli_run([cut_unnamed(True), cli_reply(FULL_DONE), cli_reply(FULL_DONE)])]
+                cli_run([cut_unnamed(True), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
+                # cut inside its first event, so no event was read (#5748 A1 of GPT-6.1 Terra, in its conference), and
+                # cut after a comment alone, before any data: the stream was opened, and may have been billed
+                cli_run([sse_ok(b'data: {"id":"gen-k","choices":[{"delta":{"content":"Le'), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
+                cli_run([sse_ok(b": OPENROUTER PROCESSING\n\n"), cli_reply(FULL_DONE), cli_reply(FULL_DONE)])]
 finally: review.time.sleep = real_sleep
 cut_seen = []
 for out, bodies, left in cut_runs:
     rec, comments, err, _ = out if isinstance(out, tuple) else ({}, [], out, None)
     cut_seen.append((type(err).__name__, str(err), len(bodies), rec.get("ended"), rec.get("not_counted", []),
                      rec.get("cost_unnamed_provider"), left))
-check("a reply whose stream began and was cut before it said which model and provider served it, which may have been"
-      " billed, stops the run before it is tried again and before the wait, and the run does not count, with its cost"
-      " shown with no maximum; one cut after it named them is tried again, and the run counts (#5748 A1 of GPT-6.1 Terra)",
+check("a reply whose stream was opened and was cut before it said which model and provider served it, which may have"
+      " been billed, stops the run before it is tried again and before the wait, and the run does not count, with its"
+      " cost shown with no maximum, also when it was cut inside its first event or before any data; one cut after it"
+      " named them is tried again, and the run counts (#5748 A1 of GPT-6.1 Terra, in its review and in its conference)",
       (cut_seen, len(slept)),
       ([("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1,
          "stopped", ["parada: the run ended with an error: RuntimeError: a reply does not say which provider served"
                      " it, so the run cannot say it asked for it", "fora do formato (bad)",
                      "1 resposta lida não diz o modelo que a atendeu",
                      "1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], True, []),
-        ("NoneType", "None", 2, "natural", [], None, [])], 1))
+        ("NoneType", "None", 2, "natural", [], None, []),
+        *[("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1,
+           "stopped", ["parada: the run ended with an error: RuntimeError: a reply does not say which provider served"
+                       " it, so the run cannot say it asked for it", "fora do formato (bad)",
+                       "1 resposta lida não diz o modelo que a atendeu",
+                       "1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], True, [])] * 2], 1))
 slept.clear()
 known_row = past_comments_cost(review.record_comments(dict(rec_full, cost_other_model=True, cost_known=True), FULL_DONE, WHO, BY, DOC))
 unknown_row = past_comments_cost(review.record_comments(dict(rec_full, cost_unbounded=["openai/fast"], cost_known=False), FULL_DONE, WHO, BY, DOC))

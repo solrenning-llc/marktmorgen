@@ -3039,10 +3039,11 @@ def arrived(got):
             **({"providers_cut": True} if got.get("providers_cut") or any(isinstance(got.get(k), str) and len(got[k]) > MAX_META_CHARS
                                                                          for k in ("provider", "provider_also")) else {}),
             **({"two_models": True} if got.get("two_models") or got.get("served_also") else {}),
-            # a streamed reply whose events began to arrive (an ID, a usage or a choice: reached, as the stream's reading
-            # sets it; a refusal's body, error_trace, is not a stream), which may have been billed, also when it failed
-            # after: one that does not say who served it stops the run (#5748 A1 of GPT-6.1 Terra)
-            **({"began": True} if "text" in got and got.get("reached") is True else {})}
+            # a streamed reply whose stream was opened (parse_stream began to read it, so got is its partial, with its
+            # "text"; a refusal's body, error_trace, is not a stream), which may have been billed whatever had arrived
+            # of it, also when it was cut inside its first event: one that does not say who served it stops the run
+            # (#5748 A1 of GPT-6.1 Terra, in its review and in its conference)
+            **({"began": True} if "text" in got else {})}
 
 
 def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):
@@ -4326,7 +4327,8 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
              + ("; e uma resposta deu mais fornecedores que os dois que a tentativa dela guarda" if record.get("providers_past") else "")
              + (f"; e um nome passava de {MAX_META_CHARS} caracteres e está só pelo começo, com reticências no fim"
                 if record.get("providers_cut") else "")
-             # a reply read whole that does not say its provider is not in the list, which so is not whole (#5745 A2)
+             # a reply read whole, or one whose stream was opened and then failed (began), that does not say its
+             # provider is not in the list, which so is not whole (#5745 A2, #5748 A1)
              + ("; e uma resposta lida não diz o fornecedor que a atendeu" if record.get("cost_unnamed_provider") else "")),
             ("Texto do pedido", f"`{request_doc}`"), ("SHA-256 do pedido dado às chamadas", f"`{record['request_sha256']}`" if record["request_sha256"] else "nenhum: nenhuma chamada começou"),
             ("SHA-256 da resposta", f"`{record['answer_sha256']}`" if record["answer_sha256"] else "sem resposta: " + cell(record["no_answer"])),
@@ -4636,7 +4638,7 @@ def reviewer_name(model, listing):
 def served_reasons(model, attempts):
     """Why a run asked of model does not count, read from the model that served each attempt (attempts, as call_model
     records them; #5735 A3 of GPT-6.1 Terra): an attempt another model served, and a reply read whole, or one whose stream
-    began and then failed (began, arrived; #5748 A1 of GPT-6.1 Terra), that does not say which model served it. A reply whose events name two models fails as it is read (meta), and its attempt keeps that
+    was opened and then failed (began, arrived; #5748 A1 of GPT-6.1 Terra), that does not say which model served it. A reply whose events name two models fails as it is read (meta), and its attempt keeps that
     it did (two_models), a reason in itself, and the second model (served_also), so the other is a reason whichever came
     first, also when a later attempt is served by the model asked for (#5736 A1 of GPT-6.1 Terra). A model longer than
     MAX_META_CHARS was kept cut (meta), so it is another model whatever the model asked for (#5736 A10)."""
@@ -4788,7 +4790,7 @@ def outside_providers(names, attempts):
 
 def unnamed_providers(attempts):
     """How many attempts read a reply whole (a reply or an empty one, as served_reasons reads them), or one whose stream
-    began and then failed (began, arrived), that does not say which provider served it: it may be one the run did not
+    was opened and then failed (began, arrived), that does not say which provider served it: it may be one the run did not
     ask for (#5745 A2, #5748 A1 of GPT-6.1 Terra)."""
     return sum(1 for a in attempts if (a.get("outcome") in ("reply", "empty") or a.get("began")) and not a.get("provider"))
 
@@ -4796,10 +4798,10 @@ def unnamed_providers(attempts):
 def outside(names, model, attempts):
     """Stops the run (RuntimeError), before its next attempt is sent, once an attempt was served by a provider the run
     did not ask for (outside_providers), or by more providers than its attempt keeps (providers_past), one of which the
-    run cannot see and so cannot say it asked for, or read a reply whole that does not say which provider served it
-    (unnamed_providers), or once a reply was served by another model than model, the one asked for, or does not say
-    which (served_reasons): the cost the run checks is bounded by the prices of its own providers for its own model
-    alone (#5740 A1, #5745 A1 and A2 of GPT-6.1 Terra)."""
+    run cannot see and so cannot say it asked for, or read a reply whole, or opened a stream that then failed (began),
+    that does not say which provider served it (unnamed_providers), or once a reply was served by another model than
+    model, the one asked for, or does not say which (served_reasons): the cost the run checks is bounded by the prices of its own providers for its own model
+    alone (#5740 A1, #5745 A1 and A2, #5748 A1 of GPT-6.1 Terra)."""
     other = outside_providers(names, attempts)
     if other: raise RuntimeError("a reply was served by a provider the run did not ask for, whose cost the run's prices do"
                                  " not bound: " + ", ".join(repr(p[:MODEL_NAME_CUT]) for p in other))
@@ -4833,8 +4835,8 @@ def recorded(state):
     error, or, when the run ended by an interruption that left review_full before that was kept, an interruption), by
     error_result. review_full makes them so, and whoever calls makes them so when an interruption left review_full
     before it gave them (#5735 A1). The reviewer is the one review_full named by its listing (reviewer_name). A run that
-    a model other than the one asked for served, or with a reply read whole that does not say which model served it,
-    does not count: the record says so among the reasons (not_counted, by served_reasons), and the comments with it
+    a model other than the one asked for served, or with a reply read whole, or one whose stream was opened and then
+    failed (began, arrived), that does not say which model served it, does not count: the record says so among the reasons (not_counted, by served_reasons), and the comments with it
     (#5735 A3)."""
     need(type(state) is dict and type(state.get("kept")) is dict and "run" in state["kept"], "the run's point of check was made")
     result = state.get("result") or error_result(state["kept"], state.get("error") or KeyboardInterrupt())

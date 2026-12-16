@@ -4313,7 +4313,9 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
             ("Modelos que atenderam", shown["served"][0]), ("Fornecedores que atenderam", shown["providers"][0]
              + ("; e uma resposta deu mais fornecedores que os dois que a tentativa dela guarda" if record.get("providers_past") else "")
              + (f"; e um nome passava de {MAX_META_CHARS} caracteres e está só pelo começo, com reticências no fim"
-                if record.get("providers_cut") else "")),
+                if record.get("providers_cut") else "")
+             # a reply read whole that does not say its provider is not in the list, which so is not whole (#5745 A2)
+             + ("; e uma resposta lida não diz o fornecedor que a atendeu" if record.get("cost_unnamed_provider") else "")),
             ("Texto do pedido", f"`{request_doc}`"), ("SHA-256 do pedido dado às chamadas", f"`{record['request_sha256']}`" if record["request_sha256"] else "nenhum: nenhuma chamada começou"),
             ("SHA-256 da resposta", f"`{record['answer_sha256']}`" if record["answer_sha256"] else "sem resposta: " + cell(record["no_answer"])),
             ("SHA-256 do programa", f"`{record['program_sha256']}`"),
@@ -4665,8 +4667,10 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
 
     Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
     prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
-    head and the base are written (make_trees) in a new folder under work, which is removed however the run ends
-    (remove_copy). The run (run_turns) calls the API at api_url (call_model), with proxies (None: the environment's).
+    head and the base are written (make_trees) in a new folder under work, which is removed (remove_copy) when the run
+    ends, however it ends, save in the three cases said above: a failure to remove it, an interruption that leaves it
+    for whoever calls to remove, and an interruption as it is made, which leaves it with no owner proved (#5745 N3 of
+    GPT-6.1 Terra). The run (run_turns) calls the API at api_url (call_model), with proxies (None: the environment's).
     A run that run_turns leaves by an error after its point of check was made is recorded all the same, with what it
     kept (error_result), and its record and comments are given with the error: a run that sent a call is never left
     out of what is published, whatever ended it. An interruption (an error that is not an Exception) is recorded the
@@ -4735,9 +4739,10 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             # a reply that a provider the run did not ask for served, or another model, or that does not say which
             # provider or model served it, is not bounded by the prices the run checks its cost against (#5745 A1 and
             # A2 of GPT-6.1 Terra): the run stops before the next attempt is sent, the first of a call or one tried again, and
-            # before the wait for one tried again, and does not count (recorded); the reply itself is given to
+            # before the wait for one tried again, and does not count (recorded); a reply call_model gives is given to
             # run_turns, which keeps it, so what the reviewer wrote in it is in the record and the comments (#5740 A1 of
-            # GPT-6.1 Terra, N8 of GPT-6.1 Terra and N1 and N2 of Gemini 4 Neon)
+            # GPT-6.1 Terra, N8 of GPT-6.1 Terra and N1 and N2 of Gemini 4 Neon), and an empty one, which call_model would
+            # try again, stays only as its attempt in the record (#5745 N2 of GPT-6.1 Terra)
             def body(sent):
                 outside(names, model, sent)
                 return next_body(sent)

@@ -7730,8 +7730,9 @@ CLI_HEAD = commit(CLI_REPO, {"lib/a.ts": "export const a = 2;\n"})
 CLI_PROVIDER = {"order": ["openai/flex", "openai"], "allow_fallbacks": False}
 CLI_LISTING = json.dumps(LISTED).encode()
 def cli_reply(text="", calls=(), gen="gen-c", served="openai/gpt-6.1-terra", provider="openai/flex"):
-    """A reply as the API streams it, with text, tool calls, or both, served by the model served names and, on its
-    text, by the provider provider names (one of CLI_PROVIDER's, as CLI_LISTING names it, unless changed)."""
+    """A reply as the API streams it, with text, tool calls, or both, served by the model served names and by the
+    provider provider names, on its text and on its calls (one of CLI_PROVIDER's, as CLI_LISTING names it, unless
+    changed; #5745 N2 of Gemini 4 Neon)."""
     return sse_ok(b"".join(sse(text, calls, cost=0.001, gen=gen, served=served, provider=provider)))
 def cli_run(replies, listing=None, work=None, state=None, **change):
     """review_full of the PR 5800 of CLI_REPO, with the listing (CLI_LISTING when not given) and the API replies served
@@ -8159,6 +8160,34 @@ check("a run whose reply another model served, or whose reply read whole does no
          ["1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], None, True,
          ["| Custo | sem máximo conhecido: uma resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido"
           " pedido"], True, [])], []))
+def empty_named(served, provider):
+    """An empty reply (no text and no call), which call_model would try again, whose one event names the model served
+    and the provider provider, each when given."""
+    names = {k: v for k, v in (("model", served), ("provider", provider)) if v is not None}
+    return sse_ok(b"".join([ev(id="gen-e", **names, choices=[{"delta": {"content": ""}}]),
+                            ev(id="gen-e", choices=[{"delta": {}, "finish_reason": "stop"}],
+                               usage={"prompt_tokens": 10, "completion_tokens": 0, "cost": 0.001}), DONE]))
+review.time.sleep = sleep_seen
+try:
+    wait_runs = [cli_run([empty_named("openai/gpt-6.1-terra-max", "openai/flex"), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
+                 cli_run([empty_named(TERRA, None), cli_reply(FULL_DONE), cli_reply(FULL_DONE)])]
+finally: review.time.sleep = real_sleep
+wait_seen = []
+for out, bodies, left in wait_runs:
+    rec, comments, err, _ = out if isinstance(out, tuple) else ({}, [], out, None)
+    wait_seen.append((type(err).__name__, str(err), len(bodies), rec.get("attempts"), rec.get("not_counted", [])[-1:],
+                      [line for c in comments for line in c.split("\n") if line.startswith("| Fornecedores que atenderam |")], left))
+check("an empty reply, which call_model would try again, served by another model or not saying which provider served it,"
+      " stops the run before the wait for that attempt, so nothing more is sent, and stays as its attempt in the record;"
+      " the providers row then says a reply read whole does not say its provider (#5745 A2 and N2 of GPT-6.1 Terra, N1 of"
+      " Gemini 4 Neon)",
+      (wait_seen, slept),
+      ([("RuntimeError", "a reply was served by another model than the one asked for, or does not say which, whose cost"
+         " the run's prices do not bound", 1, 1, ["atendida por outro modelo que não o pedido: openai/gpt-6.1-terra-max"],
+         ["| Fornecedores que atenderam | `openai/flex` |"], []),
+        ("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1, 1,
+         ["1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"],
+         ["| Fornecedores que atenderam | nenhum; e uma resposta lida não diz o fornecedor que a atendeu |"], [])], []))
 check("provider_reasons counts the replies read whole that do not say which provider served them, in the plural when"
       " more than one did, and not an attempt that read no reply (#5745 A2)",
       (review.provider_reasons(["p"], [{"outcome": "reply", "provider": None}, {"outcome": "empty"}, {"outcome": "HTTP 500", "provider": None}]),

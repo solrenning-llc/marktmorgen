@@ -7787,7 +7787,7 @@ check("a run the API stops after its first call (a status that is not tried agai
       (bad_error, len(cli_bad_bodies), bad_record.get("ended"), (bad_record.get("no_answer") or "")[:16],
        [r[:16] for r in bad_record.get("not_counted", [])], [s["text"] for s in bad_record.get("said", [])],
        len(bad_comments), any("Lendo o arquivo." in c for c in bad_comments), cli_bad_left),
-      (None, 2, "stopped", "parada: Refused:", ["parada: Refused:", "fora do formato "], ["Lendo o arquivo."], 2, True, []))
+      (None, 2, "stopped", "parada: Refused:", ["parada: Refused:", "fora do formato ", "1 tentativa não ", "1 tentativa não "], ["Lendo o arquivo."], 2, True, []))
 real_call_model = review.call_model
 def fails_second(next_body, attempts, price, **kw):
     """call_model, but the second call raises an error that run_turns does not handle."""
@@ -8172,8 +8172,8 @@ check("a run whose reply another model served, or whose reply read whole does no
          True, None, ["| Custo | sem máximo conhecido: uma resposta foi atendida por outro modelo que não o pedido, ou não diz"
                       " qual, cujos preços a execução não leu"], True, []),
         ("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1, "stopped",
-         ["1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], None, True,
-         ["| Custo | sem máximo conhecido: uma resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido"
+         ["1 tentativa não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], None, True,
+         ["| Custo | sem máximo conhecido: uma tentativa não diz o fornecedor que a atendeu, e ele pode não ter sido"
           " pedido"], True, [])]))
 def empty_named(served, provider):
     """An empty reply (no text and no call), which call_model would try again, whose one event names the model served
@@ -8201,8 +8201,8 @@ check("an empty reply, which call_model would try again, served by another model
          " the run's prices do not bound", 1, 1, ["atendida por outro modelo que não o pedido: openai/gpt-6.1-terra-max"],
          ["| Fornecedores que atenderam | `openai/flex` |"], []),
         ("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1, 1,
-         ["1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"],
-         ["| Fornecedores que atenderam | nenhum; e uma resposta lida não diz o fornecedor que a atendeu |"], [])], []))
+         ["1 tentativa não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"],
+         ["| Fornecedores que atenderam | nenhum; e uma tentativa não diz o fornecedor que a atendeu |"], [])], []))
 # #5748 A1 of GPT-6.1 Terra and A1 of Gemini 4 Neon: a cut reply that named no one, and a known cost with no maximum
 def cut_unnamed(named):
     """A reply cut after its first text event, which names the model asked for and its provider only when named."""
@@ -8215,7 +8215,11 @@ try:
                 # cut inside its first event, so no event was read (#5748 A1 of GPT-6.1 Terra, in its conference), and
                 # cut after a comment alone, before any data: the stream was opened, and may have been billed
                 cli_run([sse_ok(b'data: {"id":"gen-k","choices":[{"delta":{"content":"Le'), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
-                cli_run([sse_ok(b": OPENROUTER PROCESSING\n\n"), cli_reply(FULL_DONE), cli_reply(FULL_DONE)])]
+                cli_run([sse_ok(b": OPENROUTER PROCESSING\n\n"), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
+                # a refusal, which may come from a gateway after a provider accepted the call, so may have been billed
+                # too (error_trace; #5748 A1 of GPT-6.1 Terra, in its second conference)
+                cli_run([sends(b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 3\r\n\r\nErr"),
+                         cli_reply(FULL_DONE), cli_reply(FULL_DONE)])]
 finally: review.time.sleep = real_sleep
 cut_seen = []
 for out, bodies, left in cut_runs:
@@ -8224,20 +8228,21 @@ for out, bodies, left in cut_runs:
                      rec.get("cost_unnamed_provider"), left))
 check("a reply whose stream was opened and was cut before it said which model and provider served it, which may have"
       " been billed, stops the run before it is tried again and before the wait, and the run does not count, with its"
-      " cost shown with no maximum, also when it was cut inside its first event or before any data; one cut after it"
-      " named them is tried again, and the run counts (#5748 A1 of GPT-6.1 Terra, in its review and in its conference)",
+      " cost shown with no maximum, also when it was cut inside its first event or before any data, and a refusal, which"
+      " may have been billed too; one cut after it named them is tried again, and the run counts (#5748 A1 of GPT-6.1"
+      " Terra, in its review and in its conferences)",
       (cut_seen, len(slept)),
       ([("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1,
          "stopped", ["parada: the run ended with an error: RuntimeError: a reply does not say which provider served"
                      " it, so the run cannot say it asked for it", "fora do formato (bad)",
-                     "1 resposta lida não diz o modelo que a atendeu",
-                     "1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], True, []),
+                     "1 tentativa não diz o modelo que a atendeu",
+                     "1 tentativa não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], True, []),
         ("NoneType", "None", 2, "natural", [], None, []),
         *[("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1,
            "stopped", ["parada: the run ended with an error: RuntimeError: a reply does not say which provider served"
                        " it, so the run cannot say it asked for it", "fora do formato (bad)",
-                       "1 resposta lida não diz o modelo que a atendeu",
-                       "1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], True, [])] * 2], 1))
+                       "1 tentativa não diz o modelo que a atendeu",
+                       "1 tentativa não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], True, [])] * 3], 1))
 slept.clear()
 known_row = past_comments_cost(review.record_comments(dict(rec_full, cost_other_model=True, cost_known=True), FULL_DONE, WHO, BY, DOC))
 unknown_row = past_comments_cost(review.record_comments(dict(rec_full, cost_unbounded=["openai/fast"], cost_known=False), FULL_DONE, WHO, BY, DOC))
@@ -8246,12 +8251,15 @@ check("a cost shown with no known maximum is never also said to be known whole; 
       ([("todos os custos conhecidos" in r, r.endswith(dollars_row_end(r))) for r in known_row],
        ["com custo desconhecido, contado pelo maior" in r for r in unknown_row]),
       ([(False, True)], [True]))
-check("provider_reasons counts the replies read whole that do not say which provider served them, in the plural when"
-      " more than one did, and not an attempt that read no reply (#5745 A2)",
+check("provider_reasons counts the replies read whole, and the attempts that failed after they may have reached the"
+      " model (reached, as attempt_of gives every failure), that do not say which provider served them, in the plural"
+      " when more than one did; not an attempt that says it reached nothing (#5745 A2, #5748 A1 of GPT-6.1 Terra)",
       (review.provider_reasons(["p"], [{"outcome": "reply", "provider": None}, {"outcome": "empty"}, {"outcome": "HTTP 500", "provider": None}]),
-       review.provider_reasons(["p"], [{"outcome": "reply", "provider": None}]), review.unnamed_providers([{"outcome": "HTTP 500"}])),
-      (["2 respostas lidas não dizem o fornecedor que as atendeu, e algum pode não ter sido pedido"],
-       ["1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], 0))
+       review.provider_reasons(["p"], [{"outcome": "reply", "provider": None}]), review.unnamed_providers([{"outcome": "HTTP 500"}]),
+       review.unnamed_providers([{"outcome": "HTTP 500", "provider": None, "reached": True},
+                                 {"outcome": "Transient: cut", "provider": "p", "reached": True}])),
+      (["2 tentativas não dizem o fornecedor que as atendeu, e algum pode não ter sido pedido"],
+       ["1 tentativa não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], 0, 1))
 real_chmod = os.chmod
 def chmod_failing(error):
     """os.chmod that raises error the first time it is called for the copies' folder of review_full (the chmod that
@@ -8405,14 +8413,16 @@ check("reviewer_name gives the name the comments give each of the three reviewer
 T = "openai/gpt-6.1-terra"
 def attempt(served, outcome="reply"): return {"served": served, "outcome": outcome}
 check("served_reasons: a run whose attempts the model asked for served counts; one another model served does not, with"
-      " each other model once; a reply read whole that does not say which model served it does not count either, and a"
-      " failed attempt that says nothing is not a reason (#5735 A3 of GPT-6.1 Terra)",
+      " each other model once; a reply read whole, or an attempt that failed after it may have reached the model"
+      " (reached), that does not say which model served it does not count either, and a failed attempt that says it"
+      " reached nothing is not a reason (#5735 A3, #5748 A1 of GPT-6.1 Terra)",
       [review.served_reasons(T, [attempt(T), attempt(T, "empty"), attempt(None, "Transient: cut")]),
+       review.served_reasons(T, [attempt(T), dict(attempt(None, "HTTP 500"), reached=True)]),
        review.served_reasons(T, [attempt(T), attempt("google/gemini-4-neon"), attempt("x/y", "Transient: cut"), attempt("google/gemini-4-neon")]),
        review.served_reasons(T, [attempt(T), attempt(None)]), review.served_reasons(T, [attempt(None), attempt(None, "empty")]),
        review.served_reasons(T, [])],
-      [[], ["atendida por outro modelo que não o pedido: google/gemini-4-neon, x/y"], ["1 resposta lida não diz o modelo que a atendeu"],
-       ["2 respostas lidas não dizem o modelo que as atendeu"], []])
+      [[], ["1 tentativa não diz o modelo que a atendeu"], ["atendida por outro modelo que não o pedido: google/gemini-4-neon, x/y"], ["1 tentativa não diz o modelo que a atendeu"],
+       ["2 tentativas não dizem o modelo que as atendeu"], []])
 two_models = [ev(id="g", model=T, choices=[{"delta": {"content": "a"}}]),
               ev(id="g", model="google/gemini-4-neon", choices=[{"delta": {"content": "b"}}]),
               ev(id="g", choices=[{"delta": {}, "finish_reason": "stop"}]), DONE]

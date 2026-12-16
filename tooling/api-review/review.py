@@ -27,10 +27,11 @@ comments for the PR from them: the reviewer's text under the publisher's line, t
 error_result gives the result of a run an error ended, from what run_turns kept of it. need_plain, held_text,
 reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
 comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
-reply. The complete review and its command line come in the next PRs, in this same file. README.md lists what these
-parts guarantee and what they do not.
+reply. review_full makes one complete review, only reading the code, from the commits to the record and the comments,
+and publishes nothing, and recorded gives them for a run an interruption left in state. The command line comes in the
+next PR, in this same file. README.md lists what these parts guarantee and what they do not.
 """
-import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
@@ -2935,6 +2936,9 @@ def known_cost(r, price):
     usage = r.get("usage") or {}
     cost = usage.get("cost")
     if isinstance(price, ProviderPrices):
+        # prices of a model are not another model's: a reply that another model served, or that does not say which, has
+        # an unknown cost, as one whose provider the listing does not give (#5748 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon)
+        if price.model is not None and r.get("served") != price.model: return None
         tiers = price.get(r.get("provider")) if isinstance(r.get("provider"), str) else None
         sets = tiers_for(tiers, usage.get("prompt_tokens")) if tiers is not None else None
     else: sets = None if price is None else [price]
@@ -3186,7 +3190,10 @@ class ProviderPrices(dict):
     """The prices of each provider the run lets serve the model, by the provider's name, as a reply names the provider
     that served it (prices_of, known_cost): for each, its tiers, a tuple of (from, prices) pairs, from None for the base
     prices and otherwise the number of input tokens above which an override applies (min_prompt_tokens), prices the
-    price of each kind of token, as priced_floor takes them (#5615 A1 and A4, N1 of GPT-6.1 Terra in its review and N2 in its conference)."""
+    price of each kind of token, as priced_floor takes them (#5615 A1 and A4, N1 of GPT-6.1 Terra in its review and N2 in its conference).
+    model is the model whose listing gave them (prices_of), or None: a reply that another model served, or that does not
+    say which, is not priced by them (known_cost; #5748 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon)."""
+    model = None
 
 
 def tiers_for(tiers, prompt):
@@ -3243,6 +3250,7 @@ def prices_of(listing, tags):
         raise PriceError("the run names no provider, or names one twice")
     kind = lambda t, k, other: t.get(k, t[other])
     tiers, cheapest = [], ProviderPrices()
+    cheapest.model = model   # whose prices these are, so another model's reply is not priced by them (#5748 A2)
     for tag in tags:
         found = [e for e in eps if isinstance(e, dict) and e.get("tag") == tag]
         if len(found) != 1: raise PriceError(f"the listing has {len(found)} endpoints tagged {safe_text(tag)[:80]}, not one")
@@ -4306,13 +4314,17 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     lists = {"gens": ("identificadores das chamadas na API", "<br>"), "served": ("modelos que atenderam", ", "),
              "providers": ("fornecedores que atenderam", ", ")}
     shown = {key: listed(record[key], joiner) for key, (_, joiner) in lists.items()}
+    unbounded = any(record.get(k) for k in ("cost_unbounded", "providers_past", "cost_unnamed_provider", "cost_other_model"))
     rows = [("Revisor", f"{who}, por API (OpenRouter)"), ("Tipo", kind), ("PR e head", f"#{pr} @ `{head}`"),
             ("Base", f"`{record['base']}`"), *([("Head revisado", f"`{reviewed}`")] if conference else []),
             ("Modelo pedido", cell(record["model"])),
             ("Modelos que atenderam", shown["served"][0]), ("Fornecedores que atenderam", shown["providers"][0]
              + ("; e uma resposta deu mais fornecedores que os dois que a tentativa dela guarda" if record.get("providers_past") else "")
              + (f"; e um nome passava de {MAX_META_CHARS} caracteres e está só pelo começo, com reticências no fim"
-                if record.get("providers_cut") else "")),
+                if record.get("providers_cut") else "")
+             # a reply read whole, or an attempt that failed after it may have reached the model (reached), that does
+             # not say its provider is not in the list, which so is not whole (#5745 A2, #5748 A1)
+             + ("; e uma tentativa não diz o fornecedor que a atendeu" if record.get("cost_unnamed_provider") else "")),
             ("Texto do pedido", f"`{request_doc}`"), ("SHA-256 do pedido dado às chamadas", f"`{record['request_sha256']}`" if record["request_sha256"] else "nenhum: nenhuma chamada começou"),
             ("SHA-256 da resposta", f"`{record['answer_sha256']}`" if record["answer_sha256"] else "sem resposta: " + cell(record["no_answer"])),
             ("SHA-256 do programa", f"`{record['program_sha256']}`"),
@@ -4323,9 +4335,21 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
              + f"; respostas com chamada de ferramenta cortadas por tamanho: {record['cuts']}"
              + f"; textos escritos ao lado de uma chamada de ferramenta: {len(record['said'])}"),
             ("Tetos da execução", f"US$ {record['budget']}; {record['max_turns']} vezes"),
-            ("Custo", "no máximo " + dollars_up(record["cost_exact"])
-             + ("; todos os custos conhecidos" if record["cost_known"] else "; com custo desconhecido, contado pelo maior entre o máximo que a"
-                                                                " chamada podia custar e o custo que a resposta disse")
+            ("Custo", ("sem máximo conhecido: " + "; e ".join(
+                        (["uma resposta foi atendida por um fornecedor que a execução não pediu, cujos preços ela não leu ("
+                          + ", ".join(cell(p) for p in record["cost_unbounded"]) + ")"] if record.get("cost_unbounded") else [])
+                        + (["uma resposta deu mais fornecedores que os dois que o registro guarda, e algum pode não ter sido"
+                            " pedido"] if record.get("providers_past") else [])
+                        + (["uma tentativa não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"]
+                           if record.get("cost_unnamed_provider") else [])
+                        + (["uma resposta foi atendida por outro modelo que não o pedido, ou não diz qual, cujos preços a"
+                            " execução não leu"] if record.get("cost_other_model") else []))
+                       + "; pelos preços do modelo e dos fornecedores pedidos, "
+                       if unbounded else "no máximo ") + dollars_up(record["cost_exact"])
+             # a cost with no known maximum is never also said to be known whole (#5748 A1 of Gemini 4 Neon)
+             + ("" if record["cost_known"] and unbounded else "; todos os custos conhecidos" if record["cost_known"]
+                else "; com custo desconhecido, contado pelo maior entre o máximo que a chamada podia custar e o custo que a"
+                     " resposta disse")
              + ("; passou do teto de custo" if record["past_cap"] else "")),
             ("Tentativas que custaram mais que o máximo da própria chamada",   # in the annex, never past one comment (#5728 A11)
              f"{len(record['over_bound'])}, inteiras no anexo abaixo, com o identificador, o custo, se ele é conhecido, e o máximo"
@@ -4608,21 +4632,225 @@ def reviewer_name(model, listing):
 
 def served_reasons(model, attempts):
     """Why a run asked of model does not count, read from the model that served each attempt (attempts, as call_model
-    records them; #5735 A3 of GPT-6.1 Terra): an attempt another model served, and a reply read whole that does not say
-    which model served it. A reply whose events name two models fails as it is read (meta), and its attempt keeps that
+    records them; #5735 A3 of GPT-6.1 Terra): an attempt another model served, and a reply read whole, or an attempt
+    that failed after it may have reached the model, as every failure may (reached, attempt_of: a cut stream, a refusal,
+    a call past its end, a dropped connection; #5748 A1 of GPT-6.1 Terra, in its review and its conferences), that does
+    not say which model served it. A reply whose events name two models fails as it is read (meta), and its attempt keeps that
     it did (two_models), a reason in itself, and the second model (served_also), so the other is a reason whichever came
     first, also when a later attempt is served by the model asked for (#5736 A1 of GPT-6.1 Terra). A model longer than
     MAX_META_CHARS was kept cut (meta), so it is another model whatever the model asked for (#5736 A10)."""
     other = list(dict.fromkeys(m for a in attempts for m in (a.get("served"), a.get("served_also"))
                                if m and (m != model or len(m) > MAX_META_CHARS)))
-    unnamed = sum(1 for a in attempts if a.get("outcome") in ("reply", "empty") and not a.get("served"))
+    unnamed = sum(1 for a in attempts if (a.get("outcome") in ("reply", "empty") or a.get("reached")) and not a.get("served"))
     two = sum(1 for a in attempts if a.get("two_models") or a.get("served_also"))   # a reply that named two models is a reason in itself (#5736 A1)
     reasons = ["atendida por outro modelo que não o pedido: " + ", ".join(other)] if other else []
     if two == 1: reasons.append("1 resposta deu dois modelos diferentes")
     if two > 1: reasons.append(f"{two} respostas deram dois modelos diferentes")
-    if unnamed == 1: reasons.append("1 resposta lida não diz o modelo que a atendeu")
-    if unnamed > 1: reasons.append(f"{unnamed} respostas lidas não dizem o modelo que as atendeu")
+    if unnamed == 1: reasons.append("1 tentativa não diz o modelo que a atendeu")
+    if unnamed > 1: reasons.append(f"{unnamed} tentativas não dizem o modelo que as atendeu")
     return reasons
+
+
+def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, by, work, *, state,
+                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
+    """One complete review by API, only reading the code (RA (c)), from the commits to the comments for the PR, which
+    it gives and does not publish: the record of the run (run_record) and its comments (record_comments), in order.
+    repo is the repository, pr the PR, head and base full IDs; model the model's name, provider the providers that may
+    serve it (a dict: order, allow_fallbacks false and, optionally, data_collection, as call_most asks), effort and
+    max_tokens each call's, budget and max_turns the run's caps; by names the publisher, as record_comments writes it,
+    and the reviewer is named by the model (reviewer_name), which must be one RA (b) names and the one the price listing
+    names so (#5735 A3 and A5); work is an existing folder for the copies, named from the root and without '..' (#5735 A4 of Gemini 4 Neon). The request (full_request) and the limit notice (limit_notice)
+    are read from docs, this program's own checkout, never from the PR's copies, and only when each is the text RA (c)
+    holds, by its SHA-256 (held_text; #5735 A2); the rounds of reading are the turn cap less one.
+
+    state, which every caller gives (#5735 A1), is an empty dict that gets what makes the run's record and comments
+    (recorded) and the path of the copies' folder, a new name under work with 128 random bits: a name already taken is
+    refused and never named. The name is in state, as maybe_copy, before the folder is made (#5735 A8 of Gemini 4 Neon),
+    so whenever the folder exists, state names it, and as copy once os.mkdir returned (only for its owner, whatever the
+    umask, set inside the cleanup that removes the folder, so its failure never leaves it; #5740 N11 of GPT-6.1 Terra,
+    N4 of Gemini 4 Neon), which proves the folder is this call's; maybe_copy is then taken out, and copy, when state has
+    it, is the one that holds. A name taken as os.mkdir runs is refused, and state stops naming it. An interruption as the folder is
+    made leaves maybe_copy: a folder whose owner cannot be proved, which review_full never removes and whoever calls must
+    never remove either (#5740 A2 and N9 of GPT-6.1 Terra). An interruption that comes after the run's point of check and before review_full gives the
+    record and the comments (in its last steps, or while it removes the copies or makes the record) leaves the run
+    there, for whoever calls to record it with recorded; and one that comes after the folder was made and before
+    review_full removes it leaves the folder, for whoever calls to remove it if it is still there, by state's copy
+    (#5735 A1 of GPT-6.1 Terra).
+
+    Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
+    prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
+    head and the base are written (make_trees) in a new folder under work, which is removed (remove_copy) when the run
+    ends, however it ends, save in the three cases said above: a failure to remove it, an interruption that leaves it
+    for whoever calls to remove, and an interruption as it is made, which leaves it with no owner proved (#5745 N3 of
+    GPT-6.1 Terra). The run (run_turns) calls the API at api_url (call_model), with proxies (None: the environment's).
+    A run that run_turns leaves by an error after its point of check was made is recorded all the same, with what it
+    kept (error_result), and its record and comments are given with the error: a run that sent a call is never left
+    out of what is published, whatever ended it. An interruption (an error that is not an Exception) is recorded the
+    same way and given as the error, for whoever calls to raise it again once the record and the comments are kept. An error before the run's point of check was
+    made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
+    argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
+    a count of tokens, budget and max_turns the caps RunCheck takes, max_turns above one, the model a reviewer RA
+    (b) names, by as record_comments writes it, work an existing folder named from the root and without "..", and the texts the ones RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a
+    run that already cost. The copy's removal failing, or interrupted, after the run's point of check was made does
+    not lose the run: it is given as left, and the record and comments are made all the same (#5734 A2).
+
+    Returns (record, comments, error, left): error is None when run_turns returned, or the error it raised; left is
+    None when the copy was removed, or the error its removal raised."""
+    # every argument the run reads is checked before anything is sent, so a wrong one never stops a run that already
+    # cost (#5734 A3, A7 and A8; #5735 A2 to A4): the providers as call_most asks for them, the effort the reviewers
+    # were measured at (RA (b)), each call's max_tokens, the caps as RunCheck asks for them, the turn cap above one so
+    # that the request has a round of reading, the model, the publisher's name, the copies' folder and the texts, all
+    # before the listing is read (#5740 of Gemini 4 Neon)
+    need(type(provider) is dict and set(provider) - {"data_collection"} == {"order", "allow_fallbacks"}
+         and provider["allow_fallbacks"] is False and type(provider["order"]) is list and provider["order"]
+         and all(type(p) is str for p in provider["order"]) and provider.get("data_collection", "deny") in ("deny", "allow"),
+         "provider gives the order of providers, with no fallback, as call_most asks")
+    need(effort == "high", "the effort is high, the one the reviewers were measured at (RA (b))")
+    need(type(max_tokens) is int and max_tokens > 0, "max_tokens is a count of tokens")
+    need(type(budget) in (int, float) and math.isfinite(budget) and budget > 0, "budget is a number of dollars above zero")
+    need(type(max_turns) is int and max_turns > 1, "max_turns is a number of turns above one: the rounds of reading are one less")
+    need(model in REVIEWERS, "the model is a reviewer RA (b) names")   # again with its listing, by reviewer_name
+    need_plain("by", by)
+    # named from the root and without "..", as make_trees asks of the copies' folder, so it is refused before the listing
+    # is read and state's copy names the same folder wherever the caller is when it reads it (#5740 of Gemini 4 Neon)
+    need(type(work) is str and os.path.isabs(work) and ".." not in work.split(os.sep) and os.path.isdir(work),
+         "work is an existing folder, named from the root and without '..'")
+    need(type(state) is dict and not state, "state is an empty dict")
+    template = held_text(docs, FULL_REQUEST_DOC)
+    notice = limit_notice(held_text(docs, NOTICES_DOC), False)
+    ending = []
+    listing = fetch_listing(model, proxies=proxies, url=listing_url, ending_failures=ending)
+    if ending: raise SystemExit("the listing's child may still run: " + "; ".join(map(str, ending)))
+    who = reviewer_name(model, listing)
+    cheapest, dearest = prices_of(listing, provider["order"])
+    first = full_request(template, pr, head, base, max_turns - 1, None, make_diff(repo, base, head))
+    root = os.path.join(work, "api-review-" + secrets.token_hex(16))
+    # a name already taken is never named in state, so the caller's cleanup by state's copy never reaches a folder that
+    # is not this call's (#5740 A2 of GPT-6.1 Terra); mkdir refuses one taken after this look, as below
+    if os.path.lexists(root): raise FileExistsError(f"the copies' folder is taken: {root!r}")
+    messages, attempts, kept, error = [], [], {}, None
+    names = set(cheapest)   # the names the listing gives the providers the run lets serve the model
+    # the name is put in state as maybe_copy before the folder may exist, so state names it whenever it exists (#5735 A8
+    # of Gemini 4 Neon), and as copy only once os.mkdir returned, which proves the folder is this call's: an interruption
+    # in between leaves maybe_copy, a folder whose owner cannot be proved, which nothing here removes and whoever calls
+    # must never remove either, but which state never loses (#5740 A2 and N9 of GPT-6.1 Terra)
+    state.update(maybe_copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by,
+                 who=who, providers=sorted(names))
+    try: os.mkdir(root, 0o700)
+    except FileExistsError:
+        del state["maybe_copy"]   # not this call's folder: never named, never removed
+        raise
+    state["copy"] = root
+    try:
+        # inside the try whose finally removes the folder, so a failure or an interruption here never leaves it
+        # (#5740 N11 of GPT-6.1 Terra, N4 of Gemini 4 Neon)
+        del state["maybe_copy"]
+        os.chmod(root, 0o700)   # whatever the umask, the folder is its owner's to write in (#5740 A3 of GPT-6.1 Terra)
+        make_trees(repo, head, base, root)
+        def call(next_body, attempts_, price):
+            # a reply that a provider the run did not ask for served, or another model, or that does not say which
+            # provider or model served it, is not bounded by the prices the run checks its cost against (#5745 A1 and
+            # A2 of GPT-6.1 Terra): the run stops before the next attempt is sent, the first of a call or one tried again, and
+            # before the wait for one tried again, and does not count (recorded); a reply call_model gives is given to
+            # run_turns, which keeps it, so what the reviewer wrote in it is in the record and the comments (#5740 A1 of
+            # GPT-6.1 Terra, N8 of GPT-6.1 Terra and N1 and N2 of Gemini 4 Neon), and an empty one, which call_model would
+            # try again, stays only as its attempt in the record (#5745 N2 of GPT-6.1 Terra)
+            def body(sent):
+                outside(names, model, sent)
+                return next_body(sent)
+            def wait(seconds):
+                outside(names, model, attempts_)
+                time.sleep(seconds)
+            return call_model(body, attempts_, price, sleep=wait, url=api_url, proxies=proxies)
+        try:
+            state["result"] = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns,
+                                        dearest, cheapest, notice, messages, attempts, call=call, kept=kept)
+        except BaseException as e:
+            if "run" not in kept: raise
+            error = state["error"] = e
+    finally:
+        left = None
+        try: remove_copy(root)
+        except BaseException as e:
+            if "run" not in kept: raise
+            left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)
+    return (*recorded(state), error, left)
+
+
+def outside_providers(names, attempts):
+    """The providers that served an attempt (attempts, as call_model records them), the one its reply named first and the
+    second, when it named two (provider_also), that are not among names, the providers the run lets serve the model, by
+    the names its listing gives them (prices_of), in order, once each."""
+    return list(dict.fromkeys(p for a in attempts for p in (a.get("provider"), a.get("provider_also"))
+                              if p is not None and p not in names))
+
+
+def unnamed_providers(attempts):
+    """How many attempts read a reply whole (a reply or an empty one), or failed after they may have reached the model
+    (reached, as served_reasons reads them), that do not say which provider served them: it may be one the run did not
+    ask for, at prices the run did not read (#5745 A2, #5748 A1 of GPT-6.1 Terra)."""
+    return sum(1 for a in attempts if (a.get("outcome") in ("reply", "empty") or a.get("reached")) and not a.get("provider"))
+
+
+def outside(names, model, attempts):
+    """Stops the run (RuntimeError), before its next attempt is sent, once an attempt was served by a provider the run
+    did not ask for (outside_providers), or by more providers than its attempt keeps (providers_past), one of which the
+    run cannot see and so cannot say it asked for, or read a reply whole, or failed after it may have reached the model
+    (reached), that does not say which provider served it (unnamed_providers), or once a reply was served by another model than
+    model, the one asked for, or does not say which (served_reasons): the cost the run checks is bounded by the prices of its own providers for its own model
+    alone (#5740 A1, #5745 A1 and A2, #5748 A1 of GPT-6.1 Terra)."""
+    other = outside_providers(names, attempts)
+    if other: raise RuntimeError("a reply was served by a provider the run did not ask for, whose cost the run's prices do"
+                                 " not bound: " + ", ".join(repr(p[:MODEL_NAME_CUT]) for p in other))
+    if any(a.get("providers_past") for a in attempts):
+        raise RuntimeError("a reply named more providers than its attempt keeps, one of which the run cannot say it asked for")
+    if unnamed_providers(attempts):
+        raise RuntimeError("a reply does not say which provider served it, so the run cannot say it asked for it")
+    if served_reasons(model, attempts):
+        raise RuntimeError("a reply was served by another model than the one asked for, or does not say which, whose cost"
+                           " the run's prices do not bound")
+
+
+def provider_reasons(names, attempts):
+    """Why a run does not count, from the provider that served each attempt: one served by a provider the run did not
+    ask for (outside_providers), whose cost the run's prices do not bound, and a reply that named more providers than
+    its attempt keeps (providers_past), one of which may be such a provider (#5740 A1 of GPT-6.1 Terra)."""
+    other = outside_providers(names, attempts)
+    past = sum(1 for a in attempts if a.get("providers_past"))
+    unnamed = unnamed_providers(attempts)   # #5745 A2 of GPT-6.1 Terra
+    reasons = ["atendida por um fornecedor que a execução não pediu, cujo custo os preços pedidos não limitam: " + ", ".join(other)] if other else []
+    if past == 1: reasons.append("1 resposta deu mais fornecedores que os dois que o registro guarda, e algum pode não ter sido pedido")
+    if past > 1: reasons.append(f"{past} respostas deram mais fornecedores que os dois que o registro guarda, e algum pode não ter sido pedido")
+    if unnamed == 1: reasons.append("1 tentativa não diz o fornecedor que a atendeu, e ele pode não ter sido pedido")
+    if unnamed > 1: reasons.append(f"{unnamed} tentativas não dizem o fornecedor que as atendeu, e algum pode não ter sido pedido")
+    return reasons
+
+
+def recorded(state):
+    """The record and the comments of the run review_full keeps in state (a dict review_full filled), once its point of
+    check was made: from the result run_turns gave, or else from what it kept, with the error that ended it (state's
+    error, or, when the run ended by an interruption that left review_full before that was kept, an interruption), by
+    error_result. review_full makes them so, and whoever calls makes them so when an interruption left review_full
+    before it gave them (#5735 A1). The reviewer is the one review_full named by its listing (reviewer_name). A run that
+    a model other than the one asked for served, or with a reply read whole, or an attempt that failed after it may
+    have reached the model (reached), that does not say which model served it, does not count: the record says so among the reasons (not_counted, by served_reasons), and the comments with it
+    (#5735 A3)."""
+    need(type(state) is dict and type(state.get("kept")) is dict and "run" in state["kept"], "the run's point of check was made")
+    result = state.get("result") or error_result(state["kept"], state.get("error") or KeyboardInterrupt())
+    record = run_record(result, state["messages"], state["attempts"], *state["of"], False)
+    # a reply that another model served, or that does not say which served it, is never published as the review of the
+    # model asked for (#5735 A3)
+    record["not_counted"].extend(served_reasons(record["model"], state["attempts"]))
+    # nor one that a provider the run did not ask for served, whose cost the run's prices do not bound (#5740 A1)
+    record["not_counted"].extend(provider_reasons(state["providers"], state["attempts"]))
+    # and its cost is then shown with no maximum: the prices the run read do not bound it (#5740 A1 of GPT-6.1 Terra)
+    other = outside_providers(state["providers"], state["attempts"])
+    if other: record["cost_unbounded"] = other
+    # so is it when a reply does not say which provider served it, or another model served one, or one does not say
+    # which, since the prices the run read are its own providers' for its own model (#5745 A1 and A2 of GPT-6.1 Terra)
+    if unnamed_providers(state["attempts"]): record["cost_unnamed_provider"] = True
+    if served_reasons(record["model"], state["attempts"]): record["cost_other_model"] = True
+    return record, record_comments(record, result["answer"], state["who"], state["by"], FULL_REQUEST_DOC)
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

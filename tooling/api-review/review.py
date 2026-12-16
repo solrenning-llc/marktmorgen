@@ -4328,9 +4328,14 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
                         (["uma resposta foi atendida por um fornecedor que a execução não pediu, cujos preços ela não leu ("
                           + ", ".join(cell(p) for p in record["cost_unbounded"]) + ")"] if record.get("cost_unbounded") else [])
                         + (["uma resposta deu mais fornecedores que os dois que o registro guarda, e algum pode não ter sido"
-                            " pedido"] if record.get("providers_past") else []))
-                       + "; pelos preços dos fornecedores pedidos, "
-                       if record.get("cost_unbounded") or record.get("providers_past") else "no máximo ") + dollars_up(record["cost_exact"])
+                            " pedido"] if record.get("providers_past") else [])
+                        + (["uma resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"]
+                           if record.get("cost_unnamed_provider") else [])
+                        + (["uma resposta foi atendida por outro modelo que não o pedido, ou não diz qual, cujos preços a"
+                            " execução não leu"] if record.get("cost_other_model") else []))
+                       + "; pelos preços do modelo e dos fornecedores pedidos, "
+                       if any(record.get(k) for k in ("cost_unbounded", "providers_past", "cost_unnamed_provider", "cost_other_model"))
+                       else "no máximo ") + dollars_up(record["cost_exact"])
              + ("; todos os custos conhecidos" if record["cost_known"] else "; com custo desconhecido, contado pelo maior entre o máximo que a"
                                                                 " chamada podia custar e o custo que a resposta disse")
              + ("; passou do teto de custo" if record["past_cap"] else "")),
@@ -4727,16 +4732,17 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
         os.chmod(root, 0o700)   # whatever the umask, the folder is its owner's to write in (#5740 A3 of GPT-6.1 Terra)
         make_trees(repo, head, base, root)
         def call(next_body, attempts_, price):
-            # a reply that a provider the run did not ask for served is not bounded by the prices the run checks its
-            # cost against: the run stops before the next attempt is sent, the first of a call or one tried again, and
+            # a reply that a provider the run did not ask for served, or another model, or that does not say which
+            # provider or model served it, is not bounded by the prices the run checks its cost against (#5745 A1 and
+            # A2 of GPT-6.1 Terra): the run stops before the next attempt is sent, the first of a call or one tried again, and
             # before the wait for one tried again, and does not count (recorded); the reply itself is given to
             # run_turns, which keeps it, so what the reviewer wrote in it is in the record and the comments (#5740 A1 of
             # GPT-6.1 Terra, N8 of GPT-6.1 Terra and N1 and N2 of Gemini 4 Neon)
             def body(sent):
-                outside(names, sent)
+                outside(names, model, sent)
                 return next_body(sent)
             def wait(seconds):
-                outside(names, attempts_)
+                outside(names, model, attempts_)
                 time.sleep(seconds)
             return call_model(body, attempts_, price, sleep=wait, url=api_url, proxies=proxies)
         try:
@@ -4762,16 +4768,29 @@ def outside_providers(names, attempts):
                               if p is not None and p not in names))
 
 
-def outside(names, attempts):
+def unnamed_providers(attempts):
+    """How many attempts read a reply whole (a reply or an empty one, as served_reasons reads them) that does not say
+    which provider served it: it may be one the run did not ask for (#5745 A2 of GPT-6.1 Terra)."""
+    return sum(1 for a in attempts if a.get("outcome") in ("reply", "empty") and not a.get("provider"))
+
+
+def outside(names, model, attempts):
     """Stops the run (RuntimeError), before its next attempt is sent, once an attempt was served by a provider the run
     did not ask for (outside_providers), or by more providers than its attempt keeps (providers_past), one of which the
-    run cannot see and so cannot say it asked for: the cost the run checks is bounded by the prices of its own providers
-    alone (#5740 A1 of GPT-6.1 Terra)."""
+    run cannot see and so cannot say it asked for, or read a reply whole that does not say which provider served it
+    (unnamed_providers), or once a reply was served by another model than model, the one asked for, or does not say
+    which (served_reasons): the cost the run checks is bounded by the prices of its own providers for its own model
+    alone (#5740 A1, #5745 A1 and A2 of GPT-6.1 Terra)."""
     other = outside_providers(names, attempts)
     if other: raise RuntimeError("a reply was served by a provider the run did not ask for, whose cost the run's prices do"
                                  " not bound: " + ", ".join(repr(p[:MODEL_NAME_CUT]) for p in other))
     if any(a.get("providers_past") for a in attempts):
         raise RuntimeError("a reply named more providers than its attempt keeps, one of which the run cannot say it asked for")
+    if unnamed_providers(attempts):
+        raise RuntimeError("a reply does not say which provider served it, so the run cannot say it asked for it")
+    if served_reasons(model, attempts):
+        raise RuntimeError("a reply was served by another model than the one asked for, or does not say which, whose cost"
+                           " the run's prices do not bound")
 
 
 def provider_reasons(names, attempts):
@@ -4780,9 +4799,12 @@ def provider_reasons(names, attempts):
     its attempt keeps (providers_past), one of which may be such a provider (#5740 A1 of GPT-6.1 Terra)."""
     other = outside_providers(names, attempts)
     past = sum(1 for a in attempts if a.get("providers_past"))
+    unnamed = unnamed_providers(attempts)   # #5745 A2 of GPT-6.1 Terra
     reasons = ["atendida por um fornecedor que a execução não pediu, cujo custo os preços pedidos não limitam: " + ", ".join(other)] if other else []
     if past == 1: reasons.append("1 resposta deu mais fornecedores que os dois que o registro guarda, e algum pode não ter sido pedido")
     if past > 1: reasons.append(f"{past} respostas deram mais fornecedores que os dois que o registro guarda, e algum pode não ter sido pedido")
+    if unnamed == 1: reasons.append("1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido")
+    if unnamed > 1: reasons.append(f"{unnamed} respostas lidas não dizem o fornecedor que as atendeu, e algum pode não ter sido pedido")
     return reasons
 
 
@@ -4806,6 +4828,10 @@ def recorded(state):
     # and its cost is then shown with no maximum: the prices the run read do not bound it (#5740 A1 of GPT-6.1 Terra)
     other = outside_providers(state["providers"], state["attempts"])
     if other: record["cost_unbounded"] = other
+    # so is it when a reply does not say which provider served it, or another model served one, or one does not say
+    # which, since the prices the run read are its own providers' for its own model (#5745 A1 and A2 of GPT-6.1 Terra)
+    if unnamed_providers(state["attempts"]): record["cost_unnamed_provider"] = True
+    if served_reasons(record["model"], state["attempts"]): record["cost_other_model"] = True
     return record, record_comments(record, result["answer"], state["who"], state["by"], FULL_REQUEST_DOC)
 
 

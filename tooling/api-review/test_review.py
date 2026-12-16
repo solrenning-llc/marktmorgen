@@ -1807,7 +1807,8 @@ def parse(reply):
 def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None, served="m-served", provider="P"):
     """A streamed reply in pieces, as the API sends it: the reasoning split in two (as a block and as text), the text
     split in two, each call's arguments split in two, then how it finished and the usage. Each event of the text and of
-    the calls names the model that served it (served), so a reply of calls alone says it too."""
+    the calls names the model that served it (served) and the provider (provider), as OpenRouter's events do, so a
+    reply of calls alone says them too (#5745 A2)."""
     out = [b": OPENROUTER PROCESSING\n\n"]
     if reasoning:
         for part in (reasoning[:3], reasoning[3:]):
@@ -1817,8 +1818,8 @@ def sse(text="", calls=(), cost=0.01, finish="stop", gen="gen-1", reasoning=None
         if part: out.append(ev(id=gen, model=served, provider=provider, choices=[{"delta": {"content": part}}]))
     for i, (name, args) in enumerate(calls):
         a = json.dumps(args); k = len(a) // 2
-        out.append(ev(id=gen, model=served, choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": name, "arguments": a[:k]}}]}}]))
-        out.append(ev(id=gen, model=served, choices=[{"delta": {"tool_calls": [{"index": i, "function": {"arguments": a[k:]}}]}}]))
+        out.append(ev(id=gen, model=served, provider=provider, choices=[{"delta": {"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": name, "arguments": a[:k]}}]}}]))
+        out.append(ev(id=gen, model=served, provider=provider, choices=[{"delta": {"tool_calls": [{"index": i, "function": {"arguments": a[k:]}}]}}]))
     out.append(ev(id=gen, choices=[{"delta": {}, "finish_reason": finish}], usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": cost}))
     out.append(DONE)
     return out
@@ -8124,6 +8125,46 @@ check("provider_reasons counts the replies that named more providers than their 
       review.provider_reasons(["p"], [{"provider": "p", "provider_also": "p2", "providers_past": True}] * 2),
       ["atendida por um fornecedor que a execução não pediu, cujo custo os preços pedidos não limitam: p2",
        "2 respostas deram mais fornecedores que os dois que o registro guarda, e algum pode não ter sido pedido"])
+# #5745 A1 and A2 of GPT-6.1 Terra: another model, and a reply that does not say its provider
+def unnamed_events(served):
+    """A reply that reads one tool call (CLI_READ) with a text beside it, whose events name the model served and never a
+    provider."""
+    a = json.dumps(CLI_READ[1])
+    return sse_ok(b"".join([ev(id="gen-u", model=served, choices=[{"delta": {"content": "Lendo."}}]),
+                            ev(id="gen-u", model=served, choices=[{"delta": {"tool_calls": [{"index": 0, "id": "c0", "function": {"name": CLI_READ[0], "arguments": a}}]}}]),
+                            ev(id="gen-u", choices=[{"delta": {}, "finish_reason": "tool_calls"}],
+                               usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.001}), DONE]))
+review.time.sleep = sleep_seen
+try:
+    bound_runs = [cli_run([cli_reply("Lendo.", calls=[CLI_READ], served="openai/gpt-6.1-terra-max"), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
+                  cli_run([unnamed_events(TERRA), cli_reply(FULL_DONE), cli_reply(FULL_DONE)])]
+finally: review.time.sleep = real_sleep
+bound_seen = []
+for out, bodies, left in bound_runs:
+    rec, comments, err, _ = out if isinstance(out, tuple) else ({}, [], out, None)
+    bound_seen.append((type(err).__name__, str(err), len(bodies), rec.get("ended"), rec.get("not_counted", [])[-1:],
+                       rec.get("cost_other_model"), rec.get("cost_unnamed_provider"),
+                       [row.split("; pelos")[0] for row in past_comments_cost(comments)],
+                       any("Lendo." in c for c in comments), left))
+check("a run whose reply another model served, or whose reply read whole does not say which provider served it, stops"
+      " before another call and before the wait, does not count, with why among the reasons, and its cost is shown with"
+      " no maximum, since the prices the run read are its own providers' for its own model; what the reviewer wrote"
+      " beside the call is kept (#5745 A1 and A2 of GPT-6.1 Terra)",
+      (bound_seen, slept),
+      ([("RuntimeError", "a reply was served by another model than the one asked for, or does not say which, whose cost"
+         " the run's prices do not bound", 1, "stopped", ["atendida por outro modelo que não o pedido: openai/gpt-6.1-terra-max"],
+         True, None, ["| Custo | sem máximo conhecido: uma resposta foi atendida por outro modelo que não o pedido, ou não diz"
+                      " qual, cujos preços a execução não leu"], True, []),
+        ("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1, "stopped",
+         ["1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], None, True,
+         ["| Custo | sem máximo conhecido: uma resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido"
+          " pedido"], True, [])], []))
+check("provider_reasons counts the replies read whole that do not say which provider served them, in the plural when"
+      " more than one did, and not an attempt that read no reply (#5745 A2)",
+      (review.provider_reasons(["p"], [{"outcome": "reply", "provider": None}, {"outcome": "empty"}, {"outcome": "HTTP 500", "provider": None}]),
+       review.provider_reasons(["p"], [{"outcome": "reply", "provider": None}]), review.unnamed_providers([{"outcome": "HTTP 500"}])),
+      (["2 respostas lidas não dizem o fornecedor que as atendeu, e algum pode não ter sido pedido"],
+       ["1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], 0))
 real_chmod = os.chmod
 def chmod_failing(error):
     """os.chmod that raises error the first time it is called for the copies' folder of review_full (the chmod that

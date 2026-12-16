@@ -4315,6 +4315,43 @@ def tiered(first):
     return review.known_cost(r, TIERED)
 check("an earlier usage is priced at every tier its own input tokens may fall in, not only the tiers of the last usage",
       [tiered(split(1500, 3, 1)), tiered(split(3000, 3, 1)), tiered({"completion_tokens": 3})], [0.0011, None, 0.0011])
+def part_said(**details):
+    """An earlier usage that gives only part of the split of its input: prompt_tokens, when given as prompt, and the
+    cached and written counts given."""
+    prompt = details.pop("prompt", None)
+    return {**({"prompt_tokens": prompt} if prompt is not None else {}), "prompt_tokens_details": details}
+check("an earlier usage that says the cached tokens and not the written ones prices the rest of its input at the cheaper"
+      " of an input and a written token, never at the cached price; one that says the written tokens and not the cached"
+      " ones prices the rest at the cheaper of an input and a cached token, never at the written price; the part it says"
+      " is priced at its own price (#5724, the PREEXISTENTE of GPT-6.1 Terra in #5723)",
+      [floor_events(part_said(prompt=10000, cached_tokens=0), split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
+       floor_events(part_said(prompt=10000, cached_tokens=0), split(1000, 3, 1, 0.0011), PROBE_PRICE)[0],
+       floor_events(part_said(prompt=10000, cached_tokens=10000), split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
+       floor_events(part_said(prompt=10000, cache_write_tokens=0), split(1000, 3, 1, 0.00011), dict(PROBE_PRICE, written=1e-6))[0],
+       floor_events(part_said(prompt=10000, cache_write_tokens=10000), split(1000, 3, 1, 0.00011), dict(PROBE_PRICE, written=1e-6))[0],
+       floor_events(part_said(prompt=10000, cache_write_tokens=0), split(1000, 3, 1, 0.00005, cached=1000), dict(PROBE_PRICE, written=1e-9))[0]],
+      [None, 0.0011, 0.00011, 0.00011, None, None])
+check("an earlier usage that says its cached and written tokens and not its input total prices each at its own price,"
+      " never as nothing (#5724, the fourth finding of Gemini 4 Neon in #5723)",
+      [floor_events(part_said(cached_tokens=100000, cache_write_tokens=100000), split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
+       floor_events(part_said(cached_tokens=100000, cache_write_tokens=100000), split(1000, 3, 1, 0.02), PROBE_PRICE)[0],
+       floor_events(part_said(cached_tokens=100000), split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
+       floor_events(part_said(cache_write_tokens=100000), split(1000, 3, 1, 0.00011), PROBE_PRICE)[0]],
+      [None, 0.02, None, None])
+TIERED_OUT = review.ProviderPrices({"P": ((None, PROBE_PRICE), (2000, dict(PROBE_PRICE, output=1e-4)))})
+def tiered_out(first, cost):
+    """known_cost at TIERED_OUT of a reply served by P whose earlier usage is first and whose last says 1000 input
+    tokens, all read from the cache, and 50 output tokens, with cost."""
+    events = [{"id": "g", "provider": "P", "usage": first, "choices": [{"delta": {"content": "review"}}]},
+              {"id": "g", "usage": split(1000, 50, 0, cost, cached=1000), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
+    r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n").encode()))
+    return review.known_cost(r, TIERED_OUT)
+check("every usage of a reply, the last one too, is priced at every tier that may have billed it, from the largest input"
+      " count any usage said: an earlier usage past a tier's number puts the last usage's output at that tier (#5725, the"
+      " third finding of Gemini 4 Neon in #5723)",
+      [tiered_out({"prompt_tokens": 3000}, 0.0005), tiered_out({"prompt_tokens": 3000}, 0.006), tiered_out({"completion_tokens": 3}, 0.0005),
+       tiered_out({"prompt_tokens": 1500}, 0.0005)],
+      [None, 0.006, 0.0005, 0.0005])
 def body_for(notice, tools):
     """A run's request, a dict: the request, the limit notice after it when notice, and one tool when tools."""
     return {"model": "m", "stream": True, "max_tokens": 100, "provider": KEPT,

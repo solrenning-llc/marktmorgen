@@ -2885,10 +2885,12 @@ def least_floor(counts, price):
     prices (priced_floor's): each part whose split it gives priced at its own price, and each part whose split it leaves
     open (a count it does not say, or counts that contradict one another) priced at the cheapest price that part could
     have been billed at: the input tokens at the cheapest of an input, a cached and a written token, the output tokens at
-    the cheaper of an output and a reasoning token. A count it does not say adds nothing, and a usage that does not say
-    its input total adds nothing for its input, the cached and written tokens it says included (#5724, a defect older
-    than #5722, A1 of GPT-6.1 Terra in #5726). So this is never above what any bill consistent with that usage could
-    be (#5722). None when a count is not a whole number from 0 to
+    the cheaper of an output and a reasoning token. A count it does not say adds nothing of its own, but what the others
+    say of it does: the cached tokens a usage says are priced as cached and the written ones as written, also when it
+    does not say its input total, and when it says the total and only one of the two, the rest of the total at the
+    cheaper of the two prices it could still have been billed at, never at the price of the part it says (#5724, a
+    defect older than #5722: the PREEXISTENTE of GPT-6.1 Terra and the fourth finding of Gemini 4 Neon in #5723). So
+    this is never above what any bill consistent with that usage could be (#5722). None when a count is not a whole number from 0 to
     USAGE_COUNT_MOST, which said_counts never keeps (#5723, N2 of Gemini 4 Neon in its conference: a count too large for
     a float in a part other than the input total was priced as zero), and when the floor is past the largest float,
     whether it reaches it as a float or as a whole number a float cannot hold (#5723, N28 of GPT-6.1 Terra in its
@@ -2899,9 +2901,15 @@ def least_floor(counts, price):
     cheapest_in = min(price["input"], price["cached"], price.get("written", price["input"]))
     cheapest_out = min(price["output"], price.get("reasoning", price["output"]))
     try:
-        if prompt is None: total = 0.0
+        written_price = price.get("written", price["input"])
+        if prompt is None: total = (cached or 0) * price["cached"] + (written or 0) * written_price + 0.0
         elif cached is not None and written is not None and cached + written <= prompt:
-            total = (prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
+            total = (prompt - cached - written) * price["input"] + written * written_price + cached * price["cached"]
+        # one part said, the other not: the rest is input or the part not said, never the part said (#5724)
+        elif cached is not None and written is None and cached <= prompt:
+            total = cached * price["cached"] + (prompt - cached) * min(price["input"], written_price)
+        elif written is not None and cached is None and written <= prompt:
+            total = written * written_price + (prompt - written) * min(price["input"], price["cached"])
         else: total = prompt * cheapest_in
         if out is not None and reasoning is not None and reasoning <= out:
             total += (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"])
@@ -2944,7 +2952,12 @@ def known_cost(r, price):
         # an unknown cost, as one whose provider the listing does not give (#5748 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon)
         if price.model is not None and r.get("served") != price.model: return None
         tiers = price.get(r.get("provider")) if isinstance(r.get("provider"), str) else None
-        sets = tiers_for(tiers, usage.get("prompt_tokens")) if tiers is not None else None
+        # the tiers that may have billed the reply are those of the largest input count any of its usages said, and every
+        # usage is priced at them, the last one too: a provider bills a call once, at the tier of its input, which an
+        # earlier usage may say is larger than the last one does (#5725, the third finding of Gemini 4 Neon in #5723)
+        top = usage.get("prompt_tokens")
+        if whole_count(top): top = max([top] + [c[0] for c in r.get("usages") or () if c[0] is not None])
+        sets = tiers_for(tiers, top) if tiers is not None else None
     else: sets = None if price is None else [price]
     if cost is None or not sets: return None
     floors = [priced_floor(usage, p) for p in sets]
@@ -2963,12 +2976,10 @@ def known_cost(r, price):
     # every usage the reply said, earlier ones too, bounds what it paid: a cost below the least that any of them could
     # have cost (least_floor), at every set of prices that may have billed it, is unknown (#5722); so is the cost of a
     # reply with more usages than are kept, or with a count that is not a whole number from 0 to USAGE_COUNT_MOST
-    # (#5723). A usage that does not say its input total is priced at the tiers of the last usage, and adds nothing for
-    # its input (#5724, #5725: defects older than #5722, A1 of GPT-6.1 Terra in #5726)
+    # (#5723). Each is priced at every tier that may have billed the reply, from the largest input count any usage said (#5725)
     if most.get("more") or most.get("odd"): return None
     for counts in r.get("usages") or ():
-        those = (tiers_for(tiers, counts[0]) if counts[0] is not None else sets) if isinstance(price, ProviderPrices) else sets
-        for p in those or sets:
+        for p in sets:
             least = least_floor(counts, p)
             if least is None: return None
             floor = max(floor, least)

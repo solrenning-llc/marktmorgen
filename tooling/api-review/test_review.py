@@ -4283,6 +4283,13 @@ check("a reply whose earlier usage's least floor is past the largest float, at i
        got_or_raised(lambda: floor_events({"prompt_tokens": 2}, split(1, 1, 0, 1.7e308, cached=1), dict(HUGE_IN, request=0))[0]),
        got_or_raised(lambda: floor_events({"id": "x"}, split(1, 1, 0, 1.7e308, cached=1), dict(HUGE_IN, request=0))[0])],
       [None, 1.7e308, None, 1.7e308])
+check("the least a reply's own tokens could have cost (priced_floor) past the largest float, at prices given as whole"
+      " numbers with a request price of 0, is None, so the reply's cost is unknown, never an OverflowError (#5727, the"
+      " PREEXISTENTE of Gemini 4 Neon in #5726); prices given as whole numbers within a float keep their floor",
+      got_or_raised(lambda: [review.priced_floor(split(2, 1, 0), dict(WHOLE_HUGE, request=0)), review.priced_floor(split(2, 1, 0), WHOLE_HUGE),
+                             review.known_cost(reply_of(split(2, 1, 0, 1.7e308), text="review"), dict(WHOLE_HUGE, request=0)),
+                             review.priced_floor(split(2, 3, 0), {"input": 2, "cached": 1, "output": 5, "request": 0})]),
+      [None, None, None, 19])
 def odd_kept(*usages):
     """What said_counts keeps of usages, in order: the usages kept and whether a count was not a whole number from 0 to
     USAGE_COUNT_MOST."""

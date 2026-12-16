@@ -7152,7 +7152,7 @@ check("the record of a complete review that ended on its own holds the PR, head,
       ({"pr": 5697, "head": H40, "base": B40, "model": "m", "served": ["m-served"], "providers": ["P", "Q"], "providers_past": False, "providers_cut": False,
         "request_sha256": sha_of("the request"), "program_sha256": PROGRAM_SHA, "answer_sha256": sha_of(FULL_DONE),
         "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False,
-        "over_bound": [], "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
+        "over_bound": [], "cost_overran": [], "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
         "cuts": 0, "conference": False, "form": "ok", "verdict": "READY", "not_counted": []}, True, fractions.Fraction(2, 1000)))
 HALF_R = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"
 records = {
@@ -8246,11 +8246,51 @@ check("a reply whose stream was opened and was cut before it said which model an
 slept.clear()
 known_row = past_comments_cost(review.record_comments(dict(rec_full, cost_other_model=True, cost_known=True), FULL_DONE, WHO, BY, DOC))
 unknown_row = past_comments_cost(review.record_comments(dict(rec_full, cost_unbounded=["openai/fast"], cost_known=False), FULL_DONE, WHO, BY, DOC))
-check("a cost shown with no known maximum is never also said to be known whole; an unknown one still says how it was"
-      " counted (#5748 A1 of Gemini 4 Neon)",
-      ([("todos os custos conhecidos" in r, r.endswith(dollars_row_end(r))) for r in known_row],
-       ["com custo desconhecido, contado pelo maior" in r for r in unknown_row]),
-      ([(False, True)], [True]))
+check("a cost shown with no known maximum is never also said to be known whole, and never said to have kept the cap"
+      " (it may have passed it); an unknown one still says how it was counted (#5748 A1 of Gemini 4 Neon, #5752)",
+      ([("todos os custos conhecidos" in r, re.search(r"US\$ [0-9.]+; pode ter passado do teto de custo \|$", r) is not None)
+        for r in known_row],
+       [("com custo desconhecido, contado pelo maior" in r, r.endswith("; pode ter passado do teto de custo |")) for r in unknown_row]),
+      ([(False, True)], [(True, True)]))
+# A reply of unknown cost that said more output, or reasoning, tokens than its call's max_tokens: the bound its cost is
+# counted at is no bound, so the record never shows the cost as at most it (#5751 A1 of GPT-6.1 Terra, issue #5752).
+def overran_record(output, reasoning, cost=None, cost_seen=None, max_tokens=100):
+    """The record of a run whose one call's reply said output and reasoning tokens, at a call of max_tokens."""
+    msgs, attempts = [], []
+    def call(body, att, price):
+        body(att)
+        att.append({"cost": cost, "cost_seen": cost_seen, "outcome": "reply", "served": "m", "provider": "P", "gen": "g",
+                    "output": output, "reasoning": reasoning})
+        return {"text": "review", "calls": [], "reasoning": [], "thinking": "", "finish": "stop"}
+    dearest = {"input": 0.000001, "output": 0.001, "request": 0, "model": "m", "order": ("p",)}
+    res = review.run_turns("request", None, False, "m", {"order": ["p"], "allow_fallbacks": False}, "high", max_tokens, 50.0,
+                           5, dearest, None, "notice", msgs, attempts, call=call)
+    rec = review.run_record(res, msgs, attempts, 1, H40, B40, "m", False)
+    return rec, past_comments_cost(review.record_comments(rec, res["answer"], WHO, BY, DOC))
+OVERRAN_ROW = ("| Custo | sem máximo conhecido: 1 tentativa de custo desconhecido disse mais tokens que o max_tokens da própria"
+               " chamada, cujo máximo então não vale; contado pelos preços do modelo e dos fornecedores pedidos e pelo máximo"
+               " de cada chamada, que não vale para a tentativa que passou do max_tokens, US$ ")
+over_cases = {"output past max_tokens": overran_record(1_000_000, 0), "reasoning past max_tokens": overran_record(5, 101),
+              "a decimal count past it": overran_record(100.5, 0),
+              "the cost seen past the bound too": overran_record(1_000_000, 0, cost_seen=7)}
+check("a reply of unknown cost that said more output, or reasoning, tokens than its call's max_tokens leaves the run's cost"
+      " with no known maximum, never 'no máximo' its call's bound, and the cap maybe passed (#5751 A1 of GPT-6.1 Terra,"
+      " issue #5752)",
+      {k: (rec.get("cost_overran"), [(r.startswith(OVERRAN_ROW), "no máximo" in r, r.endswith("; pode ter passado do teto de custo |")
+                                  or r.endswith("; passou do teto de custo |")) for r in rows])
+       for k, (rec, rows) in over_cases.items()},
+      {k: ([1], [(True, False, True)]) for k in over_cases})
+at_cap = overran_record(100, 100)
+known_over = overran_record(1_000_000, 0, cost=0.25)
+check("a reply that said tokens up to its call's max_tokens, or whose cost is known, keeps its cost at most the bound or"
+      " known: no attempt is counted past max_tokens (#5752)",
+      [(rec.get("cost_overran"), [r.startswith("| Custo | no máximo US$ ") for r in rows]) for rec, rows in (at_cap, known_over)],
+      [([], [True]), ([], [True])])
+check("two attempts of unknown cost past their max_tokens are said in the plural (#5752)",
+      [r.startswith("| Custo | sem máximo conhecido: 2 tentativas de custo desconhecido disseram mais tokens que o max_tokens da"
+                    " própria chamada") for r in past_comments_cost(review.record_comments(dict(rec_full, cost_overran=[1, 2]),
+                                                                                         FULL_DONE, WHO, BY, DOC))],
+      [True])
 check("provider_reasons counts the replies read whole, and the attempts that failed after they may have reached the"
       " model (reached, as attempt_of gives every failure), that do not say which provider served them, in the plural"
       " when more than one did; not an attempt that says it reached nothing (#5745 A2, #5748 A1 of GPT-6.1 Terra)",

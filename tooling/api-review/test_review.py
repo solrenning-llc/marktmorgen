@@ -3606,14 +3606,15 @@ def twice_event(error_twice, after=b""):
     return str(e), p["gen"], p["served"], p["provider"], p["finish"], p["usage"], p["text"], p.get("said")
 check("an event whose error is given twice keeps its other fields, as an event with another field that cannot be read"
       " does: the model, the provider, how it finished, the token counts and the text; after an earlier failure, only its"
-      " ID, its model, its cost and the counts of tokens it says, as any event after a failure (#5611 A3, N3 of GPT-6.1"
-      " Terra and of Gemini 4 Neon; #5628; the model, #5739 A1 of GPT-6.1 Terra)",
+      " ID, its model, its provider, its cost and the counts of tokens it says, as any event after a failure (#5611 A3, N3"
+      " of GPT-6.1 Terra and of Gemini 4 Neon; #5628; the model, #5739 A1 of GPT-6.1 Terra; the provider, #5740 A1 of"
+      " GPT-6.1 Terra)",
       (twice_event(True), twice_event(False)[2:],
        twice_event(True, b'data: {"id":"g14","model":["x"]}\n\n')),
       (("the reply gives its error more than once", "g14", "m", "P", "stop",
         {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi", {"output": 5}),
        (None, "P", "stop", {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi", {"output": 5}),
-       ("the reply's model is not a str", "g14", "m", None, None, {"cost": 0.01}, "", {"output": 5})))
+       ("the reply's model is not a str", "g14", "m", "P", None, {"cost": 0.01}, "", {"output": 5})))
 def reached(answers):
     """Whether each attempt of a turn on answers may have reached the model."""
     url, _ = serve_many(answers)
@@ -7968,7 +7969,7 @@ def mkdir_seen(seen, state, after=None):
     raises after, if given; any other folder is made as it is."""
     def make(path, *args, **kwargs):
         if not os.path.basename(path).startswith("api-review-"): return real_mkdir(path, *args, **kwargs)
-        named = state.get("copy")
+        named = (state.get("maybe_copy"), state.get("copy"))
         real_mkdir(path, *args, **kwargs)
         seen.append((path, named, os.stat(path).st_mode & 0o077))
         if after is not None: raise after
@@ -7988,27 +7989,93 @@ taken_state = {}
 review.secrets.token_hex = lambda n: "ab" * n
 try: cli_taken, cli_taken_bodies, _ = cli_run([cli_reply(FULL_DONE)], work=TAKEN, state=taken_state)
 finally: review.secrets.token_hex = real_token
-check("state names the copies' folder before the folder is made, with a name of 128 random bits under work, and the"
-      " folder is made only for its owner; an interruption as it is made removes it before going on, with nothing sent;"
-      " a name already taken is raised, the folder there is left as it is and state stops naming it (#5735 A8 of"
-      " Gemini 4 Neon)",
-      ([(os.path.dirname(os.path.dirname(path)) == TMP, named == path, re.fullmatch(r"api-review-[0-9a-f]{32}", os.path.basename(path)) is not None)
+check("state names the copies' folder before the folder is made, with a name of 128 random bits under work, as"
+      " maybe_copy, and as copy once os.mkdir returned, when maybe_copy is taken out; the folder is made only for its"
+      " owner; an interruption as it is made leaves it, named by maybe_copy alone, a folder whose owner cannot be"
+      " proved, which review_full never removes, with nothing sent; a name already taken is raised, the folder there is"
+      " left as it is and state does not name it (#5735 A8 of Gemini 4 Neon; #5740 A2 and N9 of GPT-6.1 Terra)",
+      ([(os.path.dirname(os.path.dirname(path)) == TMP, named == (path, None), re.fullmatch(r"api-review-[0-9a-f]{32}", os.path.basename(path)) is not None)
         for path, named, _ in seen_ok], [mode for _, _, mode in seen_ok], cli_named[2] if isinstance(cli_named, tuple) else cli_named, cli_named_left,
-       type(cli_mk_stop).__name__, len(cli_mk_stop_bodies), cli_mk_stop_left, [named == path for path, named, _ in seen_stop],
-       type(cli_taken).__name__, len(cli_taken_bodies), "copy" in taken_state,
+       "maybe_copy" in ok_state, ok_state.get("copy") == (seen_ok[0][0] if seen_ok else None),
+       type(cli_mk_stop).__name__, len(cli_mk_stop_bodies), [named == (path, None) for path, named, _ in seen_stop],
+       [stop_mk_state.get("maybe_copy") == path and "copy" not in stop_mk_state and os.path.basename(path) in cli_mk_stop_left
+        for path, _, _ in seen_stop],
+       type(cli_taken).__name__, len(cli_taken_bodies), "copy" in taken_state, "maybe_copy" in taken_state,
        sorted(os.listdir(TAKEN)), sorted(os.listdir(os.path.join(TAKEN, "api-review-" + "ab" * 16)))),
-      ([(True, True, True)], [0], None, [], "KeyboardInterrupt", 0, [], [True],
-       "FileExistsError", 0, False, ["api-review-" + "ab" * 16], ["theirs"]))
+      ([(True, True, True)], [0], None, [], False, True, "KeyboardInterrupt", 0, [True], [True],
+       "FileExistsError", 0, False, False, ["api-review-" + "ab" * 16], ["theirs"]))
 # #5740 of GPT-6.1 Terra: a provider the run did not ask for, a folder taken as it is made, and the umask
 cli_other, cli_other_bodies, cli_other_left = cli_run([cli_reply("Lendo.", calls=[CLI_READ], provider="openai/fast"),
                                                        cli_reply(FULL_DONE)])
 other_record, other_comments, other_error, _ = cli_other if isinstance(cli_other, tuple) else ({}, [], cli_other, None)
+UNBOUNDED = "sem máximo conhecido: uma resposta foi atendida por um fornecedor que a execução não pediu"
+OUTSIDE_REASON = "atendida por um fornecedor que a execução não pediu, cujo custo os preços pedidos não limitam: openai/fast"
 check("a run whose reply a provider it did not ask for served stops before another call and does not count, with that"
-      " provider among the reasons: its cost is not bounded by the run's prices (#5740 A1 of GPT-6.1 Terra)",
+      " provider among the reasons and its cost shown with no maximum, since the run's prices do not bound it; what the"
+      " reviewer wrote beside the call is kept (#5740 A1 and N8 of GPT-6.1 Terra, N1 of Gemini 4 Neon)",
       (type(other_error).__name__, str(other_error), len(cli_other_bodies), other_record.get("ended"),
-       other_record.get("not_counted", [])[-1:], cli_other_left),
+       other_record.get("not_counted", [])[-1:], [x.get("text") for x in other_record.get("said", [])], other_record.get("cost_unbounded"),
+       any(UNBOUNDED in c for c in other_comments), any("Lendo." in c for c in other_comments), cli_other_left),
       ("RuntimeError", "a reply was served by a provider the run did not ask for, whose cost the run's prices do not bound:"
-       " 'openai/fast'", 1, "stopped", ["atendida por um fornecedor que a execução não pediu, cujo custo os preços pedidos não limitam: openai/fast"], []))
+       " 'openai/fast'", 1, "stopped", [OUTSIDE_REASON], ["Lendo."], ["openai/fast"], True, True, []))
+cli_last, cli_last_bodies, cli_last_left = cli_run([cli_reply(FULL_DONE, provider="openai/fast"), cli_reply(FULL_DONE)])
+last_record, last_comments, last_error, _ = cli_last if isinstance(cli_last, tuple) else ({}, [], cli_last, None)
+check("a whole review that a provider the run did not ask for served is kept, its text in the comments, published as not"
+      " counting, with that provider among the reasons and its cost shown with no maximum (#5740 N8 of GPT-6.1 Terra and"
+      " N1 of Gemini 4 Neon)",
+      (last_error, len(cli_last_bodies), last_record.get("ended"), last_record.get("answer_sha256") is not None,
+       last_record.get("not_counted"), FULL_DONE in last_comments[0] if last_comments else None,
+       "NÃO CONTA" in last_comments[0] if last_comments else None, any(UNBOUNDED in c for c in last_comments), cli_last_left),
+      (None, 1, "natural", True, [OUTSIDE_REASON], True, True, True, []))
+def two_providers(first, second):
+    """A reply whose text events name two providers, first and then second."""
+    return sse_ok(b"".join([ev(id="gen-t", model="openai/gpt-6.1-terra", provider=first, choices=[{"delta": {"content": "Le"}}]),
+                            ev(id="gen-t", model="openai/gpt-6.1-terra", provider=second, choices=[{"delta": {"content": "ndo."}}]),
+                            ev(id="gen-t", choices=[{"delta": {}, "finish_reason": "stop"}],
+                               usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.001}), DONE]))
+real_sleep, slept = review.time.sleep, []
+def sleep_seen(seconds):
+    """time.sleep, which the whole process shares, with each wait of a second or more (a wait of WAITS before an attempt
+    is tried again) noted and skipped; a shorter one, as subprocess's own while it waits on a child, sleeps as it is."""
+    if seconds >= 1: slept.append(seconds)
+    else: real_sleep(seconds)
+review.time.sleep = sleep_seen
+try:
+    two_runs = [cli_run([two_providers(a, b), cli_reply(FULL_DONE), cli_reply(FULL_DONE)])
+                for a, b in (("openai/fast", "openai/flex"), ("openai/flex", "openai/fast"))]
+finally: review.time.sleep = real_sleep
+two_seen = []
+for out, bodies, left in two_runs:
+    rec, _, err, _ = out if isinstance(out, tuple) else ({}, [], out, None)
+    two_seen.append((type(err).__name__, len(bodies), rec.get("ended"), rec.get("providers"), rec.get("not_counted", [])[-1:],
+                     rec.get("cost_known"), left))
+check("a reply whose events name two providers, one the run did not ask for, first or second, fails, keeps both, and"
+      " stops the run before the attempt that would try it again and before the wait for it: the run does not count and"
+      " its cost is unknown (#5740 A1 of GPT-6.1 Terra, N2 of Gemini 4 Neon)",
+      (two_seen, slept),
+      ([("RuntimeError", 1, "stopped", ["openai/fast", "openai/flex"], [OUTSIDE_REASON], False, []),
+        ("RuntimeError", 1, "stopped", ["openai/flex", "openai/fast"], [OUTSIDE_REASON], False, [])], []))
+def provider_events(events):
+    """A reply of the text events given, each (provider, model), then its end."""
+    return sse_ok(b"".join([ev(id="gen-t", model=m, provider=p, choices=[{"delta": {"content": "x"}}]) for p, m in events]
+                           + [ev(id="gen-t", choices=[{"delta": {}, "finish_reason": "stop"}],
+                                 usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.001}), DONE]))
+TERRA = "openai/gpt-6.1-terra"
+review.time.sleep = sleep_seen
+try:
+    later_runs = [cli_run([provider_events(events), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]) for events in (
+        [("openai/flex", TERRA), ("openai/fast", TERRA), ("openai", TERRA)],   # a third provider never replaces the second
+        [("openai/flex", ["not", "a", "model"]), ("openai/fast", TERRA)])]   # a provider named after the reply failed
+finally: review.time.sleep = real_sleep
+later_seen = []
+for out, bodies, left in later_runs:
+    rec, _, err, _ = out if isinstance(out, tuple) else ({}, [], out, None)
+    later_seen.append((type(err).__name__, len(bodies), rec.get("providers"), rec.get("not_counted", [])[-1:]))
+check("the second provider a reply names is kept, never replaced by a third, and one that an event after the reply's"
+      " failure names is read too, so either stops the run when the run did not ask for it (#5740 A1 of GPT-6.1 Terra)",
+      (later_seen, slept),
+      ([("RuntimeError", 1, ["openai/flex", "openai/fast"], [OUTSIDE_REASON]),
+        ("RuntimeError", 1, ["openai/flex", "openai/fast"], [OUTSIDE_REASON])], []))
 def mkdir_theirs(path, *args, **kwargs):
     """os.mkdir for the copies' folder of review_full as if another made it first, with a file in it, and an
     interruption came before mkdir raised."""
@@ -8020,11 +8087,13 @@ theirs_state, theirs_work = {}, tempfile.mkdtemp(dir=TMP)
 os.mkdir = mkdir_theirs
 try: cli_theirs, cli_theirs_bodies, cli_theirs_left = cli_run([cli_reply(FULL_DONE)], work=theirs_work, state=theirs_state)
 finally: os.mkdir = real_mkdir
-check("a folder another made under the copies' name, as an interruption comes, is left as it is and state stops naming"
-      " it, so the caller's cleanup never removes it (#5740 A2 of GPT-6.1 Terra)",
+check("a folder another made under the copies' name, as an interruption comes, is left as it is, never removed, and"
+      " state names it only as maybe_copy, a folder whose owner cannot be proved, never as copy, so the caller's cleanup"
+      " never removes it (#5740 A2 of GPT-6.1 Terra)",
       (type(cli_theirs).__name__, len(cli_theirs_bodies), "copy" in theirs_state,
+       [os.path.join(theirs_work, name) == theirs_state.get("maybe_copy") for name in cli_theirs_left],
        [sorted(os.listdir(os.path.join(theirs_work, name))) for name in cli_theirs_left]),
-      ("KeyboardInterrupt", 0, False, [["theirs"]]))
+      ("KeyboardInterrupt", 0, False, [True], [["theirs"]]))
 def mkdir_stopped(path, *args, **kwargs):
     """os.mkdir for the copies' folder of review_full, interrupted before it makes anything."""
     if not os.path.basename(path).startswith("api-review-"): return real_mkdir(path, *args, **kwargs)
@@ -8036,8 +8105,21 @@ try: cli_empty, cli_empty_bodies, cli_empty_left = cli_run([cli_reply(FULL_DONE)
 finally: review.secrets.token_hex, os.mkdir = real_token, real_mkdir
 check("a name already taken, by an empty folder, is never named in state nor removed, also when an interruption would"
       " come as the folder is made (#5740 A2 of GPT-6.1 Terra)",
-      (type(cli_empty).__name__, len(cli_empty_bodies), "copy" in empty_state, cli_empty_left),
-      ("FileExistsError", 0, False, ["api-review-" + "cd" * 16]))
+      (type(cli_empty).__name__, len(cli_empty_bodies), "copy" in empty_state, "maybe_copy" in empty_state, cli_empty_left),
+      ("FileExistsError", 0, False, False, ["api-review-" + "cd" * 16]))
+def mkdir_raced(path, *args, **kwargs):
+    """os.mkdir for the copies' folder of review_full as if another made it between review_full's look and the call."""
+    if not os.path.basename(path).startswith("api-review-"): return real_mkdir(path, *args, **kwargs)
+    real_mkdir(path)
+    return real_mkdir(path, *args, **kwargs)
+raced_state, raced_work = {}, tempfile.mkdtemp(dir=TMP)
+os.mkdir = mkdir_raced
+try: cli_raced, cli_raced_bodies, cli_raced_left = cli_run([cli_reply(FULL_DONE)], work=raced_work, state=raced_state)
+finally: os.mkdir = real_mkdir
+check("a name another took between review_full's look and its os.mkdir is raised, the folder left as it is, and state"
+      " names it neither as copy nor as maybe_copy (#5740 A2 of GPT-6.1 Terra)",
+      (type(cli_raced).__name__, len(cli_raced_bodies), "copy" in raced_state, "maybe_copy" in raced_state, len(cli_raced_left)),
+      ("FileExistsError", 0, False, False, 1))
 real_make_trees, modes = review.make_trees, []
 def make_trees_seen(repo, head, base, root):
     modes.append(os.stat(root).st_mode & 0o777)

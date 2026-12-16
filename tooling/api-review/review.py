@@ -1998,10 +1998,12 @@ def salvage(d, r, st, models=True):
     """An event after the first failure or an error event: only its ID, its cost and the counts of tokens it says
     (said_counts, #5628 achado leve of Gemini 4 Neon) are read, so the cost of the call is not lost, and the model it
     names, so a model other than the first is kept as the second (meta), whatever failed before (#5739 A1 of GPT-6.1
-    Terra); not models, the body of a refusal (error_trace), whose model no reply served. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
+    Terra), and so is the provider it names (#5740 A1 of GPT-6.1 Terra); not models, the body of a refusal
+    (error_trace), whose model and provider no reply served. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
     pieces are shut."""
     if pieces_in(d): st["shut"] = True
-    for read in (lambda: meta(d, r, st, "id", "gen"), *([lambda: meta(d, r, st, "model", "served")] if models else []),
+    for read in (lambda: meta(d, r, st, "id", "gen"),
+                 *([lambda: meta(d, r, st, "model", "served"), lambda: meta(d, r, st, "provider", "provider")] if models else []),
                  lambda: usage(d, r, st, cost_only=True)):
         try: read()
         except Transient: pass
@@ -2069,6 +2071,13 @@ def meta(d, r, st, name, key):
     if name == "id":
         if len(v) > MAX_ID_CHARS: raise Transient(f"the reply's id passes {MAX_ID_CHARS} characters")
         r[key] = v
+    elif name == "provider" and r.get(key) is not None and r[key] != v:
+        # A reply whose events name two providers is never read as served by the first alone: the second (provider_also)
+        # is kept, by its first MAX_META_CHARS characters, apart from that cap, and is never replaced, and the reply
+        # fails, so its cost is unknown and the run can see a provider it did not ask for, whichever event named it
+        # (outside_providers; #5740 A1 of GPT-6.1 Terra)
+        if "provider_also" not in r: r["provider_also"] = v if len(v) <= MAX_META_CHARS else v[:MAX_META_CHARS] + "\u2026"
+        raise Transient(f"the reply names two providers: {r[key][:MODEL_NAME_CUT]!r} and {v[:MODEL_NAME_CUT]!r}")
     else: put(st, r, key, v, meta=True)
 
 
@@ -2974,7 +2983,7 @@ def attempt_of(r, error, price=None):
             "output": a["output"], "reasoning": a["reasoning"],
             # the second model of a reply that named two (meta), only then (#5736 A1 of GPT-6.1 Terra), read with the
             # rest of what had arrived, before the error is told (#5736 N2 of Gemini 4 Neon)
-            **{k: a[k] for k in ("served_also", "two_models") if k in a}}
+            **{k: a[k] for k in ("served_also", "two_models", "provider_also") if k in a}}
 
 
 def so_far(seen, error):
@@ -3003,6 +3012,7 @@ def arrived(got):
     return {"gen": got.get("gen"), "cost_seen": usage.get("cost"), "served": got.get("served"),
             "provider": got.get("provider"), "finish": got.get("finish"), "output": said.get("output"),
             "reasoning": said.get("reasoning"), **({"served_also": got["served_also"]} if got.get("served_also") else {}),
+            **({"provider_also": got["provider_also"]} if got.get("provider_also") else {}),
             **({"two_models": True} if got.get("two_models") or got.get("served_also") else {})}
 
 
@@ -4128,7 +4138,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     if verdict == "CONFERIR": reasons.append("diz que algo ficou sem conferir (CONFERIR)")
     # the models that served: each attempt's, and the second of a reply that named two (#5736 N1 of Gemini 4 Neon)
     served = list(dict.fromkeys(m for a in attempts for m in (a.get("served"), a.get("served_also")) if m))
-    return {"pr": pr, "head": head, "base": base, "model": model, "served": served, "providers": once("provider"),
+    return {"pr": pr, "head": head, "base": base, "model": model, "served": served, "providers": list(dict.fromkeys(p for a in attempts for p in (a.get("provider"), a.get("provider_also")) if p)),
             # a request was given to a call only when a call has its attempt (#5729 achado 3 of GPT-6.1 Terra); an answer that
             # is blank is no answer, as everywhere else (#5729 achado 2 of Gemini 4 Neon)
             "request_sha256": sha(messages[0]["content"]) if attempts else None, "program_sha256": PROGRAM_SHA256,
@@ -4282,7 +4292,9 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
              + f"; respostas com chamada de ferramenta cortadas por tamanho: {record['cuts']}"
              + f"; textos escritos ao lado de uma chamada de ferramenta: {len(record['said'])}"),
             ("Tetos da execução", f"US$ {record['budget']}; {record['max_turns']} vezes"),
-            ("Custo", "no máximo " + dollars_up(record["cost_exact"])
+            ("Custo", ("sem máximo conhecido: uma resposta foi atendida por um fornecedor que a execução não pediu, cujos"
+                       " preços ela não leu (" + ", ".join(cell(p) for p in record["cost_unbounded"]) + "); pelos preços dos"
+                       " fornecedores pedidos, " if record.get("cost_unbounded") else "no máximo ") + dollars_up(record["cost_exact"])
              + ("; todos os custos conhecidos" if record["cost_known"] else "; com custo desconhecido, contado pelo maior entre o máximo que a"
                                                                 " chamada podia custar e o custo que a resposta disse")
              + ("; passou do teto de custo" if record["past_cap"] else "")),
@@ -4597,11 +4609,13 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     holds, by its SHA-256 (held_text; #5735 A2); the rounds of reading are the turn cap less one.
 
     state, which every caller gives (#5735 A1), is an empty dict that gets what makes the run's record and comments
-    (recorded) and the path of the copies' folder (copy), a new name under work with 128 random bits, before that folder
-    is made (#5735 A8 of Gemini 4 Neon): whenever the folder exists, state names it. The folder is made (os.mkdir, only
-    by its owner) in a step of its own: if the name was already taken, state stops naming it, and the folder, not this
-    call's, is never removed; if an interruption comes in that step, the folder, if it was made, is removed before the
-    interruption goes on. An interruption that comes after the run's point of check and before review_full gives the
+    (recorded) and the path of the copies' folder, a new name under work with 128 random bits: a name already taken is
+    refused and never named. The name is in state, as maybe_copy, before the folder is made (#5735 A8 of Gemini 4 Neon),
+    so whenever the folder exists, state names it, and as copy once os.mkdir returned (only for its owner, whatever the
+    umask), which proves the folder is this call's; maybe_copy is then taken out, and copy, when state has it, is the one
+    that holds. A name taken as os.mkdir runs is refused, and state stops naming it. An interruption as the folder is
+    made leaves maybe_copy: a folder whose owner cannot be proved, which review_full never removes and whoever calls must
+    never remove either (#5740 A2 and N9 of GPT-6.1 Terra). An interruption that comes after the run's point of check and before review_full gives the
     record and the comments (in its last steps, or while it removes the copies or makes the record) leaves the run
     there, for whoever calls to record it with recorded; and one that comes after the folder was made and before
     review_full removes it leaves the folder, for whoever calls to remove it if it is still there, by state's copy
@@ -4658,31 +4672,34 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     if os.path.lexists(root): raise FileExistsError(f"the copies' folder is taken: {root!r}")
     messages, attempts, kept, error = [], [], {}, None
     names = set(cheapest)   # the names the listing gives the providers the run lets serve the model
-    state.update(copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by, who=who,
-                 providers=sorted(names))
-    try:
-        os.mkdir(root, 0o700)
-        os.chmod(root, 0o700)   # whatever the umask, the folder is its owner's to write in (#5740 A3 of GPT-6.1 Terra)
+    # the name is put in state as maybe_copy before the folder may exist, so state names it whenever it exists (#5735 A8
+    # of Gemini 4 Neon), and as copy only once os.mkdir returned, which proves the folder is this call's: an interruption
+    # in between leaves maybe_copy, a folder whose owner cannot be proved, which nothing here removes and whoever calls
+    # must never remove either, but which state never loses (#5740 A2 and N9 of GPT-6.1 Terra)
+    state.update(maybe_copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by,
+                 who=who, providers=sorted(names))
+    try: os.mkdir(root, 0o700)
     except FileExistsError:
-        del state["copy"]   # not this call's folder: never removed
+        del state["maybe_copy"]   # not this call's folder: never named, never removed
         raise
-    except BaseException:
-        if os.path.lexists(root):
-            # made by this call, still empty; a folder rmdir cannot remove, not empty, is not this call's: state stops
-            # naming it, so the caller never removes it (#5740 A2 of GPT-6.1 Terra)
-            try: os.rmdir(root)
-            except OSError:
-                del state["copy"]
-        raise
+    state["copy"] = root
+    del state["maybe_copy"]
+    os.chmod(root, 0o700)   # whatever the umask, the folder is its owner's to write in (#5740 A3 of GPT-6.1 Terra)
     try:
         make_trees(repo, head, base, root)
         def call(next_body, attempts_, price):
             # a reply that a provider the run did not ask for served is not bounded by the prices the run checks its
-            # cost against: the run stops right after that call, before another, and does not count (recorded; #5740 A1
-            # of GPT-6.1 Terra)
-            got = call_model(next_body, attempts_, price, url=api_url, proxies=proxies)
-            outside(names, attempts_)
-            return got
+            # cost against: the run stops before the next attempt is sent, the first of a call or one tried again, and
+            # before the wait for one tried again, and does not count (recorded); the reply itself is given to
+            # run_turns, which keeps it, so what the reviewer wrote in it is in the record and the comments (#5740 A1 of
+            # GPT-6.1 Terra, N8 of GPT-6.1 Terra and N1 and N2 of Gemini 4 Neon)
+            def body(sent):
+                outside(names, sent)
+                return next_body(sent)
+            def wait(seconds):
+                outside(names, attempts_)
+                time.sleep(seconds)
+            return call_model(body, attempts_, price, sleep=wait, url=api_url, proxies=proxies)
         try:
             state["result"] = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns,
                                         dearest, cheapest, notice, messages, attempts, call=call, kept=kept)
@@ -4699,14 +4716,17 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
 
 
 def outside_providers(names, attempts):
-    """The providers that served an attempt (attempts, as call_model records them) and are not among names, the
-    providers the run lets serve the model, by the names its listing gives them (prices_of), in order, once each."""
-    return list(dict.fromkeys(a["provider"] for a in attempts if a.get("provider") is not None and a.get("provider") not in names))
+    """The providers that served an attempt (attempts, as call_model records them), the one its reply named first and the
+    second, when it named two (provider_also), that are not among names, the providers the run lets serve the model, by
+    the names its listing gives them (prices_of), in order, once each."""
+    return list(dict.fromkeys(p for a in attempts for p in (a.get("provider"), a.get("provider_also"))
+                              if p is not None and p not in names))
 
 
 def outside(names, attempts):
-    """Stops the run (RuntimeError) once an attempt was served by a provider the run did not ask for (outside_providers):
-    the cost the run checks is bounded by the prices of its own providers alone (#5740 A1 of GPT-6.1 Terra)."""
+    """Stops the run (RuntimeError), before its next attempt is sent, once an attempt was served by a provider the run
+    did not ask for (outside_providers): the cost the run checks is bounded by the prices of its own providers alone
+    (#5740 A1 of GPT-6.1 Terra)."""
     other = outside_providers(names, attempts)
     if other: raise RuntimeError("a reply was served by a provider the run did not ask for, whose cost the run's prices do"
                                  " not bound: " + ", ".join(repr(p[:MODEL_NAME_CUT]) for p in other))
@@ -4736,6 +4756,9 @@ def recorded(state):
     record["not_counted"].extend(served_reasons(record["model"], state["attempts"]))
     # nor one that a provider the run did not ask for served, whose cost the run's prices do not bound (#5740 A1)
     record["not_counted"].extend(provider_reasons(state["providers"], state["attempts"]))
+    # and its cost is then shown with no maximum: the prices the run read do not bound it (#5740 A1 of GPT-6.1 Terra)
+    other = outside_providers(state["providers"], state["attempts"])
+    if other: record["cost_unbounded"] = other
     return record, record_comments(record, result["answer"], state["who"], state["by"], FULL_REQUEST_DOC)
 
 

@@ -2069,14 +2069,17 @@ def meta(d, r, st, name, key):
         return
     # Each provider the reply names is kept the same way, apart from MAX_META_CHARS, so what the finish and the usage
     # took of it never leaves a provider out, nor one too long to keep whole (#5740 N3 of Gemini 4 Neon): past the cap,
-    # by its first MAX_META_CHARS characters and an ellipsis, a name no provider of the listing has. A reply whose events
+    # by its first MAX_META_CHARS characters and an ellipsis, a name no provider the run asks for has. A reply whose events
     # name two providers is never read as served by the first alone: the second (provider_also) is kept and never
     # replaced, and any further one that is neither of the two is never lost either: that there was one is kept
     # (providers_past), so whoever reads the attempt knows that a provider it does not see served part of the reply
     # (#5740 A1 of GPT-6.1 Terra). The reply then fails, so its cost is unknown, whichever event named the provider.
     # A provider kept cut is never read as a whole name: the attempt keeps that one was (providers_cut), which the record
-    # says, and the listing refuses a provider's name past MAX_META_CHARS (prices_of), so a cut name is never one the run
-    # priced (#5742 achado 1 of GPT-6.1 Terra).
+    # says, and the listing refuses a provider's name past MAX_META_CHARS for each provider the run asks for and prices
+    # (prices_of), so a cut name is never one the run priced (#5742 achado 1 of GPT-6.1 Terra; A10, N4 of GPT-6.1 Terra).
+    # Only a cut name is longer than MAX_META_CHARS, so the mark is also read from the names kept (arrived), and an
+    # interruption between keeping a cut name and marking it never loses the mark (#5742 A9: N3 of GPT-6.1 Terra = N1 of
+    # Gemini 4 Neon).
     if name == "provider":
         kept = v if len(v) <= MAX_META_CHARS else v[:MAX_META_CHARS] + "\u2026"
         if r.get(key) is None: r[key] = kept
@@ -3021,14 +3024,16 @@ def arrived(got):
     the second (served_also), only then, so an attempt keeps it however its record is made: whole (attempt_of) or not yet
     complete, as an interruption leaves it (so_far; #5736 A1 of GPT-6.1 Terra and N2 of Gemini 4 Neon); and so, of a
     reply that named two providers, the second (provider_also) and that it named more (providers_past; #5740 A1 of
-    GPT-6.1 Terra), and that one it kept is cut (providers_cut; #5742 achado 1 of GPT-6.1 Terra)."""
+    GPT-6.1 Terra), and that one it kept is cut (providers_cut, also read from a name kept past MAX_META_CHARS, which only a
+    cut one is; #5742 achado 1 and A9)."""
     usage, said = got.get("usage") or {}, got.get("said") or {}
     return {"gen": got.get("gen"), "cost_seen": usage.get("cost"), "served": got.get("served"),
             "provider": got.get("provider"), "finish": got.get("finish"), "output": said.get("output"),
             "reasoning": said.get("reasoning"), **({"served_also": got["served_also"]} if got.get("served_also") else {}),
             **({"provider_also": got["provider_also"]} if got.get("provider_also") else {}),
             **({"providers_past": True} if got.get("providers_past") else {}),
-            **({"providers_cut": True} if got.get("providers_cut") else {}),
+            **({"providers_cut": True} if got.get("providers_cut") or any(isinstance(got.get(k), str) and len(got[k]) > MAX_META_CHARS
+                                                                         for k in ("provider", "provider_also")) else {}),
             **({"two_models": True} if got.get("two_models") or got.get("served_also") else {})}
 
 

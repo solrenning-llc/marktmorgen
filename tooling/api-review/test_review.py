@@ -8050,6 +8050,9 @@ check("the record says when a provider it lists was kept cut, so the cut name is
        cut_record([{"provider": "P"}, {"provider": "Q"}])),
       (True, True, True, (False, "`P`, `Q` |")))
 LONG_P = "w" * (review.MAX_META_CHARS + 1)
+class Interrupted_at_cut(review.Transient):
+    """An error whose partial holds a cut provider kept with no mark, as an interruption between the two leaves it."""
+    def __init__(self): super().__init__("told"); self.partial = {"provider": CUT_P}
 def cut_kept(names, after_failure=False):
     """Whether the attempt of a reply whose events name names keeps that a provider it kept is cut."""
     lines = provider_lines(names, after_failure)
@@ -8063,6 +8066,14 @@ check("a provider past MAX_META_CHARS kept, as the first or the second, read who
          review.attempt_of(None, error_with(provider_lines([LONG_P]))).get("providers_cut"),
          review.so_far({"provider": "P", "providers_cut": True}, KeyboardInterrupt()).get("providers_cut")],
       [True, True, None, None, True, True, True, True, True])
+check("an attempt keeps that a provider is cut also when an interruption came between keeping the cut name, as the first"
+      " or the second, and marking it: the mark is read from the name kept, which only a cut one makes longer than"
+      " MAX_META_CHARS; a name at the cap is not marked (#5742 A9: N3 of GPT-6.1 Terra = N1 of Gemini 4 Neon)",
+      [review.so_far(kept, KeyboardInterrupt()).get("providers_cut") for kept in (
+          {"provider": CUT_P}, {"provider": "P", "provider_also": CUT_P}, {"provider": "p" * review.MAX_META_CHARS},
+          {"provider": "P", "provider_also": "q" * review.MAX_META_CHARS})]
+      + [review.attempt_of(None, Interrupted_at_cut()).get("providers_cut")],
+      [True, True, None, None, True])
 check("the listing refuses a provider's name longer than MAX_META_CHARS, so a reply's provider kept cut is never a name"
       " the run priced; one at the cap is read (#5742 achado 1 of GPT-6.1 Terra)",
       [price_refused(listing(endpoint("p", name="n" * (review.MAX_META_CHARS + 1), **P))),

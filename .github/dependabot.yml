@@ -13,6 +13,14 @@ updates:
     schedule:
       interval: daily
     open-pull-requests-limit: 0
+  # The screen reader harness has its own lockfile, which the root entry does
+  # not read: on 16/12/2026 an advisory on semver there turned main red for
+  # about seven hours (#5744, fixed by hand in #5741).
+  - package-ecosystem: npm
+    directory: /tooling/screen-reader
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 0
   - package-ecosystem: github-actions
     directory: /
     schedule:

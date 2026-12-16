@@ -4029,20 +4029,33 @@ check("the bound holds only for the model and the providers its prices are of: a
 def served_by(provider, cost):
     """known_cost, at CHEAP_THINKING's prices by provider, of a reply of 100 input and 100 output tokens (none from the
     cache, none reasoning) with text, served by provider."""
-    r = reply_of(counted(prompt_tokens=100, completion_tokens=100, cost=cost), text="hi", provider=provider)
+    r = reply_of(counted(prompt_tokens=100, completion_tokens=100, cost=cost), text="hi", provider=provider, served="m")
     return review.known_cost(r, review.prices_of(CHEAP_THINKING, ["p", "q"])[0])
 check("a reply's cost is held to the prices of the provider that served it, by the name it gives: a cost that holds at a"
       " cheaper provider's prices but not at its own is unknown; a reply that names no provider, or one the run does not"
       " let serve it, has an unknown cost (#5615 A1, N1 of GPT-6.1 Terra)",
       [served_by("q", 0.0302), served_by("q", 0.0402), served_by("p", 0.0201), served_by(None, 1.0), served_by("r", 1.0), served_by(["q"], 1.0)],
       [None, 0.0402, 0.0201, None, None, None])
+def served_model(served, prices=None):
+    """known_cost of a reply that served_by would hold at 0.0402 (provider q), served by the model served (left out when
+    None), at CHEAP_THINKING's prices by provider, of the model m, or at prices, when given."""
+    r = reply_of(counted(prompt_tokens=100, completion_tokens=100, cost=0.0402), text="hi", provider="q",
+                 **({} if served is None else {"served": served}))
+    return review.known_cost(r, review.prices_of(CHEAP_THINKING, ["p", "q"])[0] if prices is None else prices)
+check("a reply's cost is held to the prices of the model the listing gave them for: a reply that another model served,"
+      " or that does not say which, has an unknown cost, since those prices are not its own; prices of no model said"
+      " check none (#5748 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon)",
+      [review.prices_of(CHEAP_THINKING, ["p", "q"])[0].model, served_model("m"), served_model("m-max"), served_model(None),
+       served_model("m" + "x" * review.MAX_META_CHARS),
+       served_model("m-max", review.ProviderPrices(q=review.prices_of(CHEAP_THINKING, ["p", "q"])[0]["q"]))],
+      ["m", 0.0402, None, None, None, 0.0402])
 TIERED = listing(endpoint("t", prompt="0.000001", completion="0.000001", discount=0,
                           overrides=[{"min_prompt_tokens": 100, "prompt": "0.0001", "completion": "0.0001"},
                                      {"min_prompt_tokens": 300, "prompt": "0.00001", "completion": "0.00001"}]))
 def tiered(prompt, cost, out=10):
     """known_cost, at TIERED's prices (base 1e-6 a token; from 100 input tokens 1e-4; from 300, 1e-5), of a reply with
     text served by t that used prompt input tokens and out output tokens (none from the cache, none reasoning)."""
-    r = reply_of(counted(prompt_tokens=prompt, completion_tokens=out, cost=cost), text="hi", provider="t")
+    r = reply_of(counted(prompt_tokens=prompt, completion_tokens=out, cost=cost), text="hi", provider="t", served="m")
     return review.known_cost(r, review.prices_of(TIERED, ["t"])[0])
 check("a reply's cost is held to the tier of its provider's prices that applies to the input tokens it says it used: the"
       " override from the greatest number of input tokens below them, the base prices below the first; and, since which"
@@ -4066,7 +4079,7 @@ TIED = listing(endpoint("c", prompt="0.000001", completion="0.000001", discount=
 def crossed(lst, prompt, cost, out=100):
     """known_cost, at lst's prices for provider c, of a reply with text served by c that used prompt input and out output
     tokens (none from the cache, none reasoning)."""
-    r = reply_of(counted(prompt_tokens=prompt, completion_tokens=out, cost=cost), text="hi", provider="c")
+    r = reply_of(counted(prompt_tokens=prompt, completion_tokens=out, cost=cost), text="hi", provider="c", served="m")
     return review.known_cost(r, review.prices_of(lst, ["c"])[0])
 check("when more than one tier may have billed a reply (at exactly the number from which an override applies, or two"
       " overrides from the same number), its cost is held to the greatest of their whole floors, never to a mix of the"
@@ -4083,7 +4096,7 @@ def streamed_by(provider, cost):
     tokens, at CHEAP_THINKING's prices by provider."""
     usage = json.dumps(counted(prompt_tokens=100, completion_tokens=100, cost=cost)).encode()
     who = b'' if provider is None else b'"provider":' + json.dumps(provider).encode() + b','
-    return cost_of(sse_ok(b'data: {"id":"g10",' + who + b'"usage":' + usage + b',"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'),
+    return cost_of(sse_ok(b'data: {"id":"g10","model":"m",' + who + b'"usage":' + usage + b',"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'),
                    price=review.prices_of(CHEAP_THINKING, ["p", "q"])[0])
 check("in a turn, a streamed reply's cost is held to the prices of the provider its stream names: known at that"
       " provider's floor, unknown below it although it holds at a cheaper provider's, and unknown when the stream names"
@@ -8085,6 +8098,10 @@ check("the second provider a reply names is kept, never replaced by a third, whi
 # The findings of #5740's second conferences (dc35b7a941) that are review_full's.
 FULL_USAGE_EVENT = ev(id="gen-t", model=TERRA, provider="openai/flex", usage={"big": "a" * (review.MAX_META_CHARS - 20)},
                       choices=[{"delta": {"content": "x"}}])
+def dollars_row_end(row):
+    """The end a Custo row has when nothing follows its dollars: the dollars and the cell's close."""
+    m = re.search(r"US\$ [0-9.]+ \|$", row)
+    return m.group(0) if m else "(no dollars at the end)"
 def past_comments_cost(comments):
     """The Custo row of the record comment among comments."""
     return [line for c in comments for line in c.split("\n") if line.startswith("| Custo |")]
@@ -8186,6 +8203,39 @@ check("an empty reply, which call_model would try again, served by another model
         ("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1, 1,
          ["1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"],
          ["| Fornecedores que atenderam | nenhum; e uma resposta lida não diz o fornecedor que a atendeu |"], [])], []))
+# #5748 A1 of GPT-6.1 Terra and A1 of Gemini 4 Neon: a cut reply that named no one, and a known cost with no maximum
+def cut_unnamed(named):
+    """A reply cut after its first text event, which names the model asked for and its provider only when named."""
+    names = {"model": TERRA, "provider": "openai/flex"} if named else {}
+    return sse_ok(ev(id="gen-k", **names, choices=[{"delta": {"content": "Le"}}]))
+review.time.sleep = sleep_seen
+try:
+    cut_runs = [cli_run([cut_unnamed(False), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
+                cli_run([cut_unnamed(True), cli_reply(FULL_DONE), cli_reply(FULL_DONE)])]
+finally: review.time.sleep = real_sleep
+cut_seen = []
+for out, bodies, left in cut_runs:
+    rec, comments, err, _ = out if isinstance(out, tuple) else ({}, [], out, None)
+    cut_seen.append((type(err).__name__, str(err), len(bodies), rec.get("ended"), rec.get("not_counted", []),
+                     rec.get("cost_unnamed_provider"), left))
+check("a reply whose stream began and was cut before it said which model and provider served it, which may have been"
+      " billed, stops the run before it is tried again and before the wait, and the run does not count, with its cost"
+      " shown with no maximum; one cut after it named them is tried again, and the run counts (#5748 A1 of GPT-6.1 Terra)",
+      (cut_seen, len(slept)),
+      ([("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1,
+         "stopped", ["parada: the run ended with an error: RuntimeError: a reply does not say which provider served"
+                     " it, so the run cannot say it asked for it", "fora do formato (bad)",
+                     "1 resposta lida não diz o modelo que a atendeu",
+                     "1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], True, []),
+        ("NoneType", "None", 2, "natural", [], None, [])], 1))
+slept.clear()
+known_row = past_comments_cost(review.record_comments(dict(rec_full, cost_other_model=True, cost_known=True), FULL_DONE, WHO, BY, DOC))
+unknown_row = past_comments_cost(review.record_comments(dict(rec_full, cost_unbounded=["openai/fast"], cost_known=False), FULL_DONE, WHO, BY, DOC))
+check("a cost shown with no known maximum is never also said to be known whole; an unknown one still says how it was"
+      " counted (#5748 A1 of Gemini 4 Neon)",
+      ([("todos os custos conhecidos" in r, r.endswith(dollars_row_end(r))) for r in known_row],
+       ["com custo desconhecido, contado pelo maior" in r for r in unknown_row]),
+      ([(False, True)], [True]))
 check("provider_reasons counts the replies read whole that do not say which provider served them, in the plural when"
       " more than one did, and not an attempt that read no reply (#5745 A2)",
       (review.provider_reasons(["p"], [{"outcome": "reply", "provider": None}, {"outcome": "empty"}, {"outcome": "HTTP 500", "provider": None}]),

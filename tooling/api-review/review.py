@@ -2936,6 +2936,9 @@ def known_cost(r, price):
     usage = r.get("usage") or {}
     cost = usage.get("cost")
     if isinstance(price, ProviderPrices):
+        # prices of a model are not another model's: a reply that another model served, or that does not say which, has
+        # an unknown cost, as one whose provider the listing does not give (#5748 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon)
+        if price.model is not None and r.get("served") != price.model: return None
         tiers = price.get(r.get("provider")) if isinstance(r.get("provider"), str) else None
         sets = tiers_for(tiers, usage.get("prompt_tokens")) if tiers is not None else None
     else: sets = None if price is None else [price]
@@ -2999,7 +3002,7 @@ def attempt_of(r, error, price=None):
             "output": a["output"], "reasoning": a["reasoning"],
             # the second model of a reply that named two (meta), only then (#5736 A1 of GPT-6.1 Terra), read with the
             # rest of what had arrived, before the error is told (#5736 N2 of Gemini 4 Neon)
-            **{k: a[k] for k in ("served_also", "two_models", "provider_also", "providers_past", "providers_cut") if k in a}}
+            **{k: a[k] for k in ("served_also", "two_models", "provider_also", "providers_past", "providers_cut", "began") if k in a}}
 
 
 def so_far(seen, error):
@@ -3035,7 +3038,11 @@ def arrived(got):
             **({"providers_past": True} if got.get("providers_past") else {}),
             **({"providers_cut": True} if got.get("providers_cut") or any(isinstance(got.get(k), str) and len(got[k]) > MAX_META_CHARS
                                                                          for k in ("provider", "provider_also")) else {}),
-            **({"two_models": True} if got.get("two_models") or got.get("served_also") else {})}
+            **({"two_models": True} if got.get("two_models") or got.get("served_also") else {}),
+            # a streamed reply whose events began to arrive (an ID, a usage or a choice: reached, as the stream's reading
+            # sets it; a refusal's body, error_trace, is not a stream), which may have been billed, also when it failed
+            # after: one that does not say who served it stops the run (#5748 A1 of GPT-6.1 Terra)
+            **({"began": True} if "text" in got and got.get("reached") is True else {})}
 
 
 def call_model(next_body, attempts, price, sleep=time.sleep, url=API_URL, proxies=None):
@@ -3187,7 +3194,10 @@ class ProviderPrices(dict):
     """The prices of each provider the run lets serve the model, by the provider's name, as a reply names the provider
     that served it (prices_of, known_cost): for each, its tiers, a tuple of (from, prices) pairs, from None for the base
     prices and otherwise the number of input tokens above which an override applies (min_prompt_tokens), prices the
-    price of each kind of token, as priced_floor takes them (#5615 A1 and A4, N1 of GPT-6.1 Terra in its review and N2 in its conference)."""
+    price of each kind of token, as priced_floor takes them (#5615 A1 and A4, N1 of GPT-6.1 Terra in its review and N2 in its conference).
+    model is the model whose listing gave them (prices_of), or None: a reply that another model served, or that does not
+    say which, is not priced by them (known_cost; #5748 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon)."""
+    model = None
 
 
 def tiers_for(tiers, prompt):
@@ -3244,6 +3254,7 @@ def prices_of(listing, tags):
         raise PriceError("the run names no provider, or names one twice")
     kind = lambda t, k, other: t.get(k, t[other])
     tiers, cheapest = [], ProviderPrices()
+    cheapest.model = model   # whose prices these are, so another model's reply is not priced by them (#5748 A2)
     for tag in tags:
         found = [e for e in eps if isinstance(e, dict) and e.get("tag") == tag]
         if len(found) != 1: raise PriceError(f"the listing has {len(found)} endpoints tagged {safe_text(tag)[:80]}, not one")
@@ -4307,6 +4318,7 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     lists = {"gens": ("identificadores das chamadas na API", "<br>"), "served": ("modelos que atenderam", ", "),
              "providers": ("fornecedores que atenderam", ", ")}
     shown = {key: listed(record[key], joiner) for key, (_, joiner) in lists.items()}
+    unbounded = any(record.get(k) for k in ("cost_unbounded", "providers_past", "cost_unnamed_provider", "cost_other_model"))
     rows = [("Revisor", f"{who}, por API (OpenRouter)"), ("Tipo", kind), ("PR e head", f"#{pr} @ `{head}`"),
             ("Base", f"`{record['base']}`"), *([("Head revisado", f"`{reviewed}`")] if conference else []),
             ("Modelo pedido", cell(record["model"])),
@@ -4336,10 +4348,11 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
                         + (["uma resposta foi atendida por outro modelo que não o pedido, ou não diz qual, cujos preços a"
                             " execução não leu"] if record.get("cost_other_model") else []))
                        + "; pelos preços do modelo e dos fornecedores pedidos, "
-                       if any(record.get(k) for k in ("cost_unbounded", "providers_past", "cost_unnamed_provider", "cost_other_model"))
-                       else "no máximo ") + dollars_up(record["cost_exact"])
-             + ("; todos os custos conhecidos" if record["cost_known"] else "; com custo desconhecido, contado pelo maior entre o máximo que a"
-                                                                " chamada podia custar e o custo que a resposta disse")
+                       if unbounded else "no máximo ") + dollars_up(record["cost_exact"])
+             # a cost with no known maximum is never also said to be known whole (#5748 A1 of Gemini 4 Neon)
+             + ("" if record["cost_known"] and unbounded else "; todos os custos conhecidos" if record["cost_known"]
+                else "; com custo desconhecido, contado pelo maior entre o máximo que a chamada podia custar e o custo que a"
+                     " resposta disse")
              + ("; passou do teto de custo" if record["past_cap"] else "")),
             ("Tentativas que custaram mais que o máximo da própria chamada",   # in the annex, never past one comment (#5728 A11)
              f"{len(record['over_bound'])}, inteiras no anexo abaixo, com o identificador, o custo, se ele é conhecido, e o máximo"
@@ -4622,14 +4635,14 @@ def reviewer_name(model, listing):
 
 def served_reasons(model, attempts):
     """Why a run asked of model does not count, read from the model that served each attempt (attempts, as call_model
-    records them; #5735 A3 of GPT-6.1 Terra): an attempt another model served, and a reply read whole that does not say
-    which model served it. A reply whose events name two models fails as it is read (meta), and its attempt keeps that
+    records them; #5735 A3 of GPT-6.1 Terra): an attempt another model served, and a reply read whole, or one whose stream
+    began and then failed (began, arrived; #5748 A1 of GPT-6.1 Terra), that does not say which model served it. A reply whose events name two models fails as it is read (meta), and its attempt keeps that
     it did (two_models), a reason in itself, and the second model (served_also), so the other is a reason whichever came
     first, also when a later attempt is served by the model asked for (#5736 A1 of GPT-6.1 Terra). A model longer than
     MAX_META_CHARS was kept cut (meta), so it is another model whatever the model asked for (#5736 A10)."""
     other = list(dict.fromkeys(m for a in attempts for m in (a.get("served"), a.get("served_also"))
                                if m and (m != model or len(m) > MAX_META_CHARS)))
-    unnamed = sum(1 for a in attempts if a.get("outcome") in ("reply", "empty") and not a.get("served"))
+    unnamed = sum(1 for a in attempts if (a.get("outcome") in ("reply", "empty") or a.get("began")) and not a.get("served"))
     two = sum(1 for a in attempts if a.get("two_models") or a.get("served_also"))   # a reply that named two models is a reason in itself (#5736 A1)
     reasons = ["atendida por outro modelo que não o pedido: " + ", ".join(other)] if other else []
     if two == 1: reasons.append("1 resposta deu dois modelos diferentes")
@@ -4774,9 +4787,10 @@ def outside_providers(names, attempts):
 
 
 def unnamed_providers(attempts):
-    """How many attempts read a reply whole (a reply or an empty one, as served_reasons reads them) that does not say
-    which provider served it: it may be one the run did not ask for (#5745 A2 of GPT-6.1 Terra)."""
-    return sum(1 for a in attempts if a.get("outcome") in ("reply", "empty") and not a.get("provider"))
+    """How many attempts read a reply whole (a reply or an empty one, as served_reasons reads them), or one whose stream
+    began and then failed (began, arrived), that does not say which provider served it: it may be one the run did not
+    ask for (#5745 A2, #5748 A1 of GPT-6.1 Terra)."""
+    return sum(1 for a in attempts if (a.get("outcome") in ("reply", "empty") or a.get("began")) and not a.get("provider"))
 
 
 def outside(names, model, attempts):

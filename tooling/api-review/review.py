@@ -2103,6 +2103,23 @@ def read_line(d, r, st):
     if failed: raise failed[0]
 
 
+def name_id(v):
+    """What tells a model's or a provider's name apart from another: the name itself up to MAX_META_CHARS, which is kept
+    whole, and past it the SHA-256 of the whole name, since what is kept of it is only its first MAX_META_CHARS
+    characters and an ellipsis, alike for two that share them (#5743)."""
+    return v if len(v) <= MAX_META_CHARS else "\u2026" + hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def named(st, slot, v):
+    """The name kept as r[slot] (meta), told apart by name_id, for this reply only."""
+    st.setdefault("names", {})[slot] = name_id(v)
+
+
+def same_name(st, r, slot, v):
+    """Whether v is the name kept as r[slot]: by name_id, never by what is kept of the two (#5743)."""
+    return st.get("names", {}).get(slot, r.get(slot)) == name_id(v)
+
+
 def meta(d, r, st, name, key):
     """The ID, the model or the provider of an event, kept when the event gives it. The ID has a cap of its own, and so
     do each model and each provider the reply names, so no other field ever leaves them out."""
@@ -2121,11 +2138,13 @@ def meta(d, r, st, name, key):
     # model a later event names, which an error event or an event after the failure may still bring (#5739 A3 of GPT-6.1
     # Terra, A5 of Gemini 4 Neon): what is kept stays two models, bounded. The error says each by its first 100
     # characters, as every other error of the reply cuts what the reply wrote (#5736 A4 of Gemini 4 Neon)
+    # Two names past the cap that share their first MAX_META_CHARS characters are kept alike, so they are told apart by
+    # the SHA-256 of each whole name (same_name), kept for this reply only (st), never by what is kept of them (#5743)
     if name == "model":
         kept = v if len(v) <= MAX_META_CHARS else v[:MAX_META_CHARS] + "\u2026"
-        if r.get(key) is None: r[key] = kept
-        elif r[key] != kept:
-            if "served_also" not in r: r["served_also"] = kept
+        if r.get(key) is None: r[key] = kept; named(st, key, v)
+        elif not same_name(st, r, key, v):
+            if "served_also" not in r: r["served_also"] = kept; named(st, "served_also", v)
             r["two_models"] = True
             raise Transient(f"the reply names two models: {r[key][:MODEL_NAME_CUT]!r} and {v[:MODEL_NAME_CUT]!r}")
         if len(v) > MAX_META_CHARS: raise Transient(f"the reply's model passes {MAX_META_CHARS} characters")
@@ -2145,11 +2164,12 @@ def meta(d, r, st, name, key):
     # Gemini 4 Neon).
     if name == "provider":
         kept = v if len(v) <= MAX_META_CHARS else v[:MAX_META_CHARS] + "\u2026"
-        if r.get(key) is None: r[key] = kept
-        elif r[key] != kept and "provider_also" not in r: r["provider_also"] = kept
-        elif r[key] != kept and r["provider_also"] != kept: r["providers_past"] = True
+        if r.get(key) is None: r[key] = kept; named(st, key, v)
+        elif not same_name(st, r, key, v) and "provider_also" not in r:
+            r["provider_also"] = kept; named(st, "provider_also", v)
+        elif not same_name(st, r, key, v) and not same_name(st, r, "provider_also", v): r["providers_past"] = True
         if len(v) > MAX_META_CHARS and kept in (r[key], r.get("provider_also")): r["providers_cut"] = True
-        if r[key] != kept:
+        if not same_name(st, r, key, v):
             raise Transient(f"the reply names two providers: {r[key][:MODEL_NAME_CUT]!r} and {v[:MODEL_NAME_CUT]!r}")
         if len(v) > MAX_META_CHARS: raise Transient(f"the reply's provider passes {MAX_META_CHARS} characters")
         return

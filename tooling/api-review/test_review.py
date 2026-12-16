@@ -8135,11 +8135,9 @@ def unnamed_events(served):
                             ev(id="gen-u", model=served, choices=[{"delta": {"tool_calls": [{"index": 0, "id": "c0", "function": {"name": CLI_READ[0], "arguments": a}}]}}]),
                             ev(id="gen-u", choices=[{"delta": {}, "finish_reason": "tool_calls"}],
                                usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.001}), DONE]))
-review.time.sleep = sleep_seen
-try:
-    bound_runs = [cli_run([cli_reply("Lendo.", calls=[CLI_READ], served="openai/gpt-6.1-terra-max"), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
-                  cli_run([unnamed_events(TERRA), cli_reply(FULL_DONE), cli_reply(FULL_DONE)])]
-finally: review.time.sleep = real_sleep
+# a whole reply is given at once, with no wait: the wait is checked below, with an empty reply (#5745 A6 of Gemini 4 Neon)
+bound_runs = [cli_run([cli_reply("Lendo.", calls=[CLI_READ], served="openai/gpt-6.1-terra-max"), cli_reply(FULL_DONE), cli_reply(FULL_DONE)]),
+              cli_run([unnamed_events(TERRA), cli_reply(FULL_DONE), cli_reply(FULL_DONE)])]
 bound_seen = []
 for out, bodies, left in bound_runs:
     rec, comments, err, _ = out if isinstance(out, tuple) else ({}, [], out, None)
@@ -8148,10 +8146,10 @@ for out, bodies, left in bound_runs:
                        [row.split("; pelos")[0] for row in past_comments_cost(comments)],
                        any("Lendo." in c for c in comments), left))
 check("a run whose reply another model served, or whose reply read whole does not say which provider served it, stops"
-      " before another call and before the wait, does not count, with why among the reasons, and its cost is shown with"
-      " no maximum, since the prices the run read are its own providers' for its own model; what the reviewer wrote"
-      " beside the call is kept (#5745 A1 and A2 of GPT-6.1 Terra)",
-      (bound_seen, slept),
+      " before another call, does not count, with why among the reasons, and its cost is shown with no maximum, since the"
+      " prices the run read are its own providers' for its own model; what the reviewer wrote beside the call is kept"
+      " (#5745 A1 and A2 of GPT-6.1 Terra, A6 of Gemini 4 Neon)",
+      bound_seen,
       ([("RuntimeError", "a reply was served by another model than the one asked for, or does not say which, whose cost"
          " the run's prices do not bound", 1, "stopped", ["atendida por outro modelo que não o pedido: openai/gpt-6.1-terra-max"],
          True, None, ["| Custo | sem máximo conhecido: uma resposta foi atendida por outro modelo que não o pedido, ou não diz"
@@ -8159,7 +8157,7 @@ check("a run whose reply another model served, or whose reply read whole does no
         ("RuntimeError", "a reply does not say which provider served it, so the run cannot say it asked for it", 1, "stopped",
          ["1 resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"], None, True,
          ["| Custo | sem máximo conhecido: uma resposta lida não diz o fornecedor que a atendeu, e ele pode não ter sido"
-          " pedido"], True, [])], []))
+          " pedido"], True, [])]))
 def empty_named(served, provider):
     """An empty reply (no text and no call), which call_model would try again, whose one event names the model served
     and the provider provider, each when given."""

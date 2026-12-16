@@ -2091,7 +2091,7 @@ check("after a reply that filled its cap, and after a large usage field, a 402 l
       (partial_of(full + [ev(id="g", usage={"cost": 0.3}, error={"code": 402, "message": "credit"})]),
        partial_of([ev(id="g", usage={"big": "x" * (review.MAX_META_CHARS + 1), "cost": 0.3}, error={"code": 402, "message": "credit"})]),
        stream_error_named([ev(id="g", usage={"big": "x" * (review.MAX_META_CHARS + 1), "cost": 0.3}), DONE])),
-      (("Permanent", "g", 0.3, None, True), ("Permanent", "g", 0.3, None, True), f"Transient: the reply's provider, finish and usage pass {review.MAX_META_CHARS} characters"))
+      (("Permanent", "g", 0.3, None, True), ("Permanent", "g", 0.3, None, True), f"Transient: the reply's finish and usage pass {review.MAX_META_CHARS} characters"))
 
 # The findings of #5573's full reviews (398d8f48b9).
 # A failure of the lines themselves, and a line nested too deeply to be read, are Transient with what had arrived
@@ -2166,7 +2166,7 @@ check("with a bad cost and a field over the cap before the token count, the coun
       (type(e3).__name__, e3.partial["usage"], stream_error_named([ev(usage={"cost": -1, "big": over, "prompt_tokens": 123}), DONE]),
        stream_error_named([ev(usage={"big": over, "prompt_tokens": 123, "cost": 0.3}), DONE]), partial_of([ev(id="g", usage={"big": over, "prompt_tokens": 123, "cost": 0.3}), DONE])),
       ("Permanent", {"prompt_tokens": 123}, "Transient: the reply's cost is not a number of dollars, zero or more",
-       f"Transient: the reply's provider, finish and usage pass {review.MAX_META_CHARS} characters", ("Transient", "g", 0.3, None, True)))
+       f"Transient: the reply's finish and usage pass {review.MAX_META_CHARS} characters", ("Transient", "g", 0.3, None, True)))
 # The findings of #5574's full reviews (82d82639b3).
 # One choice is asked: a reply with another choice is refused, never mixed into the first's text (#5574 A1, GPT-6.1
 # Terra 1).
@@ -3605,14 +3605,15 @@ def twice_event(error_twice, after=b""):
     return str(e), p["gen"], p["served"], p["provider"], p["finish"], p["usage"], p["text"], p.get("said")
 check("an event whose error is given twice keeps its other fields, as an event with another field that cannot be read"
       " does: the model, the provider, how it finished, the token counts and the text; after an earlier failure, only its"
-      " ID, its model, its cost and the counts of tokens it says, as any event after a failure (#5611 A3, N3 of GPT-6.1"
-      " Terra and of Gemini 4 Neon; #5628; the model, #5739 A1 of GPT-6.1 Terra)",
+      " ID, its model, its provider, its cost and the counts of tokens it says, as any event after a failure (#5611 A3, N3"
+      " of GPT-6.1 Terra and of Gemini 4 Neon; #5628; the model, #5739 A1 of GPT-6.1 Terra; the provider, #5740 A1 of"
+      " GPT-6.1 Terra)",
       (twice_event(True), twice_event(False)[2:],
        twice_event(True, b'data: {"id":"g14","model":["x"]}\n\n')),
       (("the reply gives its error more than once", "g14", "m", "P", "stop",
         {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi", {"output": 5}),
        (None, "P", "stop", {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.01}, "hi", {"output": 5}),
-       ("the reply's model is not a str", "g14", "m", None, None, {"cost": 0.01}, "", {"output": 5})))
+       ("the reply's model is not a str", "g14", "m", "P", None, {"cost": 0.01}, "", {"output": 5})))
 def reached(answers):
     """Whether each attempt of a turn on answers may have reached the model."""
     url, _ = serve_many(answers)
@@ -7132,7 +7133,7 @@ check("the record of a complete review that ended on its own holds the PR, head,
       " each call in order, what it spent, its caps, how it ended, the form and verdict of the answer, and no reason it"
       " does not count",
       ({k: v for k, v in rec_full.items() if k not in ("cost", "cost_exact")}, 0.002 <= rec_full["cost"] < 0.0021, rec_full["cost_exact"]),
-      ({"pr": 5697, "head": H40, "base": B40, "model": "m", "served": ["m-served"], "providers": ["P", "Q"],
+      ({"pr": 5697, "head": H40, "base": B40, "model": "m", "served": ["m-served"], "providers": ["P", "Q"], "providers_past": False,
         "request_sha256": sha_of("the request"), "program_sha256": PROGRAM_SHA, "answer_sha256": sha_of(FULL_DONE),
         "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False,
         "over_bound": [], "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
@@ -7934,6 +7935,96 @@ check("need_plain refuses every control character, U+0080 to U+009F too, and tak
       [_raised(review.need_plain, "who", w) for w in ("Revisor" + chr(0x85) + "x", chr(0x9F) + "Revisor", "Revisor" + chr(0x80),
                                                     "Revisor ação", "Revisor " + chr(0x1F600), "Revisor" + chr(0xA0) + "x")],
       ["RequestError", "RequestError", "RequestError", "returned", "returned", "returned"])
+# The findings of #5740's second conferences (dc35b7a941): every provider a reply names is kept, apart from the cap of
+# the finish and the usage (#5740 A1 of GPT-6.1 Terra, N3 of Gemini 4 Neon).
+def provider_lines(names, after_failure=False, first=None):
+    """The events of a reply whose events name names, one provider per event, in order; after_failure: an event that
+    cannot be read comes first, so every event after it is read as an event after a failure (salvage); first: an event
+    that comes before them."""
+    return (([b"data: {broken}\n\n"] if after_failure else []) + ([first] if first else [])
+            + [ev(id="g", provider=n, choices=[{"delta": {"content": "a"}}]) for n in names]
+            + [ev(id="g", choices=[{"delta": {}, "finish_reason": "stop"}]), DONE])
+def providers_kept(names, after_failure=False, first=None):
+    """What the attempt of such a reply keeps of its providers: the provider, the second, whether it named more, and how
+    it ended (its error's class, or reply)."""
+    lines = provider_lines(names, after_failure, first)
+    e = error_with(lines)
+    a = review.attempt_of(parse(lines), None) if e is None else review.attempt_of(None, e)
+    return a.get("provider"), a.get("provider_also"), a.get("providers_past"), a["outcome"].split(":")[0]
+check("a reply whose events name two providers fails as it is read, never kept as served by the first alone: the second"
+      " is kept and never replaced, and a further one that is neither of the two is never lost, the attempt keeping that"
+      " there was one; a reply that names the same provider in each event is read (#5740 A1 of GPT-6.1 Terra)",
+      [providers_kept(n) for n in (["P"], ["P", "P"], ["P", "Q"], ["P", "Q", "Q"], ["P", "Q", "P"], ["P", "Q", "R"], ["P", "Q", "R", "S"], ["P", "Q", "R", "Q"])]
+      + [stream_error_named(provider_lines(["P", "Q"]))],
+      [("P", None, None, "reply"), ("P", None, None, "reply"), ("P", "Q", None, "Transient"), ("P", "Q", None, "Transient"),
+       ("P", "Q", None, "Transient"), ("P", "Q", True, "Transient"), ("P", "Q", True, "Transient"), ("P", "Q", True, "Transient"),
+       "Transient: the reply names two providers: 'P' and 'Q'"])
+check("an event read after the first failure, or an error event, still has its provider read, so a provider other than"
+      " the first is kept as the second, and one other than both is never lost (#5740 A1 of GPT-6.1 Terra)",
+      [providers_kept(n, after_failure=True) for n in (["P"], ["P", "Q"], ["P", "Q", "R"])]
+      + [(lambda e: (e.partial["provider"], e.partial.get("provider_also"), e.partial.get("providers_past")))(error_with(
+          [ev(id="g", provider="P", choices=[{"delta": {"content": "a"}}]), ev(provider="Q", error={"code": 402, "message": "credit"}),
+           ev(provider="R", usage={"cost": 0.3}), DONE]))],
+      [("P", None, None, "Transient"), ("P", "Q", None, "Transient"), ("P", "Q", True, "Transient"), ("P", "Q", True)])
+check("the body of a refusal (error_trace) is never read for a provider, which no reply served (#5740 A1)",
+      {k: v for k, v in review.error_trace(json.dumps({"id": "g", "provider": "P", "usage": {"cost": 0.2}}).encode(), True).items()
+       if k not in ("said", "usages")}, {"gen": "g", "usage": {"cost": 0.2}, "reached": True})
+FULL_USAGE = ev(id="g", usage={"big": "a" * (review.MAX_META_CHARS - 20)}, choices=[{"delta": {"content": "a"}}])
+CUT_P = "w" * review.MAX_META_CHARS + "…"
+long_p = error_with(provider_lines(["w" * (review.MAX_META_CHARS + 1), "Q"]))
+check("each provider has a cap of its own, apart from MAX_META_CHARS: one is kept when the usage left no room in it, read"
+      " whole or after a failure, and a second, a third that is neither, too (#5740 N3 of Gemini 4 Neon)",
+      [providers_kept(n, first=FULL_USAGE) for n in (["P"], ["P", "Q"], ["P", "Q", "R"])]
+      + [providers_kept(n, after_failure=True, first=FULL_USAGE) for n in (["P"], ["P", "Q", "R"])],
+      [("P", None, None, "reply"), ("P", "Q", None, "Transient"), ("P", "Q", True, "Transient"),
+       ("P", None, None, "Transient"), ("P", "Q", True, "Transient")])
+check("a provider past MAX_META_CHARS fails the reply and is kept cut, with an ellipsis, as the first, the second or a"
+      " further one, never left out, so a second provider after it is kept as the second (#5740 N3 of Gemini 4 Neon); the"
+      " error says each of two providers by its first 100 characters",
+      (str(long_p), long_p.partial["provider"] == CUT_P, long_p.partial.get("provider_also"),
+       providers_kept(["P", "w" * (review.MAX_META_CHARS + 1)])[1] == CUT_P,
+       providers_kept(["P", "Q", "w" * (review.MAX_META_CHARS + 1)])[1:3],
+       providers_kept(["P", "w" * (review.MAX_META_CHARS + 1), "w" * (review.MAX_META_CHARS + 2)])[2],
+       stream_error_named(provider_lines(["p" * 300, "q" * 300]))),
+      (f"the reply's provider passes {review.MAX_META_CHARS} characters", True, "Q", True, ("Q", True), None,
+       f"Transient: the reply names two providers: {'p' * 100!r} and {'q' * 100!r}"))
+class ForgetsProviders(review.Transient):
+    """An error whose message, as it is told, takes the second provider and that there were more out of what had arrived."""
+    def __str__(self):
+        self.partial.pop("provider_also", None); self.partial.pop("providers_past", None)
+        return "told"
+forgets_p = ForgetsProviders("told")
+forgets_p.partial = {"provider": "P", "provider_also": "Q", "providers_past": True}
+check("an attempt keeps the second provider, and that the reply named more, also when its record is not yet complete, as"
+      " an interruption leaves it (so_far), read before the error is told; one provider alone keeps neither (#5740 A1)",
+      ((lambda a: (a.get("provider"), a.get("provider_also"), a.get("providers_past")))(
+          review.so_far({"provider": "P", "provider_also": "Q", "providers_past": True}, KeyboardInterrupt())),
+       (lambda a: (a.get("provider_also"), a.get("providers_past")))(review.attempt_of(None, forgets_p)),
+       sorted(k for k in review.so_far({"provider": "P"}, KeyboardInterrupt()) if k.startswith("provider"))),
+      (("P", "Q", True), ("Q", True), ["provider"]))
+def provider_turn(names):
+    """The attempts call_model records for a turn whose first reply's events name names, one provider per event, and
+    whose second reply is read."""
+    url, _ = serve_many([sse_ok(b"".join(provider_lines(names))), TEXT_COST])
+    attempts = []
+    review.call_model(lambda s: {"model": "m"}, attempts, PRICE, sleep=lambda s: None, url=url, proxies={})
+    return [(a.get("provider"), a.get("provider_also"), a.get("providers_past"), a["outcome"].split(":")[0]) for a in attempts]
+check("call_model keeps, in the attempt of a reply that named two providers or more, the second and that it named more"
+      " (#5740 A1 of GPT-6.1 Terra)", (provider_turn(["P", "Q"]), provider_turn(["P", "Q", "R"])),
+      ([("P", "Q", None, "Transient"), (None, None, None, "reply")], [("P", "Q", True, "Transient"), (None, None, None, "reply")]))
+def providers_record(firsts):
+    """The record, and the providers' row of its comments, of a run of two attempts given the providers' fields firsts."""
+    got = loop([said(calls=[READ_A]), said(FULL_DONE)])
+    for i, (a, more) in enumerate(zip(got[5][1], firsts), 1): a.update(gen=f"gen-{i}", served="m-served", **more)
+    rec = record_of(got, fill=False)
+    row = [line for line in review.record_comments(rec, FULL_DONE, WHO, BY, DOC)[1].split("\n") if line.startswith("| Fornecedores")]
+    return rec["providers"], rec.get("providers_past"), row
+check("the record lists the second provider of a reply that named two, after the first, each once, and says when a reply"
+      " named more than the two kept, beside the providers that served (#5740 A1 of GPT-6.1 Terra)",
+      (providers_record([{"provider": "P", "provider_also": "Q"}, {"provider": "R"}]),
+       providers_record([{"provider": "P", "provider_also": "Q", "providers_past": True}, {"provider": "Q"}])),
+      ((["P", "Q", "R"], False, ["| Fornecedores que atenderam | `P`, `Q`, `R` |"]),
+       (["P", "Q"], True, ["| Fornecedores que atenderam | `P`, `Q`; e mais algum, numa resposta que deu mais de dois, que o registro não guarda |"])))
 shutil.rmtree(TMP, ignore_errors=True)
 if failures:
     print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)

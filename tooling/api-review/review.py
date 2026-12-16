@@ -1552,7 +1552,7 @@ MAX_SSE_LINE = 4 << 20           # one line of the API's event stream, and the d
 MAX_STREAM_BYTES = 32 << 20      # all the lines of one reply, as they arrive
 MAX_REPLY_CHARS = 2_000_000      # what is kept of the text of one reply
 MODEL_NAME_CUT = 100             # a second model a reply names is said in its error by this many characters
-MAX_META_CHARS = 1 << 16         # kept apart: the provider, how it finished and the usage other than the cost; each model the same
+MAX_META_CHARS = 1 << 16         # kept apart: how it finished and the usage other than the cost; each model and each provider the same
 READ_BYTES = 1 << 16            # what one read asks for, of what has already arrived
 MAX_ID_CHARS = 1000              # the call's ID, kept apart too, as the cost is: neither is ever left out for room
 NEW_PART = 100                   # counted for each tool call or reasoning block begun, so their number is bounded too
@@ -1661,10 +1661,10 @@ def piece(d, name, kind):
 
 def count(st, n, meta=False):
     """n more characters kept of the reply, refused before they are kept when they would pass the cap: what is kept never
-    passes it, also on an error line, whose error then decides. The provider, how the reply finished and the usage other
-    than its cost (meta) have a cap of their own, MAX_META_CHARS; the call's ID, its cost and the models that served it
+    passes it, also on an error line, whose error then decides. How the reply finished and the usage other than its cost
+    (meta) have a cap of their own, MAX_META_CHARS; the call's ID, its cost and the models and providers that served it
     (meta) are kept apart from both caps, so nothing else kept ever leaves them out of what goes with an error."""
-    key, cap, what = ("meta", MAX_META_CHARS, "the reply's provider, finish and usage") if meta else ("size", MAX_REPLY_CHARS, "the reply")
+    key, cap, what = ("meta", MAX_META_CHARS, "the reply's finish and usage") if meta else ("size", MAX_REPLY_CHARS, "the reply")
     if st[key] + n > cap: raise Transient(f"{what} pass {cap} characters" if meta else f"{what} passes {cap} characters")
     st[key] += n
 
@@ -1857,11 +1857,11 @@ def read_stream(reply, r):
     lines, first, failed, values, data_bytes, spoiled, at_start = stream_lines(reply), None, None, [], 0, False, True
 
     def take(d, quiet=False):
-        """One event's object, read into r: its ID, its model, its cost and the counts of tokens it says (salvage) alone after a
+        """One event's object, read into r: its ID, its model, its provider, its cost and the counts of tokens it says (salvage) alone after a
         failure (first) or an error event (failed), otherwise all of it. The first error event is read whole, even after a failure, so the ID, the cost,
         the model, the provider or how the reply finished that it brings are kept; a field of it that cannot be read
         never hides its error. It decides, but the reading goes on, every event after it (another error event too) read
-        for its ID, its model, its cost and its counts of tokens alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
+        for its ID, its model, its provider, its cost and its counts of tokens alone, so a cost sent after it is kept; it is raised at the [DONE] or where the reading
         ends. quiet: a failure of its fields is not kept (the reading ends for another reason, which decides)."""
         nonlocal first, failed
         r["reached"] = r["reached"] or bool(d.get("id") or d.get("usage") or d.get("choices"))
@@ -1897,7 +1897,7 @@ def read_stream(reply, r):
 
     def spoil(e):
         """An event that cannot be read (a line that is not UTF-8, data over the cap): what was gathered of it before is
-        read for its ID, its model, its cost and its counts of tokens alone, and its error, if it sends one, is not raised (the event is broken, and its
+        read for its ID, its model, its provider, its cost and its counts of tokens alone, and its error, if it sends one, is not raised (the event is broken, and its
         failure decides); the rest of it, up to its empty line, [DONE] included, is never read, and the next event is."""
         nonlocal first, spoiled
         data = gathered()
@@ -1946,8 +1946,8 @@ def read_stream(reply, r):
     try:
         while True:
             # The first error event's error (failed), or else the first failure of an event that can be read past
-            # (first), is raised at the end, after the events that follow it were read for the ID, the model, the cost
-            # and the counts of tokens alone (salvage);
+            # (first), is raised at the end, after the events that follow it were read for the ID, the model, the
+            # provider, the cost and the counts of tokens alone (salvage);
             # what ends the reading (a failure of the reply, the caps on a line and on all of them, the end of the
             # stream) raises it too, if there is one.
             try: raw = next(lines)
@@ -1995,12 +1995,14 @@ def read_stream(reply, r):
 
 def salvage(d, r, st, models=True):
     """An event after the first failure or an error event: only its ID, its cost and the counts of tokens it says
-    (said_counts, #5628 achado leve of Gemini 4 Neon) are read, so the cost of the call is not lost, and the model it
-    names, so a model other than the first is kept as the second (meta), whatever failed before (#5739 A1 of GPT-6.1
-    Terra); not models, the body of a refusal (error_trace), whose model no reply served. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
+    (said_counts, #5628 achado leve of Gemini 4 Neon) are read, so the cost of the call is not lost, and the model and
+    the provider it names, so a model or a provider other than the first is kept (meta), whatever failed before (#5739
+    A1 of GPT-6.1 Terra; #5740 A1 of GPT-6.1 Terra); not models, the body of a refusal (error_trace), whose model and
+    provider no reply served. Its choices are not read, so when they may carry a piece of the reasoning or of a tool call (pieces), the
     pieces are shut."""
     if pieces_in(d): st["shut"] = True
-    for read in (lambda: meta(d, r, st, "id", "gen"), *([lambda: meta(d, r, st, "model", "served")] if models else []),
+    for read in (lambda: meta(d, r, st, "id", "gen"),
+                 *([lambda: meta(d, r, st, "model", "served"), lambda: meta(d, r, st, "provider", "provider")] if models else []),
                  lambda: usage(d, r, st, cost_only=True)):
         try: read()
         except Transient: pass
@@ -2040,7 +2042,7 @@ def read_line(d, r, st):
 
 def meta(d, r, st, name, key):
     """The ID, the model or the provider of an event, kept when the event gives it. The ID has a cap of its own, and so
-    does each model the reply names, so no other field ever leaves them out; the provider is counted in MAX_META_CHARS."""
+    do each model and each provider the reply names, so no other field ever leaves them out."""
     v = piece(d, name, str)
     if not v: return
     whole(v, name)
@@ -2064,6 +2066,22 @@ def meta(d, r, st, name, key):
             r["two_models"] = True
             raise Transient(f"the reply names two models: {r[key][:MODEL_NAME_CUT]!r} and {v[:MODEL_NAME_CUT]!r}")
         if len(v) > MAX_META_CHARS: raise Transient(f"the reply's model passes {MAX_META_CHARS} characters")
+        return
+    # Each provider the reply names is kept the same way, apart from MAX_META_CHARS, so what the finish and the usage
+    # took of it never leaves a provider out, nor one too long to keep whole (#5740 N3 of Gemini 4 Neon): past the cap,
+    # by its first MAX_META_CHARS characters and an ellipsis, a name no provider of the listing has. A reply whose events
+    # name two providers is never read as served by the first alone: the second (provider_also) is kept and never
+    # replaced, and any further one that is neither of the two is never lost either: that there was one is kept
+    # (providers_past), so whoever reads the attempt knows that a provider it does not see served part of the reply
+    # (#5740 A1 of GPT-6.1 Terra). The reply then fails, so its cost is unknown, whichever event named the provider.
+    if name == "provider":
+        kept = v if len(v) <= MAX_META_CHARS else v[:MAX_META_CHARS] + "\u2026"
+        if r.get(key) is None: r[key] = kept
+        elif r[key] != kept:
+            if "provider_also" not in r: r["provider_also"] = kept
+            elif r["provider_also"] != kept: r["providers_past"] = True
+            raise Transient(f"the reply names two providers: {r[key][:MODEL_NAME_CUT]!r} and {v[:MODEL_NAME_CUT]!r}")
+        if len(v) > MAX_META_CHARS: raise Transient(f"the reply's provider passes {MAX_META_CHARS} characters")
         return
     if name == "id":
         if len(v) > MAX_ID_CHARS: raise Transient(f"the reply's id passes {MAX_ID_CHARS} characters")
@@ -2973,7 +2991,7 @@ def attempt_of(r, error, price=None):
             "output": a["output"], "reasoning": a["reasoning"],
             # the second model of a reply that named two (meta), only then (#5736 A1 of GPT-6.1 Terra), read with the
             # rest of what had arrived, before the error is told (#5736 N2 of Gemini 4 Neon)
-            **{k: a[k] for k in ("served_also", "two_models") if k in a}}
+            **{k: a[k] for k in ("served_also", "two_models", "provider_also", "providers_past") if k in a}}
 
 
 def so_far(seen, error):
@@ -2997,11 +3015,15 @@ def arrived(got):
     cost the reply claims (cost_seen, never a proof of what was paid), the model and provider that served it, how it
     finished, and the most output and reasoning tokens that any event said; and, of a reply that named two models (meta),
     the second (served_also), only then, so an attempt keeps it however its record is made: whole (attempt_of) or not yet
-    complete, as an interruption leaves it (so_far; #5736 A1 of GPT-6.1 Terra and N2 of Gemini 4 Neon)."""
+    complete, as an interruption leaves it (so_far; #5736 A1 of GPT-6.1 Terra and N2 of Gemini 4 Neon); and so, of a
+    reply that named two providers, the second (provider_also) and that it named more (providers_past; #5740 A1 of
+    GPT-6.1 Terra)."""
     usage, said = got.get("usage") or {}, got.get("said") or {}
     return {"gen": got.get("gen"), "cost_seen": usage.get("cost"), "served": got.get("served"),
             "provider": got.get("provider"), "finish": got.get("finish"), "output": said.get("output"),
             "reasoning": said.get("reasoning"), **({"served_also": got["served_also"]} if got.get("served_also") else {}),
+            **({"provider_also": got["provider_also"]} if got.get("provider_also") else {}),
+            **({"providers_past": True} if got.get("providers_past") else {}),
             **({"two_models": True} if got.get("two_models") or got.get("served_also") else {})}
 
 
@@ -4058,7 +4080,8 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     """The record of one run (RA (c)), as a dict, read from what run_turns gave and left: its result, the conversation
     (messages, whose first message is the request sent) and the attempts (attempts), with the PR (pr), the head and the
     base reviewed (full IDs) and the model asked for (model). It holds the PR, head, base and model; the models and the
-    providers that served the attempts, each once, in the order they first served (served, providers); the SHA-256 of
+    providers that served the attempts, each once, in the order they first served (served, providers), with whether a
+    reply named more providers than the two its attempt keeps (providers_past, meta); the SHA-256 of
     the request given to the calls (None when no call started; a call's attempt is recorded before the call goes out,
     so one interrupted may or may not have reached the API, which this program cannot tell, and its attempt then says
     so, its cost counted as any cost not known, below; #5729 achado 3 and A4 of GPT-6.1 Terra), of this program's file as it was when the module was loaded and of the answer (None when the run
@@ -4105,7 +4128,6 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     need(len(attempts) in (given, given - 1), f"{len(attempts)} attempts and {given} bounds")
     done = list(attempts) + [{"cost": None}] * (given - len(attempts))
     spending = spent_exactly(done, run.bounds)
-    once = lambda key: list(dict.fromkeys(a.get(key) for a in attempts if a.get(key)))
     if conference: form, verdict = conf_check(answer, first_line(pr, head))[0], None
     else: form, verdict = full_check(answer)[:2]
     if conference and form != "bad": verdict = lines_of(answer)[-5][len("VEREDITO: "):]
@@ -4125,9 +4147,12 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     if result["ended"] == "stopped": reasons.append("parada: " + result["why"])
     if form != "ok": reasons.append(f"fora do formato ({form})")
     if verdict == "CONFERIR": reasons.append("diz que algo ficou sem conferir (CONFERIR)")
-    # the models that served: each attempt's, and the second of a reply that named two (#5736 N1 of Gemini 4 Neon)
+    # the models that served: each attempt's, and the second of a reply that named two (#5736 N1 of Gemini 4 Neon); and
+    # so the providers, with whether a reply named more than the two it kept (#5740 A1 of GPT-6.1 Terra)
     served = list(dict.fromkeys(m for a in attempts for m in (a.get("served"), a.get("served_also")) if m))
-    return {"pr": pr, "head": head, "base": base, "model": model, "served": served, "providers": once("provider"),
+    providers = list(dict.fromkeys(p for a in attempts for p in (a.get("provider"), a.get("provider_also")) if p))
+    return {"pr": pr, "head": head, "base": base, "model": model, "served": served, "providers": providers,
+            "providers_past": any(a.get("providers_past") for a in attempts),
             # a request was given to a call only when a call has its attempt (#5729 achado 3 of GPT-6.1 Terra); an answer that
             # is blank is no answer, as everywhere else (#5729 achado 2 of Gemini 4 Neon)
             "request_sha256": sha(messages[0]["content"]) if attempts else None, "program_sha256": PROGRAM_SHA256,
@@ -4270,7 +4295,8 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     rows = [("Revisor", f"{who}, por API (OpenRouter)"), ("Tipo", kind), ("PR e head", f"#{pr} @ `{head}`"),
             ("Base", f"`{record['base']}`"), *([("Head revisado", f"`{reviewed}`")] if conference else []),
             ("Modelo pedido", cell(record["model"])),
-            ("Modelos que atenderam", shown["served"][0]), ("Fornecedores que atenderam", shown["providers"][0]),
+            ("Modelos que atenderam", shown["served"][0]), ("Fornecedores que atenderam", shown["providers"][0]
+             + ("; e mais algum, numa resposta que deu mais de dois, que o registro não guarda" if record.get("providers_past") else "")),
             ("Texto do pedido", f"`{request_doc}`"), ("SHA-256 do pedido dado às chamadas", f"`{record['request_sha256']}`" if record["request_sha256"] else "nenhum: nenhuma chamada começou"),
             ("SHA-256 da resposta", f"`{record['answer_sha256']}`" if record["answer_sha256"] else "sem resposta: " + cell(record["no_answer"])),
             ("SHA-256 do programa", f"`{record['program_sha256']}`"),

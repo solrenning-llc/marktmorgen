@@ -4676,7 +4676,8 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     record and the comments (in its last steps, or while it removes the copies or makes the record) leaves the run
     there, for whoever calls to record it with recorded; and one that comes after the folder was made and before
     review_full removes it leaves the folder, for whoever calls to remove it if it is still there, by state's copy
-    (#5735 A1 of GPT-6.1 Terra).
+    (#5735 A1 of GPT-6.1 Terra). Once the folder is removed, copy is taken out of state, so a folder that takes its name
+    afterwards is never removed by it (#5753 A13 of GPT-6.1 Terra).
 
     Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
     prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
@@ -4770,7 +4771,11 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             error = state["error"] = e
     finally:
         left = None
-        try: remove_copy(root)
+        try:
+            remove_copy(root)
+            # removed: no longer named, so nothing removes later another folder that takes its name (#5753 A13 of
+            # GPT-6.1 Terra)
+            del state["copy"]
         except BaseException as e:
             if "run" not in kept: raise
             left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)
@@ -4883,19 +4888,38 @@ def write_run(out, record, comments):
     record (record_json) in record.json, and each comment as it is to be published, in order, as comment-01.md,
     comment-02.md, ..., with as many digits as the last number needs, so the names sorted are the order (#5734 A4). Each
     file is made new (never one that exists) and given OWN_FILE, so a umask that takes its owner's rights away never
-    leaves a file its owner cannot read (#5753 A1 of Gemini 4 Neon)."""
+    leaves a file its owner cannot read (#5753 A1 of Gemini 4 Neon). Each is written whole under its name with ".part"
+    after it and only then, once all are written, given its name, so a write that fails (a full disk, a limit on a
+    file's size) never leaves a cut file under a run's name: the ".part" files are removed and the error raised
+    (#5753 A8 of GPT-6.1 Terra)."""
     need(os.path.isdir(out) and not os.listdir(out), "out is the empty folder made for this run")
-    def write(name, text):
-        fd = os.open(os.path.join(out, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, OWN_FILE)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            os.fchmod(f.fileno(), OWN_FILE)   # the umask may have taken rights from the mode os.open gave
-            f.write(text)
-    write("record.json", record_json(record))
     width = max(2, len(str(len(comments))))
-    for i, text in enumerate(comments, 1): write(f"comment-{i:0{width}}.md", text)
+    files = [("record.json", record_json(record))] + [(f"comment-{i:0{width}}.md", t) for i, t in enumerate(comments, 1)]
+    try:
+        for name, text in files:
+            fd = os.open(os.path.join(out, name + ".part"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, OWN_FILE)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                os.fchmod(f.fileno(), OWN_FILE)   # the umask may have taken rights from the mode os.open gave
+                f.write(text)
+        for name, _ in files: os.rename(os.path.join(out, name + ".part"), os.path.join(out, name))
+    except BaseException:
+        every([lambda name=name: os.path.lexists(p := os.path.join(out, name + ".part")) and os.remove(p)
+               for name, _ in files])
+        raise
 
 
 HELD_SIGNALS = (signal.SIGINT, signal.SIGTERM)   # the signals that would stop main while it writes a run's files
+
+
+def every(calls):
+    """Runs each of calls in order, also those after one that raised, then raises the first exception any of them raised,
+    so one failure or interruption never keeps the others from running (#5753 N1 and N2 of Gemini 4 Neon)."""
+    first = None
+    for call in calls:
+        try: call()
+        except BaseException as e:
+            if first is None: first = e
+    if first is not None: raise first
 
 
 def held(write):
@@ -4903,16 +4927,21 @@ def held(write):
     its files written takes effect only once they are written, and never leaves the run that cost money without them
     (#5753 of GPT-6.1 Terra). Each is held by a handler that only notes it (a mask would not do: another thread can take
     a signal sent to the process), and once write ends the handlers it found are set back and each signal that came is
-    raised again, as it would have been. Only the main thread sets handlers, and a handler that was not set from Python
-    cannot be set back, so then write runs with nothing held."""
+    raised again, in the order they came, as it would have been. The handlers are set inside the try, so ones already set
+    are always set back; each is set back, and each signal raised again, even when an earlier one raised (every), and the
+    first exception is raised after them all, so a SIGINT raised again never keeps a SIGTERM from being raised too
+    (#5753 N1 and N2 of Gemini 4 Neon). Only the main thread sets handlers, and a handler that was not set from Python cannot be set
+    back, so then write runs with nothing held."""
     found = {s: signal.getsignal(s) for s in HELD_SIGNALS}
     if threading.current_thread() is not threading.main_thread() or None in found.values(): return write()
     came = []
-    for s in HELD_SIGNALS: signal.signal(s, lambda signum, frame: came.append(signum))
-    try: return write()
+    def note(signum, frame): came.append(signum)
+    try:
+        for s in HELD_SIGNALS: signal.signal(s, note)
+        return write()
     finally:
-        for s, handler in found.items(): signal.signal(s, handler)
-        for s in dict.fromkeys(came): signal.raise_signal(s)
+        every([lambda s=s: signal.signal(s, found[s]) for s in HELD_SIGNALS]
+              + [lambda: every([lambda s=s: signal.raise_signal(s) for s in dict.fromkeys(came)])])
 
 
 def provider_json(text):
@@ -4933,7 +4962,9 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     still there, even when writing the files fails (#5753 A3), and the interruption is raised again (#5735 A1). The
     files of a run that reached its point of check are written with SIGINT and SIGTERM held (held), and an interruption
     that comes after review_full gave the run and before they began to be written writes them all the same, so a run
-    that cost money is never left without its files (#5753 of GPT-6.1 Terra).
+    that cost money is never left without its files (#5753 of GPT-6.1 Terra); when they cannot be written, its record
+    and comments go whole to stderr before the error is raised (#5753 A8 of GPT-6.1 Terra). The copy is removed only
+    while state names it, which it stops doing once review_full removed it (#5753 A13 of GPT-6.1 Terra).
     The reviewer is named by the model and its price listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the run counts as far
     as the run shows (its record's not_counted is empty), 1 when it does not; after the files are written, it raises
     again an interruption that ended the run, or else the error of a copy that could not be removed (#5734 A2)."""
@@ -4960,7 +4991,13 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     state, began = {}, []   # began: the run's files began to be written, so they are never written twice
     def write(record, comments):
         began.append(True)
-        write_run(args.out, record, comments)
+        try: write_run(args.out, record, comments)
+        except BaseException:
+            # the run cost money: when its files cannot be written, its record and comments go whole to stderr, so it
+            # is never lost (#5753 A8 of GPT-6.1 Terra)
+            sys.stderr.write("the run's files were not written; its record and comments follow\n"
+                             + "\n".join([record_json(record)] + comments) + "\n")
+            raise
     try:
         record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model, args.provider,
                                                     args.effort, args.max_tokens, args.budget, args.max_turns, args.by,
@@ -4990,7 +5027,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         try:
             if not began: held(lambda: write(*recorded(state)))
         finally:
-            if os.path.lexists(state["copy"]):
+            if state.get("copy") and os.path.lexists(state["copy"]):
                 try: remove_copy(state["copy"])
                 except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
         raise

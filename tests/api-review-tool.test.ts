@@ -42,6 +42,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
-is("and runs at least 781 checks", Number(total ?? 0) >= 781, true);
+is("and runs at least 786 checks", Number(total ?? 0) >= 786, true);
 
 done();

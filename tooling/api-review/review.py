@@ -5060,23 +5060,25 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     (need_writable: no limit on a file's size, and room where --out is made; #5753 A8). --out is then made before anything is sent, so a
     folder that exists, or cannot be made, stops the run before it costs anything (#5734 A1), and it is made its
     owner's only (0o700) whatever the umask, so the run's files can always be written to it (#5753 A1); when review_full raises before the run's point of check,
-    the folder, still empty, is removed, and so is the copies' folder that state names, if it is still there (#5735
-    A8), while a folder state names only as maybe_copy, which may not be this run's, is never removed, only named on
-    stderr, and only when state does not name it as copy too (#5753 A4); when an interruption leaves review_full after
-    the run's point of check, the run's files are written from what it kept (recorded), the copy is removed if it is
-    still there, even when writing the files fails (#5753 A3), and the interruption is raised again (#5735 A1). The
+    the folder, still empty, is removed, and the copies' folder that state still names as copy is finished
+    (remove_left: removed while it is the folder review_full holds, or taken out of state when it is gone; #5735 A8),
+    while a folder state names only as maybe_copy, which may not be this run's, is never removed, only named on
+    stderr (#5753 A4); when an interruption leaves review_full after the run's point of check, the run's files are
+    written from what it kept (recorded), the copy is finished the same way, even when writing the files fails (#5753
+    A3), and the interruption is raised again (#5735 A1). The
     files of a run that reached its point of check are written with SIGINT and SIGTERM held (held), and an interruption
     that comes after review_full gave the run and before they began to be written writes them all the same, so a run
     that cost money is never left without its files (#5753 of GPT-6.1 Terra); when they cannot all be written, those
     written whole stay and its record and comments go whole to stderr before the error is raised (#5753 A8 of GPT-6.1
-    Terra). The copy is removed only while state names it as copy, which it stops doing once review_full starts
-    removing it; one it names as copy again after the run's point of check (its removal failed or was interrupted
-    while the folder was still this call's) is removed by main, also when the run ended without an interruption, with
-    a failure told once (#5755 of GPT-6.1 Terra); a folder state names only as maybe_copy, there or after the run's
-    point of check, is only named on stderr (#5753 A13 of GPT-6.1 Terra).
+    Terra). main finishes the copy only while state names it as copy, which review_full stops doing once it removed it:
+    one it still names after the run's point of check (its removal failed or was interrupted) is finished by main by
+    remove_left, also when the run ended without an interruption, which never removes another folder that took its
+    name, with a failure told once (#5755 of GPT-6.1 Terra; #5753 A13 and #5759); a folder state names only as
+    maybe_copy, there or after the run's point of check, is only named on stderr.
     The reviewer is named by the model and its price listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the run counts as far
     as the run shows (its record's not_counted is empty), 1 when it does not; after the files are written, it raises
-    again an interruption that ended the run, or else the error of a copy that could not be removed (#5734 A2)."""
+    again an interruption that ended the run, or one that came as review_full removed the copy, or else, when the copy
+    is still left, the error of its removal by review_full (#5734 A2)."""
     import argparse
     parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -5103,16 +5105,15 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever runs
         # the command to look at; one state also names as copy is this run's, removed by whoever has it (#5753 A4 of
         # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753 A13)
-        if not state.get("copy") and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
+        if "copy" not in state and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
             sys.stderr.write(f"a folder for the copies may be left, not removed since it may not be this run's: {state['maybe_copy']!r}\n")
-    def remove_left():
-        # the copy review_full names as copy after the run's point of check, when its own removal failed or was
-        # interrupted while the folder was still this call's (#5755 of GPT-6.1 Terra), is removed if it is still there;
-        # whether a removal was tried, so its outcome is told once
-        if not (state.get("copy") and os.path.lexists(state["copy"])): return False
-        try: remove_copy(state["copy"])
+    def finish_copy():
+        # the copy review_full still names as copy, when its own removal failed or was interrupted (#5755 of GPT-6.1
+        # Terra), is finished by remove_left: removed while it is the folder held, or taken out of state when it is
+        # gone, never another folder that took its name (#5753 A13; #5759); a failure is told once
+        if "copy" not in state: return
+        try: remove_left(state)
         except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
-        return True
     def write(record, comments):
         began.append(True)
         try: write_run(args.out, record, comments)
@@ -5133,10 +5134,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         if "run" not in state.get("kept", {}):
             # before the run's point of check nothing was sent: the copies' folder, if an interruption left it there
             # (state names it from before it is made; #5735 A8), is removed, and so is the folder of the files
-            if state.get("copy"):
-                if os.path.lexists(state["copy"]):
-                    try: remove_copy(state["copy"])
-                    except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
+            finish_copy()
             name_maybe()
             os.rmdir(args.out)
             raise
@@ -5148,15 +5146,13 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         try:
             if not began: held(lambda: write(*recorded(state)))
         finally:
-            remove_left()
+            finish_copy()
             name_maybe()
         raise
-    tried = remove_left()
+    finish_copy()
     name_maybe()
-    if error is not None and not isinstance(error, Exception):
-        if left is not None and not tried: sys.stderr.write(f"the copies were not removed: {type(left).__name__}: {str(left)[:500]}\n")
-        raise error
-    if left is not None: raise left
+    if error is not None and not isinstance(error, Exception): raise error
+    if left is not None and (not isinstance(left, Exception) or "copy" in state): raise left
     return 0 if not record["not_counted"] else 1
 
 

@@ -31,7 +31,7 @@ reply. review_full makes one complete review, only reading the code, from the co
 and publishes nothing, and recorded gives them for a run an interruption left in state. The command line comes in the
 next PR, in this same file. README.md lists what these parts guarantee and what they do not.
 """
-import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
@@ -368,6 +368,52 @@ def remove_copy(dest):
             if is_folder: os.chmod(path, 0o700); todo.append(path)
             else: os.unlink(path)   # a file or a link, never what the link points to
     for folder in reversed(folders): os.rmdir(folder)   # each folder after every folder under it
+
+
+def copy_id(path):
+    """The device and inode of the folder at path (os.lstat, so a link is never followed), which review_full keeps in
+    state as copy_id beside copy, the folder's path, to tell it from what may be at its name later (remove_named)."""
+    there = os.lstat(path)
+    return there.st_dev, there.st_ino
+
+
+def remove_named(path, ident):
+    """Removes the copies' folder that review_full made at path, whose device and inode are ident (copy_id), by
+    remove_copy, at once when it is gone already. Whether it is gone is read only from a listing of the folder that
+    holds it, which os.listdir gave back, never from an error, which a signal handler may raise anywhere (#5758 A1 of
+    GPT-6.1 Terra): a folder still there is never taken for gone, and one gone is never removed again (#5753 A13 of
+    GPT-6.1 Terra). Nothing at path is removed unless os.lstat sees there a folder, never a link, with ident: another
+    folder, or a link, put at its name while the copies' folder is still there, under another name, is left as it is
+    and raises FileExistsError. Device and inode tell the folder from another only while it exists: once it is gone,
+    the system may give the same numbers to a new folder at its name, and what is under the folder is removed by its
+    path; so another process that can write in the folder that holds it is not kept out (issue #5756), and that folder
+    must be one only its owner writes in. Anything else raises, with what is at path left as it is, so whoever calls
+    can call it again (remove_left)."""
+    parent, name = os.path.split(path)
+    if name not in os.listdir(parent): return
+    there = os.lstat(path)
+    if not stat.S_ISDIR(there.st_mode) or (there.st_dev, there.st_ino) != ident:
+        raise FileExistsError(f"{path!r} is not the copies' folder this run made, which is no longer there by that"
+                              " name")
+    remove_copy(path)
+
+
+def release_copy(state):
+    """Takes the copies' folder out of state once remove_named returned for it: copy first, so that state never names a
+    folder without the device and inode that tell it from another (an interruption in between leaves copy_id alone,
+    which names no folder)."""
+    del state["copy"]
+    del state["copy_id"]
+
+
+def remove_left(state):
+    """What whoever calls review_full does with the copies' folder state still names as copy after it (a failure or an
+    interruption of its removal, or one before it): removes it (remove_named), or finds it gone, and then takes it out
+    of state (release_copy). A folder named only as maybe_copy is never removed. Raises what remove_named raises, with
+    state as it was, so it can be called again."""
+    if "copy" not in state: return
+    remove_named(state["copy"], state["copy_id"])
+    release_copy(state)
 
 
 def make_folders(dest, path, made):
@@ -4666,23 +4712,28 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     state, which every caller gives (#5735 A1), is an empty dict that gets what makes the run's record and comments
     (recorded) and the path of the copies' folder, a new name under work with 128 random bits: a name already taken is
     refused and never named. The name is in state, as maybe_copy, before the folder is made (#5735 A8 of Gemini 4 Neon),
-    so whenever the folder exists, state names it, and as copy once os.mkdir returned (only for its owner, whatever the
-    umask, set inside the cleanup that removes the folder, so its failure never leaves it; #5740 N11 of GPT-6.1 Terra,
-    N4 of Gemini 4 Neon), which proves the folder is this call's; maybe_copy is then taken out, and copy, when state has
-    it, is the one that holds. A name taken as os.mkdir runs is refused, and state stops naming it. An interruption as the folder is
-    made leaves maybe_copy: a folder whose owner cannot be proved, which review_full never removes and whoever calls must
-    never remove either (#5740 A2 and N9 of GPT-6.1 Terra). An interruption that comes after the run's point of check and before review_full gives the
-    record and the comments (in its last steps, or while it removes the copies or makes the record) leaves the run
-    there, for whoever calls to record it with recorded; and one that comes after the folder was made and before
-    review_full removes it leaves the folder, for whoever calls to remove it if it is still there, by state's copy
-    (#5735 A1 of GPT-6.1 Terra).
+    so whenever the folder exists, state names it, and as copy once os.mkdir returned, which proves the folder is this
+    call's, with its device and inode (copy_id) beside it, in one step (only for its owner, whatever the umask, set
+    inside the cleanup that removes the folder, so its failure never leaves it; #5740 N11 of GPT-6.1 Terra, N4 of
+    Gemini 4 Neon); maybe_copy is then taken out, and copy, when state has it, is the one that holds. A name taken as
+    os.mkdir runs is refused, and state stops naming it. A failure or an interruption as the folder is made, or before
+    its device and inode are read, leaves maybe_copy: a folder whose owner cannot be proved, which review_full never
+    removes and whoever calls must never remove either (#5740 A2 and N9 of GPT-6.1 Terra). An interruption that comes
+    after the run's point of check and before review_full gives the record and the comments (in its last steps, or
+    while it removes the copies or makes the record) leaves the run there, for whoever calls to record it with
+    recorded; and a failure or an interruption that comes after the folder was named as copy and before review_full
+    took it out of state, once removed, leaves it named as copy, with copy_id, for whoever calls to finish by
+    remove_left, which removes it only if it is still there and is the folder copy_id names (as far as remove_named
+    says), and only takes it out of state if it is gone already (#5735 A1 of GPT-6.1 Terra; #5753 A13 of GPT-6.1
+    Terra). Nothing here changes a signal's handler.
 
     Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
     prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
-    head and the base are written (make_trees) in a new folder under work, which is removed (remove_copy) when the run
-    ends, however it ends, save in the three cases said above: a failure to remove it, an interruption that leaves it
-    for whoever calls to remove, and an interruption as it is made, which leaves it with no owner proved (#5745 N3 of
-    GPT-6.1 Terra). The run (run_turns) calls the API at api_url (call_model), with proxies (None: the environment's).
+    head and the base are written (make_trees) in a new folder under work, which is removed (remove_named) when the
+    run ends, however it ends, and then taken out of state (release_copy), save in the cases said above: a failure or
+    an interruption that leaves it named as copy for whoever calls to finish, and one as it is made, or before its
+    device and inode are read, which leaves it with no owner proved (#5745 N3 of GPT-6.1 Terra). The run (run_turns)
+    calls the API at api_url (call_model), with proxies (None: the environment's).
     A run that run_turns leaves by an error after its point of check was made is recorded all the same, with what it
     kept (error_result), and its record and comments are given with the error: a run that sent a call is never left
     out of what is published, whatever ended it. An interruption (an error that is not an Exception) is recorded the
@@ -4740,7 +4791,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     except FileExistsError:
         del state["maybe_copy"]   # not this call's folder: never named, never removed
         raise
-    state["copy"] = root
+    # named as copy with its device and inode in one step: a failure or an interruption before leaves maybe_copy alone,
+    # a folder whose owner cannot be proved, which nothing removes (#5740 A2 and N9 of GPT-6.1 Terra)
+    state.update(copy=root, copy_id=copy_id(root))
     try:
         # inside the try whose finally removes the folder, so a failure or an interruption here never leaves it
         # (#5740 N11 of GPT-6.1 Terra, N4 of Gemini 4 Neon)
@@ -4770,7 +4823,13 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             error = state["error"] = e
     finally:
         left = None
-        try: remove_copy(root)
+        try:
+            # removed only while it is the folder copy_id names, and taken out of state only once a listing shows it
+            # gone: a failure or an interruption before leaves it named as copy, with copy_id, for whoever calls to
+            # finish by remove_left, so state never names a folder that is gone for anyone to remove by its name, and
+            # never loses one still there (#5753 A13; #5758 A1 and N10 of GPT-6.1 Terra)
+            remove_named(root, state["copy_id"])
+            release_copy(state)
         except BaseException as e:
             if "run" not in kept: raise
             left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)

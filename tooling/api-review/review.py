@@ -401,11 +401,12 @@ def remove_named(path, ident):
 
 def release_copy(state):
     """Takes the copies' folder out of state once remove_named returned for it: first maybe_copy, when it names the same
-    folder (an interruption in review_full before it took maybe_copy out leaves both; #5760 of GPT-6.1 Terra), so that
-    state never names as maybe_copy a folder that is gone; then copy, before copy_id, so that state never names a folder
-    without the device and inode that tell it from another (an interruption in between leaves copy_id alone, which
-    names no folder). Until it has run, state still names as copy a folder remove_named removed, and remove_left then
-    finds it gone by the listing."""
+    folder (an interruption in review_full before it took maybe_copy out leaves both; #5760 of GPT-6.1 Terra), so that,
+    once it has run, state no longer names as maybe_copy the folder it took out; then copy, before copy_id, so that
+    state never names a folder without the device and inode that tell it from another (an interruption in between
+    leaves copy_id alone, which names no folder). Until it has run, state may still name a folder remove_named removed,
+    as copy and, after an interruption before review_full took maybe_copy out, as maybe_copy too (#5760 A3 of GPT-6.1
+    Terra); remove_left then finds it gone by the listing and takes both out."""
     if state.get("maybe_copy") == state["copy"]: del state["maybe_copy"]
     del state["copy"]
     del state["copy_id"]
@@ -4746,9 +4747,11 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
     argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
     a count of tokens, budget and max_turns the caps RunCheck takes, max_turns above one, the model a reviewer RA
-    (b) names, by as record_comments writes it, work an existing folder named from the root and without ".." that this process can list, and the texts the ones RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a
-    run that already cost. The copy's removal failing, or interrupted, after the run's point of check was made does
-    not lose the run: it is given as left, and the record and comments are made all the same (#5734 A2).
+    (b) names, by as record_comments writes it, work an existing folder named from the root and without ".." that this
+    process can list (os.listdir's own error is raised as it is; #5760 N2 of GPT-6.1 Terra), and the texts the ones
+    RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a run that already cost. The
+    copy's removal failing, or interrupted, after the run's point of check was made does not lose the run: it is given
+    as left, and the record and comments are made all the same (#5734 A2).
 
     Returns (record, comments, error, left): error is None when run_turns returned, or the error it raised; left is
     None when the copy was removed, or the error its removal raised."""
@@ -4773,10 +4776,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
          "work is an existing folder, named from the root and without '..'")
     # a folder this process can list, as remove_named needs to read that the copies' folder is gone, so a folder that
     # can be written but not listed is refused before anything is sent, not found out once the run cost (#5760 of
-    # GPT-6.1 Terra)
-    try: os.listdir(work); listed = True
-    except OSError: listed = False
-    need(listed, "work is a folder this process can list, as removing the copies' folder needs")
+    # GPT-6.1 Terra): os.listdir's own error is raised as it is, never taken for another, so neither the system's
+    # reason nor an error a signal handler raised in it is lost (#5760 N2 of GPT-6.1 Terra)
+    os.listdir(work)
     need(type(state) is dict and not state, "state is an empty dict")
     template = held_text(docs, FULL_REQUEST_DOC)
     notice = limit_notice(held_text(docs, NOTICES_DOC), False)

@@ -8508,9 +8508,14 @@ real_listdir = os.listdir
 unlisted_work = tempfile.mkdtemp(dir=TMP)
 unlisted_url, unlisted_got = serve(json_ok(CLI_LISTING))
 real_review_full = review.review_full
+unlisted_raised = []
+unlisted_error = PermissionError
 def listdir_refused(path=".", *args, **kwargs):
-    """os.listdir refusing to list unlisted_work, as for a folder its owner can write in but not read."""
-    if path == unlisted_work: raise PermissionError(errno.EACCES, "Permission denied", path)
+    """os.listdir refusing to list unlisted_work with unlisted_error (as for a folder its owner can write in but not
+    read, or as a signal handler that raised in it), kept in unlisted_raised."""
+    if path == unlisted_work:
+        unlisted_raised.append(unlisted_error(errno.EACCES, "Permission denied", path))
+        raise unlisted_raised[-1]
     return real_listdir(path, *args, **kwargs)
 def full_unlisted(**args):
     """review_full with os.listdir refusing unlisted_work while it runs."""
@@ -8523,10 +8528,22 @@ try: unlisted_out, unlisted_bodies, unlisted_left = cli_run([cli_reply(FULL_DONE
                                                           listing_url=unlisted_url + "{}/endpoints")
 finally: review.review_full, os.listdir = real_review_full, real_listdir
 check("review_full refuses a folder for the copies that this process cannot list, as removing the copies' folder needs,"
-      " before the price listing is read, anything is sent or the copies' folder is made (#5760 of GPT-6.1 Terra)",
-      (type(unlisted_out).__name__, "list" in str(unlisted_out), len(unlisted_got), len(unlisted_bodies), unlisted_left,
-       unlisted_state),
-      ("RequestError", True, 0, 0, [], {}))
+      " with os.listdir's own error raised as it is, before the price listing is read, anything is sent or the copies'"
+      " folder is made (#5760 of GPT-6.1 Terra, N2)",
+      (unlisted_out is unlisted_raised[-1], type(unlisted_out).__name__, len(unlisted_got), len(unlisted_bodies),
+       unlisted_left, unlisted_state),
+      (True, "PermissionError", 0, 0, [], {}))
+# an error a signal handler raises while os.listdir lists work is raised as it is, never taken for a folder that cannot
+# be listed (#5760 N2 of GPT-6.1 Terra)
+unlisted_error = InterruptedError
+review.review_full = full_unlisted
+try: handler_out, handler_bodies, _ = cli_run([cli_reply(FULL_DONE)], work=unlisted_work, state=(handler_state := {}),
+                                              listing_url=unlisted_url + "{}/endpoints")
+finally: review.review_full, os.listdir = real_review_full, real_listdir
+check("an error a signal handler raises while review_full lists the copies' parent folder is raised as it is, not"
+      " taken for a folder that cannot be listed, before anything is sent (#5760 N2 of GPT-6.1 Terra)",
+      (handler_out is unlisted_raised[-1], type(handler_out).__name__, len(unlisted_got), len(handler_bodies),
+       handler_state), (True, "InterruptedError", 0, 0, {}))
 # no handler of any signal is changed by a run
 handlers_before = {s: signal.getsignal(s) for s in signal.valid_signals()}
 plain_out, _, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], state={})

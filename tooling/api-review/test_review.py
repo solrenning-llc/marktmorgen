@@ -7880,6 +7880,15 @@ check("providers with a data_collection of deny are taken, and sent as given",
       (cli_deny[2] if isinstance(cli_deny, tuple) else cli_deny, [b["provider"] for b in cli_deny_bodies]),
       (None, [{**CLI_PROVIDER, "data_collection": "deny"}] * 2))
 real_remove_copy, real_empty_copy, real_rmdir = review.remove_copy, review.empty_copy, os.rmdir
+real_lstat = os.lstat
+def lstat_blind():
+    """Makes os.lstat fail once, with an error that says nothing of the path (EIO), for the copies' folder of
+    review_full; it is os.lstat again after that, and for any other path."""
+    def blind(path, *args, **kwargs):
+        if not os.path.basename(str(path)).startswith("api-review-"): return real_lstat(path, *args, **kwargs)
+        os.lstat = real_lstat
+        raise OSError(errno.EIO, "Input/output error")
+    os.lstat = blind
 def remove_fails(error):
     """empty_copy that empties the copy and then raises error, as a failure or an interruption after it would."""
     def remove(dest):
@@ -7920,7 +7929,7 @@ def given_of(out):
 def removal_left(error, early=False):
     """What state named, as (maybe_copy is the folder removed, copy in state), after the copies' folder itself was
     removed and an error came (an interruption right after os.rmdir, or os.rmdir finding it gone or not a folder, or an
-    OSError a signal handler raised with no errno), after the run's point of check or, early, before it; with how
+    OSError a signal handler raised, with no errno or with one that says a folder is still there), after the run's point of check or, early, before it; with how
     review_full ended (given_of) and whether the folder is gone."""
     state = {}
     os.rmdir, real_check = rmdir_failing(error, True), review.RunCheck
@@ -7931,23 +7940,31 @@ def removal_left(error, early=False):
     return (given_of(out), folder is not None and os.path.basename(folder).startswith("api-review-"), "copy" in state,
             folder is not None and not os.path.lexists(folder) and folders == [])
 check("an interruption that comes right after the copies' folder itself was removed, or a removal that finds it gone,"
-      " or not a folder, or an OSError with no errno, as a signal handler may raise, leaves state naming it only as"
+      " or not a folder, or an OSError a signal handler may raise, with no errno or with one that says a folder is still"
+      " there, leaves state naming it only as"
       " maybe_copy, which no caller removes, never as copy, after the run's point of check, given as left, and before"
       " it, raised: a folder that takes the name of the one removed is never removed by a caller (#5753 A13 of GPT-6.1"
       " Terra; #5757 of Gemini 4 Neon and of GPT-6.1 Terra)",
       [removal_left(KeyboardInterrupt()), removal_left(FileNotFoundError(errno.ENOENT, "gone")),
        removal_left(NotADirectoryError(errno.ENOTDIR, "not a folder")), removal_left(OSError("from a signal handler")),
+       removal_left(PermissionError(errno.EACCES, "from a signal handler")),
        removal_left(KeyboardInterrupt(), early=True), removal_left(FileNotFoundError(errno.ENOENT, "gone"), early=True),
        removal_left(OSError("from a signal handler"), early=True)],
       [(("left", "KeyboardInterrupt"), True, False, True), (("left", "FileNotFoundError"), True, False, True),
        (("left", "NotADirectoryError"), True, False, True), (("left", "OSError"), True, False, True),
-       (("raised", "KeyboardInterrupt"), True, False, True), (("raised", "FileNotFoundError"), True, False, True),
+       (("left", "PermissionError"), True, False, True), (("raised", "KeyboardInterrupt"), True, False, True), (("raised", "FileNotFoundError"), True, False, True),
        (("raised", "OSError"), True, False, True)])
-def removal_kept(error, early=False, at="empty"):
+LINKED = os.path.join(TMP, "linked-folder")
+os.mkdir(LINKED)
+open(os.path.join(LINKED, "theirs"), "w").close()
+def removal_kept(error, early=False, at="empty", blind=False):
     """What state named, as (copy is the folder, maybe_copy is the folder), after a removal of the copy that raises
     error as empty_copy is called, before it removes anything, or, at "rmdir", as the folder itself, once empty, is
     to be removed, without removing it; or, at "gone", as emptying it finds the folder itself gone (another removed
-    it), or, at "file", finds a file in its place; after the run's point of check or, early, before it; with how review_full ended (given_of) and the folder's
+    it), or, at "file", finds a file in its place, or, at "signal", gets from a signal handler an error that names the
+    folder as gone while it is still there, or, at "link", finds a link to another folder (LINKED) in its place as an
+    interruption comes; blind, os.lstat fails once for the folder as the error comes (lstat_blind);
+    after the run's point of check or, early, before it; with how review_full ended (given_of) and the folder's
     entries, or None when there is none."""
     seen, state = [], {}
     def remove(dest):
@@ -7961,14 +7978,29 @@ def removal_kept(error, early=False, at="empty"):
             real_rmdir(dest)
             open(dest, "w").close()
             return real_empty_copy(dest)
+        if at == "signal": raise FileNotFoundError(errno.ENOENT, "from a signal handler", dest)
+        if at == "link":   # another put a link to a folder of its own in its place, and an interruption came
+            real_empty_copy(dest)
+            real_rmdir(dest)
+            os.symlink(LINKED, dest)
+            raise KeyboardInterrupt()
+        if blind: lstat_blind()
         raise error
-    if at in ("empty", "gone", "file"): review.empty_copy = remove
-    else: os.rmdir = rmdir_failing(error, False)
+    if at in ("empty", "gone", "file", "signal", "link"): review.empty_copy = remove
+    else:
+        failing = rmdir_failing(error, False)
+        def rmdir_blind(path, *args, **kwargs):
+            if blind and os.path.basename(str(path)).startswith("api-review-"): lstat_blind()
+            return failing(path, *args, **kwargs)
+        os.rmdir = rmdir_blind
     real_check = review.RunCheck
     if early: review.RunCheck = lambda *a, **k: (_ for _ in ()).throw(ValueError("no point of check"))
     try: out, _, folders = cli_run([] if early else [cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], state=state)
-    finally: review.empty_copy, os.rmdir, review.RunCheck = real_empty_copy, real_rmdir, real_check
+    finally: review.empty_copy, os.rmdir, os.lstat, review.RunCheck = real_empty_copy, real_rmdir, real_lstat, real_check
     folder = seen[0] if seen else state.get("copy", state.get("maybe_copy"))
+    if folder and os.path.islink(folder):   # the link is removed, never what it points to
+        os.unlink(folder)
+        return (given_of(out), state.get("copy") == folder, state.get("maybe_copy") == folder, "link", sorted(os.listdir(LINKED)))
     entries = sorted(os.listdir(folder)) if folder and os.path.isdir(folder) else None
     if folder and os.path.isdir(folder): real_remove_copy(folder)
     elif folder and os.path.isfile(folder): os.unlink(folder)
@@ -7980,21 +8012,27 @@ check("a removal of the copy that fails, or is interrupted, before it removed an
       " (not empty, not allowed), names the folder as copy, so whoever calls removes it, and not as maybe_copy; one"
       " whose os.rmdir says it is not a folder, or one with no errno, as a signal handler may raise, or an interruption"
       " just as the folder itself is to be removed, leaves only maybe_copy; emptying it that finds the folder itself"
-      " gone, or a file in its place, leaves only maybe_copy; after the run's point of check, given as left, and before it, raised (#5755 of"
-      " GPT-6.1 Terra; #5757 of Gemini 4 Neon and of GPT-6.1 Terra)",
+      " gone, or a file or a link in its place, leaves only maybe_copy, and one that a signal handler says is gone while it is"
+      " still there leaves copy; with os.lstat failing for the folder, a failure as it is emptied leaves copy, and a"
+      " refused os.rmdir leaves maybe_copy; after the run's point of check, given as left, and before it, raised (#5755 of"
+      " GPT-6.1 Terra; #5757 of Gemini 4 Neon and N3 of GPT-6.1 Terra)",
       [removal_kept(KeyboardInterrupt()), removal_kept(OSError("refused")), removal_kept(KeyboardInterrupt(), early=True),
        removal_kept(FileNotFoundError(errno.ENOENT, "gone", "a-folder-under-it")),
        removal_kept(NOT_EMPTY, at="rmdir"), removal_kept(NOT_EMPTY, early=True, at="rmdir"), removal_kept(NOT_ALLOWED, at="rmdir"),
        removal_kept(NotADirectoryError(errno.ENOTDIR, "not a folder"), at="rmdir"), removal_kept(OSError("from a signal handler"), at="rmdir"),
        removal_kept(KeyboardInterrupt(), at="rmdir"), removal_kept(None, at="gone"), removal_kept(None, early=True, at="gone"),
-       removal_kept(None, at="file"), removal_kept(None, early=True, at="file")],
+       removal_kept(None, at="file"), removal_kept(None, early=True, at="file"), removal_kept(None, at="signal"),
+       removal_kept(KeyboardInterrupt(), blind=True), removal_kept(NOT_EMPTY, at="rmdir", blind=True),
+       removal_kept(None, at="link")],
       [(("left", "KeyboardInterrupt"), True, False, ["base", "head"]), (("left", "OSError"), True, False, ["base", "head"]),
        (("raised", "KeyboardInterrupt"), True, False, ["base", "head"]), (("left", "FileNotFoundError"), True, False, ["base", "head"]),
        (("left", "OSError"), True, False, []), (("raised", "OSError"), True, False, []), (("left", "PermissionError"), True, False, []),
        (("left", "NotADirectoryError"), False, True, []), (("left", "OSError"), False, True, []),
        (("left", "KeyboardInterrupt"), False, True, []), (("left", "FileNotFoundError"), False, True, None),
        (("raised", "FileNotFoundError"), False, True, None), (("left", "NotADirectoryError"), False, True, None),
-       (("raised", "NotADirectoryError"), False, True, None)])
+       (("raised", "NotADirectoryError"), False, True, None), (("left", "FileNotFoundError"), True, False, ["base", "head"]),
+       (("left", "KeyboardInterrupt"), True, False, ["base", "head"]), (("left", "OSError"), False, True, []),
+       (("left", "KeyboardInterrupt"), False, True, "link", ["theirs"])])
 # #5735: the copies' folder, the texts held by their SHA-256, the reviewer named by the model, and a run an
 # interruption leaves before review_full gives its record
 before_cwd = sorted(os.listdir("."))

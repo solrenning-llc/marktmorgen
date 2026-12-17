@@ -31,7 +31,7 @@ reply. review_full makes one complete review, only reading the code, from the co
 and publishes nothing, and recorded gives them for a run an interruption left in state. The command line comes in the
 next PR, in this same file. README.md lists what these parts guarantee and what they do not.
 """
-import bisect, codecs, decimal, errno, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import bisect, codecs, decimal, errno, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
@@ -4687,9 +4687,13 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     copy, so a failure or an interruption then leaves it named as copy, for whoever calls to remove (#5755 of GPT-6.1
     Terra); only just before it removes the folder itself, empty, does state name it only as maybe_copy, and once it is
     removed, not at all, so copy never names a folder that review_full removed, whose name another may take (#5753 A13 of
-    GPT-6.1 Terra); emptying it that finds the folder itself gone, or no longer a folder, names it only as maybe_copy
-    too (#5757 of Gemini 4 Neon). That removal refused (os.rmdir) with an error that says the folder is still there
-    (STILL_THERE) names it as copy again; any other error of it leaves maybe_copy (#5757); an interruption as it is
+    GPT-6.1 Terra), save as said next; emptying it that fails, or is interrupted, when the folder itself is gone, or no
+    longer a folder, as os.lstat then sees it (folder_there), names it only as maybe_copy too (#5757 of Gemini 4 Neon
+    and N3 of GPT-6.1 Terra). That removal refused (os.rmdir) with an error that says the folder is still there
+    (STILL_THERE), while os.lstat sees it there, names it as copy again; any other error of it leaves maybe_copy
+    (#5757). An error a signal handler raises with an errno of STILL_THERE just after the folder was removed, when
+    another folder has taken its name by then, names that one as copy: only a process that can write in work can do
+    that (#5756); an interruption as it is
     removed, or just before, leaves maybe_copy, which whoever calls never removes: an empty folder, save what another
     process that can write in work put in it after it was emptied (#5755 A9; such a process is #5756).
 
@@ -4796,10 +4800,11 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             # An interruption between the two leaves an empty folder named as maybe_copy; one that comes as the folder
             # is removed, a name of a folder that is gone, named as maybe_copy.
             try: empty_copy(root)
-            except (FileNotFoundError, NotADirectoryError) as e:
-                # the folder itself is gone, or no longer a folder, as emptying it found: it is never named as copy
-                # again; a folder under it that is gone leaves it named as copy (#5757 of Gemini 4 Neon)
-                if e.filename == root:
+            except BaseException:
+                # named only as maybe_copy when the folder itself is no longer there, or no longer a folder, as os.lstat
+                # sees it then, whatever the error said (one a signal handler raises may say anything); a folder still
+                # there, or one os.lstat cannot tell, stays named as copy (#5757 of Gemini 4 Neon and N3 of GPT-6.1 Terra)
+                if folder_there(root) is False:
                     state["maybe_copy"] = root
                     del state["copy"]
                 raise
@@ -4807,11 +4812,11 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             del state["copy"]
             try: os.rmdir(root)
             except OSError as e:
-                # named as copy again only when os.rmdir says the folder is still there (STILL_THERE: not empty, busy,
-                # or not this user's to remove); an error that does not say so (gone, not a folder, or one a signal
-                # handler raised, with no errno) leaves it named only as maybe_copy (#5757 of Gemini 4 Neon and of
-                # GPT-6.1 Terra)
-                if e.errno in STILL_THERE:
+                # named as copy again only when the error says the folder is still there (STILL_THERE: not empty, busy,
+                # or not this user's to remove) and os.lstat sees it there, a folder; any other error (gone, not a
+                # folder, one with no errno, or one a signal handler raised after the folder was removed, whatever its
+                # errno) leaves it named only as maybe_copy (#5757 of Gemini 4 Neon and of GPT-6.1 Terra)
+                if e.errno in STILL_THERE and folder_there(root) is True:
                     state["copy"] = root
                     del state["maybe_copy"]
                 raise
@@ -4825,6 +4830,15 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
 # The errors of os.rmdir that say the folder is still there: not empty, in use, or one this user may not remove
 # (review_full; #5757 of Gemini 4 Neon).
 STILL_THERE = frozenset({errno.ENOTEMPTY, errno.EEXIST, errno.EBUSY, errno.EACCES, errno.EPERM, errno.EROFS})
+
+
+def folder_there(path):
+    """Whether path names a folder, as os.lstat sees it (a link is never followed): True, False when it names nothing
+    or something that is not a folder, or None when os.lstat fails otherwise (review_full; #5757 N3 of GPT-6.1 Terra)."""
+    try: st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError): return False
+    except OSError: return None
+    return stat.S_ISDIR(st.st_mode)
 
 
 def outside_providers(names, attempts):

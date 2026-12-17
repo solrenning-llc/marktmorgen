@@ -4688,7 +4688,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     Terra); only just before it removes the folder itself, empty, does state name it only as maybe_copy, and once it is
     removed, not at all, so copy never names a folder that review_full removed, whose name another may take (#5753 A13 of
     GPT-6.1 Terra), save as said next; emptying it that fails, or is interrupted, when the folder itself is gone, or no
-    longer a folder, as os.lstat then sees it (folder_there), names it only as maybe_copy too (#5757 of Gemini 4 Neon
+    longer a folder, as os.lstat then sees it (folder_there, two reads that agree), names it only as maybe_copy too (#5757 of Gemini 4 Neon
     and N3 of GPT-6.1 Terra). That removal refused (os.rmdir) with an error that says the folder is still there
     (STILL_THERE), while os.lstat sees it there, names it as copy again; any other error of it leaves maybe_copy
     (#5757). An error a signal handler raises with an errno of STILL_THERE just after the folder was removed, when
@@ -4802,8 +4802,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             try: empty_copy(root)
             except BaseException:
                 # named only as maybe_copy when the folder itself is no longer there, or no longer a folder, as os.lstat
-                # sees it then, whatever the error said (one a signal handler raises may say anything); a folder still
-                # there, or one os.lstat cannot tell, stays named as copy (#5757 of Gemini 4 Neon and N3 of GPT-6.1 Terra)
+                # sees it then (folder_there), whatever the error said (it may name a folder under it, or come from a
+                # signal handler); a folder still there, or one folder_there cannot tell, stays named as copy (#5757 of
+                # Gemini 4 Neon and N3 of GPT-6.1 Terra; #5758 of GPT-6.1 Terra)
                 if folder_there(root) is False:
                     state["maybe_copy"] = root
                     del state["copy"]
@@ -4834,7 +4835,17 @@ STILL_THERE = frozenset({errno.ENOTEMPTY, errno.EEXIST, errno.EBUSY, errno.EACCE
 
 def folder_there(path):
     """Whether path names a folder, as os.lstat sees it (a link is never followed): True, False when it names nothing
-    or something that is not a folder, or None when os.lstat fails otherwise (review_full; #5757 N3 of GPT-6.1 Terra)."""
+    or something that is not a folder, or None when it cannot tell (review_full; #5757 N3 of GPT-6.1 Terra). It reads
+    path twice and answers only when both reads agree, else None, so one exception a signal handler raises during one
+    read is never taken for the answer (#5758 of GPT-6.1 Terra); one raised during each of the two reads, the same both
+    times, is."""
+    first, second = lstat_kind(path), lstat_kind(path)
+    return first if first == second else None
+
+
+def lstat_kind(path):
+    """One read of path for folder_there: True when it is a folder, False when it names nothing or something that is
+    not a folder, None when os.lstat fails otherwise."""
     try: st = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError): return False
     except OSError: return None

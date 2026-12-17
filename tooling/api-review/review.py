@@ -4677,7 +4677,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     review_full removes it leaves the folder, for whoever calls to remove it if it is still there, by state's copy
     (#5735 A1 of GPT-6.1 Terra). Once its removal starts, state names the folder only as maybe_copy, and once it is
     removed, not at all, so copy never names a folder that is gone, whose name another may take (#5753 A13 of GPT-6.1
-    Terra); a removal that fails, or is interrupted, leaves maybe_copy, which whoever calls never removes.
+    Terra). A removal that fails, or is interrupted, even before it started, names the folder as copy again while the
+    folder at that name is still this call's (it is kept open, so its inode is no other's), for whoever calls to
+    remove, and otherwise leaves maybe_copy, which whoever calls never removes (#5755 of GPT-6.1 Terra).
 
     Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
     prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
@@ -4743,11 +4745,16 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
         del state["maybe_copy"]   # not this call's folder: never named, never removed
         raise
     state["copy"] = root
+    held = None
     try:
         # inside the try whose finally removes the folder, so a failure or an interruption here never leaves it
         # (#5740 N11 of GPT-6.1 Terra, N4 of Gemini 4 Neon)
         del state["maybe_copy"]
         os.chmod(root, 0o700)   # whatever the umask, the folder is its owner's to write in (#5740 A3 of GPT-6.1 Terra)
+        # the folder is kept open until review_full ends, so its inode is never freed and taken by another folder: the
+        # folder at root is this call's only while it is that inode (same_folder; #5755 of GPT-6.1 Terra); opened once
+        # its owner can read it, which a umask may have kept os.mkdir from giving
+        held = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         make_trees(repo, head, base, root)
         def call(next_body, attempts_, price):
             # a reply that a provider the run did not ask for served, or another model, or that does not say which
@@ -4772,18 +4779,35 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             error = state["error"] = e
     finally:
         left = None
-        # before its removal starts, state names the folder only as maybe_copy, which no caller removes, and once it is
-        # removed, not at all: an interruption during or right after the removal never leaves copy naming a folder that
-        # is gone, whose name another folder may then take, for a caller to remove (#5753 A13 of GPT-6.1 Terra)
-        state["maybe_copy"] = root
-        del state["copy"]
         try:
+            # before its removal starts, state names the folder only as maybe_copy, which no caller removes, and once it
+            # is removed, not at all: an interruption during or right after the removal never leaves copy naming a
+            # folder that is gone, whose name another folder may then take, for a caller to remove (#5753 A13 of GPT-6.1
+            # Terra)
+            state["maybe_copy"] = root
+            del state["copy"]
             remove_copy(root)
             del state["maybe_copy"]
         except BaseException as e:
+            # a removal that failed or was interrupted, even before it started, while the folder at root is still this
+            # call's (held open, so its inode is no other's), names it as copy again, for whoever calls to remove; one
+            # that is gone, or another's, stays named only as maybe_copy (#5755 of GPT-6.1 Terra)
+            if same_folder(root, held):
+                state["copy"] = root
+                state.pop("maybe_copy", None)
             if "run" not in kept: raise
             left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)
+        finally:
+            if held is not None: os.close(held)
     return (*recorded(state), error, left)
+
+
+def same_folder(path, held):
+    """Whether path names, without following a link, the folder held open as the file descriptor held (None: no)."""
+    if held is None: return False
+    try: st, kept_open = os.lstat(path), os.fstat(held)
+    except OSError: return False
+    return (st.st_dev, st.st_ino) == (kept_open.st_dev, kept_open.st_ino)
 
 
 def outside_providers(names, attempts):

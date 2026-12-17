@@ -4675,7 +4675,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     record and the comments (in its last steps, or while it removes the copies or makes the record) leaves the run
     there, for whoever calls to record it with recorded; and one that comes after the folder was made and before
     review_full removes it leaves the folder, for whoever calls to remove it if it is still there, by state's copy
-    (#5735 A1 of GPT-6.1 Terra).
+    (#5735 A1 of GPT-6.1 Terra). Once its removal starts, state names the folder only as maybe_copy, and once it is
+    removed, not at all, so copy never names a folder that is gone, whose name another may take (#5753 A13 of GPT-6.1
+    Terra); a removal that fails, or is interrupted, leaves maybe_copy, which whoever calls never removes.
 
     Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
     prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
@@ -4770,7 +4772,14 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             error = state["error"] = e
     finally:
         left = None
-        try: remove_copy(root)
+        # before its removal starts, state names the folder only as maybe_copy, which no caller removes, and once it is
+        # removed, not at all: an interruption during or right after the removal never leaves copy naming a folder that
+        # is gone, whose name another folder may then take, for a caller to remove (#5753 A13 of GPT-6.1 Terra)
+        state["maybe_copy"] = root
+        del state["copy"]
+        try:
+            remove_copy(root)
+            del state["maybe_copy"]
         except BaseException as e:
             if "run" not in kept: raise
             left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)

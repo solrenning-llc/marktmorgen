@@ -4714,8 +4714,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     need_plain("by", by)
     # named from the root and without "..", as make_trees asks of the copies' folder, so it is refused before the listing
     # is read and state's copy names the same folder wherever the caller is when it reads it (#5740 of Gemini 4 Neon)
-    need(type(work) is str and os.path.isabs(work) and ".." not in work.split(os.sep) and os.path.isdir(work),
-         "work is an existing folder, named from the root and without '..'")
+    need_work(work)
     need(type(state) is dict and not state, "state is an empty dict")
     template = held_text(docs, FULL_REQUEST_DOC)
     notice = limit_notice(held_text(docs, NOTICES_DOC), False)
@@ -4867,16 +4866,53 @@ def record_json(record):
     return json.dumps(value(record), ensure_ascii=False, indent=1, allow_nan=False, default=str)
 
 
+def need_work(work):
+    """work, the folder for the copies, is an existing folder named from the root and without "..", as make_trees asks of
+    the copies' folder: review_full checks it before the listing is read, and main before it makes --out, so --out can
+    never be made as the work folder itself (#5753 A2 of Gemini 4 Neon)."""
+    need(type(work) is str and os.path.isabs(work) and ".." not in work.split(os.sep) and os.path.isdir(work),
+         "work is an existing folder, named from the root and without '..'")
+
+
+OWN_FILE = 0o600   # the mode of each file write_run writes: read and written by its owner, whatever the umask
+
+
 def write_run(out, record, comments):
     """The files of one run in out, the empty folder main made for it before anything was sent (so no file of another
     run is ever taken for this one's, and a folder that cannot be made stops the run before it costs anything): the
     record (record_json) in record.json, and each comment as it is to be published, in order, as comment-01.md,
-    comment-02.md, ..., with as many digits as the last number needs, so the names sorted are the order (#5734 A4)."""
+    comment-02.md, ..., with as many digits as the last number needs, so the names sorted are the order (#5734 A4). Each
+    file is made new (never one that exists) and given OWN_FILE, so a umask that takes its owner's rights away never
+    leaves a file its owner cannot read (#5753 A1 of Gemini 4 Neon)."""
     need(os.path.isdir(out) and not os.listdir(out), "out is the empty folder made for this run")
-    with open(os.path.join(out, "record.json"), "x", encoding="utf-8") as f: f.write(record_json(record))
+    def write(name, text):
+        fd = os.open(os.path.join(out, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, OWN_FILE)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), OWN_FILE)   # the umask may have taken rights from the mode os.open gave
+            f.write(text)
+    write("record.json", record_json(record))
     width = max(2, len(str(len(comments))))
-    for i, text in enumerate(comments, 1):
-        with open(os.path.join(out, f"comment-{i:0{width}}.md"), "x", encoding="utf-8") as f: f.write(text)
+    for i, text in enumerate(comments, 1): write(f"comment-{i:0{width}}.md", text)
+
+
+HELD_SIGNALS = (signal.SIGINT, signal.SIGTERM)   # the signals that would stop main while it writes a run's files
+
+
+def held(write):
+    """write() with HELD_SIGNALS held, so an interruption (Ctrl+C) or a SIGTERM that comes while a run that was sent has
+    its files written takes effect only once they are written, and never leaves the run that cost money without them
+    (#5753 of GPT-6.1 Terra). Each is held by a handler that only notes it (a mask would not do: another thread can take
+    a signal sent to the process), and once write ends the handlers it found are set back and each signal that came is
+    raised again, as it would have been. Only the main thread sets handlers, and a handler that was not set from Python
+    cannot be set back, so then write runs with nothing held."""
+    found = {s: signal.getsignal(s) for s in HELD_SIGNALS}
+    if threading.current_thread() is not threading.main_thread() or None in found.values(): return write()
+    came = []
+    for s in HELD_SIGNALS: signal.signal(s, lambda signum, frame: came.append(signum))
+    try: return write()
+    finally:
+        for s, handler in found.items(): signal.signal(s, handler)
+        for s in dict.fromkeys(came): signal.raise_signal(s)
 
 
 def provider_json(text):
@@ -4886,12 +4922,18 @@ def provider_json(text):
 
 def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     """The command line: "full", one complete review by API (review_full), with its files written to --out
-    (write_run). It publishes nothing. --out is made before anything is sent, so a folder that exists, or cannot be
-    made, stops the run before it costs anything (#5734 A1); when review_full raises before the run's point of check,
+    (write_run). It publishes nothing. --work is checked first (need_work), so a --work that does not exist is refused
+    and an --out that is the work folder already exists (#5753 A2). --out is then made before anything is sent, so a
+    folder that exists, or cannot be made, stops the run before it costs anything (#5734 A1), and it is made its
+    owner's only (0o700) whatever the umask, so the run's files can always be written to it (#5753 A1); when review_full raises before the run's point of check,
     the folder, still empty, is removed, and so is the copies' folder that state names, if it is still there (#5735
     A8), while a folder state names only as maybe_copy, which may not be this run's, is never removed, only named on
-    stderr; when an interruption leaves review_full after the run's point of check, the run's files are written from what
-    it kept (recorded), the copy is removed if it is still there, and the interruption is raised again (#5735 A1).
+    stderr, and only when state does not name it as copy too (#5753 A4); when an interruption leaves review_full after
+    the run's point of check, the run's files are written from what it kept (recorded), the copy is removed if it is
+    still there, even when writing the files fails (#5753 A3), and the interruption is raised again (#5735 A1). The
+    files of a run that reached its point of check are written with SIGINT and SIGTERM held (held), and an interruption
+    that comes after review_full gave the run and before they began to be written writes them all the same, so a run
+    that cost money is never left without its files (#5753 of GPT-6.1 Terra).
     The reviewer is named by the model and its price listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the run counts as far
     as the run shows (its record's not_counted is empty), 1 when it does not; after the files are written, it raises
     again an interruption that ended the run, or else the error of a copy that could not be removed (#5734 A2)."""
@@ -4909,34 +4951,49 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                              ("--work", str, "an existing folder for the copies"), ("--out", str, "a new folder for the run's files")):
         full.add_argument(name, type=kind, required=True, help=what)
     args = parser.parse_args(argv)
+    need_work(args.work)   # before --out is made, so --out is never made as the work folder (#5753 A2 of Gemini 4 Neon)
     os.mkdir(args.out)
-    state = {}
+    try: os.chmod(args.out, 0o700)   # its owner's whatever the umask, as review_full makes its copies (#5753 A1)
+    except BaseException:
+        os.rmdir(args.out)
+        raise
+    state, began = {}, []   # began: the run's files began to be written, so they are never written twice
+    def write(record, comments):
+        began.append(True)
+        write_run(args.out, record, comments)
     try:
         record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model, args.provider,
                                                     args.effort, args.max_tokens, args.budget, args.max_turns, args.by,
                                                     args.work, api_url=api_url, listing_url=listing_url, proxies=proxies,
                                                     state=state)
+        held(lambda: write(record, comments))
     except BaseException:
         if "run" not in state.get("kept", {}):
             # before the run's point of check nothing was sent: the copies' folder, if an interruption left it there
             # (state names it from before it is made; #5735 A8), is removed, and so is the folder of the files
-            if state.get("copy") and os.path.lexists(state["copy"]):
-                try: remove_copy(state["copy"])
-                except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
+            if state.get("copy"):
+                if os.path.lexists(state["copy"]):
+                    try: remove_copy(state["copy"])
+                    except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
             # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever
-            # runs the command to look at (review_full's state)
-            if state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
+            # runs the command to look at (review_full's state); one state also names as copy is this run's, and was
+            # dealt with above (#5753 A4 of Gemini 4 Neon)
+            elif state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
                 sys.stderr.write(f"a folder for the copies may be left, not removed since it may not be this run's: {state['maybe_copy']!r}\n")
             os.rmdir(args.out)
             raise
-        # an interruption left review_full after the run's point of check, before it gave the run (#5735 A1): its files
-        # are written all the same, the copy is removed if it is still there, and the interruption is raised again
-        write_run(args.out, *recorded(state))
-        if os.path.lexists(state["copy"]):
-            try: remove_copy(state["copy"])
-            except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
+        # an interruption left review_full after the run's point of check, before it gave the run (#5735 A1), or came
+        # after it gave it and before its files began to be written (#5753 of GPT-6.1 Terra): its files are written all
+        # the same, from what review_full kept (recorded, which is what it gives), unless they began to be written; the
+        # copy is removed if it is still there, even when writing them fails (#5753 A3 of Gemini 4 Neon), and the
+        # interruption, or the error, is raised again
+        try:
+            if not began: held(lambda: write(*recorded(state)))
+        finally:
+            if os.path.lexists(state["copy"]):
+                try: remove_copy(state["copy"])
+                except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
         raise
-    write_run(args.out, record, comments)
     if error is not None and not isinstance(error, Exception):
         if left is not None: sys.stderr.write(f"the copies were not removed: {type(left).__name__}: {str(left)[:500]}\n")
         raise error

@@ -8496,6 +8496,155 @@ check("main writes the files of a run whose copy could not be removed and then r
        cli_left_stop, sorted(os.listdir(CLI_LEFT_STOP)) if os.path.isdir(CLI_LEFT_STOP) else None, told.getvalue()),
       ("OSError", ["comment-01.md", "comment-02.md", "record.json"], "KeyboardInterrupt", ["comment-01.md", "record.json"],
        "the copies were not removed: OSError: the copy could not be removed\n"))
+# #5753 A1 of Gemini 4 Neon: under a umask that takes every right from its owner, --out is still made its owner's and
+# each file of the run is its owner's to read and write, so a run that cost money never loses its files
+CLI_UMASK, umask_work = os.path.join(TMP, "cli-umask"), tempfile.mkdtemp(dir=TMP)
+old_umask = os.umask(0o777)
+try: cli_umask = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_UMASK, ["--work", umask_work])
+finally: os.umask(old_umask)
+def mode_of(path): return oct(os.stat(path).st_mode & 0o777) if os.path.lexists(path) else None
+umask_files = sorted(os.listdir(CLI_UMASK)) if os.path.isdir(CLI_UMASK) else None
+check("main makes --out its owner's (0o700) and writes each file as its owner's (0o600) under a umask that takes every"
+      " right away, so the files of a run that was sent are written and can be read (#5753 A1 of Gemini 4 Neon)",
+      (cli_umask, mode_of(CLI_UMASK), umask_files, [mode_of(os.path.join(CLI_UMASK, n)) for n in umask_files or []],
+       json.load(open(os.path.join(CLI_UMASK, "record.json"), encoding="utf-8")).get("verdict") if umask_files else None),
+      (0, "0o700", ["comment-01.md", "comment-02.md", "record.json"], ["0o600"] * 3, "READY"))
+CLI_CHMOD = os.path.join(TMP, "cli-chmod")
+real_chmod = os.chmod
+def chmod_fails(path, mode, *args, **kwargs):
+    if path == CLI_CHMOD: raise OSError("the mode could not be set")
+    return real_chmod(path, mode, *args, **kwargs)
+os.chmod = chmod_fails
+try: cli_chmod = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_CHMOD)
+finally: os.chmod = real_chmod
+check("main removes the --out it made, before anything is sent, when it cannot make it its owner's (#5753 A1)",
+      (cli_chmod, len(cli_main.got), os.path.lexists(CLI_CHMOD)), ("OSError", 0, False))
+# #5753 of GPT-6.1 Terra: a signal that comes while a run that was sent has its files written takes effect only once
+# they are written, and an interruption that comes after review_full gave the run and before they began to be written
+# writes them all the same; whatever happens, they are written once
+# a SIGINT that is ignored stays ignored (held sets back the handler it found), so these checks give SIGINT Python's own
+# handler for their time, whatever the process was started with (a command started in the background ignores SIGINT)
+real_int = signal.signal(signal.SIGINT, signal.default_int_handler)
+real_write_run = review.write_run
+def cli_signalled(name, sig=None, held_first=False, write_fails=False, full=None):
+    """main writing to name, with sig sent to this process as write_run starts, or with held raising an interruption the
+    first time it is called (as one that comes before the signals are held), or with write_run failing after its first
+    file: what main returned or raised, the files of --out, the verdict of its record and how many times write_run ran."""
+    real_held, calls = review.held, []
+    def write_run(out, record, comments):
+        calls.append(out)
+        # sent to this thread, the main one, so its handler runs before the next line, whatever the other threads do
+        if sig is not None: signal.pthread_kill(threading.get_ident(), sig)
+        if write_fails:
+            open(os.path.join(out, "record.json"), "x").close()
+            raise OSError("disk full")
+        return real_write_run(out, record, comments)
+    def held(write):
+        if held_first and len(calls) == 0 and not getattr(held, "raised", False):
+            held.raised = True
+            raise KeyboardInterrupt()
+        return real_held(write)
+    review.write_run, review.held, review.review_full = write_run, held, full or real_review_full
+    out = os.path.join(TMP, name)
+    try: code = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], out)
+    finally: review.write_run, review.held, review.review_full = real_write_run, real_held, real_review_full
+    files = sorted(os.listdir(out)) if os.path.isdir(out) else None
+    verdict = json.load(open(os.path.join(out, "record.json"))).get("verdict") if files and not write_fails else None
+    return code, files, verdict, len(calls), [open(os.path.join(out, n)).read() for n in files or [] if n.startswith("comment-")]
+class Terminated(BaseException): pass
+def terminated(signum, frame): raise Terminated()
+real_term = signal.signal(signal.SIGTERM, terminated)
+try:
+    sig_int, sig_term = cli_signalled("cli-sigint", signal.SIGINT), cli_signalled("cli-sigterm", signal.SIGTERM)
+finally: signal.signal(signal.SIGTERM, real_term)
+sig_before, sig_fails = cli_signalled("cli-before-held", held_first=True), cli_signalled("cli-write-once", write_fails=True)
+sig_escaped = cli_signalled("cli-escaped-sigint", signal.SIGINT, full=full_then_interrupted)
+RUN_FILES = ["comment-01.md", "comment-02.md", "record.json"]
+check("main writes all the files of a run that was sent when a Ctrl+C or a SIGTERM comes as it begins to write them,"
+      " and then lets it take effect (#5753 of GPT-6.1 Terra)",
+      ([x[:4] for x in (sig_int, sig_term)], sig_int[4] == cli_comments),
+      ([("KeyboardInterrupt", RUN_FILES, "READY", 1), ("Terminated", RUN_FILES, "READY", 1)], True))
+check("main writes all the files of a run an interruption took out of review_full after its point of check when a Ctrl+C"
+      " comes as it begins to write them (#5753 of GPT-6.1 Terra)", sig_escaped[:4], ("KeyboardInterrupt", RUN_FILES, "READY", 1))
+check("main writes the files of a run an interruption came to after review_full gave it and before they began to be"
+      " written, the same as it would have written, and raises the interruption again (#5753 of GPT-6.1 Terra)",
+      (sig_before[:4], sig_before[4] == cli_comments), (("KeyboardInterrupt", RUN_FILES, "READY", 1), True))
+def held_probe(where="main", unset=False):
+    """review.held running a write that sends this process SIGINT and then finishes, from the main thread or another,
+    with SIGTERM's handler seen as one not set from Python (unset): what it gave or raised, whether the write finished,
+    and whether SIGINT's and SIGTERM's handlers are the ones it found."""
+    done, before = [], (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+    def write():
+        # sent to the main thread, so its handler runs there as soon as the main thread runs Python again
+        signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+        done.append(True)
+        return "written"
+    real_get = signal.getsignal
+    if unset: signal.getsignal = lambda s: None if s == signal.SIGTERM else real_get(s)
+    got = []
+    def run():
+        try: got.append(review.held(write))
+        except BaseException as e: got.append(type(e).__name__)
+    try:
+        if where == "main": run()
+        else:
+            # another thread: the main thread takes the SIGINT, so the interruption is caught where this waits
+            t = threading.Thread(target=run)
+            try:
+                t.start()
+                t.join()
+            except KeyboardInterrupt: got.append("main thread interrupted")
+            t.join()
+    except KeyboardInterrupt: got.append("KeyboardInterrupt")
+    finally: signal.getsignal = real_get
+    return sorted(got), bool(done), (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+check("held sets back the handlers it found and raises a held signal once the write ends; from another thread, or when a"
+      " handler was not set from Python, it runs the write with nothing held (#5753 of GPT-6.1 Terra)",
+      (held_probe(), held_probe("thread"), held_probe(unset=True)),
+      ((["KeyboardInterrupt"], True, True), (["main thread interrupted", "written"], True, True), (["KeyboardInterrupt"], False, True)))
+check("main never writes a run's files a second time once they began to be written, and raises the error that stopped"
+      " writing them (#5753 of GPT-6.1 Terra)", sig_fails[:4], ("OSError", ["record.json"], None, 1))
+signal.signal(signal.SIGINT, real_int)
+# #5753 A2 of Gemini 4 Neon: --work is checked before --out is made, so --out is never made as the work folder
+SAME = os.path.join(TMP, "cli-same")
+cli_same_new = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], SAME, ["--work", SAME])
+same_new_sent, same_new_made = len(cli_main.got), os.path.lexists(SAME)
+same_old = tempfile.mkdtemp(dir=TMP)
+cli_same_old = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], same_old, ["--work", same_old])
+check("main refuses a --work that does not exist before it makes --out, so an --out that is that same folder is never"
+      " made as the work folder; and an --out that is an existing --work is refused as a folder that exists; nothing is"
+      " sent to the API (#5753 A2 of Gemini 4 Neon)",
+      (cli_same_new, same_new_sent, same_new_made, cli_same_old, len(cli_main.got), os.listdir(same_old)),
+      ("RequestError", 0, False, "FileExistsError", 0, []))
+# #5753 A3 of Gemini 4 Neon: the copy is removed even when the files of a run an interruption took out of review_full
+# after its point of check cannot be written
+def write_fails(*args, **kwargs): raise OSError("disk full")
+review.review_full, review.write_run = full_then_interrupted, write_fails
+CLI_WRITE_FAILS = os.path.join(TMP, "cli-write-fails")
+try: cli_write_fails = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_WRITE_FAILS)
+finally: review.review_full, review.write_run = real_review_full, real_write_run
+check("main removes the copy an interruption left after the run's point of check even when the run's files cannot be"
+      " written, and raises that error (#5753 A3 of Gemini 4 Neon)",
+      (cli_write_fails, sorted(os.listdir(cli_main.work))), ("OSError", []))
+# #5753 A4 of Gemini 4 Neon: a folder state names as copy and as maybe_copy is this run's, so only its removal is told
+def full_left_both(*args, state, **kwargs):
+    """review_full interrupted between naming the copies' folder as copy and forgetting it as maybe_copy."""
+    state["maybe_copy"] = state["copy"] = os.path.join(args[11], "api-review-" + "ab" * 16)
+    os.mkdir(state["copy"], 0o700)
+    raise KeyboardInterrupt()
+def remove_refused(dest): raise OSError("the copy could not be removed")   # the copy stays, as when removing fails
+review.review_full, review.remove_copy = full_left_both, remove_refused
+CLI_BOTH = os.path.join(TMP, "cli-both")
+told_both = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_both): cli_both = cli_main([], CLI_BOTH)
+finally: review.review_full, review.remove_copy = real_review_full, real_remove_copy
+both = os.path.join(cli_main.work, "api-review-" + "ab" * 16)
+check("main tells only that the copies were not removed when state names the folder as copy and as maybe_copy, never"
+      " that it may not be this run's (#5753 A4 of Gemini 4 Neon)",
+      (cli_both, told_both.getvalue()), ("KeyboardInterrupt", "the copies were not removed: OSError: the copy could not be removed\n"))
+check("the copy main could not remove is still there for whoever runs the command to look at", os.path.isdir(both), True)
+if os.path.isdir(both): os.rmdir(both)
 quiet = io.StringIO()
 with contextlib.redirect_stderr(quiet):
     cli_missing = cli_main([cli_reply(FULL_DONE)], os.path.join(TMP, "no-such-folder", "out")); missing_sent = len(cli_main.got)

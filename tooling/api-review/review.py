@@ -372,8 +372,64 @@ def remove_copy(dest):
 
 # The flags review_full opens its copies' folder with, to hold it (remove_held): as a folder only, never through a link,
 # closed on exec so no child keeps it, and, where the system has it, O_PATH, which opens a folder its owner cannot read
-# (a umask can make it so) and gives no other right on it.
-HELD_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_PATH", os.O_RDONLY)
+# (a umask can make it so) and gives no other right on it; where it has not, O_RDONLY, which needs the folder readable,
+# so review_full makes it its owner's before it opens it (hold_copy; #5759 A2 of GPT-6.1 Terra).
+O_PATH = getattr(os, "O_PATH", 0)
+HELD_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | (O_PATH or os.O_RDONLY)
+HELD_SIGNALS = (signal.SIGINT, signal.SIGTERM)   # the signals held while a step must be done whole (held)
+
+
+def every(calls):
+    """Runs each of calls in order, also those after one that raised, then raises the first exception any of them raised,
+    so one failure or interruption never keeps the others from running (#5753 N1 and N2 of Gemini 4 Neon)."""
+    first = None
+    for call in calls:
+        try: call()
+        except BaseException as e:
+            if first is None: first = e
+    if first is not None: raise first
+
+
+def held(write):
+    """write() with HELD_SIGNALS held, so an interruption (Ctrl+C) or a SIGTERM that comes while it runs takes effect
+    only once it ended: a step that must be done whole, such as opening a file descriptor and keeping it in state, or
+    taking it out of state and closing it, is never left half done, with a descriptor that nothing keeps (#5759 A1 of
+    GPT-6.1 Terra), and a run that was sent never left without its files (#5753 of GPT-6.1 Terra). Each is held by a
+    handler that only notes it (a mask would not do: another thread can take a signal sent to the process), and once
+    write ends the handlers it found are set back and each kind of signal that came is raised again once, in the order
+    each kind first came: a signal that comes again before it is raised again is one, as a pending signal is (#5753
+    A16: N6 of GPT-6.1 Terra). The handlers are set inside the try, so ones already set are always set back; each is
+    set back, and each signal raised again, even when an earlier one raised (every), and the first exception is raised
+    after them all, so a SIGINT raised again never keeps a SIGTERM from being raised too (#5753 N1 and N2 of Gemini 4
+    Neon). Only the main thread sets handlers, and a handler that was not set from Python cannot be set back, so then
+    write runs with nothing held; other signals, and an exception that write itself raises, are not held either."""
+    found = {s: signal.getsignal(s) for s in HELD_SIGNALS}
+    if threading.current_thread() is not threading.main_thread() or None in found.values(): return write()
+    came = []
+    def note(signum, frame): came.append(signum)
+    try:
+        for s in HELD_SIGNALS: signal.signal(s, note)
+        return write()
+    finally:
+        every([lambda s=s: signal.signal(s, found[s]) for s in HELD_SIGNALS]
+              + [lambda: every([lambda s=s: signal.raise_signal(s) for s in dict.fromkeys(came)])])
+
+
+def hold_copy(state, root):
+    """Opens the copies' folder that review_full just made at root, to hold it (HELD_FLAGS), and names it in state as
+    copy, with the descriptor as copy_fd, and no longer as maybe_copy, in one step done whole (held), so an interruption
+    by SIGINT or SIGTERM never leaves a descriptor that state does not keep (#5759 A1 of GPT-6.1 Terra and of Gemini 4
+    Neon), nor the folder named as both copy and maybe_copy, which would name it once it is removed (#5759 of Gemini 4
+    Neon); a failure leaves state as it was. Without O_PATH, the folder is first made its owner's (os.chmod), so a umask
+    that leaves it unreadable never keeps it from being opened (#5759 A2 of GPT-6.1 Terra). The descriptor holds the
+    folder that is at root when it is opened: another process that can write in the folder that holds root could put
+    another folder there between os.mkdir and os.open, which nothing here can see (issue #5756), so the folder for the
+    copies must be one that no process the run does not trust writes in (#5759 A3 of GPT-6.1 Terra)."""
+    def hold():
+        if not O_PATH: os.chmod(root, 0o700)
+        state.update(copy=root, copy_fd=os.open(root, HELD_FLAGS))
+        del state["maybe_copy"]
+    held(hold)
 
 
 def remove_held(path, fd):
@@ -398,9 +454,13 @@ def remove_held(path, fd):
 
 def release_copy(state):
     """Takes the copies' folder out of state once remove_held returned for it, and closes the file descriptor that held
-    it: copy first, so that state never names a folder without the descriptor that proves it."""
-    del state["copy"]
-    os.close(state.pop("copy_fd"))
+    it, in one step done whole (held), so an interruption by SIGINT or SIGTERM never leaves the descriptor open with
+    nothing keeping it (#5759 A1 of GPT-6.1 Terra): copy first, so that state never names a folder without the
+    descriptor that proves it."""
+    def release():
+        del state["copy"]
+        os.close(state.pop("copy_fd"))
+    held(release)
 
 
 def remove_left(state):
@@ -4711,15 +4771,18 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     refused and never named. The name is in state, as maybe_copy, before the folder is made (#5735 A8 of Gemini 4 Neon),
     so whenever the folder exists, state names it, and as copy once os.mkdir returned and the folder is held by a file
     descriptor (HELD_FLAGS), which state keeps as copy_fd beside it (#5758 of GPT-6.1 Terra): os.mkdir returning proves
-    the folder is this call's, and the descriptor proves, from then on, which folder that is, whatever takes its name
-    later. The folder is made only for its owner, whatever the umask, set inside the cleanup that removes it, so its
-    failure never leaves it (#5740 N11 of GPT-6.1 Terra, N4 of Gemini 4 Neon); maybe_copy is then taken out, and copy,
-    when state has it, is the one that holds. A name taken as os.mkdir runs is refused, and state stops naming it. A
-    failure or an interruption as the folder is made, or before it is held, leaves maybe_copy: a folder that is not
-    held, which review_full never removes and whoever calls must never remove either (#5740 A2 and N9 of GPT-6.1
-    Terra). An interruption that comes after the run's point of check and before review_full gives the record and the
-    comments (in its last steps, or while it removes the copies or makes the record) leaves the run there, for whoever
-    calls to record it with recorded; and a failure or an interruption that comes after the folder was held and before
+    the folder is this call's, and the descriptor, opened right after it (hold_copy), proves from then on which folder
+    it holds, whatever takes its name later. Another process that can write in work could put another folder at the name
+    between the two, which nothing here can see (issue #5756), so work must be a folder that no process the run does not
+    trust writes in (#5759 A3 of GPT-6.1 Terra). maybe_copy is taken out in the same step that names it as copy, so
+    state never names the folder as both (#5759 of Gemini 4 Neon). The folder is made only for its owner, whatever the
+    umask, set inside the cleanup that removes it, so its failure never leaves it (#5740 N11 of GPT-6.1 Terra, N4 of
+    Gemini 4 Neon). A name taken as os.mkdir runs is refused, and state stops naming it. A failure or an interruption as
+    the folder is made, or before hold_copy begins, or a failure in it, leaves maybe_copy: a folder that is not held,
+    which review_full never removes and whoever calls must never remove either (#5740 A2 and N9 of GPT-6.1 Terra). An
+    interruption that comes after the run's point of check and before review_full gives the record and the comments (in
+    its last steps, or while it removes the copies or makes the record) leaves the run there, for whoever calls to
+    record it with recorded; and a failure or an interruption that comes after the folder was held and before
     review_full took it out of state, once removed, leaves it named as copy, with copy_fd, for whoever calls to finish
     by remove_left, which removes it only if it is still the folder held, and only takes it out of state if it is gone
     already (#5735 A1 of GPT-6.1 Terra; #5753 A13 of GPT-6.1 Terra).
@@ -4787,14 +4850,14 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     except FileExistsError:
         del state["maybe_copy"]   # not this call's folder: never named, never removed
         raise
-    # held by a file descriptor from the moment it is made, and named as copy only with it, in one step: a failure or
-    # an interruption before leaves maybe_copy alone, a folder that is not held, which nothing removes (#5758 of GPT-6.1
-    # Terra)
-    state.update(copy=root, copy_fd=os.open(root, HELD_FLAGS))
     try:
-        # inside the try whose finally removes the folder, so a failure or an interruption here never leaves it
-        # (#5740 N11 of GPT-6.1 Terra, N4 of Gemini 4 Neon)
-        del state["maybe_copy"]
+        # held by a file descriptor once it is made, and named as copy only with it, with maybe_copy taken out, in one
+        # step done whole (hold_copy): a failure before leaves maybe_copy alone, a folder that is not held, which
+        # nothing removes, and an interruption that comes as it is done takes effect once it is done, here, inside the
+        # try whose finally removes the folder, so state never names it as both (#5758 of GPT-6.1 Terra; #5759 A1, A2
+        # and A3 of GPT-6.1 Terra, and of Gemini 4 Neon); the chmod is inside it too, so a failure or an interruption
+        # in it never leaves the folder (#5740 N11 of GPT-6.1 Terra, N4 of Gemini 4 Neon)
+        hold_copy(state, root)
         os.chmod(root, 0o700)   # whatever the umask, the folder is its owner's to write in (#5740 A3 of GPT-6.1 Terra)
         make_trees(repo, head, base, root)
         def call(next_body, attempts_, price):
@@ -4825,8 +4888,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             # is gone: a failure or an interruption before leaves it named as copy, with copy_fd, for whoever calls to
             # finish by remove_left, so state never names a folder that is gone for anyone to remove by its name, and
             # never loses one still there (#5753 A13; #5758 A1, N9 and N10 of GPT-6.1 Terra)
-            remove_held(root, state["copy_fd"])
-            release_copy(state)
+            if "copy" in state:   # a folder that was never held is maybe_copy alone, never removed (#5740 A2)
+                remove_held(root, state["copy_fd"])
+                release_copy(state)
         except BaseException as e:
             if "run" not in kept: raise
             left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)

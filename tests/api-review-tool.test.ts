@@ -13,8 +13,9 @@
  * check of the links of a copy a test runs in (links_step) and the commands of a test run, chosen by the file's name,
  * with their launcher (test_steps); and the limit notices, read from their file (limit_notice); and one review's turns, from its request to its answer, with
  * the read tools, the limit notice and the answer asked for again (run_turns); and the fields of a run's record, read
- * from what run_turns gave and left (run_record), with the run's comments for the PR (record_comments); the command
- * line comes in the next PR. The program's tests run them on throwaway git repositories and folders,
+ * from what run_turns gave and left (run_record), with the run's comments for the PR (record_comments); one complete
+ * review, from the commits to its record and comments (review_full); and the command line, which writes them to files
+ * (main and write_run). The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
 import { spawnSync } from "node:child_process";

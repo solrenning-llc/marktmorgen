@@ -8495,6 +8495,38 @@ try: review.release_copy(rel_state)
 except KeyboardInterrupt: pass
 check("release_copy takes copy out of state before copy_id, so an interruption in between never leaves state naming a"
       " folder without its device and inode", sorted(rel_state), ["copy_id"])
+# release_copy takes out maybe_copy too when it names the same folder, and only then (#5760 of GPT-6.1 Terra)
+both_state = {"maybe_copy": "/same", "copy": "/same", "copy_id": (1, 2)}
+review.release_copy(both_state)
+other_state = {"maybe_copy": "/other", "copy": "/same", "copy_id": (1, 2)}
+review.release_copy(other_state)
+check("release_copy takes maybe_copy out of state too when it names the folder copy names, as an interruption before"
+      " review_full took it out leaves it, and leaves one that names another folder (#5760 of GPT-6.1 Terra)",
+      (both_state, other_state), ({}, {"maybe_copy": "/other"}))
+# a copies' parent folder that cannot be listed is refused before anything is read or sent (#5760 of GPT-6.1 Terra)
+real_listdir = os.listdir
+unlisted_work = tempfile.mkdtemp(dir=TMP)
+unlisted_url, unlisted_got = serve(json_ok(CLI_LISTING))
+real_review_full = review.review_full
+def listdir_refused(path=".", *args, **kwargs):
+    """os.listdir refusing to list unlisted_work, as for a folder its owner can write in but not read."""
+    if path == unlisted_work: raise PermissionError(errno.EACCES, "Permission denied", path)
+    return real_listdir(path, *args, **kwargs)
+def full_unlisted(**args):
+    """review_full with os.listdir refusing unlisted_work while it runs."""
+    os.listdir = listdir_refused
+    try: return real_review_full(**args)
+    finally: os.listdir = real_listdir
+review.review_full = full_unlisted
+try: unlisted_out, unlisted_bodies, unlisted_left = cli_run([cli_reply(FULL_DONE)], work=unlisted_work,
+                                                          state=(unlisted_state := {}),
+                                                          listing_url=unlisted_url + "{}/endpoints")
+finally: review.review_full, os.listdir = real_review_full, real_listdir
+check("review_full refuses a folder for the copies that this process cannot list, as removing the copies' folder needs,"
+      " before the price listing is read, anything is sent or the copies' folder is made (#5760 of GPT-6.1 Terra)",
+      (type(unlisted_out).__name__, "list" in str(unlisted_out), len(unlisted_got), len(unlisted_bodies), unlisted_left,
+       unlisted_state),
+      ("RequestError", True, 0, 0, [], {}))
 # no handler of any signal is changed by a run
 handlers_before = {s: signal.getsignal(s) for s in signal.valid_signals()}
 plain_out, _, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], state={})

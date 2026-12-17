@@ -379,16 +379,17 @@ def copy_id(path):
 
 def remove_named(path, ident):
     """Removes the copies' folder that review_full made at path, whose device and inode are ident (copy_id), by
-    remove_copy, at once when it is gone already. Whether it is gone is read only from a listing of the folder that
-    holds it, which os.listdir gave back, never from an error, which a signal handler may raise anywhere (#5758 A1 of
-    GPT-6.1 Terra): a folder still there is never taken for gone, and one gone is never removed again (#5753 A13 of
-    GPT-6.1 Terra). Nothing at path is removed unless os.lstat sees there a folder, never a link, with ident: another
-    folder, or a link, put at its name while the copies' folder is still there, under another name, is left as it is
-    and raises FileExistsError. Device and inode tell the folder from another only while it exists: once it is gone,
-    the system may give the same numbers to a new folder at its name, and what is under the folder is removed by its
-    path; so another process that can write in the folder that holds it is not kept out (issue #5756), and that folder
-    must be one only its owner writes in. Anything else raises, with what is at path left as it is, so whoever calls
-    can call it again (remove_left)."""
+    remove_copy, and returns once remove_copy returned, which it does only once the folder's own os.rmdir returned; when
+    the folder is gone already, it returns at once, having removed nothing. That it is gone already is read only from a
+    listing of the folder that holds it, which os.listdir gave back, never from an error, which a signal handler may
+    raise anywhere (#5758 A1 of GPT-6.1 Terra): a folder still there is never taken for gone, and one gone is never
+    removed again (#5753 A13 of GPT-6.1 Terra). Nothing at path is removed unless os.lstat sees there a folder, never a
+    link, with ident: another folder, or a link, put at its name while the copies' folder is still there, under another
+    name, is left as it is and raises FileExistsError. Device and inode tell the folder from another only while it
+    exists: once it is gone, the system may give the same numbers to a new folder at its name, and what is under the
+    folder is removed by its path; so another process that can write in the folder that holds it is not kept out (issue
+    #5756), and that folder must be one only its owner writes in. Anything else raises, with what is at path left as it
+    is, so whoever calls can call it again (remove_left)."""
     parent, name = os.path.split(path)
     if name not in os.listdir(parent): return
     there = os.lstat(path)
@@ -399,9 +400,13 @@ def remove_named(path, ident):
 
 
 def release_copy(state):
-    """Takes the copies' folder out of state once remove_named returned for it: copy first, so that state never names a
-    folder without the device and inode that tell it from another (an interruption in between leaves copy_id alone,
-    which names no folder)."""
+    """Takes the copies' folder out of state once remove_named returned for it: first maybe_copy, when it names the same
+    folder (an interruption in review_full before it took maybe_copy out leaves both; #5760 of GPT-6.1 Terra), so that
+    state never names as maybe_copy a folder that is gone; then copy, before copy_id, so that state never names a folder
+    without the device and inode that tell it from another (an interruption in between leaves copy_id alone, which
+    names no folder). Until it has run, state still names as copy a folder remove_named removed, and remove_left then
+    finds it gone by the listing."""
+    if state.get("maybe_copy") == state["copy"]: del state["maybe_copy"]
     del state["copy"]
     del state["copy_id"]
 
@@ -4741,7 +4746,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
     argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
     a count of tokens, budget and max_turns the caps RunCheck takes, max_turns above one, the model a reviewer RA
-    (b) names, by as record_comments writes it, work an existing folder named from the root and without "..", and the texts the ones RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a
+    (b) names, by as record_comments writes it, work an existing folder named from the root and without ".." that this process can list, and the texts the ones RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a
     run that already cost. The copy's removal failing, or interrupted, after the run's point of check was made does
     not lose the run: it is given as left, and the record and comments are made all the same (#5734 A2).
 
@@ -4766,6 +4771,12 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     # is read and state's copy names the same folder wherever the caller is when it reads it (#5740 of Gemini 4 Neon)
     need(type(work) is str and os.path.isabs(work) and ".." not in work.split(os.sep) and os.path.isdir(work),
          "work is an existing folder, named from the root and without '..'")
+    # a folder this process can list, as remove_named needs to read that the copies' folder is gone, so a folder that
+    # can be written but not listed is refused before anything is sent, not found out once the run cost (#5760 of
+    # GPT-6.1 Terra)
+    try: os.listdir(work); listed = True
+    except OSError: listed = False
+    need(listed, "work is a folder this process can list, as removing the copies' folder needs")
     need(type(state) is dict and not state, "state is an empty dict")
     template = held_text(docs, FULL_REQUEST_DOC)
     notice = limit_notice(held_text(docs, NOTICES_DOC), False)
@@ -4824,10 +4835,11 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     finally:
         left = None
         try:
-            # removed only while it is the folder copy_id names, and taken out of state only once a listing shows it
-            # gone: a failure or an interruption before leaves it named as copy, with copy_id, for whoever calls to
-            # finish by remove_left, so state never names a folder that is gone for anyone to remove by its name, and
-            # never loses one still there (#5753 A13; #5758 A1 and N10 of GPT-6.1 Terra)
+            # removed only while it is the folder copy_id names, and taken out of state only once remove_named
+            # returned: a failure or an interruption before leaves it named as copy, with copy_id, for whoever calls
+            # to finish by remove_left, which takes it out of state once a listing shows it gone, so a folder that is
+            # gone is never removed by its name, and one still there is never lost (#5753 A13; #5758 A1 and N10 of
+            # GPT-6.1 Terra)
             remove_named(root, state["copy_id"])
             release_copy(state)
         except BaseException as e:

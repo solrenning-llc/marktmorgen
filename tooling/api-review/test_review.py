@@ -8978,6 +8978,7 @@ def main_after_failed_removal(how):
     def remove(dest):
         calls.append(dest)
         if how == "twice": raise OSError("still not removed")
+        review.empty_copy = real_empty_copy   # main's own removal empties it for real
         return real_remove_copy(dest)
     def rmdir_taken(path, *args, **kwargs):
         if not os.path.basename(str(path)).startswith("api-review-"): return real_rmdir(path, *args, **kwargs)

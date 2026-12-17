@@ -8600,13 +8600,20 @@ check("recorded refuses a state with no point of check, kept not a dict among th
                                           1.0, 5, BY, TMP, api_url="http://127.0.0.1:9/", listing_url="http://127.0.0.1:9/{}", proxies={}))],
       ["RequestError"] * 5 + [("RequestError", "state is an empty dict"), ("RequestError", "state is an empty dict"), "TypeError"])
 real_review_full = review.review_full
+def remove_then_fails(error):
+    """remove_copy that removes the copy and then raises error, as a failure or an interruption after it would."""
+    def remove(dest):
+        real_remove_copy(dest)
+        raise error
+    return remove
 def full_then_interrupted(*args, **kwargs):
-    """review_full with the copy kept (its removal does nothing, and state still names it) and then an interruption, as
-    one that comes after the run's point of check and before review_full removes the copy and returns."""
+    """review_full with the copy kept (emptying it does nothing, so its os.rmdir is refused, and state still names it)
+    and then an interruption, as one that comes after the run's point of check and before review_full removes the copy
+    and returns."""
     kept = []
-    review.remove_copy = kept.append
+    review.empty_copy = kept.append
     try: real_review_full(*args, **kwargs)
-    finally: review.remove_copy = real_remove_copy
+    finally: review.empty_copy = real_empty_copy
     kwargs["state"]["copy"] = kept[0]   # as before the removal: the copy is there, and state names it
     raise KeyboardInterrupt()
 review.review_full = full_then_interrupted
@@ -8622,7 +8629,7 @@ check("main writes the files of a run an interruption took out of review_full af
 def full_then_interrupted_kept(*args, **kwargs):
     """full_then_interrupted, with the copy's removal failing afterwards too."""
     try: full_then_interrupted(*args, **kwargs)
-    finally: review.remove_copy = remove_fails(OSError("the copy could not be removed"))
+    finally: review.remove_copy = remove_then_fails(OSError("the copy could not be removed"))
 review.review_full = full_then_interrupted_kept
 CLI_ESCAPED_KEPT = os.path.join(TMP, "cli-escaped-kept")
 told_kept = io.StringIO()
@@ -8677,17 +8684,18 @@ check("main writes the files of a run an interruption took out of review_full wh
       (cli_record_stop, sorted(os.listdir(CLI_RECORD_STOP)) if os.path.isdir(CLI_RECORD_STOP) else None,
        sorted(os.listdir(cli_main.work)), told_record.getvalue()),
       ("KeyboardInterrupt", ["comment-01.md", "comment-02.md", "record.json"], [], ""))
-review.remove_copy = remove_fails(OSError("the copy could not be removed"))
+review.empty_copy = remove_fails(OSError("the copy could not be removed"))
 CLI_LEFT = os.path.join(TMP, "cli-left")
 try: cli_left_code = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_LEFT)
-finally: review.remove_copy = real_remove_copy
-review.remove_copy = remove_fails(OSError("the copy could not be removed"))
+finally: review.empty_copy = real_empty_copy
+review.empty_copy = remove_fails(OSError("the copy could not be removed"))
+review.remove_copy = remove_then_fails(OSError("the copy could not be removed"))
 review.call_model = interrupted
 CLI_LEFT_STOP = os.path.join(TMP, "cli-left-stop")
 told = io.StringIO()
 try:
     with contextlib.redirect_stderr(told): cli_left_stop = cli_main([], CLI_LEFT_STOP)
-finally: review.remove_copy, review.call_model = real_remove_copy, real_call_model
+finally: review.empty_copy, review.remove_copy, review.call_model = real_empty_copy, real_remove_copy, real_call_model
 check("main writes the files of a run whose copy could not be removed and then raises the removal's error; with an"
       " interruption too, it raises the interruption and says that the copies were not removed (#5734 A2)",
       (cli_left_code, sorted(os.listdir(CLI_LEFT)) if os.path.isdir(CLI_LEFT) else None,
@@ -8854,16 +8862,16 @@ check("main never writes a run's files a second time once they began to be writt
 removed = []
 def remove_noted(dest):
     removed.append(dest)
-    return real_remove_copy(dest)
+    return real_empty_copy(dest)
 def write_after_taken(out, record, comments):
     """write_run after another folder took the name of the copy review_full removed, with a Ctrl+C as it begins."""
     os.mkdir(removed[0])
     open(os.path.join(removed[0], "theirs"), "w").write("not this run's")
     signal.pthread_kill(threading.get_ident(), signal.SIGINT)
     return real_write_run(out, record, comments)
-review.remove_copy, review.write_run = remove_noted, write_after_taken
+review.empty_copy, review.write_run = remove_noted, write_after_taken
 try: cli_taken_after = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], os.path.join(TMP, "cli-taken-after"))
-finally: review.remove_copy, review.write_run = real_remove_copy, real_write_run
+finally: review.empty_copy, review.write_run = real_empty_copy, real_write_run
 check("main never removes a folder that took the name of the copy review_full removed, when an interruption comes as"
       " the run's files are written (#5753 A13 of GPT-6.1 Terra)",
       (cli_taken_after, sorted(os.listdir(os.path.join(TMP, "cli-taken-after"))), len(removed),
@@ -8959,39 +8967,46 @@ check("main refuses, before --out is made and with nothing sent, a run while a l
 # #5753 A13 and #5755 of GPT-6.1 Terra: a copy whose removal failed in review_full after the run's point of check is
 # removed by main while review_full names it as copy, and only named when it names it only as maybe_copy
 def main_after_failed_removal(how):
-    """main with review_full's removal of the copy failing: without removing anything, then main's own removal working
-    ("again") or failing too ("twice"), or after removing it and another folder taking its name ("taken"): what main
-    raised, the files written, what stderr says and the entries of the work folder and of a folder left there."""
+    """main with review_full's removal of the copy failing: as it empties it, without removing anything, and then main's
+    own removal working ("again") or failing too ("twice"); or, "taken", interrupted right after the folder itself was
+    removed, when another folder took its name: what main raised, the files written, what stderr says and the entries
+    of the work folder's folders."""
     calls, told = [], io.StringIO()
+    def empty(dest):
+        calls.append(dest)
+        raise OSError("the copy could not be removed")
     def remove(dest):
         calls.append(dest)
-        if len(calls) == 1:
-            if how == "taken":
-                real_remove_copy(dest)
-                os.mkdir(dest)
-                open(os.path.join(dest, "theirs"), "w").write("not this run's")
-            raise OSError("the copy could not be removed")
         if how == "twice": raise OSError("still not removed")
         return real_remove_copy(dest)
+    def rmdir_taken(path, *args, **kwargs):
+        if not os.path.basename(str(path)).startswith("api-review-"): return real_rmdir(path, *args, **kwargs)
+        calls.append(path)
+        real_rmdir(path, *args, **kwargs)
+        os.mkdir(path)
+        open(os.path.join(path, "theirs"), "w").write("not this run's")
+        raise KeyboardInterrupt()
+    if how == "taken": os.rmdir = rmdir_taken
+    else: review.empty_copy = empty
     review.remove_copy = remove
     out = os.path.join(TMP, f"cli-failed-removal-{how}")
     try:
         with contextlib.redirect_stderr(told): got = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], out)
-    finally: review.remove_copy = real_remove_copy
+    finally: review.empty_copy, review.remove_copy, os.rmdir = real_empty_copy, real_remove_copy, real_rmdir
     left = [os.path.join(cli_main.work, n) for n in os.listdir(cli_main.work)]
     inside = [sorted(os.listdir(f)) for f in left]
     said = told.getvalue().replace(repr(calls[0]) if calls else "\0", "<copy>")
     for folder in left: real_remove_copy(folder)
     return got, sorted(os.listdir(out)), said, inside
-check("main removes a copies' folder whose removal failed in review_full after the run's point of check while review_full"
-      " names it as copy again, telling a failure of its own removal once; one review_full names only as maybe_copy, since"
-      " another folder took its name, is never removed and is named on stderr; the run's files are written and the error"
-      " raised (#5753 A13 and #5755 of GPT-6.1 Terra)",
+check("main removes a copies' folder whose removal failed in review_full after the run's point of check, which review_full"
+      " still names as copy, telling a failure of its own removal once; one review_full names only as maybe_copy, since"
+      " another folder took its name once the folder itself was removed, is never removed and is named on stderr; the"
+      " run's files are written and the error raised (#5753 A13 and #5755 of GPT-6.1 Terra)",
       [main_after_failed_removal(how) for how in ("again", "twice", "taken")],
       [("OSError", ["comment-01.md", "comment-02.md", "record.json"], "", []),
        ("OSError", ["comment-01.md", "comment-02.md", "record.json"], "the copies were not removed: OSError: still not removed\n",
         [["base", "head"]]),
-       ("OSError", ["comment-01.md", "comment-02.md", "record.json"],
+       ("KeyboardInterrupt", ["comment-01.md", "comment-02.md", "record.json"],
         "a folder for the copies may be left, not removed since it may not be this run's: <copy>\n", [["theirs"]])])
 # #5753 A2 of Gemini 4 Neon: --work is checked before --out is made, so --out is never made as the work folder
 SAME = os.path.join(TMP, "cli-same")

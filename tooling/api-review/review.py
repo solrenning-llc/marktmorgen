@@ -5070,8 +5070,10 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     that cost money is never left without its files (#5753 of GPT-6.1 Terra); when they cannot all be written, those
     written whole stay and its record and comments go whole to stderr before the error is raised (#5753 A8 of GPT-6.1
     Terra). The copy is removed only while state names it as copy, which it stops doing once review_full starts
-    removing it; a folder state names only as maybe_copy, there or after the run's point of check (a removal that
-    failed or was interrupted), is only named on stderr (#5753 A13 of GPT-6.1 Terra).
+    removing it; one it names as copy again after the run's point of check (its removal failed or was interrupted
+    while the folder was still this call's) is removed by main, also when the run ended without an interruption, with
+    a failure told once (#5755 of GPT-6.1 Terra); a folder state names only as maybe_copy, there or after the run's
+    point of check, is only named on stderr (#5753 A13 of GPT-6.1 Terra).
     The reviewer is named by the model and its price listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the run counts as far
     as the run shows (its record's not_counted is empty), 1 when it does not; after the files are written, it raises
     again an interruption that ended the run, or else the error of a copy that could not be removed (#5734 A2)."""
@@ -5103,6 +5105,14 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753 A13)
         if not state.get("copy") and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
             sys.stderr.write(f"a folder for the copies may be left, not removed since it may not be this run's: {state['maybe_copy']!r}\n")
+    def remove_left():
+        # the copy review_full names as copy after the run's point of check, when its own removal failed or was
+        # interrupted while the folder was still this call's (#5755 of GPT-6.1 Terra), is removed if it is still there;
+        # whether a removal was tried, so its outcome is told once
+        if not (state.get("copy") and os.path.lexists(state["copy"])): return False
+        try: remove_copy(state["copy"])
+        except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
+        return True
     def write(record, comments):
         began.append(True)
         try: write_run(args.out, record, comments)
@@ -5138,14 +5148,13 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         try:
             if not began: held(lambda: write(*recorded(state)))
         finally:
-            if state.get("copy") and os.path.lexists(state["copy"]):
-                try: remove_copy(state["copy"])
-                except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
+            remove_left()
             name_maybe()
         raise
+    tried = remove_left()
     name_maybe()
     if error is not None and not isinstance(error, Exception):
-        if left is not None: sys.stderr.write(f"the copies were not removed: {type(left).__name__}: {str(left)[:500]}\n")
+        if left is not None and not tried: sys.stderr.write(f"the copies were not removed: {type(left).__name__}: {str(left)[:500]}\n")
         raise error
     if left is not None: raise left
     return 0 if not record["not_counted"] else 1

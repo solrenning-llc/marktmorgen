@@ -8956,22 +8956,43 @@ check("main refuses, before --out is made and with nothing sent, a run while a l
       " (#5753 A8 of GPT-6.1 Terra)",
       (cli_fsize, fsize_sent, os.path.lexists(CLI_FSIZE), cli_room, room_sent, os.path.lexists(CLI_ROOM), review.MIN_FREE_BYTES),
       ("RequestError", 0, False, "RequestError", 0, False, 64 * 1024 * 1024))
-# #5753 A13 of GPT-6.1 Terra: a copy whose removal failed after the run's point of check is only named
-def remove_without(dest): raise OSError("the copy could not be removed")
-review.remove_copy, told_maybe = remove_without, io.StringIO()
-CLI_MAYBE = os.path.join(TMP, "cli-maybe")
-try:
-    with contextlib.redirect_stderr(told_maybe): cli_maybe = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], CLI_MAYBE)
-finally: review.remove_copy = real_remove_copy
-maybe_left = [os.path.join(cli_main.work, n) for n in os.listdir(cli_main.work)]
-check("main never removes a copies' folder whose removal failed in review_full after the run's point of check, which"
-      " state names only as maybe_copy, and names it on stderr; the run's files are written and the error raised (#5753"
-      " A13 of GPT-6.1 Terra)",
-      (cli_maybe, sorted(os.listdir(CLI_MAYBE)), len(maybe_left),
-       told_maybe.getvalue() == f"a folder for the copies may be left, not removed since it may not be this run's: {maybe_left[0]!r}\n"
-       if maybe_left else told_maybe.getvalue()),
-      ("OSError", ["comment-01.md", "comment-02.md", "record.json"], 1, True))
-for folder in maybe_left: review.remove_copy(folder)
+# #5753 A13 and #5755 of GPT-6.1 Terra: a copy whose removal failed in review_full after the run's point of check is
+# removed by main while review_full names it as copy, and only named when it names it only as maybe_copy
+def main_after_failed_removal(how):
+    """main with review_full's removal of the copy failing: without removing anything, then main's own removal working
+    ("again") or failing too ("twice"), or after removing it and another folder taking its name ("taken"): what main
+    raised, the files written, what stderr says and the entries of the work folder and of a folder left there."""
+    calls, told = [], io.StringIO()
+    def remove(dest):
+        calls.append(dest)
+        if len(calls) == 1:
+            if how == "taken":
+                real_remove_copy(dest)
+                os.mkdir(dest)
+                open(os.path.join(dest, "theirs"), "w").write("not this run's")
+            raise OSError("the copy could not be removed")
+        if how == "twice": raise OSError("still not removed")
+        return real_remove_copy(dest)
+    review.remove_copy = remove
+    out = os.path.join(TMP, f"cli-failed-removal-{how}")
+    try:
+        with contextlib.redirect_stderr(told): got = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], out)
+    finally: review.remove_copy = real_remove_copy
+    left = [os.path.join(cli_main.work, n) for n in os.listdir(cli_main.work)]
+    inside = [sorted(os.listdir(f)) for f in left]
+    said = told.getvalue().replace(repr(calls[0]) if calls else "\0", "<copy>")
+    for folder in left: real_remove_copy(folder)
+    return got, sorted(os.listdir(out)), said, inside
+check("main removes a copies' folder whose removal failed in review_full after the run's point of check while review_full"
+      " names it as copy again, telling a failure of its own removal once; one review_full names only as maybe_copy, since"
+      " another folder took its name, is never removed and is named on stderr; the run's files are written and the error"
+      " raised (#5753 A13 and #5755 of GPT-6.1 Terra)",
+      [main_after_failed_removal(how) for how in ("again", "twice", "taken")],
+      [("OSError", ["comment-01.md", "comment-02.md", "record.json"], "", []),
+       ("OSError", ["comment-01.md", "comment-02.md", "record.json"], "the copies were not removed: OSError: still not removed\n",
+        [["base", "head"]]),
+       ("OSError", ["comment-01.md", "comment-02.md", "record.json"],
+        "a folder for the copies may be left, not removed since it may not be this run's: <copy>\n", [["theirs"]])])
 # #5753 A2 of Gemini 4 Neon: --work is checked before --out is made, so --out is never made as the work folder
 SAME = os.path.join(TMP, "cli-same")
 cli_same_new = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], SAME, ["--work", SAME])

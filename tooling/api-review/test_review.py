@@ -7973,8 +7973,9 @@ finally: review.run_record, review.call_model = real_run_record, real_call_model
 stop_record, stop_comments = review.recorded(stop_state)
 check("an interruption that comes while the record is made leaves review_full, and the run stays in state: recorded"
       " gives its record and comments, as review_full would have, from the result or, for a run an interruption had"
-      " ended, from what run_turns kept; the copy was removed, and state names it (#5735 A1 of GPT-6.1 Terra)",
-      (type(cli_lost).__name__, len(cli_lost_bodies), cli_lost_left, os.path.lexists(kept_state["copy"]),
+      " ended, from what run_turns kept; the copy was removed, and state no longer names it, nor holds it, so no caller"
+      " removes by its name a folder that may have taken it since (#5735 A1, #5753 A13 of GPT-6.1 Terra)",
+      (type(cli_lost).__name__, len(cli_lost_bodies), cli_lost_left, "copy" in kept_state or "copy_fd" in kept_state,
        lost_record["verdict"], lost_record["not_counted"], lost_comments == cli_comments,
        type(cli_stop2).__name__, stop_record["ended"], stop_record["why"], len(stop_comments)),
       ("KeyboardInterrupt", 2, [], False, "READY", [], True, "KeyboardInterrupt", "stopped",
@@ -8006,19 +8007,20 @@ review.secrets.token_hex = lambda n: "ab" * n
 try: cli_taken, cli_taken_bodies, _ = cli_run([cli_reply(FULL_DONE)], work=TAKEN, state=taken_state)
 finally: review.secrets.token_hex = real_token
 check("state names the copies' folder before the folder is made, with a name of 128 random bits under work, as"
-      " maybe_copy, and as copy once os.mkdir returned, when maybe_copy is taken out; the folder is made only for its"
+      " maybe_copy, and as copy once os.mkdir returned, when maybe_copy is taken out, and neither once the run removed"
+      " it (#5753 A13 of GPT-6.1 Terra); the folder is made only for its"
       " owner; an interruption as it is made leaves it, named by maybe_copy alone, a folder whose owner cannot be"
       " proved, which review_full never removes, with nothing sent; a name already taken is raised, the folder there is"
       " left as it is and state does not name it (#5735 A8 of Gemini 4 Neon; #5740 A2 and N9 of GPT-6.1 Terra)",
       ([(os.path.dirname(os.path.dirname(path)) == TMP, named == (path, None), re.fullmatch(r"api-review-[0-9a-f]{32}", os.path.basename(path)) is not None)
         for path, named, _ in seen_ok], [mode for _, _, mode in seen_ok], cli_named[2] if isinstance(cli_named, tuple) else cli_named, cli_named_left,
-       "maybe_copy" in ok_state, ok_state.get("copy") == (seen_ok[0][0] if seen_ok else None),
+       "maybe_copy" in ok_state, "copy" in ok_state or "copy_fd" in ok_state,
        type(cli_mk_stop).__name__, len(cli_mk_stop_bodies), [named == (path, None) for path, named, _ in seen_stop],
        [stop_mk_state.get("maybe_copy") == path and "copy" not in stop_mk_state and os.path.basename(path) in cli_mk_stop_left
         for path, _, _ in seen_stop],
        type(cli_taken).__name__, len(cli_taken_bodies), "copy" in taken_state, "maybe_copy" in taken_state,
        sorted(os.listdir(TAKEN)), sorted(os.listdir(os.path.join(TAKEN, "api-review-" + "ab" * 16)))),
-      ([(True, True, True)], [0], None, [], False, True, "KeyboardInterrupt", 0, [True], [True],
+      ([(True, True, True)], [0], None, [], False, False, "KeyboardInterrupt", 0, [True], [True],
        "FileExistsError", 0, False, False, ["api-review-" + "ab" * 16], ["theirs"]))
 # #5740 of GPT-6.1 Terra: a provider the run did not ask for, a folder taken as it is made, and the umask
 cli_other, cli_other_bodies, cli_other_left = cli_run([cli_reply("Lendo.", calls=[CLI_READ], provider="openai/fast"),
@@ -8276,10 +8278,204 @@ for error in (PermissionError("chmod refused"), KeyboardInterrupt()):
     try: chmod_out, chmod_bodies, chmod_left = cli_run([cli_reply(FULL_DONE)], work=chmod_work, state=chmod_state)
     finally: os.chmod = real_chmod
     chmod_seen.append((type(chmod_out).__name__, len(chmod_bodies), chmod_left, "maybe_copy" in chmod_state,
-                       os.path.dirname(chmod_state.get("copy") or "") == chmod_work))
+                       "copy" in chmod_state or "copy_fd" in chmod_state))
 check("a failure of the copies' folder's chmod, or an interruption in it, is raised with nothing sent, and the folder,"
-      " which state names as copy, is removed (#5740 N11 of GPT-6.1 Terra, N4 of Gemini 4 Neon)", chmod_seen,
-      [("PermissionError", 0, [], False, True), ("KeyboardInterrupt", 0, [], False, True)])
+      " which state names as copy, is removed, and then no longer named (#5740 N11 of GPT-6.1 Terra, N4 of Gemini 4"
+      " Neon; #5753 A13 of GPT-6.1 Terra)", chmod_seen,
+      [("PermissionError", 0, [], False, False), ("KeyboardInterrupt", 0, [], False, False)])
+# #5753 A13 and #5758 A1, N9 and N10 of GPT-6.1 Terra: the copies' folder is held by a file descriptor, and removed only
+# while what is at its name is the folder held; whether it is gone is read from the descriptor, never from the name
+import errno
+def folder_entries(path):
+    """The entries of the folder at path, sorted, or None when there is none."""
+    try: return sorted(os.listdir(path))
+    except OSError: return None
+def clean(*paths):
+    """Removes what is at each of paths, a link or a folder, if anything is."""
+    for path in paths:
+        if os.path.islink(path): os.unlink(path)
+        elif os.path.lexists(path): review.remove_copy(path)
+def left_said(state):
+    """remove_left(state): None, or the name of the error it raised."""
+    try: review.remove_left(state)
+    except BaseException as e: return type(e).__name__
+def fd_open(fd):
+    """Whether fd is an open file descriptor."""
+    try: os.fstat(fd)
+    except OSError: return False
+    return True
+def held_run(first_removal, work=None):
+    """review_full with the removal of its copies' folder replaced, for that one call, by first_removal(path), which
+    then calls review.remove_copy as it is; gives (out, state, work)."""
+    state, work = {}, work or tempfile.mkdtemp(dir=TMP)
+    calls = []
+    def remove(path):
+        if not calls:
+            calls.append(path)
+            review.remove_copy = real_held_copy
+            return first_removal(path)
+        return real_held_copy(path)
+    review.remove_copy = remove
+    try: out, _, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], work=work, state=state)
+    finally: review.remove_copy = real_held_copy
+    return out, state, work
+def raising(error, before=None, after=None):
+    """A removal that runs before(path), then raises error, or, given after, removes the copy (remove_copy) and runs
+    after(path) before it raises."""
+    def remove(path):
+        if before: before(path)
+        if after: real_held_copy(path); after(path)
+        raise error
+    return remove
+real_held_copy, real_release = review.remove_copy, review.release_copy
+def theirs(path, what="theirs"):
+    """Another folder, with a file what in it, put at path, as another process might."""
+    os.mkdir(path)
+    open(os.path.join(path, what), "w").write("not this run's")
+# an interruption after the folder was removed and before state stopped naming it (#5753 A13)
+def release_interrupted(state):
+    review.release_copy = real_release
+    raise KeyboardInterrupt()
+review.release_copy = release_interrupted
+try: a13_out, _, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], state=(a13_state := {}))
+finally: review.release_copy = real_release
+a13_path, a13_fd = a13_state.get("copy"), a13_state.get("copy_fd")
+a13_gone = a13_path is not None and not os.path.lexists(a13_path)
+if a13_path: theirs(a13_path)
+a13_left = left_said(a13_state)
+check("an interruption after the copies' folder was removed and before state stopped naming it leaves it named, with"
+      " the descriptor that held it; remove_left then finds it gone by the descriptor and takes it out of state,"
+      " closing the descriptor, and never removes the folder that took its name since (#5753 A13 of GPT-6.1 Terra)",
+      (type(a13_out[3]).__name__ if isinstance(a13_out, tuple) else a13_out, a13_gone, a13_left,
+       folder_entries(a13_path) if a13_path else None, "copy" in a13_state, "copy_fd" in a13_state,
+       fd_open(a13_fd) if a13_fd is not None else None),
+      ("KeyboardInterrupt", True, None, ["theirs"], False, False, False))
+# a signal handler's error, as if the folder were gone, while it is there with the copies in it (#5758 A1)
+a1_out, a1_state, _ = held_run(raising(FileNotFoundError(errno.ENOENT, "from a signal handler")))
+a1_kept = folder_entries(a1_state["copy"]) if "copy" in a1_state else None
+a1_path = a1_state.get("copy")
+a1_left = left_said(a1_state)
+check("an error raised as the copies' folder is removed, even one that says it is gone (a signal handler's), leaves it"
+      " named as copy while it is there with the copies in it, and remove_left removes it (#5758 A1 of GPT-6.1 Terra)",
+      (type(a1_out[3]).__name__ if isinstance(a1_out, tuple) else a1_out, a1_kept, a1_left,
+       os.path.lexists(a1_path) if a1_path else None, "copy" in a1_state, "copy_fd" in a1_state),
+      ("FileNotFoundError", ["base", "head"], None, False, False, False))
+# the folder removed, and then another taking its name before state stops naming it (#5758 N9)
+n9_out, n9_state, _ = held_run(raising(OSError(errno.EIO, "after the removal"), after=theirs))
+n9_path = n9_state.get("copy")
+n9_left = left_said(n9_state)
+check("an error raised once the copies' folder was removed, when another folder has taken its name, leaves the copy"
+      " named; remove_left finds it gone by the descriptor and never touches the other folder (#5758 N9 of GPT-6.1"
+      " Terra)",
+      (type(n9_out[3]).__name__ if isinstance(n9_out, tuple) else n9_out, n9_left,
+       folder_entries(n9_path) if n9_path else None, "copy" in n9_state, "copy_fd" in n9_state),
+      ("OSError", None, ["theirs"], False, False))
+# a file put in the folder as it is removed, which os.rmdir then refuses (#5758 N10)
+n10_out, n10_state, _ = held_run(raising(OSError(errno.ENOTEMPTY, "Directory not empty"),
+                                         before=lambda path: open(os.path.join(path, "late"), "w").close()))
+n10_path = n10_state.get("copy")
+n10_kept = folder_entries(n10_path) if n10_path else None
+n10_left = left_said(n10_state)
+check("a removal of the copies' folder refused while it is still there, with a file another put in it, leaves it named"
+      " as copy, and remove_left removes it, with that file (#5758 N10 of GPT-6.1 Terra)",
+      (type(n10_out[3]).__name__ if isinstance(n10_out, tuple) else n10_out, n10_kept, n10_left,
+       os.path.lexists(n10_path) if n10_path else None, "copy" in n10_state),
+      ("OSError", ["base", "head", "late"], None, False, False))
+# the folder renamed away, and another folder, or a link, at its name: never removed, and the copy stays named
+def swapped(put):
+    """A run whose removal is interrupted before it removes anything, with the copies' folder then renamed away and
+    put(path) at its name; then remove_left: (its error, what is at the name, the renamed folder's entries, state)."""
+    out, state, _ = held_run(raising(KeyboardInterrupt()))
+    path = state.get("copy")
+    if path is None: return out
+    os.rename(path, path + "-moved")
+    put(path)
+    try: review.remove_left(state); said = None
+    except OSError as e: said = type(e).__name__
+    at = folder_entries(path)
+    clean(path + "-moved", path)
+    return (said, at, "copy" in state and "copy_fd" in state and fd_open(state["copy_fd"]))
+VICTIM = tempfile.mkdtemp(dir=TMP)
+open(os.path.join(VICTIM, "private"), "w").close()
+swap_folder = swapped(theirs)
+swap_link = swapped(lambda path: os.symlink(VICTIM, path))
+check("remove_left never removes what is at the copies' folder's name when it is not the folder held, another folder"
+      " or a link put there after it was renamed away: it raises, and the copy stays named, with its descriptor, and"
+      " the link is never followed (#5753 A13, #5758 N9 of GPT-6.1 Terra)",
+      (swap_folder, swap_link, folder_entries(VICTIM)),
+      (("FileExistsError", ["theirs"], True), ("FileExistsError", ["private"], True), ["private"]))
+# the folder renamed away during the run, another put at its name: review_full's own removal leaves it as it is
+real_make_trees = review.make_trees
+def trees_then_swap(repo, head, base, root):
+    real_make_trees(repo, head, base, root)
+    os.rename(root, root + "-moved")
+    theirs(root)
+review.make_trees = trees_then_swap
+try: run_swap, _, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], state=(run_swap_state := {}))
+finally: review.make_trees = real_make_trees
+run_swap_path = run_swap_state.get("copy")
+check("review_full's own removal of the copies' folder never removes another folder put at its name: it is given as"
+      " left, and the copy stays named, with its descriptor (#5753 A13, #5758 N9 of GPT-6.1 Terra)",
+      (type(run_swap[3]).__name__ if isinstance(run_swap, tuple) else run_swap,
+       folder_entries(run_swap_path) if run_swap_path else None,
+       folder_entries(run_swap_path + "-moved") if run_swap_path else None, "copy_fd" in run_swap_state),
+      ("FileExistsError", ["theirs"], ["base", "head"], True))
+if run_swap_path: clean(run_swap_path + "-moved", run_swap_path)
+# the folder swapped between the check and its removal: reported, since the descriptor still holds a folder
+def swap_mid(path):
+    os.rename(path, path + "-moved")
+    os.mkdir(path)
+    real_held_copy(path)
+mid_out, mid_state, _ = held_run(raising(KeyboardInterrupt()))
+mid_path = mid_state.get("copy")
+review.remove_copy = swap_mid
+try:
+    try: review.remove_left(mid_state); mid_said = None
+    except OSError as e: mid_said = type(e).__name__
+finally: review.remove_copy = real_held_copy
+mid_moved = folder_entries(mid_path + "-moved") if mid_path else None
+check("a removal that removes another folder put at the name in place of the folder held is reported, not taken for"
+      " the copy's: the copy stays named, with its descriptor (#5758 N9 of GPT-6.1 Terra; issue #5756)",
+      (mid_said, mid_moved, "copy" in mid_state and fd_open(mid_state.get("copy_fd", -1))),
+      ("FileExistsError", ["base", "head"], True))
+if mid_path: clean(mid_path + "-moved", mid_path)
+# held as it is made: before it is held, it is maybe_copy alone, never removed
+real_os_open = os.open
+def open_failing(error):
+    def opened(path, *args, **kwargs):
+        if os.path.basename(str(path)).startswith("api-review-"):
+            os.open = real_os_open
+            raise error
+        return real_os_open(path, *args, **kwargs)
+    return opened
+unheld = []
+for error in (OSError(errno.EMFILE, "Too many open files"), KeyboardInterrupt()):
+    unheld_state, unheld_work = {}, tempfile.mkdtemp(dir=TMP)
+    os.open = open_failing(error)
+    try: unheld_out, unheld_bodies, unheld_left = cli_run([cli_reply(FULL_DONE)], work=unheld_work, state=unheld_state)
+    finally: os.open = real_os_open
+    unheld.append((type(unheld_out).__name__, len(unheld_bodies), len(unheld_left), "copy" in unheld_state,
+                   unheld_state.get("maybe_copy") == os.path.join(unheld_work, unheld_left[0]) if unheld_left else None))
+check("a failure or an interruption as the copies' folder is opened to be held leaves it named only as maybe_copy,"
+      " not held, which review_full never removes, with nothing sent (#5740 A2 and N9 of GPT-6.1 Terra)", unheld,
+      [("OSError", 0, 1, False, True), ("KeyboardInterrupt", 0, 1, False, True)])
+unheld_said = left_said(unheld_state)
+check("remove_left never removes a folder named only as maybe_copy", (unheld_said, folder_entries(unheld_work)), (None, unheld_left))
+check("the copies' folder is held as a folder, never through a link, and closed on exec, so no child keeps it",
+      [bool(review.HELD_FLAGS & flag) for flag in (os.O_DIRECTORY, os.O_NOFOLLOW, os.O_CLOEXEC)], [True, True, True])
+# release_copy: copy goes first, so state never names a folder without its descriptor
+rel_state = {"copy": "/nowhere", "copy_fd": os.open(TMP, os.O_RDONLY)}
+real_close = os.close
+def close_failing(fd):
+    os.close = real_close
+    real_close(fd)
+    raise KeyboardInterrupt()
+os.close = close_failing
+try: review.release_copy(rel_state)
+except KeyboardInterrupt: pass
+finally: os.close = real_close
+check("release_copy takes copy out of state before the descriptor, so an interruption as the descriptor is closed"
+      " never leaves state naming a folder without it", sorted(rel_state), [])
 def mkdir_theirs(path, *args, **kwargs):
     """os.mkdir for the copies' folder of review_full as if another made it first, with a file in it, and an
     interruption came before mkdir raised."""

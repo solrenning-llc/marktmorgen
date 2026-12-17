@@ -357,7 +357,15 @@ def remove_copy(dest):
     is made readable by its owner before it is read, a link is never followed, and any failure is raised. The folders
     are listed one at a time from a list of its own, never by recursion (os.walk recurses before Python 3.12), and each
     is closed before the next is read, so a copy as deep as a path allows is removed with one file descriptor and in
-    any Python, where shutil.rmtree keeps one open for each level (#5560 A6)."""
+    any Python, where shutil.rmtree keeps one open for each level (#5560 A6). What is under dest is removed first
+    (empty_copy), and dest itself last."""
+    empty_copy(dest)
+    os.rmdir(dest)
+
+
+def empty_copy(dest):
+    """Removes everything under dest, as remove_copy says, and leaves dest itself, empty, for whoever calls to remove
+    (review_full names it as its own until then; #5755 of GPT-6.1 Terra)."""
     os.chmod(dest, 0o700)
     todo, folders = [dest], []
     while todo:
@@ -367,7 +375,7 @@ def remove_copy(dest):
         for path, is_folder in listed:
             if is_folder: os.chmod(path, 0o700); todo.append(path)
             else: os.unlink(path)   # a file or a link, never what the link points to
-    for folder in reversed(folders): os.rmdir(folder)   # each folder after every folder under it
+    for folder in reversed(folders[1:]): os.rmdir(folder)   # each folder after every folder under it; dest is first
 
 
 def make_folders(dest, path, made):
@@ -4675,14 +4683,21 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     record and the comments (in its last steps, or while it removes the copies or makes the record) leaves the run
     there, for whoever calls to record it with recorded; and one that comes after the folder was made and before
     review_full removes it leaves the folder, for whoever calls to remove it if it is still there, by state's copy
-    (#5735 A1 of GPT-6.1 Terra).
+    (#5735 A1 of GPT-6.1 Terra). review_full removes what is under the folder first (empty_copy), with state naming it as
+    copy, so a failure or an interruption then leaves it named as copy, for whoever calls to remove (#5755 of GPT-6.1
+    Terra); only just before it removes the folder itself, empty, does state name it only as maybe_copy, and once it is
+    removed, not at all, so copy never names a folder that is gone, whose name another may take (#5753 A13 of GPT-6.1
+    Terra). That removal refused (os.rmdir) names it as copy again, as it is still there; an interruption as it is
+    removed, or just before, leaves maybe_copy, which whoever calls never removes: an empty folder, save what another
+    process that can write in work put in it after it was emptied (#5755 A9; such a process is #5756).
 
     Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
     prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
-    head and the base are written (make_trees) in a new folder under work, which is removed (remove_copy) when the run
-    ends, however it ends, save in the three cases said above: a failure to remove it, an interruption that leaves it
-    for whoever calls to remove, and an interruption as it is made, which leaves it with no owner proved (#5745 N3 of
-    GPT-6.1 Terra). The run (run_turns) calls the API at api_url (call_model), with proxies (None: the environment's).
+    head and the base are written (make_trees) in a new folder under work, which is removed (empty_copy, then os.rmdir)
+    when the run ends, however it ends, save in the four cases said above: a failure to remove it, an interruption that
+    leaves it for whoever calls to remove, an interruption as it is made, which leaves it with no owner proved (#5745
+    N3 of GPT-6.1 Terra), and an interruption as the folder itself, emptied, is removed, or just before, which leaves it
+    named only as maybe_copy (#5755 A10 of Gemini 4 Neon). The run (run_turns) calls the API at api_url (call_model), with proxies (None: the environment's).
     A run that run_turns leaves by an error after its point of check was made is recorded all the same, with what it
     kept (error_result), and its record and comments are given with the error: a run that sent a call is never left
     out of what is published, whatever ended it. An interruption (an error that is not an Exception) is recorded the
@@ -4770,7 +4785,25 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             error = state["error"] = e
     finally:
         left = None
-        try: remove_copy(root)
+        try:
+            # what is under the folder is removed first, while state names the folder as copy: it is still there, and
+            # this call's, so a failure or an interruption here leaves it for whoever calls to remove (#5755 of GPT-6.1
+            # Terra). Only the folder itself, empty, is then left to remove, and just before it is, state names it only
+            # as maybe_copy, which no caller removes, and once it is removed, not at all: copy never names a folder that
+            # is gone, whose name another folder may then take, for a caller to remove (#5753 A13 of GPT-6.1 Terra).
+            # An interruption between the two leaves an empty folder named as maybe_copy; one that comes as the folder
+            # is removed, a name of a folder that is gone, named as maybe_copy.
+            empty_copy(root)
+            state["maybe_copy"] = root
+            del state["copy"]
+            try: os.rmdir(root)
+            except FileNotFoundError: raise   # not there at all: nothing for a caller to remove
+            except OSError:
+                # os.rmdir refused, so the folder is still there, this call's, for whoever calls to remove
+                state["copy"] = root
+                del state["maybe_copy"]
+                raise
+            del state["maybe_copy"]
         except BaseException as e:
             if "run" not in kept: raise
             left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)

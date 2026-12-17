@@ -8506,8 +8506,8 @@ check("a Ctrl+C as release_copy closes the descriptor takes effect once it is cl
       (sig_close, sorted(sig_close_state), fd_open(sig_close_fd)), ("KeyboardInterrupt", [], False))
 sig_open_seen = []
 def open_signalled(path, *args, **kwargs):
-    """os.open that, for the copies' folder, sends a Ctrl+C and opens it, noting the descriptor and what state names
-    as it returns."""
+    """os.open that, for the copies' folder, sends a Ctrl+C and opens it, noting the descriptor and the device and inode
+    of the folder it holds."""
     if not os.path.basename(str(path)).startswith("api-review-"): return real_os_open(path, *args, **kwargs)
     os.open = real_os_open
     ctrl_c()
@@ -8526,28 +8526,39 @@ check("a Ctrl+C as the copies' folder is opened to be held takes effect once the
        [fd_holds(*seen) for seen in sig_open_seen], sorted(sig_open_state.keys() & {"copy", "copy_fd", "maybe_copy"})),
       ("KeyboardInterrupt", 0, [], 1, [False], []))
 signal.signal(signal.SIGINT, real_int_held)
-# #5759 A2 of GPT-6.1 Terra: without O_PATH, the folder is opened with O_RDONLY, which needs it readable, so it is made
-# its owner's before it is opened, whatever the umask (one that leaves nothing would otherwise keep it from opening)
-real_o_path, real_held_flags = review.O_PATH, review.HELD_FLAGS
-no_path_modes = []
-def open_seen(path, flags, *args, **kwargs):
-    if os.path.basename(str(path)).startswith("api-review-"): no_path_modes.append((os.stat(path).st_mode & 0o777, flags))
-    return real_os_open(path, flags, *args, **kwargs)
+# #5759 A2, N3 and N4 of GPT-6.1 Terra: without O_PATH the copies' folder cannot be held, and review_full refuses to run,
+# before anything is made or sent
+real_o_path = review.O_PATH
 no_path_work = tempfile.mkdtemp(dir=TMP)
-review.O_PATH, review.HELD_FLAGS = 0, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDONLY
-os.open, real_umask = open_seen, os.umask(0o777)
-try: no_path_out, no_path_bodies, no_path_left = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], work=no_path_work, state=(no_path_state := {}))
-finally:
-    os.umask(real_umask)
-    os.open, review.O_PATH, review.HELD_FLAGS = real_os_open, real_o_path, real_held_flags
-check("without O_PATH, the copies' folder is made its owner's before it is opened, with O_RDONLY, so a umask that leaves"
-      " nothing never keeps the run from starting, and the folder is removed when it ends (#5759 A2 of GPT-6.1 Terra)",
-      (type(no_path_out).__name__, (no_path_out[0] or {}).get("verdict") if isinstance(no_path_out, tuple) else None,
-       no_path_modes[:1], no_path_left, sorted(no_path_state.keys() & {"copy", "copy_fd", "maybe_copy"})),
-      ("tuple", "READY", [(0o700, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDONLY)], [], []))
-check("HELD_FLAGS opens with O_PATH where the system has it, and never to write",
-      (review.O_PATH == getattr(os, "O_PATH", 0), review.HELD_FLAGS & review.O_PATH == review.O_PATH,
+review.O_PATH = 0
+try: no_path_out, no_path_bodies, no_path_left = cli_run([cli_reply(FULL_DONE)], work=no_path_work, state=(no_path_state := {}))
+finally: review.O_PATH = real_o_path
+check("without O_PATH, review_full refuses to run, before the listing is read, anything is sent or the copies' folder is"
+      " made (#5759 A2, N3 and N4 of GPT-6.1 Terra)",
+      (type(no_path_out).__name__, "O_PATH" in str(no_path_out), len(no_path_bodies), no_path_left, no_path_state),
+      ("RequestError", True, 0, [], {}))
+check("HELD_FLAGS opens with O_PATH, which this system has, and never to write",
+      (review.O_PATH == getattr(os, "O_PATH", 0) != 0, review.HELD_FLAGS & review.O_PATH == review.O_PATH,
        review.HELD_FLAGS & (os.O_WRONLY | os.O_RDWR)), (True, True, 0))
+# #5759 A1 of GPT-6.1 Terra, in its conference: any signal whose Python handler raises is held, not only SIGINT and
+# SIGTERM
+class Usr1(BaseException): pass
+def usr1_raises(signum, frame): raise Usr1()
+real_usr1 = signal.signal(signal.SIGUSR1, usr1_raises)
+usr1_state = {"copy": "/nowhere", "copy_fd": os.open(TMP, os.O_RDONLY)}
+usr1_stat = os.fstat(usr1_state["copy_fd"])
+usr1_seen = (usr1_state["copy_fd"], usr1_stat.st_dev, usr1_stat.st_ino)
+def close_usr1(fd):
+    os.close = real_close
+    signal.pthread_kill(threading.get_ident(), signal.SIGUSR1)
+    real_close(fd)
+os.close = close_usr1
+try: review.release_copy(usr1_state); usr1_said = None
+except Usr1: usr1_said = "Usr1"
+finally: os.close = real_close; signal.signal(signal.SIGUSR1, real_usr1)
+check("a signal other than SIGINT and SIGTERM whose handler raises, as release_copy closes the descriptor, takes effect"
+      " once it is closed and taken out of state (#5759 A1 of GPT-6.1 Terra, in its conference)",
+      (usr1_said, sorted(usr1_state), fd_holds(*usr1_seen)), ("Usr1", [], False))
 # held, which hold_copy and release_copy use (#5759 A1 of GPT-6.1 Terra), as the command line will (#5753 of GPT-6.1
 # Terra)
 real_int_probe = signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -8580,10 +8591,11 @@ def held_probe(where="main", unset=False):
     except KeyboardInterrupt: got.append("KeyboardInterrupt")
     finally: signal.getsignal = real_get
     return sorted(got), bool(done), (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
-check("held sets back the handlers it found and raises a held signal once the write ends; from another thread, or when a"
-      " handler was not set from Python, it runs the write with nothing held (#5753 of GPT-6.1 Terra)",
+check("held sets back the handlers it found and raises a held signal once the write ends; from another thread, it runs"
+      " the write with nothing held; a handler not set from Python is left as it is, and the others are still held"
+      " (#5753 of GPT-6.1 Terra; #5759 A1 of GPT-6.1 Terra)",
       (held_probe(), held_probe("thread"), held_probe(unset=True)),
-      ((["KeyboardInterrupt"], True, True), (["main thread interrupted", "written"], True, True), (["KeyboardInterrupt"], False, True)))
+      ((["KeyboardInterrupt"], True, True), (["main thread interrupted", "written"], True, True), (["KeyboardInterrupt"], True, True)))
 # #5753 N1 and N2 of Gemini 4 Neon: every signal that came is raised again, and every handler set back, even when one
 # of them raises
 term_seen = []
@@ -8618,16 +8630,63 @@ finally: signal.signal(signal.SIGTERM, real_term_both)
 check("held raises again every signal that came, a SIGTERM after a SIGINT whose handler raised too, and then the first"
       " exception (#5753 N1 of Gemini 4 Neon)", n1, ("KeyboardInterrupt", [signal.SIGTERM]))
 came_back = []
-def held_kinds():
-    """held running a write that sends the main thread SIGINT, SIGTERM, SIGINT and SIGTERM, with both handlers noting
-    each signal raised again: the signals raised again, in order."""
+def held_kinds(sent=(signal.SIGINT, signal.SIGTERM) * 2):
+    """held running a write that sends the main thread the signals sent (SIGINT, SIGTERM, SIGINT and SIGTERM), with both
+    handlers noting each signal raised again: the signals raised again, in order."""
     came_back.clear()
     found = signal.signal(signal.SIGINT, lambda s, f: came_back.append(s)), signal.signal(signal.SIGTERM, lambda s, f: came_back.append(s))
-    try: review.held(lambda: [signal.pthread_kill(threading.get_ident(), s) for s in (signal.SIGINT, signal.SIGTERM) * 2])
+    try: review.held(lambda: [signal.pthread_kill(threading.get_ident(), s) for s in sent])
     finally: signal.signal(signal.SIGINT, found[0]); signal.signal(signal.SIGTERM, found[1])
     return list(came_back)
-check("held raises each kind of signal that came again once, in the order each kind first came, as its README and"
-      " docstring say (#5753 A16: N6 of GPT-6.1 Terra)", held_kinds(), [signal.SIGINT, signal.SIGTERM])
+check("held raises each kind of signal that came again once, in the order of their numbers, as pending signals are and"
+      " as its README and docstring say (#5753 A16: N6 of GPT-6.1 Terra; #5759 N2 of GPT-6.1 Terra)",
+      (held_kinds(), held_kinds((signal.SIGTERM, signal.SIGINT, signal.SIGTERM))),
+      ([signal.SIGINT, signal.SIGTERM], [signal.SIGINT, signal.SIGTERM]))
+# #5759 N2 of GPT-6.1 Terra: the handlers are set back with the held signals blocked in this thread, so a signal that
+# comes then takes effect only once they are all back; and a handler of held still set once it ended (an exception
+# came out between two of them) sets back the one it replaced and sends the signal again, never swallowing it
+real_signal_set = signal.signal
+back_masks = []
+def signal_seen(s, handler):
+    old = real_signal_set(s, handler)
+    if s in (signal.SIGINT, signal.SIGTERM) and not getattr(handler, "__qualname__", "").endswith("note"):
+        back_masks.append(s)
+        back_masks.append(sorted(signal.pthread_sigmask(signal.SIG_BLOCK, [])))
+        if s == signal.SIGINT: signal.pthread_kill(threading.get_ident(), signal.SIGINT)   # comes once it is back
+    return old
+term_found = real_signal_set(signal.SIGTERM, term_noted)
+term_seen.clear()
+mask_before = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+signal.signal = signal_seen
+try: review.held(lambda: signal.pthread_kill(threading.get_ident(), signal.SIGTERM)); back_said = None
+except KeyboardInterrupt: back_said = "KeyboardInterrupt"
+finally: signal.signal = real_signal_set
+back_blocked = [signal.SIGINT in m and signal.SIGTERM in m for m in back_masks[1::2]]
+back_handlers = (signal.getsignal(signal.SIGINT) is signal.default_int_handler, signal.getsignal(signal.SIGTERM) is term_noted)
+check("held sets the handlers back with the held signals blocked in this thread, so a Ctrl+C that comes as the first is"
+      " back never keeps the next from being set back, and takes effect after, with the signal that came during the"
+      " write raised again; the mask is then the one it found (#5759 N2 of GPT-6.1 Terra)",
+      (back_said, back_masks[0::2], back_blocked, back_handlers, list(term_seen),
+       signal.pthread_sigmask(signal.SIG_BLOCK, []) == mask_before),
+      ("KeyboardInterrupt", [signal.SIGINT, signal.SIGTERM], [True, True], (True, True), [signal.SIGTERM], True))
+real_every = review.every
+def every_cut(calls):
+    """every that runs only the first call and then raises, as an exception that comes out between two of them."""
+    calls[0]()
+    raise KeyboardInterrupt()
+term_seen.clear()
+review.every = every_cut
+try:
+    try: review.held(lambda: None); cut_said = None
+    except KeyboardInterrupt: cut_said = "KeyboardInterrupt"
+finally: review.every = real_every
+cut_left = getattr(signal.getsignal(signal.SIGTERM), "__qualname__", "")
+signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+cut_after = (signal.getsignal(signal.SIGTERM) is term_noted, list(term_seen))
+real_signal_set(signal.SIGTERM, term_found)
+check("a handler of held still set once it ended sets back the handler it replaced and sends it the signal, which is"
+      " never swallowed (#5759 N2 of GPT-6.1 Terra)", (cut_said, cut_left.endswith("note"), cut_after),
+      ("KeyboardInterrupt", True, (True, [signal.SIGTERM])))
 check("held sets back every handler it found when setting one of its own fails, without running the write, and the"
       " others too when setting the first back is interrupted, and raises that error (#5753 N2 of Gemini 4 Neon)",
       (n2_set, n2_back), (("OSError", False, True), ("KeyboardInterrupt", True, True)))

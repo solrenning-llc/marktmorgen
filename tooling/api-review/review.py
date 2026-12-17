@@ -371,12 +371,11 @@ def remove_copy(dest):
 
 
 # The flags review_full opens its copies' folder with, to hold it (remove_held): as a folder only, never through a link,
-# closed on exec so no child keeps it, and, where the system has it, O_PATH, which opens a folder its owner cannot read
-# (a umask can make it so) and gives no other right on it; where it has not, O_RDONLY, which needs the folder readable,
-# so review_full makes it its owner's before it opens it (hold_copy; #5759 A2 of GPT-6.1 Terra).
+# closed on exec so no child keeps it, and with O_PATH, which opens a folder its owner cannot read (a umask can make it
+# so) and gives no other right on it. A system without O_PATH (Linux has it) cannot hold the folder so, and review_full
+# refuses to run there, before anything is made or sent (#5759 A2 and N3 and N4 of GPT-6.1 Terra).
 O_PATH = getattr(os, "O_PATH", 0)
-HELD_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | (O_PATH or os.O_RDONLY)
-HELD_SIGNALS = (signal.SIGINT, signal.SIGTERM)   # the signals held while a step must be done whole (held)
+HELD_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC | O_PATH
 
 
 def every(calls):
@@ -391,42 +390,55 @@ def every(calls):
 
 
 def held(write):
-    """write() with HELD_SIGNALS held, so an interruption (Ctrl+C) or a SIGTERM that comes while it runs takes effect
-    only once it ended: a step that must be done whole, such as opening a file descriptor and keeping it in state, or
-    taking it out of state and closing it, is never left half done, with a descriptor that nothing keeps (#5759 A1 of
-    GPT-6.1 Terra), and a run that was sent never left without its files (#5753 of GPT-6.1 Terra). Each is held by a
-    handler that only notes it (a mask would not do: another thread can take a signal sent to the process), and once
-    write ends the handlers it found are set back and each kind of signal that came is raised again once, in the order
-    each kind first came: a signal that comes again before it is raised again is one, as a pending signal is (#5753
-    A16: N6 of GPT-6.1 Terra). The handlers are set inside the try, so ones already set are always set back; each is
-    set back, and each signal raised again, even when an earlier one raised (every), and the first exception is raised
-    after them all, so a SIGINT raised again never keeps a SIGTERM from being raised too (#5753 N1 and N2 of Gemini 4
-    Neon). Only the main thread sets handlers, and a handler that was not set from Python cannot be set back, so then
-    write runs with nothing held; other signals, and an exception that write itself raises, are not held either."""
-    found = {s: signal.getsignal(s) for s in HELD_SIGNALS}
-    if threading.current_thread() is not threading.main_thread() or None in found.values(): return write()
-    came = []
-    def note(signum, frame): came.append(signum)
+    """write() with every signal that has a Python handler held, so an interruption (Ctrl+C), a SIGTERM or any other
+    signal whose handler raises, coming while it runs, takes effect only once it ended: a step that must be done whole,
+    such as opening a file descriptor and keeping it in state, or taking it out of state and closing it, is never left
+    half done, with a descriptor that nothing keeps (#5759 A1 of GPT-6.1 Terra and of Gemini 4 Neon). Each is held by
+    a handler that only notes it (a mask alone would not do: another thread can take a signal sent to the process, and
+    its handler then runs in the main thread). Once write ends, the handlers are set back with those signals blocked in
+    this thread (pthread_sigmask): each kind of signal that came is first sent again to this thread, once, and then
+    every handler is set back, each even when an earlier one raised (every), and the mask is set back last, so the
+    signals sent again take effect once the handlers are back, each kind once, in the order of their numbers, as pending
+    signals are, and the first exception they raise comes out of held (#5759 N2 of GPT-6.1 Terra). A handler of held that
+    takes a signal once write ended sets back the handler it replaced and sends the signal again to this thread, so it
+    is never lost, nor kept from the handler. As Python's own documentation says ("Note on Signal Handlers and
+    Exceptions", in the signal module), no Python code is safe from an exception that a signal's handler raises between
+    any two of its steps: what held leaves is a signal that another thread takes while the handlers are set back, whose
+    handler, already set back, may raise before held returns, and then the handlers not yet set back act as above. Only
+    the main thread sets handlers, so in another thread write runs with nothing held; a handler not set from Python
+    (getsignal gives None) is left as it is, and an exception that write itself raises is not held."""
+    if threading.current_thread() is not threading.main_thread(): return write()
+    found = {}
+    for s in sorted(signal.valid_signals()):
+        handler = signal.getsignal(s)
+        if callable(handler): found[s] = handler
+    came, done = [], []
+    def note(signum, frame):
+        if not done: came.append(signum); return
+        signal.signal(signum, found[signum])   # held ended: the handler it replaced takes the signal, sent again
+        signal.pthread_kill(threading.main_thread().ident, signum)
     try:
-        for s in HELD_SIGNALS: signal.signal(s, note)
+        for s in found: signal.signal(s, note)
         return write()
     finally:
-        every([lambda s=s: signal.signal(s, found[s]) for s in HELD_SIGNALS]
-              + [lambda: every([lambda s=s: signal.raise_signal(s) for s in dict.fromkeys(came)])])
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, found)
+        try:
+            done.append(True)
+            every([lambda s=s: signal.pthread_kill(threading.main_thread().ident, s) for s in dict.fromkeys(came)]
+                  + [lambda s=s: signal.signal(s, found[s]) for s in found])
+        finally: signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
 def hold_copy(state, root):
     """Opens the copies' folder that review_full just made at root, to hold it (HELD_FLAGS), and names it in state as
-    copy, with the descriptor as copy_fd, and no longer as maybe_copy, in one step done whole (held), so an interruption
-    by SIGINT or SIGTERM never leaves a descriptor that state does not keep (#5759 A1 of GPT-6.1 Terra and of Gemini 4
-    Neon), nor the folder named as both copy and maybe_copy, which would name it once it is removed (#5759 of Gemini 4
-    Neon); a failure leaves state as it was. Without O_PATH, the folder is first made its owner's (os.chmod), so a umask
-    that leaves it unreadable never keeps it from being opened (#5759 A2 of GPT-6.1 Terra). The descriptor holds the
-    folder that is at root when it is opened: another process that can write in the folder that holds root could put
-    another folder there between os.mkdir and os.open, which nothing here can see (issue #5756), so the folder for the
-    copies must be one that no process the run does not trust writes in (#5759 A3 of GPT-6.1 Terra)."""
+    copy, with the descriptor as copy_fd, and no longer as maybe_copy, in one step done whole (held), so a signal whose
+    handler raises never leaves a descriptor that state does not keep (#5759 A1 of GPT-6.1 Terra and of Gemini 4 Neon),
+    nor the folder named as both copy and maybe_copy, which would name it once it is removed (#5759 of Gemini 4 Neon); a
+    failure leaves state as it was. The descriptor holds the folder that is at root when it is opened: another process
+    that can write in the folder that holds root could put another folder there between os.mkdir and os.open, which
+    nothing here can see (issue #5756), so the folder for the copies must be one that no process the run does not trust
+    writes in (#5759 A3 of GPT-6.1 Terra)."""
     def hold():
-        if not O_PATH: os.chmod(root, 0o700)
         state.update(copy=root, copy_fd=os.open(root, HELD_FLAGS))
         del state["maybe_copy"]
     held(hold)
@@ -454,9 +466,9 @@ def remove_held(path, fd):
 
 def release_copy(state):
     """Takes the copies' folder out of state once remove_held returned for it, and closes the file descriptor that held
-    it, in one step done whole (held), so an interruption by SIGINT or SIGTERM never leaves the descriptor open with
-    nothing keeping it (#5759 A1 of GPT-6.1 Terra): copy first, so that state never names a folder without the
-    descriptor that proves it."""
+    it, in one step done whole (held), so a signal whose handler raises never leaves the descriptor open with nothing
+    keeping it (#5759 A1 of GPT-6.1 Terra): copy first, so that state never names a folder without the descriptor that
+    proves it."""
     def release():
         del state["copy"]
         os.close(state.pop("copy_fd"))
@@ -4826,6 +4838,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     need(type(work) is str and os.path.isabs(work) and ".." not in work.split(os.sep) and os.path.isdir(work),
          "work is an existing folder, named from the root and without '..'")
     need(type(state) is dict and not state, "state is an empty dict")
+    # the copies' folder is held with O_PATH, which Linux has: without it, the run is refused here, before anything is
+    # made or sent (#5759 A2 and N3 and N4 of GPT-6.1 Terra)
+    need(O_PATH != 0, "the system opens a folder with O_PATH, as holding the copies' folder needs (Linux has it)")
     template = held_text(docs, FULL_REQUEST_DOC)
     notice = limit_notice(held_text(docs, NOTICES_DOC), False)
     ending = []

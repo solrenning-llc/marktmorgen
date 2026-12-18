@@ -4949,6 +4949,41 @@ def run_json(record, comments):
     return json.dumps(run, ensure_ascii=True, indent=1, allow_nan=False, default=str) + "\n"
 
 
+# the line before the run's JSON on stderr when stdout may not have taken it whole
+STDOUT_CUT = "the run's JSON may not have been written whole to stdout; it follows whole\n"
+
+
+def wait_writable(out):
+    """Waits until the file under out, a binary stream, can take more bytes, as a write to it would if it blocked."""
+    select.select([], [out.fileno()], [])
+
+
+def write_whole(stream, text):
+    """Writes text whole to stream and flushes it. A write to a file opened non-blocking can take only part of the
+    bytes and return, with no error when Python runs unbuffered (-u), which left a run cut short on stdout with exit
+    code 0 (#5764 MÉDIO of GPT-6.1 Terra): so the bytes go to stream's binary layer, the part each write took is
+    counted (what it returns, None when it took nothing, or the characters_written of BlockingIOError), and when the
+    file takes no more, the rest waits until it can (wait_writable), as a blocking write would; flushing waits the
+    same way. A stream with no binary layer (a test's) takes the text as it is."""
+    out = getattr(stream, "buffer", None)
+    if out is None:
+        stream.write(text)
+        stream.flush()
+        return
+    def flushed(flush):
+        while True:
+            try: return flush()
+            except BlockingIOError: wait_writable(out)
+    flushed(stream.flush)   # what the text layer holds goes first
+    data = memoryview(text.encode(getattr(stream, "encoding", None) or "utf-8", "backslashreplace"))
+    while data:
+        try: took = out.write(data)
+        except BlockingIOError as e: took = e.characters_written
+        if not took: wait_writable(out)
+        data = data[took or 0:]
+    flushed(out.flush)
+
+
 def provider_json(text):
     """--provider as JSON, each name given once at any depth and with no NaN or Infinity (#5734 A8 of Gemini 4 Neon)."""
     return json.loads(text, object_pairs_hook=unique_names, parse_constant=not_json)
@@ -5018,24 +5053,26 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # Terra and Gemini 4 Neon); the folder named only as maybe_copy is named whatever happens
         try:
             if "copy" in state:
+                copy = state["copy"]   # named on stderr when it may be left, for whoever runs the command to find it,
+                # since --work may hold other runs' copies (#5764 LEVE of GPT-6.1 Terra)
                 try: remove_left(state)
                 except BaseException as e:
                     why = f"{type(e).__name__}: {str(e)[:500]}"
-                    if isinstance(e, Exception): sys.stderr.write(f"the copies were not removed: {why}\n")
+                    if isinstance(e, Exception): sys.stderr.write(f"the copies at {copy!r} were not removed: {why}\n")
                     else:
-                        sys.stderr.write(f"the copies' removal was interrupted, so they may be left: {why}\n")
+                        sys.stderr.write(f"the copies' removal was interrupted, so the copies at {copy!r} may be left:"
+                                         f" {why}\n")
                         raise
         finally: name_maybe()
     def write(record, comments):
         text = run_json(record, comments)   # made before anything is written, so the same text goes to stderr
         try:
             began.append(True)   # inside the try, so an interruption once it is set still sends the run to stderr
-            sys.stdout.write(text)
-            sys.stdout.flush()
+            write_whole(sys.stdout, text)
         except BaseException:
             # the run cost money: when stdout cannot take it whole, it goes whole to stderr, so it is never lost while
             # stderr takes it (#5753 A8 of GPT-6.1 Terra)
-            sys.stderr.write("the run's JSON may not have been written whole to stdout; it follows whole\n" + text)
+            write_whole(sys.stderr, STDOUT_CUT + text)
             raise
     try:
         record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model, args.provider,

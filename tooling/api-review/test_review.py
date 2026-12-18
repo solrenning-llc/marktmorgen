@@ -9298,6 +9298,51 @@ check("an interruption at any instruction from when review_full gives the run un
        [(refuses, sum(not r[6] for r in runs[:-1]) > 0) for refuses, runs in at_write.items()],
        [runs[-1][:2] for runs in at_write.values()]),
       ({False: True, True: True}, [], [], [(False, True), (True, True)], [(0, False), ("OSError", False)]))
+# #5766 N5 and N6 of GPT-6.1 Terra: once stdout refused the run and an interruption came as stderr took it, main wrote
+# it to stderr again only when its first writing came in the review's own steps, not in main's handling of an error
+# of review_full (N6); and an error of that second writing took the place of the interruption (N5)
+class InterruptedStderr(io.StringIO):
+    """A stderr whose first write raises KeyboardInterrupt before taking anything, as a signal can while the run is
+    written, and whose second refuses with an OSError (refused) or takes all, as every write after it."""
+    def __init__(self, refused):
+        super().__init__()
+        self.writes, self.refused = 0, refused
+    def write(self, text):
+        self.writes += 1
+        if self.writes == 1: raise KeyboardInterrupt()
+        if self.writes == 2 and self.refused: raise OSError("stderr refused it")
+        return super().write(text)
+def resent(review_fails, refused):
+    """main with stdout refusing every write and stderr an InterruptedStderr(refused), whose review_full gives the run
+    with no copy or, after its point of check, raises an error (review_fails), so main writes the run from what it
+    kept: what main returned or raised, whether the run follows the last line on stderr that says stdout may not have
+    taken it, whole, how many times stderr says a notice of it may have been written above, and the notes of what was
+    raised."""
+    caught = []
+    def full_stand_in(*args, state, **kwargs):
+        state.update(kept={"run": True})
+        if review_fails: raise RuntimeError("the record could not be made for now")
+        return cli_record, cli_comments, None, None
+    def entry(*args, **kwargs):
+        try: return review.main(*args, **kwargs)
+        except BaseException as e: caught.append(e); raise
+    told = InterruptedStderr(refused)
+    review.review_full, review.recorded, cli_main.entry = full_stand_in, lambda state: (cli_record, cli_comments), entry
+    try:
+        with contextlib.redirect_stderr(told): got = cli_main([], stdout=Refuses(), listing=False)
+    finally: review.review_full, review.recorded, cli_main.entry = real_review_full, real_recorded, None
+    said = told.getvalue()
+    follows = said.rsplit(review.STDOUT_CUT, 1)[1] if review.STDOUT_CUT in said else ""
+    return (got, run_of(follows) is not None, said.count(review.REPEATED_NOTICE + review.STDOUT_CUT),
+            list(getattr(caught[0], "__notes__", [])) if caught else None)
+REFUSED_NOTE = ["the run's JSON could not be written to stderr again: OSError: stderr refused it"]
+check("once stdout refused the run and an interruption came as stderr took it, main writes it to stderr again, after"
+      " the line that says a notice of it may have been written above, also when main writes it after an error of"
+      " review_full (#5766 N6 of GPT-6.1 Terra); when stderr refuses it again, the interruption is raised, not that"
+      " error, which is added to it as a note where Python has notes (#5766 N5 of GPT-6.1 Terra)",
+      [resent(fails, refused) for fails in (False, True) for refused in (False, True)],
+      [("KeyboardInterrupt", True, 1, []),
+       ("KeyboardInterrupt", False, 0, REFUSED_NOTE if sys.version_info >= (3, 11) else [])] * 2)
 # #5764 MÉDIO of GPT-6.1 Terra: a write to a non-blocking file can take only part of the run and return, with no error
 # when Python runs unbuffered, so write_whole counts each part taken and waits for the file to take the rest
 class Takes:

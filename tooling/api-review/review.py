@@ -5137,6 +5137,17 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             # that came before this one was written whole, says the first may be cut
             if began: say("run", STDOUT_CUT + text)
             raise
+    def resend(ended):
+        # the run began to be written to stdout, which did not take it whole, and an interruption came before stderr
+        # took it whole, after an error of stdout (#5766 MÉDIO of Gemini 4 Neon), also in main's own writing of it
+        # (#5766 N6 of GPT-6.1 Terra): it goes to stderr again; an error of that writing never takes the place of what
+        # ended the run, which is raised, and is added to it as a note where Python has notes (3.11 on; #5766 N5)
+        if began and not whole and told.get("run") != "done":
+            try: say("run", STDOUT_CUT + began[0])
+            except Exception as e:
+                note = getattr(ended, "add_note", None)
+                why = f"{type(e).__name__}: {str(e)[:500]}"
+                if note: note(f"the run's JSON could not be written to stderr again: {why}")
     # the review, the writing and the finishing are steps of one try body, with no try ending between them: the end of
     # a try leaves a NOP that no handler covers, which a trace can interrupt, so an interruption between the writing
     # and the finishing would leave main with the copy neither finished nor told (#5765 A1 of GPT-6.1 Terra)
@@ -5148,7 +5159,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                                                         listing_url=listing_url, proxies=proxies, state=state)
             write(record, comments)
             finish()
-        except BaseException:
+        except BaseException as ended:
             # before the run's point of check nothing was sent, so nothing is written; after it, an interruption left
             # review_full before it gave the run (#5735 A1), or came after it gave it and before its JSON began to be
             # written (#5753 of GPT-6.1 Terra): the run is written all the same, from what review_full kept
@@ -5157,10 +5168,12 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             # state names from before it is made; #5735 A8), even when writing fails (#5753 A3 of Gemini 4 Neon), and
             # once the run is written; the interruption, or the error, is raised again
             try:
-                if "run" in state.get("kept", {}) and not began: write(*recorded(state))
-                # the run began to be written to stdout, which did not take it whole, and an interruption came before
-                # stderr took it whole, after an error of stdout (#5766 MÉDIO of Gemini 4 Neon): it goes to stderr
-                elif began and not whole and told.get("run") != "done": say("run", STDOUT_CUT + began[0])
+                try:
+                    if "run" in state.get("kept", {}) and not began: write(*recorded(state))
+                except BaseException as failed:
+                    resend(failed)
+                    raise
+                resend(ended)
             finally:
                 if not started: finish()
             raise

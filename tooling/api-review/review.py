@@ -5041,9 +5041,11 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     by main by remove_left, also when the run ended without an interruption, which never removes another folder that
     took its name (#5755 of GPT-6.1 Terra; #5753 A13 and #5759); a failure of it is told once on stderr, and an
     interruption in it is told as one and raised again, never taken for a failure nor lost (#5762 A3); the folder
-    named only as maybe_copy is named on stderr whatever happens. main finishes the copy in a finally, so an
-    interruption that comes once the run is written, before the copy is finished, still finishes it, or tells it, once
-    (#5765 of GPT-6.1 Terra). The reviewer is named by the model and its price
+    named only as maybe_copy is named on stderr whatever happens. main finishes the copy in a finally, and one try holds
+    the review, the writing and the finishing, so an interruption that comes anywhere between them still has the copy
+    finished, or said to be left, once (#5765 A1 of GPT-6.1 Terra); an interruption as a notice is written is told by a
+    line that says the notice above may be cut, never by one that says what did not happen (#5765 N2 of GPT-6.1
+    Terra). The reviewer is named by the model and its price
     listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the
     run counts as far as the run shows (its record's not_counted is empty), 1 when it does not; once the run is
     written, it raises again an interruption that ended the run, or one that came as the copy was removed, or else, when
@@ -5064,17 +5066,26 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         full.add_argument(name, type=kind, required=True, help=what)
     args = parser.parse_args(argv)
     state, began = {}, []   # began: the run's JSON began to be written, so it is never written twice to stdout
-    told = set()   # what stderr was told whole: "copy", the copy that may be left, and "maybe", the maybe_copy look
+    # what stderr was told of the copy ("copy") and of the folder named only as maybe_copy ("maybe"): "begun" once its
+    # notice began to be written, "done" once it was written whole or there was nothing to say, so an interruption
+    # between the two is told by a line that says the notice above may be cut, never by a second notice that would
+    # say what did not happen (#5765 N2 of GPT-6.1 Terra)
+    told = {}
+    def say(key, text):
+        cut = "the notice above may be cut, as an interruption came while it was written: " if key in told else ""
+        told[key] = "begun"
+        write_whole(sys.stderr, cut + text)
+        told[key] = "done"
     def name_maybe():
         # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever runs
         # the command to look at; one state also names as copy is this run's, removed by whoever has it (#5753 A4 of
         # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753
         # A13)
-        if "maybe" in told: return
+        if told.get("maybe") == "done": return
         if "copy" not in state and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
-            write_whole(sys.stderr, "a folder for the copies may be left, not removed since it may not be this"
-                                    f" run's: {state['maybe_copy']!r}\n")
-        told.add("maybe")
+            say("maybe", "a folder for the copies may be left, not removed since it may not be this"
+                         f" run's: {state['maybe_copy']!r}\n")
+        else: told["maybe"] = "done"
     def copy_said():
         # named on stderr, with its device and inode, when it may be left, for whoever runs the command to find it
         # among other runs' copies in --work and to tell it from a folder that took its name later (#5764 LEVE and N1
@@ -5082,12 +5093,12 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         ident = " (device {}, inode {})".format(*state["copy_id"]) if state.get("copy_id") else ""
         return repr(state["copy"]) + ident
     def tell(copy, e):
-        # written by write_whole, as the run is (#5764 N2 of Gemini 4 Neon)
+        # written by write_whole, as the run is (#5764 N2 of Gemini 4 Neon); after a notice of the copy that began and
+        # may be cut, the line says so and that the copies may be left, never that their removal was interrupted
         why = f"{type(e).__name__}: {str(e)[:500]}"
-        if isinstance(e, Exception): write_whole(sys.stderr, f"the copies at {copy} were not removed: {why}\n")
-        else: write_whole(sys.stderr, f"the copies' removal was interrupted, so the copies at {copy} may be left:"
-                                      f" {why}\n")
-        told.add("copy")
+        if told.get("copy") == "begun": say("copy", f"the copies at {copy} may be left: {why}\n")
+        elif isinstance(e, Exception): say("copy", f"the copies at {copy} were not removed: {why}\n")
+        else: say("copy", f"the copies' removal was interrupted, so the copies at {copy} may be left: {why}\n")
     def finish():
         # the copy review_full still names as copy, when its own removal failed or was interrupted (#5755 of GPT-6.1
         # Terra), is finished by remove_left: removed while it is the folder of copy_id, or taken out of state when a
@@ -5112,6 +5123,9 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             # stderr takes it (#5753 A8 of GPT-6.1 Terra)
             write_whole(sys.stderr, STDOUT_CUT + text)
             raise
+    # one try holds the review, the writing and the finishing of the copy, with nothing between them that is not
+    # inside it, so an interruption that comes anywhere once the copy may exist, also between the writing and the
+    # finishing or as finish is called, before its own handling, is told here, once (#5765 A1 of GPT-6.1 Terra)
     try:
         try:
             record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model,
@@ -5127,16 +5141,15 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             # raised again
             if "run" in state.get("kept", {}) and not began: write(*recorded(state))
             raise
-    finally:
-        # the copy is finished however main leaves this point: before the run's point of check (the copies' folder an
-        # interruption left, which state names from before it is made; #5735 A8), even when writing fails (#5753 A3
-        # of Gemini 4 Neon), and when an interruption comes once the run is written and before finish ran (#5765 of
-        # GPT-6.1 Terra); one that comes as finish is called, before its own handling, is told here, once
-        try: finish()
-        except BaseException as e:
-            if "copy" in state and "copy" not in told: tell(copy_said(), e)
-            name_maybe()
-            raise
+        finally:
+            # the copy is finished however the review and the writing end: before the run's point of check (the
+            # copies' folder an interruption left, which state names from before it is made; #5735 A8), even when
+            # writing fails (#5753 A3 of Gemini 4 Neon), and once the run is written
+            finish()
+    except BaseException as e:
+        if "copy" in state and told.get("copy") != "done": tell(copy_said(), e)
+        name_maybe()
+        raise
     if error is not None and not isinstance(error, Exception): raise error
     if left is not None and (not isinstance(left, Exception) or "copy" in state): raise left
     return 0 if not record["not_counted"] else 1

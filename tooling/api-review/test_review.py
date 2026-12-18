@@ -9021,6 +9021,17 @@ check("an interruption as main finishes the copy review_full could not remove is
 # pending signals, at the start of each function written in Python among them, so the interruption is raised, by a
 # trace, as each function that main and the functions it defines call begins
 MAIN_CODES = {review.main.__code__} | {c for c in review.main.__code__.co_consts if hasattr(c, "co_name")}
+CUT_NOTICE = "the notice above may be cut, as an interruption came while it was written: "
+def said_once(said, name, cut=True):
+    """Whether stderr, said, names name in a notice that says it may be left or was not removed, and names it again,
+    when the interruption may have cut a notice (cut), only in a line that says the notice above may be cut and that
+    does not say the removal was interrupted, never in a second notice that would say what did not happen (#5765 N2 of
+    GPT-6.1 Terra)."""
+    lines = [line for line in said.splitlines() if name in line]
+    return bool(lines) and (cut or len(lines) == 1) and \
+        all(line.startswith(CUT_NOTICE) and "removal was interrupted" not in line for line in lines[1:]) and \
+        all(line.endswith(("may be left: KeyboardInterrupt: ", "were not removed: OSError: still not removed"))
+            or "may not be this run's" in line for line in lines)
 def main_interrupted_after_write(at, how):
     """main whose copy review_full could not remove (its first removal refused), with a KeyboardInterrupt raised as
     the at-th function that main, or a function main defines, calls once the run's JSON was written begins; with
@@ -9059,8 +9070,7 @@ def main_interrupted_after_write(at, how):
     said = copy_named(told.getvalue().replace(repr(os.path.join(cli_main.work, "api-review-" + "99" * 16)), "<maybe>"))
     entries = [n for n in os.listdir(cli_main.work) if n != "api-review-" + "99" * 16]
     for name in os.listdir(cli_main.work): real_remove_copy(os.path.join(cli_main.work, name))
-    told_left = INTERRUPTED_LINE in said or "the copies at <copy> were not removed: OSError: still not removed\n" in said
-    return got, bool(fired), written(), not entries, told_left, said.count("<maybe>")
+    return got, bool(fired), written(), not entries, said_once(said, "<copy>"), said.count("<maybe>")
 def interrupted_after_write(how):
     """main_interrupted_after_write at each function main calls once the run is written, up to the first run in which
     none is left to interrupt."""
@@ -9083,6 +9093,84 @@ check("an interruption that comes as any function main calls begins, once the ru
        after_write[-1], after_write_maybe[-1], after_write_twice[-1]),
       (True, True, True, [], [], True, [], (0, False, ("READY", 2), True, False, 0), (0, False, ("READY", 2), True, False, 1),
        ("OSError", False, ("READY", 2), False, True, 0)))
+# #5765 A1 and N2 of GPT-6.1 Terra: an interruption is raised, by a trace, at each instruction, not only as each
+# function begins, that main and the functions it defines run once the run's JSON was written: on Python 3.10 a
+# signal's handler may run before almost any instruction, so no instruction between the writing and the finishing may
+# be outside main's handling. review_full is a stand-in that gives the run at once, so each of the hundreds of runs is
+# quick
+FAKE_COPY = "api-review-" + "ab" * 16
+NOP = dis_.opmap["NOP"]
+def main_interrupted_at(index, how):
+    """main with review_full a stand-in that gives the run of cli_ok, with the copies' folder made and named as copy and
+    its removal refused ("again"; with "twice", main's own removal is refused too), or with no copy and another folder
+    named as maybe_copy ("maybe"), and a KeyboardInterrupt raised by a trace at the index-th instruction run, once the
+    run's JSON was written, in main or in a function main defines: what main returned or raised, whether the
+    interruption was raised, the run written, whether the copies' folder is gone, whether stderr names it as
+    said_once wants (more than once only when the interruption came in say), and the same of the folder named as
+    maybe_copy."""
+    told, after, seen, fired = io.StringIO(), [], [0], []
+    def full_stand_in(*args, state, **kwargs):
+        work = args[11]
+        if how == "maybe":
+            state.update(maybe_copy=os.path.join(work, FAKE_COPY), kept={"run": True})
+            os.mkdir(state["maybe_copy"])
+            return cli_record, cli_comments, None, None
+        os.mkdir(os.path.join(work, FAKE_COPY))
+        st = os.lstat(os.path.join(work, FAKE_COPY))
+        state.update(copy=os.path.join(work, FAKE_COPY), copy_id=(st.st_dev, st.st_ino), kept={"run": True})
+        return cli_record, cli_comments, None, OSError("the copy could not be removed")
+    def remove(dest):
+        if how == "twice": raise OSError("still not removed")
+        return real_remove_copy(dest)
+    def local(frame, event, arg):
+        if event == "return" and frame.f_code.co_name == "write": after.append(True)
+        # from Python 3.12 a NOP, which holds only a line number, never raises nor runs a signal's handler (the
+        # interpreter checks for signals only as a function starts, a loop jumps back or a call ends), so it may
+        # stand outside every try and only a tracer could raise there; every other instruction is counted
+        elif event == "opcode" and after and not fired and not (
+                sys.version_info >= (3, 12) and frame.f_code.co_code[frame.f_lasti] == NOP):
+            seen[0] += 1
+            if seen[0] == index: fired.append(frame.f_code.co_name); raise KeyboardInterrupt()
+        return local
+    def trace(frame, event, arg):
+        if frame.f_code not in MAIN_CODES: return None
+        frame.f_trace = local
+        frame.f_trace_opcodes = True
+        return local
+    review.review_full, review.remove_copy = full_stand_in, remove
+    sys.settrace(trace)
+    try:
+        with contextlib.redirect_stderr(told): got = cli_main([])
+    finally: sys.settrace(None); review.review_full, review.remove_copy = real_review_full, real_remove_copy
+    path = os.path.join(cli_main.work, FAKE_COPY)
+    said = told.getvalue().replace(repr(path), "<path>")
+    gone = not os.path.lexists(path)
+    if not gone: real_remove_copy(path)
+    # a notice may be cut, and said again after a line that says so, only when the interruption came in say, as a
+    # notice was written
+    cut = fired == ["say"]
+    named = said_once(re.sub(r"<path> \(device [0-9]+, inode [0-9]+\)", "<copy>", said), "<copy>", cut)
+    return got, bool(fired), written(), gone, named, said_once(said, "<path>", cut) if how == "maybe" else None
+def interrupted_at_each(how):
+    """main_interrupted_at at each instruction run once the run is written, up to the first run with none left."""
+    runs = []
+    while len(runs) < 2000:
+        runs.append(main_interrupted_at(len(runs) + 1, how))
+        if not runs[-1][1]: break
+    return runs
+at_each = {how: interrupted_at_each(how) for how in ("again", "twice", "maybe")}
+check("an interruption raised at any instruction that main, or a function main defines, runs once the run is written,"
+      " not only as a function begins, is raised with the run written and the copy finished, or said on stderr to be"
+      " left, in one notice or with a line that says the notice above may be cut, never in two notices; a folder named"
+      " only as maybe_copy likewise (#5765 A1 and N2 of GPT-6.1 Terra)",
+      ({how: len(runs) > 8 for how, runs in at_each.items()},
+       [r for r in at_each["again"][:-1] if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or not (r[3] or r[4])],
+       [r for r in at_each["twice"][:-1] if r[:4] != ("KeyboardInterrupt", True, ("READY", 2), False) or not r[4]],
+       [r for r in at_each["maybe"][:-1] if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or not r[5]],
+       [runs[-1] for runs in at_each.values()]),
+      ({"again": True, "twice": True, "maybe": True}, [], [], [],
+       [(0, False, ("READY", 2), True, False, None), ("OSError", False, ("READY", 2), False, True, None),
+        (0, False, ("READY", 2), False, False, True)]))
 # #5764 MÉDIO of GPT-6.1 Terra: a write to a non-blocking file can take only part of the run and return, with no error
 # when Python runs unbuffered, so write_whole counts each part taken and waits for the file to take the rest
 class Takes:

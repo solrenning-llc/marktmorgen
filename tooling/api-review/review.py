@@ -2926,8 +2926,9 @@ def priced_floor(usage, price):
     # a sum of prices given as whole numbers stays a whole number, which may pass the largest float without raising
     # here and then raise where known_cost compares it with the cost: math.isfinite reads it as a float (#5727)
     try:
-        total = ((prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
-                 + (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"]) + price.get("request", 0.0))
+        total = ((prompt - cached - written) * price["input"] + written * price.get("written", price["input"])
+                 + cached * price["cached"] + (out - reasoning) * price["output"]
+                 + reasoning * price.get("reasoning", price["output"]) + price.get("request", 0.0))
         return total if math.isfinite(total) else None
     except OverflowError: return None
 
@@ -2942,12 +2943,12 @@ def least_floor(counts, price):
     does not say its input total, and when it says the total and only one of the two, the rest of the total at the
     cheaper of the two prices it could still have been billed at, never at the price of the part it says (#5724, a
     defect older than #5722: the PREEXISTENTE of GPT-6.1 Terra and the fourth finding of Gemini 4 Neon in #5723). So
-    this is never above what any bill consistent with that usage could be (#5722). None when a count is not a whole number from 0 to
-    USAGE_COUNT_MOST, which said_counts never keeps (#5723, N2 of Gemini 4 Neon in its conference: a count too large for
-    a float in a part other than the input total was priced as zero), and when the floor is past the largest float,
-    whether it reaches it as a float or as a whole number a float cannot hold (#5723, N28 of GPT-6.1 Terra in its
-    conference: prices given as whole numbers made the sum raise OverflowError; #5726, A2 of GPT-6.1 Terra and A4 of
-    Gemini 4 Neon: so did a sum left a whole number by a request price of 0, at math.isfinite)."""
+    this is never above what any bill consistent with that usage could be (#5722). None when a count is not a whole
+    number from 0 to USAGE_COUNT_MOST, which said_counts never keeps (#5723, N2 of Gemini 4 Neon in its conference: a
+    count too large for a float in a part other than the input total was priced as zero), and when the floor is past
+    the largest float, whether it reaches it as a float or as a whole number a float cannot hold (#5723, N28 of GPT-6.1
+    Terra in its conference: prices given as whole numbers made the sum raise OverflowError; #5726, A2 of GPT-6.1 Terra
+    and A4 of Gemini 4 Neon: so did a sum left a whole number by a request price of 0, at math.isfinite)."""
     if not all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for n in counts): return None
     prompt, cached, written, out, reasoning = counts
     cheapest_in = min(price["input"], price["cached"], price.get("written", price["input"]))
@@ -3004,9 +3005,9 @@ def known_cost(r, price):
         # an unknown cost, as one whose provider the listing does not give (#5748 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon)
         if price.model is not None and r.get("served") != price.model: return None
         tiers = price.get(r.get("provider")) if isinstance(r.get("provider"), str) else None
-        # the tiers that may have billed the reply are those of the largest input count any of its usages said, and every
-        # usage is priced at them, the last one too: a provider bills a call once, at the tier of its input, which an
-        # earlier usage may say is larger than the last one does (#5725, the third finding of Gemini 4 Neon in #5723)
+        # the tiers that may have billed the reply are those of the largest input count any of its usages said, and
+        # every usage is priced at them, the last one too: a provider bills a call once, at the tier of its input, which
+        # an earlier usage may say is larger than the last one does (#5725, the third finding of Gemini 4 Neon in #5723)
         top = usage.get("prompt_tokens")
         if whole_count(top): top = max([top] + [c[0] for c in r.get("usages") or () if c[0] is not None])
         sets = tiers_for(tiers, top) if tiers is not None else None
@@ -3028,7 +3029,8 @@ def known_cost(r, price):
     # every usage the reply said, earlier ones too, bounds what it paid: a cost below the least that any of them could
     # have cost (least_floor), at every set of prices that may have billed it, is unknown (#5722); so is the cost of a
     # reply with more usages than are kept, or with a count that is not a whole number from 0 to USAGE_COUNT_MOST
-    # (#5723). Each is priced at every tier that may have billed the reply, from the largest input count any usage said (#5725)
+    # (#5723). Each is priced at every tier that may have billed the reply, from the largest input count any usage said
+    # (#5725)
     if most.get("more") or most.get("odd"): return None
     for counts in r.get("usages") or ():
         for p in sets:

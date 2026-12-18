@@ -5067,8 +5067,11 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                              ("--by", str, "who publishes"), ("--work", str, "an existing folder for the copies")):
         full.add_argument(name, type=kind, required=True, help=what)
     args = parser.parse_args(argv)
-    state, began = {}, []   # began: the run's JSON began to be written, so it is never written twice to stdout
-    # what stderr was told of the copy ("copy") and of the folder named only as maybe_copy ("maybe"): "begun" once its
+    # began: the run's JSON, once it began to be written, so it is never written twice to stdout; whole: stdout took
+    # it whole
+    state, began, whole = {}, [], []
+    # what stderr was told of the run ("run"), of the copy ("copy") and of the folder named only as maybe_copy
+    # ("maybe"): "begun" once its
     # notice began to be written, "done" once it was written whole or there was nothing to say. A notice said again,
     # as an interruption or an error came once it began, before it was marked done, starts a line of its own and says
     # only that a notice of it may have been written above, whole or in part: whether any of it was written, or all,
@@ -5095,11 +5098,13 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # of GPT-6.1 Terra)
         ident = " (device {}, inode {})".format(*state["copy_id"]) if state.get("copy_id") else ""
         return repr(state["copy"]) + ident
-    def tell(copy, e):
+    def tell(copy, e, removing=True):
         # written by write_whole, as the run is (#5764 N2 of Gemini 4 Neon); after a notice of the copy that began and
-        # may be cut, the line says so and that the copies may be left, never that their removal was interrupted
+        # may be cut, the line says so and that the copies may be left, never that their removal was interrupted; so
+        # does a notice from main's own handling (removing false), which cannot know what came before it: a removal
+        # that failed, one that was interrupted, or none tried (#5766 LEVE of Gemini 4 Neon)
         why = f"{type(e).__name__}: {str(e)[:500]}"
-        if told.get("copy") == "begun": say("copy", f"the copies at {copy} may be left: {why}\n")
+        if told.get("copy") == "begun" or not removing: say("copy", f"the copies at {copy} may be left: {why}\n")
         elif isinstance(e, Exception): say("copy", f"the copies at {copy} were not removed: {why}\n")
         else: say("copy", f"the copies' removal was interrupted, so the copies at {copy} may be left: {why}\n")
     started = []   # finish began, so main's handling does not begin it again
@@ -5121,12 +5126,16 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     def write(record, comments):
         text = run_json(record, comments)   # made before anything is written, so the same text goes to stderr
         try:
-            began.append(True)   # inside the try, so an interruption once it is set still sends the run to stderr
+            began.append(text)   # inside the try, so an interruption once it is set still sends the run to stderr
             write_whole(sys.stdout, text)
+            whole.append(True)
         except BaseException:
             # the run cost money: when stdout cannot take it whole, it goes whole to stderr, so it is never lost while
-            # stderr takes it (#5753 A8 of GPT-6.1 Terra)
-            write_whole(sys.stderr, STDOUT_CUT + text)
+            # stderr takes it (#5753 A8 of GPT-6.1 Terra); not before began is set, when nothing went to stdout and
+            # main writes the run itself, once, never sending it to stderr first as though stdout had failed (#5766
+            # MÉDIO of Gemini 4 Neon); said as a notice, so a second one, from main's handling of an interruption
+            # that came before this one was written whole, says the first may be cut
+            if began: say("run", STDOUT_CUT + text)
             raise
     # the review, the writing and the finishing are steps of one try body, with no try ending between them: the end of
     # a try leaves a NOP that no handler covers, which a trace can interrupt, so an interruption between the writing
@@ -5149,11 +5158,14 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             # once the run is written; the interruption, or the error, is raised again
             try:
                 if "run" in state.get("kept", {}) and not began: write(*recorded(state))
+                # the run began to be written to stdout, which did not take it whole, and an interruption came before
+                # stderr took it whole, after an error of stdout (#5766 MÉDIO of Gemini 4 Neon): it goes to stderr
+                elif began and not whole and told.get("run") != "done": say("run", STDOUT_CUT + began[0])
             finally:
                 if not started: finish()
             raise
     except BaseException as e:
-        if "copy" in state and told.get("copy") != "done": tell(copy_said(), e)
+        if "copy" in state and told.get("copy") != "done": tell(copy_said(), e, removing=False)
         name_maybe()
         raise
     if error is not None and not isinstance(error, Exception): raise error

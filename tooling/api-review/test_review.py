@@ -9025,14 +9025,16 @@ check("an interruption as main finishes the copy review_full could not remove is
 # trace, as each function that main and the functions it defines call begins
 MAIN_CODES = {review.main.__code__} | {c for c in review.main.__code__.co_consts if hasattr(c, "co_name")}
 CUT_NOTICE = review.REPEATED_NOTICE.lstrip("\n")
-def said_once(said, name, cut=True):
+def said_once(said, name, cut=True, removal_interrupted=True):
     """Whether stderr, said, names name in a notice that says it may be left or was not removed, and names it again,
     when the interruption came once a notice began (cut), only on a line of its own that says a notice of it may have
     been written above, whole or in part, and that does not say the removal was interrupted, never in a second notice
-    that would say what did not happen (#5765 N2 and A4 of GPT-6.1 Terra)."""
+    that would say what did not happen (#5765 N2 and A4 of GPT-6.1 Terra); when no removal was interrupted
+    (removal_interrupted false), no line says one was (#5766 LEVE of Gemini 4 Neon)."""
     lines = [line for line in said.splitlines() if name in line]
     return bool(lines) and (cut or len(lines) == 1) and \
         all(line.startswith(CUT_NOTICE) and "removal was interrupted" not in line for line in lines[1:]) and \
+        (removal_interrupted or all("removal was interrupted" not in line for line in lines)) and \
         all(line.endswith(("may be left: KeyboardInterrupt: ", "were not removed: OSError: still not removed"))
             or "may not be this run's" in line for line in lines)
 def main_interrupted_after_write(at, how):
@@ -9149,8 +9151,13 @@ def main_interrupted_at(index, how):
     # a notice is said again, on a line that says one may have been written above, only when the interruption came in
     # say, once the notice began
     cut = fired == ["say"]
-    named = said_once(re.sub(r"<path> \(device [0-9]+, inode [0-9]+\)", "<copy>", said), "<copy>", cut)
-    return got, bool(fired), written(), gone, named, said_once(said, "<path>", cut) if how == "maybe" else None
+    # a line may say the copies' removal was interrupted only when the interruption came in finish, in the step that
+    # removes them; never when it came in tell, after a removal that failed, nor in main's own handling, which cannot
+    # know what came before it (#5766 LEVE of Gemini 4 Neon)
+    removing = fired == ["finish"]
+    named = said_once(re.sub(r"<path> \(device [0-9]+, inode [0-9]+\)", "<copy>", said), "<copy>", cut, removing)
+    maybe = said_once(said, "<path>", cut, removing) if how == "maybe" else None
+    return got, bool(fired), written(), gone, named, maybe
 def interrupted_at_each(how):
     """main_interrupted_at at each instruction run once the run is written, up to the first run with none left."""
     runs = []
@@ -9220,6 +9227,77 @@ check("a notice of the copy said again, as its first writing was cut by an inter
        [CUT_NOTICE + "the copies at <path> may be left: KeyboardInterrupt: ", ""],
        ("OSError", ("READY", 2)), ["", CUT_NOTICE + "the copies at <path> may be left: OSError: stderr refused it", ""],
        [False, False, False]))
+# #5766 MÉDIO of Gemini 4 Neon: an interruption once review_full gave the run and before began is set wrote the run
+# to stderr, as if stdout had failed, and then main wrote it again, so stderr could hold it twice
+class Refuses(io.StringIO):
+    """A stdout that refuses every write and takes nothing."""
+    def write(self, text): raise OSError("stdout refused it")
+def write_interrupted_at(index, refuses):
+    """main whose review_full is a stand-in that gives the run with no copy, as kept from its point of check
+    (recorded gives the same run), with a KeyboardInterrupt raised by a trace at the index-th instruction that main,
+    or a function main defines, runs from when review_full gives the run until the run's first writing returns, and
+    stdout refusing every write (refuses) or taking all: what main returned or raised, whether the interruption was
+    raised, the run read from stdout, how many times stderr says stdout may not have taken it, first and again (after a
+    line that says that notice may have been written above), whether the run follows the last such line whole, and
+    whether the run's JSON began to be written as the interruption came."""
+    told, after, seen, fired, done = io.StringIO(), [], [0], [], []
+    def full_stand_in(*args, state, **kwargs):
+        state.update(kept={"run": True})
+        after.append(True)
+        return cli_record, cli_comments, None, None
+    def local(frame, event, arg):
+        if event == "return" and frame.f_code.co_name == "write": done.append(True)
+        elif event == "opcode" and after and not done and not fired:
+            seen[0] += 1
+            if seen[0] == index:
+                # whether the run's JSON began to be written (main's began) as it came
+                while frame.f_code is not review.main.__code__: frame = frame.f_back
+                fired.append(bool(frame.f_locals["began"]))
+                raise KeyboardInterrupt()
+        return local
+    def trace(frame, event, arg):
+        if frame.f_code not in MAIN_CODES: return None
+        frame.f_trace = local
+        frame.f_trace_opcodes = True
+        return local
+    review.review_full, review.recorded = full_stand_in, lambda state: (cli_record, cli_comments)
+    sys.settrace(trace)
+    try:
+        with contextlib.redirect_stderr(told):
+            got = cli_main([], stdout=Refuses() if refuses else None, listing=False)
+    finally:
+        sys.settrace(None)
+        review.review_full, review.recorded = real_review_full, real_recorded
+    said = told.getvalue()
+    follows = said.rsplit(review.STDOUT_CUT, 1)[1] if review.STDOUT_CUT in said else ""
+    again = said.count(review.REPEATED_NOTICE + review.STDOUT_CUT)
+    return (got, bool(fired), None if refuses else written(), said.count(review.STDOUT_CUT) - again, again,
+            run_of(follows) is not None, fired == [True])
+real_recorded = review.recorded
+def write_interrupted_at_each(refuses):
+    """write_interrupted_at at each instruction, up to the first run with none left."""
+    runs = []
+    while len(runs) < 500:
+        runs.append(write_interrupted_at(len(runs) + 1, refuses))
+        if not runs[-1][1]: break
+    return runs
+at_write = {refuses: write_interrupted_at_each(refuses) for refuses in (False, True)}
+check("an interruption at any instruction from when review_full gives the run until its first writing returns is"
+      " raised, with the run never lost and never written twice to stderr: whole to stdout, or once to stderr, after"
+      " the line that says stdout may not have taken it, or both; when stdout refuses it, to stderr, again after a line"
+      " that says it may be cut when an interruption came while it was written, with stdout's error raised, as #5753"
+      " A3 has it, or the interruption that came after it; and before the run's JSON began to be written, it goes only"
+      " to stdout, once main writes it (#5766 MÉDIO of Gemini 4 Neon)",
+      ({refuses: len(runs) > 5 for refuses, runs in at_write.items()},
+       [r for r in at_write[False][:-1] if r[:2] != ("KeyboardInterrupt", True) or r[2] not in (("READY", 2), None)
+        or r[3:5] not in ((0, 0), (1, 0)) or r[3] != r[5] or not (r[2] or r[5])
+        or not r[6] and r[2:6] != (("READY", 2), 0, 0, False)],
+       [r for r in at_write[True][:-1] if r[0] not in ("OSError", "KeyboardInterrupt") or r[1:3] != (True, None)
+        or r[3:6] not in ((1, 0, True), (0, 1, True), (1, 1, True))
+        or not r[6] and (r[0], r[3:6]) != ("OSError", (1, 0, True))],
+       [(refuses, sum(not r[6] for r in runs[:-1]) > 0) for refuses, runs in at_write.items()],
+       [runs[-1][:2] for runs in at_write.values()]),
+      ({False: True, True: True}, [], [], [(False, True), (True, True)], [(0, False), ("OSError", False)]))
 # #5764 MÉDIO of GPT-6.1 Terra: a write to a non-blocking file can take only part of the run and return, with no error
 # when Python runs unbuffered, so write_whole counts each part taken and waits for the file to take the rest
 class Takes:

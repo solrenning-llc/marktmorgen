@@ -8,13 +8,28 @@ import io, os, shutil, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import review  # noqa: E402
 
-checks, failures = 0, []
+checks, failures, not_run = 0, [], []
 
 
 def check(what, got, want):
     global checks
     checks += 1
     if got != want: failures.append(f"FAIL {what}\n  expected {want!r}\n  got      {got!r}")
+
+
+def cannot_run(what, why, into=not_run):
+    """A check this environment cannot run (#5765 of GPT-6.1 Terra): neither counted as run nor as passing, and said,
+    with why, at the end (report)."""
+    into.append(f"NOT RUN {what}\n  why: {why}")
+
+
+def report(checks, failures, not_run):
+    """What the suite prints at its end and its exit status: each failure and each check not run, then the count. A
+    check not run fails nothing, and the count says it was left out, so a run is never read as having made it; the
+    count of checks drops by it, which the floor of tests/api-review-tool.test.ts refuses in CI."""
+    if failures: return "\n".join(failures + not_run + [f"{len(failures)} of {checks} checks failing."]), 1
+    left = f" {len(not_run)} not run here, said above." if not_run else ""
+    return "\n".join(not_run + [f"{checks} checks, all passing.{left}"]), 0
 
 
 TMP = tempfile.mkdtemp(prefix="api-review-test-")
@@ -9001,6 +9016,73 @@ check("an interruption as main finishes the copy review_full could not remove is
       [("KeyboardInterrupt", ("READY", 2), INTERRUPTED_LINE, 1), ("KeyboardInterrupt", ("READY", 2), INTERRUPTED_LINE, 0),
        ("KeyboardInterrupt", ("READY", 2), INTERRUPTED_LINE + "a folder for the copies may be left, not removed since it"
         " may not be this run's: <maybe>\n", 1)])
+# #5765 of GPT-6.1 Terra: a SIGTERM that comes once the run is written and before main finished the copy review_full
+# could not remove still has it finished, or told on stderr. A signal's handler runs where the interpreter looks for
+# pending signals, at the start of each function written in Python among them, so the interruption is raised, by a
+# trace, as each function that main and the functions it defines call begins
+MAIN_CODES = {review.main.__code__} | {c for c in review.main.__code__.co_consts if hasattr(c, "co_name")}
+def main_interrupted_after_write(at, how):
+    """main whose copy review_full could not remove (its first removal refused), with a KeyboardInterrupt raised as
+    the at-th function that main, or a function main defines, calls once the run's JSON was written begins; with
+    "maybe", review_full also names another folder, which may not be this run's, as maybe_copy; with "twice", main's
+    own removal is refused too, so stderr says so as the interruption comes: what main returned or raised,
+    whether the interruption was raised, the run written, whether the copies' folder is gone, whether stderr says it
+    may be left, and how many times stderr names the folder named as maybe_copy, which main names only once the copy
+    is out of state (name_maybe)."""
+    calls, told, after, seen, fired = [], io.StringIO(), [], [0], []
+    def remove(dest):
+        calls.append(dest)
+        if len(calls) == 1: raise OSError("the copy could not be removed")   # review_full's own removal, refused
+        if how == "twice": raise OSError("still not removed")
+        return real_remove_copy(dest)
+    def local(frame, event, arg):
+        if event == "return" and frame.f_code.co_name == "write": after.append(True)
+        return local
+    def trace(frame, event, arg):
+        if event != "call" or frame.f_back is None or frame.f_back.f_code not in MAIN_CODES:
+            return local if frame.f_code in MAIN_CODES else None
+        if after and not fired:
+            seen[0] += 1
+            if seen[0] == at: fired.append(True); raise KeyboardInterrupt()
+        return local if frame.f_code in MAIN_CODES else None
+    def full_maybe(*args, state, **kwargs):
+        got = real_review_full(*args, state=state, **kwargs)
+        state["maybe_copy"] = os.path.join(args[11], "api-review-" + "99" * 16)
+        os.mkdir(state["maybe_copy"])
+        return got
+    review.remove_copy = remove
+    if how == "maybe": review.review_full = full_maybe
+    sys.settrace(trace)
+    try:
+        with contextlib.redirect_stderr(told): got = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+    finally: sys.settrace(None); review.remove_copy, review.review_full = real_remove_copy, real_review_full
+    said = copy_named(told.getvalue().replace(repr(os.path.join(cli_main.work, "api-review-" + "99" * 16)), "<maybe>"))
+    entries = [n for n in os.listdir(cli_main.work) if n != "api-review-" + "99" * 16]
+    for name in os.listdir(cli_main.work): real_remove_copy(os.path.join(cli_main.work, name))
+    told_left = INTERRUPTED_LINE in said or "the copies at <copy> were not removed: OSError: still not removed\n" in said
+    return got, bool(fired), written(), not entries, told_left, said.count("<maybe>")
+def interrupted_after_write(how):
+    """main_interrupted_after_write at each function main calls once the run is written, up to the first run in which
+    none is left to interrupt."""
+    runs = []
+    while len(runs) < 60:
+        runs.append(main_interrupted_after_write(len(runs) + 1, how))
+        if not runs[-1][1]: break
+    return runs
+after_write, after_write_maybe, after_write_twice = (interrupted_after_write(how) for how in ("again", "maybe", "twice"))
+check("an interruption that comes as any function main calls begins, once the run is written, while the copy review_full"
+      " could not remove is still there, is raised with the copy finished, or said on stderr to be left, and a folder"
+      " named only as maybe_copy named once when the copy was finished; one main could not remove is said to be left all"
+      " the same; with none, main returns as the run counts, or raises the removal's error (#5765 of GPT-6.1 Terra)",
+      (len(after_write) > 2, len(after_write_maybe) > 2, len(after_write_twice) > 2,
+       [r for r in after_write[:-1] if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or not (r[3] or r[4]) or r[5]],
+       [r for r in after_write_maybe[:-1]
+        if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or not (r[3] or r[4]) or r[5] != (1 if r[3] else 0)],
+       sum(r[3] for r in after_write_maybe[:-1]) > 0,
+       [r for r in after_write_twice[:-1] if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or r[3:] != (False, True, 0)],
+       after_write[-1], after_write_maybe[-1], after_write_twice[-1]),
+      (True, True, True, [], [], True, [], (0, False, ("READY", 2), True, False, 0), (0, False, ("READY", 2), True, False, 1),
+       ("OSError", False, ("READY", 2), False, True, 0)))
 # #5764 MÉDIO of GPT-6.1 Terra: a write to a non-blocking file can take only part of the run and return, with no error
 # when Python runs unbuffered, so write_whole counts each part taken and waits for the file to take the rest
 class Takes:
@@ -9072,10 +9154,8 @@ def wait_on_high_number():
     The number is the lowest free one above 1023 (F_DUPFD_CLOEXEC, not inherited by a child), so no file open there is
     closed (#5764 N6 of GPT-6.1 Terra), with the soft limit on open files raised for it, as far as the hard one allows,
     and put back at once (#5764 N5 of GPT-6.1 Terra); every file it opens is closed whatever fails (#5764 N3 of Gemini
-    4 Neon); a hard limit that lets no file number above 1023 be had is said as such."""
+    4 Neon); where the hard limit lets no file number above 1023 be had, it is not run (high_number_refused)."""
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if hard != resource.RLIM_INFINITY and hard <= 1024:
-        return f"no file number above 1023 can be had here: the hard limit on open files is {hard}"
     read_end, write_end = os.pipe()
     out, got = None, []
     try:
@@ -9094,8 +9174,31 @@ def wait_on_high_number():
         if out is not None: out.close()
         os.close(read_end)
         os.close(write_end)
-check("wait_writable returns at once on a writable file whose number is above 1023, which select refuses (#5764 N1 of"
-      " Gemini 4 Neon)", wait_on_high_number(), [None])
+def high_number_refused(limits):
+    """Why no file number above 1023 can be had under limits, (soft, hard) on open files, or None: the hard limit at
+    1024 or below (#5765 of GPT-6.1 Terra)."""
+    hard = limits[1]
+    if hard != resource.RLIM_INFINITY and hard <= 1024:
+        return f"no file number above 1023 can be had here: the hard limit on open files is {hard}"
+HIGH_CHECK = ("wait_writable returns at once on a writable file whose number is above 1023, which select refuses (#5764"
+              " N1 of Gemini 4 Neon)")
+if high_number_refused(resource.getrlimit(resource.RLIMIT_NOFILE)):
+    cannot_run(HIGH_CHECK, high_number_refused(resource.getrlimit(resource.RLIMIT_NOFILE)))
+else: check(HIGH_CHECK, wait_on_high_number(), [None])
+check("a hard limit on open files at 1024 or below lets no file number above 1023 be had, and one above it, or none,"
+      " does (#5765 of GPT-6.1 Terra)",
+      [high_number_refused(limits) for limits in ((1024, 1024), (256, 1000), (1024, 1025), (1024, resource.RLIM_INFINITY))],
+      ["no file number above 1023 can be had here: the hard limit on open files is 1024",
+       "no file number above 1023 can be had here: the hard limit on open files is 1000", None, None])
+said_not_run, checks_before = [], checks
+cannot_run("x", "y", into=said_not_run)
+check("a check this environment cannot run is neither counted as run nor as passing, and is said with why; the suite"
+      " then passes, saying first each check not run and then, with the count, that it was left out, while any failure"
+      " fails it, the checks not run said too (#5765 of GPT-6.1 Terra)",
+      (checks - checks_before, said_not_run, report(807, [], said_not_run), report(807, ["FAIL z"], said_not_run),
+       report(808, [], [])),
+      (0, ["NOT RUN x\n  why: y"], ("NOT RUN x\n  why: y\n807 checks, all passing. 1 not run here, said above.", 0),
+       ("FAIL z\nNOT RUN x\n  why: y\n1 of 807 checks failing.", 1), ("808 checks, all passing.", 0)))
 # #5764 N3 of GPT-6.1 Terra: a BlockingIOError from a blocking file does not say it is full (one raised by a signal's
 # handler, say), so write_whole raises it again, never waiting for the file nor taking it for a part taken
 def blocking_raised(parts, flush_full):
@@ -9722,6 +9825,6 @@ check("the listing refuses a provider's name longer than MAX_META_CHARS, so a re
        price_refused(listing(endpoint("p", name="n" * review.MAX_META_CHARS, **P)))],
       [f"the endpoint p gives a provider's name longer than {review.MAX_META_CHARS} characters, which a reply could not give whole", "read"])
 shutil.rmtree(TMP, ignore_errors=True)
-if failures:
-    print("\n".join(failures)); print(f"{len(failures)} of {checks} checks failing."); sys.exit(1)
-print(f"{checks} checks, all passing.")
+text, status = report(checks, failures, not_run)
+print(text)
+sys.exit(status)

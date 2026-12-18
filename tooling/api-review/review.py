@@ -4959,6 +4959,15 @@ def run_json(record, comments):
 
 # the line before the run's JSON on stderr when stdout may not have taken it whole
 STDOUT_CUT = "the run's JSON may not have been written whole to stdout; it follows whole\n"
+UNREADABLE = "(its message could not be read)"
+
+
+def described(e):
+    """The type of e and the first 500 characters of its message, as stderr tells an error. An error whose message
+    cannot be made (its __str__ raises) is described by its type and UNREADABLE, so describing an error never raises
+    an error of its own in place of the one that ended the run (#5766 A3 of GPT-6.1 Terra)."""
+    try: return f"{type(e).__name__}: {str(e)[:500]}"
+    except Exception: return f"{type(e).__name__}: {UNREADABLE}"
 
 
 def wait_writable(out):
@@ -5103,7 +5112,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # may be cut, the line says so and that the copies may be left, never that their removal was interrupted; so
         # does a notice from main's own handling (removing false), which cannot know what came before it: a removal
         # that failed, one that was interrupted, or none tried (#5766 LEVE of Gemini 4 Neon)
-        why = f"{type(e).__name__}: {str(e)[:500]}"
+        why = described(e)
         if told.get("copy") == "begun" or not removing: say("copy", f"the copies at {copy} may be left: {why}\n")
         elif isinstance(e, Exception): say("copy", f"the copies at {copy} were not removed: {why}\n")
         else: say("copy", f"the copies' removal was interrupted, so the copies at {copy} may be left: {why}\n")
@@ -5141,13 +5150,14 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # the run began to be written to stdout, which did not take it whole, and an interruption came before stderr
         # took it whole, after an error of stdout (#5766 MÉDIO of Gemini 4 Neon), also in main's own writing of it
         # (#5766 N6 of GPT-6.1 Terra): it goes to stderr again; an error of that writing never takes the place of what
-        # ended the run, which is raised, and is added to it as a note where Python has notes (3.11 on; #5766 N5)
+        # ended the run, which is raised, and is added to its notes (__notes__, which Python prints from 3.11 on and
+        # which add_note fills; set here as a list, so 3.10 keeps it too; #5766 N5 and N7 of GPT-6.1 Terra)
         if began and not whole and told.get("run") != "done":
             try: say("run", STDOUT_CUT + began[0])
             except Exception as e:
-                note = getattr(ended, "add_note", None)
-                why = f"{type(e).__name__}: {str(e)[:500]}"
-                if note: note(f"the run's JSON could not be written to stderr again: {why}")
+                note = f"the run's JSON could not be written to stderr again: {described(e)}"
+                try: ended.__notes__ = [*getattr(ended, "__notes__", ()), note]
+                except Exception: pass   # an exception that takes no attribute keeps no note; it is still raised
     # the review, the writing and the finishing are steps of one try body, with no try ending between them: the end of
     # a try leaves a NOP that no handler covers, which a trace can interrupt, so an interruption between the writing
     # and the finishing would leave main with the copy neither finished nor told (#5765 A1 of GPT-6.1 Terra)

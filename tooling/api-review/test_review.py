@@ -9303,14 +9303,19 @@ check("an interruption at any instruction from when review_full gives the run un
 # of review_full (N6); and an error of that second writing took the place of the interruption (N5)
 class InterruptedStderr(io.StringIO):
     """A stderr whose first write raises KeyboardInterrupt before taking anything, as a signal can while the run is
-    written, and whose second refuses with an OSError (refused) or takes all, as every write after it."""
+    written, with a note it already holds (NOTE_HELD), and whose second refuses with an OSError (refused, or the error refused is) or takes all, as every write
+    after it."""
     def __init__(self, refused):
         super().__init__()
         self.writes, self.refused = 0, refused
     def write(self, text):
         self.writes += 1
-        if self.writes == 1: raise KeyboardInterrupt()
-        if self.writes == 2 and self.refused: raise OSError("stderr refused it")
+        if self.writes == 1:
+            interrupted = KeyboardInterrupt()
+            interrupted.__notes__ = [NOTE_HELD]
+            raise interrupted
+        if self.writes == 2 and self.refused:
+            raise self.refused if isinstance(self.refused, BaseException) else OSError("stderr refused it")
         return super().write(text)
 def resent(review_fails, refused):
     """main with stdout refusing every write and stderr an InterruptedStderr(refused), whose review_full gives the run
@@ -9335,14 +9340,49 @@ def resent(review_fails, refused):
     follows = said.rsplit(review.STDOUT_CUT, 1)[1] if review.STDOUT_CUT in said else ""
     return (got, run_of(follows) is not None, said.count(review.REPEATED_NOTICE + review.STDOUT_CUT),
             list(getattr(caught[0], "__notes__", [])) if caught else None)
-REFUSED_NOTE = ["the run's JSON could not be written to stderr again: OSError: stderr refused it"]
+NOTE_HELD = "a note the interruption held"
+REFUSED_NOTE = [NOTE_HELD, "the run's JSON could not be written to stderr again: OSError: stderr refused it"]
+class Unreadable(OSError):
+    """An OSError whose message cannot be made: its __str__ raises."""
+    def __str__(self): raise ValueError("no message")
 check("once stdout refused the run and an interruption came as stderr took it, main writes it to stderr again, after"
       " the line that says a notice of it may have been written above, also when main writes it after an error of"
       " review_full (#5766 N6 of GPT-6.1 Terra); when stderr refuses it again, the interruption is raised, not that"
-      " error, which is added to it as a note where Python has notes (#5766 N5 of GPT-6.1 Terra)",
-      [resent(fails, refused) for fails in (False, True) for refused in (False, True)],
-      [("KeyboardInterrupt", True, 1, []),
-       ("KeyboardInterrupt", False, 0, REFUSED_NOTE if sys.version_info >= (3, 11) else [])] * 2)
+      " error, which is added to its notes, in Python 3.10 too (#5766 N5 and N7 of GPT-6.1 Terra), and described by its"
+      " type alone when its message cannot be made, never raising in place of the interruption (#5766 A3)",
+      [resent(fails, refused) for fails in (False, True) for refused in (False, True, Unreadable("refused"))],
+      [("KeyboardInterrupt", True, 1, [NOTE_HELD]), ("KeyboardInterrupt", False, 0, REFUSED_NOTE),
+       ("KeyboardInterrupt", False, 0,
+        [NOTE_HELD, "the run's JSON could not be written to stderr again: Unreadable: (its message could not be read)"])]
+      * 2)
+check("an error is described by its type and the first 500 characters of its message, or by its type and a line that"
+      " says its message could not be read when its __str__ raises (#5766 A3 of GPT-6.1 Terra)",
+      (review.described(OSError("still not removed")), review.described(OSError("x" * 600)),
+       review.described(Unreadable("refused")), review.described(KeyboardInterrupt())),
+      ("OSError: still not removed", "OSError: " + "x" * 500, "Unreadable: (its message could not be read)",
+       "KeyboardInterrupt: "))
+def removal_refused_unreadably():
+    """main whose copy neither review_full nor main can remove, main's removal refused with an Unreadable: what main
+    returned or raised, the run written, and stderr, with the copy's path as <path>, without its device and inode."""
+    told = io.StringIO()
+    def full_stand_in(*args, state, **kwargs):
+        copy = os.path.join(args[11], FAKE_COPY)
+        os.mkdir(copy)
+        st = os.lstat(copy)
+        state.update(copy=copy, copy_id=(st.st_dev, st.st_ino), kept={"run": True})
+        return cli_record, cli_comments, None, OSError("the copy could not be removed")
+    def remove(dest): raise Unreadable("still not removed")
+    review.review_full, review.remove_copy = full_stand_in, remove
+    try:
+        with contextlib.redirect_stderr(told): got = cli_main([], listing=False)
+    finally: review.review_full, review.remove_copy = real_review_full, real_remove_copy
+    path = os.path.join(cli_main.work, FAKE_COPY)
+    if os.path.lexists(path): real_remove_copy(path)
+    return got, written(), plain(told.getvalue().replace(repr(path), "<path>"))
+check("a removal of the copy refused by an error whose message cannot be made is said on stderr by the error's type,"
+      " and the error review_full gave is raised, not one of describing it (#5766 A3 of GPT-6.1 Terra)",
+      removal_refused_unreadably(),
+      ("OSError", ("READY", 2), "the copies at <path> were not removed: Unreadable: (its message could not be read)\n"))
 # #5764 MÉDIO of GPT-6.1 Terra: a write to a non-blocking file can take only part of the run and return, with no error
 # when Python runs unbuffered, so write_whole counts each part taken and waits for the file to take the rest
 class Takes:

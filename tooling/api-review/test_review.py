@@ -7850,10 +7850,13 @@ check("a listing whose call's child may still run stops the review with why, bef
       " is made", (type(cli_unended).__name__, str(cli_unended), cli_unended_bodies, cli_unended_left),
       ("SystemExit", "the listing's child may still run: the child did not end", [], []))
 import contextlib
-def cli_main(replies, argv=(), stdout=None):
+def cli_main(replies, argv=(), stdout=None, listing=True):
     """main with the command line of cli_run's review, writing to stdout (a StringIO when none is given): what it
-    returned or raised; what it wrote to stdout is in cli_main.out and the requests the API got in cli_main.got."""
-    listing_url, _ = serve(json_ok(CLI_LISTING))
+    returned or raised; what it wrote to stdout is in cli_main.out and the requests the API got in cli_main.got. With
+    listing false, no server is started for the price listing, for a review_full stand-in that reads none: each
+    server waits on its own thread to the suite's end, so a test that runs main hundreds of times would hold
+    hundreds of threads and sockets, past RA (e)'s limits on memory and processes (#5765 N1 of Gemini 4 Neon)."""
+    listing_url = serve(json_ok(CLI_LISTING))[0] if listing else "http://127.0.0.1:9/"
     api_url, got = serve_many(replies) if replies else ("http://127.0.0.1:9/", [])
     cli_main.got = got   # the requests the API got, read after main returns
     work = tempfile.mkdtemp(dir=TMP)
@@ -9021,12 +9024,12 @@ check("an interruption as main finishes the copy review_full could not remove is
 # pending signals, at the start of each function written in Python among them, so the interruption is raised, by a
 # trace, as each function that main and the functions it defines call begins
 MAIN_CODES = {review.main.__code__} | {c for c in review.main.__code__.co_consts if hasattr(c, "co_name")}
-CUT_NOTICE = "the notice above may be cut, as an interruption came while it was written: "
+CUT_NOTICE = review.REPEATED_NOTICE.lstrip("\n")
 def said_once(said, name, cut=True):
     """Whether stderr, said, names name in a notice that says it may be left or was not removed, and names it again,
-    when the interruption may have cut a notice (cut), only in a line that says the notice above may be cut and that
-    does not say the removal was interrupted, never in a second notice that would say what did not happen (#5765 N2 of
-    GPT-6.1 Terra)."""
+    when the interruption came once a notice began (cut), only on a line of its own that says a notice of it may have
+    been written above, whole or in part, and that does not say the removal was interrupted, never in a second notice
+    that would say what did not happen (#5765 N2 and A4 of GPT-6.1 Terra)."""
     lines = [line for line in said.splitlines() if name in line]
     return bool(lines) and (cut or len(lines) == 1) and \
         all(line.startswith(CUT_NOTICE) and "removal was interrupted" not in line for line in lines[1:]) and \
@@ -9099,7 +9102,6 @@ check("an interruption that comes as any function main calls begins, once the ru
 # be outside main's handling. review_full is a stand-in that gives the run at once, so each of the hundreds of runs is
 # quick
 FAKE_COPY = "api-review-" + "ab" * 16
-NOP = dis_.opmap["NOP"]
 def main_interrupted_at(index, how):
     """main with review_full a stand-in that gives the run of cli_ok, with the copies' folder made and named as copy and
     its removal refused ("again"; with "twice", main's own removal is refused too), or with no copy and another folder
@@ -9124,11 +9126,9 @@ def main_interrupted_at(index, how):
         return real_remove_copy(dest)
     def local(frame, event, arg):
         if event == "return" and frame.f_code.co_name == "write": after.append(True)
-        # from Python 3.12 a NOP, which holds only a line number, never raises nor runs a signal's handler (the
-        # interpreter checks for signals only as a function starts, a loop jumps back or a call ends), so it may
-        # stand outside every try and only a tracer could raise there; every other instruction is counted
-        elif event == "opcode" and after and not fired and not (
-                sys.version_info >= (3, 12) and frame.f_code.co_code[frame.f_lasti] == NOP):
+        # every instruction, a NOP too: with a trace on, a signal's handler runs as the trace's own call ends, so it
+        # can raise at a NOP, which the end of a try leaves outside every handler (#5765 A1 of GPT-6.1 Terra)
+        elif event == "opcode" and after and not fired:
             seen[0] += 1
             if seen[0] == index: fired.append(frame.f_code.co_name); raise KeyboardInterrupt()
         return local
@@ -9140,14 +9140,14 @@ def main_interrupted_at(index, how):
     review.review_full, review.remove_copy = full_stand_in, remove
     sys.settrace(trace)
     try:
-        with contextlib.redirect_stderr(told): got = cli_main([])
+        with contextlib.redirect_stderr(told): got = cli_main([], listing=False)
     finally: sys.settrace(None); review.review_full, review.remove_copy = real_review_full, real_remove_copy
     path = os.path.join(cli_main.work, FAKE_COPY)
     said = told.getvalue().replace(repr(path), "<path>")
     gone = not os.path.lexists(path)
     if not gone: real_remove_copy(path)
-    # a notice may be cut, and said again after a line that says so, only when the interruption came in say, as a
-    # notice was written
+    # a notice is said again, on a line that says one may have been written above, only when the interruption came in
+    # say, once the notice began
     cut = fired == ["say"]
     named = said_once(re.sub(r"<path> \(device [0-9]+, inode [0-9]+\)", "<copy>", said), "<copy>", cut)
     return got, bool(fired), written(), gone, named, said_once(said, "<path>", cut) if how == "maybe" else None
@@ -9158,7 +9158,10 @@ def interrupted_at_each(how):
         runs.append(main_interrupted_at(len(runs) + 1, how))
         if not runs[-1][1]: break
     return runs
+threads_before = threading.active_count()
 at_each = {how: interrupted_at_each(how) for how in ("again", "twice", "maybe")}
+check("the hundreds of runs of main, one at each instruction, leave no thread behind: no server is started for them"
+      " (#5765 N1 of Gemini 4 Neon)", threading.active_count() - threads_before, 0)
 check("an interruption raised at any instruction that main, or a function main defines, runs once the run is written,"
       " not only as a function begins, is raised with the run written and the copy finished, or said on stderr to be"
       " left, in one notice or with a line that says the notice above may be cut, never in two notices; a folder named"
@@ -9171,6 +9174,52 @@ check("an interruption raised at any instruction that main, or a function main d
       ({"again": True, "twice": True, "maybe": True}, [], [], [],
        [(0, False, ("READY", 2), True, False, None), ("OSError", False, ("READY", 2), False, True, None),
         (0, False, ("READY", 2), False, False, True)]))
+# #5765 N4 and N5 of GPT-6.1 Terra: a notice said again, as its first writing was cut by an interruption or refused by
+# an error, starts a line of its own and says only that a notice of it may have been written above, whole or in part,
+# never that an interruption came when none did
+real_write_whole = review.write_whole
+def notice_said_badly(kind):
+    """main whose copy neither review_full nor main can remove, with the first notice of the copy on stderr written in
+    part and then interrupted ("part"), or refused by an OSError before any of it is written ("refused"), and the
+    notices after it written whole: what main returned or raised, the run written, and stderr's lines, with the copy's
+    path as <path>."""
+    told, first = io.StringIO(), []
+    def full_stand_in(*args, state, **kwargs):
+        copy = os.path.join(args[11], FAKE_COPY)
+        os.mkdir(copy)
+        st = os.lstat(copy)
+        state.update(copy=copy, copy_id=(st.st_dev, st.st_ino), kept={"run": True})
+        return cli_record, cli_comments, None, OSError("the copy could not be removed")
+    def remove(dest): raise OSError("still not removed")
+    def write_first_badly(stream, text):
+        if stream is sys.stderr and FAKE_COPY in text and not first:
+            first.append(text)
+            if kind == "refused": raise OSError("stderr refused it")
+            real_write_whole(stream, text[:len(text) // 2])
+            raise KeyboardInterrupt()
+        return real_write_whole(stream, text)
+    review.review_full, review.remove_copy, review.write_whole = full_stand_in, remove, write_first_badly
+    try:
+        with contextlib.redirect_stderr(told): got = cli_main([], listing=False)
+    finally:
+        review.review_full, review.remove_copy = real_review_full, real_remove_copy
+        review.write_whole = real_write_whole
+    path = os.path.join(cli_main.work, FAKE_COPY)
+    if os.path.lexists(path): real_remove_copy(path)
+    return got, written(), told.getvalue().replace(repr(path), "<path>").split("\n")
+def plain(line):
+    """line without the device and inode that name the copy."""
+    return re.sub(r" \(device [0-9]+, inode [0-9]+\)", "", line)
+cut_part, cut_refused = notice_said_badly("part"), notice_said_badly("refused")
+check("a notice of the copy said again, as its first writing was cut by an interruption or refused by an error, starts"
+      " a line of its own that says only that a notice of it may have been written above, whole or in part, never that"
+      " an interruption came when none did (#5765 N4 and N5 of GPT-6.1 Terra)",
+      (cut_part[:2], len(cut_part[2]), cut_part[2][0].startswith("the copies at "), [plain(l) for l in cut_part[2][1:]],
+       cut_refused[:2], [plain(l) for l in cut_refused[2]], ["nterrupt" in line for line in cut_refused[2]]),
+      (("KeyboardInterrupt", ("READY", 2)), 3, True,
+       [CUT_NOTICE + "the copies at <path> may be left: KeyboardInterrupt: ", ""],
+       ("OSError", ("READY", 2)), ["", CUT_NOTICE + "the copies at <path> may be left: OSError: stderr refused it", ""],
+       [False, False, False]))
 # #5764 MÉDIO of GPT-6.1 Terra: a write to a non-blocking file can take only part of the run and return, with no error
 # when Python runs unbuffered, so write_whole counts each part taken and waits for the file to take the rest
 class Takes:

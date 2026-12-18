@@ -5041,11 +5041,13 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     by main by remove_left, also when the run ended without an interruption, which never removes another folder that
     took its name (#5755 of GPT-6.1 Terra; #5753 A13 and #5759); a failure of it is told once on stderr, and an
     interruption in it is told as one and raised again, never taken for a failure nor lost (#5762 A3); the folder
-    named only as maybe_copy is named on stderr whatever happens. main finishes the copy in a finally, and one try holds
-    the review, the writing and the finishing, so an interruption that comes anywhere between them still has the copy
-    finished, or said to be left, once (#5765 A1 of GPT-6.1 Terra); an interruption as a notice is written is told by a
-    line that says the notice above may be cut, never by one that says what did not happen (#5765 N2 of GPT-6.1
-    Terra). The reviewer is named by the model and its price
+    named only as maybe_copy is named on stderr whatever happens. The review, the writing and the finishing are one
+    run of steps in one try, with no try ending between them, so no instruction between the writing and the finishing
+    is outside main's handling, also a NOP that a trace may interrupt: an interruption that comes anywhere between them
+    still has the copy finished, or said to be left (#5765 A1 of GPT-6.1 Terra). A notice that may have to be said
+    again, as an interruption or an error came once it began to be written, is said again on a line of its own that
+    says only what is known, that a notice of it may have been written above, whole or in part, never what did not
+    happen (#5765 N2, A4, N4 and N5 of GPT-6.1 Terra). The reviewer is named by the model and its price
     listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the
     run counts as far as the run shows (its record's not_counted is empty), 1 when it does not; once the run is
     written, it raises again an interruption that ended the run, or one that came as the copy was removed, or else, when
@@ -5067,14 +5069,15 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     args = parser.parse_args(argv)
     state, began = {}, []   # began: the run's JSON began to be written, so it is never written twice to stdout
     # what stderr was told of the copy ("copy") and of the folder named only as maybe_copy ("maybe"): "begun" once its
-    # notice began to be written, "done" once it was written whole or there was nothing to say, so an interruption
-    # between the two is told by a line that says the notice above may be cut, never by a second notice that would
-    # say what did not happen (#5765 N2 of GPT-6.1 Terra)
+    # notice began to be written, "done" once it was written whole or there was nothing to say. A notice said again,
+    # as an interruption or an error came once it began, before it was marked done, starts a line of its own and says
+    # only that a notice of it may have been written above, whole or in part: whether any of it was written, or all,
+    # cannot be known from here (#5765 N2, A4, N4 and N5 of GPT-6.1 Terra)
     told = {}
     def say(key, text):
-        cut = "the notice above may be cut, as an interruption came while it was written: " if key in told else ""
+        again = REPEATED_NOTICE if key in told else ""
         told[key] = "begun"
-        write_whole(sys.stderr, cut + text)
+        write_whole(sys.stderr, again + text)
         told[key] = "done"
     def name_maybe():
         # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever runs
@@ -5099,7 +5102,9 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         if told.get("copy") == "begun": say("copy", f"the copies at {copy} may be left: {why}\n")
         elif isinstance(e, Exception): say("copy", f"the copies at {copy} were not removed: {why}\n")
         else: say("copy", f"the copies' removal was interrupted, so the copies at {copy} may be left: {why}\n")
+    started = []   # finish began, so main's handling does not begin it again
     def finish():
+        started.append(True)
         # the copy review_full still names as copy, when its own removal failed or was interrupted (#5755 of GPT-6.1
         # Terra), is finished by remove_left: removed while it is the folder of copy_id, or taken out of state when a
         # listing shows it gone, never another folder that took its name (#5753 A13; #5760); a failure is told once,
@@ -5123,9 +5128,9 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             # stderr takes it (#5753 A8 of GPT-6.1 Terra)
             write_whole(sys.stderr, STDOUT_CUT + text)
             raise
-    # one try holds the review, the writing and the finishing of the copy, with nothing between them that is not
-    # inside it, so an interruption that comes anywhere once the copy may exist, also between the writing and the
-    # finishing or as finish is called, before its own handling, is told here, once (#5765 A1 of GPT-6.1 Terra)
+    # the review, the writing and the finishing are steps of one try body, with no try ending between them: the end of
+    # a try leaves a NOP that no handler covers, which a trace can interrupt, so an interruption between the writing
+    # and the finishing would leave main with the copy neither finished nor told (#5765 A1 of GPT-6.1 Terra)
     try:
         try:
             record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model,
@@ -5133,19 +5138,20 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                                                         args.max_turns, args.by, args.work, api_url=api_url,
                                                         listing_url=listing_url, proxies=proxies, state=state)
             write(record, comments)
+            finish()
         except BaseException:
             # before the run's point of check nothing was sent, so nothing is written; after it, an interruption left
             # review_full before it gave the run (#5735 A1), or came after it gave it and before its JSON began to be
             # written (#5753 of GPT-6.1 Terra): the run is written all the same, from what review_full kept
-            # (recorded, which is what it gives), unless it began to be written; the interruption, or the error, is
-            # raised again
-            if "run" in state.get("kept", {}) and not began: write(*recorded(state))
+            # (recorded), unless it began to be written; the copy is finished however the review and the writing end,
+            # unless finish began: before the run's point of check (the copies' folder an interruption left, which
+            # state names from before it is made; #5735 A8), even when writing fails (#5753 A3 of Gemini 4 Neon), and
+            # once the run is written; the interruption, or the error, is raised again
+            try:
+                if "run" in state.get("kept", {}) and not began: write(*recorded(state))
+            finally:
+                if not started: finish()
             raise
-        finally:
-            # the copy is finished however the review and the writing end: before the run's point of check (the
-            # copies' folder an interruption left, which state names from before it is made; #5735 A8), even when
-            # writing fails (#5753 A3 of Gemini 4 Neon), and once the run is written
-            finish()
     except BaseException as e:
         if "copy" in state and told.get("copy") != "done": tell(copy_said(), e)
         name_maybe()
@@ -5153,6 +5159,9 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     if error is not None and not isinstance(error, Exception): raise error
     if left is not None and (not isinstance(left, Exception) or "copy" in state): raise left
     return 0 if not record["not_counted"] else 1
+
+
+REPEATED_NOTICE = "\na notice of this may have been written above, whole or in part: "
 
 
 class Terminated(BaseException):

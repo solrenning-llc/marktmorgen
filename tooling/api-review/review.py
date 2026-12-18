@@ -2942,10 +2942,11 @@ def least_floor(counts, price):
     prices (priced_floor's): each part whose split it gives priced at its own price, and each part whose split it leaves
     open (a count it does not say, or counts that contradict one another) priced at the cheapest price that part could
     have been billed at: the input tokens at the cheapest of an input, a cached and a written token, the output tokens at
-    the cheaper of an output and a reasoning token. A count it does not say adds nothing, and a usage that does not say
-    its input total adds nothing for its input, the cached and written tokens it says included (#5724, a defect older
-    than #5722, A1 of GPT-6.1 Terra in #5726). So this is never above what any bill consistent with that usage could
-    be (#5722). None when a count is not a whole number from 0 to
+    the cheaper of an output and a reasoning token. A count it does not say adds nothing of its own; a usage that does
+    not say its input total still has the cached tokens it says priced as cached and the written ones as written,
+    never as nothing (#5767 A1 of GPT-6.1 Terra: the command line runs real reviews through this; the input total said
+    with only one of the two is #5724). So this is never above what any bill consistent with that usage could be
+    (#5722). None when a count is not a whole number from 0 to
     USAGE_COUNT_MOST, which said_counts never keeps (#5723, N2 of Gemini 4 Neon in its conference: a count too large for
     a float in a part other than the input total was priced as zero), and when the floor is past the largest float,
     whether it reaches it as a float or as a whole number a float cannot hold (#5723, N28 of GPT-6.1 Terra in its
@@ -2956,7 +2957,7 @@ def least_floor(counts, price):
     cheapest_in = min(price["input"], price["cached"], price.get("written", price["input"]))
     cheapest_out = min(price["output"], price.get("reasoning", price["output"]))
     try:
-        if prompt is None: total = 0.0
+        if prompt is None: total = (cached or 0) * price["cached"] + (written or 0) * price.get("written", price["input"]) + 0.0
         elif cached is not None and written is not None and cached + written <= prompt:
             total = (prompt - cached - written) * price["input"] + written * price.get("written", price["input"]) + cached * price["cached"]
         else: total = prompt * cheapest_in
@@ -5149,8 +5150,9 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             # main writes the run itself, once, never sending it to stderr first as though stdout had failed (#5766
             # MÉDIO of Gemini 4 Neon); said as a notice, so a second one, from main's handling of an interruption
             # that came before this one was written whole, says the first may be cut; an error of that writing never
-            # takes the place of what stopped stdout, which is raised, with the error in its notes, and main's
-            # handling sends the run to stderr again (resend) (#5767 LEVE of GPT-6.1 Terra)
+            # takes the place of what stopped stdout, which is raised, with the error in its notes, and, when stdout
+            # did not take the run whole, main's handling sends it to stderr again (resend); when stdout took it whole
+            # (whole is set), the run is there and is not sent again (#5767 LEVE and N3 of GPT-6.1 Terra)
             if began:
                 try: say("run", STDOUT_CUT + text)
                 except Exception as e: noted(cut, f"the run's JSON could not be written to stderr: {described(e)}")

@@ -4335,6 +4335,19 @@ def tiered(first):
               {"id": "g", "usage": split(1000, 3, 1, 0.0011), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
     r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n").encode()))
     return review.known_cost(r, TIERED)
+check("an earlier usage that says its cached or written tokens and not its input total prices each at its own price,"
+      " never as nothing (#5767 A1 of GPT-6.1 Terra; #5724)",
+      [floor_events({"prompt_tokens_details": {"cache_write_tokens": 10000}},
+                    split(1000, 3, 1, 0.00011, cached=0), dict(PROBE_PRICE, written=1e-6))[0],
+       floor_events({"prompt_tokens_details": {"cache_write_tokens": 10000}},
+                    split(1000, 3, 1, 0.011, cached=0), dict(PROBE_PRICE, written=1e-6))[0],
+       floor_events({"prompt_tokens_details": {"cached_tokens": 100000}}, split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
+       floor_events({"prompt_tokens_details": {"cached_tokens": 100000, "cache_write_tokens": 100000}},
+                    split(1000, 3, 1, 0.02), PROBE_PRICE)[0],
+       floor_events({"prompt_tokens_details": {"cache_write_tokens": 1000}},
+                    split(1000, 3, 1, 0.0005), dict(PROBE_PRICE, written=1e-6))[0],
+       floor_events({"prompt_tokens_details": {"cached_tokens": 10000}}, split(1000, 3, 1, 0.0005), PROBE_PRICE)[0]],
+      [None, 0.011, None, 0.02, None, 0.0005])
 check("an earlier usage is priced at every tier its own input tokens may fall in, not only the tiers of the last usage",
       [tiered(split(1500, 3, 1)), tiered(split(3000, 3, 1)), tiered({"completion_tokens": 3})], [0.0011, None, 0.0011])
 def body_for(notice, tools):

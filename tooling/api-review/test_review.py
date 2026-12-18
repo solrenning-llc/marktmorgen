@@ -4349,8 +4349,10 @@ check("an earlier usage that says the cached tokens and not the written ones pri
        floor_events(part_said(prompt=10000, cache_write_tokens=10000), split(1000, 3, 1, 0.00011),
                     dict(PROBE_PRICE, written=1e-6))[0],
        floor_events(part_said(prompt=10000, cache_write_tokens=0), split(1000, 3, 1, 0.00005, cached=1000),
+                    dict(PROBE_PRICE, written=1e-9))[0],
+       floor_events(part_said(prompt=10000, cached_tokens=0), split(1000, 3, 1, 0.00005, cached=1000),
                     dict(PROBE_PRICE, written=1e-9))[0]],
-      [None, 0.0011, 0.00011, 0.00011, None, None])
+      [None, 0.0011, 0.00011, 0.00011, None, None, 0.00005])
 check("an earlier usage that says its cached and written tokens and not its input total prices each at its own price,"
       " never as nothing (#5724, the fourth finding of Gemini 4 Neon in #5723)",
       [floor_events(part_said(cached_tokens=100000, cache_write_tokens=100000), split(1000, 3, 1, 0.00011),

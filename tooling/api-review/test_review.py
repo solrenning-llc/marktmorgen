@@ -9361,6 +9361,51 @@ check("an error is described by its type and the first 500 characters of its mes
        review.described(Unreadable("refused")), review.described(KeyboardInterrupt())),
       ("OSError: still not removed", "OSError: " + "x" * 500, "Unreadable: (its message could not be read)",
        "KeyboardInterrupt: "))
+# #5767 LEVE of GPT-6.1 Terra: once stdout stopped the run, by an error or an interruption, an error of stderr's first
+# writing of it took the place of what stopped stdout
+class StdoutStops(io.StringIO):
+    """A stdout whose every write raises a new exception of the kind it is given (stops) and takes nothing."""
+    def __init__(self, stops):
+        super().__init__()
+        self.stops = stops
+    def write(self, text): raise self.stops("stdout stopped")
+class StderrRefusesOnce(io.StringIO):
+    """A stderr whose first write refuses with an OSError and takes nothing, and which takes every write after it."""
+    def __init__(self):
+        super().__init__()
+        self.writes = 0
+    def write(self, text):
+        self.writes += 1
+        if self.writes == 1: raise OSError("stderr refused it")
+        return super().write(text)
+def stderr_refused_once(stops):
+    """main whose review_full gives the run with no copy, with stdout a StdoutStops(stops) and stderr a
+    StderrRefusesOnce: the type, the message and the notes of what main raised, whether the run follows the last line
+    on stderr that says stdout may not have taken it, whole, and how many times stderr says a notice of it may have
+    been written above."""
+    caught = []
+    def entry(*args, **kwargs):
+        try: return review.main(*args, **kwargs)
+        except BaseException as e: caught.append(e); raise
+    told = StderrRefusesOnce()
+    review.review_full = lambda *args, state, **kwargs: (cli_record, cli_comments, None, None)
+    cli_main.entry = entry
+    try:
+        with contextlib.redirect_stderr(told): cli_main([], stdout=StdoutStops(stops), listing=False)
+    finally: review.review_full, cli_main.entry = real_review_full, None
+    said = told.getvalue()
+    follows = said.rsplit(review.STDOUT_CUT, 1)[1] if review.STDOUT_CUT in said else ""
+    ended = caught[0] if caught else None
+    return (type(ended).__name__, str(ended), list(getattr(ended, "__notes__", [])), run_of(follows) is not None,
+            said.count(review.REPEATED_NOTICE + review.STDOUT_CUT))
+STDERR_REFUSED_NOTE = ["the run's JSON could not be written to stderr: OSError: stderr refused it"]
+check("when stdout stops the run, by an interruption or by an error, and stderr refuses the run's first writing to it,"
+      " main raises what stopped stdout, not stderr's error, which is added to its notes, and writes the run to stderr"
+      " again, after the line that says a notice of it may have been written above (#5767 LEVE of GPT-6.1 Terra)",
+      [stderr_refused_once(stops) for stops in (KeyboardInterrupt, review.Terminated, OSError)],
+      [("KeyboardInterrupt", "stdout stopped", STDERR_REFUSED_NOTE, True, 1),
+       ("Terminated", "stdout stopped", STDERR_REFUSED_NOTE, True, 1),
+       ("OSError", "stdout stopped", STDERR_REFUSED_NOTE, True, 1)])
 def removal_refused_unreadably():
     """main whose copy neither review_full nor main can remove, main's removal refused with an Unreadable: what main
     returned or raised, the run written, and stderr, with the copy's path as <path>, without its device and inode."""

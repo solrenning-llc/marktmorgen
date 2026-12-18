@@ -5132,32 +5132,37 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                     tell(copy, e)
                     if not isinstance(e, Exception): raise
         finally: name_maybe()
+    def noted(ended, note):
+        # added to the notes of what is raised in its place (__notes__, which Python prints from 3.11 on and which
+        # add_note fills; set here as a list, so 3.10 keeps it too; #5766 N5 and N7 of GPT-6.1 Terra)
+        try: ended.__notes__ = [*getattr(ended, "__notes__", ()), note]
+        except Exception: pass   # an exception that takes no attribute keeps no note; it is still raised
     def write(record, comments):
         text = run_json(record, comments)   # made before anything is written, so the same text goes to stderr
         try:
             began.append(text)   # inside the try, so an interruption once it is set still sends the run to stderr
             write_whole(sys.stdout, text)
             whole.append(True)
-        except BaseException:
+        except BaseException as cut:
             # the run cost money: when stdout cannot take it whole, it goes whole to stderr, so it is never lost while
             # stderr takes it (#5753 A8 of GPT-6.1 Terra); not before began is set, when nothing went to stdout and
             # main writes the run itself, once, never sending it to stderr first as though stdout had failed (#5766
             # MÉDIO of Gemini 4 Neon); said as a notice, so a second one, from main's handling of an interruption
-            # that came before this one was written whole, says the first may be cut
-            if began: say("run", STDOUT_CUT + text)
+            # that came before this one was written whole, says the first may be cut; an error of that writing never
+            # takes the place of what stopped stdout, which is raised, with the error in its notes, and main's
+            # handling sends the run to stderr again (resend) (#5767 LEVE of GPT-6.1 Terra)
+            if began:
+                try: say("run", STDOUT_CUT + text)
+                except Exception as e: noted(cut, f"the run's JSON could not be written to stderr: {described(e)}")
             raise
     def resend(ended):
         # the run began to be written to stdout, which did not take it whole, and an interruption came before stderr
         # took it whole, after an error of stdout (#5766 MÉDIO of Gemini 4 Neon), also in main's own writing of it
         # (#5766 N6 of GPT-6.1 Terra): it goes to stderr again; an error of that writing never takes the place of what
-        # ended the run, which is raised, and is added to its notes (__notes__, which Python prints from 3.11 on and
-        # which add_note fills; set here as a list, so 3.10 keeps it too; #5766 N5 and N7 of GPT-6.1 Terra)
+        # ended the run, which is raised, and is added to its notes (noted; #5766 N5 and N7 of GPT-6.1 Terra)
         if began and not whole and told.get("run") != "done":
             try: say("run", STDOUT_CUT + began[0])
-            except Exception as e:
-                note = f"the run's JSON could not be written to stderr again: {described(e)}"
-                try: ended.__notes__ = [*getattr(ended, "__notes__", ()), note]
-                except Exception: pass   # an exception that takes no attribute keeps no note; it is still raised
+            except Exception as e: noted(ended, f"the run's JSON could not be written to stderr again: {described(e)}")
     # the review, the writing and the finishing are steps of one try body, with no try ending between them: the end of
     # a try leaves a NOP that no handler covers, which a trace can interrupt, so an interruption between the writing
     # and the finishing would leave main with the copy neither finished nor told (#5765 A1 of GPT-6.1 Terra)

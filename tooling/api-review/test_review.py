@@ -8690,8 +8690,10 @@ def full_then_interrupted(*args, **kwargs):
     raise KeyboardInterrupt()
 def copy_named(told):
     """told, what main wrote to stderr, with the path of a copies' folder in the work folder of the last cli_main, as
-    repr writes it, said as <copy> (#5764 LEVE of GPT-6.1 Terra: the copy that may be left is named)."""
-    return re.sub(re.escape(repr(cli_main.work)[:-1]) + r"/api-review-[0-9a-f]{32}'", "<copy>", told)
+    repr writes it, and its device and inode after it, said as <copy> (#5764 LEVE and N1 of GPT-6.1 Terra: the copy
+    that may be left is named, with what tells it from a folder that took its name later)."""
+    return re.sub(re.escape(repr(cli_main.work)[:-1]) + r"/api-review-[0-9a-f]{32}' \(device [0-9]+, inode [0-9]+\)",
+                  "<copy>", told)
 def written():
     """What main wrote to stdout in the last cli_main: the verdict of the run's record and how many comments it holds,
     or None when it is not a run's JSON."""
@@ -8915,15 +8917,17 @@ def main_after_failed_removal(how):
     own removal working ("again") or failing too ("twice"); or, "taken", interrupted right after the folder itself was
     removed, when another folder took its name: what main raised, the run written, what stderr says and the entries
     of the work folder's folders."""
-    calls, told = [], io.StringIO()
+    calls, told, ident = [], io.StringIO(), []   # ident: the copy's own device and inode, read before it may go
     def remove(dest):
         calls.append(dest)
+        ident.append(os.lstat(dest))
         if len(calls) == 1: raise OSError("the copy could not be removed")   # review_full's own removal, refused
         if how == "twice": raise OSError("still not removed")
         return real_remove_copy(dest)   # main's own removal
     def rmdir_taken(path, *args, **kwargs):
         if not os.path.basename(str(path)).startswith("api-review-"): return real_rmdir(path, *args, **kwargs)
         calls.append(path)
+        ident.append(os.lstat(path))
         # the other folder is made before the copy's is removed, so the system never gives it the copy's inode again
         # (once it is gone, it may: issue #5756), and then put at its name
         other = path + "-other"
@@ -8939,21 +8943,24 @@ def main_after_failed_removal(how):
     finally: review.remove_copy, os.rmdir = real_remove_copy, real_rmdir
     left = [os.path.join(cli_main.work, n) for n in os.listdir(cli_main.work)]
     inside = [sorted(os.listdir(f)) for f in left]
-    said = told.getvalue().replace(repr(calls[0]) if calls else "\0", "<copy>")
+    said = told.getvalue()
+    if calls:   # the copy as main names it, with its own device and inode, then its path alone, as an error says it
+        said = said.replace(f"{calls[0]!r} (device {ident[0].st_dev}, inode {ident[0].st_ino})", "<copy>")
+        said = said.replace(repr(calls[0]), "<path>")
     for folder in left: real_remove_copy(folder)
     return got, written(), said, inside
 check("main removes a copies' folder whose removal failed in review_full after the run's point of check, which review_full"
       " still names as copy, and then returns as the run counts, with nothing said; when its own removal fails too, it"
       " says so once and raises review_full's error; when the folder itself was removed and another took its name as an"
       " interruption came, main never touches the other folder, whose device and inode are not the copy's, says the"
-      " copies were not removed, with why, and raises the interruption; the run is written in each (#5753 A13 and #5755"
-      " of GPT-6.1 Terra; #5760)",
+      " copies were not removed, with why and with the copy's own device and inode, and raises the interruption; the"
+      " run is written in each (#5753 A13 and #5755 of GPT-6.1 Terra; #5760; #5764 N1 of GPT-6.1 Terra)",
       [main_after_failed_removal(how) for how in ("again", "twice", "taken")],
       [(0, ("READY", 2), "", []),
        ("OSError", ("READY", 2), "the copies at <copy> were not removed: OSError: still not removed\n",
         [["base", "head"]]),
        ("KeyboardInterrupt", ("READY", 2),
-        "the copies at <copy> were not removed: FileExistsError: <copy> is not the copies' folder this run made, which"
+        "the copies at <copy> were not removed: FileExistsError: <path> is not the copies' folder this run made, which"
         " is no longer there by that name\n", [["theirs"]])])
 # #5762 A3 of GPT-6.1 Terra and Gemini 4 Neon: an interruption as main finishes the copy is never taken for a failure
 # nor lost: main raises it, after it says so, and names the folder state names only as maybe_copy all the same
@@ -8999,9 +9006,15 @@ check("an interruption as main finishes the copy review_full could not remove is
 class Takes:
     """A binary layer that takes, at each write, the next of parts: a number of bytes, None (it took nothing, as a
     non-blocking file that is full) or a BlockingIOError, after taking its characters_written; then all it is given.
-    Its first flush_full flushes raise BlockingIOError."""
-    def __init__(self, parts, flush_full=0):
+    Its first flush_full flushes raise BlockingIOError. Its file number is a pipe's, non-blocking unless blocking, as
+    the file it stands for; close closes the pipe."""
+    def __init__(self, parts, flush_full=0, blocking=False):
         self.parts, self.flush_full, self.flushes, self.got = list(parts), flush_full, 0, b""
+        self.pipe = os.pipe()
+        os.set_blocking(self.pipe[1], blocking)
+    def fileno(self): return self.pipe[1]
+    def close(self):
+        for fd in self.pipe: os.close(fd)
     def write(self, data):
         part = self.parts.pop(0) if self.parts else len(data)
         if isinstance(part, BlockingIOError):
@@ -9024,7 +9037,9 @@ try:
                   flush_full=1)
     over = TextOver(taken)
     review.write_whole(over, "0123456789abcdef")
-finally: review.wait_writable = real_wait_writable
+finally:
+    review.wait_writable = real_wait_writable
+    taken.close()
 check("write_whole gives every byte to the binary layer whatever part each write takes (a number, None or the"
       " characters_written of BlockingIOError), in order and once, waits whenever a write took nothing and whenever"
       " flushing raised BlockingIOError, and flushes the text layer before (#5764 MÉDIO of GPT-6.1 Terra)",
@@ -9050,6 +9065,88 @@ def wait_on_full_pipe():
         os.close(read_end)
 check("wait_writable waits while a non-blocking file takes no more bytes and returns once it can take more (#5764 MÉDIO"
       " of GPT-6.1 Terra)", wait_on_full_pipe(), (True, True))
+# #5764 N1 of Gemini 4 Neon: select takes no file number above 1023, so wait_writable polls, as wait_on does
+def wait_on_high_number():
+    """wait_writable on a writable pipe whose file number is above 1023: what it raised, or None, within 10 seconds."""
+    read_end, write_end = os.pipe()
+    high = max(fd for fd in range(1100, 1200) if fd not in (read_end, write_end))
+    os.dup2(write_end, high)
+    out, got = os.fdopen(high, "wb", buffering=0), []
+    def wait():
+        try: review.wait_writable(out); got.append(None)
+        except Exception as e: got.append(type(e).__name__)
+    try:
+        waited = threading.Thread(target=wait, daemon=True)
+        waited.start()
+        waited.join(10)
+        return got
+    finally:
+        out.close()
+        os.close(read_end)
+        os.close(write_end)
+check("wait_writable returns at once on a writable file whose number is above 1023, which select refuses (#5764 N1 of"
+      " Gemini 4 Neon)", wait_on_high_number(), [None])
+# #5764 N3 of GPT-6.1 Terra: a BlockingIOError from a blocking file does not say it is full (one raised by a signal's
+# handler, say), so write_whole raises it again, never waiting for the file nor taking it for a part taken
+def blocking_raised(parts, flush_full):
+    """write_whole of 16 bytes over Takes(parts, flush_full) on a blocking file, waits counted: what it raised, how many
+    waits and the bytes taken."""
+    real, counted = review.wait_writable, []
+    review.wait_writable = lambda out: counted.append(out)
+    taken = Takes(parts, flush_full, blocking=True)
+    try:
+        review.write_whole(TextOver(taken), "0123456789abcdef")
+        raised = None
+    except BlockingIOError as e: raised = str(e)
+    finally:
+        review.wait_writable = real
+        taken.close()
+    return raised, len(counted), taken.got
+check("write_whole raises again a BlockingIOError from writing to or flushing a blocking file, after the bytes taken"
+      " before it, without waiting (#5764 N3 of GPT-6.1 Terra)",
+      [blocking_raised([4, BlockingIOError(errno.EAGAIN, "from a handler", 2)], 0), blocking_raised([], 1)],
+      [("[Errno 11] from a handler", 0, b"012345"), ("[Errno 11] full", 0, b"0123456789abcdef")])
+def handler_raised():
+    """write_whole of 200,000 characters to a full blocking pipe whose write a SIGALRM handler interrupts, once, by
+    raising BlockingIOError, with the pipe read from after 0.6 seconds until it is closed: what write_whole raised, or
+    None, and how many times the handler ran."""
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    while True:
+        try: os.write(write_end, b"x" * 65536)
+        except BlockingIOError: break
+    os.set_blocking(write_end, True)
+    stream, fired, stop = os.fdopen(write_end, "w", encoding="ascii"), [], threading.Event()
+    def handler(number, frame):
+        if not fired:
+            fired.append(number)
+            raise BlockingIOError(errno.EAGAIN, "from a handler", 0)
+    def drain():
+        time.sleep(0.6)
+        os.set_blocking(read_end, False)
+        while not stop.is_set():
+            try: os.read(read_end, 1 << 20)
+            except BlockingIOError: time.sleep(0.01)
+    old = signal.signal(signal.SIGALRM, handler)
+    drainer = threading.Thread(target=drain, daemon=True)
+    drainer.start()
+    signal.setitimer(signal.ITIMER_REAL, 0.2)
+    try:
+        review.write_whole(stream, "y" * 200000)
+        return None, len(fired)
+    except BlockingIOError as e: return str(e), len(fired)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+        os.set_blocking(stream.fileno(), False)   # what the stream still holds never blocks its closing
+        try: stream.close()
+        except OSError: pass
+        stop.set()
+        drainer.join()   # before read_end is closed, so the drain never reads a later file given its number
+        os.close(read_end)
+check("write_whole raises the BlockingIOError a signal's handler raised while a blocking file was full, never taking it"
+      " for a full non-blocking file and waiting (#5764 N3 of GPT-6.1 Terra)", handler_raised(),
+      ("[Errno 11] from a handler", 1))
 WRITTEN_CHILD = """import importlib.util, sys
 spec = importlib.util.spec_from_file_location("review", sys.argv[1])
 review = importlib.util.module_from_spec(spec)
@@ -9145,12 +9242,50 @@ try:
     with contextlib.redirect_stderr(told_both): cli_both = cli_main([])
 finally: review.review_full, review.remove_copy = real_review_full, real_remove_copy
 both = os.path.join(cli_main.work, "api-review-" + "ab" * 16)
+both_stat = os.lstat(both)
 check("main tells only that the copies were not removed when state names the folder as copy and as maybe_copy, never"
-      " that it may not be this run's (#5753 A4 of Gemini 4 Neon)",
-      (cli_both, told_both.getvalue().replace(repr(both), "<copy>")),
+      " that it may not be this run's, naming the folder with its own device and inode (#5753 A4 of Gemini 4 Neon;"
+      " #5764 N1 of GPT-6.1 Terra)",
+      (cli_both, told_both.getvalue().replace(f"{both!r} (device {both_stat.st_dev}, inode {both_stat.st_ino})",
+                                              "<copy>")),
       ("KeyboardInterrupt", "the copies at <copy> were not removed: OSError: the copy could not be removed\n"))
 check("the copy main could not remove is still there for whoever runs the command to look at", os.path.isdir(both), True)
 if os.path.isdir(both): os.rmdir(both)
+# #5764 N2 of Gemini 4 Neon: what main tells on stderr goes by write_whole too, so a full non-blocking stderr neither
+# drops it nor raises BlockingIOError in place of the error main raises
+def told_whole(review_full, remove_copy):
+    """cli_main with review_full and remove_copy as given and stderr over Takes, whose first write takes nothing, with
+    waits counted: what cli_main returned, the bytes stderr's binary layer got, what its text layer got, and whether
+    main waited."""
+    real, counted = review.wait_writable, []
+    review.wait_writable = lambda out: counted.append(out)
+    taken = Takes([None])
+    over = TextOver(taken)
+    over.encoding = "utf-8"
+    review.review_full, review.remove_copy = review_full, remove_copy
+    try:
+        with contextlib.redirect_stderr(over): got = cli_main([])
+    finally:
+        review.review_full, review.remove_copy, review.wait_writable = real_review_full, real_remove_copy, real
+        taken.close()
+    return got, copy_named(taken.got.decode()), over.text, len(counted) > 0
+told_whole_both = told_whole(full_left_both, remove_refused)
+for name in os.listdir(cli_main.work): os.rmdir(os.path.join(cli_main.work, name))
+def remove_interrupted(dest): raise KeyboardInterrupt()   # the copy stays, as when its removal is interrupted
+told_whole_interrupted = told_whole(full_left_both, remove_interrupted)
+for name in os.listdir(cli_main.work): os.rmdir(os.path.join(cli_main.work, name))
+told_whole_unproved = told_whole(full_left_unproved, real_remove_copy)
+unproved_left = os.path.join(cli_main.work, "api-review-" + "ef" * 16)
+if os.path.isdir(unproved_left): os.rmdir(unproved_left)
+check("main tells that the copies were not removed, that their removal was interrupted and that a folder may be left,"
+      " by write_whole, which waits for a full stderr and gives it every byte (#5764 N2 of Gemini 4 Neon)",
+      [told_whole_both, told_whole_interrupted, told_whole_unproved],
+      [("KeyboardInterrupt", "the copies at <copy> were not removed: OSError: the copy could not be removed\n", "",
+        True),
+       ("KeyboardInterrupt", "the copies' removal was interrupted, so the copies at <copy> may be left:"
+        " KeyboardInterrupt: \n", "", True),
+       ("KeyboardInterrupt", "a folder for the copies may be left, not removed since it may not be this run's:"
+        f" {unproved_left!r}\n", "", True)])
 quiet = io.StringIO()
 with contextlib.redirect_stderr(quiet):
     cli_effort = cli_main([cli_reply(FULL_DONE)], ("--effort", "low")); effort_sent, effort_out = len(cli_main.got), cli_main.out

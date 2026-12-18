@@ -4954,8 +4954,19 @@ STDOUT_CUT = "the run's JSON may not have been written whole to stdout; it follo
 
 
 def wait_writable(out):
-    """Waits until the file under out, a binary stream, can take more bytes, as a write to it would if it blocked."""
-    select.select([], [out.fileno()], [])
+    """Waits until the file under out, a binary stream, can take more bytes, or its other end was closed, as a write to
+    it would if it blocked. It uses poll, which takes any file number (select takes none above 1023; #5764 N1 of Gemini
+    4 Neon), as wait_on does."""
+    waiter = select.poll()
+    waiter.register(out.fileno(), select.POLLOUT)
+    waiter.poll()
+
+
+def full_for_now(out, error):
+    """Raises error, a BlockingIOError from writing or flushing out, a binary stream, unless out's file is non-blocking,
+    the only file whose BlockingIOError says it takes no more for now: one from a blocking file came from elsewhere,
+    such as a signal's handler, and goes on as it came (#5764 N3 of GPT-6.1 Terra)."""
+    if os.get_blocking(out.fileno()): raise error
 
 
 def write_whole(stream, text):
@@ -4964,7 +4975,8 @@ def write_whole(stream, text):
     code 0 (#5764 MÉDIO of GPT-6.1 Terra): so the bytes go to stream's binary layer, the part each write took is
     counted (what it returns, None when it took nothing, or the characters_written of BlockingIOError), and when the
     file takes no more, the rest waits until it can (wait_writable), as a blocking write would; flushing waits the
-    same way. A stream with no binary layer (a test's) takes the text as it is."""
+    same way. A BlockingIOError is taken for a full file only when the file is non-blocking (full_for_now). A stream
+    with no binary layer (a test's) takes the text as it is."""
     out = getattr(stream, "buffer", None)
     if out is None:
         stream.write(text)
@@ -4973,12 +4985,16 @@ def write_whole(stream, text):
     def flushed(flush):
         while True:
             try: return flush()
-            except BlockingIOError: wait_writable(out)
+            except BlockingIOError as e:
+                full_for_now(out, e)
+                wait_writable(out)
     flushed(stream.flush)   # what the text layer holds goes first
     data = memoryview(text.encode(getattr(stream, "encoding", None) or "utf-8", "backslashreplace"))
     while data:
         try: took = out.write(data)
-        except BlockingIOError as e: took = e.characters_written
+        except BlockingIOError as e:
+            full_for_now(out, e)
+            took = e.characters_written
         if not took: wait_writable(out)
         data = data[took or 0:]
     flushed(out.flush)
@@ -5043,8 +5059,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753
         # A13)
         if "copy" not in state and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
-            sys.stderr.write("a folder for the copies may be left, not removed since it may not be this run's:"
-                             f" {state['maybe_copy']!r}\n")
+            write_whole(sys.stderr, "a folder for the copies may be left, not removed since it may not be this"
+                                    f" run's: {state['maybe_copy']!r}\n")
     def finish():
         # the copy review_full still names as copy, when its own removal failed or was interrupted (#5755 of GPT-6.1
         # Terra), is finished by remove_left: removed while it is the folder of copy_id, or taken out of state when a
@@ -5053,15 +5069,20 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # Terra and Gemini 4 Neon); the folder named only as maybe_copy is named whatever happens
         try:
             if "copy" in state:
-                copy = state["copy"]   # named on stderr when it may be left, for whoever runs the command to find it,
-                # since --work may hold other runs' copies (#5764 LEVE of GPT-6.1 Terra)
+                # named on stderr, with its device and inode, when it may be left, for whoever runs the command to
+                # find it among other runs' copies in --work and to tell it from a folder that took its name later
+                # (#5764 LEVE and N1 of GPT-6.1 Terra); written by write_whole, as the run is (#5764 N2 of Gemini 4
+                # Neon)
+                copy = repr(state["copy"]) + (" (device {}, inode {})".format(*state["copy_id"]) if state.get("copy_id")
+                                              else "")
                 try: remove_left(state)
                 except BaseException as e:
                     why = f"{type(e).__name__}: {str(e)[:500]}"
-                    if isinstance(e, Exception): sys.stderr.write(f"the copies at {copy!r} were not removed: {why}\n")
+                    if isinstance(e, Exception):
+                        write_whole(sys.stderr, f"the copies at {copy} were not removed: {why}\n")
                     else:
-                        sys.stderr.write(f"the copies' removal was interrupted, so the copies at {copy!r} may be left:"
-                                         f" {why}\n")
+                        write_whole(sys.stderr, f"the copies' removal was interrupted, so the copies at {copy} may be"
+                                                f" left: {why}\n")
                         raise
         finally: name_maybe()
     def write(record, comments):

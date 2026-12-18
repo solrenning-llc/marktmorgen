@@ -7735,8 +7735,8 @@ check("a head reviewed that is not a full commit ID is refused, and so is a run 
       (refused_any(lambda: review.record_comments(conf_rec, CONF_DONE_R, WHO, BY, CONF_DOC, reviewed="abc")),
        refused_any(lambda: review.record_comments(dict(rec_full, not_counted=["r" * 300] * 400), FULL_DONE, WHO, BY, DOC))),
       ("a commit is its full ID, not 'abc'", f"a comment of this run passes {review.GITHUB_COMMENT} characters"))
-# 11. review_full: one complete review by API from the commits to its record and comments, against a local listing
-# server and a local API server, publishing nothing.
+# 11. review_full and its command line (main): one complete review by API from the commits to its record and comments
+# and to their JSON on stdout, against a local listing server and a local API server, publishing nothing.
 CLI_REPO = new_repo("clirepo")
 CLI_BASE = commit(CLI_REPO, {"lib/a.ts": "export const a = 1;\n"})
 CLI_HEAD = commit(CLI_REPO, {"lib/a.ts": "export const a = 2;\n"})
@@ -7834,6 +7834,50 @@ finally: review.fetch_listing = real_fetch_listing
 check("a listing whose call's child may still run stops the review with why, before anything is sent to the API or a copy"
       " is made", (type(cli_unended).__name__, str(cli_unended), cli_unended_bodies, cli_unended_left),
       ("SystemExit", "the listing's child may still run: the child did not end", [], []))
+import contextlib
+def cli_main(replies, argv=(), stdout=None):
+    """main with the command line of cli_run's review, writing to stdout (a StringIO when none is given): what it
+    returned or raised; what it wrote to stdout is in cli_main.out and the requests the API got in cli_main.got."""
+    listing_url, _ = serve(json_ok(CLI_LISTING))
+    api_url, got = serve_many(replies) if replies else ("http://127.0.0.1:9/", [])
+    cli_main.got = got   # the requests the API got, read after main returns
+    work = tempfile.mkdtemp(dir=TMP)
+    line = ["full", "--repo", CLI_REPO, "--pr", "5800", "--head", CLI_HEAD, "--base", CLI_BASE, "--model", "openai/gpt-6.1-terra",
+            "--provider", json.dumps(CLI_PROVIDER), "--effort", "high", "--max-tokens", "1000", "--budget", "1", "--max-turns", "5",
+            "--by", BY, "--work", work, *argv]
+    cli_main.work = work
+    out = io.StringIO() if stdout is None else stdout
+    try:
+        with contextlib.redirect_stdout(out): return review.main(line, api_url=api_url, listing_url=listing_url + "{}/endpoints", proxies={})
+    except BaseException as e: return type(e).__name__
+    finally: cli_main.out = out.getvalue()
+def run_of(text):
+    """The run in text, read as JSON with each name once and no NaN or Infinity, or None when text is not that."""
+    try: return json.loads(text, object_pairs_hook=review.unique_names, parse_constant=review.not_json)
+    except ValueError: return None
+cli_code = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+cli_out = cli_main.out
+cli_got = run_of(cli_out) or {}
+check("main writes the run's record and each comment, whole, as it is to be published and in order, to stdout as one"
+      " JSON text in ASCII, and returns 0 for a run that counts",
+      (cli_code, sorted(cli_got), cli_got.get("comments") == cli_comments, len(cli_got.get("comments", [])),
+       (cli_got.get("record", {}).get("pr"), cli_got.get("record", {}).get("verdict"), cli_got.get("record", {}).get("not_counted")),
+       cli_out.isascii(), cli_out.endswith("}\n")),
+      (0, ["comments", "record"], True, 2, (5800, "READY", []), True, True))
+check("the run's JSON cut short anywhere before its closing brace is never JSON, so a cut output is never read as a run;"
+      " only the line end can be missing from a whole one (#5762)",
+      ([run_of(cli_out[:k]) for k in range(1, len(cli_out) - 1)] == [None] * (len(cli_out) - 2), run_of(cli_out[:-1]) == cli_got),
+      (True, True))
+real_call_model = review.call_model
+def interrupted(*args, **kwargs): raise KeyboardInterrupt()
+review.call_model = interrupted
+try: cli_stop = cli_main([])
+finally: review.call_model = real_call_model
+stop_got = run_of(cli_main.out) or {}
+check("an interruption during a call is recorded too, with its run written, and then raised again by main",
+      (cli_stop, stop_got.get("record", {}).get("ended"), stop_got.get("record", {}).get("why"), len(stop_got.get("comments", []))),
+      ("KeyboardInterrupt", "stopped", "the run ended with an error: KeyboardInterrupt: ", 1))
+check("main returns 1 for a run that does not count", cli_main([cli_reply(calls=[CLI_READ]), sends(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}")]), 1)
 # #5734: every argument is checked before anything is sent, so a wrong one never stops a run that already cost
 import contextlib, fractions
 # the checks a complete review makes that do not depend on its run (#5734 and #5735)
@@ -8625,6 +8669,347 @@ check("recorded refuses a state with no point of check, kept not a dict among th
        _raised(lambda: review.review_full(CLI_REPO, 5800, CLI_HEAD, CLI_BASE, "openai/gpt-6.1-terra", CLI_PROVIDER, "high", 1000,
                                           1.0, 5, BY, TMP, api_url="http://127.0.0.1:9/", listing_url="http://127.0.0.1:9/{}", proxies={}))],
       ["RequestError"] * 5 + [("RequestError", "state is an empty dict"), ("RequestError", "state is an empty dict"), "TypeError"])
+real_review_full = review.review_full
+def remove_then_fails(error):
+    """remove_copy that removes the copy and then raises error, as a failure or an interruption after it would."""
+    def remove(dest):
+        real_remove_copy(dest)
+        raise error
+    return remove
+real_remove_named = review.remove_named
+def full_then_interrupted(*args, **kwargs):
+    """review_full with an interruption as it begins to remove the copy, which stays, named as copy in state, and then an
+    interruption that takes the run out of review_full, as one that comes after the run's point of check and before
+    review_full removes the copy and returns."""
+    def interrupted(path, ident): raise KeyboardInterrupt()
+    review.remove_named = interrupted
+    try: real_review_full(*args, **kwargs)
+    finally: review.remove_named = real_remove_named
+    raise KeyboardInterrupt()
+def written():
+    """What main wrote to stdout in the last cli_main: the verdict of the run's record and how many comments it holds,
+    or None when it is not a run's JSON."""
+    got = run_of(cli_main.out)
+    return (got["record"].get("verdict"), len(got["comments"])) if got else None
+review.review_full = full_then_interrupted
+try: cli_escaped = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+finally: review.review_full = real_review_full
+check("main writes the run an interruption took out of review_full after its point of check, from what it kept, removes"
+      " the copy that was still there and raises the interruption again (#5735 A1)",
+      (cli_escaped, written(), sorted(os.listdir(cli_main.work))), ("KeyboardInterrupt", ("READY", 2), []))
+def full_then_interrupted_kept(*args, **kwargs):
+    """full_then_interrupted, with the copy's removal failing afterwards too."""
+    try: full_then_interrupted(*args, **kwargs)
+    finally: review.remove_copy = remove_then_fails(OSError("the copy could not be removed"))
+review.review_full = full_then_interrupted_kept
+told_kept = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_kept): cli_escaped_kept = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+finally: review.review_full, review.remove_copy = real_review_full, real_remove_copy
+check("when that copy cannot be removed, main still writes the run, says so and raises the interruption (#5735 A1)",
+      (cli_escaped_kept, written(), len(os.listdir(cli_main.work)), told_kept.getvalue()),
+      ("KeyboardInterrupt", ("READY", 2), 0, "the copies were not removed: OSError: the copy could not be removed\n"))
+def full_left_copy(*args, state, **kwargs):
+    """review_full that makes the copies' folder state names, as review_full does, and is interrupted before the run's
+    point of check, before it removes the folder."""
+    state["copy"] = os.path.join(args[11], "api-review-" + "cd" * 16)
+    os.mkdir(state["copy"], 0o700)
+    state["copy_id"] = review.copy_id(state["copy"])
+    open(os.path.join(state["copy"], "f"), "w").write("x")
+    raise KeyboardInterrupt()
+review.review_full = full_left_copy
+try: cli_left_copy = cli_main([])
+finally: review.review_full = real_review_full
+check("main removes the copies' folder an interruption left before the run's point of check, by state's copy, writes"
+      " nothing, since nothing was sent, and raises the interruption again (#5735 A8)",
+      (cli_left_copy, sorted(os.listdir(cli_main.work)), cli_main.out), ("KeyboardInterrupt", [], ""))
+def full_left_unproved(*args, state, **kwargs):
+    """review_full interrupted after naming the copies' folder as maybe_copy and before proving it its own, with a folder
+    there that may be another's."""
+    state["maybe_copy"] = os.path.join(args[11], "api-review-" + "ef" * 16)
+    os.mkdir(state["maybe_copy"], 0o700)
+    raise KeyboardInterrupt()
+review.review_full = full_left_unproved
+told_unproved = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_unproved): cli_unproved = cli_main([])
+finally: review.review_full = real_review_full
+unproved = os.path.join(cli_main.work, "api-review-" + "ef" * 16)
+check("main never removes a folder state names only as maybe_copy, which may not be this run's, and names it on stderr;"
+      " it writes nothing and raises the interruption again",
+      (cli_unproved, os.path.isdir(unproved), cli_main.out, told_unproved.getvalue()),
+      ("KeyboardInterrupt", True, "", f"a folder for the copies may be left, not removed since it may not be this run's: {unproved!r}\n"))
+if os.path.isdir(unproved): os.rmdir(unproved)
+review.run_record = record_interrupted
+told_record = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_record): cli_record_stop = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+finally: review.run_record = real_run_record
+check("main writes the run an interruption took out of review_full while the record was made, after the copy was"
+      " removed, and raises the interruption again, with nothing to remove and nothing said (#5735 A1)",
+      (cli_record_stop, written(), sorted(os.listdir(cli_main.work)), told_record.getvalue()),
+      ("KeyboardInterrupt", ("READY", 2), [], ""))
+def removal_refused(dest): raise OSError("the copy could not be removed")   # the copy stays, as when removing fails
+review.remove_copy = removal_refused
+told_left = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_left): cli_left_code = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+finally: review.remove_copy = real_remove_copy
+left_work, left_written = cli_main.work, written()
+review.remove_copy = removal_refused
+review.call_model = interrupted
+told = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told): cli_left_stop = cli_main([])
+finally: review.remove_copy, review.call_model = real_remove_copy, real_call_model
+check("main writes the run whose copy could not be removed, by review_full or by main, says so once and then raises the"
+      " removal's error; with an interruption too, it raises the interruption and says that the copies were not removed"
+      " (#5734 A2)",
+      (cli_left_code, left_written, told_left.getvalue(), cli_left_stop, written(), told.getvalue()),
+      ("OSError", ("READY", 2), "the copies were not removed: OSError: the copy could not be removed\n",
+       "KeyboardInterrupt", (None, 1), "the copies were not removed: OSError: the copy could not be removed\n"))
+for work in (left_work, cli_main.work):
+    for name in os.listdir(work): real_remove_copy(os.path.join(work, name))
+# #5753 of GPT-6.1 Terra and #5760: no signal's handler is changed; a signal that comes as the run's JSON is written to
+# stdout stops the writing as a failure would, and the same text goes whole to stderr; an interruption that comes after
+# review_full gave the run and before it began to be written writes it all the same; whatever happens, it is written once
+# these checks give SIGINT Python's own handler for their time, whatever the process was started with (a command
+# started in the background ignores SIGINT)
+real_int = signal.signal(signal.SIGINT, signal.default_int_handler)
+class InterruptedUnpacking:
+    """What review_full gives, as main unpacks it, with an interruption as main takes it: one that comes after
+    review_full gave the run and before its JSON began to be written."""
+    def __iter__(self): raise KeyboardInterrupt()
+class Stdout(io.StringIO):
+    """stdout that counts the writes main makes to it and runs before() as each begins; when it fails, it writes the
+    first half of the text and raises OSError, as a disk that filled would."""
+    def __init__(self, before=None, fails=False):
+        super().__init__()
+        self.writes, self.before, self.fails = 0, before, fails
+    def write(self, text):
+        self.writes += 1
+        if self.before: self.before()
+        if self.fails:
+            super().write(text[:len(text) // 2])
+            raise OSError("disk full")
+        return super().write(text)
+def cli_signalled(sig=None, after_full=False, fails=False, full=None, before=None):
+    """main with sig sent to this process as it begins to write to stdout (or before() run then), with an interruption
+    once review_full returned and before main writes (after_full), or with stdout failing halfway: what main returned or
+    raised, the run read from stdout (None when it is not JSON), how many writes main made to stdout, and what it wrote
+    to stderr."""
+    def signalled():
+        if before: before()
+        # sent to this thread, the main one, so its handler runs before the next line, whatever the other threads do
+        if sig is not None: signal.pthread_kill(threading.get_ident(), sig)
+    def full_noted(*args, **kwargs):
+        got = (full or real_review_full)(*args, **kwargs)
+        return InterruptedUnpacking() if after_full else got
+    review.review_full = full_noted
+    out, told = Stdout(signalled, fails), io.StringIO()
+    try:
+        with contextlib.redirect_stderr(told): code = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], stdout=out)
+    finally: review.review_full = real_review_full
+    return code, run_of(cli_main.out), out.writes, told.getvalue()
+class Terminated(BaseException): pass
+def terminated(signum, frame): raise Terminated()
+real_term = signal.signal(signal.SIGTERM, terminated)
+try: sig_int, sig_term = cli_signalled(signal.SIGINT), cli_signalled(signal.SIGTERM)
+finally: signal.signal(signal.SIGTERM, real_term)
+sig_before, sig_fails = cli_signalled(after_full=True), cli_signalled(fails=True)
+sig_escaped = cli_signalled(signal.SIGINT, full=full_then_interrupted)
+STDERR_LINE = "the run's JSON was not all written to stdout; it follows whole\n"
+def on_stderr(told):
+    """Whether told, what main wrote to stderr, is the line that says the run follows and then the run's JSON, whole,
+    with its record and its comments."""
+    got = run_of(told[len(STDERR_LINE):]) if told.startswith(STDERR_LINE) else None
+    return bool(got) and got["record"].get("verdict") == "READY" and got["comments"] == cli_comments
+check("a Ctrl+C or a SIGTERM that comes as main begins to write a run that was sent stops the writing, with nothing on"
+      " stdout, and main gives the run's JSON whole on stderr, writes it once, and raises the interruption (#5753 of"
+      " GPT-6.1 Terra, #5760)",
+      [(x[:3], on_stderr(x[3])) for x in (sig_int, sig_term)],
+      [(("KeyboardInterrupt", None, 1), True), (("Terminated", None, 1), True)])
+check("a Ctrl+C that comes as main begins to write a run an interruption took out of review_full after its point of"
+      " check gives the run's JSON whole on stderr, once (#5753 of GPT-6.1 Terra, #5760)",
+      (sig_escaped[:3], on_stderr(sig_escaped[3])), (("KeyboardInterrupt", None, 1), True))
+check("main writes the run an interruption came to after review_full gave it and before it began to be written, the same"
+      " as it would have written, and raises the interruption again (#5753 of GPT-6.1 Terra)",
+      (sig_before[0], sig_before[1] == cli_got, sig_before[2], sig_before[3]), ("KeyboardInterrupt", True, 1, ""))
+check("main never writes a run a second time once it began to be written: when stdout fails halfway, what it took is not"
+      " JSON, the run goes whole to stderr, and the error is raised (#5753 A8 of GPT-6.1 Terra)",
+      (sig_fails[:3], on_stderr(sig_fails[3])), (("OSError", None, 1), True))
+# #5753 A13 of GPT-6.1 Terra: once review_full removed the copy, an interruption as the run is written never removes
+# another folder that took its name
+removed = []
+def remove_noted(dest):
+    removed.append(dest)
+    return real_remove_copy(dest)
+def taken():
+    """Another folder takes the name of the copy review_full removed, as the run begins to be written."""
+    os.mkdir(removed[0])
+    open(os.path.join(removed[0], "theirs"), "w").write("not this run's")
+review.remove_copy = remove_noted
+try: cli_taken_after = cli_signalled(signal.SIGINT, before=taken)
+finally: review.remove_copy = real_remove_copy
+check("main never removes a folder that took the name of the copy review_full removed, when an interruption comes as the"
+      " run is written (#5753 A13 of GPT-6.1 Terra)",
+      (cli_taken_after[:3], on_stderr(cli_taken_after[3]), len(removed),
+       sorted(os.listdir(removed[0])) if removed and os.path.isdir(removed[0]) else None),
+      (("KeyboardInterrupt", None, 1), True, 1, ["theirs"]))
+signal.signal(signal.SIGINT, real_int)
+# #5753 A13 and #5755 of GPT-6.1 Terra: a copy whose removal failed in review_full after the run's point of check is
+# removed by main while review_full names it as copy, and only named when it names it only as maybe_copy
+real_rmdir = os.rmdir
+def main_after_failed_removal(how):
+    """main with review_full's removal of the copy failing: as it empties it, without removing anything, and then main's
+    own removal working ("again") or failing too ("twice"); or, "taken", interrupted right after the folder itself was
+    removed, when another folder took its name: what main raised, the run written, what stderr says and the entries
+    of the work folder's folders."""
+    calls, told = [], io.StringIO()
+    def remove(dest):
+        calls.append(dest)
+        if len(calls) == 1: raise OSError("the copy could not be removed")   # review_full's own removal, refused
+        if how == "twice": raise OSError("still not removed")
+        return real_remove_copy(dest)   # main's own removal
+    def rmdir_taken(path, *args, **kwargs):
+        if not os.path.basename(str(path)).startswith("api-review-"): return real_rmdir(path, *args, **kwargs)
+        calls.append(path)
+        # the other folder is made before the copy's is removed, so the system never gives it the copy's inode again
+        # (once it is gone, it may: issue #5756), and then put at its name
+        other = path + "-other"
+        os.mkdir(other)
+        open(os.path.join(other, "theirs"), "w").write("not this run's")
+        real_rmdir(path, *args, **kwargs)
+        os.rename(other, path)
+        raise KeyboardInterrupt()
+    if how == "taken": os.rmdir = rmdir_taken
+    else: review.remove_copy = remove
+    try:
+        with contextlib.redirect_stderr(told): got = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+    finally: review.remove_copy, os.rmdir = real_remove_copy, real_rmdir
+    left = [os.path.join(cli_main.work, n) for n in os.listdir(cli_main.work)]
+    inside = [sorted(os.listdir(f)) for f in left]
+    said = told.getvalue().replace(repr(calls[0]) if calls else "\0", "<copy>")
+    for folder in left: real_remove_copy(folder)
+    return got, written(), said, inside
+check("main removes a copies' folder whose removal failed in review_full after the run's point of check, which review_full"
+      " still names as copy, and then returns as the run counts, with nothing said; when its own removal fails too, it"
+      " says so once and raises review_full's error; when the folder itself was removed and another took its name as an"
+      " interruption came, main never touches the other folder, whose device and inode are not the copy's, says the"
+      " copies were not removed, with why, and raises the interruption; the run is written in each (#5753 A13 and #5755"
+      " of GPT-6.1 Terra; #5760)",
+      [main_after_failed_removal(how) for how in ("again", "twice", "taken")],
+      [(0, ("READY", 2), "", []),
+       ("OSError", ("READY", 2), "the copies were not removed: OSError: still not removed\n", [["base", "head"]]),
+       ("KeyboardInterrupt", ("READY", 2),
+        "the copies were not removed: FileExistsError: <copy> is not the copies' folder this run made, which is no"
+        " longer there by that name\n", [["theirs"]])])
+# #5762 A3 of GPT-6.1 Terra and Gemini 4 Neon: an interruption as main finishes the copy is never taken for a failure
+# nor lost: main raises it, after it says so, and names the folder state names only as maybe_copy all the same
+real_remove_left = review.remove_left
+def main_finish_interrupted(when):
+    """main whose own removal of the copy review_full left (its removal failed) is interrupted: before it removes
+    anything ("before"), or once it removed it and took it out of state ("after"); with "maybe", review_full also names
+    another folder, which may not be this run's, as maybe_copy: what main returned or raised, the run written, what
+    stderr says and the entries of the work folder."""
+    calls, told = [], io.StringIO()
+    def remove(dest):
+        calls.append(dest)
+        if len(calls) == 1: raise OSError("the copy could not be removed")   # review_full's own removal, refused
+        return real_remove_copy(dest)
+    def full_maybe(*args, state, **kwargs):
+        got = real_review_full(*args, state=state, **kwargs)
+        state["maybe_copy"] = os.path.join(args[11], "api-review-" + "99" * 16)
+        os.mkdir(state["maybe_copy"])
+        return got
+    def finish_interrupted(state):
+        if when != "before": real_remove_left(state)
+        raise KeyboardInterrupt()
+    review.remove_copy, review.remove_left = remove, finish_interrupted
+    if when == "maybe": review.review_full = full_maybe
+    try:
+        with contextlib.redirect_stderr(told): got = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)])
+    finally: review.remove_copy, review.remove_left, review.review_full = real_remove_copy, real_remove_left, real_review_full
+    said = told.getvalue().replace(repr(os.path.join(cli_main.work, "api-review-" + "99" * 16)), "<maybe>")
+    entries = len(os.listdir(cli_main.work))
+    for name in os.listdir(cli_main.work): real_remove_copy(os.path.join(cli_main.work, name))
+    return got, written(), said, entries
+INTERRUPTED_LINE = "the copies' removal was interrupted, so they may be left: KeyboardInterrupt: \n"
+check("an interruption as main finishes the copy review_full could not remove is raised, never swallowed nor taken for"
+      " review_full's error, with the run written and stderr saying it came; a folder named only as maybe_copy is still"
+      " named (#5762 A3 of GPT-6.1 Terra and Gemini 4 Neon)",
+      [main_finish_interrupted(when) for when in ("before", "after", "maybe")],
+      [("KeyboardInterrupt", ("READY", 2), INTERRUPTED_LINE, 1), ("KeyboardInterrupt", ("READY", 2), INTERRUPTED_LINE, 0),
+       ("KeyboardInterrupt", ("READY", 2), INTERRUPTED_LINE + "a folder for the copies may be left, not removed since it"
+        " may not be this run's: <maybe>\n", 1)])
+# #5753 A2 of Gemini 4 Neon: --work is checked before anything is sent
+cli_no_work = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], ["--work", os.path.join(TMP, "cli-no-work")])
+check("main refuses a --work that does not exist, with nothing sent to the API and nothing written (#5753 A2 of Gemini 4"
+      " Neon)", (cli_no_work, len(cli_main.got), cli_main.out), ("RequestError", 0, ""))
+# #5760 of GPT-6.1 Terra: a --work that this process cannot list is refused, with os.listdir's own error, before anything
+# is sent
+def listdir_no_work(path=".", *args, **kwargs):
+    """os.listdir refusing to list the work folder cli_main makes, as for a folder its owner can write in but not read."""
+    if os.path.basename(str(path)).startswith("tmp") and os.path.dirname(str(path)) == TMP:
+        raise PermissionError(errno.EACCES, "Permission denied", path)
+    return real_listdir(path, *args, **kwargs)
+os.listdir = listdir_no_work
+try: cli_unlisted = cli_main([cli_reply(FULL_DONE)])
+finally: os.listdir = real_listdir
+check("main refuses a --work this process cannot list, with os.listdir's own error, before anything is sent (#5760 of"
+      " GPT-6.1 Terra)", (cli_unlisted, len(cli_main.got), cli_main.out), ("PermissionError", 0, ""))
+# #5753 A3 of Gemini 4 Neon: the copy is removed even when the run an interruption took out of review_full after its
+# point of check cannot be written
+review.review_full = full_then_interrupted
+told_fails = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_fails): cli_write_fails = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], stdout=Stdout(fails=True))
+finally: review.review_full = real_review_full
+check("main removes the copy an interruption left after the run's point of check even when the run cannot be written,"
+      " gives the run on stderr and raises that error (#5753 A3 of Gemini 4 Neon)",
+      (cli_write_fails, sorted(os.listdir(cli_main.work)), on_stderr(told_fails.getvalue())), ("OSError", [], True))
+# #5753 A4 of Gemini 4 Neon: a folder state names as copy and as maybe_copy is this run's, so only its removal is told
+def full_left_both(*args, state, **kwargs):
+    """review_full interrupted between naming the copies' folder as copy and forgetting it as maybe_copy."""
+    state["maybe_copy"] = state["copy"] = os.path.join(args[11], "api-review-" + "ab" * 16)
+    os.mkdir(state["copy"], 0o700)
+    state["copy_id"] = review.copy_id(state["copy"])
+    raise KeyboardInterrupt()
+def remove_refused(dest): raise OSError("the copy could not be removed")   # the copy stays, as when removing fails
+review.review_full, review.remove_copy = full_left_both, remove_refused
+told_both = io.StringIO()
+try:
+    with contextlib.redirect_stderr(told_both): cli_both = cli_main([])
+finally: review.review_full, review.remove_copy = real_review_full, real_remove_copy
+both = os.path.join(cli_main.work, "api-review-" + "ab" * 16)
+check("main tells only that the copies were not removed when state names the folder as copy and as maybe_copy, never"
+      " that it may not be this run's (#5753 A4 of Gemini 4 Neon)",
+      (cli_both, told_both.getvalue()), ("KeyboardInterrupt", "the copies were not removed: OSError: the copy could not be removed\n"))
+check("the copy main could not remove is still there for whoever runs the command to look at", os.path.isdir(both), True)
+if os.path.isdir(both): os.rmdir(both)
+quiet = io.StringIO()
+with contextlib.redirect_stderr(quiet):
+    cli_effort = cli_main([cli_reply(FULL_DONE)], ("--effort", "low")); effort_sent, effort_out = len(cli_main.got), cli_main.out
+    cli_twice = cli_main([cli_reply(FULL_DONE)], ("--provider", '{"order": ["openai/flex", "openai"], "order": ["x"], "allow_fallbacks": false}'))
+    twice_sent, twice_out = len(cli_main.got), cli_main.out
+    cli_nan = cli_main([cli_reply(FULL_DONE)], ("--provider", '{"order": ["openai/flex", "openai"], "allow_fallbacks": false, "n": NaN}'))
+    nan_sent, nan_out = len(cli_main.got), cli_main.out
+check("main stops before anything is sent to the API, with nothing written, when review_full refuses an argument, and"
+      " reads --provider with each name once and no NaN (#5734 A1 and A8)",
+      (cli_effort, effort_sent, effort_out, cli_twice, twice_sent, twice_out, cli_nan, nan_sent, nan_out),
+      ("RequestError", 0, "", "SystemExit", 0, "", "SystemExit", 0, ""))
+check("--provider is read with each name once and no NaN or Infinity",
+      [_raised(review.provider_json, t) for t in ('{"a": 1, "a": 2}', '{"a": {"b": 1, "b": 1}}', '[Infinity]', '{"a": -Infinity}', '{"a": [1]}')],
+      ["ValueError"] * 4 + ["returned"])
+RUN_TEXT = review.run_json({"cost": float("inf"), "cost_exact": float("-inf"), "over_bound": [{"cost": review.Inexact("0.900000000000000000001")}],
+                            "pair": (review.Inexact("1e400"), 2), "share": fractions.Fraction(1, 3), "name": "ação"}, ["a", "b ç"])
+check("run_json writes the run as JSON that JSON reads, in ASCII: a number that is not finite and a cost no float holds"
+      " exactly as their text, at any depth (#5734 A9), and a character past ASCII as its escape",
+      (run_of(RUN_TEXT), RUN_TEXT.isascii()),
+      ({"record": {"cost": "inf", "cost_exact": "-inf", "over_bound": [{"cost": "0.900000000000000000001"}], "pair": ["1e400", 2],
+                   "share": "1/3", "name": "ação"}, "comments": ["a", "b ç"]}, True))
+check("run_json takes only a list of texts as the comments",
+      [_raised(review.run_json, {}, c) for c in (("a",), ["a", 1], "a", ["a"], [])], ["RequestError"] * 3 + ["returned"] * 2)
 class NeverEncoded(str):
     """A name whose encoding is a failure of the test: need_plain checks its size first (#5734 A14)."""
     def encode(self, *args, **kwargs): raise AssertionError("encoded")

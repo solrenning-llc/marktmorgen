@@ -7848,9 +7848,11 @@ def cli_main(replies, argv=(), stdout=None):
     cli_main.work = work
     out = io.StringIO() if stdout is None else stdout
     try:
-        with contextlib.redirect_stdout(out): return review.main(line, api_url=api_url, listing_url=listing_url + "{}/endpoints", proxies={})
+        with contextlib.redirect_stdout(out):
+            return (cli_main.entry or review.main)(line, api_url=api_url, listing_url=listing_url + "{}/endpoints", proxies={})
     except BaseException as e: return type(e).__name__
     finally: cli_main.out = out.getvalue()
+cli_main.entry = None   # what cli_main runs in place of review.main, when set
 def run_of(text):
     """The run in text, read as JSON with each name once and no NaN or Infinity, or None when text is not that."""
     try: return json.loads(text, object_pairs_hook=review.unique_names, parse_constant=review.not_json)
@@ -8782,10 +8784,12 @@ class InterruptedUnpacking:
     def __iter__(self): raise KeyboardInterrupt()
 class Stdout(io.StringIO):
     """stdout that counts the writes main makes to it and runs before() as each begins; when it fails, it writes the
-    first half of the text and raises OSError, as a disk that filled would."""
-    def __init__(self, before=None, fails=False):
+    first half of the text and raises OSError, as a disk that filled would; with flushed, flushing it raises that."""
+    def __init__(self, before=None, fails=False, flushed=None):
         super().__init__()
-        self.writes, self.before, self.fails = 0, before, fails
+        self.writes, self.before, self.fails, self.flushed = 0, before, fails, flushed
+    def flush(self):
+        if self.flushed is not None: raise self.flushed
     def write(self, text):
         self.writes += 1
         if self.before: self.before()
@@ -8818,7 +8822,7 @@ try: sig_int, sig_term = cli_signalled(signal.SIGINT), cli_signalled(signal.SIGT
 finally: signal.signal(signal.SIGTERM, real_term)
 sig_before, sig_fails = cli_signalled(after_full=True), cli_signalled(fails=True)
 sig_escaped = cli_signalled(signal.SIGINT, full=full_then_interrupted)
-STDERR_LINE = "the run's JSON was not all written to stdout; it follows whole\n"
+STDERR_LINE = "the run's JSON may not have been written whole to stdout; it follows whole\n"
 def on_stderr(told):
     """Whether told, what main wrote to stderr, is the line that says the run follows and then the run's JSON, whole,
     with its record and its comments."""
@@ -8838,6 +8842,46 @@ check("main writes the run an interruption came to after review_full gave it and
 check("main never writes a run a second time once it began to be written: when stdout fails halfway, what it took is not"
       " JSON, the run goes whole to stderr, and the error is raised (#5753 A8 of GPT-6.1 Terra)",
       (sig_fails[:3], on_stderr(sig_fails[3])), (("OSError", None, 1), True))
+# #5763 of GPT-6.1 Terra: an interruption as stdout is flushed, once it took the run whole, leaves the same text in both,
+# and stderr never says stdout did not take it
+told_flushed = io.StringIO()
+with contextlib.redirect_stderr(told_flushed):
+    cli_flushed = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], stdout=Stdout(flushed=KeyboardInterrupt()))
+check("an interruption as main flushes stdout, which took the run whole, is raised, with the same run on stdout and on"
+      " stderr, and stderr says only that stdout may not have taken it whole (#5763 of GPT-6.1 Terra)",
+      (cli_flushed, run_of(cli_main.out) == cli_got, on_stderr(told_flushed.getvalue()),
+       told_flushed.getvalue()[len(STDERR_LINE):] == cli_main.out), ("KeyboardInterrupt", True, True, True))
+# #5763 MÉDIO of GPT-6.1 Terra: cli, as the process runs the command line, gives SIGTERM a handler that raises
+# Terminated while main runs, so a SIGTERM stops the run as a Ctrl+C does instead of ending the process without it;
+# the handler it found is put back. Here SIGTERM's handler, before cli, only notes the signal, so a cli that gave none
+# would let the run end as if no signal came, never end this process
+sigterm_noted = []
+def note_sigterm(signum, frame): sigterm_noted.append(signum)
+outer_term = signal.signal(signal.SIGTERM, note_sigterm)
+real_main = review.main
+def main_terminated(argv, **kwargs):
+    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+    return 0
+review.main = main_terminated
+try:
+    cli_term = _raised(lambda argv: review.cli(argv), ["full"])   # read as it runs, so a review.py without cli fails here
+    cli_term_after = signal.getsignal(signal.SIGTERM) is note_sigterm
+finally: review.main = real_main
+def cli_entry(argv, **kwargs): return review.cli(argv, **kwargs)
+def term_on_write():
+    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+told_term = io.StringIO()
+cli_main.entry = cli_entry
+try:
+    with contextlib.redirect_stderr(told_term):
+        cli_term_run = cli_main([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], stdout=Stdout(term_on_write))
+finally: cli_main.entry = None
+signal.signal(signal.SIGTERM, outer_term)
+check("cli gives SIGTERM a handler that raises Terminated while main runs and puts back the one it found; a SIGTERM as"
+      " the run is written under cli stops the writing and gives the run whole on stderr, as a Ctrl+C does (#5763 MÉDIO"
+      " of GPT-6.1 Terra)",
+      (cli_term, cli_term_after, sigterm_noted, cli_term_run, on_stderr(told_term.getvalue()), run_of(cli_main.out)),
+      ("Terminated", True, [], "Terminated", True, None))
 # #5753 A13 of GPT-6.1 Terra: once review_full removed the copy, an interruption as the run is written never removes
 # another folder that took its name
 removed = []

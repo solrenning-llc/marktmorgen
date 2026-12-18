@@ -4960,12 +4960,15 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     publishes nothing (#5762: a folder of files written whole whatever stops them was the source of every finding of
     #5734, #5753 and #5762, so the command line leaves where the run is kept to its caller). review_full checks every
     argument before anything is sent: a --work that does not exist, or that this process cannot list, is refused then.
-    The run's JSON is made before anything is written and then written once: when stdout cannot take it whole, whatever
-    stopped it (an error, or an interruption as it is written), the same text goes whole to stderr, after a line that
-    says so, and the error is raised again (#5753 A8 of GPT-6.1 Terra), so a run that cost money is not lost while one
-    of the two takes it. No signal's handler is changed (#5760): a signal handler can raise between any two steps of
-    Python code, so a second interruption, as the text goes to stderr, can leave the run only in what stdout took, which
-    is never JSON when it is cut (run_json). When review_full raises before the run's point of check, nothing was sent:
+    The run's JSON is made before anything is written and then written to stdout once: when writing or flushing it
+    raises, whatever stopped it (an error, or an interruption as it is written), the same text goes whole to stderr,
+    after a line that says stdout may not have taken it whole, and the error is raised again (#5753 A8 of GPT-6.1
+    Terra), so a run that cost money is not lost while one of the two takes it; when stdout had taken it whole (an
+    interruption as it was flushed), the two hold the same text, which whoever reads them sees is one run (#5763 of
+    GPT-6.1 Terra). main changes no signal's handler (#5760): a signal handler can raise between any two steps of Python
+    code, so a second interruption, as the text goes to stderr, can leave the run only in what stdout took, which is
+    never JSON when it is cut (run_json); a SIGTERM raises only when the process runs main through cli.
+    When review_full raises before the run's point of check, nothing was sent:
     the copies' folder that state still names as copy is finished (remove_left: removed while it is the folder of
     copy_id, or taken out of state when a listing shows it gone; #5735 A8), while a folder state names only as
     maybe_copy, which may not be this run's, is never removed, only named on stderr (#5753 A4). When an interruption
@@ -5031,7 +5034,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         except BaseException:
             # the run cost money: when stdout cannot take it whole, it goes whole to stderr, so it is never lost while
             # stderr takes it (#5753 A8 of GPT-6.1 Terra)
-            sys.stderr.write("the run's JSON was not all written to stdout; it follows whole\n" + text)
+            sys.stderr.write("the run's JSON may not have been written whole to stdout; it follows whole\n" + text)
             raise
     try:
         record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model, args.provider,
@@ -5060,7 +5063,26 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     return 0 if not record["not_counted"] else 1
 
 
+class Terminated(BaseException):
+    """What a SIGTERM raises while cli runs main, as a Ctrl+C raises KeyboardInterrupt."""
+
+
+def terminated(signum, frame):
+    raise Terminated()
+
+
+def cli(argv, **kwargs):
+    """The command line as its process runs it: main, with SIGTERM given a handler that raises Terminated, as Python's
+    own SIGINT handler raises KeyboardInterrupt, so a SIGTERM that comes once a call cost money stops the run as a
+    Ctrl+C does, with the run written and the copy finished (main), and never ends the process with neither (#5763
+    MÉDIO of GPT-6.1 Terra). The handler it found is put back when main ends. A SIGTERM before the handler is given
+    ends the process before anything is sent. No other handler is changed, and none defers a signal (#5760)."""
+    old = signal.signal(signal.SIGTERM, terminated)
+    try: return main(argv, **kwargs)
+    finally: signal.signal(signal.SIGTERM, old)
+
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)
 elif __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(cli(sys.argv[1:]))

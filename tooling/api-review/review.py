@@ -28,8 +28,9 @@ error_result gives the result of a run an error ended, from what run_turns kept 
 reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
 comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
 reply. review_full makes one complete review, only reading the code, from the commits to the record and the comments,
-and publishes nothing, and recorded gives them for a run an interruption left in state. The command line comes in the
-next PR, in this same file. README.md lists what these parts guarantee and what they do not.
+and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
+command line ("full"), which writes the run's record and comments to files (write_run) and publishes nothing. README.md
+lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -4772,13 +4773,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     need_plain("by", by)
     # named from the root and without "..", as make_trees asks of the copies' folder, so it is refused before the listing
     # is read and state's copy names the same folder wherever the caller is when it reads it (#5740 of Gemini 4 Neon)
-    need(type(work) is str and os.path.isabs(work) and ".." not in work.split(os.sep) and os.path.isdir(work),
-         "work is an existing folder, named from the root and without '..'")
-    # a folder this process can list, as remove_named needs to read that the copies' folder is gone, so a folder that
-    # can be written but not listed is refused before anything is sent, not found out once the run cost (#5760 of
-    # GPT-6.1 Terra): os.listdir's own error is raised as it is, never taken for another, so neither the system's
-    # reason nor an error a signal handler raised in it is lost (#5760 N2 of GPT-6.1 Terra)
-    os.listdir(work)
+    need_work(work)
     need(type(state) is dict and not state, "state is an empty dict")
     template = held_text(docs, FULL_REQUEST_DOC)
     notice = limit_notice(held_text(docs, NOTICES_DOC), False)
@@ -4926,5 +4921,226 @@ def recorded(state):
     return record, record_comments(record, result["answer"], state["who"], state["by"], FULL_REQUEST_DOC)
 
 
+def record_json(record):
+    """The record as JSON text that JSON reads: a cost said as a number no float holds exactly (Inexact) is written as its
+    text, as record_comments writes it, and a number that is not finite (a cost that overflowed a float), which JSON
+    does not have, as its text too ("inf"), never as Infinity (#5734 A9 of Gemini 4 Neon)."""
+    def value(v):
+        if isinstance(v, Inexact): return v.text
+        if isinstance(v, float) and not math.isfinite(v): return str(v)
+        if isinstance(v, dict): return {k: value(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)): return [value(x) for x in v]
+        return v
+    return json.dumps(value(record), ensure_ascii=False, indent=1, allow_nan=False, default=str)
+
+
+def need_work(work):
+    """work, the folder for the copies, is an existing folder named from the root and without "..", as make_trees asks of
+    the copies' folder: review_full checks it before the listing is read, and main before it makes --out, so --out can
+    never be made as the work folder itself (#5753 A2 of Gemini 4 Neon)."""
+    need(type(work) is str and os.path.isabs(work) and ".." not in work.split(os.sep) and os.path.isdir(work),
+         "work is an existing folder, named from the root and without '..'")
+    # a folder this process can list, as remove_named needs to read that the copies' folder is gone, so a folder that
+    # can be written but not listed is refused before anything is sent, not found out once the run cost (#5760 of
+    # GPT-6.1 Terra): os.listdir's own error is raised as it is, never taken for another, so neither the system's
+    # reason nor an error a signal handler raised in it is lost (#5760 N2 of GPT-6.1 Terra)
+    os.listdir(work)
+
+
+OWN_FILE = 0o600   # the mode of each file write_run writes: read and written by its owner, whatever the umask
+
+
+def write_run(out, record, comments):
+    """The files of one run in out, the empty folder main made for it before anything was sent (so no file of another
+    run is ever taken for this one's, and a folder that cannot be made stops the run before it costs anything): the
+    record (record_json) in record.json, and each comment as it is to be published, in order, as comment-01.md,
+    comment-02.md, ..., with as many digits as the last number needs, so the names sorted are the order (#5734 A4). Each
+    file is made new (never one that exists) and given OWN_FILE, so a umask that takes its owner's rights away never
+    leaves a file its owner cannot read (#5753 A1 of Gemini 4 Neon). Each is written whole under its name with ".part"
+    after it, a file this call makes new (O_EXCL: one that exists, which may be another's, is never written or
+    removed), and only then, once all are written, given its name by a hard link, which never takes the place of a
+    file that exists, and its ".part" name removed (#5753 A14: N4 of GPT-6.1 Terra). A write that fails (a full disk, a
+    limit on a file's size) never leaves a cut file under a run's name (#5753 A8 of GPT-6.1 Terra): only the file being
+    written when it failed is removed, and only while its name is still the file this call made (the same device and
+    inode); the files already written whole stay, under ".part" or under their name, so a run that cost money keeps
+    every file written whole (#5753 A15: N5 of GPT-6.1 Terra). Each file is kept open until all have their names, so
+    its inode, which names it, is never freed and taken by another. A name that another process of the same user
+    takes between a comparison and the step after it, in out, which only its owner can write to, is not guarded
+    against beyond that."""
+    need(os.path.isdir(out) and not os.listdir(out), "out is the empty folder made for this run")
+    width = max(2, len(str(len(comments))))
+    files = [("record.json", record_json(record))] + [(f"comment-{i:0{width}}.md", t) for i, t in enumerate(comments, 1)]
+    made, opened = [], []
+    try:
+        for name, text in files:
+            part = os.path.join(out, name + ".part")
+            f = os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, OWN_FILE), "w", encoding="utf-8")
+            # kept open until the end, so its inode is never freed and so never taken by another file: its device and
+            # inode name it for as long as they are compared (#5753 A14)
+            opened.append(f)
+            st = os.fstat(f.fileno())
+            ident = (st.st_dev, st.st_ino)
+            try:
+                os.fchmod(f.fileno(), OWN_FILE)   # the umask may have taken rights from the mode os.open gave
+                f.write(text)
+                f.flush()
+            except BaseException:
+                remove_own(part, ident)
+                raise
+            made.append((part, os.path.join(out, name), ident))
+        for part, final, ident in made:
+            need(same_file(part, ident), f"{os.path.basename(part)} is still the file written for this run")
+            os.link(part, final)   # FileExistsError when the name is taken: a file that exists is never replaced
+            remove_own(part, ident)
+    finally:
+        for f in opened:
+            # each file written whole was flushed; closing the one that failed tries its write again, and that error,
+            # already raised, is not raised a second time
+            try: f.close()
+            except OSError: pass
+
+
+MIN_FREE_BYTES = 64 * 1024 * 1024   # the free space main asks for where --out is made, before anything is sent
+
+
+def need_writable(out):
+    """Refuses, before anything is sent, a run whose files could not be written whole: when a limit on a file's size
+    (RLIMIT_FSIZE) is set, which would cut them and stderr alike, or when the file system where out is to be made has
+    less than MIN_FREE_BYTES free for this user (#5753 A8 of GPT-6.1 Terra). A disk that fills during the run is not
+    guarded against by this: then the files written whole stay and the run goes to stderr (write_run, main)."""
+    need(resource.getrlimit(resource.RLIMIT_FSIZE)[0] == resource.RLIM_INFINITY,
+         "no limit on a file's size is set (RLIMIT_FSIZE), so the run's files can be written whole")
+    st = os.statvfs(os.path.dirname(os.path.abspath(out)))
+    need(st.f_bavail * st.f_frsize >= MIN_FREE_BYTES,
+         f"the file system where out is made has at least {MIN_FREE_BYTES} bytes free, so the run's files can be written")
+
+
+def same_file(path, ident):
+    """Whether path names, without following a link, the file whose device and inode are ident."""
+    try: st = os.lstat(path)
+    except FileNotFoundError: return False
+    return (st.st_dev, st.st_ino) == ident
+
+
+def remove_own(path, ident):
+    """Removes path only while it names the file whose device and inode are ident, the one this run made; a path that
+    names another file, or none, is left as it is (#5753 A14: N4 of GPT-6.1 Terra)."""
+    if ident is not None and same_file(path, ident): os.remove(path)
+
+
+def provider_json(text):
+    """--provider as JSON, each name given once at any depth and with no NaN or Infinity (#5734 A8 of Gemini 4 Neon)."""
+    return json.loads(text, object_pairs_hook=unique_names, parse_constant=not_json)
+
+
+def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
+    """The command line: "full", one complete review by API (review_full), with its files written to --out (write_run).
+    It publishes nothing. --work is checked first (need_work), so a --work that does not exist is refused and an --out
+    that is the work folder already exists (#5753 A2), and then that the run's files can be written whole
+    (need_writable: no limit on a file's size, and room where --out is made; #5753 A8). --out is then made before
+    anything is sent, so a folder that exists, or cannot be made, stops the run before it costs anything (#5734 A1), and
+    it is made its owner's only (0o700) whatever the umask, so the run's files can always be written to it (#5753 A1);
+    when review_full raises before the run's point of check, the folder, still empty, is removed, and the copies' folder
+    that state still names as copy is finished (remove_left: removed while it is the folder of copy_id, or taken out of
+    state when a listing shows it gone; #5735 A8), while a folder state names only as maybe_copy, which may not be this
+    run's, is never removed, only named on stderr (#5753 A4); when an interruption leaves review_full after the run's
+    point of check, the run's files are written from what it kept (recorded), the copy is finished the same way, even
+    when writing the files fails (#5753 A3), and the interruption is raised again (#5735 A1). An interruption that comes
+    after review_full gave the run and before its files began to be written writes them all the same (#5753 of GPT-6.1
+    Terra); when they cannot all be written, whatever stopped them (an error, or an interruption while they are
+    written), those written whole stay and its record and comments go whole to stderr before the error is raised (#5753
+    A8 of GPT-6.1 Terra), and they are never written a second time. No signal's handler is changed (#5760): a signal
+    handler can raise between any two steps of Python code, so a second interruption, while the files are written and
+    then while the record goes to stderr, can leave the run only in the files written whole; a file is never under a
+    run's name before it is written whole (write_run). main finishes the copy only while state names it as copy, which
+    review_full stops doing once it removed it: one it still names after the run's point of check (its removal failed or
+    was interrupted) is finished by main by remove_left, also when the run ended without an interruption, which never
+    removes another folder that took its name, with a failure told once (#5755 of GPT-6.1 Terra; #5753 A13 and #5759); a
+    folder state names only as maybe_copy, there or after the run's point of check, is only named on stderr.
+    The reviewer is named by the model and its price listing (reviewer_name). --provider is read as JSON with each name
+    once and no NaN or Infinity. Returns 0 when the run counts as far as the run shows (its record's not_counted is
+    empty), 1 when it does not; after the files are written, it raises again an interruption that ended the run, or one
+    that came as review_full removed the copy, or else, when the copy is still left, the error of its removal by
+    review_full (#5734 A2)."""
+    import argparse
+    parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    full = sub.add_parser("full", help="one complete review, only reading the code, from the commits to the comments")
+    for name, kind, what in (("--repo", str, "the repository"), ("--pr", int, "the PR's number"),
+                             ("--head", str, "the head, a full ID"), ("--base", str, "the base, a full ID"),
+                             ("--model", str, "the model, as OpenRouter names it"),
+                             ("--provider", provider_json, "the providers, as JSON: order, allow_fallbacks false"),
+                             ("--effort", str, "the reasoning effort"), ("--max-tokens", int, "each call's max_tokens"),
+                             ("--budget", float, "the run's cost cap, in dollars"), ("--max-turns", int, "the run's turn cap"),
+                             ("--by", str, "who publishes"),
+                             ("--work", str, "an existing folder for the copies"), ("--out", str, "a new folder for the run's files")):
+        full.add_argument(name, type=kind, required=True, help=what)
+    args = parser.parse_args(argv)
+    need_work(args.work)   # before --out is made, so --out is never made as the work folder (#5753 A2 of Gemini 4 Neon)
+    need_writable(args.out)
+    os.mkdir(args.out)
+    try: os.chmod(args.out, 0o700)   # its owner's whatever the umask, as review_full makes its copies (#5753 A1)
+    except BaseException:
+        os.rmdir(args.out)
+        raise
+    state, began = {}, []   # began: the run's files began to be written, so they are never written twice
+    def name_maybe():
+        # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever runs
+        # the command to look at; one state also names as copy is this run's, removed by whoever has it (#5753 A4 of
+        # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753 A13)
+        if "copy" not in state and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
+            sys.stderr.write(f"a folder for the copies may be left, not removed since it may not be this run's: {state['maybe_copy']!r}\n")
+    def finish_copy():
+        # the copy review_full still names as copy, when its own removal failed or was interrupted (#5755 of GPT-6.1
+        # Terra), is finished by remove_left: removed while it is the folder of copy_id, or taken out of state when a
+        # listing shows it gone, never another folder that took its name (#5753 A13; #5760); a failure is told once
+        if "copy" not in state: return
+        try: remove_left(state)
+        except BaseException as e: sys.stderr.write(f"the copies were not removed: {type(e).__name__}: {str(e)[:500]}\n")
+    def write(record, comments):
+        try:
+            began.append(True)   # inside the try, so an interruption once it is set still sends the run to stderr
+            write_run(args.out, record, comments)
+        except BaseException:
+            # the run cost money: when its files cannot be written, its record and comments go whole to stderr, so it
+            # is never lost (#5753 A8 of GPT-6.1 Terra)
+            sys.stderr.write("the run's files were not all written (those written whole stay in --out); its record and"
+                             " comments follow\n"
+                             + "\n".join([record_json(record)] + comments) + "\n")
+            raise
+    try:
+        record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model, args.provider,
+                                                    args.effort, args.max_tokens, args.budget, args.max_turns, args.by,
+                                                    args.work, api_url=api_url, listing_url=listing_url, proxies=proxies,
+                                                    state=state)
+        write(record, comments)
+    except BaseException:
+        if "run" not in state.get("kept", {}):
+            # before the run's point of check nothing was sent: the copies' folder, if an interruption left it there
+            # (state names it from before it is made; #5735 A8), is removed, and so is the folder of the files
+            finish_copy()
+            name_maybe()
+            os.rmdir(args.out)
+            raise
+        # an interruption left review_full after the run's point of check, before it gave the run (#5735 A1), or came
+        # after it gave it and before its files began to be written (#5753 of GPT-6.1 Terra): its files are written all
+        # the same, from what review_full kept (recorded, which is what it gives), unless they began to be written; the
+        # copy is removed if it is still there, even when writing them fails (#5753 A3 of Gemini 4 Neon), and the
+        # interruption, or the error, is raised again
+        try:
+            if not began: write(*recorded(state))
+        finally:
+            finish_copy()
+            name_maybe()
+        raise
+    finish_copy()
+    name_maybe()
+    if error is not None and not isinstance(error, Exception): raise error
+    if left is not None and (not isinstance(left, Exception) or "copy" in state): raise left
+    return 0 if not record["not_counted"] else 1
+
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)
+elif __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

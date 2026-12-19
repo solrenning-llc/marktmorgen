@@ -4265,13 +4265,14 @@ check("said_counts keeps USAGES_MOST different usages and marks the reply when o
 WHOLE_HUGE = {"input": 10 ** 308, "cached": 10 ** 308, "written": 10 ** 308, "output": 10 ** 308, "reasoning": 10 ** 308}   # prices as whole numbers past a float (#5723 N28)
 CHEAP = {"input": 3e-7, "cached": 2e-7, "written": 1e-7, "output": 5e-6, "reasoning": 4e-6, "request": 1e-4}
 check("an earlier usage's least floor prices each part whose split it gives at its own price, and each part it leaves"
-      " open, or whose counts contradict one another, at the cheapest price that part could have been billed at; a count"
+      " open at the cheapest price that part could have been billed at; counts that contradict one another (cached and"
+      " written tokens past the input total, reasoning tokens past the output total) give None (#5769); a count"
       " it does not say adds nothing; a count that is not a whole number from 0 to USAGE_COUNT_MOST, in any part, or a floor"
       " past the largest float, even reached through prices given as whole numbers, a request price of 0 too, gives None (#5723, N2 of Gemini 4 Neon and N28 of GPT-6.1 Terra in their conferences; #5726, A2 of GPT-6.1 Terra and A4 of Gemini 4 Neon); all the output said as"
       " reasoning is priced as reasoning",
       got_or_raised(lambda: [review.least_floor((1000, 100, 50, 10, 4), CHEAP) == review.priced_floor(split(1000, 10, 4, cached=100, written=50), CHEAP),
-       round(review.least_floor((1000, None, None, None, None), CHEAP), 12), round(review.least_floor((1000, 900, 200, None, None), CHEAP), 12),
-       round(review.least_floor((None, None, None, 10, None), CHEAP), 12), round(review.least_floor((None, None, None, 10, 20), CHEAP), 12),
+       round(review.least_floor((1000, None, None, None, None), CHEAP), 12), review.least_floor((1000, 900, 200, None, None), CHEAP),
+       round(review.least_floor((None, None, None, 10, None), CHEAP), 12), review.least_floor((None, None, None, 10, 20), CHEAP),
        round(review.least_floor((None, None, None, None, 10), CHEAP), 12), round(review.least_floor((None,) * 5, CHEAP), 12),
        review.least_floor((10 ** 400, None, None, None, None), CHEAP), round(review.least_floor((None, None, None, 10, 10), dict(CHEAP, reasoning=1e-5)), 12),
        review.least_floor((2 ** 53, None, None, None, None), dict(CHEAP, input=1e300, cached=1e300, written=1e300)),
@@ -4284,7 +4285,7 @@ check("an earlier usage's least floor prices each part whose split it gives at i
        [review.least_floor(c, dict(WHOLE_HUGE, request=0)) for c in ((2, None, None, None, None), (2, 1, 1, None, None), (None, None, None, 2, None),
                                                                     (None, None, None, 2, 1), (None, None, None, None, 2), (2, 0, 0, 2, 1))],
        review.least_floor((2, None, None, 3, None), {"input": 2, "cached": 1, "output": 5, "request": 0})]),
-      [True, round(1000 * 1e-7 + 1e-4, 12), round(1000 * 1e-7 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12), round(10 * 4e-6 + 1e-4, 12),
+      [True, round(1000 * 1e-7 + 1e-4, 12), None, round(10 * 4e-6 + 1e-4, 12), None,
        round(10 * 4e-6 + 1e-4, 12), 1e-4, None, round(10 * 1e-5 + 1e-4, 12), None, [None] * 6, round(2 ** 53 * 4e-6 + 1e-4, 2),
        [None] * 5, 17.0, [None] * 6, 17])
 LAST = split(1000, 3, 1, 0.00011)
@@ -4345,6 +4346,23 @@ check("an earlier usage that does not say its input total is priced at every tie
        write_tiered({"prompt_tokens_details": {"cache_write_tokens": 1500}}),
        write_tiered({"prompt_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 1500}})],
       [None, 0.00011, None])
+check("an earlier usage whose cached and written tokens pass its said input total, or whose reasoning tokens pass its"
+      " said output total, makes the reply's cost unknown, never priced or tiered at the smaller count (#5769, the"
+      " PREEXISTENTE of GPT-6.1 Terra and the first of Gemini 4 Neon in #5768)",
+      got_or_raised(lambda: [floor_events({"prompt_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 100000, "cache_write_tokens": 0}},
+                    split(1000, 3, 0, 0.00002, cached=1000), dict(PROBE_PRICE, written=1e-7))[0],
+       write_tiered({"prompt_tokens": 1000, "prompt_tokens_details": {"cache_write_tokens": 10000}}),
+       write_tiered({"prompt_tokens": 0, "prompt_tokens_details": {"cache_write_tokens": 10000}}),
+       write_tiered({"prompt_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 1500}}),
+       write_tiered({"prompt_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 1001}}),
+       write_tiered({"prompt_tokens": 1500, "prompt_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 500}}),
+       review.least_floor((None, None, None, 10, 20), PROBE_PRICE), round(review.least_floor((None, None, None, 20, 20), PROBE_PRICE), 12)]),
+      [None, None, None, None, None, 0.00011, None, 0.00002])
+check("reasoning tokens a usage says without its output total are priced at the reasoning price, not at the cheaper of"
+      " an output and a reasoning token (#5770, the second PREEXISTENTE of Gemini 4 Neon in #5768)",
+      [round(review.least_floor((None, None, None, None, 100), dict(PROBE_PRICE, reasoning=1e-5)), 12),
+       round(review.least_floor((None, None, None, None, 100), dict(PROBE_PRICE, reasoning=1e-7)), 12)],
+      [0.001, 0.00001])
 def part_said(**details):
     """An earlier usage that gives only part of the split of its input: prompt_tokens, when given as prompt, and the
     cached and written counts given."""

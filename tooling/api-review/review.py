@@ -2936,9 +2936,13 @@ def priced_floor(usage, price):
 def least_floor(counts, price):
     """The least a call could have cost by one usage the reply said (counts, as said_counts keeps them), at one set of
     prices (priced_floor's): each part whose split it gives priced at its own price, and each part whose split it leaves
-    open (a count it does not say, or counts that contradict one another) priced at the cheapest price that part could
-    have been billed at: the input tokens at the cheapest of an input, a cached and a written token, the output tokens at
-    the cheaper of an output and a reasoning token. A count it does not say adds nothing of its own, but what the others
+    open (a count it does not say) priced at the cheapest price that part could have been billed at: the input tokens at
+    the cheapest of an input, a cached and a written token, the output tokens at the cheaper of an output and a reasoning
+    token. Reasoning tokens said without an output total are reasoning, at the reasoning price (#5770, the second
+    PREEXISTENTE of Gemini 4 Neon in #5768). Counts that contradict one another (cached and written tokens past the input
+    total said, or reasoning tokens past the output total said) give None: no bill is consistent with them, so the
+    reply's cost is unknown, never priced at the smaller count (#5769, the PREEXISTENTE of GPT-6.1 Terra and the first
+    of Gemini 4 Neon in #5768). A count it does not say adds nothing of its own, but what the others
     say of it does: the cached tokens a usage says are priced as cached and the written ones as written, also when it
     does not say its input total, and when it says the total and only one of the two, the rest of the total at the
     cheaper of the two prices it could still have been billed at, never at the price of the part it says (#5724, a
@@ -2951,23 +2955,25 @@ def least_floor(counts, price):
     and A4 of Gemini 4 Neon: so did a sum left a whole number by a request price of 0, at math.isfinite)."""
     if not all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for n in counts): return None
     prompt, cached, written, out, reasoning = counts
+    if prompt is not None and (cached or 0) + (written or 0) > prompt: return None   # #5769
+    if out is not None and reasoning is not None and reasoning > out: return None
     cheapest_in = min(price["input"], price["cached"], price.get("written", price["input"]))
     cheapest_out = min(price["output"], price.get("reasoning", price["output"]))
     try:
         written_price = price.get("written", price["input"])
         if prompt is None: total = (cached or 0) * price["cached"] + (written or 0) * written_price + 0.0
-        elif cached is not None and written is not None and cached + written <= prompt:
+        elif cached is not None and written is not None:
             total = (prompt - cached - written) * price["input"] + written * written_price + cached * price["cached"]
         # one part said, the other not: the rest is input or the part not said, never the part said (#5724)
-        elif cached is not None and written is None and cached <= prompt:
+        elif cached is not None and written is None:
             total = cached * price["cached"] + (prompt - cached) * min(price["input"], written_price)
-        elif written is not None and cached is None and written <= prompt:
+        elif written is not None and cached is None:
             total = written * written_price + (prompt - written) * min(price["input"], price["cached"])
         else: total = prompt * cheapest_in
-        if out is not None and reasoning is not None and reasoning <= out:
+        if out is not None and reasoning is not None:
             total += (out - reasoning) * price["output"] + reasoning * price.get("reasoning", price["output"])
         elif out is not None: total += out * cheapest_out
-        elif reasoning is not None: total += reasoning * cheapest_out
+        elif reasoning is not None: total += reasoning * price.get("reasoning", price["output"])   # #5770
         total += price.get("request", 0.0)
         return total if math.isfinite(total) else None
     except OverflowError: return None

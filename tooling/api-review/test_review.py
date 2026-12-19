@@ -4336,9 +4336,9 @@ check("an earlier usage is priced at every tier its own input tokens may fall in
       [tiered(split(1500, 3, 1)), tiered(split(3000, 3, 1)), tiered({"completion_tokens": 3})], [0.0011, None, 0.0011])
 WRITE_TIERED = review.ProviderPrices({"P": ((None, dict(PROBE_PRICE, written=1e-9)),
                                              (2000, dict(PROBE_PRICE, written=1e-6)))})
-def write_tiered(first):
+def write_tiered(first, cost=0.00011):
     events = [{"id": "g", "provider": "P", "usage": first, "choices": [{"delta": {"content": "review"}}]},
-              {"id": "g", "usage": split(1000, 3, 1, 0.00011), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
+              {"id": "g", "usage": split(1000, 3, 1, cost), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
     r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n").encode()))
     return review.known_cost(r, WRITE_TIERED)
 check("an earlier usage that does not say its input total is priced at every tier its cached and written tokens put"
@@ -4348,6 +4348,13 @@ check("an earlier usage that does not say its input total is priced at every tie
        write_tiered({"prompt_tokens_details": {"cache_write_tokens": 900}}),
        write_tiered({"prompt_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 1500}})],
       [None, 0.00011, None])
+check("the tiers start also from the least input total a bill holding every part the usages imply could have: 1,500"
+      " written tokens an earlier usage says, held with the last usage's 1,000 uncached ones, put that total at 2,500,"
+      " in the dearer tier, though neither usage alone, nor the most cached and written tokens said, reaches 2,000; a"
+      " cost below that tier's floor is unknown, one at or above it is known (#5775 achado 2 of Gemini 4 Neon)",
+      [write_tiered({"prompt_tokens_details": {"cache_write_tokens": 1500}}),
+       write_tiered({"prompt_tokens_details": {"cache_write_tokens": 1500}}, 0.002)],
+      [None, 0.002])
 check("an earlier usage whose cached and written tokens pass its said input total, or whose reasoning tokens pass its"
       " said output total, makes the reply's cost unknown, never priced or tiered at the smaller count (#5769, the"
       " PREEXISTENTE of GPT-6.1 Terra and the first of Gemini 4 Neon in #5768)",
@@ -4445,6 +4452,25 @@ check("least_input places what the sums still need where it costs least: all as 
                              review.least_input((0, 0, 0, 100, 0, 0), 1, 1, 5), review.least_input((0, 0, 0, 0, 100, 0), 1, 5, 1),
                              review.least_input((0, 0, 0, 0, 0, 100), 5, 2, 3), review.least_input((7, 3, 2, 0, 0, 0), 1, 10, 100)]),
       [100, 200, 175.0, 100, 100, 100, 200, 237])
+HUGE_PLAIN = {"input": 10**308, "cached": 1e-6, "written": 1e-6, "output": 1e-6}
+HUGE_CACHED = {"input": 1e-6, "cached": 10**308, "written": 1e-6, "output": 1e-6}
+check("a price that is a whole number past what the bill needs (JSON gives one) never makes the input's least unknown:"
+      " a candidate that passes the largest float as it adds a float is never the least, so joint_floor is still"
+      " least_floor for one usage, and ten cached tokens at $0.01 said with an earlier usage of ten input tokens keep a cost of $0.10 (#5775 achado 1 of Gemini 4 Neon and the MÍNIMO of GPT-6.1 Terra)",
+      got_or_raised(lambda: [review.joint_floor([(10, None, None, None, None)], HUGE_PLAIN),
+                             review.least_floor((10, None, None, None, None), HUGE_PLAIN),
+                             review.joint_floor([(10, None, 0, None, None)], HUGE_CACHED),
+                             review.least_floor((10, None, 0, None, None), HUGE_CACHED),
+                             review.least_input((0, 0, 0, 0, 0, 10), 10**308, 1e-6, 1e-6),
+                             review.joint_floor([(10, None, None, None, None)], {**HUGE_PLAIN, "cached": 10**308, "written": 10**308}),
+                             review.known_cost(review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in [
+                                 {"id": "g", "usage": {"prompt_tokens": 10}, "choices": [{"delta": {"content": "x"}}]},
+                                 {"id": "g", "usage": {"prompt_tokens": 1, "prompt_tokens_details": {"cached_tokens": 1, "cache_write_tokens": 0},
+                                                       "completion_tokens": 1, "completion_tokens_details": {"reasoning_tokens": 0}, "cost": 0.1},
+                                  "choices": [{"delta": {}, "finish_reason": "stop"}]}]) + "data: [DONE]\n\n").encode())),
+                                 {"input": 10**308, "cached": 0.01, "written": 10**308, "output": 0.0})]),
+      [9.999999999999999e-06, 9.999999999999999e-06, 9.999999999999999e-06, 9.999999999999999e-06, 9.999999999999999e-06,
+       None, 0.1])
 def least_tried(bounds, plain, cached, written, most=12):
     """The least the input of a bill can cost under bounds (as least_input takes them), found by trying every bill of
     up to most tokens of each part."""

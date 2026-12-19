@@ -3009,7 +3009,10 @@ def least_input(bounds, plain, cached, written):
     a, b, t = nw - n - w, nc - n - c, total - n - c - w
     def more(x):
         y, z = max(0, b - x), max(0, a - x)
-        return x * plain + y * cached + z * written + max(0, t - x - y - z) * min(cached, written)
+        # a price may be a whole number (JSON gives one); a candidate whose sum of a whole number and a float passes the
+        # largest float costs more than any that does not, so it is never the least (#5775 achado 1 of Gemini 4 Neon)
+        try: return x * plain + y * cached + z * written + max(0, t - x - y - z) * min(cached, written)
+        except OverflowError: return math.inf
     return n * plain + c * cached + w * written + min(more(max(0, x)) for x in (0, a, b, t, a + b - t))
 
 

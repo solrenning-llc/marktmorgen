@@ -4531,11 +4531,9 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
                             " custo desconhecido disse" + ("ram" if len(record['cost_overran']) > 1 else "")
                             + " mais tokens que o max_tokens da própria chamada, cujo máximo então não vale"]
                            if record.get("cost_overran") else []))
-                       # what follows is counted at each call's bound, which an attempt that passed its max_tokens
-                       # does not keep to, so it is never said to be its cost by the prices (#5751 A1, issue #5752)
-                       + ("; contado pelos preços do modelo e dos fornecedores pedidos e pelo máximo de cada chamada, que"
-                          " não vale para a tentativa que passou do max_tokens, "
-                          if record.get("cost_overran") else "; pelos preços do modelo e dos fornecedores pedidos, ")
+                       # how an unknown cost is counted is said once, after the figure, and never as the call's bound
+                       # alone, which the cost its reply said may pass (#5784 achado of GPT-6.1 Terra)
+                       + "; pelos preços do modelo e dos fornecedores pedidos, "
                        if unbounded else "no máximo ") + dollars_up(record["cost_exact"])
              # a cost with no known maximum is never also said to be known whole (#5748 A1 of Gemini 4 Neon)
              + ("" if record["cost_known"] and unbounded else "; todos os custos conhecidos" if record["cost_known"]

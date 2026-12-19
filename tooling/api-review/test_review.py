@@ -8575,18 +8575,20 @@ def overran_record(output, reasoning, cost=None, cost_seen=None, max_tokens=100)
     rec = review.run_record(res, msgs, attempts, 1, H40, B40, "m", False)
     return rec, past_comments_cost(review.record_comments(rec, res["answer"], WHO, BY, DOC))
 OVERRAN_ROW = ("| Custo | sem máximo conhecido: 1 tentativa de custo desconhecido disse mais tokens que o max_tokens da própria"
-               " chamada, cujo máximo então não vale; contado pelos preços do modelo e dos fornecedores pedidos e pelo máximo"
-               " de cada chamada, que não vale para a tentativa que passou do max_tokens, US$ ")
+               " chamada, cujo máximo então não vale; pelos preços do modelo e dos fornecedores pedidos, US$ ")
 over_cases = {"output past max_tokens": overran_record(1_000_000, 0), "reasoning past max_tokens": overran_record(5, 101),
               "a decimal count past it": overran_record(100.5, 0),
               "the cost seen past the bound too": overran_record(1_000_000, 0, cost_seen=7)}
 check("a reply of unknown cost that said more output, or reasoning, tokens than its call's max_tokens leaves the run's cost"
       " with no known maximum, never 'no máximo' its call's bound, and the cap maybe passed (#5751 A1 of GPT-6.1 Terra,"
-      " issue #5752)",
+      " issue #5752); the figure is said to count each unknown cost at the larger of its call's bound and the cost its"
+      " reply said, never at the bound alone (#5784 achado of GPT-6.1 Terra)",
       {k: (rec.get("cost_overran"), [(r.startswith(OVERRAN_ROW), "no máximo" in r, r.endswith("; pode ter passado do teto de custo |")
-                                  or r.endswith("; passou do teto de custo |")) for r in rows])
+                                  or r.endswith("; passou do teto de custo |"), "pelo máximo de cada chamada" in r,
+                                  "contado pelo maior entre o máximo que a chamada podia custar e o custo que a"
+                                  " resposta disse" in r) for r in rows])
        for k, (rec, rows) in over_cases.items()},
-      {k: ([1], [(True, False, True)]) for k in over_cases})
+      {k: ([1], [(True, False, True, False, True)]) for k in over_cases})
 at_cap = overran_record(100, 100)
 known_over = overran_record(1_000_000, 0, cost=0.25)
 check("a reply that said tokens up to its call's max_tokens, or whose cost is known, keeps its cost at most the bound or"

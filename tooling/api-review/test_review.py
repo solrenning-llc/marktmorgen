@@ -10299,6 +10299,24 @@ check("need_plain refuses every control character, U+0080 to U+009F too, and tak
       [_raised(review.need_plain, "who", w) for w in ("Revisor" + chr(0x85) + "x", chr(0x9F) + "Revisor", "Revisor" + chr(0x80),
                                                     "Revisor ação", "Revisor " + chr(0x1F600), "Revisor" + chr(0xA0) + "x")],
       ["RequestError", "RequestError", "RequestError", "returned", "returned", "returned"])
+PLAIN_REFUSED = ("~~Revisor~~", "Revisor https" + chr(0x3A) + "//x.org", "Revisor www.x.org", "Revisor WWW.x.org", "Revisor a &amp; b",
+                 "Revisor a \\ b", "Revisor #12", "Revisor GH-12", "Revisor gh-3", "Revisor deadbeef", "Revisor DEADBEEF",
+                 "Revisor defaced", "Revisor 1234567", "Revisor a" + chr(0x202E) + "b", "Revisor a" + chr(0x200B) + "b",
+                 "Revisor {x}", "Revisor a=b", "Revisor a!", "Revisor a+b", "Revisor a$b", "Revisor a%b", "Revisor a;b",
+                 "Revisor a?b", "Revisor ^x", "Revisor x" + chr(0xFF5E) + "y", "Revisor a & b",
+                 "Revisor x" + chr(0xFF03) + "1", "Revisor x" + chr(0x3010) + "y",
+                 # a letter or digit past ASCII beside a link is no word boundary for GitHub (#5780 A1 of Gemini 4 Neon)
+                 "Revisor " + chr(0x2460) + "GH-12", "Revisor " + chr(0xB2) + "GH-12", "Revisor " + chr(0x4E2D) + "GH-12",
+                 "Revisor " + chr(0xE9) + "GH-12", "Revisor " + chr(0x17F) + "deadbeef", "Revisor deadbeef" + chr(0x212A),
+                 "Revisor " + chr(0x130) + "deadbeef", "Revisor deadbeef" + chr(0x131))
+PLAIN_TAKEN = ("Revisor (OpenAI)", "Revisor 6.1, M3.1", 'Claude 2, sessão "revisores", autora', "Revisor dead", "Revisor deadbe",
+               "Revisor decade1x", "Revisor xdeadbeef", "Revisor " + chr(0x201C) + "x" + chr(0x201D), "Revisor " + chr(0x2013) + " x",
+               "Revisor l'x / y", "Revisor gh-x", "Revisor wwwx")
+check("need_plain takes only what GitHub shows as it is written: ASCII letters, digits, the space and . , ( ) - ' \" /,"
+      " and past ASCII letters, marks, digits, spaces, symbols, dashes and quotation marks; never ~~, an address, an entity,"
+      " an escape, #, GH- and a digit, a word of 7 to 40 hexadecimal digits, a format character or another sign (#5737)",
+      [_raised(review.need_plain, "who", w) for w in PLAIN_REFUSED + PLAIN_TAKEN],
+      ["RequestError"] * len(PLAIN_REFUSED) + ["returned"] * len(PLAIN_TAKEN))
 # The findings of #5740's second conferences (dc35b7a941): every provider a reply names is kept, apart from the cap of
 # the finish and the usage (#5740 A1 of GPT-6.1 Terra, N3 of Gemini 4 Neon).
 def provider_lines(names, after_failure=False, first=None):

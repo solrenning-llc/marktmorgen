@@ -33,6 +33,7 @@ command line ("full"), which writes the run's record and comments to stdout as o
 nothing. README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
+import unicodedata
 import urllib.error, urllib.request
 
 CHUNK = 1 << 20              # git's output is read, and a file copied, this many bytes at a time
@@ -4408,19 +4409,34 @@ def dollars_up(x):
     return f"US$ {'-' if n < 0 else ''}{whole}.{part:04}"
 
 
+PLAIN_ASCII = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,()-'\"/")
+PLAIN_KINDS = ("L", "M", "N", "Zs", "So", "Pd", "Pi", "Pf")   # the kinds of character a name may hold past ASCII
+# what GitHub turns into a link with no markdown: an address that starts with www., a reference to an issue (GH-1) and
+# a commit's SHA (7 to 40 hexadecimal digits), written as a word of its own (#5737); its word boundaries and letters are
+# ASCII's, so no letter or digit past ASCII beside it, which Unicode's \b and case folding take for part of the word,
+# hides one (#5780 A1 of Gemini 4 Neon)
+PLAIN_LINKED = re.compile(r"www\.|\bgh-[0-9]|(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a-z])", re.IGNORECASE | re.ASCII)
+
+
 def need_plain(name, text):
     """who or by, the reviewer and the publisher as the comments name them: one line of plain text, at most 200
-    characters, without a control character (U+0000 to U+001F and U+007F to U+009F; #5736 N3 of GPT-6.1 Terra), a line or
-    paragraph separator, or the characters markdown uses for code, tables, emphasis, links, HTML and
-    mentions (the backtick, | * _ [ ] < > @), that UTF-8 can write (no half of a character, as a byte of the command line
-    that is not UTF-8 is read; #5734 A1 of GPT-6.1 Terra, conference) (record_comments; the complete review checks them
-    before anything is sent, #5734 A7). Other markdown, such as ~~ or a bare address, is not refused: the reviewer's
-    name is the program's (REVIEWERS), and the publisher's is the caller's (#5736 A3 of GPT-6.1 Terra)."""
+    characters, that GitHub shows as it is written (record_comments; the complete review checks them before anything is
+    sent, #5734 A7). In ASCII it holds only letters, digits, the space and . , ( ) - ' " / (PLAIN_ASCII), so no
+    character that markdown or GitHub reads is there: none for code, tables, emphasis, strikethrough (~~), links, HTML,
+    entities (&), escapes, headings, issues (#), emoji (:) or mentions (@; #5737, ANTERIOR of #5736 A5 of GPT-6.1
+    Terra), and no control character (#5736 N3 of GPT-6.1 Terra). Past ASCII it holds only letters, marks, digits,
+    spaces, symbols such as an emoji, dashes and quotation marks (PLAIN_KINDS), so no control or format character (one
+    that turns the text around or hides), no other punctuation, no line or paragraph separator and no half of a
+    character, as a byte of the command line that is not UTF-8 is read (#5734 A1 of GPT-6.1 Terra, conference). No part
+    of it is a link GitHub makes by itself (PLAIN_LINKED): an address that starts with www., GH- and a digit, or a word
+    of 7 to 40 hexadecimal digits, which a commit's SHA may be, even one of letters only, such as "defaced" (#5737)."""
     written = isinstance(text, str) and len(text) <= 200   # the size first, so a long text is never encoded (#5734 A14)
     if written:
         try: text.encode("utf-8")
         except UnicodeEncodeError: written = False
-    need(written and text.strip() and not re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029`|*_\[\]<>@]", text),
+    need(written and text.strip() and not PLAIN_LINKED.search(text)
+         and all(c in PLAIN_ASCII if c < "\x80" else unicodedata.category(c) in PLAIN_KINDS
+                 or unicodedata.category(c)[0] in PLAIN_KINDS for c in text),
          f"{name} is one line of plain text")
 
 

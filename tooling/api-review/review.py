@@ -4894,12 +4894,14 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     GPT-6.1 Terra, N4 of Gemini 4 Neon); maybe_copy is then taken out, and copy, when state has it, is the one that
     holds. A name taken as os.mkdir runs is refused, and state stops naming it, when the FileExistsError is read as
     os.mkdir's own refusal (raised_by): below review_full's frame its traceback holds no Python frame, or only that of
-    the function os.mkdir names. One with other frames below is read as a signal's handler's, raised once os.mkdir made
-    the folder, and leaves maybe_copy (#5761 of Gemini 4 Neon): so a replacement of os.mkdir that reaches the real one
-    through further frames leaves a name another took named as maybe_copy, which nothing removes (#5777 finding 1 and N2
-    of GPT-6.1 Terra), and the error of a handler written in C, which adds no frame, raised in review_full's frame or in
-    that of the function os.mkdir names, is read as os.mkdir's, so a folder this call made is then named nowhere
-    (#5778). A failure or an interruption as the folder is made, or before its device and inode are read, leaves
+    the function os.mkdir names, and it names root as its file, as os.mkdir's refusal does (#5778). One with other
+    frames below is read as a signal's handler's, raised once os.mkdir made the folder, and leaves maybe_copy (#5761 of
+    Gemini 4 Neon): so a replacement of os.mkdir that reaches the real one through further frames leaves a name another
+    took named as maybe_copy, which nothing removes (#5777 finding 1 and N2 of GPT-6.1 Terra). The error of a handler
+    written in C, which adds no frame, raised in review_full's frame or in that of the function os.mkdir names, leaves
+    maybe_copy when it names another file, or none; one that names root, as os.mkdir(root) called again by a handler
+    would, is read as os.mkdir's, so a folder this call made is then named nowhere (#5778; #5789 A1 of Gemini 4 Neon).
+    A failure or an interruption as the folder is made, or before its device and inode are read, leaves
     maybe_copy: a folder whose owner cannot be proved, which review_full never removes and whoever calls must never
     remove either (#5740 A2 and N9 of GPT-6.1 Terra). An interruption that comes after the run's point of check and
     before review_full gives the record and the comments (in its last steps, or while it removes the copies or makes the

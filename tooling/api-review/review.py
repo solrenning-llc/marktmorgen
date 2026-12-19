@@ -2980,7 +2980,8 @@ def least_floor(counts, price):
 
 
 def joint_floor(usages, price):
-    """The least a call could have cost by all the usages the reply said, taken together, at one set of prices: each
+    """A lower bound on what a call could have cost by all the usages the reply said, taken together, at one set of
+    prices, not the least it could have cost: it may be below that least (#5773 A1, of GPT-6.1 Terra). Each
     usage says at least what had been billed when it was sent, so the bill holds each part at least at the most any of
     them said of it, also when the parts were said in different usages. Priced one usage at a time (least_floor), a
     cache read said in one usage and a cache write said in another were each priced alone, and a cost below the two
@@ -2988,7 +2989,10 @@ def joint_floor(usages, price):
     count here, never the exact split: the cached and written tokens at their own prices, the rest of the most input
     total said, if any, at the cheapest price an input token could have been billed at; the reasoning tokens at the
     reasoning price, the rest of the most output total said at the cheapest price an output token could have been billed
-    at. So this is never above what any bill consistent with every usage could be. 0.0 when the reply said no usage;
+    at. So this is never above what any bill consistent with every usage could be, but it does not hold the parts that
+    one usage implies without saying them (its uncached and unwritten input, its output that is not reasoning) with the
+    parts another usage says, and a single usage's own split is priced by least_floor, not here: a cost between this
+    bound and the least such a bill could be is not refused by it (#5774). 0.0 when the reply said no usage;
     None as least_floor gives it, for a count that is not a whole number from 0 to USAGE_COUNT_MOST or a floor past the
     largest float."""
     if not usages: return 0.0
@@ -3070,8 +3074,8 @@ def known_cost(r, price):
     # have cost (least_floor), at every set of prices that may have billed it, is unknown (#5722); so is the cost of a
     # reply with more usages than are kept, or with a count that is not a whole number from 0 to USAGE_COUNT_MOST
     # (#5723). Each is priced at every tier that may have billed the reply, from the largest input count any usage said
-    # (#5725); so is a cost below the least of all of them taken together, each part at the most any of them said
-    # (joint_floor, #5772)
+    # (#5725); so is a cost below a lower bound of all of them taken together, each part at the most any of them said
+    # (joint_floor, #5772), which is not the least they could have cost (#5773 A1, #5774)
     if most.get("more") or most.get("odd"): return None
     for counts in r.get("usages") or ():
         for p in sets:

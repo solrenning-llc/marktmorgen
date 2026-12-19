@@ -5248,8 +5248,9 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             # takes the place of what stopped stdout, which is raised, with the error in its notes, and, while whole is
             # not set (it is set once the text is written whole and flushed), main's handling sends the run to stderr
             # again (resend), also when stdout took the text whole and its flush failed; once whole is set, the run is on
-            # stdout and is not sent again (#5767 LEVE, N3 and N5 of GPT-6.1 Terra)
-            if began:
+            # stdout and is not sent again (#5767 LEVE, N3 and N5 of GPT-6.1 Terra), also by an interruption that comes
+            # once whole is set and before write returns (#5776 LEVE of GPT-6.1 Terra)
+            if began and not whole:
                 try: say("run", STDOUT_CUT + text)
                 except Exception as e: noted(cut, f"the run's JSON could not be written to stderr: {described(e)}")
             raise

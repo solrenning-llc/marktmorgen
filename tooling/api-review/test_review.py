@@ -9470,7 +9470,7 @@ def write_interrupted_at(index, refuses):
     raised, the run read from stdout, how many times stderr says stdout may not have taken it, first and again (after a
     line that says that notice may have been written above), whether the run follows the last such line whole, and
     whether the run's JSON began to be written as the interruption came."""
-    told, after, seen, fired, done = io.StringIO(), [], [0], [], []
+    told, after, seen, fired, done, held = io.StringIO(), [], [0], [], [], []
     def full_stand_in(*args, state, **kwargs):
         state.update(kept={"run": True})
         after.append(True)
@@ -9483,6 +9483,7 @@ def write_interrupted_at(index, refuses):
                 # whether the run's JSON began to be written (main's began) as it came
                 while frame.f_code is not review.main.__code__: frame = frame.f_back
                 fired.append(bool(frame.f_locals["began"]))
+                held.append(bool(frame.f_locals["whole"]))
                 raise KeyboardInterrupt()
         return local
     def trace(frame, event, arg):
@@ -9502,7 +9503,7 @@ def write_interrupted_at(index, refuses):
     follows = said.rsplit(review.STDOUT_CUT, 1)[1] if review.STDOUT_CUT in said else ""
     again = said.count(review.REPEATED_NOTICE + review.STDOUT_CUT)
     return (got, bool(fired), None if refuses else written(), said.count(review.STDOUT_CUT) - again, again,
-            run_of(follows) is not None, fired == [True])
+            run_of(follows) is not None, fired == [True], held == [True])
 real_recorded = review.recorded
 def write_interrupted_at_each(refuses):
     """write_interrupted_at at each instruction, up to the first run with none left."""
@@ -9528,6 +9529,12 @@ check("an interruption at any instruction from when review_full gives the run un
        [(refuses, sum(not r[6] for r in runs[:-1]) > 0) for refuses, runs in at_write.items()],
        [runs[-1][:2] for runs in at_write.values()]),
       ({False: True, True: True}, [], [], [(False, True), (True, True)], [(0, False), ("OSError", False)]))
+check("an interruption that comes once stdout took the run whole and flushed it (main's whole set), before write"
+      " returns, leaves the run on stdout only: it is never sent to stderr, nor said to be cut (#5776 LEVE of GPT-6.1"
+      " Terra)",
+      ([len([r for r in at_write[False][:-1] if r[7]]) > 0],
+       [r for r in at_write[False][:-1] if r[7] and (r[:5] != ("KeyboardInterrupt", True, ("READY", 2), 0, 0))]),
+      ([True], []))
 # #5766 N5 and N6 of GPT-6.1 Terra: once stdout refused the run and an interruption came as stderr took it, main wrote
 # it to stderr again only when its first writing came in the review's own steps, not in main's handling of an error
 # of review_full (N6); and an error of that second writing took the place of the interruption (N5)

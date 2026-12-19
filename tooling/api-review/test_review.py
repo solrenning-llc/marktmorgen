@@ -8888,6 +8888,26 @@ check("a name another took between review_full's look and its os.mkdir is raised
       " names it neither as copy nor as maybe_copy (#5740 A2 of GPT-6.1 Terra)",
       (type(cli_raced).__name__, len(cli_raced_bodies), "copy" in raced_state, "maybe_copy" in raced_state, len(cli_raced_left)),
       ("FileExistsError", 0, False, False, 1))
+# #5761 of Gemini 4 Neon: a FileExistsError a signal's handler raises once os.mkdir made the copies' folder is not
+# os.mkdir's refusal of a name already taken, so the folder stays named as maybe_copy (raised_by itself is checked
+# below, with write_whole's checks of #5764 A4)
+def handler_error(number, frame): raise FileExistsError(errno.EEXIST, "File exists")   # as a signal's handler may
+def mkdir_interrupted_by_handler(path, *args, **kwargs):
+    """os.mkdir for the copies' folder of review_full, which makes it, and then a signal's handler raises
+    FileExistsError before it returns."""
+    if not os.path.basename(path).startswith("api-review-"): return real_mkdir(path, *args, **kwargs)
+    real_mkdir(path, *args, **kwargs)
+    handler_error(signal.SIGUSR1, None)
+handled_state, handled_work = {}, tempfile.mkdtemp(dir=TMP)
+os.mkdir = mkdir_interrupted_by_handler
+try: cli_handled, cli_handled_bodies, cli_handled_left = cli_run([cli_reply(FULL_DONE)], work=handled_work,
+                                                                 state=handled_state)
+finally: os.mkdir = real_mkdir
+check("the copies' folder os.mkdir made, when a signal's handler raises FileExistsError before review_full goes on, stays"
+      " named as maybe_copy, never as copy, and is left as it is, with nothing sent (#5761 of Gemini 4 Neon)",
+      (type(cli_handled).__name__, len(cli_handled_bodies), "copy" in handled_state,
+       [os.path.join(handled_work, name) == handled_state.get("maybe_copy") for name in cli_handled_left]),
+      ("FileExistsError", 0, False, [True]))
 real_make_trees, modes = review.make_trees, []
 def make_trees_seen(repo, head, base, root):
     modes.append(os.stat(root).st_mode & 0o777)

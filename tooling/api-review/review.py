@@ -4906,8 +4906,11 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     state.update(maybe_copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by,
                  who=who, providers=sorted(names))
     try: os.mkdir(root, 0o700)
-    except FileExistsError:
-        del state["maybe_copy"]   # not this call's folder: never named, never removed
+    except FileExistsError as e:
+        # not this call's folder, so never named and never removed, only when os.mkdir itself refused the name: the
+        # error a signal's handler raised once os.mkdir made the folder leaves it named as maybe_copy, a folder whose
+        # owner cannot be proved, which state never loses (#5761 of Gemini 4 Neon)
+        if raised_by(e, os.mkdir): del state["maybe_copy"]
         raise
     # named as copy with its device and inode in one step: a failure or an interruption before leaves maybe_copy alone,
     # a folder whose owner cannot be proved, which nothing removes (#5740 A2 and N9 of GPT-6.1 Terra)

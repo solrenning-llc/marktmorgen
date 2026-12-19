@@ -10305,7 +10305,8 @@ PLAIN_REFUSED = ("~~Revisor~~", "Revisor https" + chr(0x3A) + "//x.org", "Reviso
                  "Revisor {x}", "Revisor a=b", "Revisor a!", "Revisor a+b", "Revisor a$b", "Revisor a%b", "Revisor a;b",
                  "Revisor a?b", "Revisor ^x", "Revisor x" + chr(0xFF5E) + "y", "Revisor a & b",
                  "Revisor x" + chr(0xFF03) + "1", "Revisor x" + chr(0x3010) + "y",
-                 # a letter or digit past ASCII beside a link is no word boundary for GitHub (#5780 A1 of Gemini 4 Neon)
+                 # a letter or digit past ASCII beside a link is not part of the word for GitHub, which makes the link all
+                 # the same (#5780 A1 of Gemini 4 Neon)
                  "Revisor " + chr(0x2460) + "GH-12", "Revisor " + chr(0xB2) + "GH-12", "Revisor " + chr(0x4E2D) + "GH-12",
                  "Revisor " + chr(0xE9) + "GH-12", "Revisor " + chr(0x17F) + "deadbeef", "Revisor deadbeef" + chr(0x212A),
                  "Revisor " + chr(0x130) + "deadbeef", "Revisor deadbeef" + chr(0x131))

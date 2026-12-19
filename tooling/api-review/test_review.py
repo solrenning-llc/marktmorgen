@@ -10289,6 +10289,16 @@ check("a second model that differs from the model asked for is never kept as it,
        review.served_reasons(CUT_NAME, [past_cap]), len(CUT_NAME) > review.MAX_META_CHARS),
       ("x" * 100 + "y", ["atendida por outro modelo que não o pedido: " + "x" * 100 + "y", "1 resposta deu dois modelos diferentes"],
        True, ["atendida por outro modelo que não o pedido: w/first, " + CUT_NAME, "1 resposta deu dois modelos diferentes"], True))
+# #5743: two names past MAX_META_CHARS that share their first MAX_META_CHARS characters are kept alike, so they are
+# told apart by the whole name, never read as one.
+LONG_A, LONG_B = "w" * review.MAX_META_CHARS + "A", "w" * review.MAX_META_CHARS + "B"
+long_models = review.attempt_of(None, error_with(two_named(LONG_A, LONG_B)))
+long_same = review.attempt_of(None, error_with(two_named(LONG_A, LONG_A)))
+check("two models past MAX_META_CHARS that share their first MAX_META_CHARS characters are two models: the second is"
+      " kept, cut, and the reply named two; the same long model in each event is one (#5743)",
+      (long_models.get("served_also"), long_models.get("two_models"), long_same.get("served_also"), long_same.get("two_models"),
+       review.served_reasons(CUT_NAME, [long_models])),
+      (CUT_NAME, True, None, None, ["atendida por outro modelo que não o pedido: " + CUT_NAME, "1 resposta deu dois modelos diferentes"]))
 full_cap_attempt = review.attempt_of(None, full_cap)
 check("the second model has a cap of its own: kept also when the first model left no room in MAX_META_CHARS, so the"
       " attempt and the record's models name it (#5736 A8 of GPT-6.1 Terra)",
@@ -10425,8 +10435,31 @@ check("a provider past MAX_META_CHARS fails the reply and is kept cut, with an e
        providers_kept(["P", "Q", "w" * (review.MAX_META_CHARS + 1)])[1:3],
        providers_kept(["P", "w" * (review.MAX_META_CHARS + 1), "w" * (review.MAX_META_CHARS + 2)])[2],
        stream_error_named(provider_lines(["p" * 300, "q" * 300]))),
-      (f"the reply's provider passes {review.MAX_META_CHARS} characters", True, "Q", True, ("Q", True), None,
+      (f"the reply's provider passes {review.MAX_META_CHARS} characters", True, "Q", True, ("Q", True), True,
        f"Transient: the reply names two providers: {'p' * 100!r} and {'q' * 100!r}"))
+check("two providers past MAX_META_CHARS that share their first MAX_META_CHARS characters are two providers: the second"
+      " is kept, cut, as the second, a third such is kept as there being more, the same long provider in each event is"
+      " one, and a long second provider named again is still the second, never one more (#5743, A8 of #5742)",
+      [providers_kept(n) for n in ([LONG_A, LONG_B], [LONG_A, LONG_B, "w" * review.MAX_META_CHARS + "C"], [LONG_A, LONG_A],
+                                   [LONG_A, LONG_B, LONG_A], ["P", LONG_A, LONG_B], [LONG_A, LONG_B, LONG_B],
+                                   ["P", LONG_A, LONG_A])]
+      + [(lambda a: a.get("providers_cut"))(review.attempt_of(None, error_with(provider_lines([LONG_A, LONG_B]))))],
+      [(CUT_P, CUT_P, None, "Transient"), (CUT_P, CUT_P, True, "Transient"), (CUT_P, None, None, "Transient"),
+       (CUT_P, CUT_P, None, "Transient"), ("P", CUT_P, True, "Transient"), (CUT_P, CUT_P, None, "Transient"),
+       ("P", CUT_P, None, "Transient"), True])
+# A short name that holds the text a long name is told apart by is still another name (#5786 A1 of Gemini 4 Neon).
+HEX_A = hashlib.sha256(LONG_A.encode("utf-8")).hexdigest()
+COLLIDER = "\u2026" + HEX_A
+collided = [review.attempt_of(None, error_with(two_named(*pair)))
+            for pair in ((COLLIDER, LONG_A), (LONG_A, COLLIDER), (HEX_A, LONG_A))]
+check("a short name that holds the text a long name is told apart by (the SHA-256 of the long one, with an ellipsis or"
+      " not) is another name than the long one: as a model, first or second, and as a provider, first, second or third"
+      " (#5786 A1 of Gemini 4 Neon, A2 of GPT-6.1 Terra)",
+      ([(a.get("served"), a.get("served_also"), a.get("two_models")) for a in collided],
+       [providers_kept(n) for n in ([LONG_A, COLLIDER], [COLLIDER, LONG_A], ["P", LONG_A, COLLIDER], [LONG_A, HEX_A])]),
+      ([(COLLIDER, CUT_NAME, True), (CUT_NAME, COLLIDER, True), (HEX_A, CUT_NAME, True)],
+       [(CUT_P, COLLIDER, None, "Transient"), (COLLIDER, CUT_P, None, "Transient"), ("P", CUT_P, True, "Transient"),
+        (CUT_P, HEX_A, None, "Transient")]))
 class ForgetsProviders(review.Transient):
     """An error whose message, as it is told, takes the second provider and that there were more out of what had arrived."""
     def __str__(self):

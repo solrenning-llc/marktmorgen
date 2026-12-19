@@ -4441,6 +4441,14 @@ def dollars_up(x):
 
 PLAIN_ASCII = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,()-'\"/")
 PLAIN_KINDS = ("L", "M", "N", "Zs", "So", "Pd", "Pi", "Pf")   # the kinds of character a name may hold past ASCII
+# the characters of those kinds that show nothing: Unicode's default ignorable code points that are not format
+# characters (Cf) or unassigned (Cn), which PLAIN_KINDS leaves out already, the braille blank, the musical null
+# notehead, which lib/bulk-label-rules.ts already takes out of a label, the Egyptian hieroglyph full and half blanks and
+# the Khitan small script filler, so a name of them only is never published blank, nor one with them hidden in it
+# (#5782, ANTERIOR of #5780 A2 of GPT-6.1 Terra; #5788 A1 of GPT-6.1 Terra)
+PLAIN_BLANK = frozenset(map(chr, [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0x2800,
+                                  0x3164, 0xFFA0, 0x13441, 0x13442, 0x16FE4, 0x1D159, *range(0xFE00, 0xFE10),
+                                  *range(0xE0100, 0xE01F0)]))
 # what GitHub turns into a link with no markdown: an address that starts with www., a reference to an issue (GH-1) and
 # a commit's SHA (7 to 40 hexadecimal digits), written as a word of its own (#5737); its word boundaries and letters are
 # ASCII's, so no letter or digit past ASCII beside it, which Unicode's \b and case folding take for part of the word,
@@ -4456,17 +4464,18 @@ def need_plain(name, text):
     entities (&), escapes, headings, issues (#), emoji (:) or mentions (@; #5737, ANTERIOR of #5736 A5 of GPT-6.1
     Terra), and no control character (#5736 N3 of GPT-6.1 Terra). Past ASCII it holds only letters, marks, digits,
     spaces, symbols such as an emoji, dashes and quotation marks (PLAIN_KINDS), so no control or format character (one
-    that turns the text around or hides), no other punctuation, no line or paragraph separator and no half of a
-    character, as a byte of the command line that is not UTF-8 is read (#5734 A1 of GPT-6.1 Terra, conference). No part
-    of it is a link GitHub makes by itself (PLAIN_LINKED): an address that starts with www., GH- and a digit, or a word
-    of 7 to 40 hexadecimal digits, which a commit's SHA may be, even one of letters only, such as "defaced" (#5737)."""
+    that turns the text around or hides), none of the characters of those kinds that show nothing (PLAIN_BLANK, #5782),
+    no other punctuation, no line or paragraph separator and no half of a character, as a byte of the command line that
+    is not UTF-8 is read (#5734 A1 of GPT-6.1 Terra, conference). No part of it is a link GitHub makes by itself
+    (PLAIN_LINKED): an address that starts with www., GH- and a digit, or a word of 7 to 40 hexadecimal digits, which a
+    commit's SHA may be, even one of letters only, such as "defaced" (#5737)."""
     written = isinstance(text, str) and len(text) <= 200   # the size first, so a long text is never encoded (#5734 A14)
     if written:
         try: text.encode("utf-8")
         except UnicodeEncodeError: written = False
     need(written and text.strip() and not PLAIN_LINKED.search(text)
-         and all(c in PLAIN_ASCII if c < "\x80" else unicodedata.category(c) in PLAIN_KINDS
-                 or unicodedata.category(c)[0] in PLAIN_KINDS for c in text),
+         and all(c in PLAIN_ASCII if c < "\x80" else c not in PLAIN_BLANK and (unicodedata.category(c) in PLAIN_KINDS
+                 or unicodedata.category(c)[0] in PLAIN_KINDS) for c in text),
          f"{name} is one line of plain text")
 
 

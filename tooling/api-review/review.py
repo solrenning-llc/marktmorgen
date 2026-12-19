@@ -4274,7 +4274,9 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     and whether that cost is known (spent_exactly counts a cost not known at the larger of the two; #5729 achado 1 of
     Gemini 4 Neon), the bound the run counted it against before sending it, and the two exact numbers compared, as text, the cost as said_exactly reads it and the bound as exact_bound does, so the
     comparison can be made again from what is published; #5728 A2 of GPT-6.1 Terra) and the run's caps (budget,
-    max_turns);
+    max_turns); the attempts, by their number from 1, whose cost is not known and whose reply said more output or
+    reasoning tokens than their call's max_tokens (cost_overran): the bound their cost is counted at is then no bound,
+    so record_comments says the cost has no known maximum (#5751 A1 of GPT-6.1 Terra, issue #5752);
     how the run ended, why, why the limit notice went and how many answers were asked for again, with the text of each
     and its SHA-256 (asked), the text of each reply that also called a tool, with its SHA-256 (said, #5713 A2), and how
     many replies with tool calls ended for length (cuts, as run_turns counts them, #5713 A1 and A6);
@@ -4317,6 +4319,11 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
             if said_exactly(cost) > exact_bound(b):
                 over.append({"attempt": n, "gen": a.get("gen") or None, "cost": cost, "known": known, "bound": b,
                              "cost_exact": str(said_exactly(cost)), "bound_exact": str(exact_bound(b))})
+    # each attempt of unknown cost whose reply said more output or reasoning tokens than its call's max_tokens: its
+    # provider did not keep to the cap, so the bound its cost is counted at is no bound, and the run's cost has no known
+    # maximum (#5751 A1 of GPT-6.1 Terra, issue #5752); a known cost holds against its own tokens, so it stays known
+    overran = [n for n, (a, cap) in enumerate(zip(attempts, run.caps), 1) if a["cost"] is None
+               and any(said_count(a.get(k)) and a.get(k) > cap for k in ("output", "reasoning"))]
     reasons = []
     if result["notice"] is not None: reasons.append(f"cortada: o aviso de limite foi mandado ({result['notice']})")
     if result["ended"] == "tokens": reasons.append("cortada: a resposta terminou por tamanho")
@@ -4341,7 +4348,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
             "gens": [a["gen"] for a in attempts if a.get("gen")], "attempts": len(attempts),
             "cost": at_least(spending), "cost_exact": spending, "cost_known": all(a.get("cost") is not None for a in done),
             "past_cap": not fits(spending, said_exactly(run.budget)),
-            "over_bound": over,
+            "over_bound": over, "cost_overran": overran,
             "budget": run.budget, "max_turns": run.max_turns,
             "ended": result["ended"], "why": result["why"], "notice": result["notice"], "nudges": result["nudges"],
             "asked": [{"text": t, "sha256": sha(t)} for t in result["asked"]],
@@ -4487,7 +4494,8 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     lists = {"gens": ("identificadores das chamadas na API", "<br>"), "served": ("modelos que atenderam", ", "),
              "providers": ("fornecedores que atenderam", ", ")}
     shown = {key: listed(record[key], joiner) for key, (_, joiner) in lists.items()}
-    unbounded = any(record.get(k) for k in ("cost_unbounded", "providers_past", "cost_unnamed_provider", "cost_other_model"))
+    unbounded = any(record.get(k) for k in ("cost_unbounded", "providers_past", "cost_unnamed_provider", "cost_other_model",
+                                            "cost_overran"))
     rows = [("Revisor", f"{who}, por API (OpenRouter)"), ("Tipo", kind), ("PR e head", f"#{pr} @ `{head}`"),
             ("Base", f"`{record['base']}`"), *([("Head revisado", f"`{reviewed}`")] if conference else []),
             ("Modelo pedido", cell(record["model"])),
@@ -4516,14 +4524,23 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
                         + (["uma tentativa não diz o fornecedor que a atendeu, e ele pode não ter sido pedido"]
                            if record.get("cost_unnamed_provider") else [])
                         + (["uma resposta foi atendida por outro modelo que não o pedido, ou não diz qual, cujos preços a"
-                            " execução não leu"] if record.get("cost_other_model") else []))
+                            " execução não leu"] if record.get("cost_other_model") else [])
+                        # a reply of unknown cost that said more tokens than its call's max_tokens: its call's bound is no
+                        # bound (#5751 A1 of GPT-6.1 Terra, issue #5752)
+                        + ([f"{len(record['cost_overran'])} tentativa{'s' if len(record['cost_overran']) > 1 else ''} de"
+                            " custo desconhecido disse" + ("ram" if len(record['cost_overran']) > 1 else "")
+                            + " mais tokens que o max_tokens da própria chamada, cujo máximo então não vale"]
+                           if record.get("cost_overran") else []))
+                       # how an unknown cost is counted is said once, after the figure, and never as the call's bound
+                       # alone, which the cost its reply said may pass (#5784 achado of GPT-6.1 Terra)
                        + "; pelos preços do modelo e dos fornecedores pedidos, "
                        if unbounded else "no máximo ") + dollars_up(record["cost_exact"])
              # a cost with no known maximum is never also said to be known whole (#5748 A1 of Gemini 4 Neon)
              + ("" if record["cost_known"] and unbounded else "; todos os custos conhecidos" if record["cost_known"]
                 else "; com custo desconhecido, contado pelo maior entre o máximo que a chamada podia custar e o custo que a"
                      " resposta disse")
-             + ("; passou do teto de custo" if record["past_cap"] else "")),
+             # with no known maximum, the count may be below what was spent, so it never says the cap was kept
+             + ("; passou do teto de custo" if record["past_cap"] else "; pode ter passado do teto de custo" if unbounded else "")),
             ("Tentativas que custaram mais que o máximo da própria chamada",   # in the annex, never past one comment (#5728 A11)
              f"{len(record['over_bound'])}, inteiras no anexo abaixo, com o identificador, o custo, se ele é conhecido, e o máximo"
              " de cada uma e os dois números exatos comparados"

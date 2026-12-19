@@ -8977,6 +8977,30 @@ check("a name another took, refused by os.mkdir reached through further frames, 
       (type(cli_deep).__name__, len(cli_deep_bodies), "copy" in deep_state,
        [os.path.join(deep_work, name) == deep_state.get("maybe_copy") for name in cli_deep_left]),
       ("FileExistsError", 0, False, [True]))
+# #5778 of GPT-6.1 Terra: a signal's handler written in C adds no frame, so its FileExistsError, raised once os.mkdir
+# made the copies' folder, is told from os.mkdir's refusal by the file it names; one that names the folder itself, as
+# os.mkdir of it called again would, is still read as os.mkdir's refusal, as review_full's comment and the README say
+def mkdir_then_c_error(again):
+    """os.mkdir for the copies' folder of review_full, which makes it, and then a FileExistsError raised in C, with no
+    Python frame of its own, as a handler written in C would raise it: by os.mkdir of the same folder when again, by
+    os.mkdir of another folder that exists otherwise."""
+    def mkdir(path, *args, **kwargs):
+        if not os.path.basename(path).startswith("api-review-"): return real_mkdir(path, *args, **kwargs)
+        real_mkdir(path, *args, **kwargs)
+        real_mkdir(path if again else TMP)
+    return mkdir
+c_handled = []
+for again in (False, True):
+    c_state, c_work = {}, tempfile.mkdtemp(dir=TMP)
+    os.mkdir = mkdir_then_c_error(again)
+    try: cli_c, cli_c_bodies, cli_c_left = cli_run([cli_reply(FULL_DONE)], work=c_work, state=c_state)
+    finally: os.mkdir = real_mkdir
+    c_handled.append((type(cli_c).__name__, len(cli_c_bodies), "copy" in c_state,
+                      [os.path.join(c_work, name) == c_state.get("maybe_copy") for name in cli_c_left]))
+check("the copies' folder os.mkdir made, when a FileExistsError raised in C with no frame of its own names another"
+      " file, stays named as maybe_copy, never as copy, with nothing sent; one that names the folder itself is still"
+      " read as os.mkdir's refusal, the limit review_full's comment and the README give (#5778)",
+      c_handled, [("FileExistsError", 0, False, [True]), ("FileExistsError", 0, False, [False])])
 real_make_trees, modes = review.make_trees, []
 def make_trees_seen(repo, head, base, root):
     modes.append(os.stat(root).st_mode & 0o777)

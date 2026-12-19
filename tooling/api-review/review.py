@@ -4983,13 +4983,15 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     except FileExistsError as e:
         # not this call's folder, so never named and never removed, only when the error is read as os.mkdir's own
         # refusal: below this frame its traceback holds no Python frame, or only that of the function os.mkdir names
-        # (raised_by). One with other frames below is read as a signal's handler's, raised once os.mkdir made the
-        # folder, and leaves it named as maybe_copy, a folder whose owner cannot be proved (#5761 of Gemini 4 Neon):
-        # so a replacement of os.mkdir that reaches the real one through further frames leaves a name another took
-        # named as maybe_copy, which nothing removes (#5777 finding 1 and N2 of GPT-6.1 Terra); and a handler written
-        # in C adds no frame, so its error raised here, or in the frame of the function os.mkdir names, is read as
-        # os.mkdir's, and a folder this call made is then named nowhere (#5778)
-        if raised_by(e, os.mkdir): del state["maybe_copy"]
+        # (raised_by), and it names root as its file, as os.mkdir's refusal does (#5778). One with other frames below
+        # is read as a signal's handler's, raised once os.mkdir made the folder, and leaves it named as maybe_copy, a
+        # folder whose owner cannot be proved (#5761 of Gemini 4 Neon): so a replacement of os.mkdir that reaches the
+        # real one through further frames leaves a name another took named as maybe_copy, which nothing removes (#5777
+        # finding 1 and N2 of GPT-6.1 Terra). A handler written in C adds no frame, so its error raised here, or in the
+        # frame of the function os.mkdir names, leaves the folder named as maybe_copy only when it names another file,
+        # or none; one that names root, as os.mkdir(root) called again by a handler would, is read as os.mkdir's, and a
+        # folder this call made is then named nowhere (#5778)
+        if raised_by(e, os.mkdir) and e.filename == root: del state["maybe_copy"]
         raise
     # named as copy with its device and inode in one step: a failure or an interruption before leaves maybe_copy alone,
     # a folder whose owner cannot be proved, which nothing removes (#5740 A2 and N9 of GPT-6.1 Terra)

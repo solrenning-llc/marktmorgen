@@ -4363,6 +4363,47 @@ check("reasoning tokens a usage says without its output total are priced at the 
       [round(review.least_floor((None, None, None, None, 100), dict(PROBE_PRICE, reasoning=1e-5)), 12),
        round(review.least_floor((None, None, None, None, 100), dict(PROBE_PRICE, reasoning=1e-7)), 12)],
       [0.001, 0.00001])
+JOINT = {"input": 1e-7, "cached": 1e-7, "written": 1e-7, "output": 1e-6}
+JOINT_TIERED = review.ProviderPrices({"P": ((None, {"input": 0.0, "cached": 0.0, "written": 0.0, "output": 1e-6}),
+                                            (150000, JOINT))})
+def parts_apart(cost, price, last_prompt=1000):
+    """known_cost at price of a reply read as a stream in which one earlier usage says 100,000 cached tokens, another
+    100,000 written ones, neither its input total, and the last usage says last_prompt input tokens, none of them
+    cached or written, one output token and cost (#5772, GPT-6.1 Terra's probes in #5771)."""
+    events = [{"id": "g", "provider": "P", "usage": {"prompt_tokens_details": {"cached_tokens": 100000}},
+               "choices": [{"delta": {"content": "review"}}]},
+              {"id": "g", "usage": {"prompt_tokens_details": {"cache_write_tokens": 100000}}, "choices": [{"delta": {}}]},
+              {"id": "g", "usage": split(last_prompt, 1, 0, cost), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
+    r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n").encode()))
+    return review.known_cost(r, price)
+check("the cached tokens one earlier usage says and the written tokens another says are priced together, never each"
+      " alone: a cost below the two together is unknown, one at or above them is known; and the tiers that may have"
+      " billed the reply are those of the two together (#5772, the PREEXISTENTE of GPT-6.1 Terra in #5771)",
+      got_or_raised(lambda: [parts_apart(0.010001, JOINT), parts_apart(0.0201, JOINT),
+                             parts_apart(0.001, JOINT_TIERED, last_prompt=1), parts_apart(0.0201, JOINT_TIERED, last_prompt=1)]),
+      [None, 0.0201, None, 0.0201])
+check("joint_floor takes each count a reply's usages said only as a least count, at the most any of them said: the"
+      " cached and written tokens at their own prices, the rest of the most input total said at the cheapest input"
+      " price, the reasoning tokens at the reasoning price and the rest of the most output total said at the cheapest"
+      " output price, also when one usage says more reasoning than another says output; 0.0 with no usage; None for a"
+      " count that is not a whole number from 0 to USAGE_COUNT_MOST or a floor past the largest float (#5772)",
+      got_or_raised(lambda: [review.joint_floor([], JOINT),
+                             round(review.joint_floor([(1000, 0, 0, 3, 1), (None, 900, None, None, None)], JOINT), 12),
+                             round(review.joint_floor([(None, 100000, None, None, None), (None, None, 100000, None, None)],
+                                                      dict(JOINT, written=1e-6)), 12),
+                             round(review.joint_floor([(3000, None, None, None, None), (None, 1000, None, None, None)],
+                                                      PROBE_PRICE), 12),
+                             round(review.joint_floor([(None, None, None, 10, None), (None, None, None, None, 20)], DEAR_OUT), 12),
+                             round(review.joint_floor([(None, None, None, 30, None), (None, None, None, None, 20)], DEAR_OUT), 12),
+                             round(review.joint_floor([(10, 0, 0, 0, 0)], dict(JOINT, request=0.5)), 12),
+                             round(review.joint_floor([(None, 10, None, None, None), (None, 1000, None, None, None)],
+                                                      dict(JOINT, input=0.0, written=0.0)), 12),
+                             round(review.joint_floor([(None, None, None, None, 100)], dict(PROBE_PRICE, reasoning=1e-5)), 12),
+                             review.joint_floor([(1.5, None, None, None, None)], JOINT),
+                             review.joint_floor([(2 ** 53 + 1, None, None, None, None)], JOINT),
+                             review.joint_floor([(2, 1, 0, None, None)], HUGE_IN),
+                             review.joint_floor([(None, 2 ** 50, None, None, None)], HUGE_IN)]),
+      [0.0, 0.000103, 0.11, 0.00003, 0.000002, 0.000003, 0.500001, 0.0001, 0.001, None, None, None, None])
 def part_said(**details):
     """An earlier usage that gives only part of the split of its input: prompt_tokens, when given as prompt, and the
     cached and written counts given."""

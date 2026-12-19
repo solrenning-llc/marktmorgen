@@ -2979,6 +2979,33 @@ def least_floor(counts, price):
     except OverflowError: return None
 
 
+def joint_floor(usages, price):
+    """The least a call could have cost by all the usages the reply said, taken together, at one set of prices: each
+    usage says at least what had been billed when it was sent, so the bill holds each part at least at the most any of
+    them said of it, also when the parts were said in different usages. Priced one usage at a time (least_floor), a
+    cache read said in one usage and a cache write said in another were each priced alone, and a cost below the two
+    together was taken as known (#5772, the PREEXISTENTE of GPT-6.1 Terra in #5771). Each count said is only a least
+    count here, never the exact split: the cached and written tokens at their own prices, the rest of the most input
+    total said, if any, at the cheapest price an input token could have been billed at; the reasoning tokens at the
+    reasoning price, the rest of the most output total said at the cheapest price an output token could have been billed
+    at. So this is never above what any bill consistent with every usage could be. 0.0 when the reply said no usage;
+    None as least_floor gives it, for a count that is not a whole number from 0 to USAGE_COUNT_MOST or a floor past the
+    largest float."""
+    if not usages: return 0.0
+    if not all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for c in usages for n in c): return None
+    prompt, cached, written, out, reasoning = (max((c[i] for c in usages if c[i] is not None), default=0)
+                                               for i in range(5))
+    cheapest_in = min(price["input"], price["cached"], price.get("written", price["input"]))
+    cheapest_out = min(price["output"], price.get("reasoning", price["output"]))
+    try:
+        total = cached * price["cached"] + written * price.get("written", price["input"]) + 0.0
+        total += max(0, prompt - cached - written) * cheapest_in
+        total += reasoning * price.get("reasoning", price["output"]) + max(0, out - reasoning) * cheapest_out
+        total += price.get("request", 0.0)
+        return total if math.isfinite(total) else None
+    except OverflowError: return None
+
+
 def known_cost(r, price):
     """The cost of a reply read whole, taken as known only when it holds against the reply's own tokens: given, and not
     below the least those tokens could have cost (priced_floor, which needs the whole split of its tokens the reply
@@ -3015,10 +3042,14 @@ def known_cost(r, price):
         # every usage is priced at them, the last one too: a provider bills a call once, at the tier of its input, which
         # an earlier usage may say is larger than the last one does (#5725, the third finding of Gemini 4 Neon in #5723);
         # a usage that does not say its input total says at least the cached and written tokens it gives, which that
-        # total is never below (#5767 A1 of GPT-6.1 Terra, kept open in its second conference)
+        # total is never below (#5767 A1 of GPT-6.1 Terra, kept open in its second conference), also when they are
+        # said in different usages: the most cached and the most written tokens any usage said, together (#5772)
         top = usage.get("prompt_tokens")
         if whole_count(top):
-            top = max([top] + [c[0] if c[0] is not None else (c[1] or 0) + (c[2] or 0) for c in r.get("usages") or ()])
+            said = list(r.get("usages") or ())
+            top = max([top] + [c[0] if c[0] is not None else (c[1] or 0) + (c[2] or 0) for c in said]
+                      + [max((c[1] for c in said if c[1] is not None), default=0)
+                         + max((c[2] for c in said if c[2] is not None), default=0)])
         sets = tiers_for(tiers, top) if tiers is not None else None
     else: sets = None if price is None else [price]
     if cost is None or not sets: return None
@@ -3039,13 +3070,18 @@ def known_cost(r, price):
     # have cost (least_floor), at every set of prices that may have billed it, is unknown (#5722); so is the cost of a
     # reply with more usages than are kept, or with a count that is not a whole number from 0 to USAGE_COUNT_MOST
     # (#5723). Each is priced at every tier that may have billed the reply, from the largest input count any usage said
-    # (#5725)
+    # (#5725); so is a cost below the least of all of them taken together, each part at the most any of them said
+    # (joint_floor, #5772)
     if most.get("more") or most.get("odd"): return None
     for counts in r.get("usages") or ():
         for p in sets:
             least = least_floor(counts, p)
             if least is None: return None
             floor = max(floor, least)
+    for p in sets:
+        least = joint_floor(list(r.get("usages") or ()), p)
+        if least is None: return None
+        floor = max(floor, least)
     # The floor is a sum of floats; a cost that misses it only by the float's own error still holds.
     return cost if cost >= floor * (1 - 1e-9) else None
 

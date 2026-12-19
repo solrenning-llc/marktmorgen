@@ -28,8 +28,9 @@ error_result gives the result of a run an error ended, from what run_turns kept 
 reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
 comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
 reply. review_full makes one complete review, only reading the code, from the commits to the record and the comments,
-and publishes nothing, and recorded gives them for a run an interruption left in state. The command line comes in the
-next PR, in this same file. README.md lists what these parts guarantee and what they do not.
+and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
+command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
+nothing. README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
@@ -368,6 +369,14 @@ def remove_copy(dest):
             if is_folder: os.chmod(path, 0o700); todo.append(path)
             else: os.unlink(path)   # a file or a link, never what the link points to
     for folder in reversed(folders): os.rmdir(folder)   # each folder after every folder under it
+
+
+def raised_by(error, call):
+    """Whether error, caught in a frame that called call, was raised by call itself, and not by a signal's handler that
+    ran in that frame once call returned, or inside call (#5764 A4 of GPT-6.1 Terra): below the frame that caught it,
+    its traceback goes into call's own frame and no further, or into no frame at all, as for a function written in C."""
+    below = error.__traceback__.tb_next
+    return below is None or (below.tb_next is None and below.tb_frame.f_code is getattr(call, "__code__", None))
 
 
 def copy_id(path):
@@ -5022,5 +5031,300 @@ def recorded(state):
     return record, record_comments(record, result["answer"], state["who"], state["by"], FULL_REQUEST_DOC)
 
 
+def json_value(value):
+    """value as JSON reads it: a cost said as a number no float holds exactly (Inexact) as its text, as record_comments
+    writes it, and a number that is not finite (a cost that overflowed a float), which JSON does not have, as its text
+    too ("inf"), never as Infinity, at any depth (#5734 A9 of Gemini 4 Neon)."""
+    if isinstance(value, Inexact): return value.text
+    if isinstance(value, float) and not math.isfinite(value): return str(value)
+    if isinstance(value, dict): return {k: json_value(x) for k, x in value.items()}
+    if isinstance(value, (list, tuple)): return [json_value(x) for x in value]
+    return value
+
+
+def run_json(record, comments):
+    """The run as main writes it to stdout: one JSON text, {"record": the record, "comments": each comment as it is
+    to be published, in order}, ending with a line end. A value JSON does not have is written as its text (json_value;
+    another one, such as a fraction, as str gives it), and every character past ASCII as its escape, so the text is
+    ASCII and any stdout writes it as it is. The text is one object, so a part of it cut before its closing brace is
+    never JSON: an output cut short is never read as a run (#5762, the folder of files it replaces)."""
+    need(type(comments) is list and all(type(c) is str for c in comments), "the comments are a list of texts")
+    run = {"record": json_value(record), "comments": comments}
+    return json.dumps(run, ensure_ascii=True, indent=1, allow_nan=False, default=str) + "\n"
+
+
+# the line before the run's JSON on stderr when stdout may not have taken it whole
+STDOUT_CUT = "the run's JSON may not have been written whole to stdout; it follows whole\n"
+UNREADABLE = "(its message could not be read)"
+
+
+def described(e):
+    """The type of e and the first 500 characters of its message, as stderr tells an error. An error whose message
+    cannot be made (its __str__ raises) is described by its type and UNREADABLE, so describing an error never raises
+    an error of its own in place of the one that ended the run (#5766 A3 of GPT-6.1 Terra)."""
+    try: return f"{type(e).__name__}: {str(e)[:500]}"
+    except Exception: return f"{type(e).__name__}: {UNREADABLE}"
+
+
+def wait_writable(out):
+    """Waits until the file under out, a binary stream, can take more bytes, or its other end was closed, as a write to
+    it would if it blocked. It uses poll, which takes any file number (select takes none above 1023; #5764 N1 of Gemini
+    4 Neon), as wait_on does."""
+    waiter = select.poll()
+    waiter.register(out.fileno(), select.POLLOUT)
+    waiter.poll()
+
+
+def full_for_now(out, error, call):
+    """Raises error, a BlockingIOError caught as call wrote to or flushed out, a binary stream, unless it says that
+    out's file takes no more for now: only when call itself raised it (raised_by) and the file is non-blocking. One
+    from a blocking file, or one a signal's handler raised, also on a non-blocking file, came from elsewhere and goes
+    on as it came (#5764 N3 and A4 of GPT-6.1 Terra)."""
+    if os.get_blocking(out.fileno()) or not raised_by(error, call): raise error
+
+
+def write_whole(stream, text):
+    """Writes text whole to stream and flushes it. A write to a file opened non-blocking can take only part of the
+    bytes and return, with no error when Python runs unbuffered (-u), which left a run cut short on stdout with exit
+    code 0 (#5764 MÉDIO of GPT-6.1 Terra): so the bytes go to stream's binary layer, the part each write took is
+    counted (what it returns, None when it took nothing, or the characters_written of BlockingIOError), and when the
+    file takes no more, the rest waits until it can (wait_writable), as a blocking write would; flushing waits the
+    same way. A BlockingIOError is taken for a full file only when the write or the flush itself raised it and the
+    file is non-blocking (full_for_now). A stream with no binary layer (a test's) takes the text as it is."""
+    out = getattr(stream, "buffer", None)
+    if out is None:
+        stream.write(text)
+        stream.flush()
+        return
+    def flushed(flush):
+        while True:
+            try: return flush()
+            except BlockingIOError as e:
+                full_for_now(out, e, flush)
+                wait_writable(out)
+    flushed(stream.flush)   # what the text layer holds goes first
+    data = memoryview(text.encode(getattr(stream, "encoding", None) or "utf-8", "backslashreplace"))
+    while data:
+        try: took = out.write(data)
+        except BlockingIOError as e:
+            full_for_now(out, e, out.write)
+            took = e.characters_written
+        if not took: wait_writable(out)
+        data = data[took or 0:]
+    flushed(out.flush)
+
+
+def provider_json(text):
+    """--provider as JSON, each name given once at any depth and with no NaN or Infinity (#5734 A8 of Gemini 4 Neon)."""
+    return json.loads(text, object_pairs_hook=unique_names, parse_constant=not_json)
+
+
+def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
+    """The command line: "full", one complete review by API (review_full), with the run's record and comments written
+    to stdout as one JSON text (run_json), for whoever runs the command to keep where it wants; it writes no file and
+    publishes nothing (#5762: a folder of files written whole whatever stops them was the source of every finding of
+    #5734, #5753 and #5762, so the command line leaves where the run is kept to its caller). review_full checks every
+    argument before anything is sent: a --work that does not exist, or that this process cannot list, is refused then.
+    The run's JSON is made before anything is written and then written to stdout once, never twice: when writing or
+    flushing it raises, whatever stopped it (an error, or an interruption as it is written), the same text goes whole to
+    stderr, after a line that says stdout may not have taken it whole, and the error is raised again (#5753 A8 of
+    GPT-6.1 Terra), so a run that cost money is not lost while one of the two takes it; when stdout had taken it whole
+    (the error or the interruption came as it was flushed, also in the writing that follows an interruption before it),
+    the two hold the same text, once each, which whoever reads them sees is one run (#5763 of GPT-6.1 Terra). main
+    changes no signal's handler (#5760): a signal handler can raise between any two steps of Python code, so a second
+    interruption, as the text goes to stderr, can leave the run only in what stdout took, which is never JSON when it is
+    cut (run_json); a SIGTERM raises only when the process runs main through cli.
+    When review_full raises before the run's point of check, nothing was sent:
+    the copies' folder that state still names as copy is finished (remove_left: removed while it is the folder of
+    copy_id, or taken out of state when a listing shows it gone; #5735 A8), while a folder state names only as
+    maybe_copy, which may not be this run's, is never removed, only named on stderr (#5753 A4). When an interruption
+    leaves review_full after the run's point of check (#5735 A1), or comes after it gave the run and before its JSON
+    began to be written (#5753 of GPT-6.1 Terra), the run is written from what review_full kept (recorded), unless it
+    began to be written, the copy is finished the same way, even when writing fails (#5753 A3), and the interruption is
+    raised again. main finishes the copy only while state names it as copy, which review_full stops doing once it
+    removed it: one it still names after the run's point of check (its removal failed or was interrupted) is finished
+    by main by remove_left, also when the run ended without an interruption, which never removes another folder that
+    took its name (#5755 of GPT-6.1 Terra; #5753 A13 and #5759); a failure of it is told once on stderr, and an
+    interruption in it is told as one and raised again, never taken for a failure nor lost (#5762 A3); the folder
+    named only as maybe_copy is named on stderr whatever happens. The review, the writing and the finishing are one
+    run of steps in one try, with no try ending between them, so no instruction between the writing and the finishing
+    is outside main's handling, also a NOP that a trace may interrupt: an interruption that comes anywhere between them
+    still has the copy finished, or said to be left (#5765 A1 of GPT-6.1 Terra). A notice that may have to be said
+    again, as an interruption or an error came once it began to be written, is said again on a line of its own that
+    says only what is known, that a notice of it may have been written above, whole or in part, never what did not
+    happen (#5765 N2, A4, N4 and N5 of GPT-6.1 Terra). The reviewer is named by the model and its price
+    listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the
+    run counts as far as the run shows (its record's not_counted is empty), 1 when it does not; once the run is
+    written, it raises again an interruption that ended the run, or one that came as the copy was removed, or else, when
+    the copy is still left, the error of its removal by review_full (#5734 A2)."""
+    import argparse
+    parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    full = sub.add_parser("full", help="one complete review, only reading the code, from the commits to the comments,"
+                                       " written to stdout as one JSON text")
+    for name, kind, what in (("--repo", str, "the repository"), ("--pr", int, "the PR's number"),
+                             ("--head", str, "the head, a full ID"), ("--base", str, "the base, a full ID"),
+                             ("--model", str, "the model, as OpenRouter names it"),
+                             ("--provider", provider_json, "the providers, as JSON: order, allow_fallbacks false"),
+                             ("--effort", str, "the reasoning effort"), ("--max-tokens", int, "each call's max_tokens"),
+                             ("--budget", float, "the run's cost cap, in dollars"),
+                             ("--max-turns", int, "the run's turn cap"),
+                             ("--by", str, "who publishes"), ("--work", str, "an existing folder for the copies")):
+        full.add_argument(name, type=kind, required=True, help=what)
+    args = parser.parse_args(argv)
+    # began: the run's JSON, once it began to be written, so it is never written twice to stdout; whole: stdout took
+    # it whole
+    state, began, whole = {}, [], []
+    # what stderr was told of the run ("run"), of the copy ("copy") and of the folder named only as maybe_copy
+    # ("maybe"): "begun" once its
+    # notice began to be written, "done" once it was written whole or there was nothing to say. A notice said again,
+    # as an interruption or an error came once it began, before it was marked done, starts a line of its own and says
+    # only that a notice of it may have been written above, whole or in part: whether any of it was written, or all,
+    # cannot be known from here (#5765 N2, A4, N4 and N5 of GPT-6.1 Terra)
+    told = {}
+    def say(key, text):
+        again = REPEATED_NOTICE if key in told else ""
+        told[key] = "begun"
+        write_whole(sys.stderr, again + text)
+        told[key] = "done"
+    def name_maybe():
+        # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever runs
+        # the command to look at; one state also names as copy is this run's, removed by whoever has it (#5753 A4 of
+        # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753
+        # A13)
+        if told.get("maybe") == "done": return
+        if "copy" not in state and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
+            say("maybe", "a folder for the copies may be left, not removed since it may not be this"
+                         f" run's: {state['maybe_copy']!r}\n")
+        else: told["maybe"] = "done"
+    def copy_said():
+        # named on stderr, with its device and inode, when it may be left, for whoever runs the command to find it
+        # among other runs' copies in --work and to tell it from a folder that took its name later (#5764 LEVE and N1
+        # of GPT-6.1 Terra)
+        ident = " (device {}, inode {})".format(*state["copy_id"]) if state.get("copy_id") else ""
+        return repr(state["copy"]) + ident
+    def tell(copy, e, removing=True):
+        # written by write_whole, as the run is (#5764 N2 of Gemini 4 Neon); after a notice of the copy that began and
+        # may be cut, the line says so and that the copies may be left, never that their removal was interrupted; so
+        # does a notice from main's own handling (removing false), which cannot know what came before it: a removal
+        # that failed, one that was interrupted, or none tried (#5766 LEVE of Gemini 4 Neon)
+        why = described(e)
+        if told.get("copy") == "begun" or not removing: say("copy", f"the copies at {copy} may be left: {why}\n")
+        elif isinstance(e, Exception): say("copy", f"the copies at {copy} were not removed: {why}\n")
+        else: say("copy", f"the copies' removal was interrupted, so the copies at {copy} may be left: {why}\n")
+    started = []   # finish began, so main's handling does not begin it again
+    def finish():
+        started.append(True)
+        # the copy review_full still names as copy, when its own removal failed or was interrupted (#5755 of GPT-6.1
+        # Terra), is finished by remove_left: removed while it is the folder of copy_id, or taken out of state when a
+        # listing shows it gone, never another folder that took its name (#5753 A13; #5760); a failure is told once,
+        # and an interruption is told and raised again, so main never returns as if none came (#5762 A3 of GPT-6.1
+        # Terra and Gemini 4 Neon); the folder named only as maybe_copy is named whatever happens
+        try:
+            if "copy" in state:
+                copy = copy_said()   # before remove_left, which takes the copy out of state once it is removed
+                try: remove_left(state)
+                except BaseException as e:
+                    tell(copy, e)
+                    if not isinstance(e, Exception): raise
+        finally: name_maybe()
+    def noted(ended, note):
+        # added to the notes of what is raised in its place (__notes__, which Python prints from 3.11 on and which
+        # add_note fills; set here as a list, so 3.10 keeps it too; #5766 N5 and N7 of GPT-6.1 Terra)
+        try: ended.__notes__ = [*getattr(ended, "__notes__", ()), note]
+        except Exception: pass   # an exception that takes no attribute keeps no note; it is still raised
+    def write(record, comments):
+        text = run_json(record, comments)   # made before anything is written, so the same text goes to stderr
+        try:
+            began.append(text)   # inside the try, so an interruption once it is set still sends the run to stderr
+            write_whole(sys.stdout, text)
+            whole.append(True)
+        except BaseException as cut:
+            # the run cost money: when stdout cannot take it whole, it goes whole to stderr, so it is never lost while
+            # stderr takes it (#5753 A8 of GPT-6.1 Terra); not before began is set, when nothing went to stdout and
+            # main writes the run itself, once, never sending it to stderr first as though stdout had failed (#5766
+            # MÉDIO of Gemini 4 Neon); said as a notice, so a second one, from main's handling of an interruption
+            # that came before this one was written whole, says the first may be cut; an error of that writing never
+            # takes the place of what stopped stdout, which is raised, with the error in its notes, and, while whole is
+            # not set (it is set once the text is written whole and flushed), main's handling sends the run to stderr
+            # again (resend), also when stdout took the text whole and its flush failed; once whole is set, the run is on
+            # stdout and is not sent again (#5767 LEVE, N3 and N5 of GPT-6.1 Terra)
+            if began:
+                try: say("run", STDOUT_CUT + text)
+                except Exception as e: noted(cut, f"the run's JSON could not be written to stderr: {described(e)}")
+            raise
+    def resend(ended):
+        # the run began to be written to stdout, which did not take it whole, and an interruption came before stderr
+        # took it whole, after an error of stdout (#5766 MÉDIO of Gemini 4 Neon), also in main's own writing of it
+        # (#5766 N6 of GPT-6.1 Terra): it goes to stderr again; an error of that writing never takes the place of what
+        # ended the run, which is raised, and is added to its notes (noted; #5766 N5 and N7 of GPT-6.1 Terra)
+        if began and not whole and told.get("run") != "done":
+            try: say("run", STDOUT_CUT + began[0])
+            except Exception as e: noted(ended, f"the run's JSON could not be written to stderr again: {described(e)}")
+    # the review, the writing and the finishing are steps of one try body, with no try ending between them: the end of
+    # a try leaves a NOP that no handler covers, which a trace can interrupt, so an interruption between the writing
+    # and the finishing would leave main with the copy neither finished nor told (#5765 A1 of GPT-6.1 Terra)
+    try:
+        try:
+            record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model,
+                                                        args.provider, args.effort, args.max_tokens, args.budget,
+                                                        args.max_turns, args.by, args.work, api_url=api_url,
+                                                        listing_url=listing_url, proxies=proxies, state=state)
+            write(record, comments)
+            finish()
+        except BaseException as ended:
+            # before the run's point of check nothing was sent, so nothing is written; after it, an interruption left
+            # review_full before it gave the run (#5735 A1), or came after it gave it and before its JSON began to be
+            # written (#5753 of GPT-6.1 Terra): the run is written all the same, from what review_full kept
+            # (recorded), unless it began to be written; the copy is finished however the review and the writing end,
+            # unless finish began: before the run's point of check (the copies' folder an interruption left, which
+            # state names from before it is made; #5735 A8), even when writing fails (#5753 A3 of Gemini 4 Neon), and
+            # once the run is written; the interruption, or the error, is raised again
+            try:
+                try:
+                    if "run" in state.get("kept", {}) and not began: write(*recorded(state))
+                except BaseException as failed:
+                    resend(failed)
+                    raise
+                resend(ended)
+            finally:
+                if not started: finish()
+            raise
+    except BaseException as e:
+        if "copy" in state and told.get("copy") != "done": tell(copy_said(), e, removing=False)
+        name_maybe()
+        raise
+    if error is not None and not isinstance(error, Exception): raise error
+    if left is not None and (not isinstance(left, Exception) or "copy" in state): raise left
+    return 0 if not record["not_counted"] else 1
+
+
+REPEATED_NOTICE = "\na notice of this may have been written above, whole or in part: "
+
+
+class Terminated(BaseException):
+    """What a SIGTERM raises while cli runs main, as a Ctrl+C raises KeyboardInterrupt."""
+
+
+def terminated(signum, frame):
+    raise Terminated()
+
+
+def cli(argv, **kwargs):
+    """The command line as its process runs it: main, with SIGTERM given a handler that raises Terminated, as Python's
+    own SIGINT handler raises KeyboardInterrupt, so a SIGTERM that comes once a call cost money stops the run as a
+    Ctrl+C does: main writes the run and finishes the copy, instead of the process ending at once with neither (#5763
+    MÉDIO of GPT-6.1 Terra); main's removal of the copy that fails or is interrupted, also by another SIGTERM, is told
+    on stderr and may leave the folder, while a failed removal by review_full that main then finishes is not told, as
+    no copy is left (main; #5763 A4 of GPT-6.1 Terra). The handler it found is put back when main ends. A SIGTERM
+    before the handler is given ends the process before anything is sent. No other handler is changed, and none
+    defers a signal (#5760)."""
+    old = signal.signal(signal.SIGTERM, terminated)
+    try: return main(argv, **kwargs)
+    finally: signal.signal(signal.SIGTERM, old)
+
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":
     fetch(sys.argv[2], sys.stdin.buffer, sys.stdout.buffer)
+elif __name__ == "__main__":
+    sys.exit(cli(sys.argv[1:]))

@@ -10381,6 +10381,20 @@ check("need_plain takes only what GitHub shows as it is written: ASCII letters, 
       " an escape, #, GH- and a digit, a word of 7 to 40 hexadecimal digits, a format character or another sign (#5737)",
       [_raised(review.need_plain, "who", w) for w in PLAIN_REFUSED + PLAIN_TAKEN],
       ["RequestError"] * len(PLAIN_REFUSED) + ["returned"] * len(PLAIN_TAKEN))
+BLANK_REFUSED = [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180F, 0x2800, 0x3164, 0xFFA0, 0xFE00, 0xFE0F,
+                 0xE0100, 0xE01EF]
+BLANK_TAKEN = ("Revisor " + chr(0xD55C) + chr(0xAE00), "Revisor " + chr(0x2801), "Revisor e" + chr(0x301),
+               "Revisor " + chr(0x1F600), "Revisor " + chr(0x1820) + "x", "Revisor " + chr(0x1780) + chr(0x17B6))
+check("need_plain refuses a character of the kinds it takes that shows nothing (PLAIN_BLANK: the default ignorable"
+      " code points that are not format characters, and the braille blank), alone or in a name, and still takes the"
+      " letters, the braille, the marks and the emoji beside them (#5782, ANTERIOR of #5780 A2 of GPT-6.1 Terra)",
+      ([_raised(review.need_plain, "who", chr(c)) for c in BLANK_REFUSED],
+       [_raised(review.need_plain, "who", "Revisor " + chr(c) + "x") for c in BLANK_REFUSED],
+       [_raised(review.need_plain, "who", w) for w in BLANK_TAKEN],
+       len(getattr(review, "PLAIN_BLANK", ())),   # U+180F is unassigned (Cn) before Unicode 14, as in CPython 3.10
+       sorted({review.unicodedata.category(c) for c in getattr(review, "PLAIN_BLANK", ())} - {"Cn"})),
+      (["RequestError"] * len(BLANK_REFUSED), ["RequestError"] * len(BLANK_REFUSED), ["returned"] * len(BLANK_TAKEN),
+       268, ["Lo", "Mn", "So"]))
 # The findings of #5740's second conferences (dc35b7a941): every provider a reply names is kept, apart from the cap of
 # the finish and the usage (#5740 A1 of GPT-6.1 Terra, N3 of Gemini 4 Neon).
 def provider_lines(names, after_failure=False, first=None):

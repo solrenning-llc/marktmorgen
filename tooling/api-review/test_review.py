@@ -4247,13 +4247,14 @@ check("a cost below the least an earlier usage of the reply could have cost is u
        floor_events(split(1000, 3, 1), split(1000, 3, 1, 0.00011), PROBE_PRICE)],
       [None, 0.0011, None, None, None, 0.0011, (0.00011, [(1000, 0, 0, 3, 1)])])
 check("each usage is kept once, its counts in order, a count it does not say as None (50,000 input tokens with no cache"
-      " split are at least 50,000 cached ones; 5,000 are below the cost), and a usage that says no count is not kept; an"
-      " earlier count too large for a float, and more usages than are kept, make the reply's cost unknown",
-      [floor_events({"prompt_tokens": 50000}, split(1000, 3, 1, 0.00011), PROBE_PRICE), floor_events({"prompt_tokens": 5000}, split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
+      " split are at least 50,000 cached ones; 5,000, held with the last usage's 1,000 uncached ones, are below the cost,"
+      " #5774), and a usage that says no count is not kept; an earlier count too large for a float, and more usages than"
+      " are kept, make the reply's cost unknown",
+      [floor_events({"prompt_tokens": 50000}, split(1000, 3, 1, 0.00011), PROBE_PRICE), floor_events({"prompt_tokens": 5000}, split(1000, 3, 1, 0.00015), PROBE_PRICE)[0],
        floor_events({"id": "x"}, split(1000, 3, 1, 0.00011), PROBE_PRICE)[1], got_or_raised(lambda: floor_events({"prompt_tokens": 10 ** 400}, split(1000, 3, 1, 0.00011), PROBE_PRICE)[0]),
        review.known_cost(reply_of(split(1000, 3, 1, 0.00011), text="review", said={"more": True}), PROBE_PRICE),
        review.known_cost(reply_of(split(1000, 3, 1, 0.00011), text="review", said={}), PROBE_PRICE)],
-      [(None, [(50000, None, None, None, None), (1000, 0, 0, 3, 1)]), 0.00011, [(1000, 0, 0, 3, 1)], None, None, 0.00011])
+      [(None, [(50000, None, None, None, None), (1000, 0, 0, 3, 1)]), 0.00015, [(1000, 0, 0, 3, 1)], None, None, 0.00011])
 def kept_usages():
     """What said_counts keeps of USAGES_MOST + 1 different usages and then one already kept."""
     kept = {}
@@ -4335,17 +4336,25 @@ check("an earlier usage is priced at every tier its own input tokens may fall in
       [tiered(split(1500, 3, 1)), tiered(split(3000, 3, 1)), tiered({"completion_tokens": 3})], [0.0011, None, 0.0011])
 WRITE_TIERED = review.ProviderPrices({"P": ((None, dict(PROBE_PRICE, written=1e-9)),
                                              (2000, dict(PROBE_PRICE, written=1e-6)))})
-def write_tiered(first):
+def write_tiered(first, cost=0.00011):
     events = [{"id": "g", "provider": "P", "usage": first, "choices": [{"delta": {"content": "review"}}]},
-              {"id": "g", "usage": split(1000, 3, 1, 0.00011), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
+              {"id": "g", "usage": split(1000, 3, 1, cost), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
     r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n").encode()))
     return review.known_cost(r, WRITE_TIERED)
 check("an earlier usage that does not say its input total is priced at every tier its cached and written tokens put"
-      " that total in, since the total is never below them (#5767 A1 of GPT-6.1 Terra)",
+      " that total in, since the total is never below them (#5767 A1 of GPT-6.1 Terra); held with the last usage's"
+      " 1,000 uncached tokens, 900 written ones stay below the dearer tier (#5774)",
       [write_tiered({"prompt_tokens_details": {"cache_write_tokens": 10000}}),
-       write_tiered({"prompt_tokens_details": {"cache_write_tokens": 1500}}),
+       write_tiered({"prompt_tokens_details": {"cache_write_tokens": 900}}),
        write_tiered({"prompt_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 1500}})],
       [None, 0.00011, None])
+check("the tiers start also from the least input total a bill holding every part the usages imply could have: 1,500"
+      " written tokens an earlier usage says, held with the last usage's 1,000 uncached ones, put that total at 2,500,"
+      " in the dearer tier, though neither usage alone, nor the most cached and written tokens said, reaches 2,000; a"
+      " cost below that tier's floor is unknown, one at or above it is known (#5775 achado 2 of Gemini 4 Neon)",
+      [write_tiered({"prompt_tokens_details": {"cache_write_tokens": 1500}}),
+       write_tiered({"prompt_tokens_details": {"cache_write_tokens": 1500}}, 0.002)],
+      [None, 0.002])
 check("an earlier usage whose cached and written tokens pass its said input total, or whose reasoning tokens pass its"
       " said output total, makes the reply's cost unknown, never priced or tiered at the smaller count (#5769, the"
       " PREEXISTENTE of GPT-6.1 Terra and the first of Gemini 4 Neon in #5768)",
@@ -4355,7 +4364,7 @@ check("an earlier usage whose cached and written tokens pass its said input tota
        write_tiered({"prompt_tokens": 0, "prompt_tokens_details": {"cache_write_tokens": 10000}}),
        write_tiered({"prompt_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 1500}}),
        write_tiered({"prompt_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 1001}}),
-       write_tiered({"prompt_tokens": 1500, "prompt_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 500}}),
+       write_tiered({"prompt_tokens": 1500, "prompt_tokens_details": {"cached_tokens": 400, "cache_write_tokens": 100}}),
        review.least_floor((None, None, None, 10, 20), PROBE_PRICE), round(review.least_floor((None, None, None, 20, 20), PROBE_PRICE), 12)]),
       [None, None, None, None, None, 0.00011, None, 0.00002])
 check("reasoning tokens a usage says without its output total are priced at the reasoning price, not at the cheaper of"
@@ -4379,14 +4388,14 @@ def parts_apart(cost, price, last_prompt=1000):
 check("the cached tokens one earlier usage says and the written tokens another says are priced together, never each"
       " alone: a cost below the two together is unknown, one at or above them is known; and the tiers that may have"
       " billed the reply are those of the two together (#5772, the PREEXISTENTE of GPT-6.1 Terra in #5771)",
-      got_or_raised(lambda: [parts_apart(0.010001, JOINT), parts_apart(0.0201, JOINT),
+      got_or_raised(lambda: [parts_apart(0.010001, JOINT), parts_apart(0.0201, JOINT, last_prompt=1),
                              parts_apart(0.001, JOINT_TIERED, last_prompt=1), parts_apart(0.0201, JOINT_TIERED, last_prompt=1)]),
       [None, 0.0201, None, 0.0201])
-check("joint_floor takes each count a reply's usages said only as a least count, at the most any of them said: the"
-      " cached and written tokens at their own prices, the rest of the most input total said at the cheapest input"
-      " price, the reasoning tokens at the reasoning price and the rest of the most output total said at the cheapest"
-      " output price, also when one usage says more reasoning than another says output; 0.0 with no usage; None for a"
-      " count that is not a whole number from 0 to USAGE_COUNT_MOST or a floor past the largest float (#5772)",
+check("joint_floor holds every part the usages imply together: a usage's uncached input with another's cached tokens,"
+      " each part at its own price, the rest of the most input total said at the cheapest input price, the reasoning at"
+      " the reasoning price and the rest of the most output total at the cheapest output price, also when one usage"
+      " says more reasoning than another says output; 0.0 with no usage; None for a count that is not a whole number"
+      " from 0 to USAGE_COUNT_MOST or a floor past the largest float (#5772, #5774)",
       got_or_raised(lambda: [review.joint_floor([], JOINT),
                              round(review.joint_floor([(1000, 0, 0, 3, 1), (None, 900, None, None, None)], JOINT), 12),
                              round(review.joint_floor([(None, 100000, None, None, None), (None, None, 100000, None, None)],
@@ -4399,11 +4408,103 @@ check("joint_floor takes each count a reply's usages said only as a least count,
                              round(review.joint_floor([(None, 10, None, None, None), (None, 1000, None, None, None)],
                                                       dict(JOINT, input=0.0, written=0.0)), 12),
                              round(review.joint_floor([(None, None, None, None, 100)], dict(PROBE_PRICE, reasoning=1e-5)), 12),
+                             round(review.joint_floor([(None, None, None, 100, 0), (None, None, None, None, 100)], DEAR_OUT), 12),
                              review.joint_floor([(1.5, None, None, None, None)], JOINT),
                              review.joint_floor([(2 ** 53 + 1, None, None, None, None)], JOINT),
                              review.joint_floor([(2, 1, 0, None, None)], HUGE_IN),
                              review.joint_floor([(None, 2 ** 50, None, None, None)], HUGE_IN)]),
-      [0.0, 0.000103, 0.11, 0.00003, 0.000002, 0.000003, 0.500001, 0.0001, 0.001, None, None, None, None])
+      [0.0, 0.000193, 0.11, 0.00003, 0.000002, 0.000003, 0.500001, 0.0001, 0.001, 0.00101, None, None, None, None])
+def implied_cost(events, price):
+    """known_cost at price of a reply read as a stream of the usage events given, the last with the cost."""
+    r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n").encode()))
+    return review.known_cost(r, price)
+def uncached_then_cached(cost):
+    """GPT-6.1 Terra's scenario in #5773: 100,000 input tokens, none cached, then 100,000 cached ones."""
+    return [{"id": "g", "usage": {"prompt_tokens": 100000, "prompt_tokens_details": {"cached_tokens": 0}}, "choices": [{"delta": {"content": "hello"}}]},
+            {"id": "g", "usage": {"prompt_tokens_details": {"cached_tokens": 100000}}, "choices": [{"delta": {}}]},
+            {"id": "g", "usage": split(1, 1, 0, cost), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
+def input_then_output(cost):
+    """Gemini 4 Neon's scenario in #5773: 100,000 input tokens, none cached or written, then 1,000 input and 100,000
+    output tokens, none reasoning."""
+    return [{"id": "g", "usage": {"prompt_tokens": 100000, "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}}, "choices": [{"delta": {"content": "review"}}]},
+            {"id": "g", "usage": split(1000, 100000, 0, cost), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
+check("a part one usage implies without saying it (its input neither cached nor written, its output that is not reasoning)"
+      " is held with the parts another usage says: a cost below them together is unknown, one at or above them known"
+      " (#5774, the PREEXISTENTES of GPT-6.1 Terra and Gemini 4 Neon in #5773)",
+      got_or_raised(lambda: [implied_cost(uncached_then_cached(0.1), {"input": 1e-6, "cached": 1e-8, "written": 1e-6, "output": 0.0}),
+                             implied_cost(uncached_then_cached(0.102), {"input": 1e-6, "cached": 1e-8, "written": 1e-6, "output": 0.0}),
+                             implied_cost(input_then_output(1.05), {"input": 1e-5, "cached": 1e-7, "written": 1e-6, "output": 1e-5, "reasoning": 1e-5}),
+                             implied_cost(input_then_output(2.01), {"input": 1e-5, "cached": 1e-7, "written": 1e-6, "output": 1e-5, "reasoning": 1e-5})]),
+      [None, 0.102, None, 2.01])
+check("implied_parts gives each part's least count, the most any usage implies of it: the uncached input of a usage that"
+      " gives its whole split, the cached and the written tokens, the input less the cached, the input less the written,"
+      " the input total, the output less the reasoning, the reasoning and the output total; a negative bound, from a"
+      " usage that contradicts its own totals, bounds nothing (#5774)",
+      got_or_raised(lambda: [review.implied_parts([(100, 10, 5, 50, 20), (None, 30, None, None, None), (200, None, None, None, 40)]),
+                             review.implied_parts([(10, 20, 0, None, None)]), review.implied_parts([(None, None, None, None, None)])]),
+      [((85, 30, 5, 90, 95, 200), (30, 40, 50)), ((0, 20, 0, 0, 10, 10), (0, 0, 0)), ((0, 0, 0, 0, 0, 0), (0, 0, 0))])
+check("least_input places what the sums still need where it costs least: all as plain tokens when they are the cheapest,"
+      " split between cached and written when plain ones cost more than both, part plain where plain ones cost less than"
+      " the two together and more than either, and the rest of the total at the cheapest; each part at least at its own"
+      " bound (#5774)",
+      got_or_raised(lambda: [review.least_input((0, 0, 0, 100, 100, 100), 1, 5, 5), review.least_input((0, 0, 0, 100, 100, 100), 10, 1, 1),
+                             review.least_input((0, 0, 0, 100, 100, 150), 1.5, 1, 1), review.least_input((0, 0, 0, 0, 0, 100), 1, 5, 5),
+                             review.least_input((0, 0, 0, 100, 0, 0), 1, 1, 5), review.least_input((0, 0, 0, 0, 100, 0), 1, 5, 1),
+                             review.least_input((0, 0, 0, 0, 0, 100), 5, 2, 3), review.least_input((7, 3, 2, 0, 0, 0), 1, 10, 100)]),
+      [100, 200, 175.0, 100, 100, 100, 200, 237])
+HUGE_PLAIN = {"input": 10**308, "cached": 1e-6, "written": 1e-6, "output": 1e-6}
+HUGE_CACHED = {"input": 1e-6, "cached": 10**308, "written": 1e-6, "output": 1e-6}
+check("a price that is a whole number past what the bill needs (JSON gives one) never makes the input's least unknown:"
+      " a candidate that passes the largest float as it adds a float is never the least, so joint_floor is still"
+      " least_floor for one usage, and ten cached tokens at $0.01 said with an earlier usage of ten input tokens keep a cost of $0.10 (#5775 achado 1 of Gemini 4 Neon and the MÍNIMO of GPT-6.1 Terra)",
+      got_or_raised(lambda: [review.joint_floor([(10, None, None, None, None)], HUGE_PLAIN),
+                             review.least_floor((10, None, None, None, None), HUGE_PLAIN),
+                             review.joint_floor([(10, None, 0, None, None)], HUGE_CACHED),
+                             review.least_floor((10, None, 0, None, None), HUGE_CACHED),
+                             review.least_input((0, 0, 0, 0, 0, 10), 10**308, 1e-6, 1e-6),
+                             review.joint_floor([(10, None, None, None, None)], {**HUGE_PLAIN, "cached": 10**308, "written": 10**308}),
+                             review.known_cost(review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in [
+                                 {"id": "g", "usage": {"prompt_tokens": 10}, "choices": [{"delta": {"content": "x"}}]},
+                                 {"id": "g", "usage": {"prompt_tokens": 1, "prompt_tokens_details": {"cached_tokens": 1, "cache_write_tokens": 0},
+                                                       "completion_tokens": 1, "completion_tokens_details": {"reasoning_tokens": 0}, "cost": 0.1},
+                                  "choices": [{"delta": {}, "finish_reason": "stop"}]}]) + "data: [DONE]\n\n").encode())),
+                                 {"input": 10**308, "cached": 0.01, "written": 10**308, "output": 0.0})]),
+      [9.999999999999999e-06, 9.999999999999999e-06, 9.999999999999999e-06, 9.999999999999999e-06, 9.999999999999999e-06,
+       None, 0.1])
+def least_tried(bounds, plain, cached, written, most=12):
+    """The least the input of a bill can cost under bounds (as least_input takes them), found by trying every bill of
+    up to most tokens of each part."""
+    n, c, w, nw, nc, total = bounds
+    return min(plain * a + cached * b + written * d for a in range(n, most) for b in range(c, most) for d in range(w, most)
+               if a + d >= nw and a + b >= nc and a + b + d >= total)
+def bounds_tried():
+    """least_input against least_tried on 3,000 bounds and prices drawn with a fixed seed (each of the five candidates
+    least_input tries is the only least in some of them): the bounds it gives that differ."""
+    rng = random.Random(5774)
+    differ = []
+    for _ in range(3000):
+        bounds = tuple(rng.randint(0, 2) for _ in range(3)) + tuple(rng.randint(0, 9) for _ in range(3))
+        prices = tuple(rng.randint(1, 9) for _ in range(3))
+        if review.least_input(bounds, *prices) != least_tried(bounds, *prices): differ.append((bounds, prices))
+    return differ
+def single_tried():
+    """joint_floor of one usage against least_floor, on 3,000 usages and prices drawn with a fixed seed: the usages
+    least_floor prices (it refuses those that contradict their own totals) whose two floors differ."""
+    rng = random.Random(5772)
+    differ = []
+    for _ in range(3000):
+        usage = tuple(rng.choice([None] + list(range(0, 30))) for _ in range(5))
+        price = {"input": rng.choice([1, 2, 3, 7]), "cached": rng.choice([1, 2, 5]), "output": rng.choice([1, 4, 6])}
+        if rng.random() < 0.7: price["written"] = rng.choice([1, 3, 8])
+        if rng.random() < 0.7: price["reasoning"] = rng.choice([1, 2, 9])
+        if rng.random() < 0.3: price["request"] = rng.choice([0, 1])
+        least = review.least_floor(usage, price)
+        if least is not None and review.joint_floor([usage], price) != least: differ.append((usage, price))
+    return differ
+check("least_input is the least a bill can cost under its bounds, the same as trying every bill, on 3,000 bounds and"
+      " prices drawn with a fixed seed; and joint_floor of one usage is that usage's least_floor, on 3,000 usages and"
+      " prices drawn with a fixed seed (#5774)",
+      got_or_raised(lambda: [bounds_tried(), single_tried()]), [[], []])
 def part_said(**details):
     """An earlier usage that gives only part of the split of its input: prompt_tokens, when given as prompt, and the
     cached and written counts given."""
@@ -4412,11 +4513,12 @@ def part_said(**details):
 check("an earlier usage that says the cached tokens and not the written ones prices the rest of its input at the"
       " cheaper of an input and a written token, never at the cached price; one that says the written tokens and not"
       " the cached ones prices the rest at the cheaper of an input and a cached token, never at the written price; the"
-      " part it says is priced at its own price (#5724, the PREEXISTENTE of GPT-6.1 Terra in #5723)",
+      " part it says is priced at its own price (#5724, the PREEXISTENTE of GPT-6.1 Terra in #5723); each held with the"
+      " last usage's own split (#5774)",
       [floor_events(part_said(prompt=10000, cached_tokens=0), split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
        floor_events(part_said(prompt=10000, cached_tokens=0), split(1000, 3, 1, 0.0011), PROBE_PRICE)[0],
-       floor_events(part_said(prompt=10000, cached_tokens=10000), split(1000, 3, 1, 0.00011), PROBE_PRICE)[0],
-       floor_events(part_said(prompt=10000, cache_write_tokens=0), split(1000, 3, 1, 0.00011),
+       floor_events(part_said(prompt=10000, cached_tokens=10000), split(1000, 3, 1, 0.00021), PROBE_PRICE)[0],
+       floor_events(part_said(prompt=10000, cache_write_tokens=0), split(1000, 3, 1, 0.0002),
                     dict(PROBE_PRICE, written=1e-6))[0],
        floor_events(part_said(prompt=10000, cache_write_tokens=10000), split(1000, 3, 1, 0.00011),
                     dict(PROBE_PRICE, written=1e-6))[0],
@@ -4424,7 +4526,7 @@ check("an earlier usage that says the cached tokens and not the written ones pri
                     dict(PROBE_PRICE, written=1e-9))[0],
        floor_events(part_said(prompt=10000, cached_tokens=0), split(1000, 3, 1, 0.00005, cached=1000),
                     dict(PROBE_PRICE, written=1e-9))[0]],
-      [None, 0.0011, 0.00011, 0.00011, None, None, 0.00005])
+      [None, 0.0011, 0.00021, 0.0002, None, None, 0.00005])
 check("an earlier usage that says its cached and written tokens and not its input total prices each at its own price,"
       " never as nothing (#5724, the fourth finding of Gemini 4 Neon in #5723)",
       [floor_events(part_said(cached_tokens=100000, cache_write_tokens=100000), split(1000, 3, 1, 0.00011),

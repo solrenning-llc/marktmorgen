@@ -2979,32 +2979,61 @@ def least_floor(counts, price):
     except OverflowError: return None
 
 
+def implied_parts(usages):
+    """The least counts of each part of the bill that the usages a reply said imply, taken together: each usage says at
+    least what had been billed when it was sent, so the bill holds every part it implies, also a part it implies without
+    naming it, together with every part another usage says (#5774, the PREEXISTENTES of GPT-6.1 Terra and Gemini 4 Neon
+    in #5773). The input is split in three parts, the tokens neither cached nor written (n), the cached (c) and the
+    written (w); a usage bounds c and w by what it says of them, n + w by its input total less its cached tokens, n + c
+    by its input total less its written ones, n by its input total less both, and n + c + w by its input total, each
+    only when it says the counts the bound needs. The output is split in two, the tokens that are not reasoning (q) and
+    the reasoning (r): bounded by the reasoning a usage says, by its output total less its reasoning, and by its output
+    total. Gives (n, c, w, n + w, n + c, n + c + w) and (q, r, q + r), each the most any usage implies of it, 0 when none
+    does; a negative bound, which only usages that contradict their own totals give, bounds nothing."""
+    def most(values): return max([0] + [v for v in values if v is not None])
+    said = lambda u, *i: all(u[k] is not None for k in i)
+    inputs = (most(u[0] - u[1] - u[2] for u in usages if said(u, 0, 1, 2)), most(u[1] for u in usages),
+              most(u[2] for u in usages), most(u[0] - u[1] for u in usages if said(u, 0, 1)),
+              most(u[0] - u[2] for u in usages if said(u, 0, 2)), most(u[0] for u in usages))
+    outputs = (most(u[3] - u[4] for u in usages if said(u, 3, 4)), most(u[4] for u in usages), most(u[3] for u in usages))
+    return inputs, outputs
+
+
+def least_input(bounds, plain, cached, written):
+    """The least the input of a bill can cost, at plain, cached and written prices a token, under the bounds that
+    implied_parts gives of its parts (n, c, w, n + w, n + c, n + c + w): each part at its own bound, and what the three
+    sums still need on top of those, placed where it costs least. With x more plain tokens, the cached and written ones
+    needed are fixed, and what the total still needs goes to the cheaper of the two; the cost is convex and piecewise
+    linear in x, so its least is at 0 or at a point where a piece ends, which are the candidates tried."""
+    n, c, w, nw, nc, total = bounds
+    a, b, t = nw - n - w, nc - n - c, total - n - c - w
+    def more(x):
+        y, z = max(0, b - x), max(0, a - x)
+        # a price may be a whole number (JSON gives one); a candidate whose sum of a whole number and a float passes the
+        # largest float costs more than any that does not, so it is never the least (#5775 achado 1 of Gemini 4 Neon)
+        try: return x * plain + y * cached + z * written + max(0, t - x - y - z) * min(cached, written)
+        except OverflowError: return math.inf
+    return n * plain + c * cached + w * written + min(more(max(0, x)) for x in (0, a, b, t, a + b - t))
+
+
 def joint_floor(usages, price):
-    """A lower bound on what a call could have cost by all the usages the reply said, taken together, at one set of
-    prices, not the least it could have cost: it may be below that least (#5773 A1, of GPT-6.1 Terra). Each
-    usage says at least what had been billed when it was sent, so the bill holds each part at least at the most any of
-    them said of it, also when the parts were said in different usages. Priced one usage at a time (least_floor), a
-    cache read said in one usage and a cache write said in another were each priced alone, and a cost below the two
-    together was taken as known (#5772, the PREEXISTENTE of GPT-6.1 Terra in #5771). Each count said is only a least
-    count here, never the exact split: the cached and written tokens at their own prices, the rest of the most input
-    total said, if any, at the cheapest price an input token could have been billed at; the reasoning tokens at the
-    reasoning price, the rest of the most output total said at the cheapest price an output token could have been billed
-    at. So this is never above what any bill consistent with every usage could be, but it does not hold the parts that
-    one usage implies without saying them (its uncached and unwritten input, its output that is not reasoning) with the
-    parts another usage says, and a single usage's own split is priced by least_floor, not here: a cost between this
-    bound and the least such a bill could be is not refused by it (#5774). 0.0 when the reply said no usage;
-    None as least_floor gives it, for a count that is not a whole number from 0 to USAGE_COUNT_MOST or a floor past the
-    largest float."""
+    """The least a call could have cost by all the usages the reply said, taken together, at one set of prices: the
+    least a bill holding every part they imply could cost (implied_parts), the input at the plain, cached and written
+    prices (least_input), the output that is not reasoning at the output price and the reasoning at the reasoning price,
+    and what the output total still needs on top of those at the cheaper of the two, with the request price. Priced one
+    usage at a time (least_floor), parts said in different usages were each priced alone (#5772, the PREEXISTENTE of
+    GPT-6.1 Terra in #5771), and, priced by the most of each count said, a part one usage implies without saying it was
+    not held with a part another says (#5774, the PREEXISTENTES of GPT-6.1 Terra and Gemini 4 Neon in #5773). 0.0 when
+    the reply said no usage; None as least_floor gives it, for a count that is not a whole number from 0 to
+    USAGE_COUNT_MOST or a floor past the largest float."""
     if not usages: return 0.0
     if not all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for c in usages for n in c): return None
-    prompt, cached, written, out, reasoning = (max((c[i] for c in usages if c[i] is not None), default=0)
-                                               for i in range(5))
-    cheapest_in = min(price["input"], price["cached"], price.get("written", price["input"]))
-    cheapest_out = min(price["output"], price.get("reasoning", price["output"]))
+    inputs, (q, r, o) = implied_parts(usages)
+    written = price.get("written", price["input"])
+    reasoning = price.get("reasoning", price["output"])
     try:
-        total = cached * price["cached"] + written * price.get("written", price["input"]) + 0.0
-        total += max(0, prompt - cached - written) * cheapest_in
-        total += reasoning * price.get("reasoning", price["output"]) + max(0, out - reasoning) * cheapest_out
+        total = least_input(inputs, price["input"], price["cached"], written) + 0.0
+        total += q * price["output"] + r * reasoning + max(0, o - q - r) * min(price["output"], reasoning)
         total += price.get("request", 0.0)
         return total if math.isfinite(total) else None
     except OverflowError: return None
@@ -3047,13 +3076,14 @@ def known_cost(r, price):
         # an earlier usage may say is larger than the last one does (#5725, the third finding of Gemini 4 Neon in #5723);
         # a usage that does not say its input total says at least the cached and written tokens it gives, which that
         # total is never below (#5767 A1 of GPT-6.1 Terra, kept open in its second conference), also when they are
-        # said in different usages: the most cached and the most written tokens any usage said, together (#5772)
+        # said in different usages (#5772): the least input total a bill holding every part the usages imply could have
+        # (implied_parts and least_input at one a token, #5774)
         top = usage.get("prompt_tokens")
         if whole_count(top):
             said = list(r.get("usages") or ())
+            whole = all(n is None or (whole_count(n) and n <= USAGE_COUNT_MOST) for c in said for n in c)
             top = max([top] + [c[0] if c[0] is not None else (c[1] or 0) + (c[2] or 0) for c in said]
-                      + [max((c[1] for c in said if c[1] is not None), default=0)
-                         + max((c[2] for c in said if c[2] is not None), default=0)])
+                      + ([least_input(implied_parts(said)[0], 1, 1, 1)] if whole else []))
         sets = tiers_for(tiers, top) if tiers is not None else None
     else: sets = None if price is None else [price]
     if cost is None or not sets: return None
@@ -3074,8 +3104,8 @@ def known_cost(r, price):
     # have cost (least_floor), at every set of prices that may have billed it, is unknown (#5722); so is the cost of a
     # reply with more usages than are kept, or with a count that is not a whole number from 0 to USAGE_COUNT_MOST
     # (#5723). Each is priced at every tier that may have billed the reply, from the largest input count any usage said
-    # (#5725); so is a cost below a lower bound of all of them taken together, each part at the most any of them said
-    # (joint_floor, #5772), which is not the least they could have cost (#5773 A1, #5774)
+    # (#5725); so is a cost below the least of all of them taken together, a bill holding every part they imply
+    # (joint_floor, #5772, #5774)
     if most.get("more") or most.get("odd"): return None
     for counts in r.get("usages") or ():
         for p in sets:

@@ -4421,7 +4421,7 @@ PLAIN_LINKED = re.compile(r"www\.|\bgh-[0-9]|(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a
 def need_plain(name, text):
     """who or by, the reviewer and the publisher as the comments name them: one line of plain text, at most 200
     characters, that GitHub shows as it is written (record_comments; the complete review checks them before anything is
-    sent, #5734 A7). In ASCII it holds only letters, digits, the space and . , ( ) - ' " / (PLAIN_ASCII), so no
+    sent, #5734 A7 and #5781). In ASCII it holds only letters, digits, the space and . , ( ) - ' " / (PLAIN_ASCII), so no
     character that markdown or GitHub reads is there: none for code, tables, emphasis, strikethrough (~~), links, HTML,
     entities (&), escapes, headings, issues (#), emoji (:) or mentions (@; #5737, ANTERIOR of #5736 A5 of GPT-6.1
     Terra), and no control character (#5736 N3 of GPT-6.1 Terra). Past ASCII it holds only letters, marks, digits,
@@ -4896,6 +4896,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     need(type(budget) in (int, float) and math.isfinite(budget) and budget > 0, "budget is a number of dollars above zero")
     need(type(max_turns) is int and max_turns > 1, "max_turns is a number of turns above one: the rounds of reading are one less")
     need(model in REVIEWERS, "the model is a reviewer RA (b) names")   # again with its listing, by reviewer_name
+    # the reviewer's name, as record_comments asks of it once the run cost, so a name it refuses never lets a run be paid
+    # whose comments cannot be made (#5781)
+    need_plain("who", REVIEWERS[model][0])
     need_plain("by", by)
     # named from the root and without "..", as make_trees asks of the copies' folder, so it is refused before the listing
     # is read and state's copy names the same folder wherever the caller is when it reads it (#5740 of Gemini 4 Neon)

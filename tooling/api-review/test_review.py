@@ -8163,6 +8163,17 @@ check("review_full refuses, before anything is sent to the API and with no copy 
        ("RequestError", "the model is a reviewer RA (b) names", 0, []), ("RequestError", "the model is a reviewer RA (b) names", 0, []),
        ("RequestError", "by is one line of plain text", 0, []), ("RequestError", "by is one line of plain text", 0, []),
        ("RequestError", "by is one line of plain text", 0, [])])
+check("every reviewer's name the comments give (REVIEWERS) is one line of plain text, as record_comments asks (#5781)",
+      [_raised(review.need_plain, "who", published) for published, _ in review.REVIEWERS.values()], ["returned"] * len(review.REVIEWERS))
+real_reviewers = dict(review.REVIEWERS)
+try:
+    review.REVIEWERS["openai/gpt-6.1-terra"] = ("GPT-6.1 Terra #12", real_reviewers["openai/gpt-6.1-terra"][1])
+    cli_who = cli_refused()
+finally:
+    review.REVIEWERS.clear(); review.REVIEWERS.update(real_reviewers)
+check("review_full refuses, before anything is sent to the API and with no copy made, a reviewer whose name the comments"
+      " would give is not one line of plain text, which record_comments refuses once the run cost (#5781)",
+      cli_who, ("RequestError", "who is one line of plain text", 0, []))
 cli_deny, cli_deny_bodies, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], provider={**CLI_PROVIDER, "data_collection": "deny"})
 check("providers with a data_collection of deny are taken, and sent as given",
       (cli_deny[2] if isinstance(cli_deny, tuple) else cli_deny, [b["provider"] for b in cli_deny_bodies]),

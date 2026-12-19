@@ -3007,9 +3007,12 @@ def known_cost(r, price):
         tiers = price.get(r.get("provider")) if isinstance(r.get("provider"), str) else None
         # the tiers that may have billed the reply are those of the largest input count any of its usages said, and
         # every usage is priced at them, the last one too: a provider bills a call once, at the tier of its input, which
-        # an earlier usage may say is larger than the last one does (#5725, the third finding of Gemini 4 Neon in #5723)
+        # an earlier usage may say is larger than the last one does (#5725, the third finding of Gemini 4 Neon in #5723);
+        # a usage that does not say its input total says at least the cached and written tokens it gives, which that
+        # total is never below (#5767 A1 of GPT-6.1 Terra, kept open in its second conference)
         top = usage.get("prompt_tokens")
-        if whole_count(top): top = max([top] + [c[0] for c in r.get("usages") or () if c[0] is not None])
+        if whole_count(top):
+            top = max([top] + [c[0] if c[0] is not None else (c[1] or 0) + (c[2] or 0) for c in r.get("usages") or ()])
         sets = tiers_for(tiers, top) if tiers is not None else None
     else: sets = None if price is None else [price]
     if cost is None or not sets: return None

@@ -4332,6 +4332,19 @@ def tiered(first):
     return review.known_cost(r, TIERED)
 check("an earlier usage is priced at every tier its own input tokens may fall in, not only the tiers of the last usage",
       [tiered(split(1500, 3, 1)), tiered(split(3000, 3, 1)), tiered({"completion_tokens": 3})], [0.0011, None, 0.0011])
+WRITE_TIERED = review.ProviderPrices({"P": ((None, dict(PROBE_PRICE, written=1e-9)),
+                                             (2000, dict(PROBE_PRICE, written=1e-6)))})
+def write_tiered(first):
+    events = [{"id": "g", "provider": "P", "usage": first, "choices": [{"delta": {"content": "review"}}]},
+              {"id": "g", "usage": split(1000, 3, 1, 0.00011), "choices": [{"delta": {}, "finish_reason": "stop"}]}]
+    r = review.parse_stream(io.BytesIO(("".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n").encode()))
+    return review.known_cost(r, WRITE_TIERED)
+check("an earlier usage that does not say its input total is priced at every tier its cached and written tokens put"
+      " that total in, since the total is never below them (#5767 A1 of GPT-6.1 Terra)",
+      [write_tiered({"prompt_tokens_details": {"cache_write_tokens": 10000}}),
+       write_tiered({"prompt_tokens_details": {"cache_write_tokens": 1500}}),
+       write_tiered({"prompt_tokens_details": {"cached_tokens": 1000, "cache_write_tokens": 1500}})],
+      [None, 0.00011, None])
 def part_said(**details):
     """An earlier usage that gives only part of the split of its input: prompt_tokens, when given as prompt, and the
     cached and written counts given."""

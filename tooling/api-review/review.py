@@ -4412,8 +4412,10 @@ def dollars_up(x):
 PLAIN_ASCII = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,()-'\"/")
 PLAIN_KINDS = ("L", "M", "N", "Zs", "So", "Pd", "Pi", "Pf")   # the kinds of character a name may hold past ASCII
 # what GitHub turns into a link with no markdown: an address that starts with www., a reference to an issue (GH-1) and
-# a commit's SHA (7 to 40 hexadecimal digits), written as a word of its own (#5737)
-PLAIN_LINKED = re.compile(r"www\.|\bgh-[0-9]|(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a-z])", re.IGNORECASE)
+# a commit's SHA (7 to 40 hexadecimal digits), written as a word of its own (#5737); its word boundaries and letters are
+# ASCII's, so no letter or digit past ASCII beside it, which Unicode's \b and case folding take for part of the word,
+# hides one (#5780 A1 of Gemini 4 Neon)
+PLAIN_LINKED = re.compile(r"www\.|\bgh-[0-9]|(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a-z])", re.IGNORECASE | re.ASCII)
 
 
 def need_plain(name, text):

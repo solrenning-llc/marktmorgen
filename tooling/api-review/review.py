@@ -4908,8 +4908,12 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     try: os.mkdir(root, 0o700)
     except FileExistsError as e:
         # not this call's folder, so never named and never removed, only when os.mkdir itself refused the name: the
-        # error a signal's handler raised once os.mkdir made the folder leaves it named as maybe_copy, a folder whose
-        # owner cannot be proved, which state never loses (#5761 of Gemini 4 Neon)
+        # error a signal's handler written in Python raised once os.mkdir made the folder leaves it named as
+        # maybe_copy, a folder whose owner cannot be proved, which state never loses (#5761 of Gemini 4 Neon). The
+        # traceback tells the two apart only for os.mkdir itself or a replacement whose own frame calls it or raises:
+        # a refusal reached through more frames is read as a handler's error, so the folder, perhaps another's, stays
+        # named as maybe_copy, which nothing removes (#5777 finding 1 of GPT-6.1 Terra); and a handler written in C
+        # runs in no frame, so its error is read as os.mkdir's and the folder is named nowhere (#5778)
         if raised_by(e, os.mkdir): del state["maybe_copy"]
         raise
     # named as copy with its device and inode in one step: a failure or an interruption before leaves maybe_copy alone,

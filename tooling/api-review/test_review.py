@@ -8908,6 +8908,22 @@ check("the copies' folder os.mkdir made, when a signal's handler raises FileExis
       (type(cli_handled).__name__, len(cli_handled_bodies), "copy" in handled_state,
        [os.path.join(handled_work, name) == handled_state.get("maybe_copy") for name in cli_handled_left]),
       ("FileExistsError", 0, False, [True]))
+# #5777 finding 1 of GPT-6.1 Terra: the traceback tells os.mkdir's refusal apart only for os.mkdir or a replacement whose
+# own frame calls it; a refusal reached through a further frame is read as a handler's error, so the folder, perhaps
+# another's, stays named as maybe_copy and is never removed, as review_full's comment and the README say
+def mkdir_through_helper(path, *args, **kwargs):
+    """os.mkdir reached through a further function, as an instrumented os.mkdir may be, for a name another took."""
+    return mkdir_raced_helper(path, *args, **kwargs)
+def mkdir_raced_helper(path, *args, **kwargs): return mkdir_raced(path, *args, **kwargs)
+deep_state, deep_work = {}, tempfile.mkdtemp(dir=TMP)
+os.mkdir = mkdir_through_helper
+try: cli_deep, cli_deep_bodies, cli_deep_left = cli_run([cli_reply(FULL_DONE)], work=deep_work, state=deep_state)
+finally: os.mkdir = real_mkdir
+check("a name another took, refused by os.mkdir reached through further frames, is raised, the folder left as it is and"
+      " named as maybe_copy, never as copy, with nothing sent (#5777 finding 1 of GPT-6.1 Terra)",
+      (type(cli_deep).__name__, len(cli_deep_bodies), "copy" in deep_state,
+       [os.path.join(deep_work, name) == deep_state.get("maybe_copy") for name in cli_deep_left]),
+      ("FileExistsError", 0, False, [True]))
 real_make_trees, modes = review.make_trees, []
 def make_trees_seen(repo, head, base, root):
     modes.append(os.stat(root).st_mode & 0o777)

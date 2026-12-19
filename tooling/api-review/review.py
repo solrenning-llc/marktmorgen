@@ -4291,7 +4291,8 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     there were; what the run spent at the most (cost, a float never below it, and cost_exact, the exact number: each
     attempt at its cost when known and, when not, at the larger of its call's bound and the cost the reply itself said
     (cost_seen), never at zero, as spent_exactly counts it (#5729 achado 4 of GPT-6.1 Terra), but with no attempt checked against its max_tokens, so a run that Overran gets
-    its record too), whether every cost was known (cost_known), whether the spending passed the cost cap (past_cap), the
+    its record too), whether every cost was known (cost_known), whether the spending passed the cost cap (past_cap), whether
+    the known costs alone passed it (past_cap_sure: only then did the run surely pass it; issue #5785), the
     attempts whose cost passed the most their call could cost, the known cost or, when it is not known, the cost the
     reply said (over_bound: each with its number, from 1, its id in the API or None, its cost as the reply said it,
     and whether that cost is known (spent_exactly counts a cost not known at the larger of the two; #5729 achado 1 of
@@ -4371,6 +4372,12 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
             "gens": [a["gen"] for a in attempts if a.get("gen")], "attempts": len(attempts),
             "cost": at_least(spending), "cost_exact": spending, "cost_known": all(a.get("cost") is not None for a in done),
             "past_cap": not fits(spending, said_exactly(run.budget)),
+            # whether the known costs alone pass the cap: only then did the run surely pass it, since an unknown cost is
+            # counted at a bound it may not have spent, and with no known maximum at one it may pass (#5784 A2 of GPT-6.1
+            # Terra, issue #5785)
+            "past_cap_sure": not fits(spent_exactly([a for a in done if a["cost"] is not None],
+                                                    [b for a, b in zip(done, run.bounds) if a["cost"] is not None]),
+                                      said_exactly(run.budget)),
             "over_bound": over, "cost_overran": overran,
             "budget": run.budget, "max_turns": run.max_turns,
             "ended": result["ended"], "why": result["why"], "notice": result["notice"], "nudges": result["nudges"],
@@ -4571,8 +4578,11 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
              + ("" if record["cost_known"] and unbounded else "; todos os custos conhecidos" if record["cost_known"]
                 else "; com custo desconhecido, contado pelo maior entre o máximo que a chamada podia custar e o custo que a"
                      " resposta disse")
-             # with no known maximum, the count may be below what was spent, so it never says the cap was kept
-             + ("; passou do teto de custo" if record["past_cap"] else "; pode ter passado do teto de custo" if unbounded else "")),
+             # with no known maximum, the count may be below what was spent, so it never says the cap was kept; and the
+             # cap is said passed only when the known costs alone pass it, the count of an unknown cost being no more than
+             # the most it may have cost (#5784 A2 of GPT-6.1 Terra, issue #5785)
+             + ("; passou do teto de custo" if record["past_cap_sure"]
+                else "; pode ter passado do teto de custo" if record["past_cap"] or unbounded else "")),
             ("Tentativas que custaram mais que o máximo da própria chamada",   # in the annex, never past one comment (#5728 A11)
              f"{len(record['over_bound'])}, inteiras no anexo abaixo, com o identificador, o custo, se ele é conhecido, e o máximo"
              " de cada uma e os dois números exatos comparados"

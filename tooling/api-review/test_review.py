@@ -7396,7 +7396,7 @@ check("the record of a complete review that ended on its own holds the PR, head,
       ({k: v for k, v in rec_full.items() if k not in ("cost", "cost_exact")}, 0.002 <= rec_full["cost"] < 0.0021, rec_full["cost_exact"]),
       ({"pr": 5697, "head": H40, "base": B40, "model": "m", "served": ["m-served"], "providers": ["P", "Q"], "providers_past": False, "providers_cut": False,
         "request_sha256": sha_of("the request"), "program_sha256": PROGRAM_SHA, "answer_sha256": sha_of(FULL_DONE),
-        "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False,
+        "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False, "past_cap_sure": False,
         "over_bound": [], "cost_overran": [], "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
         "cuts": 0, "conference": False, "form": "ok", "verdict": "READY", "not_counted": []}, True, fractions.Fraction(2, 1000)))
 HALF_R = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"
@@ -8559,6 +8559,18 @@ check("a cost shown with no known maximum is never also said to be known whole, 
         for r in known_row],
        [("com custo desconhecido, contado pelo maior" in r, r.endswith("; pode ter passado do teto de custo |")) for r in unknown_row]),
       ([(False, True)], [(True, True)]))
+# The cap is said passed only when the known costs alone pass it: an unknown cost is counted at a bound it may not have
+# spent (#5784 A2 of GPT-6.1 Terra, issue #5785).
+cap_mixed = record_of(loop([said(calls=[READ_A], cost=None), said(FULL_DONE, cost=25.0)], budget=20.0))
+cap_rows = lambda rec: past_comments_cost(review.record_comments(rec, FULL_DONE, WHO, BY, DOC))
+check("the cost cap is said passed only when the known costs alone pass it: a run that passes it only by counting a"
+      " cost not known says it may have passed it, one whose known costs pass it says it passed, and one within its"
+      " count says neither (#5784 A2 of GPT-6.1 Terra, issue #5785)",
+      [(rec["past_cap"], rec.get("past_cap_sure"), [(r.endswith("; passou do teto de custo |"),
+                                                     r.endswith("; pode ter passado do teto de custo |")) for r in cap_rows(rec)])
+       for rec in (rec_seen, rec_dear, cap_mixed, rec_unknown)],
+      [(True, False, [(False, True)]), (True, True, [(True, False)]), (True, True, [(True, False)]),
+       (False, False, [(False, False)])])
 # A reply of unknown cost that said more output, or reasoning, tokens than its call's max_tokens: the bound its cost is
 # counted at is no bound, so the record never shows the cost as at most it (#5751 A1 of GPT-6.1 Terra, issue #5752).
 def overran_record(output, reasoning, cost=None, cost_seen=None, max_tokens=100):

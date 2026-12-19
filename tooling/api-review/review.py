@@ -2106,8 +2106,10 @@ def read_line(d, r, st):
 def name_id(v):
     """What tells a model's or a provider's name apart from another: the name itself up to MAX_META_CHARS, which is kept
     whole, and past it the SHA-256 of the whole name, since what is kept of it is only its first MAX_META_CHARS
-    characters and an ellipsis, alike for two that share them (#5743)."""
-    return v if len(v) <= MAX_META_CHARS else "\u2026" + hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest()
+    characters and an ellipsis, alike for two that share them (#5743). Each is tagged with whether the name passed the
+    cap, so a short name never reads as the same as a long one, whatever text it holds (#5786 A1 of Gemini 4 Neon)."""
+    if len(v) <= MAX_META_CHARS: return (False, v)
+    return (True, hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest())
 
 
 def named(st, slot, v):
@@ -2116,8 +2118,9 @@ def named(st, slot, v):
 
 
 def same_name(st, r, slot, v):
-    """Whether v is the name kept as r[slot]: by name_id, never by what is kept of the two (#5743)."""
-    return st.get("names", {}).get(slot, r.get(slot)) == name_id(v)
+    """Whether v is the name kept as r[slot]: by name_id, never by what is kept of the two (#5743). Each name kept is
+    told apart as it is kept (named), so one that was not is never read as the same as v."""
+    return st.get("names", {}).get(slot) == name_id(v)
 
 
 def meta(d, r, st, name, key):

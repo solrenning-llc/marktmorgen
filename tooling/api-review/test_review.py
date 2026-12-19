@@ -10447,6 +10447,19 @@ check("two providers past MAX_META_CHARS that share their first MAX_META_CHARS c
       [(CUT_P, CUT_P, None, "Transient"), (CUT_P, CUT_P, True, "Transient"), (CUT_P, None, None, "Transient"),
        (CUT_P, CUT_P, None, "Transient"), ("P", CUT_P, True, "Transient"), (CUT_P, CUT_P, None, "Transient"),
        ("P", CUT_P, None, "Transient"), True])
+# A short name that holds the text a long name is told apart by is still another name (#5786 A1 of Gemini 4 Neon).
+HEX_A = hashlib.sha256(LONG_A.encode("utf-8")).hexdigest()
+COLLIDER = "\u2026" + HEX_A
+collided = [review.attempt_of(None, error_with(two_named(*pair)))
+            for pair in ((COLLIDER, LONG_A), (LONG_A, COLLIDER), (HEX_A, LONG_A))]
+check("a short name that holds the text a long name is told apart by (the SHA-256 of the long one, with an ellipsis or"
+      " not) is another name than the long one: as a model, first or second, and as a provider, first, second or third"
+      " (#5786 A1 of Gemini 4 Neon, A2 of GPT-6.1 Terra)",
+      ([(a.get("served"), a.get("served_also"), a.get("two_models")) for a in collided],
+       [providers_kept(n) for n in ([LONG_A, COLLIDER], [COLLIDER, LONG_A], ["P", LONG_A, COLLIDER], [LONG_A, HEX_A])]),
+      ([(COLLIDER, CUT_NAME, True), (CUT_NAME, COLLIDER, True), (HEX_A, CUT_NAME, True)],
+       [(CUT_P, COLLIDER, None, "Transient"), (COLLIDER, CUT_P, None, "Transient"), ("P", CUT_P, True, "Transient"),
+        (CUT_P, HEX_A, None, "Transient")]))
 class ForgetsProviders(review.Transient):
     """An error whose message, as it is told, takes the second provider and that there were more out of what had arrived."""
     def __str__(self):

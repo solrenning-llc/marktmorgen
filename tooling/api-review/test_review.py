@@ -9777,8 +9777,9 @@ def maybe_unsaid(ending, told=None, cut_described=False, raised_again=False):
     """main whose review_full names a folder of TMP as maybe_copy and then raises ending, or, with ending None, gives
     the run, with stderr told (a StderrRefuses when None) and, with cut_described, the first call of described
     interrupted, as a Ctrl+C may come while the note is made, or, with raised_again, what ended the run raised again,
-    the same one, at the first instruction of name_maybe after the note was added, as a signal's handler may raise it
-    (#5793 A6, N12 of GPT-6.1 Terra): the type of what main raised, its notes, the folder and what stderr took."""
+    the same one, at the first instruction of name_maybe after the one that sets its notes, as a signal's handler may
+    raise it (#5793 A6, N12 of GPT-6.1 Terra): the type of what main raised, its notes, the folder and what stderr
+    took; with raised_again, the type is "never raised again" unless it was raised there once (#5795 A14)."""
     folder, caught, told = tempfile.mkdtemp(dir=TMP), [], StderrRefuses() if told is None else told
     def stand_in(*args, state, **kwargs):
         state["maybe_copy"] = folder
@@ -9792,17 +9793,18 @@ def maybe_unsaid(ending, told=None, cut_described=False, raised_again=False):
         review.described = real_described
         raise KeyboardInterrupt()
     codes = {c.co_name: c for c in review.main.__code__.co_consts if isinstance(c, type(review.main.__code__))}
+    sets = {i.offset for i in dis_.get_instructions(codes["name_maybe"])
+            if i.opname == "STORE_ATTR" and i.argval == "__notes__"}
     after, fired = [], []
     def in_maybe(frame, event, arg):
+        # an opcode event comes before its instruction runs: the one after the event at the instruction that sets
+        # the notes comes once they are set (#5795 A14, N3 of GPT-6.1 Terra, N1 of Gemini 4 Neon)
         if event == "opcode" and after and not fired:
             fired.append(True)
             raise frame.f_locals["ended"]
+        if event == "opcode" and frame.f_lasti in sets: after.append(True)
         return in_maybe
-    def from_noted(frame, event, arg):
-        if event == "return": after.append(True)
-        return from_noted
     def trace(frame, event, arg):
-        if frame.f_code is codes["noted"]: return from_noted
         if frame.f_code is codes["name_maybe"]:
             frame.f_trace_opcodes = True
             return in_maybe
@@ -9820,7 +9822,8 @@ def maybe_unsaid(ending, told=None, cut_described=False, raised_again=False):
         notes = getattr(ended, "__notes__", [])
         if type(notes) is list: notes = list(notes)
     except Exception as e: notes = f"unreadable: {type(e).__name__}"
-    return type(ended).__name__, notes, folder, told.getvalue()
+    kind = "never raised again" if raised_again and fired != [True] else type(ended).__name__
+    return kind, notes, folder, told.getvalue()
 def unsaid_note(folder):
     """The note main adds when stderr refused to name folder."""
     return (f"a folder for the copies may be left, not removed since it may not be this run's: {folder!r}; it could not"
@@ -9920,8 +9923,35 @@ def notes_changed():
     return kind, ended.later.reads, ended.kept == [unsaid_note(folder)]
 check("when what ended the run gives its notes as a list and, read again, as notes that are not a list (an iterator"
       " that may never end), and stderr refuses the notice, main raises it with the note that names the folder, set"
-      " from the list read first, and never reads what the second read gave (#5795 A1 of GPT-6.1 Terra)",
+      " from the list read first, and never reads what the second read gave (#5795 A12 of GPT-6.1 Terra)",
       notes_changed(), ("NotesChange", 0, True))
+class AddsNote(OSError):
+    """stderr's error, whose message, made the first time, adds a note to what ended the run, as its own code may."""
+    def __init__(self, target):
+        super().__init__("adds a note")
+        self.target = target
+    def __str__(self):
+        if not getattr(self.target, "added", False):
+            self.target.added = True
+            self.target.__notes__ = [*getattr(self.target, "__notes__", []), "added as stderr's error was described"]
+        return "adds a note"
+class StderrAddsNote(io.StringIO):
+    """A stderr that refuses every write with an AddsNote for target and takes nothing."""
+    def __init__(self, target):
+        super().__init__()
+        self.target = target
+    def write(self, text): raise AddsNote(self.target)
+def note_added():
+    """What main raised and whether its notes are the one stderr's error added as it was described and then the
+    one that names the folder."""
+    ended = FileExistsError(errno.EEXIST, "File exists")
+    kind, notes, folder, _ = maybe_unsaid(ended, StderrAddsNote(ended))
+    folder_note = unsaid_note(folder).replace("BrokenPipeError: [Errno 32] Broken pipe", "AddsNote: adds a note")
+    return kind, notes == ["added as stderr's error was described", folder_note]
+check("when describing stderr's error adds a note to what ended the run, as the error's own code may, and stderr"
+      " refuses the notice, main raises what ended the run with that note and then the one that names the folder, as"
+      " its note is made before its notes are read (#5795 A13, N2 of GPT-6.1 Terra)", note_added(),
+      ("FileExistsError", True))
 def odd_notes():
     """What ended the run, with notes that are not a list of notes: None, a number, a list whose iterator raises, and
     notes whose reading raises."""

@@ -5289,8 +5289,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # the command to look at; one state also names as copy is this run's, removed by whoever has it (#5753 A4 of
         # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753
         # A13); while ended, the error or interruption that ended the run, is raised, an error of that writing never
-        # takes its place: it is added to its notes, with the folder, once, as its notes themselves say, which noted
-        # sets in one instruction, so no interruption can come between the note and a mark of it (#5793 LEVE and A6,
+        # takes its place: it is added to its notes, with the folder, once, as its notes themselves say, which are set
+        # here in one instruction, so no interruption can come between the note and a mark of it (#5793 LEVE and A6,
         # N12, of GPT-6.1 Terra); the notice is tried twice, as the copy is finished and again in main's handling of
         # what ended the run, so an interruption before the note is added, or a refusal of stderr that does not last,
         # still has it on stderr; when stderr refuses both, the folder is only in the notes, which Python 3.10 does not
@@ -5304,6 +5304,9 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                 if ended is None: raise
                 said = (f"a folder for the copies may be left, not removed since it may not be this run's:"
                         f" {state['maybe_copy']!r}; it could not be named on stderr")
+                # made before the notes are read, as describing stderr's error runs its own code, which may change
+                # them (#5795 A13, N2 of GPT-6.1 Terra)
+                note = f"{said}: {described(e)}"
                 # notes that cannot be read never take ended's place (#5794 A9): notes that are not a list (None, a
                 # number, a list's subclass, an iterator that may never end) are neither read nor added to, and ended
                 # is raised as it is; a list is read without running code of its own: a note kept as a subclass of str
@@ -5313,9 +5316,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                 except Exception: return
                 if type(notes) is not list: return
                 if any(issubclass(type(n), str) and str.startswith(n, said) for n in notes): return
-                note = f"{said}: {described(e)}"
                 # set from the list read above, never from a second read of the notes, which may give what is not a
-                # list (#5795 A1 of GPT-6.1 Terra); as noted does, an exception that takes no attribute keeps no note
+                # list (#5795 A12 of GPT-6.1 Terra); as noted does, an exception that takes no attribute keeps no note
                 try: ended.__notes__ = [*notes, note]
                 except Exception: pass
         else: told["maybe"] = "done"

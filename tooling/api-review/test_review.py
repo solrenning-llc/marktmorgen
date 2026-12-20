@@ -9773,10 +9773,12 @@ check("when stdout stops the run, by an interruption or by an error, and stderr 
 class StderrRefuses(io.StringIO):
     """A stderr that refuses every write with a BrokenPipeError and takes nothing."""
     def write(self, text): raise BrokenPipeError(32, "Broken pipe")
-def maybe_unsaid(ending):
+def maybe_unsaid(ending, told=None, cut_described=False):
     """main whose review_full names a folder of TMP as maybe_copy and then raises ending, or, with ending None, gives
-    the run, with stderr a StderrRefuses: the type of what main raised, its notes and the folder."""
-    folder, caught = tempfile.mkdtemp(dir=TMP), []
+    the run, with stderr told (a StderrRefuses when None) and, with cut_described, the first call of described
+    interrupted, as a Ctrl+C may come while the note is made: the type of what main raised, its notes, the folder and
+    what stderr took."""
+    folder, caught, told = tempfile.mkdtemp(dir=TMP), [], StderrRefuses() if told is None else told
     def stand_in(*args, state, **kwargs):
         state["maybe_copy"] = folder
         if ending is not None: raise ending
@@ -9784,23 +9786,45 @@ def maybe_unsaid(ending):
     def entry(*args, **kwargs):
         try: return review.main(*args, **kwargs)
         except BaseException as e: caught.append(e); raise
+    real_described = review.described
+    def described_cut(e):
+        review.described = real_described
+        raise KeyboardInterrupt()
     review.review_full, cli_main.entry = stand_in, entry
+    if cut_described: review.described = described_cut
     try:
-        with contextlib.redirect_stderr(StderrRefuses()): cli_main([], listing=False)
-    finally: review.review_full, cli_main.entry = real_review_full, None
+        with contextlib.redirect_stderr(told): cli_main([], listing=False)
+    finally: review.review_full, cli_main.entry, review.described = real_review_full, None, real_described
     ended = caught[0] if caught else None
-    return type(ended).__name__, list(getattr(ended, "__notes__", [])), folder
+    return type(ended).__name__, list(getattr(ended, "__notes__", [])), folder, told.getvalue()
 def unsaid_note(folder):
     """The note main adds when stderr refused to name folder."""
     return (f"a folder for the copies may be left, not removed since it may not be this run's: {folder!r}; it could not"
             " be named on stderr: BrokenPipeError: [Errno 32] Broken pipe")
-unsaid = [maybe_unsaid(e) for e in (FileExistsError(errno.EEXIST, "File exists"), KeyboardInterrupt(), None)]
+unsaid = [maybe_unsaid(e)[:3] for e in (FileExistsError(errno.EEXIST, "File exists"), KeyboardInterrupt(), None)]
 check("when the run ends by an error or an interruption and stderr refuses the notice that names the folder named only"
       " as maybe_copy, main raises what ended the run, not stderr's error, with the folder and that error in its notes,"
       " once; when the run was given, stderr's error is raised, with the folder in its notes (#5793 LEVE of GPT-6.1"
       " Terra)",
       [(kind, notes == [unsaid_note(folder)]) for kind, notes, folder in unsaid],
       [("FileExistsError", True), ("KeyboardInterrupt", True), ("BrokenPipeError", True)])
+def maybe_notice(folder):
+    """What main writes to stderr to name folder, after a first try that stderr refused."""
+    return (review.REPEATED_NOTICE + "a folder for the copies may be left, not removed since it may not be this run's:"
+            f" {folder!r}\n")
+once_kind, once_notes, once_folder, once_said = maybe_unsaid(FileExistsError(errno.EEXIST, "File exists"),
+                                                             StderrRefusesOnce())
+cut_kind, cut_notes, cut_folder, cut_said = maybe_unsaid(FileExistsError(errno.EEXIST, "File exists"),
+                                                         StderrRefusesOnce(), cut_described=True)
+check("when stderr refuses the notice that names the folder named only as maybe_copy once and takes it later, main"
+      " names the folder on stderr all the same, as Python 3.10 prints no notes, and keeps the note; and when an"
+      " interruption comes as the note is made, main raises it and names the folder on stderr (#5793 N7 and N8 of"
+      " GPT-6.1 Terra, N1 of Gemini 4 Neon)",
+      [(once_kind, once_notes == [unsaid_note(once_folder).replace("BrokenPipeError: [Errno 32] Broken pipe",
+                                                                   "OSError: stderr refused it")],
+        once_said == maybe_notice(once_folder)),
+       (cut_kind, cut_notes, cut_said == maybe_notice(cut_folder))],
+      [("FileExistsError", True, True), ("KeyboardInterrupt", [], True)])
 def removal_refused_unreadably():
     """main whose copy neither review_full nor main can remove, main's removal refused with an Unreadable: what main
     returned or raised, the run written, and stderr, with the copy's path as <path>, without its device and inode."""

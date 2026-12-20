@@ -31,7 +31,9 @@ reply. review_full makes one complete review, only reading the code, from the co
 and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
 command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
 nothing. output_end and fail_lines give what the model gets of a test's output: its end, and the lines that report a
-failure (RA (e)). README.md lists what these parts guarantee and what they do not.
+failure (RA (e)); make_test_copy and put_files make the copy a test runs in, from the commit's objects, with the files
+the model writes and copies from the other copy and a record of each (RA (e)). README.md lists what these parts
+guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import unicodedata
@@ -328,9 +330,7 @@ def make_trees(repo, head, base, root):
     root = os.path.abspath(root)
     try:
         for name, commit in (("head", head), ("base", base)):
-            entries = tree_entries(repo, commit)
-            listed_as_stored(commit, git_output(repo, ["rev-parse", "--verify", "--end-of-options", commit + "^{tree}"], lambda o: o.read(200).decode().strip()), entries)
-            items = checked_items(commit, entries)
+            items = checked_tree(repo, commit)
             dest = os.path.join(root, name)
             # The folder of the copies, and each folder above it this call makes, is readable too, whatever the umask
             # (#5560 A1 and A2): each is made one level at a time and given its mode at once.
@@ -353,6 +353,16 @@ def make_trees(repo, head, base, root):
             except OSError as e: left.append(f"{dest} ({e})")
         if left: raise SystemExit(f"a half-written copy could not be removed: {'; '.join(left)}") from failure
         raise
+
+
+def checked_tree(repo, commit):
+    """The files and links of commit (checked_items), after checking that git lists its trees as stored
+    (listed_as_stored): what a copy of commit writes, read before anything is written."""
+    entries = tree_entries(repo, commit)
+    tree = git_output(repo, ["rev-parse", "--verify", "--end-of-options", commit + "^{tree}"],
+                      lambda o: o.read(200).decode().strip())
+    listed_as_stored(commit, tree, entries)
+    return checked_items(commit, entries)
 
 
 def remove_copy(dest):
@@ -5148,6 +5158,109 @@ def fail_lines(f):
         hit = hit or found_in(carry, inside, False)
         finish()
     return found, count
+
+
+# The copy a test runs in (RA (e)): made for each run from the commit's own objects, with the files the model writes and
+# the files it copies from the other copy, and a record of each, before any command runs in it.
+PUT_FILES_MOST = 20            # the files one run writes and copies, together
+WRITE_CHARS = 200_000          # the characters of one file the model writes
+COPY_FILE_BYTES = 4 << 20      # one file copied from the other copy (this repository's largest test is under 200 KiB)
+
+
+def make_test_copy(repo, commit, dest):
+    """A copy of commit's files at dest, made as make_trees makes head/ and base/ (from git ls-tree and git cat-file,
+    every tree checked first, checked_tree, before anything is made), so a run starts from the commit's files and
+    nothing else, whatever an earlier run left: never from a copy on disk, whose links a copy of files could follow.
+    dest is a folder that does not exist yet, in a folder that does; on any failure what this call made is removed
+    (remove_copy), and a copy that cannot be removed is an error that says so."""
+    refuse_partial_clone(repo)
+    _, (commit,) = commit_ids(repo, commit)
+    items = checked_tree(repo, commit)
+    os.mkdir(dest)
+    try:
+        os.chmod(dest, 0o755)   # a umask never leaves the copy unreadable
+        copy_tree(repo, commit, items, dest)
+    except BaseException as failure:
+        try: remove_copy(dest)
+        except OSError as e: raise SystemExit(f"a half-written copy could not be removed: {dest} ({e})") from failure
+        raise
+
+
+def put_file(dest, path, data, mode):
+    """Writes data at path (checked_path) in the copy dest, with mode, whatever the umask, and says whether it replaced
+    a file of the copy. Only through folders: each part of the path that exists must be a folder and not a link, and the
+    file, if it exists, a plain file, never a link, so nothing is ever written outside the copy; a part that does not
+    exist is made as a folder (0o755). Anything else raises ValueError, after which the copy is not used."""
+    parts, at = path.split("/"), dest
+    for part in parts[:-1]:
+        at = os.path.join(at, part)
+        try: kind = os.lstat(at).st_mode
+        except FileNotFoundError: os.mkdir(at); os.chmod(at, 0o755); continue
+        if not stat.S_ISDIR(kind):
+            raise ValueError(f"{path} cannot be written: {path[:len(at) - len(dest) - 1]} is not a folder in the copy")
+    target = os.path.join(at, parts[-1])
+    try: kind = os.lstat(target).st_mode
+    except FileNotFoundError: kind = None
+    if kind is not None and not stat.S_ISREG(kind):
+        raise ValueError(f"{path} cannot be written: it is not a plain file in the copy")
+    # Nothing runs in the copy while it is made (put_files is called before any command), so what lstat saw stays.
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "wb") as f:
+        os.fchmod(fd, mode)
+        f.write(data)
+    return kind is not None
+
+
+def put_files(repo, dest, source, writes=(), copies=()):
+    """Puts into the copy dest (make_test_copy) the files the model asked for, before the run: copies, the paths of
+    files copied from commit source (the other copy), each from source's own objects, so a link is never followed; then
+    writes, the files it writes ([{"path", "content"}]). At most PUT_FILES_MOST in all, no path twice, each path a
+    checked_path; a written file is the content's UTF-8, at most WRITE_CHARS characters (0o644); a copied file is a
+    plain file of source (not a link, a folder or a submodule) of at most COPY_FILE_BYTES, with its mode from source's
+    tree. Returns the record of each, in the order put: {"path", "how" ("copied" or "written"), "replaced" (whether it
+    replaced a file of the copy), "bytes", "sha256"}. Anything else raises ValueError, whose text the model is given;
+    the copy is then not used."""
+    if not isinstance(writes, (list, tuple)) or not isinstance(copies, (list, tuple)):
+        raise ValueError("write_files is a list of {path, content} and copy_from_other_tree a list of paths")
+    if len(writes) + len(copies) > PUT_FILES_MOST:
+        raise ValueError(f"a run writes and copies {PUT_FILES_MOST} files at most")
+    asked = [("copied", checked_path(p), None) for p in copies]
+    for w in writes:
+        if not (isinstance(w, dict) and set(w) == {"path", "content"} and isinstance(w["content"], str)):
+            raise ValueError("each file of write_files is {path, content}, the content a string")
+        if len(w["content"]) > WRITE_CHARS: raise ValueError(f"a written file is {WRITE_CHARS} characters at most")
+        try: data = w["content"].encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError(f"the content of {checked_path(w['path'])} is not text that UTF-8 can hold") from None
+        asked.append(("written", checked_path(w["path"]), data))
+    paths = [p for _, p, _ in asked]
+    if len(set(paths)) != len(paths): raise ValueError("a path is given twice")
+    found = {}
+    if copies:
+        refuse_partial_clone(repo)
+        _, (source,) = commit_ids(repo, source)
+        wanted = set(copies)
+        found = {path: (mode, oid, size)
+                 for mode, kind, oid, size, path in tree_entries(repo, source) if path in wanted}
+    record = []
+    for how, path, data in asked:
+        mode = 0o644
+        if how == "copied":
+            entry = found.get(path)
+            if entry is None or entry[0] not in ("100644", "100755"):
+                raise ValueError(f"{path} is not a file in the other copy"
+                                 + (" (it is a link, a folder or a submodule)" if entry else ""))
+            if entry[2] > COPY_FILE_BYTES:
+                raise ValueError(f"{path} is larger than {COPY_FILE_BYTES} bytes, the most a run copies")
+            # One byte more than the tree says is read, so a git that gave more is seen, without holding more.
+            data = git_output(repo, ["cat-file", "blob", entry[1]], lambda o: o.read(entry[2] + 1))
+            if len(data) != entry[2]:
+                raise SystemExit(f"git cat-file gave {len(data)} bytes for {path} of {source}, not {entry[2]}")
+            mode = 0o755 if entry[0] == "100755" else 0o644
+        replaced = put_file(dest, path, data, mode)
+        record.append({"path": path, "how": how, "replaced": replaced, "bytes": len(data),
+                       "sha256": hashlib.sha256(data).hexdigest()})
+    return record
 
 
 PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program

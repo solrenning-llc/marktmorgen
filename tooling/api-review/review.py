@@ -2105,11 +2105,21 @@ def read_line(d, r, st):
 
 def name_id(v):
     """What tells a model's or a provider's name apart from another: the name itself up to MAX_META_CHARS, which is kept
-    whole, and past it the SHA-256 of the whole name, since what is kept of it is only its first MAX_META_CHARS
-    characters and an ellipsis, alike for two that share them (#5743). Each is tagged with whether the name passed the
-    cap, so a short name never reads as the same as a long one, whatever text it holds (#5786 A1 of Gemini 4 Neon)."""
+    whole, and past it the SHA-256 of the whole name (#5743), which what is kept of such a name also ends with, after
+    its first MAX_META_CHARS characters and an ellipsis (kept_name, #5787). Each is tagged with whether the name
+    passed the cap, so a short name never reads as the same as a long one, whatever text it holds (#5786 A1 of Gemini 4
+    Neon)."""
     if len(v) <= MAX_META_CHARS: return (False, v)
     return (True, hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest())
+
+
+def kept_name(v):
+    """What is kept of a model's or a provider's name: the name itself up to MAX_META_CHARS; past it, its first
+    MAX_META_CHARS characters, an ellipsis and the SHA-256 of the whole name, so two names that share their first
+    MAX_META_CHARS characters are still kept as two wherever what is kept is read, as the record lists the providers
+    (run_record; #5787, ANTERIOR of #5786 A4 of GPT-6.1 Terra), and the same name is kept the same each time."""
+    if len(v) <= MAX_META_CHARS: return v
+    return v[:MAX_META_CHARS] + "\u2026 (SHA-256 " + name_id(v)[1] + ")"
 
 
 def named(st, slot, v):
@@ -2132,7 +2142,8 @@ def meta(d, r, st, name, key):
     # Each model the reply names is kept apart from MAX_META_CHARS, with a cap of its own the size of it, so what the
     # finish and the usage took of MAX_META_CHARS never leaves a model out (#5736 A8, #5739 A2 of GPT-6.1 Terra). A
     # model is kept whole up to that cap, so two that differ never read alike (#5736 A10); past it, by its first
-    # MAX_META_CHARS characters and an ellipsis, longer than any model kept whole, so it always reads as another model
+    # MAX_META_CHARS characters, an ellipsis and the SHA-256 of the whole name (kept_name), longer than any model kept
+    # whole, so it always reads as another model
     # (served_reasons), and the reply fails. A reply whose events name two models is never read as the reply of either
     # (#5735 A3 of GPT-6.1 Terra): the second model (served_also) is kept first, in one item, and then that it did
     # (two_models); a second model kept is itself a reply that named two wherever it is read (arrived, served_reasons),
@@ -2141,10 +2152,10 @@ def meta(d, r, st, name, key):
     # model a later event names, which an error event or an event after the failure may still bring (#5739 A3 of GPT-6.1
     # Terra, A5 of Gemini 4 Neon): what is kept stays two models, bounded. The error says each by its first 100
     # characters, as every other error of the reply cuts what the reply wrote (#5736 A4 of Gemini 4 Neon)
-    # Two names past the cap that share their first MAX_META_CHARS characters are kept alike, so they are told apart by
-    # the SHA-256 of each whole name (same_name), kept for this reply only (st), never by what is kept of them (#5743)
+    # Two names past the cap that share their first MAX_META_CHARS characters are told apart by the SHA-256 of each
+    # whole name (same_name), kept for this reply only (st) (#5743), and so is what is kept of them (kept_name, #5787)
     if name == "model":
-        kept = v if len(v) <= MAX_META_CHARS else v[:MAX_META_CHARS] + "\u2026"
+        kept = kept_name(v)
         if r.get(key) is None: r[key] = kept; named(st, key, v)
         elif not same_name(st, r, key, v):
             if "served_also" not in r: r["served_also"] = kept; named(st, "served_also", v)
@@ -2154,11 +2165,12 @@ def meta(d, r, st, name, key):
         return
     # Each provider the reply names is kept the same way, apart from MAX_META_CHARS, so what the finish and the usage
     # took of it never leaves a provider out, nor one too long to keep whole (#5740 N3 of Gemini 4 Neon): past the cap,
-    # by its first MAX_META_CHARS characters and an ellipsis, a name no provider the run asks for has. A reply whose events
-    # name two providers is never read as served by the first alone: the second (provider_also) is kept and never
-    # replaced, and any further one that is neither of the two is never lost either: that there was one is kept
-    # (providers_past), so whoever reads the attempt knows that a provider it does not see served part of the reply
-    # (#5740 A1 of GPT-6.1 Terra). The reply then fails, so its cost is unknown, whichever event named the provider.
+    # by its first MAX_META_CHARS characters, an ellipsis and its SHA-256 (kept_name), a name no provider the run asks
+    # for has. A reply whose events name two providers is never read as served by the first alone: the second
+    # (provider_also) is kept and never replaced, and any further one that is neither of the two is never lost either:
+    # that there was one is kept (providers_past), so whoever reads the attempt knows that a provider it does not see
+    # served part of the reply (#5740 A1 of GPT-6.1 Terra). The reply then fails, so its cost is unknown, whichever
+    # event named the provider.
     # A provider kept cut is never read as a whole name: the attempt keeps that one was (providers_cut), which the record
     # says, and the listing refuses a provider's name past MAX_META_CHARS for each provider the run asks for and prices
     # (prices_of), so a cut name is never one the run priced (#5742 achado 1 of GPT-6.1 Terra; A10, N4 of GPT-6.1 Terra).
@@ -2166,7 +2178,7 @@ def meta(d, r, st, name, key):
     # interruption between keeping a cut name and marking it never loses the mark (#5742 A9: N3 of GPT-6.1 Terra = N1 of
     # Gemini 4 Neon).
     if name == "provider":
-        kept = v if len(v) <= MAX_META_CHARS else v[:MAX_META_CHARS] + "\u2026"
+        kept = kept_name(v)
         if r.get(key) is None: r[key] = kept; named(st, key, v)
         elif not same_name(st, r, key, v) and "provider_also" not in r:
             r["provider_also"] = kept; named(st, "provider_also", v)
@@ -4540,7 +4552,8 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
             ("Modelo pedido", cell(record["model"])),
             ("Modelos que atenderam", shown["served"][0]), ("Fornecedores que atenderam", shown["providers"][0]
              + ("; e uma resposta deu mais fornecedores que os dois que a tentativa dela guarda" if record.get("providers_past") else "")
-             + (f"; e um nome passava de {MAX_META_CHARS} caracteres e está só pelo começo, com reticências no fim"
+             + (f"; e um nome passava de {MAX_META_CHARS} caracteres e está só pelo começo, com reticências e o"
+                f" SHA-256 do nome inteiro no fim"
                 if record.get("providers_cut") else "")
              # a reply read whole, or an attempt that failed after it may have reached the model (reached), that does
              # not say its provider is not in the list, which so is not whole (#5745 A2, #5748 A1)

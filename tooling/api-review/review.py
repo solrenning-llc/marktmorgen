@@ -5279,7 +5279,6 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     # only that a notice of it may have been written above, whole or in part: whether any of it was written, or all,
     # cannot be known from here (#5765 N2, A4, N4 and N5 of GPT-6.1 Terra)
     told = {}
-    maybe_noted = []   # each error or interruption name_maybe added the folder to the notes of
     def say(key, text):
         again = REPEATED_NOTICE if key in told else ""
         told[key] = "begun"
@@ -5290,10 +5289,12 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # the command to look at; one state also names as copy is this run's, removed by whoever has it (#5753 A4 of
         # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753
         # A13); while ended, the error or interruption that ended the run, is raised, an error of that writing never
-        # takes its place: it is added to its notes, with the folder, once for each ended (#5793 LEVE of GPT-6.1
-        # Terra); the notice is still tried again, by main's handling, until stderr takes it whole, since Python 3.10
-        # prints no notes and an interruption may come before the note is added (#5793 N7 and N8 of GPT-6.1 Terra, N1
-        # of Gemini 4 Neon)
+        # takes its place: it is added to its notes, with the folder, once, as its notes themselves say, which noted
+        # sets in one instruction, so no interruption can come between the note and a mark of it (#5793 LEVE and A6,
+        # N12, of GPT-6.1 Terra); the notice is tried twice, as the copy is finished and again in main's handling of
+        # what ended the run, so an interruption before the note is added, or a refusal of stderr that does not last,
+        # still has it on stderr; when stderr refuses both, the folder is only in the notes, which Python 3.10 does not
+        # print (#5793 N7, N8 and A7, N13, of GPT-6.1 Terra, N1 of Gemini 4 Neon)
         if told.get("maybe") == "done": return
         if "copy" not in state and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
             try:
@@ -5301,10 +5302,10 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                              f" run's: {state['maybe_copy']!r}\n")
             except Exception as e:
                 if ended is None: raise
-                if any(n is ended for n in maybe_noted): return
-                noted(ended, f"a folder for the copies may be left, not removed since it may not be this run's:"
-                             f" {state['maybe_copy']!r}; it could not be named on stderr: {described(e)}")
-                maybe_noted.append(ended)
+                said = (f"a folder for the copies may be left, not removed since it may not be this run's:"
+                        f" {state['maybe_copy']!r}; it could not be named on stderr")
+                if any(isinstance(n, str) and n.startswith(said) for n in getattr(ended, "__notes__", ())): return
+                noted(ended, f"{said}: {described(e)}")
         else: told["maybe"] = "done"
     def copy_said():
         # named on stderr, with its device and inode, when it may be left, for whoever runs the command to find it

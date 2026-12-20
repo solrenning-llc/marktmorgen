@@ -9773,11 +9773,12 @@ check("when stdout stops the run, by an interruption or by an error, and stderr 
 class StderrRefuses(io.StringIO):
     """A stderr that refuses every write with a BrokenPipeError and takes nothing."""
     def write(self, text): raise BrokenPipeError(32, "Broken pipe")
-def maybe_unsaid(ending, told=None, cut_described=False):
+def maybe_unsaid(ending, told=None, cut_described=False, raised_again=False):
     """main whose review_full names a folder of TMP as maybe_copy and then raises ending, or, with ending None, gives
     the run, with stderr told (a StderrRefuses when None) and, with cut_described, the first call of described
-    interrupted, as a Ctrl+C may come while the note is made: the type of what main raised, its notes, the folder and
-    what stderr took."""
+    interrupted, as a Ctrl+C may come while the note is made, or, with raised_again, what ended the run raised again,
+    the same one, at the first instruction of name_maybe after the note was added, as a signal's handler may raise it
+    (#5793 A6, N12 of GPT-6.1 Terra): the type of what main raised, its notes, the folder and what stderr took."""
     folder, caught, told = tempfile.mkdtemp(dir=TMP), [], StderrRefuses() if told is None else told
     def stand_in(*args, state, **kwargs):
         state["maybe_copy"] = folder
@@ -9790,11 +9791,30 @@ def maybe_unsaid(ending, told=None, cut_described=False):
     def described_cut(e):
         review.described = real_described
         raise KeyboardInterrupt()
+    codes = {c.co_name: c for c in review.main.__code__.co_consts if isinstance(c, type(review.main.__code__))}
+    after, fired = [], []
+    def in_maybe(frame, event, arg):
+        if event == "opcode" and after and not fired:
+            fired.append(True)
+            raise frame.f_locals["ended"]
+        return in_maybe
+    def from_noted(frame, event, arg):
+        if event == "return": after.append(True)
+        return from_noted
+    def trace(frame, event, arg):
+        if frame.f_code is codes["noted"]: return from_noted
+        if frame.f_code is codes["name_maybe"]:
+            frame.f_trace_opcodes = True
+            return in_maybe
+        return None
     review.review_full, cli_main.entry = stand_in, entry
     if cut_described: review.described = described_cut
+    if raised_again: sys.settrace(trace)
     try:
         with contextlib.redirect_stderr(told): cli_main([], listing=False)
-    finally: review.review_full, cli_main.entry, review.described = real_review_full, None, real_described
+    finally:
+        sys.settrace(None)
+        review.review_full, cli_main.entry, review.described = real_review_full, None, real_described
     ended = caught[0] if caught else None
     return type(ended).__name__, list(getattr(ended, "__notes__", [])), folder, told.getvalue()
 def unsaid_note(folder):
@@ -9825,6 +9845,13 @@ check("when stderr refuses the notice that names the folder named only as maybe_
         once_said == maybe_notice(once_folder)),
        (cut_kind, cut_notes, cut_said == maybe_notice(cut_folder))],
       [("FileExistsError", True, True), ("KeyboardInterrupt", [], True)])
+again = [maybe_unsaid(e, raised_again=True)[:3]
+         for e in (FileExistsError(errno.EEXIST, "File exists"), KeyboardInterrupt())]
+check("when what ended the run is raised again, the same one, once the note that names the folder was added to it, as a"
+      " signal's handler may raise it, and stderr still refuses the notice, the note is in its notes once, not twice"
+      " (#5793 A6, N12 of GPT-6.1 Terra)",
+      [(kind, notes == [unsaid_note(folder)]) for kind, notes, folder in again],
+      [("FileExistsError", True), ("KeyboardInterrupt", True)])
 def removal_refused_unreadably():
     """main whose copy neither review_full nor main can remove, main's removal refused with an Unreadable: what main
     returned or raised, the run written, and stderr, with the copy's path as <path>, without its device and inode."""

@@ -10299,11 +10299,16 @@ for i, a in enumerate(two_got[5][1], 1): a.update(gen=f"gen-{i}", served=T, prov
 two_got[5][1][0]["served_also"] = G
 check("the record's models that served name the second model of a reply that named two, after the first, each once"
       " (#5736 N1 of Gemini 4 Neon)", record_of(two_got, fill=False)["served"], [T, G])
+def cut(v):
+    """What is kept of a name past MAX_META_CHARS: its first MAX_META_CHARS characters, an ellipsis and the SHA-256 of
+    the whole name, so two such names that share their first MAX_META_CHARS characters are kept as two (#5787)."""
+    return v[:review.MAX_META_CHARS] + "\u2026 (SHA-256 " + hashlib.sha256(v.encode("utf-8")).hexdigest() + ")"
 long_error = error_with(two_named("m" * 60000, "x" * 3000000))
 check("the error of a reply that named two models says each by its first 100 characters, however long the names, and"
-      " keeps the second by its first MAX_META_CHARS characters and an ellipsis when it is longer (#5736 A4 of Gemini 4"
-      " Neon, and A10)", (str(long_error), long_error.partial.get("served_also")),
-      (f"the reply names two models: {'m' * 100!r} and {'x' * 100!r}", "x" * review.MAX_META_CHARS + "\u2026"))
+      " keeps the second by its first MAX_META_CHARS characters, an ellipsis and the SHA-256 of the whole name when"
+      " it is longer (#5736 A4 of Gemini 4 Neon, and A10; #5787)",
+      (str(long_error), long_error.partial.get("served_also")),
+      (f"the reply names two models: {'m' * 100!r} and {'x' * 100!r}", cut("x" * 3000000)))
 LONG_ASKED = "p" * 100
 cut_alike = review.attempt_of(None, error_with(two_named(LONG_ASKED, LONG_ASKED + "y")))
 full_cap = error_with(two_named("q" * (review.MAX_META_CHARS - 20), "z/other"))
@@ -10316,7 +10321,7 @@ check("a second model is kept whole, so one that differs from the model asked fo
                                  "1 resposta deu dois modelos diferentes"]))
 N6_ASKED = "x" * 100 + "\u2026"
 n6 = review.attempt_of(None, error_with(two_named(N6_ASKED, "x" * 100 + "y")))
-CUT_NAME = "w" * review.MAX_META_CHARS + "\u2026"
+CUT_NAME = cut("w" * (review.MAX_META_CHARS + 1))
 past_cap = review.attempt_of(None, error_with(two_named("w/first", "w" * (review.MAX_META_CHARS + 1))))
 check("a second model that differs from the model asked for is never kept as it, also when the model asked for ends"
       " with an ellipsis (#5736 A10, N6 of GPT-6.1 Terra); one past MAX_META_CHARS, kept cut, is another model whatever"
@@ -10331,10 +10336,13 @@ LONG_A, LONG_B = "w" * review.MAX_META_CHARS + "A", "w" * review.MAX_META_CHARS 
 long_models = review.attempt_of(None, error_with(two_named(LONG_A, LONG_B)))
 long_same = review.attempt_of(None, error_with(two_named(LONG_A, LONG_A)))
 check("two models past MAX_META_CHARS that share their first MAX_META_CHARS characters are two models: the second is"
-      " kept, cut, and the reply named two; the same long model in each event is one (#5743)",
+      " kept, cut, and the reply named two, and each is another model than the model asked for, which a model kept"
+      " cut never is (#5736 A10), told as two; the same long model in each event is one (#5743, #5787)",
       (long_models.get("served_also"), long_models.get("two_models"), long_same.get("served_also"), long_same.get("two_models"),
-       review.served_reasons(CUT_NAME, [long_models])),
-      (CUT_NAME, True, None, None, ["atendida por outro modelo que não o pedido: " + CUT_NAME, "1 resposta deu dois modelos diferentes"]))
+       review.served_reasons(cut(LONG_A), [long_models])),
+      (cut(LONG_B), True, None, None,
+       ["atendida por outro modelo que não o pedido: " + cut(LONG_A) + ", " + cut(LONG_B),
+        "1 resposta deu dois modelos diferentes"]))
 full_cap_attempt = review.attempt_of(None, full_cap)
 check("the second model has a cap of its own: kept also when the first model left no room in MAX_META_CHARS, so the"
       " attempt and the record's models name it (#5736 A8 of GPT-6.1 Terra)",
@@ -10472,7 +10480,7 @@ FULL_USAGE = ev(id="g", usage={"big": "a" * (review.MAX_META_CHARS - 20)}, choic
 # FULL_USAGE leaves 15 characters of MAX_META_CHARS, 3 once the finish is kept: each of these names would take 20 there
 # (#5742 achado 1 of Gemini 4 Neon)
 PN, QN, RN = "Provider-P", "Provider-Q", "Provider-R"
-CUT_P = "w" * review.MAX_META_CHARS + "…"
+CUT_P = cut("w" * (review.MAX_META_CHARS + 1))
 long_p = error_with(provider_lines(["w" * (review.MAX_META_CHARS + 1), "Q"]))
 check("each provider has a cap of its own, apart from MAX_META_CHARS: one is kept when the usage left no room in it, read"
       " whole or after a failure, and a second, a third that is neither, too (#5740 N3 of Gemini 4 Neon)",
@@ -10497,9 +10505,10 @@ check("two providers past MAX_META_CHARS that share their first MAX_META_CHARS c
                                    [LONG_A, LONG_B, LONG_A], ["P", LONG_A, LONG_B], [LONG_A, LONG_B, LONG_B],
                                    ["P", LONG_A, LONG_A])]
       + [(lambda a: a.get("providers_cut"))(review.attempt_of(None, error_with(provider_lines([LONG_A, LONG_B]))))],
-      [(CUT_P, CUT_P, None, "Transient"), (CUT_P, CUT_P, True, "Transient"), (CUT_P, None, None, "Transient"),
-       (CUT_P, CUT_P, None, "Transient"), ("P", CUT_P, True, "Transient"), (CUT_P, CUT_P, None, "Transient"),
-       ("P", CUT_P, None, "Transient"), True])
+      [(cut(LONG_A), cut(LONG_B), None, "Transient"), (cut(LONG_A), cut(LONG_B), True, "Transient"),
+       (cut(LONG_A), None, None, "Transient"), (cut(LONG_A), cut(LONG_B), None, "Transient"),
+       ("P", cut(LONG_A), True, "Transient"), (cut(LONG_A), cut(LONG_B), None, "Transient"),
+       ("P", cut(LONG_A), None, "Transient"), True])
 # A short name that holds the text a long name is told apart by is still another name (#5786 A1 of Gemini 4 Neon).
 HEX_A = hashlib.sha256(LONG_A.encode("utf-8")).hexdigest()
 COLLIDER = "\u2026" + HEX_A
@@ -10510,9 +10519,9 @@ check("a short name that holds the text a long name is told apart by (the SHA-25
       " (#5786 A1 of Gemini 4 Neon, A2 of GPT-6.1 Terra)",
       ([(a.get("served"), a.get("served_also"), a.get("two_models")) for a in collided],
        [providers_kept(n) for n in ([LONG_A, COLLIDER], [COLLIDER, LONG_A], ["P", LONG_A, COLLIDER], [LONG_A, HEX_A])]),
-      ([(COLLIDER, CUT_NAME, True), (CUT_NAME, COLLIDER, True), (HEX_A, CUT_NAME, True)],
-       [(CUT_P, COLLIDER, None, "Transient"), (COLLIDER, CUT_P, None, "Transient"), ("P", CUT_P, True, "Transient"),
-        (CUT_P, HEX_A, None, "Transient")]))
+      ([(COLLIDER, cut(LONG_A), True), (cut(LONG_A), COLLIDER, True), (HEX_A, cut(LONG_A), True)],
+       [(cut(LONG_A), COLLIDER, None, "Transient"), (COLLIDER, cut(LONG_A), None, "Transient"),
+        ("P", cut(LONG_A), True, "Transient"), (cut(LONG_A), HEX_A, None, "Transient")]))
 class ForgetsProviders(review.Transient):
     """An error whose message, as it is told, takes the second provider and that there were more out of what had arrived."""
     def __str__(self):
@@ -10554,14 +10563,22 @@ check("the row says that an attempt kept no more than two of a reply's providers
       " which a later attempt may name (#5742 achado 2 of GPT-6.1 Terra)",
       providers_record([{"provider": "P", "provider_also": "Q", "providers_past": True}, {"provider": "R"}]),
       (["P", "Q", "R"], True, ["| Fornecedores que atenderam | `P`, `Q`, `R`; e uma resposta deu mais fornecedores que os dois que a tentativa dela guarda |"]))
+long_kept = [{k: v for k, v in review.attempt_of(None, error_with(provider_lines([n]))).items()
+              if k.startswith("provider")} for n in (LONG_A, LONG_B, LONG_A)]
+check("the record lists two providers past MAX_META_CHARS that share their first MAX_META_CHARS characters as two, each"
+      " kept as its attempt kept it, and the same long provider in two attempts once (#5787, ANTERIOR of #5786 A4 of"
+      " GPT-6.1 Terra)",
+      (providers_record(long_kept[:2])[0], providers_record([long_kept[0], long_kept[2]])[0]),
+      ([cut(LONG_A), cut(LONG_B)], [cut(LONG_A)]))
 def cut_record(firsts):
     """Whether the record of a run of two attempts given the providers' fields firsts says a provider is cut, and its row's end."""
     got = loop([said(calls=[READ_A]), said(FULL_DONE)])
     for i, (a, more) in enumerate(zip(got[5][1], firsts), 1): a.update(gen=f"gen-{i}", served="m-served", **more)
     rec = record_of(got, fill=False)
     row = [line for line in review.record_comments(rec, FULL_DONE, WHO, BY, DOC)[1].split("\n") if line.startswith("| Fornecedores")]
-    return rec.get("providers_cut"), row[0].split(" | ")[1][-140:] if row else None
-CUT_NOTE = f"; e um nome passava de {review.MAX_META_CHARS} caracteres e está só pelo começo, com reticências no fim |"
+    return rec.get("providers_cut"), row[0].split(" | ")[1][-160:] if row else None
+CUT_NOTE = (f"; e um nome passava de {review.MAX_META_CHARS} caracteres e está só pelo começo, com reticências e o"
+            " SHA-256 do nome inteiro no fim |")
 check("the record says when a provider it lists was kept cut, so the cut name is never read as a whole one, beside that a"
       " reply named more than two (#5742 achado 1 of GPT-6.1 Terra)",
       (cut_record([{"provider": "P", "providers_cut": True}, {"provider": "Q"}])[0],

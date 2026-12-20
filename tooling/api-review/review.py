@@ -5304,11 +5304,15 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                 if ended is None: raise
                 said = (f"a folder for the copies may be left, not removed since it may not be this run's:"
                         f" {state['maybe_copy']!r}; it could not be named on stderr")
-                # notes that cannot be read never take ended's place (#5794 A9); a note kept as a subclass of str is
-                # read by str's own startswith, so none of its code runs and it is still found (#5794 A10)
-                try: seen = any(isinstance(n, str) and str.startswith(n, said) for n in getattr(ended, "__notes__", ()))
-                except Exception: seen = False
-                if seen: return
+                # notes that cannot be read never take ended's place (#5794 A9): notes that are not a list (None, a
+                # number, a list's subclass, an iterator that may never end) are neither read nor added to, and ended
+                # is raised as it is; a list is read without running code of its own: a note kept as a subclass of str
+                # by str's own startswith, so it is still found (#5794 A10), its type its real one, never what its
+                # __class__ says, which may claim str or raise (#5794 A11)
+                try: notes = getattr(ended, "__notes__", [])
+                except Exception: return
+                if type(notes) is not list: return
+                if any(issubclass(type(n), str) and str.startswith(n, said) for n in notes): return
                 noted(ended, f"{said}: {described(e)}")
         else: told["maybe"] = "done"
     def copy_said():

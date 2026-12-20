@@ -9816,7 +9816,9 @@ def maybe_unsaid(ending, told=None, cut_described=False, raised_again=False):
         sys.settrace(None)
         review.review_full, cli_main.entry, review.described = real_review_full, None, real_described
     ended = caught[0] if caught else None
-    try: notes = list(getattr(ended, "__notes__", []))
+    try:   # notes that are not a list are given as they are, never read here
+        notes = getattr(ended, "__notes__", [])
+        if type(notes) is list: notes = list(notes)
     except Exception as e: notes = f"unreadable: {type(e).__name__}"
     return type(ended).__name__, notes, folder, told.getvalue()
 def unsaid_note(folder):
@@ -9868,6 +9870,37 @@ check("when what ended the run keeps its notes as a subclass of str and stderr r
       " GPT-6.1 Terra)",
       [(kind, notes == [unsaid_note(folder)]) for kind, notes, folder in kept],
       [("SubclassNotes", True), ("SubclassNotes", True)])
+class ClaimsStr:
+    """A note that is not a str whose own __class__ says it is one."""
+    @property
+    def __class__(self): return str
+class ClaimRaises:
+    """A note that is not a str whose own __class__ raises an interruption when asked."""
+    @property
+    def __class__(self): raise KeyboardInterrupt()
+def claimed(note):
+    """What ended the run, an OSError whose notes hold note before the one main adds."""
+    ended = OSError("stop")
+    ended.__notes__ = [note]
+    return ended
+claims = [maybe_unsaid(claimed(note))[:3] for note in (ClaimsStr(), ClaimRaises())]
+check("when what ended the run has a note that is not a str whose own __class__ says str, or raises an interruption,"
+      " and stderr refuses the notice, main raises what ended the run with the note that names the folder once, as the"
+      " note's real type is read, never its __class__ (#5794 A11, N4 of GPT-6.1 Terra)",
+      [(kind, notes[1:] == [unsaid_note(folder)]) for kind, notes, folder in claims], [("OSError", True)] * 2)
+class ReadNotes:
+    """Notes that are not a list, which count how often they are read and hold nothing."""
+    def __init__(self): self.reads = 0
+    def __iter__(self):
+        self.reads += 1
+        return iter(())
+def notes_read():
+    """What main raised and how often its notes were read, when what ended the run has notes that are not a list."""
+    ended, notes = OSError("stop"), ReadNotes()
+    ended.__notes__ = notes
+    return maybe_unsaid(ended)[0], notes.reads
+check("when what ended the run has notes that are not a list (an iterator that may never end) and stderr refuses the"
+      " notice, main raises what ended the run and never reads them (#5794 A9 and A11)", notes_read(), ("OSError", 0))
 def odd_notes():
     """What ended the run, with notes that are not a list of notes: None, a number, a list whose iterator raises, and
     notes whose reading raises."""

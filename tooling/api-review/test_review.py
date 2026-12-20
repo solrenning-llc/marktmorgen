@@ -9854,6 +9854,20 @@ check("when what ended the run is raised again, the same one, once the note that
       " (#5793 A6, N12 of GPT-6.1 Terra)",
       [(kind, notes == [unsaid_note(folder)]) for kind, notes, folder in again],
       [("FileExistsError", True), ("KeyboardInterrupt", True)])
+class NoteStr(str):
+    """A note kept as a subclass of str."""
+class SubclassNotes(OSError):
+    """An error that keeps each of its notes as a NoteStr."""
+    def __setattr__(self, name, value):
+        if name == "__notes__": value = [NoteStr(n) for n in value]
+        super().__setattr__(name, value)
+kept = [maybe_unsaid(e, raised_again=again)[:3] for e, again in ((SubclassNotes("stop"), False),
+                                                                  (SubclassNotes("stop"), True))]
+check("when what ended the run keeps its notes as a subclass of str and stderr refuses the notice, the note that names"
+      " the folder is in its notes once, also when it is raised again once the note was added (#5794 A10, N3 of"
+      " GPT-6.1 Terra)",
+      [(kind, notes == [unsaid_note(folder)]) for kind, notes, folder in kept],
+      [("SubclassNotes", True), ("SubclassNotes", True)])
 def odd_notes():
     """What ended the run, with notes that are not a list of notes: None, a number, a list whose iterator raises, and
     notes whose reading raises."""

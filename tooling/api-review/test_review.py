@@ -8950,9 +8950,11 @@ os.mkdir = mkdir_raced
 try: cli_raced, cli_raced_bodies, cli_raced_left = cli_run([cli_reply(FULL_DONE)], work=raced_work, state=raced_state)
 finally: os.mkdir = real_mkdir
 check("a name another took between review_full's look and its os.mkdir is raised, the folder left as it is, and state"
-      " names it neither as copy nor as maybe_copy (#5740 A2 of GPT-6.1 Terra)",
-      (type(cli_raced).__name__, len(cli_raced_bodies), "copy" in raced_state, "maybe_copy" in raced_state, len(cli_raced_left)),
-      ("FileExistsError", 0, False, False, 1))
+      " names it as maybe_copy, a folder whose owner cannot be proved, which nothing removes, never as copy (#5740 A2"
+      " of GPT-6.1 Terra; #5790)",
+      (type(cli_raced).__name__, len(cli_raced_bodies), "copy" in raced_state,
+       [os.path.join(raced_work, name) == raced_state.get("maybe_copy") for name in cli_raced_left]),
+      ("FileExistsError", 0, False, [True]))
 # #5761 of Gemini 4 Neon: a FileExistsError a signal's handler raises once os.mkdir made the copies' folder is not
 # os.mkdir's refusal of a name already taken, so the folder stays named as maybe_copy (raised_by itself is checked
 # below, with write_whole's checks of #5764 A4)
@@ -8989,9 +8991,9 @@ check("a name another took, refused by os.mkdir reached through further frames, 
       (type(cli_deep).__name__, len(cli_deep_bodies), "copy" in deep_state,
        [os.path.join(deep_work, name) == deep_state.get("maybe_copy") for name in cli_deep_left]),
       ("FileExistsError", 0, False, [True]))
-# #5778 of GPT-6.1 Terra: a signal's handler written in C adds no frame, so its FileExistsError, raised once os.mkdir
-# made the copies' folder, is told from os.mkdir's refusal by the file it names; one that names the folder itself, as
-# os.mkdir of it called again would, is still read as os.mkdir's refusal, as review_full's comment and the README say
+# #5778 and #5790 of GPT-6.1 Terra: a signal's handler written in C adds no frame, so its FileExistsError, raised once
+# os.mkdir made the copies' folder, is not told from os.mkdir's refusal by its frames, nor by the file it names, which
+# may be the folder itself, as os.mkdir of it called again would name: the folder stays named as maybe_copy either way
 def mkdir_then_c_error(again):
     """os.mkdir for the copies' folder of review_full, which makes it, and then a FileExistsError raised in C, with no
     Python frame of its own, as a handler written in C would raise it: by os.mkdir of the same folder when again, by
@@ -9010,9 +9012,8 @@ for again in (False, True):
     c_handled.append((type(cli_c).__name__, len(cli_c_bodies), "copy" in c_state,
                       [os.path.join(c_work, name) == c_state.get("maybe_copy") for name in cli_c_left]))
 check("the copies' folder os.mkdir made, when a FileExistsError raised in C with no frame of its own names another"
-      " file, stays named as maybe_copy, never as copy, with nothing sent; one that names the folder itself is still"
-      " read as os.mkdir's refusal, the limit review_full's comment and the README give (#5778)",
-      c_handled, [("FileExistsError", 0, False, [True]), ("FileExistsError", 0, False, [False])])
+      " file, or the folder itself, stays named as maybe_copy, never as copy, with nothing sent (#5778; #5790)",
+      c_handled, [("FileExistsError", 0, False, [True]), ("FileExistsError", 0, False, [True])])
 real_make_trees, modes = review.make_trees, []
 def make_trees_seen(repo, head, base, root):
     modes.append(os.stat(root).st_mode & 0o777)

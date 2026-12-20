@@ -4911,19 +4911,16 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     state, which every caller gives (#5735 A1), is an empty dict that gets what makes the run's record and comments
     (recorded) and the path of the copies' folder, a new name under work with 128 random bits: a name already taken is
     refused and never named. The name is in state, as maybe_copy, before the folder is made (#5735 A8 of Gemini 4 Neon),
-    so whenever the folder exists, state names it (but for #5778, below), and as copy once os.mkdir returned, which
+    so whenever the folder exists, state names it, and as copy once os.mkdir returned, which
     proves the folder is this call's, with its device and inode (copy_id) beside it, in one step (only for its owner,
     whatever the umask, set inside the cleanup that removes the folder, so its failure never leaves it; #5740 N11 of
     GPT-6.1 Terra, N4 of Gemini 4 Neon); maybe_copy is then taken out, and copy, when state has it, is the one that
-    holds. A name taken as os.mkdir runs is refused, and state stops naming it, when the FileExistsError is read as
-    os.mkdir's own refusal (raised_by): below review_full's frame its traceback holds no Python frame, or only that of
-    the function os.mkdir names, and it names root as its file, as os.mkdir's refusal does (#5778). One with other
-    frames below is read as a signal's handler's, raised once os.mkdir made the folder, and leaves maybe_copy (#5761 of
-    Gemini 4 Neon): so a replacement of os.mkdir that reaches the real one through further frames leaves a name another
-    took named as maybe_copy, which nothing removes (#5777 finding 1 and N2 of GPT-6.1 Terra). The error of a handler
-    written in C, which adds no frame, raised in review_full's frame or in that of the function os.mkdir names, leaves
-    maybe_copy when it names another file, or none; one that names root, as os.mkdir(root) called again by a handler
-    would, is read as os.mkdir's, so a folder this call made is then named nowhere (#5778; #5789 A1 of Gemini 4 Neon).
+    holds. A name taken as os.mkdir runs is refused, its FileExistsError raised, and stays named as maybe_copy, which
+    nothing removes: no FileExistsError tells os.mkdir's own refusal apart from the error of a signal's handler raised
+    once os.mkdir made the folder, neither by its traceback's frames (a handler written in C adds none) nor by the file
+    it names (os.mkdir(root) called again by a handler names root), so state never stops naming a folder that may be
+    this call's (#5790, ANTERIOR of #5789 A3 of GPT-6.1 Terra; before, #5761 of Gemini 4 Neon, #5777 finding 1 and N2
+    of GPT-6.1 Terra, and #5778).
     A failure or an interruption as the folder is made, or before its device and inode are read, leaves
     maybe_copy: a folder whose owner cannot be proved, which review_full never removes and whoever calls must never
     remove either (#5740 A2 and N9 of GPT-6.1 Terra). An interruption that comes after the run's point of check and
@@ -5001,23 +4998,14 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     # the name is put in state as maybe_copy before the folder may exist, so state names it whenever it exists (#5735 A8
     # of Gemini 4 Neon), and as copy only once os.mkdir returned, which proves the folder is this call's: an interruption
     # in between leaves maybe_copy, a folder whose owner cannot be proved, which nothing here removes and whoever calls
-    # must never remove either, but which state never loses (#5740 A2 and N9 of GPT-6.1 Terra), save for #5778, below
+    # must never remove either, but which state never loses (#5740 A2 and N9 of GPT-6.1 Terra)
     state.update(maybe_copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by,
                  who=who, providers=sorted(names))
-    try: os.mkdir(root, 0o700)
-    except FileExistsError as e:
-        # not this call's folder, so never named and never removed, only when the error is read as os.mkdir's own
-        # refusal: below this frame its traceback holds no Python frame, or only that of the function os.mkdir names
-        # (raised_by), and it names root as its file, as os.mkdir's refusal does (#5778). One with other frames below
-        # is read as a signal's handler's, raised once os.mkdir made the folder, and leaves it named as maybe_copy, a
-        # folder whose owner cannot be proved (#5761 of Gemini 4 Neon): so a replacement of os.mkdir that reaches the
-        # real one through further frames leaves a name another took named as maybe_copy, which nothing removes (#5777
-        # finding 1 and N2 of GPT-6.1 Terra). A handler written in C adds no frame, so its error raised here, or in the
-        # frame of the function os.mkdir names, leaves the folder named as maybe_copy only when it names another file,
-        # or none; one that names root, as os.mkdir(root) called again by a handler would, is read as os.mkdir's, and a
-        # folder this call made is then named nowhere (#5778)
-        if raised_by(e, os.mkdir) and e.filename == root: del state["maybe_copy"]
-        raise
+    # a name taken as os.mkdir runs stays named as maybe_copy, which nothing removes: no FileExistsError tells
+    # os.mkdir's own refusal apart from a signal's handler's error raised once os.mkdir made the folder, neither by its
+    # frames (a handler written in C adds none) nor by its file (os.mkdir(root) called again names root), so state
+    # never stops naming a folder that may be this call's (#5790; before, #5761, #5777 and #5778)
+    os.mkdir(root, 0o700)
     # named as copy with its device and inode in one step: a failure or an interruption before leaves maybe_copy alone,
     # a folder whose owner cannot be proved, which nothing removes (#5740 A2 and N9 of GPT-6.1 Terra)
     state.update(copy=root, copy_id=copy_id(root))

@@ -4311,6 +4311,22 @@ def error_result(kept, error):
             "nudges": nudges, "asked": asked, "said": said, "cuts": cuts, "notice": run.notice if sent else None, "run": run}
 
 
+def unstarted_result(begun, error):
+    """The result of a run that run_turns left with an error (error, what it raised) before its point of check was made,
+    so before any call was sent, as run_record reads it, so that run gets its record too, as RA (c) asks of every run
+    (#5733, A4 of GPT-6.1 Terra in #5732): ended as stopped, why the error, with no answer, no reply and no notice, and,
+    as its point of check, begun, a RunCheck with the run's caps and prices, as review_full made it before it handed the
+    run to run_turns, at which no call was given, so its record says no request was given to a call, no attempt and a
+    cost of zero, known."""
+    need(isinstance(begun, RunCheck) and not begun.bounds and begun.notice is None and not begun.capped,
+         "begun is a point of check at which no call was given")
+    need(isinstance(error, BaseException), "error is what run_turns raised")
+    return {"answer": "", "ended": "stopped", "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": None,
+            "why": safe_text("the run ended with an error before its first call, so nothing was sent: "
+                             + told(error, 500)),
+            "run": begun}
+
+
 with open(__file__, "rb") as _program:   # this file as it was when the module was loaded, for the record (RA (c))
     PROGRAM_SHA256 = hashlib.sha256(_program.read()).hexdigest()
 
@@ -4360,8 +4376,11 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
          "result is what run_turns returned")   # #5729 achado 3 of Gemini 4 Neon
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
-    need(isinstance(messages, list) and messages and isinstance(messages[0], dict) and messages[0].get("role") == "user"
-         and isinstance(messages[0].get("content"), str), "messages start with the request sent")
+    # empty only for a run no call was given in, which run_turns left before the request was in messages (#5733)
+    need(isinstance(messages, list) and (not messages and not attempts and not result["run"].bounds or messages
+                                         and isinstance(messages[0], dict) and messages[0].get("role") == "user"
+                                         and isinstance(messages[0].get("content"), str)),
+         "messages start with the request sent")
     need(isinstance(attempts, list) and all(isinstance(a, dict) and "cost" in a for a in attempts),   # subclasses too (#5729 N2)
          "attempts are as call_model records them")
     need(type(conference) is bool, "conference is True or False")
@@ -4949,13 +4968,13 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     of GPT-6.1 Terra, and #5778).
     A failure or an interruption as the folder is made, or before its device and inode are read, leaves
     maybe_copy: a folder whose owner cannot be proved, which review_full never removes and whoever calls must never
-    remove either (#5740 A2 and N9 of GPT-6.1 Terra). An interruption that comes after the run's point of check and
-    before review_full gives the record and the comments (in its last steps, or while it removes the copies or makes the
-    record) leaves the run there, for whoever calls to record it with recorded; and a failure or an interruption that
-    comes after the folder was named as copy and before review_full took it out of state, once removed, leaves it named
-    as copy, with copy_id, for whoever calls to finish by remove_left, which removes it only if it is still there and is
-    the folder copy_id names (as far as remove_named says), and only takes it out of state if it is gone already (#5735
-    A1 of GPT-6.1 Terra; #5753 A13 of GPT-6.1 Terra). Nothing here changes a signal's handler.
+    remove either (#5740 A2 and N9 of GPT-6.1 Terra). An interruption that comes after the run was handed to run_turns
+    and before review_full gives the record and the comments (in its last steps, or while it removes the copies or makes
+    the record) leaves the run there, for whoever calls to record it with recorded; and a failure or an interruption
+    that comes after the folder was named as copy and before review_full took it out of state, once removed, leaves it
+    named as copy, with copy_id, for whoever calls to finish by remove_left, which removes it only if it is still there
+    and is the folder copy_id names (as far as remove_named says), and only takes it out of state if it is gone already
+    (#5735 A1 of GPT-6.1 Terra; #5753 A13 of GPT-6.1 Terra). Nothing here changes a signal's handler.
 
     Before anything is sent to the API, the model's price listing is read (fetch_listing, at listing_url) and its
     prices taken for exactly the providers asked for (prices_of), the diff is made (make_diff) and the copies of the
@@ -4966,9 +4985,12 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     calls the API at api_url (call_model), with proxies (None: the environment's).
     A run that run_turns leaves by an error after its point of check was made is recorded all the same, with what it
     kept (error_result), and its record and comments are given with the error: a run that sent a call is never left
-    out of what is published, whatever ended it. An interruption (an error that is not an Exception) is recorded the
-    same way and given as the error, for whoever calls to raise it again once the record and the comments are kept. An error before the run's point of check was
-    made (the listing, the diff, the copies, the request), when nothing was sent to the API, is raised as it is. Every
+    out of what is published, whatever ended it. So is one it leaves before its point of check was made, from the
+    moment review_full hands the run to it (state's begun), with no call sent: its record says so (unstarted_result;
+    #5733, A4 of GPT-6.1 Terra in #5732). An interruption (an error that is not an Exception) is recorded the same way
+    and given as the error, for whoever calls to raise it again once the record and the comments are kept. An error
+    before the run is handed to run_turns (the listing, the diff, the copies, the request), when nothing was sent to the
+    API, is raised as it is. Every
     argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
     a count of tokens, budget and max_turns the caps RunCheck takes, max_turns above one, the model a reviewer RA
     (b) names, by as record_comments writes it, work an existing folder named from the root and without ".." that this
@@ -4976,7 +4998,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     can make or rename a folder in, nor rename one in any folder above it (owner_only, #5756, #5798 A3), and the texts
     the ones
     RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a run that already cost. The
-    copy's removal failing, or interrupted, after the run's point of check was made does not lose the run: it is given
+    copy's removal failing, or interrupted, after the run was handed to run_turns does not lose the run: it is given
     as left, and the record and comments are made all the same (#5734 A2).
 
     Returns (record, comments, error, left): error is None when run_turns returned, or the error it raised; left is
@@ -5064,10 +5086,14 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
                 time.sleep(seconds)
             return call_model(body, attempts_, price, sleep=wait, url=api_url, proxies=proxies)
         try:
+            # the run is handed to run_turns: from here it is recorded however it ends, also when it ends before its
+            # point of check is made, with no call sent, at a point of check of its caps and prices at which no call is
+            # given, made before, so the record never makes one (unstarted_result; #5733, A4 of GPT-6.1 Terra in #5732)
+            state["begun"] = RunCheck(budget, max_turns, dearest, None)
             state["result"] = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns,
                                         dearest, cheapest, notice, messages, attempts, call=call, kept=kept)
         except BaseException as e:
-            if "run" not in kept: raise
+            if "begun" not in state: raise
             error = state["error"] = e
     finally:
         left = None
@@ -5080,7 +5106,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             remove_named(root, state["copy_id"])
             release_copy(state)
         except BaseException as e:
-            if "run" not in kept: raise
+            if "begun" not in state: raise
             left = e   # the run is recorded all the same, and whoever calls raises this once they are kept (#5734 A2)
     return (*recorded(state), error, left)
 
@@ -5135,16 +5161,21 @@ def provider_reasons(names, attempts):
 
 
 def recorded(state):
-    """The record and the comments of the run review_full keeps in state (a dict review_full filled), once its point of
-    check was made: from the result run_turns gave, or else from what it kept, with the error that ended it (state's
-    error, or, when the run ended by an interruption that left review_full before that was kept, an interruption), by
-    error_result. review_full makes them so, and whoever calls makes them so when an interruption left review_full
-    before it gave them (#5735 A1). The reviewer is the one review_full named by its listing (reviewer_name). A run that
-    a model other than the one asked for served, or with a reply read whole, or an attempt that failed after it may
-    have reached the model (reached), that does not say which model served it, does not count: the record says so among the reasons (not_counted, by served_reasons), and the comments with it
+    """The record and the comments of the run review_full keeps in state (a dict review_full filled), once it handed
+    the run to run_turns (begun): from the result run_turns gave, or else from what it kept, with the error that ended
+    it (state's error, or, when the run ended by an interruption that left review_full before that was kept, an
+    interruption), by error_result, or, when it ended before its point of check was made, so with no call sent, by
+    unstarted_result (#5733). review_full makes them so, and whoever calls makes them so when an interruption left
+    review_full before it gave them (#5735 A1). The reviewer is the one review_full named by its listing
+    (reviewer_name). A run that a model other than the one asked for served, or with a reply read whole, or an attempt
+    that failed after it may have reached the model (reached), that does not say which model served it, does not count:
+    the record says so among the reasons (not_counted, by served_reasons), and the comments with it
     (#5735 A3)."""
-    need(type(state) is dict and type(state.get("kept")) is dict and "run" in state["kept"], "the run's point of check was made")
-    result = state.get("result") or error_result(state["kept"], state.get("error") or KeyboardInterrupt())
+    need(type(state) is dict and type(state.get("kept")) is dict and "begun" in state,
+         "the run was handed to run_turns")
+    ended = state.get("error") or KeyboardInterrupt()
+    if "run" in state["kept"]: result = state.get("result") or error_result(state["kept"], ended)
+    else: result = unstarted_result(state["begun"], ended)   # ended before its point of check: no call was sent (#5733)
     record = run_record(result, state["messages"], state["attempts"], *state["of"], False)
     # a reply that another model served, or that does not say which served it, is never published as the review of the
     # model asked for (#5735 A3)
@@ -5264,18 +5295,19 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     changes no signal's handler (#5760): a signal handler can raise between any two steps of Python code, so a second
     interruption, as the text goes to stderr, can leave the run only in what stdout took, which is never JSON when it is
     cut (run_json); a SIGTERM raises only when the process runs main through cli.
-    When review_full raises before the run's point of check, nothing was sent:
+    When review_full raises before it hands the run to run_turns, nothing was sent:
     the copies' folder that state still names as copy is finished (remove_left: removed while it is the folder of
     copy_id, or taken out of state when a listing shows it gone; #5735 A8), while a folder state names only as
     maybe_copy, which may not be this run's, is never removed, only named on stderr (#5753 A4). When an interruption
-    leaves review_full after the run's point of check (#5735 A1), or comes after it gave the run and before its JSON
-    began to be written (#5753 of GPT-6.1 Terra), the run is written from what review_full kept (recorded), unless it
-    began to be written, the copy is finished the same way, even when writing fails (#5753 A3), and the interruption is
-    raised again. main finishes the copy only while state names it as copy, which review_full stops doing once it
-    removed it: one it still names after the run's point of check (its removal failed or was interrupted) is finished
-    by main by remove_left, also when the run ended without an interruption, which never removes another folder that
-    took its name (#5755 of GPT-6.1 Terra; #5753 A13 and #5759); a failure of it is told once on stderr, and an
-    interruption in it is told as one and raised again, never taken for a failure nor lost (#5762 A3); the folder
+    leaves review_full after it handed the run to run_turns (#5735 A1; #5733), or comes after it gave the run and
+    before its JSON began to be written (#5753 of GPT-6.1 Terra), the run is written from what review_full kept
+    (recorded), unless it began to be written, the copy is finished the same way, even when writing fails (#5753 A3),
+    and the interruption is raised again. main finishes the copy only while state names it as copy, which review_full
+    stops doing once it removed it: one it still names after the run was handed to run_turns (its removal failed or was
+    interrupted) is finished by main by remove_left, also when the run ended without an interruption, which never
+    removes another folder that took its name (#5755 of GPT-6.1 Terra; #5753 A13 and #5759); a failure of it is told
+    once on stderr, and an interruption in it is told as one and raised again, never taken for a failure nor lost (#5762
+    A3); the folder
     named only as maybe_copy is named on stderr whatever happens. The review, the writing and the finishing are one
     run of steps in one try, with no try ending between them, so no instruction between the writing and the finishing
     is outside main's handling, also a NOP that a trace may interrupt: an interruption that comes anywhere between them
@@ -5440,16 +5472,16 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             write(record, comments)
             finish()
         except BaseException as ended:
-            # before the run's point of check nothing was sent, so nothing is written; after it, an interruption left
-            # review_full before it gave the run (#5735 A1), or came after it gave it and before its JSON began to be
-            # written (#5753 of GPT-6.1 Terra): the run is written all the same, from what review_full kept
-            # (recorded), unless it began to be written; the copy is finished however the review and the writing end,
-            # unless finish began: before the run's point of check (the copies' folder an interruption left, which
-            # state names from before it is made; #5735 A8), even when writing fails (#5753 A3 of Gemini 4 Neon), and
-            # once the run is written; the interruption, or the error, is raised again
+            # before the run is handed to run_turns nothing was sent, so nothing is written; after (#5733), an
+            # interruption left review_full before it gave the run (#5735 A1), or came after it gave it and before its
+            # JSON began to be written (#5753 of GPT-6.1 Terra): the run is written all the same, from what review_full
+            # kept (recorded), unless it began to be written; the copy is finished however the review and the writing
+            # end, unless finish began: before the run is handed to run_turns (the copies' folder an interruption left,
+            # which state names from before it is made; #5735 A8), even when writing fails (#5753 A3 of Gemini 4 Neon),
+            # and once the run is written; the interruption, or the error, is raised again
             try:
                 try:
-                    if "run" in state.get("kept", {}) and not began: write(*recorded(state))
+                    if "begun" in state and not began: write(*recorded(state))
                 except BaseException as failed:
                     resend(failed)
                     raise

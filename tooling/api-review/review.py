@@ -4146,6 +4146,11 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     asked for again, which would only be stopped the same way: it stops the run, its tool calls not answered (#5716 A2
     of GPT-6.1 Terra). Any other error leaves run_turns as it was raised, and the caller
     that gave kept has the RunCheck there."""
+    # plain types only, refused before any call: run_record reads a run's lists and request as they are stored, so a
+    # subclass (which may keep its items elsewhere, or answer otherwise each time it is read) would make a run whose
+    # calls its record cannot show (#5800 A1 and A2 of GPT-6.1 Terra)
+    need(type(first) is str, "first is the request, a text")
+    need(type(messages) is list and type(attempts) is list, "messages and attempts are lists")
     need(not messages and not attempts, "a run starts with no messages and no attempts")
     need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
     if conference: need(isinstance(first_line, str) and first_line != "", "a conference needs the first line it asks for")
@@ -4287,8 +4292,8 @@ def error_result(kept, error):
     carries it was recorded (#5732 LEVE of GPT-6.1 Terra), and run_record reads it from the result. A kept with no RunCheck, no replies or no kinds is of a
     run that never started, which sent nothing, and one whose replies or kinds are not what run_turns leaves (more than
     one reply with no kind, a kind not in REPLY_KINDS, a reply after the one that ends or stops the run) is not of a run:
-    both refused (#5729 N2 of Gemini 4 Neon). messages and the attempts may be of a subclass of list, as run_turns
-    takes them; replies and kinds are as run_turns makes them."""
+    both refused (#5729 N2 of Gemini 4 Neon). messages is checked to be a list, of which only the identity of each item
+    is read; replies and kinds are as run_turns makes them."""
     need(type(kept) is dict and isinstance(kept.get("run"), RunCheck) and type(kept.get("replies")) is list
          and type(kept.get("kinds")) is list and isinstance(kept.get("messages"), list) and type(kept.get("noticed")) is dict,
          "kept is what run_turns left of a run that started")
@@ -4313,13 +4318,16 @@ def error_result(kept, error):
 
 def unstarted_result(begun, error):
     """The result of a run that run_turns left with an error (error, what it raised) before it made its point of
-    check, so before any call was sent, as run_record reads it, so that run gets its record too, as RA (c) asks of
-    every run (#5733, A4 of GPT-6.1 Terra in #5732): ended as stopped, why the error, with no answer, no reply and no
-    notice, and, as its point of check, begun, a RunCheck with the run's caps and prices at which no call was given, so
-    its record says no request was given to a call, no attempt and a cost of zero, known."""
-    need(isinstance(begun, RunCheck) and not begun.bounds and begun.notice is None and not begun.capped,
+    check, so before any call was sent, as run_record reads it, so that run can get its record too, as RA (c) asks of
+    every run (#5733, A4 of GPT-6.1 Terra in #5732; review_full and main take it into use in a later change): ended as
+    stopped, why the error, with no answer, no reply and no notice, and, as its point of check, begun, a RunCheck with
+    the run's caps and prices at which no call was given, so its record says no request was given to a call, no
+    attempt and a cost of zero, known."""
+    # by their type, not isinstance, so an object that only says it is one, or a RunCheck of another kind, is refused
+    # (#5800 A4 of Gemini 4 Neon)
+    need(type(begun) is RunCheck and not begun.bounds and begun.notice is None and not begun.capped,
          "begun is a point of check at which no call was given")
-    need(isinstance(error, BaseException), "error is what run_turns raised")
+    need(issubclass(type(error), BaseException), "error is what run_turns raised")
     return {"answer": "", "ended": "stopped", "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": None,
             "why": safe_text("the run ended with an error before its first call, so nothing was sent: "
                              + told(error, 500)),
@@ -4334,8 +4342,8 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     """The record of one run (RA (c)), as a dict, read from what run_turns gave and left: its result, the conversation
     (messages, whose first message is the request sent, empty only for a run that gave no call, as unstarted_result's;
     #5733) and the attempts (attempts), with the PR (pr), the head and the base reviewed (full IDs) and the model asked
-    for (model); messages and attempts, and their dicts, are each read once into plain lists and dicts, so a subclass
-    is never read again through its own methods (#5799 A2 and A5 to A10). It holds the PR, head, base and model; the models and the
+    for (model); messages and attempts are lists, as run_turns takes them, and a subclass is refused before it is read
+    (#5799 A2 and A5 to A10; #5800 A1 of GPT-6.1 Terra). It holds the PR, head, base and model; the models and the
     providers that served the attempts, each once, in the order they first served (served, providers), with whether a
     reply named more providers than the two its attempt keeps (providers_past, meta) and whether one kept is cut
     (providers_cut, meta); the SHA-256 of
@@ -4377,22 +4385,19 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
          "result is what run_turns returned")   # #5729 achado 3 of Gemini 4 Neon
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
-    # by their type, not isinstance, so an object that only says it is a list or a dict is refused, never copied
-    need(issubclass(type(messages), list), "messages start with the request sent")
-    need(issubclass(type(attempts), list), "attempts are as call_model records them")
-    # each read once, by list's and dict's own methods, into plain lists and dicts: a subclass, as run_turns takes them
-    # (#5729 N2), is never read again through its own methods, which could raise or answer otherwise each time they are
-    # called (#5799 A2 and A5 to A10); dict.copy would call a subclass's own keys, so its items are read by dict's view
-    plain = lambda d: dict(dict.items(d))
-    messages, attempts = list.copy(messages), list.copy(attempts)
-    first = plain(messages[0]) if messages and issubclass(type(messages[0]), dict) else {}
-    role, request = dict.get(first, "role"), dict.get(first, "content")
+    # lists, as run_turns takes them, by their type, so a subclass or an object that only says it is a list is refused
+    # before it is read, never read through its own methods (#5799 A2 and A5 to A10; #5800 A1 of GPT-6.1 Terra); and
+    # the request message as run_turns makes it, read once
+    need(type(messages) is list, "messages start with the request sent")
+    need(type(attempts) is list, "attempts are as call_model records them")
+    first = messages[0] if messages and type(messages[0]) is dict else {}
+    role, request = first.get("role"), first.get("content")
     # no message only for a run that gave no call, as unstarted_result's (#5733)
     need(not messages and not attempts and not result["run"].bounds
          or type(role) is str and role == "user" and type(request) is str, "messages start with the request sent")
-    need(all(issubclass(type(a), dict) for a in attempts), "attempts are as call_model records them")
-    attempts = [plain(a) for a in attempts]
-    need(all("cost" in a for a in attempts), "attempts are as call_model records them")
+    # each attempt a dict, as call_model makes it, by its type, so none is read through its own methods (#5799 A5 to
+    # A10)
+    need(all(type(a) is dict and "cost" in a for a in attempts), "attempts are as call_model records them")
     need(type(conference) is bool, "conference is True or False")
     run, answer = result["run"], result["answer"]
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()

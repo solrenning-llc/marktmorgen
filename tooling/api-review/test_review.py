@@ -8289,18 +8289,77 @@ cli_none, cli_none_bodies, cli_none_left = cli_run([], listing=sends(b"HTTP/1.1 
 check("an error before the run's point of check (here, the price listing) is raised as it is, with nothing sent to the"
       " API and no copy made", (type(cli_none).__name__, cli_none_bodies, cli_none_left), ("Permanent", [], []))
 def early_run(**change):
-    """cli_run with the run's point of check refused as run_turns makes it (RunCheck raising): an error run_turns raises
-    before its point of check, now that review_full checks the caps first (#5740 of Gemini 4 Neon)."""
+    """cli_run with the run's point of check refused as review_full makes it (RunCheck raising), before it hands the
+    run to run_turns (#5740 of Gemini 4 Neon; #5799 A4 of Gemini 4 Neon)."""
     real = review.RunCheck
     def refused(*args, **kwargs): raise ValueError("the run's point of check could not be made")
     review.RunCheck = refused
     try: return cli_run([])
     finally: review.RunCheck = real
 cli_early, cli_early_bodies, cli_early_left = early_run()
-check("an error run_turns raises before the run's point of check is made (here, RunCheck refusing it) is raised as it"
-      " is, never taken for a run that sent a call: nothing is sent to the API and the copies are removed",
-      (type(cli_early).__name__, str(cli_early), cli_early_bodies, cli_early_left),
+check("an error as the run's point of check is made, before the run is handed to run_turns (here, RunCheck refusing"
+      " it) is raised as it is, never taken for a run that sent a call: nothing is sent to the API and the copies are"
+      " removed", (type(cli_early).__name__, str(cli_early), cli_early_bodies, cli_early_left),
       ("ValueError", "the run's point of check could not be made", [], []))
+real_run_turns = review.run_turns
+def run_turns_ended(ending, request_in):
+    """run_turns, but it ends with ending before its point of check is made: with the request in messages (request_in),
+    as an interruption between the two would leave it, or before it is (#5733)."""
+    def stand_in(*args, **kwargs):
+        if request_in: args[12].append({"role": "user", "content": args[0]})
+        raise ending
+    return stand_in
+unstarted, kept_remove_named = {}, review.remove_named
+def removed_then_fails(path, ident):
+    """remove_named, but an error after it removed the folder, as when its removal fails late."""
+    kept_remove_named(path, ident)
+    raise OSError("the copy could not be removed")
+for name, ending, request_in, remove in (("interrupted", KeyboardInterrupt(), False, kept_remove_named),
+                                         ("interrupted, with the request in messages", KeyboardInterrupt(), True,
+                                          kept_remove_named),
+                                         ("an error", RuntimeError("no point of check"), False, kept_remove_named),
+                                         ("an error, with the copy's removal failing",
+                                          RuntimeError("no point of check"), False, removed_then_fails)):
+    review.run_turns, review.remove_named = run_turns_ended(ending, request_in), remove
+    try: out, bodies, left = cli_run([])
+    finally: review.run_turns, review.remove_named = real_run_turns, kept_remove_named
+    rec, comments, error, copy_error = out if isinstance(out, tuple) else ({}, [], out, None)
+    unstarted[name] = (type(error).__name__, rec.get("attempts"), rec.get("request_sha256"), rec.get("gens"),
+                       rec.get("cost"), rec.get("cost_known"), rec.get("ended"), rec.get("not_counted"), len(comments),
+                       "| SHA-256 do pedido dado às chamadas | nenhum: nenhuma chamada começou |" in comments[0]
+                       if comments else None, bodies, left, type(copy_error).__name__ if copy_error else None)
+check("a run run_turns leaves before its point of check is made, by an interruption or an error, with the request in"
+      " messages or not, is recorded all the same, as a run that ended before its first call: no request given to a"
+      " call, no attempt, a cost of zero, known, why, and that it does not count; the interruption or the error is"
+      " given, not raised, and so is an error of the copy's removal; nothing is sent to the API and the copies are"
+      " removed (#5733, A4 of GPT-6.1 Terra in #5732)",
+      unstarted,
+      {"interrupted": ("KeyboardInterrupt", 0, None, [], 0.0, True, "stopped",
+                       [UNSTARTED + "KeyboardInterrupt: ", "fora do formato (bad)"], 1, True, [], [], None),
+       "interrupted, with the request in messages": ("KeyboardInterrupt", 0, None, [], 0.0, True, "stopped",
+                                                     [UNSTARTED + "KeyboardInterrupt: ", "fora do formato (bad)"], 1,
+                                                     True, [], [], None),
+       "an error": ("RuntimeError", 0, None, [], 0.0, True, "stopped",
+                    [UNSTARTED + "RuntimeError: no point of check", "fora do formato (bad)"], 1, True, [], [], None),
+       "an error, with the copy's removal failing": ("RuntimeError", 0, None, [], 0.0, True, "stopped",
+                                                     [UNSTARTED + "RuntimeError: no point of check",
+                                                      "fora do formato (bad)"], 1, True, [], [], "OSError")})
+class TruthRaises(Exception):
+    """An error whose truth cannot be read (#5799 A1 of GPT-6.1 Terra)."""
+    def __bool__(self): raise RuntimeError("the truth of an error was read")
+untrue = {}
+for name, ending in (("false", Untrue("false")), ("its truth raises", TruthRaises("asked"))):
+    review.run_turns = run_turns_ended(ending, False)
+    try: out, bodies, left = cli_run([])
+    finally: review.run_turns = real_run_turns
+    rec, comments, error, copy_error = out if isinstance(out, tuple) else ({}, [], out, None)
+    untrue[name] = (type(error).__name__, error is ending, (rec.get("not_counted") or [None])[0], bodies, left)
+check("an error whose truth is False, or cannot be read, that ends the run before its point of check, is the error the"
+      " record names and that is given: never taken for an interruption, nor a failure to make the record (#5799 A1"
+      " of GPT-6.1 Terra)",
+      untrue,
+      {"false": ("Untrue", True, UNSTARTED + "Untrue: false", [], []),
+       "its truth raises": ("TruthRaises", True, UNSTARTED + "TruthRaises: asked", [], [])})
 real_fetch_listing = review.fetch_listing
 def listing_unended(model, ending_failures, **kw):
     """fetch_listing, but the child of its call could not be ended: the failure is put in ending_failures."""
@@ -8352,6 +8411,19 @@ check("the run's JSON cut short anywhere before its closing brace is never JSON,
       " only the line end can be missing from a whole one (#5762)",
       ([run_of(cli_out[:k]) for k in range(1, len(cli_out) - 1)] == [None] * (len(cli_out) - 2), run_of(cli_out[:-1]) == cli_got),
       (True, True))
+unstarted_main = []
+for ending in (KeyboardInterrupt(), RuntimeError("no point of check")):
+    review.run_turns = run_turns_ended(ending, False)
+    try: code = cli_main([])
+    finally: review.run_turns = real_run_turns
+    got = run_of(cli_main.out) or {}
+    unstarted_main.append((code, got.get("record", {}).get("attempts"), got.get("record", {}).get("not_counted"),
+                           len(got.get("comments", [])), sorted(os.listdir(cli_main.work))))
+check("main writes the run run_turns left before its point of check, with no call sent, to stdout, removes the copies"
+      " and raises the interruption again, or returns 1 after an error, as for any run that does not count (#5733)",
+      unstarted_main,
+      [("KeyboardInterrupt", 0, [UNSTARTED + "KeyboardInterrupt: ", "fora do formato (bad)"], 1, []),
+       (1, 0, [UNSTARTED + "RuntimeError: no point of check", "fora do formato (bad)"], 1, [])])
 real_call_model = review.call_model
 def interrupted(*args, **kwargs): raise KeyboardInterrupt()
 review.call_model = interrupted
@@ -9377,6 +9449,20 @@ finally: review.review_full = real_review_full
 check("main writes the run an interruption took out of review_full after its point of check, from what it kept, removes"
       " the copy that was still there and raises the interruption again (#5735 A1)",
       (cli_escaped, written(), sorted(os.listdir(cli_main.work))), ("KeyboardInterrupt", ("READY", 2), []))
+def full_unstarted_escaped(*args, **kwargs):
+    """review_full whose run_turns ends before its point of check, and then an interruption that takes the run out of
+    review_full, as one that comes once review_full handed the run to run_turns and before it gives the record."""
+    review.run_turns = run_turns_ended(KeyboardInterrupt(), False)
+    try: real_review_full(*args, **kwargs)
+    finally: review.run_turns = real_run_turns
+    raise KeyboardInterrupt()
+review.review_full = full_unstarted_escaped
+try: cli_unstarted_escaped = cli_main([])
+finally: review.review_full = real_review_full
+check("main writes the run an interruption took out of review_full once it was handed to run_turns, also when run_turns"
+      " ended before its point of check, with no call sent, and raises the interruption again (#5733)",
+      (cli_unstarted_escaped, written(), (run_of(cli_main.out) or {}).get("record", {}).get("attempts"),
+       sorted(os.listdir(cli_main.work))), ("KeyboardInterrupt", (None, 1), 0, []))
 def full_then_interrupted_kept(*args, **kwargs):
     """full_then_interrupted, with the copy's removal failing afterwards too."""
     try: full_then_interrupted(*args, **kwargs)
@@ -9770,12 +9856,12 @@ def main_interrupted_at(index, how):
     def full_stand_in(*args, state, **kwargs):
         work = args[11]
         if how == "maybe":
-            state.update(maybe_copy=os.path.join(work, FAKE_COPY), kept={"run": True})
+            state.update(maybe_copy=os.path.join(work, FAKE_COPY), kept={"run": True}, begun=True)
             os.mkdir(state["maybe_copy"])
             return cli_record, cli_comments, None, None
         os.mkdir(os.path.join(work, FAKE_COPY))
         st = os.lstat(os.path.join(work, FAKE_COPY))
-        state.update(copy=os.path.join(work, FAKE_COPY), copy_id=(st.st_dev, st.st_ino), kept={"run": True})
+        state.update(copy=os.path.join(work, FAKE_COPY), copy_id=(st.st_dev, st.st_ino), kept={"run": True}, begun=True)
         return cli_record, cli_comments, None, OSError("the copy could not be removed")
     def remove(dest):
         if how == "twice": raise OSError("still not removed")
@@ -9849,7 +9935,7 @@ def notice_said_badly(kind):
         copy = os.path.join(args[11], FAKE_COPY)
         os.mkdir(copy)
         st = os.lstat(copy)
-        state.update(copy=copy, copy_id=(st.st_dev, st.st_ino), kept={"run": True})
+        state.update(copy=copy, copy_id=(st.st_dev, st.st_ino), kept={"run": True}, begun=True)
         return cli_record, cli_comments, None, OSError("the copy could not be removed")
     def remove(dest): raise OSError("still not removed")
     def write_first_badly(stream, text):
@@ -9896,7 +9982,7 @@ def write_interrupted_at(index, refuses):
     whether the run's JSON began to be written as the interruption came."""
     told, after, seen, fired, done, held = io.StringIO(), [], [0], [], [], []
     def full_stand_in(*args, state, **kwargs):
-        state.update(kept={"run": True})
+        state.update(kept={"run": True}, begun=True)
         after.append(True)
         return cli_record, cli_comments, None, None
     def local(frame, event, arg):
@@ -9986,7 +10072,7 @@ def resent(review_fails, refused):
     raised."""
     caught = []
     def full_stand_in(*args, state, **kwargs):
-        state.update(kept={"run": True})
+        state.update(kept={"run": True}, begun=True)
         if review_fails: raise RuntimeError("the record could not be made for now")
         return cli_record, cli_comments, None, None
     def entry(*args, **kwargs):
@@ -10294,7 +10380,7 @@ def removal_refused_unreadably():
         copy = os.path.join(args[11], FAKE_COPY)
         os.mkdir(copy)
         st = os.lstat(copy)
-        state.update(copy=copy, copy_id=(st.st_dev, st.st_ino), kept={"run": True})
+        state.update(copy=copy, copy_id=(st.st_dev, st.st_ino), kept={"run": True}, begun=True)
         return cli_record, cli_comments, None, OSError("the copy could not be removed")
     def remove(dest): raise Unreadable("still not removed")
     review.review_full, review.remove_copy = full_stand_in, remove

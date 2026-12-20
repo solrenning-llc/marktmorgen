@@ -9901,6 +9901,27 @@ def notes_read():
     return maybe_unsaid(ended)[0], notes.reads
 check("when what ended the run has notes that are not a list (an iterator that may never end) and stderr refuses the"
       " notice, main raises what ended the run and never reads them (#5794 A9 and A11)", notes_read(), ("OSError", 0))
+class NotesChange(OSError):
+    """An error whose notes are a list when first read and, on every later read, a ReadNotes; it keeps what is set."""
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.later, self.read, self.kept = ReadNotes(), 0, None
+    @property
+    def __notes__(self):
+        self.read += 1
+        return [] if self.read == 1 else self.later
+    @__notes__.setter
+    def __notes__(self, value): self.kept = value
+def notes_changed():
+    """What main raised, how often the notes given on the second read were read, and whether the note kept is the one
+    that names the folder."""
+    ended = NotesChange("stop")
+    kind, _, folder, _ = maybe_unsaid(ended)
+    return kind, ended.later.reads, ended.kept == [unsaid_note(folder)]
+check("when what ended the run gives its notes as a list and, read again, as notes that are not a list (an iterator"
+      " that may never end), and stderr refuses the notice, main raises it with the note that names the folder, set"
+      " from the list read first, and never reads what the second read gave (#5795 A1 of GPT-6.1 Terra)",
+      notes_changed(), ("NotesChange", 0, True))
 def odd_notes():
     """What ended the run, with notes that are not a list of notes: None, a number, a list whose iterator raises, and
     notes whose reading raises."""

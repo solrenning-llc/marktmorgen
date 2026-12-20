@@ -5313,7 +5313,11 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                 except Exception: return
                 if type(notes) is not list: return
                 if any(issubclass(type(n), str) and str.startswith(n, said) for n in notes): return
-                noted(ended, f"{said}: {described(e)}")
+                note = f"{said}: {described(e)}"
+                # set from the list read above, never from a second read of the notes, which may give what is not a
+                # list (#5795 A1 of GPT-6.1 Terra); as noted does, an exception that takes no attribute keeps no note
+                try: ended.__notes__ = [*notes, note]
+                except Exception: pass
         else: told["maybe"] = "done"
     def copy_said():
         # named on stderr, with its device and inode, when it may be left, for whoever runs the command to find it

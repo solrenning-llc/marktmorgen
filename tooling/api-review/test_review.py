@@ -9816,7 +9816,9 @@ def maybe_unsaid(ending, told=None, cut_described=False, raised_again=False):
         sys.settrace(None)
         review.review_full, cli_main.entry, review.described = real_review_full, None, real_described
     ended = caught[0] if caught else None
-    return type(ended).__name__, list(getattr(ended, "__notes__", [])), folder, told.getvalue()
+    try: notes = list(getattr(ended, "__notes__", []))
+    except Exception as e: notes = f"unreadable: {type(e).__name__}"
+    return type(ended).__name__, notes, folder, told.getvalue()
 def unsaid_note(folder):
     """The note main adds when stderr refused to name folder."""
     return (f"a folder for the copies may be left, not removed since it may not be this run's: {folder!r}; it could not"
@@ -9852,6 +9854,16 @@ check("when what ended the run is raised again, the same one, once the note that
       " (#5793 A6, N12 of GPT-6.1 Terra)",
       [(kind, notes == [unsaid_note(folder)]) for kind, notes, folder in again],
       [("FileExistsError", True), ("KeyboardInterrupt", True)])
+def odd_notes():
+    """What ended the run, with notes that are not a list of notes: None, a number, a list whose iterator raises, and
+    notes whose reading raises."""
+    none, number, iterating = KeyboardInterrupt(), FileExistsError(errno.EEXIST, "File exists"), OSError("refused")
+    none.__notes__, number.__notes__, iterating.__notes__ = None, 123, IterRaising(["a"])
+    return none, number, iterating, NotesRaise("no notes")
+check("when stderr refuses the notice that names the folder named only as maybe_copy and what ended the run has notes"
+      " that cannot be read as notes (None, a number, a list whose iterator raises, or notes whose reading raises),"
+      " main still raises what ended the run, never the error of reading them (#5794 A9, LEVE of Gemini 4 Neon)",
+      [maybe_unsaid(e)[0] for e in odd_notes()], ["KeyboardInterrupt", "FileExistsError", "OSError", "NotesRaise"])
 def removal_refused_unreadably():
     """main whose copy neither review_full nor main can remove, main's removal refused with an Unreadable: what main
     returned or raised, the run written, and stderr, with the copy's path as <path>, without its device and inode."""

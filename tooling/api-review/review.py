@@ -5304,7 +5304,9 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                 if ended is None: raise
                 said = (f"a folder for the copies may be left, not removed since it may not be this run's:"
                         f" {state['maybe_copy']!r}; it could not be named on stderr")
-                if any(isinstance(n, str) and n.startswith(said) for n in getattr(ended, "__notes__", ())): return
+                try: seen = any(type(n) is str and str.startswith(n, said) for n in getattr(ended, "__notes__", ()))
+                except Exception: seen = False   # notes that cannot be read never take ended's place (#5794 A9)
+                if seen: return
                 noted(ended, f"{said}: {described(e)}")
         else: told["maybe"] = "done"
     def copy_said():

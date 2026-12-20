@@ -5284,15 +5284,23 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         told[key] = "begun"
         write_whole(sys.stderr, again + text)
         told[key] = "done"
-    def name_maybe():
+    def name_maybe(ended=None):
         # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever runs
         # the command to look at; one state also names as copy is this run's, removed by whoever has it (#5753 A4 of
         # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753
-        # A13)
-        if told.get("maybe") == "done": return
+        # A13); while ended, the error or interruption that ended the run, is raised, an error of that writing never
+        # takes its place: it is added to its notes, with the folder, and the folder is not named again (#5793 LEVE of
+        # GPT-6.1 Terra)
+        if told.get("maybe") in ("done", "failed"): return
         if "copy" not in state and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
-            say("maybe", "a folder for the copies may be left, not removed since it may not be this"
-                         f" run's: {state['maybe_copy']!r}\n")
+            try:
+                say("maybe", "a folder for the copies may be left, not removed since it may not be this"
+                             f" run's: {state['maybe_copy']!r}\n")
+            except Exception as e:
+                if ended is None: raise
+                told["maybe"] = "failed"
+                noted(ended, f"a folder for the copies may be left, not removed since it may not be this run's:"
+                             f" {state['maybe_copy']!r}; it could not be named on stderr: {described(e)}")
         else: told["maybe"] = "done"
     def copy_said():
         # named on stderr, with its device and inode, when it may be left, for whoever runs the command to find it
@@ -5310,7 +5318,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         elif isinstance(e, Exception): say("copy", f"the copies at {copy} were not removed: {why}\n")
         else: say("copy", f"the copies' removal was interrupted, so the copies at {copy} may be left: {why}\n")
     started = []   # finish began, so main's handling does not begin it again
-    def finish():
+    def finish(ended=None):
         started.append(True)
         # the copy review_full still names as copy, when its own removal failed or was interrupted (#5755 of GPT-6.1
         # Terra), is finished by remove_left: removed while it is the folder of copy_id, or taken out of state when a
@@ -5324,7 +5332,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                 except BaseException as e:
                     tell(copy, e)
                     if not isinstance(e, Exception): raise
-        finally: name_maybe()
+        finally: name_maybe(ended)
     def noted(ended, note):
         # added to the notes of what is raised in its place (__notes__, which Python prints from 3.11 on and which
         # add_note fills; set here as a list, so 3.10 keeps it too; #5766 N5 and N7 of GPT-6.1 Terra)
@@ -5386,11 +5394,11 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                     raise
                 resend(ended)
             finally:
-                if not started: finish()
+                if not started: finish(ended)
             raise
     except BaseException as e:
         if "copy" in state and told.get("copy") != "done": tell(copy_said(), e, removing=False)
-        name_maybe()
+        name_maybe(e)
         raise
     if error is not None and not isinstance(error, Exception): raise error
     if left is not None and (not isinstance(left, Exception) or "copy" in state): raise left

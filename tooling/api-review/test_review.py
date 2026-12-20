@@ -8955,9 +8955,8 @@ check("a name another took between review_full's look and its os.mkdir is raised
       (type(cli_raced).__name__, len(cli_raced_bodies), "copy" in raced_state,
        [os.path.join(raced_work, name) == raced_state.get("maybe_copy") for name in cli_raced_left]),
       ("FileExistsError", 0, False, [True]))
-# #5761 of Gemini 4 Neon: a FileExistsError a signal's handler raises once os.mkdir made the copies' folder is not
-# os.mkdir's refusal of a name already taken, so the folder stays named as maybe_copy (raised_by itself is checked
-# below, with write_whole's checks of #5764 A4)
+# #5761 of Gemini 4 Neon: a FileExistsError a signal's handler raises once os.mkdir made the copies' folder leaves the
+# folder named as maybe_copy, as every FileExistsError of os.mkdir does (#5790)
 def handler_error(number, frame): raise FileExistsError(errno.EEXIST, "File exists")   # as a signal's handler may
 def mkdir_interrupted_by_handler(path, *args, **kwargs):
     """os.mkdir for the copies' folder of review_full, which makes it, and then a signal's handler raises
@@ -8975,9 +8974,9 @@ check("the copies' folder os.mkdir made, when a signal's handler raises FileExis
       (type(cli_handled).__name__, len(cli_handled_bodies), "copy" in handled_state,
        [os.path.join(handled_work, name) == handled_state.get("maybe_copy") for name in cli_handled_left]),
       ("FileExistsError", 0, False, [True]))
-# #5777 finding 1 of GPT-6.1 Terra: the traceback tells os.mkdir's refusal apart only for os.mkdir or a replacement whose
-# own frame calls it; a refusal reached through a further frame is read as a handler's error, so the folder, perhaps
-# another's, stays named as maybe_copy and is never removed, as review_full's comment and the README say
+# #5777 finding 1 of GPT-6.1 Terra: a refusal reached through a further frame, as an instrumented os.mkdir may give,
+# leaves the folder, perhaps another's, named as maybe_copy and never removed, as every FileExistsError of os.mkdir
+# does (#5790)
 def mkdir_through_helper(path, *args, **kwargs):
     """os.mkdir reached through a further function, as an instrumented os.mkdir may be, for a name another took."""
     return mkdir_raced_helper(path, *args, **kwargs)
@@ -9769,6 +9768,39 @@ check("when stdout stops the run, by an interruption or by an error, and stderr 
       [("KeyboardInterrupt", "stdout stopped", STDERR_REFUSED_NOTE, True, 1),
        ("Terminated", "stdout stopped", STDERR_REFUSED_NOTE, True, 1),
        ("OSError", "stdout stopped", STDERR_REFUSED_NOTE, True, 1)])
+# #5793 LEVE of GPT-6.1 Terra: the folder named only as maybe_copy is named on stderr when the run ends; when stderr
+# refuses that notice, what ended the run is raised all the same, with the folder and stderr's error in its notes
+class StderrRefuses(io.StringIO):
+    """A stderr that refuses every write with a BrokenPipeError and takes nothing."""
+    def write(self, text): raise BrokenPipeError(32, "Broken pipe")
+def maybe_unsaid(ending):
+    """main whose review_full names a folder of TMP as maybe_copy and then raises ending, or, with ending None, gives
+    the run, with stderr a StderrRefuses: the type of what main raised, its notes and the folder."""
+    folder, caught = tempfile.mkdtemp(dir=TMP), []
+    def stand_in(*args, state, **kwargs):
+        state["maybe_copy"] = folder
+        if ending is not None: raise ending
+        return cli_record, cli_comments, None, None
+    def entry(*args, **kwargs):
+        try: return review.main(*args, **kwargs)
+        except BaseException as e: caught.append(e); raise
+    review.review_full, cli_main.entry = stand_in, entry
+    try:
+        with contextlib.redirect_stderr(StderrRefuses()): cli_main([], listing=False)
+    finally: review.review_full, cli_main.entry = real_review_full, None
+    ended = caught[0] if caught else None
+    return type(ended).__name__, list(getattr(ended, "__notes__", [])), folder
+def unsaid_note(folder):
+    """The note main adds when stderr refused to name folder."""
+    return (f"a folder for the copies may be left, not removed since it may not be this run's: {folder!r}; it could not"
+            " be named on stderr: BrokenPipeError: [Errno 32] Broken pipe")
+unsaid = [maybe_unsaid(e) for e in (FileExistsError(errno.EEXIST, "File exists"), KeyboardInterrupt(), None)]
+check("when the run ends by an error or an interruption and stderr refuses the notice that names the folder named only"
+      " as maybe_copy, main raises what ended the run, not stderr's error, with the folder and that error in its notes,"
+      " once; when the run was given, stderr's error is raised, with the folder in its notes (#5793 LEVE of GPT-6.1"
+      " Terra)",
+      [(kind, notes == [unsaid_note(folder)]) for kind, notes, folder in unsaid],
+      [("FileExistsError", True), ("KeyboardInterrupt", True), ("BrokenPipeError", True)])
 def removal_refused_unreadably():
     """main whose copy neither review_full nor main can remove, main's removal refused with an Unreadable: what main
     returned or raised, the run written, and stderr, with the copy's path as <path>, without its device and inode."""

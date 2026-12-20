@@ -2,7 +2,7 @@
 sends one call, on throwaway git repositories and folders, fake replies and local servers on the loopback: nothing real
 is touched and no network outside this machine is used.
 Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
-import io, os, shutil, signal, subprocess, sys, tempfile, threading, time
+import io, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -8219,6 +8219,52 @@ check("review_full refuses, before anything is read or sent and with no folder m
       " (#5740 of Gemini 4 Neon)",
       (work_refused, sorted(os.listdir(".")) == before_cwd),
       ([("RequestError", "work is an existing folder, named from the root and without '..'")] * 9, True))
+# #5756 (N8 of GPT-6.1 Terra in #5755): the copies' folder is removed by its path, so work, and each folder above it,
+# must be one no other user can rename a folder in
+def work_with(mode, parent_mode=0o700, link=False):
+    """A work folder under a new folder of TMP: the folder with mode, under a parent with parent_mode, or a link to
+    it."""
+    parent = tempfile.mkdtemp(dir=TMP)
+    work = os.path.join(parent, "work")
+    os.mkdir(work)
+    os.chmod(work, mode)
+    os.chmod(parent, parent_mode)
+    if not link: return work
+    os.symlink(work, os.path.join(parent, "link"))
+    return os.path.join(parent, "link")
+# read so the checks fail, rather than the file stop, on a review.py from before owner_only
+owner_only = getattr(review, "owner_only", lambda work: "review has no owner_only")
+WORK_REFUSED = ("RequestError", "work, and each folder above it, is a folder no other user can rename a folder in: each"
+                " belongs to this user or to root, and only its owner can write in it, or it has the sticky bit", 0, [])
+others_work = work_with(0o700)
+if os.geteuid() == 0:   # root's own folders are root's: a folder of another user is made by chown
+    os.chown(others_work, 65534, 65534)
+    others_refused = cli_refused(work=others_work)
+else:   # a user's folder is another user's once this process reads its user as another one
+    real_geteuid, review.os.geteuid = review.os.geteuid, lambda: os.getuid() + 1
+    try: others_refused = owner_only(others_work)
+    finally: review.os.geteuid = real_geteuid
+    others_refused = WORK_REFUSED if others_refused is False else others_refused
+link_work = work_with(0o700, link=True)
+real_lstat = review.os.lstat
+def lstat_as_755(path):
+    """os.lstat, but link_work reads as a link anyone can only read, as some systems give a link."""
+    there = real_lstat(path)
+    if path != link_work: return there
+    return os.stat_result((stat.S_IFLNK | 0o755,) + tuple(there)[1:])
+review.os.lstat = lstat_as_755
+try: link_755 = owner_only(link_work)
+finally: review.os.lstat = real_lstat
+sticky_work = work_with(0o1777, 0o1777)
+sticky_out, sticky_bodies, _ = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], work=sticky_work)
+check("review_full refuses, before anything is sent and with no folder made, a work folder another user could rename a"
+      " folder in: one anyone can write in, or its group, one under such a folder, a link, and one of another user;"
+      " one with the sticky bit, under a folder with it, is taken; a link is refused also where it reads as one"
+      " only its owner can write in (#5756, N8 of GPT-6.1 Terra in #5755)",
+      ([cli_refused(work=w) for w in (work_with(0o777), work_with(0o770), work_with(0o700, 0o777),
+                                      work_with(0o700, 0o770), link_work)] + [others_refused],
+       link_755, type(sticky_out).__name__, len(sticky_bodies)),
+      ([WORK_REFUSED] * 6, False, "tuple", 2))
 TAMPERED = tempfile.mkdtemp(dir=TMP)
 for path in (review.FULL_REQUEST_DOC, review.NOTICES_DOC):
     os.makedirs(os.path.join(TAMPERED, os.path.dirname(path)), exist_ok=True)

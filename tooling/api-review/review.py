@@ -4911,19 +4911,16 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     state, which every caller gives (#5735 A1), is an empty dict that gets what makes the run's record and comments
     (recorded) and the path of the copies' folder, a new name under work with 128 random bits: a name already taken is
     refused and never named. The name is in state, as maybe_copy, before the folder is made (#5735 A8 of Gemini 4 Neon),
-    so whenever the folder exists, state names it (but for #5778, below), and as copy once os.mkdir returned, which
+    so whenever the folder exists, state names it, and as copy once os.mkdir returned, which
     proves the folder is this call's, with its device and inode (copy_id) beside it, in one step (only for its owner,
     whatever the umask, set inside the cleanup that removes the folder, so its failure never leaves it; #5740 N11 of
     GPT-6.1 Terra, N4 of Gemini 4 Neon); maybe_copy is then taken out, and copy, when state has it, is the one that
-    holds. A name taken as os.mkdir runs is refused, and state stops naming it, when the FileExistsError is read as
-    os.mkdir's own refusal (raised_by): below review_full's frame its traceback holds no Python frame, or only that of
-    the function os.mkdir names, and it names root as its file, as os.mkdir's refusal does (#5778). One with other
-    frames below is read as a signal's handler's, raised once os.mkdir made the folder, and leaves maybe_copy (#5761 of
-    Gemini 4 Neon): so a replacement of os.mkdir that reaches the real one through further frames leaves a name another
-    took named as maybe_copy, which nothing removes (#5777 finding 1 and N2 of GPT-6.1 Terra). The error of a handler
-    written in C, which adds no frame, raised in review_full's frame or in that of the function os.mkdir names, leaves
-    maybe_copy when it names another file, or none; one that names root, as os.mkdir(root) called again by a handler
-    would, is read as os.mkdir's, so a folder this call made is then named nowhere (#5778; #5789 A1 of Gemini 4 Neon).
+    holds. A name taken as os.mkdir runs is refused, its FileExistsError raised, and stays named as maybe_copy, which
+    nothing removes: no FileExistsError tells os.mkdir's own refusal apart from the error of a signal's handler raised
+    once os.mkdir made the folder, neither by its traceback's frames (a handler written in C adds none) nor by the file
+    it names (os.mkdir(root) called again by a handler names root), so state never stops naming a folder that may be
+    this call's (#5790, ANTERIOR of #5789 A3 of GPT-6.1 Terra; before, #5761 of Gemini 4 Neon, #5777 finding 1 and N2
+    of GPT-6.1 Terra, and #5778).
     A failure or an interruption as the folder is made, or before its device and inode are read, leaves
     maybe_copy: a folder whose owner cannot be proved, which review_full never removes and whoever calls must never
     remove either (#5740 A2 and N9 of GPT-6.1 Terra). An interruption that comes after the run's point of check and
@@ -5001,23 +4998,14 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     # the name is put in state as maybe_copy before the folder may exist, so state names it whenever it exists (#5735 A8
     # of Gemini 4 Neon), and as copy only once os.mkdir returned, which proves the folder is this call's: an interruption
     # in between leaves maybe_copy, a folder whose owner cannot be proved, which nothing here removes and whoever calls
-    # must never remove either, but which state never loses (#5740 A2 and N9 of GPT-6.1 Terra), save for #5778, below
+    # must never remove either, but which state never loses (#5740 A2 and N9 of GPT-6.1 Terra)
     state.update(maybe_copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by,
                  who=who, providers=sorted(names))
-    try: os.mkdir(root, 0o700)
-    except FileExistsError as e:
-        # not this call's folder, so never named and never removed, only when the error is read as os.mkdir's own
-        # refusal: below this frame its traceback holds no Python frame, or only that of the function os.mkdir names
-        # (raised_by), and it names root as its file, as os.mkdir's refusal does (#5778). One with other frames below
-        # is read as a signal's handler's, raised once os.mkdir made the folder, and leaves it named as maybe_copy, a
-        # folder whose owner cannot be proved (#5761 of Gemini 4 Neon): so a replacement of os.mkdir that reaches the
-        # real one through further frames leaves a name another took named as maybe_copy, which nothing removes (#5777
-        # finding 1 and N2 of GPT-6.1 Terra). A handler written in C adds no frame, so its error raised here, or in the
-        # frame of the function os.mkdir names, leaves the folder named as maybe_copy only when it names another file,
-        # or none; one that names root, as os.mkdir(root) called again by a handler would, is read as os.mkdir's, and a
-        # folder this call made is then named nowhere (#5778)
-        if raised_by(e, os.mkdir) and e.filename == root: del state["maybe_copy"]
-        raise
+    # a name taken as os.mkdir runs stays named as maybe_copy, which nothing removes: no FileExistsError tells
+    # os.mkdir's own refusal apart from a signal's handler's error raised once os.mkdir made the folder, neither by its
+    # frames (a handler written in C adds none) nor by its file (os.mkdir(root) called again names root), so state
+    # never stops naming a folder that may be this call's (#5790; before, #5761, #5777 and #5778)
+    os.mkdir(root, 0o700)
     # named as copy with its device and inode in one step: a failure or an interruption before leaves maybe_copy alone,
     # a folder whose owner cannot be proved, which nothing removes (#5740 A2 and N9 of GPT-6.1 Terra)
     state.update(copy=root, copy_id=copy_id(root))
@@ -5296,15 +5284,51 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         told[key] = "begun"
         write_whole(sys.stderr, again + text)
         told[key] = "done"
-    def name_maybe():
+    def name_maybe(ended=None):
         # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever runs
         # the command to look at; one state also names as copy is this run's, removed by whoever has it (#5753 A4 of
         # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753
-        # A13)
+        # A13); while ended, the error or interruption that ended the run, is raised, an error of that writing never
+        # takes its place: it is added to its notes, with the folder, once, as its notes themselves say, which are set
+        # here in one instruction, so no interruption can come between the note and a mark of it (#5793 LEVE and A6,
+        # N12, of GPT-6.1 Terra); the notice is tried twice, as the copy is finished and again in main's handling of
+        # what ended the run, so an interruption before the note is added, or a refusal of stderr that does not last,
+        # still has it on stderr; when stderr refuses both, the folder is only in the notes, which Python 3.10 does not
+        # print (#5793 N7, N8 and A7, N13, of GPT-6.1 Terra, N1 of Gemini 4 Neon)
         if told.get("maybe") == "done": return
         if "copy" not in state and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
-            say("maybe", "a folder for the copies may be left, not removed since it may not be this"
-                         f" run's: {state['maybe_copy']!r}\n")
+            try:
+                say("maybe", "a folder for the copies may be left, not removed since it may not be this"
+                             f" run's: {state['maybe_copy']!r}\n")
+            except Exception as e:
+                if ended is None: raise
+                # what is known: the notice failed, which may be once stderr took it whole, as when flushing fails,
+                # so the note never says that stderr does not have it (#5796 A17, MÍNIMO of GPT-6.1 Terra)
+                said = (f"a folder for the copies may be left, not removed since it may not be this run's:"
+                        f" {state['maybe_copy']!r}; its notice on stderr failed and may not be there whole")
+                def unnoted():
+                    # the notes, while they are a list without the note, else None: notes that cannot be read never
+                    # take ended's place (#5794 A9): notes that are not a list (None, a number, a list's subclass, an
+                    # iterator that may never end) are neither read nor added to, and ended is raised as it is; a list
+                    # is read without running code of its own: a note kept as a subclass of str by str's own
+                    # startswith, so it is still found (#5794 A10), its type its real one, never what its __class__
+                    # says, which may claim str or raise (#5794 A11)
+                    try: notes = getattr(ended, "__notes__", [])
+                    except Exception: return None
+                    if type(notes) is not list: return None
+                    if any(issubclass(type(n), str) and str.startswith(n, said) for n in notes): return None
+                    return notes
+                # read before stderr's error is described, so a note already added never has it described again, as
+                # describing runs that error's own code, which may never end (#5795 A16, N5 of GPT-6.1 Terra)
+                if unnoted() is None: return
+                note = f"{said}: {described(e)}"
+                # read again once it is described, as its code may change them (#5795 A13, N2 of GPT-6.1 Terra), and
+                # set from that list, never from another read, which may give what is not a list (#5795 A12 of
+                # GPT-6.1 Terra); as noted does, an exception that takes no attribute keeps no note
+                notes = unnoted()
+                if notes is None: return
+                try: ended.__notes__ = [*notes, note]
+                except Exception: pass
         else: told["maybe"] = "done"
     def copy_said():
         # named on stderr, with its device and inode, when it may be left, for whoever runs the command to find it
@@ -5322,7 +5346,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         elif isinstance(e, Exception): say("copy", f"the copies at {copy} were not removed: {why}\n")
         else: say("copy", f"the copies' removal was interrupted, so the copies at {copy} may be left: {why}\n")
     started = []   # finish began, so main's handling does not begin it again
-    def finish():
+    def finish(ended=None):
         started.append(True)
         # the copy review_full still names as copy, when its own removal failed or was interrupted (#5755 of GPT-6.1
         # Terra), is finished by remove_left: removed while it is the folder of copy_id, or taken out of state when a
@@ -5336,7 +5360,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                 except BaseException as e:
                     tell(copy, e)
                     if not isinstance(e, Exception): raise
-        finally: name_maybe()
+        finally: name_maybe(ended)
     def noted(ended, note):
         # added to the notes of what is raised in its place (__notes__, which Python prints from 3.11 on and which
         # add_note fills; set here as a list, so 3.10 keeps it too; #5766 N5 and N7 of GPT-6.1 Terra)
@@ -5398,11 +5422,11 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                     raise
                 resend(ended)
             finally:
-                if not started: finish()
+                if not started: finish(ended)
             raise
     except BaseException as e:
         if "copy" in state and told.get("copy") != "done": tell(copy_said(), e, removing=False)
-        name_maybe()
+        name_maybe(e)
         raise
     if error is not None and not isinstance(error, Exception): raise error
     if left is not None and (not isinstance(left, Exception) or "copy" in state): raise left

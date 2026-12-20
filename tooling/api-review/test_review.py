@@ -9905,26 +9905,51 @@ def notes_read():
 check("when what ended the run has notes that are not a list (an iterator that may never end) and stderr refuses the"
       " notice, main raises what ended the run and never reads them (#5794 A9 and A11)", notes_read(), ("OSError", 0))
 class NotesChange(OSError):
-    """An error whose notes are a list when first read and, on every later read, a ReadNotes; it keeps what is set."""
+    """An error whose notes are a list on the first two reads, as the note is checked before and after stderr's error
+    is described, and, on every later read, a ReadNotes; it keeps what is set."""
     def __init__(self, *args):
         super().__init__(*args)
         self.later, self.read, self.kept = ReadNotes(), 0, None
     @property
     def __notes__(self):
         self.read += 1
-        return [] if self.read == 1 else self.later
+        return [] if self.read <= 2 else self.later
     @__notes__.setter
     def __notes__(self, value): self.kept = value
 def notes_changed():
-    """What main raised, how often the notes given on the second read were read, and whether the note kept is the one
-    that names the folder."""
+    """What main raised, how often the notes given on the reads after the first two were read, and whether the note
+    kept is the one that names the folder."""
     ended = NotesChange("stop")
     kind, _, folder, _ = maybe_unsaid(ended)
     return kind, ended.later.reads, ended.kept == [unsaid_note(folder)]
-check("when what ended the run gives its notes as a list and, read again, as notes that are not a list (an iterator"
-      " that may never end), and stderr refuses the notice, main raises it with the note that names the folder, set"
-      " from the list read first, and never reads what the second read gave (#5795 A12 of GPT-6.1 Terra)",
+check("when what ended the run gives its notes as a list on the reads before and after stderr's error is described"
+      " and, read again, as notes that are not a list (an iterator that may never end), and stderr refuses the notice,"
+      " main raises it with the note that names the folder, set from the list it checked last, and never reads what a"
+      " later read gave (#5795 A12 of GPT-6.1 Terra)",
       notes_changed(), ("NotesChange", 0, True))
+class Counted(OSError):
+    """stderr's error for the notice that names the folder, which counts how often its message is made."""
+    made = []
+    def __str__(self):
+        Counted.made.append(True)
+        return "counted"
+class StderrCounts(io.StringIO):
+    """A stderr that refuses the notice that names the folder with a Counted, and every other write with a
+    BrokenPipeError, and takes nothing."""
+    def write(self, text):
+        if "a folder for the copies may be left" in text: raise Counted()
+        raise BrokenPipeError(32, "Broken pipe")
+def described_once():
+    """What main raised, how often the message of stderr's error for the notice was made, and whether the note
+    that names the folder is in its notes, once."""
+    Counted.made.clear()
+    kind, notes, folder, _ = maybe_unsaid(FileExistsError(errno.EEXIST, "File exists"), StderrCounts())
+    folder_note = unsaid_note(folder).replace("BrokenPipeError: [Errno 32] Broken pipe", "Counted: counted")
+    return kind, len(Counted.made), notes == [folder_note]
+check("when stderr refuses both tries of the notice that names the folder, main makes the message of stderr's error"
+      " once, for the note, and not again once the note is in the notes of what ended the run, as that message runs"
+      " the error's own code, which may never end (#5795 A16, N5 of GPT-6.1 Terra)", described_once(),
+      ("FileExistsError", 1, True))
 class AddsNote(OSError):
     """stderr's error, whose message, made the first time, adds a note to what ended the run, as its own code may."""
     def __init__(self, target):

@@ -5304,20 +5304,27 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                 if ended is None: raise
                 said = (f"a folder for the copies may be left, not removed since it may not be this run's:"
                         f" {state['maybe_copy']!r}; it could not be named on stderr")
-                # made before the notes are read, as describing stderr's error runs its own code, which may change
-                # them (#5795 A13, N2 of GPT-6.1 Terra)
+                def unnoted():
+                    # the notes, while they are a list without the note, else None: notes that cannot be read never
+                    # take ended's place (#5794 A9): notes that are not a list (None, a number, a list's subclass, an
+                    # iterator that may never end) are neither read nor added to, and ended is raised as it is; a list
+                    # is read without running code of its own: a note kept as a subclass of str by str's own
+                    # startswith, so it is still found (#5794 A10), its type its real one, never what its __class__
+                    # says, which may claim str or raise (#5794 A11)
+                    try: notes = getattr(ended, "__notes__", [])
+                    except Exception: return None
+                    if type(notes) is not list: return None
+                    if any(issubclass(type(n), str) and str.startswith(n, said) for n in notes): return None
+                    return notes
+                # read before stderr's error is described, so a note already added never has it described again, as
+                # describing runs that error's own code, which may never end (#5795 A16, N5 of GPT-6.1 Terra)
+                if unnoted() is None: return
                 note = f"{said}: {described(e)}"
-                # notes that cannot be read never take ended's place (#5794 A9): notes that are not a list (None, a
-                # number, a list's subclass, an iterator that may never end) are neither read nor added to, and ended
-                # is raised as it is; a list is read without running code of its own: a note kept as a subclass of str
-                # by str's own startswith, so it is still found (#5794 A10), its type its real one, never what its
-                # __class__ says, which may claim str or raise (#5794 A11)
-                try: notes = getattr(ended, "__notes__", [])
-                except Exception: return
-                if type(notes) is not list: return
-                if any(issubclass(type(n), str) and str.startswith(n, said) for n in notes): return
-                # set from the list read above, never from a second read of the notes, which may give what is not a
-                # list (#5795 A12 of GPT-6.1 Terra); as noted does, an exception that takes no attribute keeps no note
+                # read again once it is described, as its code may change them (#5795 A13, N2 of GPT-6.1 Terra), and
+                # set from that list, never from another read, which may give what is not a list (#5795 A12 of
+                # GPT-6.1 Terra); as noted does, an exception that takes no attribute keeps no note
+                notes = unnoted()
+                if notes is None: return
                 try: ended.__notes__ = [*notes, note]
                 except Exception: pass
         else: told["maybe"] = "done"

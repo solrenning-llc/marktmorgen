@@ -10330,8 +10330,8 @@ check("a second model that differs from the model asked for is never kept as it,
        review.served_reasons(CUT_NAME, [past_cap]), len(CUT_NAME) > review.MAX_META_CHARS),
       ("x" * 100 + "y", ["atendida por outro modelo que não o pedido: " + "x" * 100 + "y", "1 resposta deu dois modelos diferentes"],
        True, ["atendida por outro modelo que não o pedido: w/first, " + CUT_NAME, "1 resposta deu dois modelos diferentes"], True))
-# #5743: two names past MAX_META_CHARS that share their first MAX_META_CHARS characters are kept alike, so they are
-# told apart by the whole name, never read as one.
+# #5743 and #5787: two names past MAX_META_CHARS that share their first MAX_META_CHARS characters are told apart by the
+# SHA-256 of each whole name, as a reply is read (same_name) and in what is kept of them (kept_name), never read as one.
 LONG_A, LONG_B = "w" * review.MAX_META_CHARS + "A", "w" * review.MAX_META_CHARS + "B"
 long_models = review.attempt_of(None, error_with(two_named(LONG_A, LONG_B)))
 long_same = review.attempt_of(None, error_with(two_named(LONG_A, LONG_A)))

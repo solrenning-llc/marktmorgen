@@ -2105,9 +2105,10 @@ def read_line(d, r, st):
 
 def name_id(v):
     """What tells a model's or a provider's name apart from another: the name itself up to MAX_META_CHARS, which is kept
-    whole, and past it the SHA-256 of the whole name, since what is kept of it is only its first MAX_META_CHARS
-    characters and an ellipsis, alike for two that share them (#5743). Each is tagged with whether the name passed the
-    cap, so a short name never reads as the same as a long one, whatever text it holds (#5786 A1 of Gemini 4 Neon)."""
+    whole, and past it the SHA-256 of the whole name (#5743), which what is kept of such a name also ends with, after
+    its first MAX_META_CHARS characters and an ellipsis (kept_name, #5787). Each is tagged with whether the name
+    passed the cap, so a short name never reads as the same as a long one, whatever text it holds (#5786 A1 of Gemini 4
+    Neon)."""
     if len(v) <= MAX_META_CHARS: return (False, v)
     return (True, hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest())
 

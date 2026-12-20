@@ -8224,6 +8224,16 @@ check("run_record refuses attempts that are not a list before it reads them, wit
       " Gemini 4 Neon)",
       [record_refused([], TruthlessAttempts()), record_refused([], []), record_refused([], [{"cost": 0.0}])],
       ["attempts are as call_model records them", "returned", "messages start with the request sent"])
+class WalkRaises(list):
+    """attempts that are a list, whose walk, length and truth raise (#5799 N3 of GPT-6.1 Terra)."""
+    def __iter__(self): raise RuntimeError("attempts were walked")
+    def __len__(self): raise RuntimeError("the length of attempts was read")
+    def __bool__(self): raise RuntimeError("the truth of attempts was read")
+check("run_record refuses messages that are not the request, and empty messages with an attempt, before it walks"
+      " attempts (#5799 N3 of GPT-6.1 Terra)",
+      [record_refused(bad, WalkRaises([{"cost": 0.0}])) for bad in ("x", [{"role": "assistant", "content": "x"}],
+                                                                   [{"role": "user", "content": 5}], ["x"], [])],
+      ["messages start with the request sent"] * 5)
 real_call_model = review.call_model
 def interrupted(*args, **kwargs): raise KeyboardInterrupt()
 review.call_model = interrupted

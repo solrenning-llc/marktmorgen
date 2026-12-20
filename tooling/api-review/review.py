@@ -4376,14 +4376,19 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
          "result is what run_turns returned")   # #5729 achado 3 of Gemini 4 Neon
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
-    need(isinstance(attempts, list) and all(isinstance(a, dict) and "cost" in a for a in attempts),   # subclasses too (#5729 N2)
-         "attempts are as call_model records them")
-    # empty only for a run no call was given in, which run_turns left before the request was in messages (#5733);
-    # attempts is read here only once it is known to be a list (#5799 A2 of Gemini 4 Neon)
-    need(isinstance(messages, list) and (not messages and not attempts and not result["run"].bounds or messages
-                                         and isinstance(messages[0], dict) and messages[0].get("role") == "user"
+    # messages are checked first, by what does not read attempts, so messages that are not the request are refused
+    # before attempts are walked (#5799 N3 of GPT-6.1 Terra); attempts are read only once known to be a list (#5799 A2
+    # of Gemini 4 Neon), and empty messages are taken only for a run with no attempt (counted by list's own length, so
+    # a subclass is not walked for it) and no call given in, which run_turns left before the request was in messages
+    # (#5733)
+    need(isinstance(messages, list) and (not messages or isinstance(messages[0], dict)
+                                         and messages[0].get("role") == "user"
                                          and isinstance(messages[0].get("content"), str)),
          "messages start with the request sent")
+    need(isinstance(attempts, list), "attempts are as call_model records them")
+    need(messages or not list.__len__(attempts) and not result["run"].bounds, "messages start with the request sent")
+    need(all(isinstance(a, dict) and "cost" in a for a in attempts),   # subclasses too (#5729 N2)
+         "attempts are as call_model records them")
     need(type(conference) is bool, "conference is True or False")
     run, answer = result["run"], result["answer"]
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()

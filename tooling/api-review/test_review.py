@@ -9826,8 +9826,8 @@ def maybe_unsaid(ending, told=None, cut_described=False, raised_again=False):
     return kind, notes, folder, told.getvalue()
 def unsaid_note(folder):
     """The note main adds when stderr refused to name folder."""
-    return (f"a folder for the copies may be left, not removed since it may not be this run's: {folder!r}; it could not"
-            " be named on stderr: BrokenPipeError: [Errno 32] Broken pipe")
+    return (f"a folder for the copies may be left, not removed since it may not be this run's: {folder!r}; its notice"
+            " on stderr failed and may not be there whole: BrokenPipeError: [Errno 32] Broken pipe")
 unsaid = [maybe_unsaid(e)[:3] for e in (FileExistsError(errno.EEXIST, "File exists"), KeyboardInterrupt(), None)]
 check("when the run ends by an error or an interruption and stderr refuses the notice that names the folder named only"
       " as maybe_copy, main raises what ended the run, not stderr's error, with the folder and that error in its notes,"

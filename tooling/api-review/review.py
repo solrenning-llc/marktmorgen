@@ -5302,8 +5302,10 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                              f" run's: {state['maybe_copy']!r}\n")
             except Exception as e:
                 if ended is None: raise
+                # what is known: the notice failed, which may be once stderr took it whole, as when flushing fails,
+                # so the note never says that stderr does not have it (#5796 A1, MÍNIMO of GPT-6.1 Terra)
                 said = (f"a folder for the copies may be left, not removed since it may not be this run's:"
-                        f" {state['maybe_copy']!r}; it could not be named on stderr")
+                        f" {state['maybe_copy']!r}; its notice on stderr failed and may not be there whole")
                 def unnoted():
                     # the notes, while they are a list without the note, else None: notes that cannot be read never
                     # take ended's place (#5794 A9): notes that are not a list (None, a number, a list's subclass, an

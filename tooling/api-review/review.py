@@ -387,6 +387,31 @@ def copy_id(path):
     return there.st_dev, there.st_ino
 
 
+# what review_full says when owner_only refuses work
+WORK_UNSAFE = ("work is a folder of this user that only its owner can write in, under folders no other user can"
+               " rename a folder in: each belongs to this user or to root, and only its owner can write in it, or it"
+               " has the sticky bit")
+
+def owner_only(work):
+    """Whether no other user can rename work, or put another folder at a name in it: each folder above work, from the
+    root, read by os.lstat, is a folder, never a link, that belongs to this process's user or to root (uid 0), and that
+    no one else can write in, or that has the sticky bit, which keeps other users from renaming or removing a name they
+    do not own (#5756); work itself, read last, is a folder of this user that no one else can write in, with no
+    exception for the sticky bit nor for root, since the sticky bit does not keep another user from making a folder at
+    a free name in it, as the copies' folder's is once removed (#5798 A3 of Gemini 4 Neon). Apart from the sticky bit
+    of a folder above work, a folder whose group can write in it is refused, since the group may hold another user
+    (#5798 A2 of GPT-6.1 Terra). remove_named takes the copies' folder away by its path, and device and inode tell it
+    from another only while it exists, so another user who could rename it, or a folder above it, or make a folder at
+    its name once it is gone, could have another folder removed."""
+    me, path = os.geteuid(), os.sep
+    for part in [""] + work.split(os.sep)[1:]:
+        path = os.path.join(path, part)
+        there = os.lstat(path)
+        if not stat.S_ISDIR(there.st_mode) or there.st_uid not in (0, me): return False
+        if there.st_mode & 0o022 and not there.st_mode & stat.S_ISVTX: return False
+    return there.st_uid == me and not there.st_mode & 0o022
+
+
 def remove_named(path, ident):
     """Removes the copies' folder that review_full made at path, whose device and inode are ident (copy_id), by
     remove_copy, and returns once remove_copy returned, which it does only once the folder's own os.rmdir returned; when
@@ -397,9 +422,10 @@ def remove_named(path, ident):
     link, with ident: another folder, or a link, put at its name while the copies' folder is still there, under another
     name, is left as it is and raises FileExistsError. Device and inode tell the folder from another only while it
     exists: once it is gone, the system may give the same numbers to a new folder at its name, and what is under the
-    folder is removed by its path; so another process that can write in the folder that holds it is not kept out (issue
-    #5756), and that folder must be one only its owner writes in. Anything else raises, with what is at path left as it
-    is, so whoever calls can call it again (remove_left)."""
+    folder is removed by its path; so the folder that holds it must be one no other user can make or rename a folder
+    in, and each folder above one no other user can rename a folder in, which review_full checks before anything is
+    sent (owner_only, #5756, #5798 A3 of Gemini 4 Neon). Anything else raises,
+    with what is at path left as it is, so whoever calls can call it again (remove_left)."""
     parent, name = os.path.split(path)
     if name not in os.listdir(parent): return
     there = os.lstat(path)
@@ -4946,7 +4972,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     argument is checked before anything is sent (provider as call_most asks, effort high as RA (b) measured, max_tokens
     a count of tokens, budget and max_turns the caps RunCheck takes, max_turns above one, the model a reviewer RA
     (b) names, by as record_comments writes it, work an existing folder named from the root and without ".." that this
-    process can list (os.listdir's own error is raised as it is; #5760 N2 of GPT-6.1 Terra), and the texts the ones
+    process can list (os.listdir's own error is raised as it is; #5760 N2 of GPT-6.1 Terra) and that no other user
+    can make or rename a folder in, nor rename one in any folder above it (owner_only, #5756, #5798 A3), and the texts
+    the ones
     RA (c) holds; #5734 A3, A7 and A8, #5735 A2 to A4), so a wrong one never stops a run that already cost. The
     copy's removal failing, or interrupted, after the run's point of check was made does not lose the run: it is given
     as left, and the record and comments are made all the same (#5734 A2).
@@ -4980,6 +5008,11 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     # GPT-6.1 Terra): os.listdir's own error is raised as it is, never taken for another, so neither the system's
     # reason nor an error a signal handler raised in it is lost (#5760 N2 of GPT-6.1 Terra)
     os.listdir(work)
+    # a folder of this user in which no other user can make or rename a folder, under folders in which no other user
+    # can rename one, since the copies' folder is removed by its path (remove_named): one another user could rename,
+    # or make at its name once it is gone, with a folder of theirs, would have their folder removed (#5756, N8 of
+    # GPT-6.1 Terra in #5755; #5798 A3 of Gemini 4 Neon)
+    need(owner_only(work), WORK_UNSAFE)
     need(type(state) is dict and not state, "state is an empty dict")
     template = held_text(docs, FULL_REQUEST_DOC)
     notice = limit_notice(held_text(docs, NOTICES_DOC), False)

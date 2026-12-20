@@ -7729,8 +7729,123 @@ check("a result with an ending run_turns never gives, a stop with no reason or a
       " are not what run_turns left, are refused, never left to raise another error (#5729 achado 3 of Gemini 4 Neon)",
       [record_refused(result=result_with(**c)) for c in ({"ended": "bogus"}, {"ended": "stopped", "why": None}, {"why": "a reason"},
                                                          {"nudges": "bad"}, {"nudges": -1}, {"nudges": True}, {"asked": [123]}, {"said": [123]})]
-      + [record_refused(messages=m) for m in ([123], "abc")] + [record_refused(attempts=a) for a in ([{}], "x")],
-      ["result is what run_turns returned"] * 8 + ["messages start with the request sent"] * 2 + ["attempts are as call_model records them"] * 2)
+      + [record_refused(messages=m) for m in ([123], "abc", [])] + [record_refused(attempts=a) for a in ([{}], "x")],
+      ["result is what run_turns returned"] * 8 + ["messages start with the request sent"] * 3
+      + ["attempts are as call_model records them"] * 2)
+def unstarted_refused(begun, error):
+    """What unstarted_result raised, or "returned"."""
+    try: review.unstarted_result(begun, error)
+    except review.RequestError as e: return str(e)
+    except Exception as e: return type(e).__name__
+    return "returned"
+given_check, noticed_check, capped_check = (review.RunCheck(1.0, 5, DEAR, None) for _ in range(3))
+given_check.bounds.append(0.1)
+noticed_check.notice, capped_check.capped = "a notice", True
+check("unstarted_result takes only a point of check at which no call was given, and an error (#5733)",
+      [unstarted_refused(b, e) for b, e in ((review.RunCheck(1.0, 5, DEAR, None), KeyboardInterrupt()),
+                                            ((1.0, 5, DEAR), KeyboardInterrupt()), (given_check, KeyboardInterrupt()),
+                                            (noticed_check, KeyboardInterrupt()), (capped_check, KeyboardInterrupt()),
+                                            (review.RunCheck(1.0, 5, DEAR, None), "an error"))],
+      ["returned"] + ["begun is a point of check at which no call was given"] * 4 + ["error is what run_turns raised"])
+UNSTARTED = "parada: the run ended with an error before its first call, so nothing was sent: "
+def unstarted_record(messages, attempts, error=None):
+    """run_record of a run that run_turns left with error (an interruption when None) before it made its point of
+    check, or what it raised."""
+    try: return review.run_record(review.unstarted_result(review.RunCheck(1.0, 5, DEAR, None), error or KeyboardInterrupt()),
+                                  messages, attempts, 5697, H40, B40, "m", False)
+    except review.RequestError as e: return str(e)
+    except Exception as e: return type(e).__name__
+def unstarted_fields(rec):
+    """The fields of an unstarted run's record that say no call was given, or what run_record raised."""
+    return rec if isinstance(rec, str) else tuple(rec[k] for k in (
+        "attempts", "request_sha256", "gens", "cost", "cost_exact", "cost_known", "past_cap", "past_cap_sure", "over_bound",
+        "ended", "answer_sha256", "no_answer", "not_counted"))
+def unstarted_expected(error):
+    why = UNSTARTED + error
+    return (0, None, [], 0.0, 0, True, False, False, [], "stopped", None, why, [why, "fora do formato (bad)"])
+check("the record of a run that run_turns left before it made its point of check says no request was given to a"
+      " call, no attempt, a cost of zero, known, why and that it does not count, with its messages empty or holding the"
+      " request (#5733)",
+      [unstarted_fields(unstarted_record(m, [], e)) for m, e in (([], None), ([{"role": "user", "content": "the request"}], None),
+                                                                 ([], RuntimeError("no point of check")))],
+      [unstarted_expected("KeyboardInterrupt: ")] * 2 + [unstarted_expected("RuntimeError: no point of check")])
+def bound_record(messages):
+    """run_record of a run with a call given whose attempt was not recorded, or what it raised."""
+    begun = review.RunCheck(1.0, 5, DEAR, None)
+    begun.bounds.append(0.1)
+    try: review.run_record({**review.unstarted_result(review.RunCheck(1.0, 5, DEAR, None), KeyboardInterrupt()),
+                            "run": begun}, messages, [], 5697, H40, B40, "m", False)
+    except review.RequestError as e: return str(e)
+    except Exception as e: return type(e).__name__
+    return "returned"
+check("run_record refuses empty messages of a run that gave a call, also when its attempt was not recorded (#5733)",
+      [bound_record([]), bound_record([{"role": "user", "content": "the request"}])],
+      ["messages start with the request sent", "returned"])
+class TruthlessAttempts:
+    """attempts that are not a list, whose truth cannot be read (#5799 A2 of Gemini 4 Neon)."""
+    def __bool__(self): raise RuntimeError("the truth of attempts was read")
+check("run_record refuses attempts that are not a list before it reads them, with an empty messages too, and empty"
+      " messages with an attempt (#5799 A2 of Gemini 4 Neon)",
+      [unstarted_fields(unstarted_record([], a)) for a in (TruthlessAttempts(), [], [{"cost": 0.0}])],
+      ["attempts are as call_model records them", unstarted_expected("KeyboardInterrupt: "),
+       "messages start with the request sent"])
+class Raising(list):
+    """A list whose own walk, length, truth, item and copy raise (#5799 N3 of GPT-6.1 Terra)."""
+    def __iter__(self): raise RuntimeError("walked by its own iterator")
+    def __len__(self): raise RuntimeError("its own length was read")
+    def __bool__(self): raise RuntimeError("its own truth was read")
+    def __getitem__(self, i): raise RuntimeError("its own item was read")
+    def copy(self): raise RuntimeError("copied by its own copy")
+class Shifting(list):
+    """A list whose own truth and length answer otherwise each time they are read (#5799 A6 to A10)."""
+    reads = 0
+    def __bool__(self): self.reads += 1; return self.reads % 2 == 1
+    def __len__(self): self.reads += 1; return 0 if self.reads % 2 else 5
+class RaisingDict(dict):
+    """A dict whose own reads raise, also those dict.copy would call (#5799 A6 to A10)."""
+    def _raise(self, *args): raise RuntimeError("read by its own method")
+    __iter__ = __len__ = __bool__ = __getitem__ = __contains__ = get = keys = items = values = copy = _raise
+class SaysUser(str):
+    """A text that says it equals any other."""
+    def __eq__(self, other): return True
+    __hash__ = str.__hash__
+class Pretending:
+    """An object that only says it is a list or a dict."""
+    def __init__(self, kind): self.kind = kind
+    __class__ = property(lambda self: self.kind)
+check("run_record refuses messages that are not the request, and empty messages with an attempt, before it reads"
+      " attempts, also when they are a list whose own methods raise (#5799 N3 of GPT-6.1 Terra), and refuses what only"
+      " says it is a list or a dict (#5799 A7 of GPT-6.1 Terra), and a role or request that is a subclass of str",
+      [unstarted_record(bad, Raising([{"cost": 0.0}]))
+       for bad in ("x", [{"role": "assistant", "content": "x"}], [{"role": "user", "content": 5}], ["x"], [],
+                   Pretending(list), [Pretending(dict)], [{"role": SaysUser("assistant"), "content": "x"}],
+                   [{"role": "user", "content": SaysUser("x")}])]
+      + [unstarted_record(Raising([{"role": "user", "content": "the request"}]), a)
+         for a in ("x", Pretending(list), [Pretending(dict)])],
+      ["messages start with the request sent"] * 9 + ["attempts are as call_model records them"] * 3)
+check("an unstarted run's empty messages and attempts in a list whose own truth or length answer otherwise each time,"
+      " or raise, are recorded as plain empty lists: never refused, nor left to raise (#5799 A6, A8 and A9)",
+      [unstarted_fields(unstarted_record(m(), a())) for m, a in ((Shifting, Shifting), (Raising, Raising), (list, Shifting),
+                                                                 (Shifting, list))],
+      [unstarted_expected("KeyboardInterrupt: ")] * 4)
+hostile = loop([said(calls=[READ_A]), said(FULL_DONE)])
+hostile_run, hostile_attempts = hostile[5]
+for i, a in enumerate(hostile_attempts, 1): a.update(gen=f"gen-{i}", served="m-served", provider="P")
+def hostile_record(messages, attempts):
+    """run_record of hostile's run, with its messages and attempts as given, or what it raised."""
+    try: return review.run_record({**hostile[0], "run": hostile_run}, messages, attempts, 5697, H40, B40, "m", False)
+    except review.RequestError as e: return str(e)
+    except Exception as e: return type(e).__name__
+hostile_plain = hostile_record(hostile[4], hostile_attempts)
+check("a run's messages and attempts in a list whose own methods answer otherwise each time, or raise, with dicts whose"
+      " own methods raise, are read once, as plain lists and dicts: the record is the same as with plain ones (#5799 A5"
+      " to A10)",
+      [hostile_record(m, a) == hostile_plain
+       for m, a in ((Shifting(hostile[4]), Shifting(hostile_attempts)), (Raising(hostile[4]), Raising(hostile_attempts)),
+                    ([RaisingDict(hostile[4][0])] + hostile[4][1:], [RaisingDict(a) for a in hostile_attempts]),
+                    (Raising([RaisingDict(m) for m in hostile[4]]), Shifting([RaisingDict(a) for a in hostile_attempts])))]
+      + [hostile_plain["attempts"], hostile_plain["request_sha256"] == sha_of("the request"), hostile_plain["gens"]],
+      [True] * 4 + [2, True, ["gen-1", "gen-2"]])
 # 10. The comments of a run (RA (c), DC (g)): the reviewer's text under the publisher's line, the record, the annexes.
 WHO, BY, DOC = "GPT-6.1 Terra (OpenAI)", 'Claude 2, sessão "revisores", autora deste PR', "docs/outside-review-api-full-request-tests.md"
 FULL_ANSWER = rec_full and FULL_DONE

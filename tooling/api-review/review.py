@@ -4311,14 +4311,31 @@ def error_result(kept, error):
             "nudges": nudges, "asked": asked, "said": said, "cuts": cuts, "notice": run.notice if sent else None, "run": run}
 
 
+def unstarted_result(begun, error):
+    """The result of a run that run_turns left with an error (error, what it raised) before it made its point of
+    check, so before any call was sent, as run_record reads it, so that run gets its record too, as RA (c) asks of
+    every run (#5733, A4 of GPT-6.1 Terra in #5732): ended as stopped, why the error, with no answer, no reply and no
+    notice, and, as its point of check, begun, a RunCheck with the run's caps and prices at which no call was given, so
+    its record says no request was given to a call, no attempt and a cost of zero, known."""
+    need(isinstance(begun, RunCheck) and not begun.bounds and begun.notice is None and not begun.capped,
+         "begun is a point of check at which no call was given")
+    need(isinstance(error, BaseException), "error is what run_turns raised")
+    return {"answer": "", "ended": "stopped", "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": None,
+            "why": safe_text("the run ended with an error before its first call, so nothing was sent: "
+                             + told(error, 500)),
+            "run": begun}
+
+
 with open(__file__, "rb") as _program:   # this file as it was when the module was loaded, for the record (RA (c))
     PROGRAM_SHA256 = hashlib.sha256(_program.read()).hexdigest()
 
 
 def run_record(result, messages, attempts, pr, head, base, model, conference):
     """The record of one run (RA (c)), as a dict, read from what run_turns gave and left: its result, the conversation
-    (messages, whose first message is the request sent) and the attempts (attempts), with the PR (pr), the head and the
-    base reviewed (full IDs) and the model asked for (model). It holds the PR, head, base and model; the models and the
+    (messages, whose first message is the request sent, empty only for a run that gave no call, as unstarted_result's;
+    #5733) and the attempts (attempts), with the PR (pr), the head and the base reviewed (full IDs) and the model asked
+    for (model); messages and attempts, and their dicts, are each read once into plain lists and dicts, so a subclass
+    is never read again through its own methods (#5799 A2 and A5 to A10). It holds the PR, head, base and model; the models and the
     providers that served the attempts, each once, in the order they first served (served, providers), with whether a
     reply named more providers than the two its attempt keeps (providers_past, meta) and whether one kept is cut
     (providers_cut, meta); the SHA-256 of
@@ -4360,10 +4377,22 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
          "result is what run_turns returned")   # #5729 achado 3 of Gemini 4 Neon
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
-    need(isinstance(messages, list) and messages and isinstance(messages[0], dict) and messages[0].get("role") == "user"
-         and isinstance(messages[0].get("content"), str), "messages start with the request sent")
-    need(isinstance(attempts, list) and all(isinstance(a, dict) and "cost" in a for a in attempts),   # subclasses too (#5729 N2)
-         "attempts are as call_model records them")
+    # by their type, not isinstance, so an object that only says it is a list or a dict is refused, never copied
+    need(issubclass(type(messages), list), "messages start with the request sent")
+    need(issubclass(type(attempts), list), "attempts are as call_model records them")
+    # each read once, by list's and dict's own methods, into plain lists and dicts: a subclass, as run_turns takes them
+    # (#5729 N2), is never read again through its own methods, which could raise or answer otherwise each time they are
+    # called (#5799 A2 and A5 to A10); dict.copy would call a subclass's own keys, so its items are read by dict's view
+    plain = lambda d: dict(dict.items(d))
+    messages, attempts = list.copy(messages), list.copy(attempts)
+    first = plain(messages[0]) if messages and issubclass(type(messages[0]), dict) else {}
+    role, request = dict.get(first, "role"), dict.get(first, "content")
+    # no message only for a run that gave no call, as unstarted_result's (#5733)
+    need(not messages and not attempts and not result["run"].bounds
+         or type(role) is str and role == "user" and type(request) is str, "messages start with the request sent")
+    need(all(issubclass(type(a), dict) for a in attempts), "attempts are as call_model records them")
+    attempts = [plain(a) for a in attempts]
+    need(all("cost" in a for a in attempts), "attempts are as call_model records them")
     need(type(conference) is bool, "conference is True or False")
     run, answer = result["run"], result["answer"]
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -4404,7 +4433,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
             "providers_cut": any(a.get("providers_cut") for a in attempts),
             # a request was given to a call only when a call has its attempt (#5729 achado 3 of GPT-6.1 Terra); an answer that
             # is blank is no answer, as everywhere else (#5729 achado 2 of Gemini 4 Neon)
-            "request_sha256": sha(messages[0]["content"]) if attempts else None, "program_sha256": PROGRAM_SHA256,
+            "request_sha256": sha(request) if attempts else None, "program_sha256": PROGRAM_SHA256,
             "answer_sha256": sha(answer) if answer.strip() else None,
             "no_answer": None if answer.strip() else ("parada: " + result["why"] if result["ended"] == "stopped" else "a resposta veio vazia"),
             "gens": [a["gen"] for a in attempts if a.get("gen")], "attempts": len(attempts),

@@ -4376,13 +4376,14 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
          "result is what run_turns returned")   # #5729 achado 3 of Gemini 4 Neon
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
-    # empty only for a run no call was given in, which run_turns left before the request was in messages (#5733)
+    need(isinstance(attempts, list) and all(isinstance(a, dict) and "cost" in a for a in attempts),   # subclasses too (#5729 N2)
+         "attempts are as call_model records them")
+    # empty only for a run no call was given in, which run_turns left before the request was in messages (#5733);
+    # attempts is read here only once it is known to be a list (#5799 A2 of Gemini 4 Neon)
     need(isinstance(messages, list) and (not messages and not attempts and not result["run"].bounds or messages
                                          and isinstance(messages[0], dict) and messages[0].get("role") == "user"
                                          and isinstance(messages[0].get("content"), str)),
          "messages start with the request sent")
-    need(isinstance(attempts, list) and all(isinstance(a, dict) and "cost" in a for a in attempts),   # subclasses too (#5729 N2)
-         "attempts are as call_model records them")
     need(type(conference) is bool, "conference is True or False")
     run, answer = result["run"], result["answer"]
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -5173,7 +5174,9 @@ def recorded(state):
     (#5735 A3)."""
     need(type(state) is dict and type(state.get("kept")) is dict and "begun" in state,
          "the run was handed to run_turns")
-    ended = state.get("error") or KeyboardInterrupt()
+    # the error is told from none by identity, never by its truth, which an error can define (#5799 A1 of GPT-6.1 Terra)
+    ended = state.get("error")
+    if ended is None: ended = KeyboardInterrupt()
     if "run" in state["kept"]: result = state.get("result") or error_result(state["kept"], ended)
     else: result = unstarted_result(state["begun"], ended)   # ended before its point of check: no call was sent (#5733)
     record = run_record(result, state["messages"], state["attempts"], *state["of"], False)

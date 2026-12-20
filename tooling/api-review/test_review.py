@@ -8056,8 +8056,8 @@ cli_none, cli_none_bodies, cli_none_left = cli_run([], listing=sends(b"HTTP/1.1 
 check("an error before the run's point of check (here, the price listing) is raised as it is, with nothing sent to the"
       " API and no copy made", (type(cli_none).__name__, cli_none_bodies, cli_none_left), ("Permanent", [], []))
 def early_run(**change):
-    """cli_run with the run's point of check refused as run_turns makes it (RunCheck raising): an error run_turns raises
-    before its point of check, now that review_full checks the caps first (#5740 of Gemini 4 Neon)."""
+    """cli_run with the run's point of check refused as review_full makes it (RunCheck raising), before it hands the
+    run to run_turns (#5740 of Gemini 4 Neon; #5799 A4 of Gemini 4 Neon)."""
     real = review.RunCheck
     def refused(*args, **kwargs): raise ValueError("the run's point of check could not be made")
     review.RunCheck = refused
@@ -8112,6 +8112,25 @@ check("a run run_turns leaves before its point of check is made, by an interrupt
        "an error, with the copy's removal failing": ("RuntimeError", 0, None, [], 0.0, True, "stopped",
                                                      [UNSTARTED + "RuntimeError: no point of check",
                                                       "fora do formato (bad)"], 1, True, [], [], "OSError")})
+class FalseError(Exception):
+    """An error whose truth is False, as an error can define it (#5799 A1 of GPT-6.1 Terra)."""
+    def __bool__(self): return False
+class TruthRaises(Exception):
+    """An error whose truth cannot be read (#5799 A1 of GPT-6.1 Terra)."""
+    def __bool__(self): raise RuntimeError("the truth of an error was read")
+untrue = {}
+for name, ending in (("false", FalseError("false")), ("its truth raises", TruthRaises("asked"))):
+    review.run_turns = run_turns_ended(ending, False)
+    try: out, bodies, left = cli_run([])
+    finally: review.run_turns = real_run_turns
+    rec, comments, error, copy_error = out if isinstance(out, tuple) else ({}, [], out, None)
+    untrue[name] = (type(error).__name__, error is ending, (rec.get("not_counted") or [None])[0], bodies, left)
+check("an error whose truth is False, or cannot be read, that ends the run before its point of check, is the error the"
+      " record names and that is given: never taken for an interruption, nor a failure to make the record (#5799 A1"
+      " of GPT-6.1 Terra)",
+      untrue,
+      {"false": ("FalseError", True, UNSTARTED + "FalseError: false", [], []),
+       "its truth raises": ("TruthRaises", True, UNSTARTED + "TruthRaises: asked", [], [])})
 real_fetch_listing = review.fetch_listing
 def listing_unended(model, ending_failures, **kw):
     """fetch_listing, but the child of its call could not be ended: the failure is put in ending_failures."""
@@ -8191,6 +8210,20 @@ check("unstarted_result takes only a point of check at which no call was given, 
                                             (review.RunCheck(1.0, 5, DEAR, None), "an error"))],
       ["returned", "begun is a point of check at which no call was given",
        "begun is a point of check at which no call was given", "error is what run_turns raised"])
+class TruthlessAttempts:
+    """attempts that are not a list, whose truth cannot be read (#5799 A2 of Gemini 4 Neon)."""
+    def __bool__(self): raise RuntimeError("the truth of attempts was read")
+def record_refused(messages, attempts):
+    """What run_record raised for a run that ended before its point of check, or "returned"."""
+    try: review.run_record(review.unstarted_result(review.RunCheck(1.0, 5, DEAR, None), KeyboardInterrupt()), messages,
+                           attempts, 5697, H40, B40, "m", False)
+    except review.RequestError as e: return str(e)
+    except Exception as e: return type(e).__name__
+    return "returned"
+check("run_record refuses attempts that are not a list before it reads them, with an empty messages too (#5799 A2 of"
+      " Gemini 4 Neon)",
+      [record_refused([], TruthlessAttempts()), record_refused([], []), record_refused([], [{"cost": 0.0}])],
+      ["attempts are as call_model records them", "returned", "messages start with the request sent"])
 real_call_model = review.call_model
 def interrupted(*args, **kwargs): raise KeyboardInterrupt()
 review.call_model = interrupted

@@ -5487,7 +5487,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
             # main writes the run itself, once, never sending it to stderr first as though stdout had failed (#5766
             # MÉDIO of Gemini 4 Neon); said as a notice, so a second one, from main's handling of an interruption
             # that came before this one was written whole, says the first may be cut; an error of that writing never
-            # takes the place of what stopped stdout, which is raised, with the error in its notes, and, while whole is
+            # takes the place of what stopped stdout, which is raised, with the error in its notes when they are a list
+            # (noted; notes that are not a list are left as they are, #5815 of GPT-6.1 Terra), and, while whole is
             # not set (it is set once the text is written whole and flushed), main's handling sends the run to stderr
             # again (resend), also when stdout took the text whole and its flush failed; once whole is set, the run is on
             # stdout and is not sent again (#5767 LEVE, N3 and N5 of GPT-6.1 Terra), also by an interruption that comes
@@ -5500,7 +5501,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         # the run began to be written to stdout, which did not take it whole, and an interruption came before stderr
         # took it whole, after an error of stdout (#5766 MÉDIO of Gemini 4 Neon), also in main's own writing of it
         # (#5766 N6 of GPT-6.1 Terra): it goes to stderr again; an error of that writing never takes the place of what
-        # ended the run, which is raised, and is added to its notes (noted; #5766 N5 and N7 of GPT-6.1 Terra)
+        # ended the run, which is raised, and is added to its notes when they are a list (noted; #5766 N5 and N7 of
+        # GPT-6.1 Terra; notes that are not a list are left as they are, #5815 of GPT-6.1 Terra)
         if began and not whole and told.get("run") != "done":
             try: say("run", STDOUT_CUT + began[0])
             except Exception as e: noted(ended, f"the run's JSON could not be written to stderr again: {described(e)}")

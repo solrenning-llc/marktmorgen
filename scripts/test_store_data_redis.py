@@ -77,7 +77,9 @@ def main():
                 between()
             for queued in (command, ("INFO", "commandstats")):
                 assert redis.command(*queued) == "QUEUED", queued
-            started = False  # EXEC ends the transaction even when it or a command in it fails (#5833 N2/N1)
+            # EXEC ends the transaction even when it or a command in it fails (#5833 A6 of GPT-6.1 Terra and
+            # A7 of Gemini 4 Neon).
+            started = False
             replies = redis.command("EXEC")
         finally:
             if started:

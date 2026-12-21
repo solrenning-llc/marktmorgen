@@ -53,6 +53,8 @@ type Sessions = "documented" | "more" | "garbled";
 let sessionsAnswer: Sessions = "documented";
 let refusal: "none" | "coupon" | "consent" = "none";
 const opened: URLSearchParams[] = [];
+// When set, a checkout the stand-in is asked to open waits here, after telling `atStripe` it arrived (the race test).
+let holdCheckout: { atStripe: () => void; go: Promise<void> } | null = null;
 const mails: string[] = [];
 let reads = 0;
 
@@ -78,6 +80,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const body = new URLSearchParams(String(init?.body));
     if (refusal === "coupon" && body.has("discounts[0][coupon]")) return answer({ error: { type: "invalid_request_error", message: `Coupon ${body.get("discounts[0][coupon]")} has reached its max redemptions.` } }, 400);
     if (refusal === "consent") return answer({ error: { type: "invalid_request_error", message: "You cannot collect consent to promotional emails on this account." } }, 400);
+    const hold = holdCheckout;
+    if (hold) {
+      holdCheckout = null;
+      hold.atStripe();
+      await hold.go;
+    }
     opened.push(body);
     return answer({ id: `cs_test_${"r".repeat(24)}`, url: "https://checkout.stripe.com/c/pay/test" });
   }
@@ -259,9 +267,68 @@ async function main(): Promise<void> {
   // Review 6803880536 and Claude 1's review 6799154613 (LOW then MEDIUM): redemption read the link without claiming it.
   const twice = await linkFor(PAST, productId);
   const openedBefore = opened.length;
-  const both = await Promise.all([post({ rtoken: twice }, "198.51.100.30"), post({ rtoken: twice }, "198.51.100.31")]);
+  // The first use is held at Stripe, so the second surely arrives while its checkout opens. Run side by side
+  // with nothing held, the first could finish first and the second be told the link is spent ("link"), which
+  // failed this test at random.
+  let go: () => void = () => {};
+  const atStripe = new Promise<void>((arrived) => {
+    holdCheckout = { atStripe: () => arrived(), go: new Promise<void>((release) => (go = () => release())) };
+  });
+  const first = post({ rtoken: twice }, "198.51.100.30");
+  await atStripe;
+  const during = await post({ rtoken: twice }, "198.51.100.31");
+  const busy = [during.location, during.session];
+  is("a use while the first one's checkout opens: back to the field as busy, no checkout", busy, [back("busy"), null]);
+  go();
+  const won = await first;
+  is("the first goes on to Stripe", won.location, "https://checkout.stripe.com/c/pay/test");
   is("only one checkout is opened, with the coupon", [opened.length - openedBefore, opened.at(-1)?.get("discounts[0][coupon]")], [1, VIP.coupon]);
-  is("one goes on to Stripe, the other back to the field as busy", both.map((x) => x.location).sort(), [back("busy"), "https://checkout.stripe.com/c/pay/test"].sort());
+  const after = await post({ rtoken: twice }, "198.51.100.32");
+  is("a use once it has opened: 'link', no checkout", [after.location, after.session], [back("link"), null]);
+
+  // GPT-6.1 Terra on #5854 (A1): above, the second use comes when the first already holds the link, which a claim
+  // read and then written apart would also pass. Here each use's first step on the claim waits until the other's
+  // has come too, and both then run together: only a claim made in one step keeps it to one checkout.
+  const both = await linkFor(PAST, productId);
+  const openedBeforeBoth = opened.length;
+  const claimPipe = redis.pipeline.bind(redis);
+  const waiting: (() => void)[] = [];
+  let toHold = 2;
+  let together = false;
+  // A use that never reaches its claim would hold the other for good: this turns the hold off and lets it go, and
+  // the first check below fails (#5854 N3 of GPT-6.1 Terra and N2 of Gemini 4 Neon).
+  const stuck = setTimeout(() => {
+    toHold = 0;
+    waiting.splice(0).forEach((go) => go());
+  }, 5_000);
+  (redis as unknown as { pipeline: typeof claimPipe }).pipeline = async (commands: (string | number)[][]) => {
+    if (toHold > 0 && commands.some((c) => String(c[1]).endsWith(":claim"))) {
+      toHold -= 1;
+      await new Promise<void>((go) => {
+        waiting.push(go);
+        if (waiting.length === 2) {
+          together = true;
+          waiting.splice(0).forEach((each) => each());
+        }
+      });
+    }
+    return claimPipe(commands);
+  };
+  let pair: Awaited<ReturnType<typeof post>>[];
+  try {
+    pair = await Promise.all([post({ rtoken: both }, "198.51.100.35"), post({ rtoken: both }, "198.51.100.36")]);
+  } finally {
+    clearTimeout(stuck);
+    (redis as unknown as { pipeline: typeof claimPipe }).pipeline = claimPipe;
+  }
+  is("two uses claiming at the same moment: both claims were held together", together, true);
+  const coupon = opened.at(-1)?.get("discounts[0][coupon]");
+  is("they open one checkout, with the coupon", [opened.length - openedBeforeBoth, coupon], [1, VIP.coupon]);
+  // Each use's session is read from the checkouts opened by then, which the other use's may already be in, so the
+  // two are told apart by where each was sent (#5854 N2 of GPT-6.1 Terra and N1 of Gemini 4 Neon).
+  const toStripe = pair.filter((p) => p.location === "https://checkout.stripe.com/c/pay/test").length;
+  const toField = pair.filter((p) => p.location === back("busy") || p.location === back("link")).length;
+  is("one goes on to Stripe, the other back to the field, busy or spent", [toStripe, toField], [1, 1]);
 
   part("A spent link whose delete fails never opens a second checkout");
   // Claude 3 (cloud K) LOW 1: the claim ran out after 120 s while the undeleted link still worked for its half hour.

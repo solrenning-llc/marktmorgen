@@ -1783,7 +1783,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
     title: "Every page says",
     highlight: "whose copy it is",
     intro:
-      "Switch it on for an ebook or a workbook, and each page of the PDF a buyer downloads carries their email, the date and their order along the bottom.",
+      `Switch it on for an ebook or a workbook, and each page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}, not locked with a password, carries the buyer's email, the date and their order along the bottom.`,
     visual: "stamp",
     badge: WORKING,
     accent: "from-pink-brand to-amber-brand",
@@ -2954,7 +2954,7 @@ const BASE_CREATOR_PAGES: TopicPage[] = [
         kind: "limits",
         title: "Where it falls short for designers today",
         items: [
-          "Stamping works on PDFs only: presets, brushes and images are handed over as uploaded.",
+          "Stamping works on PDFs and EPUBs only: presets, brushes and images are handed over as uploaded.",
           "No marketplace that sends you buyers: people arrive from your own links.",
           "Reviews come only from buyers, so a new product starts with none. A testimonial said in public can go in the Said elsewhere block with its link, never as a review.",
         ],

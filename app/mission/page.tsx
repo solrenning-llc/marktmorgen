@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { MAX_COOKIE_DAYS } from "@/lib/affiliate-setting";
+import { MAX_STAMP_BYTES, readableSize } from "@/lib/product-file";
 import Link from "next/link";
 import { Icon, iconFor, type IconName } from "@/components/icons";
 import { RevealOnScroll } from "@/components/home-parts";
@@ -115,7 +116,7 @@ const BUILT = [
   "Lessons made from videos, up to 50 at once: each becomes a lesson named after its file, in the order of the file names, and a video that does not upload leaves no empty lesson behind",
   "Course assignments: students hand in writing or a file, and you approve it or ask for another try, with a reply AI can draft and the student gets by email",
   "License keys: one unique key per sale, uploaded or made here, with a public check your software can call",
-  "PDF stamping: the buyer's email, the date and the order on every page of the PDF they download",
+  `PDF stamping: the buyer's email, the date and the order on every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}; a bigger or password-locked one goes out as uploaded`,
   "A full refund that closes what it paid for by itself: the download at once, the course within 10 minutes, the community within 5, and the license key revoked within about 5",
   "Security you can check: single-use sign-in links that expire in 15 minutes, “Log out of all devices,” an email when your Stripe account, domain or webhooks change, a strict Content-Security-Policy on store pages and the studio, forged requests refused, and limits on checkouts, bookings and emails",
   "Sales pages of up to 30 blocks for any product, with video from YouTube, Vimeo or Loom, their own search title and description and a share picture drawn for them, and landing pages that give something free for an email and show a paid product next",

@@ -26,7 +26,7 @@ import { MAX_DEVICES } from "@/lib/phone-alerts-rules";
 import { teamBeginnerQuestions } from "@/lib/team-faq";
 import { securityBeginnerQuestions } from "@/lib/security-faq";
 import { MAX_IMAGE_BYTES } from "@/lib/product-image";
-import { maxFileLabel } from "@/lib/product-file";
+import { MAX_STAMP_BYTES, maxFileLabel, readableSize } from "@/lib/product-file";
 import { domainBeginnerQuestions } from "@/lib/domain-faq";
 import { insightsBeginnerQuestions } from "@/lib/insights-faq";
 import { reviewsBeginnerQuestions } from "@/lib/reviews-faq";
@@ -757,7 +757,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
           { icon: "chat", title: "A note from you after paying", body: "Tell buyers what to do first, on the thank-you page under what they bought and in their confirmation email: your words, a welcome video from YouTube, Vimeo or Loom, and one button to your group, a booking or a next step." },
           { icon: "refresh", title: "Sent again from your studio", body: "A buyer who cannot find it? Send the purchase email again from your list of sales. It goes only to the address they paid with." },
           { icon: "key", title: "A license key with each sale", body: "One key per buyer, never given twice, on the thank-you page, in the email and in their list of purchases.", href: "/platform/license-keys" },
-          { icon: "file", title: "The buyer's email on their PDF", body: "Switch on stamping and every page of the PDF they download carries their email, the date and their order.", href: "/platform/pdf-stamping" },
+          { icon: "file", title: "The buyer's email on their PDF", body: `Switch on stamping and every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)} carries their email, the date and their order. A bigger one, or one locked with a password, goes out as you uploaded it.`, href: "/platform/pdf-stamping" },
           { icon: "file", title: "The first pages, free to read", body: "Let anyone read the first 1 to 10 pages of a PDF before buying. They get a separate PDF holding only those pages; the rest of the file never leaves your store." },
         ],
       },
@@ -786,7 +786,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
           // 534 [FQ1], unit 6: what someone starting out asks, answered by the code (lib/delivery-faq.ts).
           ...deliveryBeginnerQuestions(),
           { q: "How does a buyer get a file again after three days?", a: "At the bottom of your store page: “Bought something here? Get it again.” They type the address they paid with and receive a link to a page with everything that address bought from you, read from your Stripe account. No account and no password." },
-          { q: "Can a buyer pass the download around?", a: "The download is tied to their order and to a short window, and the file is fetched through a link that expires in minutes. A leaked link does not become a free copy for everyone. With stamping on, a PDF also carries the buyer's email on every page." },
+          { q: "Can a buyer pass the download around?", a: `The download is tied to their order and to a short window, and the file is fetched through a link that expires in minutes. A leaked link does not become a free copy for everyone. With stamping on, a PDF up to ${readableSize(MAX_STAMP_BYTES)} that is not locked with a password also carries the buyer's email on every page.` },
           { q: "What if a buyer was refunded?", a: "A sale you refunded in full stops downloading at once and no longer appears when they ask to get their purchases again, because both read your Stripe account each time. A partial refund keeps both. A file already saved cannot be taken back." },
         ],
       },
@@ -1789,7 +1789,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
     accent: "from-pink-brand to-amber-brand",
     plan: "creator",
     group: "deliver",
-    menu: { label: "PDF stamping", description: "The buyer's email on every page of their PDF.", icon: "file" },
+    menu: { label: "PDF stamping", description: `The buyer's email on their PDF, up to ${readableSize(MAX_STAMP_BYTES)}.`, icon: "file" },
     related: ["instant-delivery", "license-keys", "price-options", "courses"],
     blocks: [
       {
@@ -2945,7 +2945,7 @@ const BASE_CREATOR_PAGES: TopicPage[] = [
           { icon: "target", title: "Pixels for your ads", body: `Meta, Google, TikTok and Pinterest, with each purchase and its amount, on the ${PLAN_AT.creator} plan.`, href: "/platform/insights" },
           { icon: "globe", title: "Your own domain", body: "shop.yourstudio.com on Studio, with the certificate made for you.", href: "/platform/domain" },
           { icon: "key", title: "License keys", body: "A unique key with each sale, for plugins and apps, checked by your software through a public address.", href: "/platform/license-keys" },
-          { icon: "file", title: "Stamped PDFs", body: "The buyer's email on every page of a guide or a color book, so anyone thinking of sharing it thinks twice.", href: "/platform/pdf-stamping" },
+          { icon: "file", title: "Stamped PDFs", body: `The buyer's email on every page of a guide or a color book up to ${readableSize(MAX_STAMP_BYTES)}, so anyone thinking of sharing it thinks twice. A bigger or password-locked PDF goes out as uploaded.`, href: "/platform/pdf-stamping" },
           { icon: "star", title: "Reviews from real buyers", body: "Stars and words only people who paid can leave, on the product's card and its page.", href: "/platform/reviews" },
           nicheCampaignFeature("designers"),
         ],

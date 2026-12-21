@@ -50,9 +50,29 @@ def main():
     counter = "marktmorgen:integration:rcpt:seq:" + uuid.uuid4().hex
     redis = Redis()
 
-    def take(client, limit, *triples, always=False, give=False, month="2026-10"):
+    def take_command(limit, *triples, always=False, give=False, month="2026-10"):
         flat = [str(part) for triple in triples for part in triple]
-        return client.command("EVAL", take_data, 1, room, limit, "2" if give else "1" if always else "0", month, *flat)
+        return ("EVAL", take_data, 1, room, limit, "2" if give else "1" if always else "0", month, *flat)
+
+    def take(client, limit, *triples, **how):
+        return client.command(*take_command(limit, *triples, **how))
+
+    def measured(*command):
+        """One command's reply and the commands Redis ran for it, its Lua calls included, from INFO commandstats.
+
+        INFO commandstats counts every client's commands, and the CI service's health check sends a PING every 5
+        seconds, which landed between two counts and failed a ceiling by one (#5832). MULTI/EXEC runs the two counts
+        and the command with no other client between them; the INFO calls themselves are left out.
+        """
+        assert redis.command("MULTI") == "OK"
+        for queued in (("INFO", "commandstats"), command, ("INFO", "commandstats")):
+            assert redis.command(*queued) == "QUEUED", queued
+        before, reply, after = redis.command("EXEC")
+
+        def count(stats):
+            return sum(int(n) for name, n in re.findall(r"^cmdstat_([^:]+):calls=(\d+)", stats, re.M) if name != "info")
+
+        return reply, count(after) - count(before)
 
     def total():
         return int(redis.command("HGET", room, "#") or 0)
@@ -112,16 +132,12 @@ def main():
         # Changed (rule 23): b518e114f took at most two a call and left the rest counted, the room fuller than it was.
         idle = ["2020-%02d" % m for m in range(1, 13)] + ["2021-01"]
 
-        def commands():
-            stats = redis.command("INFO", "commandstats")
-            return sum(int(n) for n in re.findall(r"^cmdstat_[^:]+:calls=(\d+)", stats, re.M))
-
         def billed(months):
             redis.command("DEL", room)
             redis.command("HSET", room, "#", str(len(months) * 164), "~", ",".join(months), *[part for m in months for part in ("~" + m, "100")])
-            before = commands()
-            assert take(redis, 100_000, ("a", "p:new", 10), month="2026-11") == [1, 74]
-            return commands() - before
+            reply, used = measured(*take_command(100_000, ("a", "p:new", 10), month="2026-11"))
+            assert reply == [1, 74], reply
+            return used
 
         assert billed(idle[:1]) == billed(idle)
         assert redis.command("HEXISTS", room, "~") == 0
@@ -157,10 +173,9 @@ def main():
             return -(-n // batch)
 
         def spent(*triples, month="2026-11"):
-            before = commands()
-            reply = take(redis, 10**9, *triples, always=True, month=month)
+            reply, used = measured(*take_command(10**9, *triples, always=True, month=month))
             assert reply[0] == 1, reply
-            return commands() - before - 1
+            return used
 
         for n in (1, batch, batch + 1, 2 * batch):
             redis.command("DEL", room)
@@ -209,18 +224,14 @@ def main():
         receipt_number = receipt_script(root, take_data)
         ceiling = receipt_ceiling(root)
 
-        def calls():
-            stats = redis.command("INFO", "commandstats")
-            return sum(int(n) for n in re.findall(r"^cmdstat_[^:]+:calls=(\d+)", stats, re.M))
+        def number_command(reference, limit=10**9):
+            return ("EVAL", receipt_number, 3, room, numbers, counter, limit, "2026-11", reference, 352, 368)
 
         def number(reference, limit=10**9):
-            return redis.command("EVAL", receipt_number, 3, room, numbers, counter, limit, "2026-11", reference, 352, 368)
+            return redis.command(*number_command(reference, limit))
 
         def billed(reference, limit=10**9):
-            before = calls()
-            reply = number(reference, limit)
-            # Less the INFO that read the count before it.
-            return reply, calls() - before - 1
+            return measured(*number_command(reference, limit))
 
         most = 0
         for idle in (0, 1, 13, 40, 520):

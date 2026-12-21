@@ -54,6 +54,41 @@ export function answerSummary(paragraphs: readonly string[]): string {
   return `${(space > SUMMARY_CHARS / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, "")}…`;
 }
 
+/**
+ * The fewest characters of an answer page's description for search, unless
+ * the whole answer is shorter. Many answers open with a bare "Yes." or "Yes,
+ * on every plan.", and as the page's description that one line was shared by
+ * up to 19 pages and said nothing about any of them (Search Console, December
+ * 2026: "Crawled, currently not indexed"). A search result shows up to about
+ * SUMMARY_CHARS; filling most of it also keeps apart two answers that open
+ * with the same sentence.
+ */
+export const DESCRIPTION_MIN_CHARS = 120;
+
+/**
+ * An answer page's description: the answer's own words from its start, in
+ * order. The whole answer when it fits in SUMMARY_CHARS; else as many whole
+ * sentences as fit, when they reach DESCRIPTION_MIN_CHARS; else its first
+ * words up to SUMMARY_CHARS, cut at a word, with an ellipsis. Nothing is
+ * written that the answer does not say. The list under a section keeps
+ * answerSummary, its first line.
+ */
+export function answerDescription(paragraphs: readonly string[]): string {
+  const text = paragraphs.join(" ").replace(/\s+/g, " ").trim();
+  const length = (s: string) => [...s].length;
+  if (length(text) <= SUMMARY_CHARS) return text;
+  let taken = "";
+  for (const sentence of text.match(/.+?[.!?]+(?=\s|$)|.+$/g) ?? []) {
+    const next = taken ? `${taken} ${sentence.trim()}` : sentence.trim();
+    if (length(next) > SUMMARY_CHARS) break;
+    taken = next;
+  }
+  if (length(taken) >= DESCRIPTION_MIN_CHARS) return taken;
+  const cut = [...text].slice(0, SUMMARY_CHARS - 1).join("");
+  const space = cut.lastIndexOf(" ");
+  return `${(space > SUMMARY_CHARS / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, "")}…`;
+}
+
 /** The other answers of the same section, in its order, for "More in <section>". */
 export const sectionNeighbors = (answer: HelpAnswer): { id: string; q: string }[] =>
   answer.section.items.filter((_, i) => i !== answer.index).map((item) => ({ id: answerId(item.q), q: item.q }));

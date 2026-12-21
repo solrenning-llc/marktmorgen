@@ -6,7 +6,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { SiteNav } from "@/components/site-nav-server";
 import { HelpTopics } from "@/components/help-topics";
 import { HelpAnswerTools } from "@/components/help-answer-tools";
-import { answerSummary, helpAnswer, helpAnswerPath, helpDay, helpPagePaths, sectionNeighbors, helpTopics } from "@/lib/help-pages";
+import { answerDescription, answerSummary, helpAnswer, helpAnswerPath, helpDay, helpPagePaths, sectionNeighbors, helpTopics } from "@/lib/help-pages";
 import { HELP_DATES } from "@/lib/help-dates";
 import { answerLinks } from "@/lib/help-areas";
 import { termsIn } from "@/lib/help-glossary";
@@ -33,9 +33,9 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const path = helpAnswerPath(section, answer);
   return {
     title: `${found.q} — Marktmorgen Help`,
-    description: answerSummary(found.a),
+    description: answerDescription(found.a),
     alternates: { canonical: path },
-    openGraph: { type: "article", url: path, siteName: "Marktmorgen", title: found.q, description: answerSummary(found.a) },
+    openGraph: { type: "article", url: path, siteName: "Marktmorgen", title: found.q, description: answerDescription(found.a) },
   };
 }
 

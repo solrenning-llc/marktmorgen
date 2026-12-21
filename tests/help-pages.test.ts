@@ -21,7 +21,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HELP_SECTIONS, answerId } from "@/lib/help-content";
-import { SUMMARY_CHARS, answerSummary, helpAnswer, helpAnswerPath, helpPagePaths } from "@/lib/help-pages";
+import { DESCRIPTION_MIN_CHARS, SUMMARY_CHARS, answerDescription, answerSummary, helpAnswer, helpAnswerPath, helpPagePaths } from "@/lib/help-pages";
 import HelpSectionPage, { generateMetadata as sectionMeta } from "@/app/help/[section]/page";
 import HelpAnswerPage, { generateMetadata as answerMeta, generateStaticParams as answerParams } from "@/app/help/[section]/[answer]/page";
 import * as sectionRoute from "@/app/help/[section]/page";
@@ -68,7 +68,7 @@ async function main(): Promise<void> {
     is("the other answers of its section, linked, and not itself", [more.includes("More in "), more.includes(`href="${helpAnswerPath(first.section, first.id)}"`)], [true, false]);
     is("the side list marks this answer as the current page", html.includes(`aria-current="page" class="inline-flex min-h-11 items-center text-[0.9375rem] underline-offset-4 hover:underline font-semibold text-ink" href="${helpAnswerPath(first.section, first.id)}"`) || new RegExp(`href="${helpAnswerPath(first.section, first.id)}"[^>]*aria-current="page"|aria-current="page"[^>]*href="${helpAnswerPath(first.section, first.id)}"`).test(html), true);
     const meta = await answerMeta({ params: Promise.resolve({ section: first.section, answer: first.id }) });
-    is("its own title, description and canonical address", [meta.title, meta.description, (meta.alternates as { canonical: string }).canonical], [`${first.item.q} — Marktmorgen Help`, answerSummary(first.item.a), helpAnswerPath(first.section, first.id)]);
+    is("its own title, description and canonical address", [meta.title, meta.description, (meta.alternates as { canonical: string }).canonical], [`${first.item.q} — Marktmorgen Help`, answerDescription(first.item.a), helpAnswerPath(first.section, first.id)]);
   }
 
   part("A section's page");
@@ -105,6 +105,25 @@ async function main(): Promise<void> {
     const long = answerSummary(["A ".repeat(200)]);
     is(`never over ${SUMMARY_CHARS} characters, cut at a word`, [[...long].length <= SUMMARY_CHARS, long.endsWith("…")], [true, true]);
     is("every real answer's summary fits and is its own words", answers.every((a) => [...answerSummary(a.item.a)].length <= SUMMARY_CHARS && a.item.a[0].replace(/\s+/g, " ").startsWith(answerSummary(a.item.a).replace(/…$/, ""))), true);
+  }
+
+  part("Descriptions for search: long enough to say something, and each its own");
+  {
+    const whole = (a: readonly string[]) => a.join(" ").replace(/\s+/g, " ").trim();
+    is("a one-word first sentence is followed by the next ones", answerDescription(["Yes. Then more words follow here."]), "Yes. Then more words follow here.");
+    is("two answers that open with the same sentence still differ", answerDescription(["Not yet: this opens with the plans, which are not on sale. " + "First answer goes on with its own words. ".repeat(4)]) === answerDescription(["Not yet: this opens with the plans, which are not on sale. " + "Second answer goes on with other words. ".repeat(4)]), false);
+    is("an answer shorter than the minimum is given whole", answerDescription(["Yes."]), "Yes.");
+    const long = answerDescription(["Yes. " + "A ".repeat(200)]);
+    is(`never over ${SUMMARY_CHARS} characters, cut at a word`, [[...long].length <= SUMMARY_CHARS, long.endsWith("…"), long.startsWith("Yes. A")], [true, true, true]);
+    const descriptions = answers.map((a) => answerDescription(a.item.a));
+    is(`every real answer's description has at least ${DESCRIPTION_MIN_CHARS} characters unless the answer is shorter`, answers.filter((a, i) => [...descriptions[i]].length < DESCRIPTION_MIN_CHARS && descriptions[i] !== whole(a.item.a)).map((a) => a.id), []);
+    is("every real answer's description fits and is its own words, in order", answers.filter((a, i) => [...descriptions[i]].length > SUMMARY_CHARS || !whole(a.item.a).startsWith(descriptions[i].replace(/…$/, ""))).map((a) => a.id), []);
+    const seen = new Map<string, string>();
+    is("no two answers share a description", answers.filter((a, i) => { const other = seen.get(descriptions[i]); seen.set(descriptions[i], a.id); return other !== undefined; }).map((a) => a.id), []);
+    const first = answers.find((a) => a.id === "can-i-put-my-own-products-on-my-store")!;
+    const meta = await answerMeta({ params: Promise.resolve({ section: first.section, answer: first.id }) });
+    is("the page's description and its share card use it", [meta.description, (meta.openGraph as { description?: string }).description], [answerDescription(first.item.a), answerDescription(first.item.a)]);
+    is("and not the bare first sentence", meta.description === "Yes.", false);
   }
 
   part("Where to do it: the studio screen and the feature page");

@@ -1412,9 +1412,10 @@ export default function PrivacyPage() {
           including an order a discount made free, can carry the buyer&apos;s
           email address, the date and the end of the order number: along the
           bottom of each page of a PDF, and hidden inside an EPUB&apos;s files,
-          where reading apps do not show it but a copy keeps it. A larger file,
-          and the download of a product the creator gives away free, never
-          carry it. Our code may also hand a file over as uploaded, with no
+          where reading apps do not show it but a copy keeps it. A larger file
+          never carries it, nor does a file handed over with no order, as a
+          product the creator gives away is. A download from an order can
+          carry it even if the product is free now. Our code may also hand a file over as uploaded, with no
           line, when it cannot add the line without breaking the file, for
           example a PDF locked with a password, an EPUB with a digital
           signature or a damaged file; a file with only some parts protected or

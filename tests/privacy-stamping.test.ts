@@ -10,12 +10,12 @@
  * shown below on the real code, so the policy cannot promise them unstamped.
  */
 import { readFileSync } from "node:fs";
-import { crc32 } from "node:zlib";
-import { PDFDocument } from "pdf-lib";
+import { crc32, inflateRawSync } from "node:zlib";
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 import { NextRequest } from "next/server";
 import { GET } from "@/app/api/store/download/route";
 import { readOrder } from "@/lib/store-checkout";
-import { addProduct, claimHandle, ensureStatsId, setProductFile, setProductStamp, setStripeAccount, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, editProduct, ensureStatsId, setProductFile, setProductStamp, setStripeAccount, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
 import { MAX_STAMP_BYTES } from "@/lib/product-file";
 import { MAX_EPUB_BYTES, stampEpub } from "@/lib/epub-stamp";
 import { paidPeriod } from "./billing-period-fixture";
@@ -48,12 +48,68 @@ function epub(files: [string, string][]): Buffer {
   return Buffer.concat([...parts, dir, end]);
 }
 
+/** The text drawn on a PDF's first page, read back through each font's ToUnicode map (the stamp uses an embedded font). */
+function pdfText(doc: PDFDocument): string {
+  const page = doc.getPage(0);
+  const contents = page.node.Contents();
+  const streams = contents instanceof PDFArray ? contents.asArray() : contents ? [contents] : [];
+  const fonts = page.node.Resources()?.lookupMaybe(PDFName.of("Font"), PDFDict);
+  const latin = (stream: PDFRawStream) => new TextDecoder("latin1").decode(decodePDFRawStream(stream).decode());
+  const maps = new Map<string, Map<string, string>>();
+  const unicode = (hex: string) => String.fromCharCode(...(hex.match(/.{4}/g) ?? []).map((h) => parseInt(h, 16)));
+  for (const [name, ref] of fonts?.entries() ?? []) {
+    const found = (doc.context.lookup(ref) as PDFDict).lookup(PDFName.of("ToUnicode"));
+    const cmap = found instanceof PDFRawStream ? found : undefined;
+    const map = new Map<string, string>();
+    if (cmap) {
+      const text = latin(cmap);
+      for (const [, block] of text.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) {
+        for (const [, src, dst] of block.matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) map.set(src.toUpperCase(), unicode(dst));
+      }
+      for (const [, block] of text.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+        for (const [, lo, hi, dst] of block.matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
+          for (let c = parseInt(lo, 16), d = parseInt(dst, 16); c <= parseInt(hi, 16); c++, d++) map.set(c.toString(16).toUpperCase().padStart(lo.length, "0"), String.fromCharCode(d));
+        }
+      }
+    }
+    maps.set(name.asString().slice(1), map);
+  }
+  let out = "";
+  for (const ref of streams) {
+    const stream = doc.context.lookup(ref);
+    if (!(stream instanceof PDFRawStream)) continue;
+    let map = new Map<string, string>();
+    for (const [, font, hex] of latin(stream).matchAll(/\/(\S+)\s+[\d.]+\s+Tf|<([0-9A-Fa-f]+)>\s*Tj/g)) {
+      if (font) map = maps.get(font) ?? new Map();
+      else out += (hex.match(/.{4}/g) ?? []).map((g) => map.get(g.toUpperCase()) ?? "?").join("");
+    }
+  }
+  return out;
+}
+
+/** One part of an EPUB (a ZIP), read back from its central directory. */
+function epubPart(bytes: Uint8Array, name: string): string {
+  const b = Buffer.from(bytes);
+  const end = b.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  for (let at = b.readUInt32LE(end + 16); at < end; ) {
+    const nameLength = b.readUInt16LE(at + 28);
+    const offset = b.readUInt32LE(at + 42);
+    if (b.subarray(at + 46, at + 46 + nameLength).toString() === name) {
+      const start = offset + 30 + b.readUInt16LE(offset + 26) + b.readUInt16LE(offset + 28);
+      const data = b.subarray(start, start + b.readUInt32LE(at + 20));
+      return (b.readUInt16LE(at + 10) === 8 ? inflateRawSync(data) : data).toString();
+    }
+    at += 46 + nameLength + b.readUInt16LE(at + 30) + b.readUInt16LE(at + 32);
+  }
+  return "";
+}
+
 async function main(): Promise<void> {
   part("The privacy policy says which downloads can carry the stamp");
   is("the paragraph is there once", [start >= 0, page.indexOf('<p id="stamping">', start + 1)], [true, -1]);
   is("the limit comes from the stamp's own constant, imported", [paragraph.includes("a PDF or EPUB up to {readableSize(MAX_STAMP_BYTES)}"), /import \{[^}]*\bMAX_STAMP_BYTES\b[^}]*\breadableSize\b[^}]*\} from "@\/lib\/product-file";/.test(page)], [true, true]);
   is("one limit for both: an EPUB is stamped up to the same size as a PDF", MAX_EPUB_BYTES === MAX_STAMP_BYTES, true);
-  is("what never carries it: a larger file and a product given away free", [paragraph.includes("A larger file, and the download of a product the creator gives away free, never carry it."), /stampedDelivery|stampedCopy|wantsStamp|pdf-stamp|epub-stamp/.test(readFileSync("app/api/store/free/download/route.ts", "utf8"))], [true, false]);
+  is("what never carries it: a larger file and a file handed over with no order (the free route stamps nothing)", [paragraph.includes("A larger file never carries it, nor does a file handed over with no order, as a product the creator gives away is."), /stampedDelivery|stampedCopy|wantsStamp|pdf-stamp|epub-stamp/.test(readFileSync("app/api/store/free/download/route.ts", "utf8"))], [true, false]);
   is("it no longer promises every page of every PDF", /every page of the PDF a buyer downloads/.test(paragraph), false);
 
   part("An order a discount made free can carry it (review of #5862, A1)");
@@ -86,7 +142,14 @@ async function main(): Promise<void> {
   is("a $10 product bought with a 100% discount is a paid order of $0", [order.state, order.state === "paid" ? order.amount : null], ["paid", 0]);
   const response = await GET(new NextRequest(`https://marktmorgen.com/api/store/download?handle=${handle}&session_id=${sid}`, { headers: { host: "marktmorgen.com", "x-forwarded-for": "203.0.113.8" } }));
   const body = new Uint8Array(await response.arrayBuffer());
-  is("its download is the stamped copy, not the file as uploaded", [response.status, Buffer.compare(Buffer.from(body), Buffer.from(bytes)) !== 0, (await PDFDocument.load(body)).getPageCount()], [200, true, 1]);
+  is("its download carries the buyer's line: the address and the order", [response.status, pdfText(await PDFDocument.load(bytes)).includes("buyer@example.test"), /Sold to buyer@example\.test on .* order …\S+/.test(pdfText(await PDFDocument.load(body)))], [200, false, true]);
+
+  part("A download from an order can carry it even if the product is free now (review of #5862, N3)");
+  is("the policy says so, and never promises that a product given away free is never stamped", [paragraph.includes("A download from an order can carry it even if the product is free now."), /download of a product the creator gives away free, never/.test(paragraph)], [true, false]);
+  const free = await editProduct(owner, made.product.id, "Book", "", "0", null);
+  is("the creator gives the product away now", free.ok && free.product.priceCents === 0, true);
+  const again = await GET(new NextRequest(`https://marktmorgen.com/api/store/download?handle=${handle}&session_id=${sid}`, { headers: { host: "marktmorgen.com", "x-forwarded-for": "203.0.113.8" } }));
+  is("the earlier order's download still carries the buyer's line", [again.status, pdfText(await PDFDocument.load(new Uint8Array(await again.arrayBuffer()))).includes("Sold to buyer@example.test")], [200, true]);
 
   part("A file only partly protected or damaged can carry it (review of #5862, A2)");
   is("the policy says the code may hand such files over as uploaded, never that they always are", [paragraph.includes("Our code may also hand a file over as uploaded"), paragraph.includes("may still carry the line"), /(DRM|damaged file)[^.]*\bare handed over as uploaded/.test(paragraph)], [true, true, false]);
@@ -102,7 +165,7 @@ async function main(): Promise<void> {
   const damaged = epub(book);
   damaged[damaged.indexOf(Buffer.from("synthetic-image"))] ^= 1;
   const broken = stampEpub(damaged, line);
-  is("an EPUB with only its picture under DRM, and one with a damaged picture, are both stamped", [drm.ok, broken.ok], [true, true]);
+  is("an EPUB with only its picture under DRM, and one with a damaged picture, both carry the buyer's line", [drm.ok && epubPart(drm.bytes, "OEBPS/book.opf").includes(line), broken.ok && epubPart(broken.bytes, "OEBPS/book.opf").includes(line), drm.ok && epubPart(drm.bytes, "OEBPS/ch.xhtml").includes(line)], [true, true, true]);
   done();
 }
 

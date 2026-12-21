@@ -7865,28 +7865,26 @@ check("run_record refuses a run's messages and attempts in a subclass of list, a
       ["messages start with the request sent", "attempts are as call_model records them", "returned"])
 class SubAttempt(dict):
     """An attempt in a subclass of dict, as a call may record it (#5800 N2 of GPT-6.1 Terra)."""
-class ShiftingAttempt(dict):
-    """An attempt whose own item, get and keys answer otherwise each time they are read, or raise (#5799 A5 to A10)."""
-    reads = 0
-    def __getitem__(self, key):
-        self.reads += 1
-        if self.reads % 2: raise RuntimeError("read by its own item")
-        return 9.0
-    def get(self, key, default=None): raise RuntimeError("read by its own get")
-    def keys(self): raise RuntimeError("read by its own keys")
-    def __iter__(self): raise RuntimeError("walked by its own iterator")
-    def __contains__(self, key): raise RuntimeError("read by its own in")
+class SplitAttempt(dict):
+    """An attempt whose cost, read through its own item, is not the cost it keeps (#5800 N4 of GPT-6.1 Terra)."""
+    def __getitem__(self, key): return 0.05 if key == "cost" else dict.__getitem__(self, key)
 def record_with(kind):
     """The record of listed's run with its attempts in kind, a subclass of dict, or what run_record raised."""
     try: return review.run_record({**listed[0], "run": listed[5][0]}, listed[4], [kind(a) for a in listed[5][1]], 5697,
                                   H40, B40, "m", False)
     except Exception as e: return type(e).__name__
+def record_field(kind, key):
+    """The field key of record_with(kind), or what run_record raised."""
+    record = record_with(kind)
+    return record[key] if type(record) is dict else record
 check("run_record records a run whose call recorded its attempts in a subclass of dict, as run_turns takes them, as it"
-      " records the same attempts in plain dicts, each read once into a plain dict and never through its own methods"
-      " (#5800 N2 of GPT-6.1 Terra; #5799 A5 to A10)",
-      [record_with(SubAttempt) == record_with(dict), record_with(ShiftingAttempt) == record_with(dict),
-       record_with(dict)["attempts"] if isinstance(record_with(dict), dict) else None],
-      [True, True, len(listed[5][1])])
+      " records the same attempts in plain dicts, and with the cost the run's point of check counted, each attempt read"
+      " as RunCheck reads it (#5800 N2 and N4 of GPT-6.1 Terra)",
+      [record_with(SubAttempt) == record_with(dict), record_field(dict, "attempts"),
+       record_field(SplitAttempt, "cost_exact")
+       == listed[5][0].check([SplitAttempt(a) for a in listed[5][1]], exactly=True),
+       record_field(SplitAttempt, "cost_exact") != record_field(dict, "cost_exact")],
+      [True, len(listed[5][1]), True, True])
 def turns_refused(first, messages, attempts):
     """What run_turns raised for the request first and the lists given, with the calls it made, or "returned"."""
     calls = []

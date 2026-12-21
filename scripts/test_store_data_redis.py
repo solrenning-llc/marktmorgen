@@ -7,7 +7,21 @@ import os
 from pathlib import Path
 import re
 import uuid
-from test_form_opportunity_redis import Redis
+from test_form_opportunity_redis import Redis as Plain
+
+
+class Redis(Plain):
+    """Every connection of this test. While pinger is set, another client sends a PING right after each INFO
+    commandstats this connection sends is answered: a count taken outside a transaction takes it in, and one taken in
+    MULTI/EXEC, which answers QUEUED there, does not (#5856 A1 of GPT-6.1 Terra)."""
+
+    pinger = None
+
+    def command(self, *args):
+        reply = super().command(*args)
+        if Redis.pinger is not None and [str(a).lower() for a in args[:2]] == ["info", "commandstats"]:
+            assert Redis.pinger.command("PING") == "PONG"
+        return reply
 
 
 def script(path, name):
@@ -50,15 +64,85 @@ def main():
     counter = "marktmorgen:integration:rcpt:seq:" + uuid.uuid4().hex
     redis = Redis()
 
-    def take(client, limit, *triples, always=False, give=False, month="2026-10"):
+    def take_command(limit, *triples, always=False, give=False, month="2026-10"):
         flat = [str(part) for triple in triples for part in triple]
-        return client.command("EVAL", take_data, 1, room, limit, "2" if give else "1" if always else "0", month, *flat)
+        return ("EVAL", take_data, 1, room, limit, "2" if give else "1" if always else "0", month, *flat)
+
+    def take(client, limit, *triples, **how):
+        return client.command(*take_command(limit, *triples, **how))
+
+    def measured(*command, between=None):
+        """One command's reply and the commands Redis ran for it, its Lua calls included, from INFO commandstats.
+
+        INFO commandstats counts every client's commands, and the CI service's health check sends a PING every 5
+        seconds, which landed between two counts and failed a ceiling by one (#5832). MULTI/EXEC runs the two counts
+        and the command with no other client between them. The first INFO ends after its own count, so exactly one
+        of the two enters the difference and is taken off; an INFO the command itself runs stays counted (#5833 A1 of
+        GPT-6.1 Terra and A4 of Gemini 4 Neon). It runs on a connection of its own, closed after it, so an error in it
+        (a transaction left open, a reply left unread, an EXEC of unknown fate) never reaches the connection the test
+        goes on with (#5833 A3 and A7 of Gemini 4 Neon, A6 and N3 of GPT-6.1 Terra). between, if given, gets that connection after the first count is queued, while another client could
+        send (#5833 A2 of GPT-6.1 Terra and A5 of Gemini 4 Neon).
+        """
+        own = Redis()
+        try:
+            assert own.command("MULTI") == "OK"
+            assert own.command("INFO", "commandstats") == "QUEUED"
+            if between:
+                between(own)
+            for queued in (command, ("INFO", "commandstats")):
+                assert own.command(*queued) == "QUEUED", queued
+            before, reply, after = own.command("EXEC")
+        finally:
+            own.close()
+
+        def count(stats):
+            return {name: int(n) for name, n in re.findall(r"^cmdstat_([^:]+):calls=(\d+)", stats, re.M)}
+
+        first, last = count(before), count(after)
+        delta = {name: last.get(name, 0) - first.get(name, 0) for name in first.keys() | last.keys()}
+        assert delta.get("info", 0) >= 1, delta
+        delta["info"] -= 1
+        assert all(n >= 0 for n in delta.values()), delta
+        return reply, sum(delta.values())
 
     def total():
         return int(redis.command("HGET", room, "#") or 0)
 
     try:
         assert redis.command("PING") == "PONG"
+        # The measurement itself (#5833): another client's PINGs during it are not counted, also one sent right after
+        # each count is answered (#5856 A1 of GPT-6.1 Terra), a command's own INFO is, and an error inside it, before
+        # EXEC or in it, is raised and leaves this connection as it was.
+        other = Plain()
+        Redis.pinger = other
+        try:
+            def pings(_own):
+                for _ in range(3):
+                    assert other.command("PING") == "PONG"
+
+            assert measured("GET", room, between=pings) == (None, 1)
+            assert measured("EVAL", "redis.call('INFO', 'commandstats') return 1", 0, between=pings) == (1, 2)
+        finally:
+            Redis.pinger = None
+            other.close()
+
+        def in_step():
+            assert redis.command("SET", room, "x") == "OK" and redis.command("DEL", room) == 1
+
+        try:
+            measured("GET", room, between=lambda own: own.command("NOT-A-COMMAND"))
+            raise AssertionError("an error before EXEC was not raised")
+        except RuntimeError as error:
+            assert "NOT-A-COMMAND" in str(error), error
+        in_step()
+        try:
+            measured("EVAL", "return redis.error_reply('measured failure')", 0)
+            raise AssertionError("an error inside EXEC was not raised")
+        except RuntimeError as error:
+            assert str(error) == "measured failure", error
+        in_step()
+        print("PASS: the measurement counts the command and its Lua calls, and an error in it leaves no trace")
+
         # A slot's own field counts 64 bytes while it is there.
         assert take(redis, 1_000, ("s", "p:one", 400)) == [1, 464]
         assert take(redis, 1_000, ("a", "p:one", 100)) == [1, 564]
@@ -112,16 +196,12 @@ def main():
         # Changed (rule 23): b518e114f took at most two a call and left the rest counted, the room fuller than it was.
         idle = ["2020-%02d" % m for m in range(1, 13)] + ["2021-01"]
 
-        def commands():
-            stats = redis.command("INFO", "commandstats")
-            return sum(int(n) for n in re.findall(r"^cmdstat_[^:]+:calls=(\d+)", stats, re.M))
-
         def billed(months):
             redis.command("DEL", room)
             redis.command("HSET", room, "#", str(len(months) * 164), "~", ",".join(months), *[part for m in months for part in ("~" + m, "100")])
-            before = commands()
-            assert take(redis, 100_000, ("a", "p:new", 10), month="2026-11") == [1, 74]
-            return commands() - before
+            reply, used = measured(*take_command(100_000, ("a", "p:new", 10), month="2026-11"))
+            assert reply == [1, 74], reply
+            return used
 
         assert billed(idle[:1]) == billed(idle)
         assert redis.command("HEXISTS", room, "~") == 0
@@ -157,10 +237,9 @@ def main():
             return -(-n // batch)
 
         def spent(*triples, month="2026-11"):
-            before = commands()
-            reply = take(redis, 10**9, *triples, always=True, month=month)
+            reply, used = measured(*take_command(10**9, *triples, always=True, month=month))
             assert reply[0] == 1, reply
-            return commands() - before - 1
+            return used
 
         for n in (1, batch, batch + 1, 2 * batch):
             redis.command("DEL", room)
@@ -209,18 +288,14 @@ def main():
         receipt_number = receipt_script(root, take_data)
         ceiling = receipt_ceiling(root)
 
-        def calls():
-            stats = redis.command("INFO", "commandstats")
-            return sum(int(n) for n in re.findall(r"^cmdstat_[^:]+:calls=(\d+)", stats, re.M))
+        def number_command(reference, limit=10**9):
+            return ("EVAL", receipt_number, 3, room, numbers, counter, limit, "2026-11", reference, 352, 368)
 
         def number(reference, limit=10**9):
-            return redis.command("EVAL", receipt_number, 3, room, numbers, counter, limit, "2026-11", reference, 352, 368)
+            return redis.command(*number_command(reference, limit))
 
         def billed(reference, limit=10**9):
-            before = calls()
-            reply = number(reference, limit)
-            # Less the INFO that read the count before it.
-            return reply, calls() - before - 1
+            return measured(*number_command(reference, limit))
 
         most = 0
         for idle in (0, 1, 13, 40, 520):
@@ -258,8 +333,10 @@ def main():
         assert number("cs_test_bad") == [3, 8]
         print("PASS: a receipt count that is not a whole number takes no room and gives no number")
     finally:
-        redis.command("DEL", room, numbers, counter)
-        redis.close()
+        try:
+            redis.command("DEL", room, numbers, counter)
+        finally:
+            redis.close()
 
 
 if __name__ == "__main__":

@@ -54,12 +54,25 @@ is("no question asked twice", new Set(faq?.items.map((x) => x.q)).size, faq?.ite
 part("No promise of every page without its limit (issue #5807)");
 // The card, the question on the delivery page, the menu and the creators' card each said every page of the PDF
 // is stamped; a PDF over the stamp limit, or locked with a password, goes out as uploaded.
+// Each changed line is found by its own place, not by its words (review of #5839: a filter on "PDF" let the creators'
+// card, whose body never says "PDF", go back unnoticed), and each must name both the limit and the password case.
+const size = readableSize(MAX_STAMP_BYTES);
+const objects: Record<string, unknown>[] = [];
+const walk = (v: unknown): void => { if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === "object") { objects.push(v as Record<string, unknown>); Object.values(v).forEach(walk); } };
+walk([FEATURE_PAGES, CREATOR_PAGES]);
+const textOf = (key: string, value: string, field: string) => objects.filter((o) => o[key] === value).map((o) => String(o[field]));
+const changed = [
+  ["the delivery page's card", textOf("title", "The buyer's email on their PDF", "body")],
+  ["the delivery page's question", textOf("q", "Can a buyer pass the download around?", "a")],
+  ["the creators' card", textOf("title", "Stamped PDFs", "body")],
+] as const;
+for (const [name, found] of changed) is(`${name}: found once, with the ${size} limit and the password case`, [found.length, found.every((t) => t.includes(size) && /password/i.test(t))], [1, true]);
 const strings: string[] = [];
 const collect = (v: unknown): void => { if (typeof v === "string") strings.push(v); else if (Array.isArray(v)) v.forEach(collect); else if (v && typeof v === "object") Object.values(v).forEach(collect); };
 collect([FEATURE_PAGES, CREATOR_PAGES]);
-const stampClaims = strings.filter((t) => /\b(stamp|email on)/i.test(t) && /\bPDF\b/.test(t) && /every page/i.test(t));
-is("the feature pages say which PDFs are stamped wherever they promise the buyer's email on a PDF", stampClaims.length > 0 && stampClaims.every((t) => t.includes(readableSize(MAX_STAMP_BYTES))), true);
-is("the menu entry says which PDFs are stamped", JSON.stringify(findPage("platform", "pdf-stamping")).includes(`The buyer's email on their PDF, up to ${readableSize(MAX_STAMP_BYTES)}.`), true);
+const stampClaims = strings.filter((t) => /\b(stamp|email on)/i.test(t) && /every page/i.test(t));
+is("and anywhere else the feature pages promise the buyer's email on every page, the limit is named", stampClaims.length > 0 && stampClaims.every((t) => t.includes(size)), true);
+is("the menu entry says which PDFs are stamped", JSON.stringify(findPage("platform", "pdf-stamping")).includes(`The buyer's email on their PDF, up to ${size}.`), true);
 const mission = flat(read("app/mission/page.tsx"));
 is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();

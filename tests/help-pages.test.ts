@@ -36,6 +36,7 @@ import { HelpTopics } from "@/components/help-topics";
 import { filterTopics } from "@/lib/help-topics-rules";
 import { helpTopics } from "@/lib/help-pages";
 import { HELP_AREAS } from "@/lib/help-areas";
+import { SITE_OG_IMAGE } from "@/lib/site-og";
 import { PLANS_ON_SALE } from "@/lib/opening";
 import { find, mount, texts } from "./client-hooks";
 import { done, is, part } from "./check";
@@ -140,6 +141,9 @@ async function main(): Promise<void> {
     const meta = await answerMeta({ params: Promise.resolve({ section: first.section, answer: first.id }) });
     is("the page's description and its share card use it", [meta.description, (meta.openGraph as { description?: string }).description], [describe(first), describe(first)]);
     is("and not the bare first sentence", meta.description === "Yes.", false);
+    // Issue #5809 (Gemini 4 Neon on #5808, PREEXISTENTE): the page's openGraph replaces the layout's, so it names the site picture and locale itself.
+    const og = meta.openGraph as { images?: { url?: string }[]; locale?: string };
+    is("the share card keeps the site picture and the locale", [og.images?.[0]?.url, og.locale], [SITE_OG_IMAGE.url, "en_US"]);
     // Review of #5802 (GPT-6.1 Terra, MÉDIO): with plans closed, no description or answer promises selling the same day.
     const open = answers.find((a) => a.id === "is-it-open-or-is-this-a-waiting-list")!;
     const openMeta = await answerMeta({ params: Promise.resolve({ section: open.section, answer: open.id }) });

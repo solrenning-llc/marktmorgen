@@ -53,14 +53,16 @@ const listOf = (data: unknown[], url: string) => new Response(JSON.stringify({ o
 // month that has 31 days. A row tried again at its growing interval reaches its next try before the end of such a
 // month; in February it reaches it in March, so a start in February failed every January (#5826).
 const realNow = Date.now;
-const startOf = (() => {
-  const now = new Date(realNow());
+/** The first day, 06:00 UTC, of the next month of 31 days after the instant given. */
+const startFrom = (at: number): number => {
+  const now = new Date(at);
   for (let ahead = 1; ; ahead += 1) {
     const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + ahead, 1, 6);
     const first = new Date(start);
     if (new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate() === 31) return start;
   }
-})();
+};
+const startOf = startFrom(realNow());
 let shift = startOf - realNow();
 Date.now = () => realNow() + shift;
 const dayOf = () => Math.floor((Date.now() - startOf) / DAY_MS);
@@ -161,6 +163,25 @@ async function main(): Promise<void> {
   const checks = exported.CERTIFICATE_REFUND_CHECKS_PER_MONTH as Record<string, number>;
   const retries = exported.CERTIFICATE_REFUND_RETRY_CHECKS_PER_MONTH as Record<string, number> | undefined;
   const tiers = ["creator", "pro", "scale"] as const;
+
+  part("The test starts in a month of 31 days, whatever the day it runs (#5826; #5827 A1 of GPT-6.1 Terra)");
+  // Read for a day in each month of a year, so a start in a shorter month fails here in every month, not only in the
+  // one month that reaches it (a start in February failed only in January).
+  const daysIn = (at: number) => {
+    const day = new Date(at);
+    return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate();
+  };
+  const days = Array.from({ length: 12 }, (_, month) => Date.UTC(2027, month, 15, 12));
+  const starts = days.map((at) => [at, startFrom(at)]);
+  is("each start is in a month of 31 days", starts.every(([, start]) => daysIn(start) === 31), true);
+  is("each start is the first day, 06:00 UTC, after the day the test runs", starts.every(([at, start]) => {
+    const day = new Date(start);
+    return start > at && day.getUTCDate() === 1 && day.getUTCHours() === 6 && day.getUTCMinutes() === 0;
+  }), true);
+  is("each start is at most two months ahead", starts.every(([at, start]) => start - at < 63 * DAY_MS), true);
+  const january = new Date(starts[0][1]).toISOString();
+  is("a run on 15 January starts on 1 March, past February", january, "2027-03-01T06:00:00.000Z");
+  is("this run starts so too", startOf === startFrom(realNow()) && daysIn(startOf) === 31, true);
 
   part("The month's checks keep a part for rows tried again, inside the same total");
   is("the part for rows tried again is a named, exported figure for each plan", tiers.every((tier) => Number.isSafeInteger(retries?.[tier]) && (retries?.[tier] ?? 0) > 0), true);

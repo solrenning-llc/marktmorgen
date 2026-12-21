@@ -286,6 +286,39 @@ async function main(): Promise<void> {
   const after = await post({ rtoken: twice }, "198.51.100.32");
   is("a use once it has opened: 'link', no checkout", [after.location, after.session], [back("link"), null]);
 
+  // GPT-6.1 Terra on #5854 (A1): above, the second use comes when the first already holds the link, which a claim
+  // read and then written apart would also pass. Here each use's first step on the claim waits until the other's
+  // has come too, and both then run together: only a claim made in one step keeps it to one checkout.
+  const both = await linkFor(PAST, productId);
+  const openedBeforeBoth = opened.length;
+  const claimPipe = redis.pipeline.bind(redis);
+  const waiting: (() => void)[] = [];
+  let toHold = 2;
+  // A use that never reaches its claim would hold the other for good; this lets both go, and the checks below fail.
+  const stuck = setTimeout(() => waiting.splice(0).forEach((go) => go()), 5_000);
+  (redis as unknown as { pipeline: typeof claimPipe }).pipeline = async (commands: (string | number)[][]) => {
+    if (toHold > 0 && commands.some((c) => String(c[1]).endsWith(":claim"))) {
+      toHold -= 1;
+      await new Promise<void>((go) => {
+        waiting.push(go);
+        if (waiting.length === 2) waiting.splice(0).forEach((each) => each());
+      });
+    }
+    return claimPipe(commands);
+  };
+  let pair: Awaited<ReturnType<typeof post>>[];
+  try {
+    pair = await Promise.all([post({ rtoken: both }, "198.51.100.35"), post({ rtoken: both }, "198.51.100.36")]);
+  } finally {
+    clearTimeout(stuck);
+    (redis as unknown as { pipeline: typeof claimPipe }).pipeline = claimPipe;
+  }
+  is("two uses claiming at the same moment: both claims were held together", toHold, 0);
+  const coupon = opened.at(-1)?.get("discounts[0][coupon]");
+  is("they open one checkout, with the coupon", [opened.length - openedBeforeBoth, coupon], [1, VIP.coupon]);
+  const turnedBack = pair.filter((p) => p.session === null && [back("busy"), back("link")].includes(p.location));
+  is("and the other goes back to the field, busy or spent, with no checkout", turnedBack.length, 1);
+
   part("A spent link whose delete fails never opens a second checkout");
   // Claude 3 (cloud K) LOW 1: the claim ran out after 120 s while the undeleted link still worked for its half hour.
   const kept = await linkFor(PAST, productId);

@@ -8411,19 +8411,34 @@ check("the run's JSON cut short anywhere before its closing brace is never JSON,
       " only the line end can be missing from a whole one (#5762)",
       ([run_of(cli_out[:k]) for k in range(1, len(cli_out) - 1)] == [None] * (len(cli_out) - 2), run_of(cli_out[:-1]) == cli_got),
       (True, True))
+class Disguised(KeyboardInterrupt):
+    """An interruption that says it is an Exception: isinstance takes it for one by its __class__ (#5812 A1 of GPT-6.1
+    Terra)."""
+    @property
+    def __class__(self): return Exception
+def released_then_interrupted(state):
+    """release_copy, but a disguised interruption once it took the copies' folder out of state."""
+    real_release_copy(state)
+    raise Disguised()
+real_release_copy = review.release_copy
 unstarted_main = []
-for ending in (KeyboardInterrupt(), RuntimeError("no point of check")):
-    review.run_turns = run_turns_ended(ending, False)
+for ending, release in ((KeyboardInterrupt(), real_release_copy), (RuntimeError("no point of check"), real_release_copy),
+                        (Disguised(), real_release_copy), (RuntimeError("no point of check"), released_then_interrupted)):
+    review.run_turns, review.release_copy = run_turns_ended(ending, False), release
     try: code = cli_main([])
-    finally: review.run_turns = real_run_turns
+    finally: review.run_turns, review.release_copy = real_run_turns, real_release_copy
     got = run_of(cli_main.out) or {}
     unstarted_main.append((code, got.get("record", {}).get("attempts"), got.get("record", {}).get("not_counted"),
                            len(got.get("comments", [])), sorted(os.listdir(cli_main.work))))
 check("main writes the run run_turns left before its point of check, with no call sent, to stdout, removes the copies"
-      " and raises the interruption again, or returns 1 after an error, as for any run that does not count (#5733)",
+      " and raises the interruption again, or returns 1 after an error, as for any run that does not count (#5733);"
+      " an interruption that says it is an Exception, as what ended the run or as what the copy's removal left, is"
+      " raised again too, never taken for an error (#5812 A1 of GPT-6.1 Terra)",
       unstarted_main,
       [("KeyboardInterrupt", 0, [UNSTARTED + "KeyboardInterrupt: ", "fora do formato (bad)"], 1, []),
-       (1, 0, [UNSTARTED + "RuntimeError: no point of check", "fora do formato (bad)"], 1, [])])
+       (1, 0, [UNSTARTED + "RuntimeError: no point of check", "fora do formato (bad)"], 1, []),
+       ("Disguised", 0, [UNSTARTED + "Disguised: ", "fora do formato (bad)"], 1, []),
+       ("Disguised", 0, [UNSTARTED + "RuntimeError: no point of check", "fora do formato (bad)"], 1, [])])
 real_call_model = review.call_model
 def interrupted(*args, **kwargs): raise KeyboardInterrupt()
 review.call_model = interrupted
@@ -9408,13 +9423,24 @@ check("review_full refuses, before the listing is read, a cost cap that is not a
       " cap that is not a whole number above one, which would leave the request no round of reading (#5740 of Gemini 4 Neon)",
       caps_refused, [("RequestError", "budget is a number of dollars above zero", 0)] * 5
       + [("RequestError", "max_turns is a number of turns above one: the rounds of reading are one less", 0)] * 5)
-check("recorded refuses a state with no point of check, kept not a dict among them (#5740 of Gemini 4 Neon), and"
-      " review_full refuses a state that is not an empty dict",
-      [_raised(review.recorded, {}), _raised(review.recorded, {"kept": {}}), _raised(review.recorded, {"kept": None}),
-       _raised(review.recorded, {"kept": 123}), _raised(review.recorded, {"kept": ["run"]}), cli_refused(state={"x": 1})[:2], cli_refused(state=[])[:2],
+def _refused_as(f, *args):
+    """The name and the text of the error f(*args) raised, or "returned"."""
+    try: f(*args)
+    except BaseException as e: return (type(e).__name__, str(e))
+    return "returned"
+handed = review.RunCheck(1.0, 5, DEAR, None)
+check("recorded refuses a state of a run not handed to run_turns, with no point of check given (begun) or one that"
+      " kept nothing, kept not a dict, among them, also once the run was handed (#5740 of Gemini 4 Neon; #5812 A3 of"
+      " Gemini 4 Neon), and review_full refuses a state that is not an empty dict",
+      [_refused_as(review.recorded, state) for state in ({}, [], {"kept": {}}, {"kept": {"run": handed}},
+                                                         {"begun": handed}, {"begun": handed, "kept": None},
+                                                         {"begun": handed, "kept": 123},
+                                                         {"begun": handed, "kept": ["run"]})]
+      + [cli_refused(state={"x": 1})[:2], cli_refused(state=[])[:2],
        _raised(lambda: review.review_full(CLI_REPO, 5800, CLI_HEAD, CLI_BASE, "openai/gpt-6.1-terra", CLI_PROVIDER, "high", 1000,
                                           1.0, 5, BY, TMP, api_url="http://127.0.0.1:9/", listing_url="http://127.0.0.1:9/{}", proxies={}))],
-      ["RequestError"] * 5 + [("RequestError", "state is an empty dict"), ("RequestError", "state is an empty dict"), "TypeError"])
+      [("RequestError", "the run was handed to run_turns")] * 8
+      + [("RequestError", "state is an empty dict"), ("RequestError", "state is an empty dict"), "TypeError"])
 real_review_full = review.review_full
 def remove_then_fails(error):
     """remove_copy that removes the copy and then raises error, as a failure or an interruption after it would."""

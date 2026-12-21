@@ -4322,8 +4322,8 @@ def error_result(kept, error):
 def unstarted_result(begun, error):
     """The result of a run that run_turns left with an error (error, what it raised) before it made its point of
     check, so before any call was sent, as run_record reads it, so that run can get its record too, as RA (c) asks of
-    every run (#5733, A4 of GPT-6.1 Terra in #5732; review_full and main take it into use in a later change): ended as
-    stopped, why the error, with no answer, no reply and no notice, and, as its point of check, begun, a RunCheck with
+    every run (#5733, A4 of GPT-6.1 Terra in #5732; review_full and main use it, #5812 A2): ended as stopped, why the
+    error, with no answer, no reply and no notice, and, as its point of check, begun, a RunCheck with
     the run's caps and prices at which no call was given, so its record says no request was given to a call, no
     attempt and a cost of zero, known."""
     # by their type, not isinstance, so an object that only says it is one, or a RunCheck of another kind, is refused
@@ -5390,14 +5390,14 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     def name_maybe(ended=None):
         # a folder state names only as maybe_copy may be another's: it is never removed, only named, for whoever runs
         # the command to look at; one state also names as copy is this run's, removed by whoever has it (#5753 A4 of
-        # Gemini 4 Neon); after the run's point of check, it is a copy whose removal failed or was interrupted (#5753
-        # A13); while ended, the error or interruption that ended the run, is raised, an error of that writing never
-        # takes its place: it is added to its notes, with the folder, once, as its notes themselves say, which are set
-        # here in one instruction, so no interruption can come between the note and a mark of it (#5793 LEVE and A6,
-        # N12, of GPT-6.1 Terra); the notice is tried twice, as the copy is finished and again in main's handling of
-        # what ended the run, so an interruption before the note is added, or a refusal of stderr that does not last,
-        # still has it on stderr; when stderr refuses both, the folder is only in the notes, which Python 3.10 does not
-        # print (#5793 N7, N8 and A7, N13, of GPT-6.1 Terra, N1 of Gemini 4 Neon)
+        # Gemini 4 Neon); after the run was handed to run_turns, it is a copy whose removal failed or was interrupted
+        # (#5753 A13; #5812 A4 of Gemini 4 Neon); while ended, the error or interruption that ended the run, is raised,
+        # an error of that writing never takes its place: it is added to its notes, with the folder, once, as its notes
+        # themselves say, which are set here in one instruction, so no interruption can come between the note and a mark
+        # of it (#5793 LEVE and A6, N12, of GPT-6.1 Terra); the notice is tried twice, as the copy is finished and again
+        # in main's handling of what ended the run, so an interruption before the note is added, or a refusal of stderr
+        # that does not last, still has it on stderr; when stderr refuses both, the folder is only in the notes, which
+        # Python 3.10 does not print (#5793 N7, N8 and A7, N13, of GPT-6.1 Terra, N1 of Gemini 4 Neon)
         if told.get("maybe") == "done": return
         if "copy" not in state and state.get("maybe_copy") and os.path.lexists(state["maybe_copy"]):
             try:
@@ -5531,8 +5531,10 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         if "copy" in state and told.get("copy") != "done": tell(copy_said(), e, removing=False)
         name_maybe(e)
         raise
-    if error is not None and not isinstance(error, Exception): raise error
-    if left is not None and (not isinstance(left, Exception) or "copy" in state): raise left
+    # by the type, not isinstance, so an interruption that only says it is an Exception is raised again, never taken
+    # for an error (#5812 A1 of GPT-6.1 Terra)
+    if error is not None and not issubclass(type(error), Exception): raise error
+    if left is not None and (not issubclass(type(left), Exception) or "copy" in state): raise left
     return 0 if not record["not_counted"] else 1
 
 

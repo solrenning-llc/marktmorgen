@@ -49,7 +49,8 @@ async function main(): Promise<void> {
   subscriptionBody = {};
   const first = await settlePlans();
   console.log("  first run:", JSON.stringify(first));
-  // Kept for a later run: still pending, or (since #3367) moved to the line of plans tried again, due at once.
+  // Kept for a later run: moved to the line of plans tried again (since #3367), due half the time it has waited, so
+  // 5 seconds after this run (#5831 A2 of GPT-6.1 Terra and A3 of Gemini 4 Neon).
   const [left, line] = await redis.pipeline([["SMEMBERS", "nl:plans:pending"], ["ZRANGE", "nl:plans:retry", 0, -1]]);
   is("the plan is kept pending (its end is unknown, not 'nothing to do')", (left as string[]).length + (line as string[]).length, 1);
 
@@ -64,7 +65,10 @@ async function main(): Promise<void> {
   // The next run is made when the plan is due again, read from the line of plans tried again (#5822).
   const [due] = await redis.pipeline([["ZRANGE", "nl:plans:retry", 0, -1, "WITHSCORES"]]);
   const dueAt = Number((due as string[])[1] ?? 0);
-  is("the plan's next try is after this run (it waits, as a slow runner would see)", dueAt * 1000 > clock, true);
+  // Exactly 5 seconds after this run, so the clock is never moved on to a try put off for longer (#5831 A1 of GPT-6.1
+  // Terra): a try put off for months would leave the plan's end unset.
+  const wait = dueAt - Math.floor(clock / 1000);
+  is("the plan's next try is 5 seconds after this run (half the 10 seconds it waited)", wait, 5);
   clock = Math.max(clock, dueAt * 1000);
   const second = await settlePlans();
   is("the plan gets its end (cancel_at set once)", posts.length, 1);

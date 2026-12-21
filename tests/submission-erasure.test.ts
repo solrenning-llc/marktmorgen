@@ -53,7 +53,10 @@ const BOB = "b".repeat(32);
 const LIST = "list_submission_erasure";
 const SHOP: DataStore & { statsId: string; tier: "creator" } = { sid: "submission-erasure-0", statsId: "c".repeat(32), tier: "creator", subscriptionActive: true, subscriptionId: "sub_x", trialEnds: 0, planEndedAt: "" };
 const SETUP: SubmissionSetup = { instruction: "Send your form check.", kinds: ["video", "pdf"], maxBytes: 200 * MiB, keepDays: 30 };
-const NOW = 1_800_000_000;
+// The test's time, in seconds: 08:00 UTC some 20 days after the real day. The code under test also reads the real
+// clock (the sweep's "due at once" is the real time) and the in-memory store expires keys by it, so the test's time
+// stays ahead of the real one; a fixed 1_800_000_000 (2027-01-15) failed once the real clock passed it (#5828).
+const NOW = (Math.floor(Date.now() / 1000 / 86_400) + 20) * 86_400 + 8 * 3_600;
 const lesson = (n: number) => `lesson${String(n).padStart(4, "0")}ab`;
 
 function world(overrides: Partial<DoorSteps> = {}) {

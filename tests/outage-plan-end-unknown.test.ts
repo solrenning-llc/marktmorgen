@@ -43,7 +43,13 @@ async function main(): Promise<void> {
   is("the plan is kept pending (its end is unknown, not 'nothing to do')", (left as string[]).length + (line as string[]).length, 1);
 
   part("Stripe answers properly on the next run");
-  subscriptionBody = { id: "sub_ProbePlan0001", object: "subscription", status: "active", billing_cycle_anchor: 1_790_000_000 };
+  // The cycle began a day ago, so the plan's own end (3 monthly payments) is always to come and its end is set with a
+  // POST. A fixed anchor (1_790_000_000) put that end at 2026-12-21 14:13:20 UTC, after which the plan's end had passed
+  // and the test failed on every run (#5819).
+  const anchor = Math.floor(Date.now() / 1000) - 86_400;
+  subscriptionBody = {
+    id: "sub_ProbePlan0001", object: "subscription", status: "active", billing_cycle_anchor: anchor,
+  };
   await settlePlans();
   is("the plan gets its end (cancel_at set once)", posts.length, 1);
   done();

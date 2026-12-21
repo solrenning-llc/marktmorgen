@@ -7,7 +7,21 @@ import os
 from pathlib import Path
 import re
 import uuid
-from test_form_opportunity_redis import Redis
+from test_form_opportunity_redis import Redis as Plain
+
+
+class Redis(Plain):
+    """Every connection of this test. While pinger is set, another client sends a PING right after each INFO
+    commandstats this connection sends is answered: a count taken outside a transaction takes it in, and one taken in
+    MULTI/EXEC, which answers QUEUED there, does not (#5856 A1 of GPT-6.1 Terra)."""
+
+    pinger = None
+
+    def command(self, *args):
+        reply = super().command(*args)
+        if Redis.pinger is not None and [str(a).lower() for a in args[:2]] == ["info", "commandstats"]:
+            assert Redis.pinger.command("PING") == "PONG"
+        return reply
 
 
 def script(path, name):
@@ -96,9 +110,11 @@ def main():
 
     try:
         assert redis.command("PING") == "PONG"
-        # The measurement itself (#5833): another client's PINGs during it are not counted, a command's own INFO is,
-        # and an error inside it, before EXEC or in it, is raised and leaves this connection as it was.
-        other = Redis()
+        # The measurement itself (#5833): another client's PINGs during it are not counted, also one sent right after
+        # each count is answered (#5856 A1 of GPT-6.1 Terra), a command's own INFO is, and an error inside it, before
+        # EXEC or in it, is raised and leaves this connection as it was.
+        other = Plain()
+        Redis.pinger = other
         try:
             def pings(_own):
                 for _ in range(3):
@@ -107,6 +123,7 @@ def main():
             assert measured("GET", room, between=pings) == (None, 1)
             assert measured("EVAL", "redis.call('INFO', 'commandstats') return 1", 0, between=pings) == (1, 2)
         finally:
+            Redis.pinger = None
             other.close()
 
         def in_step():

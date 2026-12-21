@@ -294,14 +294,22 @@ async function main(): Promise<void> {
   const claimPipe = redis.pipeline.bind(redis);
   const waiting: (() => void)[] = [];
   let toHold = 2;
-  // A use that never reaches its claim would hold the other for good; this lets both go, and the checks below fail.
-  const stuck = setTimeout(() => waiting.splice(0).forEach((go) => go()), 5_000);
+  let together = false;
+  // A use that never reaches its claim would hold the other for good: this turns the hold off and lets it go, and
+  // the first check below fails (#5854 N3 of GPT-6.1 Terra and N2 of Gemini 4 Neon).
+  const stuck = setTimeout(() => {
+    toHold = 0;
+    waiting.splice(0).forEach((go) => go());
+  }, 5_000);
   (redis as unknown as { pipeline: typeof claimPipe }).pipeline = async (commands: (string | number)[][]) => {
     if (toHold > 0 && commands.some((c) => String(c[1]).endsWith(":claim"))) {
       toHold -= 1;
       await new Promise<void>((go) => {
         waiting.push(go);
-        if (waiting.length === 2) waiting.splice(0).forEach((each) => each());
+        if (waiting.length === 2) {
+          together = true;
+          waiting.splice(0).forEach((each) => each());
+        }
       });
     }
     return claimPipe(commands);
@@ -313,11 +321,14 @@ async function main(): Promise<void> {
     clearTimeout(stuck);
     (redis as unknown as { pipeline: typeof claimPipe }).pipeline = claimPipe;
   }
-  is("two uses claiming at the same moment: both claims were held together", toHold, 0);
+  is("two uses claiming at the same moment: both claims were held together", together, true);
   const coupon = opened.at(-1)?.get("discounts[0][coupon]");
   is("they open one checkout, with the coupon", [opened.length - openedBeforeBoth, coupon], [1, VIP.coupon]);
-  const turnedBack = pair.filter((p) => p.session === null && [back("busy"), back("link")].includes(p.location));
-  is("and the other goes back to the field, busy or spent, with no checkout", turnedBack.length, 1);
+  // Each use's session is read from the checkouts opened by then, which the other use's may already be in, so the
+  // two are told apart by where each was sent (#5854 N2 of GPT-6.1 Terra and N1 of Gemini 4 Neon).
+  const toStripe = pair.filter((p) => p.location === "https://checkout.stripe.com/c/pay/test").length;
+  const toField = pair.filter((p) => p.location === back("busy") || p.location === back("link")).length;
+  is("one goes on to Stripe, the other back to the field, busy or spent", [toStripe, toField], [1, 1]);
 
   part("A spent link whose delete fails never opens a second checkout");
   // Claude 3 (cloud K) LOW 1: the claim ran out after 120 s while the undeleted link still worked for its half hour.

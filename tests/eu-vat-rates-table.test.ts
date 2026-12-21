@@ -15,8 +15,9 @@ const TEDB = "https://ec.europa.eu/taxation_customs/tedb/";
 
 test("one sourced record for each of the 27 Member States, and nothing else", () => {
   // Checked on the day the table was read, not on the real day: past EU_VAT_RATES_VALID_UNTIL the code already gives no
-  // rate (the test "past its review date" below), so no sale is collected on a stale table, and the real clock must not
-  // turn the main branch red on 1 January when the TEDB may not yet show that day's situation (#5830).
+  // rate (the test "past its review date" below), so no checkout is built on a stale table (one built before that day
+  // and paid after it is #5835), and the real clock must not turn the main branch red on 1 January when the TEDB may not
+  // yet show that day's situation (#5830; #5834 A3 of GPT-6.1 Terra).
   assert.deepEqual(euVatRateProblems(EU_VAT_RATES, new Date("2026-11-13T12:00:00Z")), []);
   assert.deepEqual([...new Set(EU_VAT_RATES.map((rate) => rate.country))].sort(), [...EU_VAT_COUNTRIES].sort());
   assert.equal(EU_VAT_RATES.length, 27);

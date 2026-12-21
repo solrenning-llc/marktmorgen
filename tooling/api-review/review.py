@@ -2454,8 +2454,17 @@ CALL_SECONDS = 1800              # the longest one call may take, from its start
 MAX_CALL_BYTES = 64 << 20        # one call as it is given to the child: its line of URL and headers, and its body
 TIMER_SLACK = 0.05               # how far past its deadline the child's timer may be set: the timer's own rounding
 MAX_HEAD_BYTES = 1 << 20         # the child's first line: the reply's status, reason and headers, or its error
-CHILD = [sys.executable, "-I", os.path.abspath(__file__), "fetch"]   # the child: this file, isolated from the user's
-# environment of Python; the call's deadline follows as its last argument
+# The child: this file, isolated from the user's environment of Python, loaded as a module by Python's import system,
+# which keeps its compiled code in __pycache__ beside it and reads it from there while the file's time and size are
+# those it was compiled from, so it is not compiled again at each call (#5817: hundreds of calls in the tests); it runs
+# fetch, whose deadline follows as its last argument. A wrong count of arguments ends it with code 2 before it loads.
+CHILD_LOADER = ("import importlib.util, sys\n"
+                "if len(sys.argv) != 4 or sys.argv[2] != 'fetch': raise SystemExit(2)\n"
+                "spec = importlib.util.spec_from_file_location('review', sys.argv[1])\n"
+                "module = sys.modules['review'] = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(module)\n"
+                "module.fetch(sys.argv[3], sys.stdin.buffer, sys.stdout.buffer)")
+CHILD = [sys.executable, "-I", "-c", CHILD_LOADER, os.path.abspath(__file__), "fetch"]
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -2490,7 +2499,7 @@ def arm_deadline(deadline):
 
 
 def fetch(deadline, stdin, stdout):
-    """The child's side of one call (python3 -I review.py fetch <deadline>): it first sets its timer to end it at the
+    """The child's side of one call (CHILD, its deadline the last argument): it first sets its timer to end it at the
     deadline (arm_deadline), before it reads anything, so nothing it waits on, the call it is given and the lookup of
     the address included, outlasts the call while it runs, even with its parent gone, stopped or not reading (#5589 A1
     and A2). Then it reads the call from stdin, a line of JSON with the URL, the headers, the proxies (null: the

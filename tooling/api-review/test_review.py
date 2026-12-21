@@ -1619,7 +1619,7 @@ SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, 
 # limit the child inherits, which it keeps: #5720 A1 of GPT-6.1 Terra), so a reading that runs away is ended there, by
 # SIGXCPU (or by SIGKILL, when its hard limit is reached with its soft one), whatever the load. No child of these checks has a wall-clock bound of its own, which a child kept off the CPU
 # long enough would pass with no defect (#5718 A2, A3 and N4 of GPT-6.1 Terra; #5719); a child that hangs without using
-# the CPU is left to the time limit of the whole file, which tests/api-review-tool.test.ts runs in 540 seconds at most,
+# the CPU is left to the time limit of the whole file, which tests/api-review-tool.test.ts runs in 580 seconds at most,
 # and which a runner that kept the whole file off the CPU that long would still pass (#5720 A2 of GPT-6.1 Terra). With
 # "limit", the child says the CPU limit it set and ends. With "waits" after the folder, the
 # reading is a half-second sleep, which takes no CPU; with "spins", it spins under a CPU bound of 1 second, and ends by
@@ -2663,6 +2663,36 @@ def moved():
     time_.sleep(0.3)
     return code, head["status"], got2
 check("a 302 comes back as the reply it is, and no other server is reached", moved(), (0, 302, []))
+# The child's loader (CHILD_LOADER), run on a copy of review.py with each compile of that copy counted: Python's import
+# system compiles the file once, keeps its compiled code in __pycache__ and reads it from there while the file is
+# unchanged, and compiles it again once the file changed, so the child always runs the file as it is (#5817).
+COUNTED = ("import builtins, sys\n"
+           "real, made = builtins.compile, []\n"
+           "def counted(source, filename, *args, **kwargs):\n"
+           "    if filename == sys.argv[1]: made.append(filename)\n"
+           "    return real(source, filename, *args, **kwargs)\n"
+           "builtins.compile = counted\n"
+           "loader = sys.argv.pop()\n"
+           "try: exec(loader, {'__name__': '__main__'})\n"
+           "finally: print('compiled', len(made), flush=True)")
+def loaded():
+    """The exit code and output of the child's loader on a copy of review.py: twice as it is, then once after a line
+    that changes fetch was added to it, then once with no deadline."""
+    folder = tempfile.mkdtemp(dir=TMP)
+    copy = os.path.join(folder, "review.py")
+    shutil.copyfile(review.__file__, copy)
+    def run(*deadline):
+        p = subprocess_.run([sys.executable, "-I", "-c", COUNTED, copy, "fetch", *deadline, review.CHILD_LOADER],
+                            capture_output=True, timeout=60)
+        return p.returncode, p.stdout.decode().split()
+    first, again = run("x"), run("x")
+    with open(copy, "a", encoding="utf-8") as f: f.write("\ndef fetch(deadline, stdin, stdout): print('changed')\n")
+    return first, again, run("x"), run()
+check("the child loads review.py by Python's import system: compiled once, then read from __pycache__ while the file"
+      " is unchanged, and compiled again once it changed, so the child runs it as it is; with no deadline it ends with"
+      " code 2 before it loads anything (#5817)", (loaded(), review.CHILD[:3], review.CHILD[4:]),
+      (((2, ["compiled", "1"]), (2, ["compiled", "0"]), (0, ["changed", "compiled", "1"]), (2, ["compiled", "0"])),
+       [sys.executable, "-I", "-c"], [os.path.abspath(review.__file__), "fetch"]))
 def refused_status():
     body = b'{"error": {"code": 429}}'
     url, _ = serve(sends(b"HTTP/1.1 429 Too Many\r\nContent-Length: %d\r\n\r\n" % len(body) + body))

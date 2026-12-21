@@ -62,7 +62,7 @@ async function main(): Promise<void> {
   is("a day is 24 hours", DAY, 86_400_000);
   is("the first day is day 0, the next day 1", [challengeDay(start, start), challengeDay(start, start + DAY - 1), challengeDay(start, start + DAY)], [0, 0, 1]);
   is("before the first day there is none", challengeDay(start, start - 1), -1);
-  is("a challenge from the 1st to the 7th has 7 days", challengeDays({ start, end: start + 7 * DAY }), 7);
+  is("a challenge from its first day to the sixth day after has 7 days", challengeDays({ start, end: start + 7 * DAY }), 7);
   is("each day has its date", [dayDate(start, 0), dayDate(start, 6)], [iso(start), iso(start + 6 * DAY)]);
   is("a streak counts back from today", streakOf([true, true, true], 2), 3);
   is("today not done yet: it counts back from yesterday", streakOf([true, true, false], 2), 2);

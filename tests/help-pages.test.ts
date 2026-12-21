@@ -128,6 +128,15 @@ async function main(): Promise<void> {
     // Review of #5802 (Gemini 4 Neon, LEVE): the cut at a word must keep the minimum and never end on ".…".
     const webhook = answerDescription(["Yes, you can subscribe to every store event from your own server with a signed webhook. https://your-server.example.com/webhooks/marktmorgen/order-completed-events and then some more words follow here."]);
     is("a cut at a word keeps the minimum and never ends on a sentence stop", [[...webhook].length >= DESCRIPTION_MIN_CHARS, [...webhook].length <= SUMMARY_CHARS, /[.!?]…$/.test(webhook), webhook.startsWith("Yes, you can subscribe")], [true, true, false, true]);
+    // Review of #5802, round 1 (GPT-6.1 Terra, N2 and N3, MÍNIMO): where it cuts, and what it never ends on.
+    const words = answerDescription(["Yes. " + "word ".repeat(60)]);
+    const wordsFull = [..."Yes. " + "word ".repeat(60)];
+    is("with a word boundary that keeps the minimum, the cut falls at a word", [[...words].length >= DESCRIPTION_MIN_CHARS, wordsFull[[...words].length - 1]], [true, " "]);
+    const webhookFull = "Yes, you can subscribe to every store event from your own server with a signed webhook. https://your-server.example.com/webhooks/marktmorgen/order-completed-events and then some more words follow here.";
+    is("with none, the cut falls inside the long run, at the limit", webhook, `${[...webhookFull].slice(0, SUMMARY_CHARS - 1).join("")}…`);
+    const before = "Yes, you can subscribe to every store event from your own server with a signed webhook. https://";
+    const dotted = answerDescription([before + "a".repeat(SUMMARY_CHARS - 2 - [...before].length) + ".example/path/that/goes/on/for/a/long/while/past/the/limit and more words."]);
+    is("a cut inside a run never ends on punctuation before the ellipsis", [/[.!?,;:]…$/.test(dotted), [...dotted].length >= DESCRIPTION_MIN_CHARS, [...dotted].length <= SUMMARY_CHARS], [false, true, true]);
     const wide = answerDescription(["\u{1F600}".repeat(45) + " " + "x".repeat(200)]);
     is("characters outside the basic plane are counted as characters, not UTF-16 units", [[...wide].length >= DESCRIPTION_MIN_CHARS, [...wide].length <= SUMMARY_CHARS], [true, true]);
     // Review of #5802 (GPT-6.1 Terra, MÉDIO): with plans closed, no description or answer promises selling the same day.

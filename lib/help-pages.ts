@@ -69,8 +69,11 @@ export const DESCRIPTION_MIN_CHARS = 120;
  * An answer page's description: the answer's own words from its start, in
  * order. The whole answer when it fits in SUMMARY_CHARS; else as many whole
  * sentences as fit, when they reach DESCRIPTION_MIN_CHARS; else its first
- * words up to SUMMARY_CHARS, cut at a word, with an ellipsis. Nothing is
- * written that the answer does not say. The list under a section keeps
+ * words up to SUMMARY_CHARS, cut at a word, with an ellipsis. When no word
+ * boundary keeps DESCRIPTION_MIN_CHARS (a long unbroken run, such as an
+ * address, crosses the limit), the cut falls inside that run instead, at
+ * SUMMARY_CHARS. Neither cut ends on punctuation before the ellipsis. Nothing
+ * is written that the answer does not say. The list under a section keeps
  * answerSummary, its first line.
  */
 export function answerDescription(paragraphs: readonly string[]): string {
@@ -86,11 +89,13 @@ export function answerDescription(paragraphs: readonly string[]): string {
   if (length(taken) >= DESCRIPTION_MIN_CHARS) return taken;
   // Counted in characters (code points), as `length` counts. Cut back to the
   // last word only when that still leaves DESCRIPTION_MIN_CHARS with the
-  // ellipsis and does not end on a sentence's own stop (no ".…").
+  // ellipsis and does not end on a sentence's own stop (no ".…"); otherwise
+  // the cut stays at SUMMARY_CHARS, inside the run that crosses it, with any
+  // punctuation it ends on taken off.
   const cut = [...text].slice(0, SUMMARY_CHARS - 1).join("");
   const space = cut.lastIndexOf(" ");
   const atWord = space > 0 ? cut.slice(0, space).replace(/[\s,;:]+$/, "") : "";
-  const clipped = length(atWord) >= DESCRIPTION_MIN_CHARS - 1 && !/[.!?]$/.test(atWord) ? atWord : cut.replace(/[\s,;:]+$/, "");
+  const clipped = length(atWord) >= DESCRIPTION_MIN_CHARS - 1 && !/[.!?]$/.test(atWord) ? atWord : cut.replace(/[\s,;:.!?]+$/, "");
   return `${clipped}…`;
 }
 

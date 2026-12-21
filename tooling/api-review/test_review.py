@@ -10194,6 +10194,52 @@ check("when stdout stops the run, by an interruption or by an error, and stderr 
       [("KeyboardInterrupt", "stdout stopped", STDERR_REFUSED_NOTE, True, 1),
        ("Terminated", "stdout stopped", STDERR_REFUSED_NOTE, True, 1),
        ("OSError", "stdout stopped", STDERR_REFUSED_NOTE, True, 1)])
+# #5797, of Gemini 4 Neon in #5796: noted read the notes of what stopped stdout whatever they were, so notes that are an
+# iterator that never ends hung main, and notes whose __iter__ raises an interruption raised it in place of what
+# stopped stdout
+class CountedNotes:
+    """Notes that are not a list: an iterator that counts its reads and ends after three (a stand-in, that a test can
+    finish, for one that may never end), or, with interrupts, whose __iter__ raises KeyboardInterrupt."""
+    def __init__(self, interrupts=False): self.reads, self.interrupts = 0, interrupts
+    def __iter__(self):
+        if self.interrupts: raise KeyboardInterrupt()
+        return self
+    def __next__(self):
+        self.reads += 1
+        if self.reads > 3: raise StopIteration
+        return "a note"
+class CountedList(list):
+    """Notes that are a list's subclass, whose __iter__, which unpacking it runs, counts its reads."""
+    reads = 0
+    def __iter__(self):
+        self.reads += 1
+        return super().__iter__()
+def odd_notes_cut(interrupts):
+    """main whose review_full gives the run with no copy, with stdout raising an OSError whose notes are a
+    CountedNotes(interrupts), or a CountedList when interrupts is "list", and stderr a StderrRefusesOnce: the type of
+    what main raised, whether its notes are still that same object and how many times they were read."""
+    notes, caught = CountedList(["a note"]) if interrupts == "list" else CountedNotes(interrupts), []
+    def stops(message):
+        e = OSError(message)
+        e.__notes__ = notes
+        return e
+    def entry(*args, **kwargs):
+        try: return review.main(*args, **kwargs)
+        except BaseException as e: caught.append(e); raise
+    review.review_full = lambda *args, state, **kwargs: (cli_record, cli_comments, None, None)
+    cli_main.entry = entry
+    try:
+        with contextlib.redirect_stderr(StderrRefusesOnce()):
+            try: cli_main([], stdout=StdoutStops(stops), listing=False)
+            except BaseException: pass
+    finally: review.review_full, cli_main.entry = real_review_full, None
+    ended = caught[0] if caught else None
+    return type(ended).__name__, getattr(ended, "__notes__", None) is notes, notes.reads
+check("when stdout stops the run with notes that are not a list (an iterator that may never end, one whose __iter__"
+      " raises an interruption, or a list's subclass, whose __iter__ runs code of its own) and stderr refuses the run's"
+      " first writing to it, main raises what stopped stdout as it is, its notes never read nor added to (#5797, of"
+      " Gemini 4 Neon in #5796)",
+      [odd_notes_cut(interrupts) for interrupts in (False, True, "list")], [("OSError", True, 0)] * 3)
 # #5793 LEVE of GPT-6.1 Terra: the folder named only as maybe_copy is named on stderr when the run ends; when stderr
 # refuses that notice, what ended the run is raised all the same, with the folder and stderr's error in its notes
 class StderrRefuses(io.StringIO):

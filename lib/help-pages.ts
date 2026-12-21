@@ -40,10 +40,10 @@ export function helpPagePaths(): { section: string; answer?: string }[] {
 }
 
 /**
- * The start of an answer, as a line under its question in a list and as the
- * page's description: its first sentence when that fits, else its first words
- * up to SUMMARY_CHARS, cut at a word, with an ellipsis. Nothing is written
- * that the answer does not say.
+ * The start of an answer, as a line under its question in a section's list
+ * (the answer page's own description is answerDescription): its first
+ * sentence when that fits, else its first words up to SUMMARY_CHARS, cut at a
+ * word, with an ellipsis. Nothing is written that the answer does not say.
  */
 export function answerSummary(paragraphs: readonly string[]): string {
   const text = (paragraphs[0] ?? "").replace(/\s+/g, " ").trim();
@@ -52,6 +52,28 @@ export function answerSummary(paragraphs: readonly string[]): string {
   const cut = [...text].slice(0, SUMMARY_CHARS - 1).join("");
   const space = cut.lastIndexOf(" ");
   return `${(space > SUMMARY_CHARS / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, "")}…`;
+}
+
+/**
+ * An answer page's description, for search results and share cards: the whole
+ * answer when it fits in SUMMARY_CHARS; else its question, then the help
+ * center section it is in (which names what "it" is: your store, your data,
+ * the demo store...), then that the full answer is there with any conditions
+ * and limits, or, when that is too long, the question and the section alone.
+ * Never a cut of a longer answer: a cut can keep a "Yes" or an "every" and
+ * drop the limit that follows it (a PDF over 50 MB is not stamped; a pixel
+ * waits for consent), so it would say more than the answer; the section's
+ * title claims nothing about it. Each question is its own, so no two pages
+ * share a description, as 19 pages once shared "Yes." (Search Console,
+ * December 2026: "Crawled, currently not indexed"). The list under a section
+ * keeps answerSummary, its first line.
+ */
+export function answerDescription(q: string, paragraphs: readonly string[], sectionTitle: string): string {
+  const text = paragraphs.join(" ").replace(/\s+/g, " ").trim();
+  if ([...text].length <= SUMMARY_CHARS) return text;
+  const where = `${q.trim()} ${sectionTitle}, in Marktmorgen's help center`;
+  const full = `${where}: the full answer, with any conditions and limits.`;
+  return [...full].length <= SUMMARY_CHARS ? full : `${where}.`;
 }
 
 /** The other answers of the same section, in its order, for "More in <section>". */

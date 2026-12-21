@@ -22,7 +22,7 @@ export const HELP_DATES: Readonly<Record<string, HelpDates>> = {
   "how-does-marktmorgen-compare-with-stan": { created: "2026-10-31", updated: "2026-11-09", digest: "2d4b052c30b0" },
   "can-i-move-from-clickfunnels": { created: "2026-10-17", updated: "2026-11-02", digest: "9ffe95687a6e" },
   "what-is-your-path-and-how-do-i-start-it": { created: "2026-11-12", updated: "2026-11-12", digest: "5946811ef703" },
-  "is-it-open-or-is-this-a-waiting-list": { created: "2026-09-20", updated: "2026-09-20", digest: "0c3a908d1928" },
+  "is-it-open-or-is-this-a-waiting-list": { created: "2026-09-20", updated: "2026-12-21", digest: "c80dd3d46d99" },
   "how-do-i-try-it": { created: "2026-09-18", updated: "2026-09-28", digest: "4af52c31b839" },
   "is-the-file-real": { created: "2026-09-18", updated: "2026-09-18", digest: "35dc18e60216" },
   "can-i-put-my-own-file-in-it": { created: "2026-09-18", updated: "2026-09-20", digest: "20ab866d8366" },

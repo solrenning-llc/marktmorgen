@@ -3,8 +3,10 @@
  * 13/11/2026 from the Commission's TEDB (docs/eu-vat-official-sources-2026-11-13.md, branch claude2/eu-vat-official-sources
  * @1251b48e68), the only source of lib/eu-vat-amount.ts EU_VAT_RATES. One record per Member State, each with its
  * source, the day it was read and the TEDB's own situation date. The table is used only until its review date: past
- * it, no rate is given, so no EU sale can be collected on a table nobody checked again. Reduced rates (e-books) are
- * not modelled: the standard rate is the reading that never understates the tax. Pure.
+ * it, no rate is given, so no EU sale can be collected on a table nobody checked again. Only the standard rate is
+ * modelled: on an e-publication (which a Member State may tax at a reduced rate) or a product not classified either
+ * way, lib/eu-vat-collect.ts never collects EU VAT, so it is never taxed at the standard rate (TX policy; #5836;
+ * #5838 A1 of GPT-6.1 Terra). Pure.
  */
 import { strict as assert } from "node:assert";
 import { test } from "node:test";

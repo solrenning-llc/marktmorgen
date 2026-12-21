@@ -489,9 +489,13 @@ async function main(): Promise<void> {
   {
     const who = "5".repeat(32);
     const files: string[] = [];
+    let erased: unknown = null;
     const racing = world({
       closeReservedVault: async (pathname) => {
         await forgetSubmissionsPerson(FOLDER, who, files, world().steps, SHOP, NOW);
+        // The erasure's own entry is read and taken off here, so the entry read after the close is the close's own
+        // (#5858 A1 of Gemini 4 Neon).
+        erased = (await redis.pipeline([["ZSCORE", "nl:sub:due", `${FOLDER}|${pathname}`], ["ZREM", "nl:sub:due", `${FOLDER}|${pathname}`]]))[0];
         return { ok: true, file: { pathname, bytes: 5 * MiB, contentType: "video/mp4" } };
       },
       deleteVault: async () => false,
@@ -503,7 +507,8 @@ async function main(): Promise<void> {
     const score = (await redis.pipeline([["ZSCORE", "nl:sub:due", `${FOLDER}|${path}`]]))[0];
     // The erasure and the close share the test's time (#5857): on the real clock, an entry put off past the erasure
     // would still be due by NOW, some 20 days ahead of it.
-    is("the file is due on the sweep's list again, from now", score === null ? null : Number(score), NOW);
+    is("the erasure put the file on the sweep's list, due at once", erased === null ? null : Number(erased), NOW);
+    is("and the close, its delete failing, put it back, due from now", score === null ? null : Number(score), NOW);
   }
 
   // Review of #3570 (Claude 1 cloud, LOW): an erasure between the place and the door's write made the open fail, and its

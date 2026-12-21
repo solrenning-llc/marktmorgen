@@ -7700,6 +7700,11 @@ check("error_result refuses a kept whose replies or kinds are not what run_turns
       " never raising another error (#5729 N2 of Gemini 4 Neon)",
       [made_refused(lambda k=k: review.error_result(k, ERR)) for k in bad_kept],
       ["kept is what run_turns left of a run that started"] * len(bad_kept))
+check("error_result refuses a kept whose messages are a subclass of list, as run_turns refuses them, and takes them as a"
+      " plain list (#5804 A2 of GPT-6.1 Terra)",
+      [made_refused(lambda: review.error_result(dict(boomed_kept, messages=Listed(boomed_kept["messages"])), ERR)),
+       made_refused(lambda: review.error_result(dict(boomed_kept, messages=list(boomed_kept["messages"])), ERR))],
+      ["kept is what run_turns left of a run that started", None])
 capped = loop([said(FULL_DONE)], budget=1e-9)
 rec_capped = record_of(capped)
 check("a run the cost cap stopped before a call is recorded as cut by the cap, and stopped, with no request sent and so no"
@@ -7851,6 +7856,22 @@ check("run_record refuses, before it reads them, messages that are not the reque
          for a in ("x", Pretending(list), Raising([]), Shifting([]), Elsewhere(), Elsewhere([{"cost": 0.05}]),
                    [Pretending(dict, cost=0.0)])],
       ["messages start with the request sent"] * 14 + ["attempts are as call_model records them"] * 7)
+UNSTARTED_RESULT = review.unstarted_result(review.RunCheck(1.0, 5, DEAR, None), KeyboardInterrupt())
+def unstarted_as(result):
+    """run_record of result with no message and no attempt, or what it raised."""
+    try: review.run_record(result, [], [], 5697, H40, B40, "m", False)
+    except review.RequestError as e: return str(e)
+    except Exception as e: return type(e).__name__
+    return "returned"
+check("run_record takes no message only with a result as unstarted_result gives it, stopped with no answer, reply, cut"
+      " or notice, and a point of check that is a RunCheck by its type, whose bounds are read once (#5804 A1 of GPT-6.1"
+      " Terra and A4 of Gemini 4 Neon)",
+      [unstarted_as(UNSTARTED_RESULT),
+       unstarted_as({**UNSTARTED_RESULT, "ended": "natural", "why": None, "answer": "1. READY\n\nVEREDITO: READY"}),
+       unstarted_as({**UNSTARTED_RESULT, "answer": "an answer"}), unstarted_as({**UNSTARTED_RESULT, "cuts": 1}),
+       unstarted_as({**UNSTARTED_RESULT, "run": OtherCheck(1.0, 5, DEAR, None)}),
+       unstarted_as({**UNSTARTED_RESULT, "run": Pretending(review.RunCheck, bounds=[], notice=None, capped=False)})],
+      ["returned"] + ["messages start with the request sent"] * 3 + ["result is what run_turns returned"] * 2)
 listed = loop([said(calls=[READ_A]), said(FULL_DONE)])
 def listed_record(messages, attempts):
     """run_record of listed's run, with its messages and attempts as given, or what it raised."""
@@ -7885,6 +7906,15 @@ check("run_record records a run whose call recorded its attempts in a subclass o
        == listed[5][0].check([SplitAttempt(a) for a in listed[5][1]], exactly=True),
        record_field(SplitAttempt, "cost_exact") != record_field(dict, "cost_exact")],
       [True, len(listed[5][1]), True, True])
+class SplitNone(dict):
+    """An attempt whose cost, read through its own item, is not known, though it keeps a known one."""
+    def __getitem__(self, key): return None if key == "cost" else dict.__getitem__(self, key)
+check("run_record says a cost is known only when its point of check counted it as known, each cost read through its"
+      " own item, as RunCheck reads it (#5804 A3 of GPT-6.1 Terra and A5 of Gemini 4 Neon)",
+      [record_field(SplitNone, "cost_known"), record_field(dict, "cost_known"), record_field(SplitAttempt, "cost_known"),
+       record_field(SplitNone, "cost_exact")
+       == listed[5][0].check([SplitNone(a) for a in listed[5][1]], exactly=True)],
+      [False, True, True, True])
 def turns_refused(first, messages, attempts):
     """What run_turns raised for the request first and the lists given, with the calls it made, or "returned"."""
     calls = []

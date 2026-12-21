@@ -57,28 +57,68 @@ def main():
     def take(client, limit, *triples, **how):
         return client.command(*take_command(limit, *triples, **how))
 
-    def measured(*command):
+    def measured(*command, between=None):
         """One command's reply and the commands Redis ran for it, its Lua calls included, from INFO commandstats.
 
         INFO commandstats counts every client's commands, and the CI service's health check sends a PING every 5
         seconds, which landed between two counts and failed a ceiling by one (#5832). MULTI/EXEC runs the two counts
-        and the command with no other client between them; the INFO calls themselves are left out.
+        and the command with no other client between them. The first INFO ends after its own count, so exactly one
+        of the two enters the difference and is taken off; an INFO the command itself runs stays counted (#5833 A1 of
+        GPT-6.1 Terra and A4 of Gemini 4 Neon). A transaction left open by an error is discarded, so the connection
+        is never left inside MULTI (#5833 A3 of Gemini 4 Neon). between, if given, runs after the first count is
+        queued, as another client would (#5833 A2 of GPT-6.1 Terra and Gemini 4 Neon).
         """
-        assert redis.command("MULTI") == "OK"
-        for queued in (("INFO", "commandstats"), command, ("INFO", "commandstats")):
-            assert redis.command(*queued) == "QUEUED", queued
-        before, reply, after = redis.command("EXEC")
+        started = False
+        try:
+            assert redis.command("MULTI") == "OK"
+            started = True
+            assert redis.command("INFO", "commandstats") == "QUEUED"
+            if between:
+                between()
+            for queued in (command, ("INFO", "commandstats")):
+                assert redis.command(*queued) == "QUEUED", queued
+            replies = redis.command("EXEC")
+            started = False
+        finally:
+            if started:
+                redis.command("DISCARD")
+        before, reply, after = replies
 
         def count(stats):
-            return sum(int(n) for name, n in re.findall(r"^cmdstat_([^:]+):calls=(\d+)", stats, re.M) if name != "info")
+            return {name: int(n) for name, n in re.findall(r"^cmdstat_([^:]+):calls=(\d+)", stats, re.M)}
 
-        return reply, count(after) - count(before)
+        first, last = count(before), count(after)
+        delta = {name: last.get(name, 0) - first.get(name, 0) for name in first.keys() | last.keys()}
+        assert delta.get("info", 0) >= 1, delta
+        delta["info"] -= 1
+        assert all(n >= 0 for n in delta.values()), delta
+        return reply, sum(delta.values())
 
     def total():
         return int(redis.command("HGET", room, "#") or 0)
 
     try:
         assert redis.command("PING") == "PONG"
+        # The measurement itself (#5833): another client's PINGs during it are not counted, a command's own INFO is,
+        # and an error inside it leaves no transaction open.
+        other = Redis()
+        try:
+            def pings():
+                for _ in range(3):
+                    assert other.command("PING") == "PONG"
+
+            assert measured("GET", room, between=pings) == (None, 1)
+            assert measured("EVAL", "redis.call('INFO', 'commandstats') return 1", 0, between=pings) == (1, 2)
+        finally:
+            other.close()
+        try:
+            measured("GET", room, between=lambda: redis.command("NOT-A-COMMAND"))
+            raise AssertionError("an error inside the measurement was not raised")
+        except (AssertionError, RuntimeError) as error:
+            assert "was not raised" not in str(error), error
+        assert redis.command("PING") == "PONG"
+        print("PASS: the measurement counts only the command, its Lua calls included, and leaves no transaction open")
+
         # A slot's own field counts 64 bytes while it is there.
         assert take(redis, 1_000, ("s", "p:one", 400)) == [1, 464]
         assert take(redis, 1_000, ("a", "p:one", 100)) == [1, 564]

@@ -77,8 +77,8 @@ def main():
                 between()
             for queued in (command, ("INFO", "commandstats")):
                 assert redis.command(*queued) == "QUEUED", queued
+            started = False  # EXEC ends the transaction even when it or a command in it fails (#5833 N2/N1)
             replies = redis.command("EXEC")
-            started = False
         finally:
             if started:
                 redis.command("DISCARD")
@@ -116,6 +116,15 @@ def main():
             raise AssertionError("an error inside the measurement was not raised")
         except (AssertionError, RuntimeError) as error:
             assert "was not raised" not in str(error), error
+        assert redis.command("PING") == "PONG"
+        # A command that fails inside EXEC raises its own error and nothing is sent after EXEC: the one reply the error
+        # left unread is the second count, and the next command reads its own reply.
+        try:
+            measured("EVAL", "return redis.error_reply('measured failure')", 0)
+            raise AssertionError("an error inside EXEC was not raised")
+        except RuntimeError as error:
+            assert str(error) == "measured failure", error
+        assert redis.read().startswith("# Commandstats")
         assert redis.command("PING") == "PONG"
         print("PASS: the measurement counts only the command, its Lua calls included, and leaves no transaction open")
 

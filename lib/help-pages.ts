@@ -55,55 +55,24 @@ export function answerSummary(paragraphs: readonly string[]): string {
 }
 
 /**
- * The fewest characters of an answer page's description for search. Many
- * answers open with a bare "Yes." or "Yes, on every plan.", and as the page's
- * description that one line was shared by up to 19 pages and said nothing
- * about any of them (Search Console, December 2026: "Crawled, currently not
- * indexed"). A search result shows up to about SUMMARY_CHARS; filling most of
- * it also keeps apart two answers that open with the same sentence. A
- * description is shorter only in the two cases answerDescription names.
+ * What follows an answer's question in its page's description when the whole
+ * answer does not fit there. It claims nothing about the answer itself.
  */
-export const DESCRIPTION_MIN_CHARS = 120;
-
-/** What a cut never ends on before its ellipsis: spaces and any punctuation (Unicode P: ".", "-", "…", quotes, brackets...). */
-const CUT_TAIL = /[\s\p{P}]+$/u;
+export const DESCRIPTION_TAIL = "The answer, with any conditions and limits, in Marktmorgen's help center.";
 
 /**
- * An answer page's description: the answer's own words from its start, in
- * order, never more than SUMMARY_CHARS characters (code points). Nothing is
- * written that the answer does not say. The list under a section keeps
- * answerSummary, its first line.
- *
- * 1. The whole answer, when it fits.
- * 2. Else as many whole sentences as fit, when they reach DESCRIPTION_MIN_CHARS.
- * 3. Else a cut with an ellipsis, by one rule: take the first SUMMARY_CHARS - 1
- *    characters and drop the spaces and punctuation (CUT_TAIL) they end on.
- *    If cutting back further, to the last space, still leaves at least
- *    DESCRIPTION_MIN_CHARS with the ellipsis, the cut is there, at a word;
- *    otherwise it stays at the limit, inside the word or the unbroken run
- *    (such as an address) that crosses it.
- *
- * So a cut never ends on punctuation before the ellipsis, and a description
- * is shorter than DESCRIPTION_MIN_CHARS only when the whole answer is, or
- * when the first SUMMARY_CHARS - 1 characters end in a run of spaces and
- * punctuation that reaches back below it (then that run is dropped all the
- * same, and the description is the words before it).
+ * An answer page's description, for search results and share cards: the whole
+ * answer when it fits in SUMMARY_CHARS; else its question followed by
+ * DESCRIPTION_TAIL. Never a cut of a longer answer: a cut can keep a "Yes" or
+ * an "every" and drop the limit that follows it (a PDF over 50 MB is not
+ * stamped; a pixel waits for consent), so it would say more than the answer.
+ * Each question is its own, so no two pages share a description, as 19 pages
+ * once shared "Yes." (Search Console, December 2026: "Crawled, currently not
+ * indexed"). The list under a section keeps answerSummary, its first line.
  */
-export function answerDescription(paragraphs: readonly string[]): string {
+export function answerDescription(q: string, paragraphs: readonly string[]): string {
   const text = paragraphs.join(" ").replace(/\s+/g, " ").trim();
-  const length = (s: string) => [...s].length;
-  if (length(text) <= SUMMARY_CHARS) return text;
-  let taken = "";
-  for (const sentence of text.match(/.+?[.!?]+(?=\s|$)|.+$/g) ?? []) {
-    const next = taken ? `${taken} ${sentence.trim()}` : sentence.trim();
-    if (length(next) > SUMMARY_CHARS) break;
-    taken = next;
-  }
-  if (length(taken) >= DESCRIPTION_MIN_CHARS) return taken;
-  const atLimit = [...text].slice(0, SUMMARY_CHARS - 1).join("").replace(CUT_TAIL, "");
-  const space = atLimit.lastIndexOf(" ");
-  const atWord = space > 0 ? atLimit.slice(0, space).replace(CUT_TAIL, "") : "";
-  return `${length(atWord) >= DESCRIPTION_MIN_CHARS - 1 ? atWord : atLimit}…`;
+  return [...text].length <= SUMMARY_CHARS ? text : `${q.trim()} ${DESCRIPTION_TAIL}`;
 }
 
 /** The other answers of the same section, in its order, for "More in <section>". */

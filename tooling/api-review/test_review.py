@@ -7864,14 +7864,34 @@ def unstarted_as(result):
     except Exception as e: return type(e).__name__
     return "returned"
 check("run_record takes no message only with a result as unstarted_result gives it, stopped with no answer, reply, cut"
-      " or notice, and a point of check that is a RunCheck by its type, whose bounds are read once (#5804 A1 of GPT-6.1"
-      " Terra and A4 of Gemini 4 Neon)",
+      " or notice, and a point of check that is a RunCheck by its type, so one of another kind, whose bounds may read"
+      " otherwise each time, is refused (#5804 A1 of GPT-6.1 Terra, A4 and N3 of Gemini 4 Neon)",
       [unstarted_as(UNSTARTED_RESULT),
        unstarted_as({**UNSTARTED_RESULT, "ended": "natural", "why": None, "answer": "1. READY\n\nVEREDITO: READY"}),
        unstarted_as({**UNSTARTED_RESULT, "answer": "an answer"}), unstarted_as({**UNSTARTED_RESULT, "cuts": 1}),
        unstarted_as({**UNSTARTED_RESULT, "run": OtherCheck(1.0, 5, DEAR, None)}),
        unstarted_as({**UNSTARTED_RESULT, "run": Pretending(review.RunCheck, bounds=[], notice=None, capped=False)})],
       ["returned"] + ["messages start with the request sent"] * 3 + ["result is what run_turns returned"] * 2)
+check("run_record takes no message only with each field of the result of the type unstarted_result gives it, so a text"
+      " or a list that says it equals any other is refused (#5804 A1 of GPT-6.1 Terra)",
+      [unstarted_as({**UNSTARTED_RESULT, "answer": SaysUser("1. READY\n\nVEREDITO: READY")}),
+       unstarted_as({**UNSTARTED_RESULT, "ended": SaysUser("stopped")}),
+       unstarted_as({**UNSTARTED_RESULT, "asked": Listed()}), unstarted_as({**UNSTARTED_RESULT, "said": Listed()})],
+      ["messages start with the request sent"] * 4)
+class SubCheck(review.RunCheck):
+    """A RunCheck of another kind, with a run's own state."""
+def kept_with(run):
+    """boomed_kept, with run as its point of check."""
+    return dict(boomed_kept, run=run)
+sub_check = SubCheck(1.0, 5, DEAR, None)
+sub_check.__dict__.update(boomed_kept["run"].__dict__)
+check("error_result refuses a kept whose point of check is not a RunCheck by its type, as run_record refuses it, so"
+      " each result it gives is one run_record records (#5804 N4 of GPT-6.1 Terra)",
+      [made_refused(lambda: review.error_result(kept_with(sub_check), ERR)),
+       made_refused(lambda: review.error_result(kept_with(Pretending(review.RunCheck, notice=None)), ERR)),
+       type(review.run_record(review.error_result(boomed_kept, ERR), boomed[4], boomed_attempts, 5697, H40, B40, "m",
+                              False)) is dict],
+      ["kept is what run_turns left of a run that started"] * 2 + [True])
 listed = loop([said(calls=[READ_A]), said(FULL_DONE)])
 def listed_record(messages, attempts):
     """run_record of listed's run, with its messages and attempts as given, or what it raised."""
@@ -7899,8 +7919,8 @@ def record_field(kind, key):
     record = record_with(kind)
     return record[key] if type(record) is dict else record
 check("run_record records a run whose call recorded its attempts in a subclass of dict, as run_turns takes them, as it"
-      " records the same attempts in plain dicts, and with the cost the run's point of check counted, each attempt read"
-      " as RunCheck reads it (#5800 N2 and N4 of GPT-6.1 Terra)",
+      " records the same attempts in plain dicts, and, for attempts that read the same each time, with the cost the"
+      " run's point of check counted, each attempt read as RunCheck reads it (#5800 N2 and N4 of GPT-6.1 Terra)",
       [record_with(SubAttempt) == record_with(dict), record_field(dict, "attempts"),
        record_field(SplitAttempt, "cost_exact")
        == listed[5][0].check([SplitAttempt(a) for a in listed[5][1]], exactly=True),
@@ -7909,8 +7929,9 @@ check("run_record records a run whose call recorded its attempts in a subclass o
 class SplitNone(dict):
     """An attempt whose cost, read through its own item, is not known, though it keeps a known one."""
     def __getitem__(self, key): return None if key == "cost" else dict.__getitem__(self, key)
-check("run_record says a cost is known only when its point of check counted it as known, each cost read through its"
-      " own item, as RunCheck reads it (#5804 A3 of GPT-6.1 Terra and A5 of Gemini 4 Neon)",
+check("run_record says a cost is known only when its point of check counted it as known, for attempts that read the"
+      " same each time, each cost read through its own item, as RunCheck reads it (#5804 A3 of GPT-6.1 Terra and A5 of"
+      " Gemini 4 Neon; issue #5806 for attempts that read otherwise each time)",
       [record_field(SplitNone, "cost_known"), record_field(dict, "cost_known"), record_field(SplitAttempt, "cost_known"),
        record_field(SplitNone, "cost_exact")
        == listed[5][0].check([SplitNone(a) for a in listed[5][1]], exactly=True)],

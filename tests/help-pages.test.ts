@@ -36,6 +36,7 @@ import { HelpTopics } from "@/components/help-topics";
 import { filterTopics } from "@/lib/help-topics-rules";
 import { helpTopics } from "@/lib/help-pages";
 import { HELP_AREAS } from "@/lib/help-areas";
+import { PLANS_ON_SALE } from "@/lib/opening";
 import { find, mount, texts } from "./client-hooks";
 import { done, is, part } from "./check";
 
@@ -124,6 +125,16 @@ async function main(): Promise<void> {
     const meta = await answerMeta({ params: Promise.resolve({ section: first.section, answer: first.id }) });
     is("the page's description and its share card use it", [meta.description, (meta.openGraph as { description?: string }).description], [answerDescription(first.item.a), answerDescription(first.item.a)]);
     is("and not the bare first sentence", meta.description === "Yes.", false);
+    // Review of #5802 (Gemini 4 Neon, LEVE): the cut at a word must keep the minimum and never end on ".…".
+    const webhook = answerDescription(["Yes, you can subscribe to every store event from your own server with a signed webhook. https://your-server.example.com/webhooks/marktmorgen/order-completed-events and then some more words follow here."]);
+    is("a cut at a word keeps the minimum and never ends on a sentence stop", [[...webhook].length >= DESCRIPTION_MIN_CHARS, [...webhook].length <= SUMMARY_CHARS, /[.!?]…$/.test(webhook), webhook.startsWith("Yes, you can subscribe")], [true, true, false, true]);
+    const wide = answerDescription(["\u{1F600}".repeat(45) + " " + "x".repeat(200)]);
+    is("characters outside the basic plane are counted as characters, not UTF-16 units", [[...wide].length >= DESCRIPTION_MIN_CHARS, [...wide].length <= SUMMARY_CHARS], [true, true]);
+    // Review of #5802 (GPT-6.1 Terra, MÉDIO): with plans closed, no description or answer promises selling the same day.
+    const open = answers.find((a) => a.id === "is-it-open-or-is-this-a-waiting-list")!;
+    const openMeta = await answerMeta({ params: Promise.resolve({ section: open.section, answer: open.id }) });
+    const sameDay = [openMeta.description, (openMeta.openGraph as { description?: string }).description, open.item.a.join(" ")].map((t) => /selling the same day/i.test(String(t)));
+    is("with plans closed, the page, its description and its share card do not promise selling the same day", PLANS_ON_SALE ? true : sameDay.every((said) => !said), true);
   }
 
   part("Where to do it: the studio screen and the feature page");

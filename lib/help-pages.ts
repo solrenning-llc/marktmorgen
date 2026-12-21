@@ -40,10 +40,10 @@ export function helpPagePaths(): { section: string; answer?: string }[] {
 }
 
 /**
- * The start of an answer, as a line under its question in a list and as the
- * page's description: its first sentence when that fits, else its first words
- * up to SUMMARY_CHARS, cut at a word, with an ellipsis. Nothing is written
- * that the answer does not say.
+ * The start of an answer, as a line under its question in a section's list
+ * (the answer page's own description is answerDescription): its first
+ * sentence when that fits, else its first words up to SUMMARY_CHARS, cut at a
+ * word, with an ellipsis. Nothing is written that the answer does not say.
  */
 export function answerSummary(paragraphs: readonly string[]): string {
   const text = (paragraphs[0] ?? "").replace(/\s+/g, " ").trim();
@@ -84,9 +84,14 @@ export function answerDescription(paragraphs: readonly string[]): string {
     taken = next;
   }
   if (length(taken) >= DESCRIPTION_MIN_CHARS) return taken;
+  // Counted in characters (code points), as `length` counts. Cut back to the
+  // last word only when that still leaves DESCRIPTION_MIN_CHARS with the
+  // ellipsis and does not end on a sentence's own stop (no ".…").
   const cut = [...text].slice(0, SUMMARY_CHARS - 1).join("");
   const space = cut.lastIndexOf(" ");
-  return `${(space > SUMMARY_CHARS / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, "")}…`;
+  const atWord = space > 0 ? cut.slice(0, space).replace(/[\s,;:]+$/, "") : "";
+  const clipped = length(atWord) >= DESCRIPTION_MIN_CHARS - 1 && !/[.!?]$/.test(atWord) ? atWord : cut.replace(/[\s,;:]+$/, "");
+  return `${clipped}…`;
 }
 
 /** The other answers of the same section, in its order, for "More in <section>". */

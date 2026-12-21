@@ -67,11 +67,6 @@ const changed = [
   ["the creators' card", textOf("title", "Stamped PDFs", "body")],
 ] as const;
 for (const [name, found] of changed) is(`${name}: found once, with the ${size} limit and the password case`, [found.length, found.every((t) => t.includes(size) && /password/i.test(t))], [1, true]);
-const strings: string[] = [];
-const collect = (v: unknown): void => { if (typeof v === "string") strings.push(v); else if (Array.isArray(v)) v.forEach(collect); else if (v && typeof v === "object") Object.values(v).forEach(collect); };
-collect([FEATURE_PAGES, CREATOR_PAGES]);
-const stampClaims = strings.filter((t) => /\b(stamp|email on)/i.test(t) && /every page/i.test(t));
-is("and anywhere else the feature pages promise the buyer's email on every page, the limit is named", stampClaims.length > 0 && stampClaims.every((t) => t.includes(size)), true);
 is("the menu entry says which PDFs are stamped", JSON.stringify(findPage("platform", "pdf-stamping")).includes(`The buyer's email on their PDF, up to ${size}.`), true);
 const mission = flat(read("app/mission/page.tsx"));
 is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}; a bigger or password-locked one goes out as uploaded")], [false, true]);

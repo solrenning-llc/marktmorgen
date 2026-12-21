@@ -170,7 +170,7 @@ is("RA: how a test is run",
   [ra.includes("- numa cópia descartável, feita para cada execução e apagada depois;"),
    ra.includes("- como um usuário sem privilégios do contêiner, que não lê as pastas da sessão;"),
    ra.includes("- num espaço de rede vazio, sem acesso a nenhum site, à API nem ao proxy;"),
-   ra.includes("- sem nenhuma variável de ambiente da sessão: o processo começa só com um `PATH` fixo do sistema, `HOME` e `TMPDIR` apontados para a própria cópia e `LANG=C.UTF-8`, e o executor de `tests/` acrescenta, dentro dele, as variáveis sintéticas de `tests/test-config.mjs`, como no CI; um `scripts/test_*_redis.py` roda, como no job do CI, com `MARKTMORGEN_REDIS_INTEGRATION=1`, contra um Redis só dessa execução, que o programa inicia na porta 16379 do loopback do espaço de rede vazio e encerra com ela; com limite de tempo de 10 minutos, de memória (4 GiB), de processos (512), de tamanho de cada arquivo escrito (1 GiB) e do espaço da cópia (2 GiB), que inclui a saída do teste, da qual o revisor recebe o fim e, à parte, as linhas que indicam falha em toda a saída; e, ao fim da execução, ou quando um limite passa, todo processo que ela deixou, inclusive em segundo plano, é encerrado;"),
+   ra.includes("- sem nenhuma variável de ambiente da sessão: o processo começa só com um `PATH` fixo do sistema, `HOME` e `TMPDIR` apontados para a própria cópia e `LANG=C.UTF-8`, e o executor de `tests/` acrescenta, dentro dele, as variáveis sintéticas de `tests/test-config.mjs`, como no CI; um `scripts/test_*_redis.py` roda, como no job do CI, com `MARKTMORGEN_REDIS_INTEGRATION=1`, contra um Redis só dessa execução, da versão 7.4, a do job do CI, que o programa inicia na porta 16379 do loopback do espaço de rede vazio e encerra com ela, e que recusa o teste se o Redis for de outra versão; com limite de tempo de 10 minutos, de memória (4 GiB), de processos (512), de tamanho de cada arquivo escrito (1 GiB) e do espaço da cópia (2 GiB), que inclui a saída do teste, da qual o revisor recebe o fim e, à parte, as linhas que indicam falha em toda a saída; e, ao fim da execução, ou quando um limite passa, todo processo que ela deixou, inclusive em segundo plano, é encerrado;"),
    ra.includes("- com o comando escolhido pelo programa pelo nome do arquivo, nunca escrito pelo modelo:"),
    ra.includes("um `.py`, com `python3`, como o CI roda os `scripts/test_*.py`"), ra.includes("python3 -I`.")], [true, true, true, true, true, true, false]);
 is("RA: a run that writes or copies any file in head/ is a probe, RED copies only the PR's test files and needs the assertion of the defect, and an unrun test with a defect is CHANGES that does not count",
@@ -256,7 +256,9 @@ is("RA: the record lists every test run, and the tests are not an independent ch
    ra.includes("em comentários de anexo publicados logo depois do registro, o conteúdo inteiro de cada arquivo escrito pelo revisor e a saída que ele recebeu de cada execução")], [true, true, false, true, true, true]);
 is("the state says what was measured with tests, and that it is one PR",
   [ra.includes("A revisão com testes de (e) foi medida em 05/12/2026 numa mudança da ferramenta do correio"), ra.includes("É uma medição de um PR, não uma estatística"),
-   ra.includes("Os textos medidos com testes são os de (e)"), ra.includes("sem nova medição: o `.py` roda com `python3`, e não mais com `python3 -I`")], [true, true, true, true]);
+   ra.includes("Os textos medidos com testes são os de (e)"), ra.includes("sem nova medição: o `.py` roda com `python3`, e não mais com `python3 -I`"),
+   ra.includes("Depois, também sem nova medição, o programa passou a dar a um `scripts/test_*_redis.py` um Redis só da execução")],
+  [true, true, true, true, true]);
 part("RA (f): the review with tests in money, tax, billing, security and erasure PRs");
 is("RA (f): quotes the owner's yes to the rule itself, not only to the measurement's cost",
   /"O senhor autoriza a regra RA \(f\), que faz a revisão com testes do Terra e do Gemini contar também nos PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados, sem os de custo\?", a resposta "sim"/.test(ra), true);
@@ -287,8 +289,9 @@ is("RA (f), cost PRs: the whole diff decides, a correction's included, in the ru
   [true, true, true, true, true, true, true]);
 is("RA (f): workflows, the CI-deciding PRs, large PRs, Redis scripts and the focal review stay, and cost PRs no longer do",
   [!ra.includes("- **Continuam:** os PRs de custo"), ra.includes("o SIM do dono nos PRs de workflow; o item 4 de \"Revisão só em leitura: os testes\"; os itens 3 e 4 da RV (b)"),
-   ra.includes("o PR que mexe num script do Redis lido por `scripts/test_*_redis.py`, porque `run_test` não sobe um Redis real; e a revisão focal, que não foi medida."),
-   ra.includes("Continuam como na DC: os PRs de dinheiro, imposto, cobrança, custo, segurança e apagamento de dados, salvo como diz (f);")], [true, true, true, true]);
+   ra.includes("o PR que mexe num script do Redis lido por `scripts/test_*_redis.py`, porque o Redis só da execução que `run_test` dá a esse teste, de (e), não foi medido numa revisão; e a revisão focal, que não foi medida."),
+   !ra.includes("`run_test` não sobe um Redis real"),
+   ra.includes("Continuam como na DC: os PRs de dinheiro, imposto, cobrança, custo, segurança e apagamento de dados, salvo como diz (f);")], [true, true, true, true, true]);
 is("RA (f): what was measured, with what was missed, that it is a floor, and what was not measured",
   [ra.includes("os dois juntos, com a revisão sem testes do Terra onde houve recusa, acharam os 7, e nenhum deu READY num PR com defeito"),
    ra.includes("o GPT-6.1 Terra teve 4 achados falsos em 2 PRs"),

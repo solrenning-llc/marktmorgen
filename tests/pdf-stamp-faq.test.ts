@@ -47,9 +47,16 @@ const all = [...now, ...later].map((x) => x.a).join(" ");
 is("no number of copies or sales, no percent, no result promised", /\b\d+\s+(copies|sales|buyers|creators)|\d+%|guarantee|proven|results?\b/i.test(all), false);
 
 part("On the PDF stamping page");
-const faq = (findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "faq") as { title: string; items: { q: string }[] } | undefined;
+const faq = (findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "faq") as { title: string; items: { q: string; a: string }[] } | undefined;
 is("first in the page's own Questions block", faq?.items.slice(0, 4).map((x) => x.q), now.map((x) => x.q));
 is("no question asked twice", new Set(faq?.items.map((x) => x.q)).size, faq?.items.length);
+// Issue #5855: the answers the page shows, not only its questions, are the ones checked above.
+const shown = stampBeginnerQuestions();
+is("the page shows each answer as written", faq?.items.slice(0, 4).map((x) => x.a), shown.map((x) => x.a));
+for (const q of ["What is PDF stamping here?", "How do I switch on PDF stamping?"]) {
+  const a = faq?.items.find((x) => x.q === q)?.a ?? "";
+  is(`the page's answer to "${q}" names the ${readableSize(MAX_STAMP_BYTES)} limit and the password case`, [a.includes(readableSize(MAX_STAMP_BYTES)), /password/i.test(a)], [true, true]);
+}
 
 part("No promise of every page without its limit (issue #5807)");
 // The card, the question on the delivery page, the menu and the creators' card each said every page of the PDF
@@ -68,6 +75,13 @@ const changed = [
 ] as const;
 for (const [name, found] of changed) is(`${name}: found once, with the ${size} limit and the password case`, [found.length, found.every((t) => t.includes(size) && /password/i.test(t))], [1, true]);
 is("the menu entry says which PDFs are stamped", JSON.stringify(findPage("platform", "pdf-stamping")).includes(`The buyer's email on their PDF, up to ${size}.`), true);
+// Issue #5848: the page's introduction promised each page of the PDF, with no limit.
+const intro = String(findPage("platform", "pdf-stamping")?.intro ?? "");
+is("the PDF stamping page's introduction: a paid PDF, the limit and the password case", [intro.includes(`a paid PDF up to ${size}`), /password/i.test(intro), /each page of the PDF a buyer downloads/.test(intro)], [true, true, false]);
+// Issue #5850: the designers' page said stamping works on PDFs only; EPUBs are stamped too (lib/epub-stamp.ts).
+const designers = (CREATOR_PAGES.find((p) => p.slug === "designers")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined;
+const stampLimit = designers?.items.filter((t) => /^Stamping works on/.test(t)) ?? [];
+is("the designers' page names PDFs and EPUBs as what is stamped", [stampLimit.length, stampLimit.every((t) => t.includes("PDFs and EPUBs"))], [1, true]);
 const mission = flat(read("app/mission/page.tsx"));
 is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();

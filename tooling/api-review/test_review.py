@@ -1619,7 +1619,7 @@ SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, 
 # limit the child inherits, which it keeps: #5720 A1 of GPT-6.1 Terra), so a reading that runs away is ended there, by
 # SIGXCPU (or by SIGKILL, when its hard limit is reached with its soft one), whatever the load. No child of these checks has a wall-clock bound of its own, which a child kept off the CPU
 # long enough would pass with no defect (#5718 A2, A3 and N4 of GPT-6.1 Terra; #5719); a child that hangs without using
-# the CPU is left to the time limit of the whole file, which tests/api-review-tool.test.ts runs in 540 seconds at most,
+# the CPU is left to the time limit of the whole file, which tests/api-review-tool.test.ts runs in 580 seconds at most,
 # and which a runner that kept the whole file off the CPU that long would still pass (#5720 A2 of GPT-6.1 Terra). With
 # "limit", the child says the CPU limit it set and ends. With "waits" after the folder, the
 # reading is a half-second sleep, which takes no CPU; with "spins", it spins under a CPU bound of 1 second, and ends by
@@ -8267,6 +8267,33 @@ check("a run the API stops after its first call (a status that is not tried agai
        [r[:16] for r in bad_record.get("not_counted", [])], [s["text"] for s in bad_record.get("said", [])],
        len(bad_comments), any("Lendo o arquivo." in c for c in bad_comments), cli_bad_left),
       (None, 2, "stopped", "parada: Refused:", ["parada: Refused:", "fora do formato ", "1 tentativa não ", "1 tentativa não "], ["Lendo o arquivo."], 2, True, []))
+real_tools, real_remove_named = review.Tools, review.remove_named
+tools_folder = []   # whether the copies' folder existed as the tools were made, read inside the call (#5825 A3)
+def tools_fail(root):
+    tools_folder.append(os.path.lexists(root))
+    raise RuntimeError("the tools could not be made")
+def tools_stopped(root):
+    tools_folder.append(os.path.lexists(root))
+    raise KeyboardInterrupt
+def remove_fails(*args, **kwargs):
+    raise PermissionError("the copies could not be removed")
+review.Tools = tools_fail
+# a reply is served, so a request sent before the error would be caught (#5825 A2 of GPT-6.1 Terra)
+try: tools_out, tools_bodies, tools_left = cli_run([cli_reply(FULL_DONE)], state=(tools_state := {}))
+finally: review.Tools = real_tools
+# an interruption making the tools, with every removal of the copies failing: for a folder made before the tools, its
+# removal would be tried and would fail, and that error would take the interruption's place (#5825 A1, A3 and A4 of
+# GPT-6.1 Terra)
+review.Tools, review.remove_named = tools_stopped, remove_fails
+try: stopped_out, stopped_bodies, stopped_left = cli_run([cli_reply(FULL_DONE)], state=(stopped_state := {}))
+finally: review.Tools, review.remove_named = real_tools, real_remove_named
+check("review_full makes the reviewer's tools before the copies' folder and before it marks the run begun: an error"
+      " making them is raised as it is, with no run recorded for it, nothing sent to the API and no folder made; an"
+      " interruption making them is raised as it is, even when the copies' removal would fail (#5816, of GPT-6.1 Terra;"
+      " #5825 A1, A2 and A3 of GPT-6.1 Terra)",
+      (type(tools_out).__name__, str(tools_out), "begun" in tools_state, sorted(tools_state), len(tools_bodies),
+       tools_left, type(stopped_out).__name__, sorted(stopped_state), len(stopped_bodies), stopped_left, tools_folder),
+      ("RuntimeError", "the tools could not be made", False, [], 0, [], "KeyboardInterrupt", [], 0, [], [False, False]))
 real_call_model = review.call_model
 def fails_second(next_body, attempts, price, **kw):
     """call_model, but the second call raises an error that run_turns does not handle."""

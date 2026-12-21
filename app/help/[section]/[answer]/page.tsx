@@ -1,3 +1,4 @@
+import { SITE_OG_IMAGE } from "@/lib/site-og";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -35,7 +36,8 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
     title: `${found.q} — Marktmorgen Help`,
     description: answerDescription(found.q, found.a, found.section.title),
     alternates: { canonical: path },
-    openGraph: { type: "article", url: path, siteName: "Marktmorgen", title: found.q, description: answerDescription(found.q, found.a, found.section.title) },
+    // A page's openGraph replaces the layout's whole object, so the site picture and locale are named again here (issue #5809).
+    openGraph: { type: "article", url: path, siteName: "Marktmorgen", locale: "en_US", images: [SITE_OG_IMAGE], title: found.q, description: answerDescription(found.q, found.a, found.section.title) },
   };
 }
 

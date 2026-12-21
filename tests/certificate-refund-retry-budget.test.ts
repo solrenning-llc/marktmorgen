@@ -62,8 +62,11 @@ const startFrom = (at: number): number => {
     if (new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate() === 31) return start;
   }
 };
-const startOf = startFrom(realNow());
-let shift = startOf - realNow();
+// One reading of the real clock, so a run that crosses midnight UTC at the end of a month still checks the start
+// it took (#5827 A2 and A3).
+const ranAt = realNow();
+const startOf = startFrom(ranAt);
+let shift = startOf - ranAt;
 Date.now = () => realNow() + shift;
 const dayOf = () => Math.floor((Date.now() - startOf) / DAY_MS);
 
@@ -181,7 +184,7 @@ async function main(): Promise<void> {
   is("each start is at most two months ahead", starts.every(([at, start]) => start - at < 63 * DAY_MS), true);
   const january = new Date(starts[0][1]).toISOString();
   is("a run on 15 January starts on 1 March, past February", january, "2027-03-01T06:00:00.000Z");
-  is("this run starts so too", startOf === startFrom(realNow()) && daysIn(startOf) === 31, true);
+  is("this run starts so too", startOf === startFrom(ranAt) && daysIn(startOf) === 31, true);
 
   part("The month's checks keep a part for rows tried again, inside the same total");
   is("the part for rows tried again is a named, exported figure for each plan", tiers.every((tier) => Number.isSafeInteger(retries?.[tier]) && (retries?.[tier] ?? 0) > 0), true);

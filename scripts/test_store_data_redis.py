@@ -66,7 +66,7 @@ def main():
         of the two enters the difference and is taken off; an INFO the command itself runs stays counted (#5833 A1 of
         GPT-6.1 Terra and A4 of Gemini 4 Neon). A transaction left open by an error is discarded, so the connection
         is never left inside MULTI (#5833 A3 of Gemini 4 Neon). between, if given, runs after the first count is
-        queued, as another client would (#5833 A2 of GPT-6.1 Terra and Gemini 4 Neon).
+        queued, as another client would (#5833 A2 of GPT-6.1 Terra and A5 of Gemini 4 Neon).
         """
         started = False
         try:

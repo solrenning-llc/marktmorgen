@@ -5462,7 +5462,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                 try: remove_left(state)
                 except BaseException as e:
                     tell(copy, e)
-                    if not isinstance(e, Exception): raise
+                    # by the type, not isinstance, as main does with what ended the run (#5812 N1 of Gemini 4 Neon)
+                    if not issubclass(type(e), Exception): raise
         finally: name_maybe(ended)
     def noted(ended, note):
         # added to the notes of what is raised in its place (__notes__, which Python prints from 3.11 on and which

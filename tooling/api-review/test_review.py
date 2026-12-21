@@ -8420,24 +8420,39 @@ def released_then_interrupted(state):
     """release_copy, but a disguised interruption once it took the copies' folder out of state."""
     real_release_copy(state)
     raise Disguised()
-real_release_copy = review.release_copy
+real_release_copy, real_remove_left = review.release_copy, review.remove_left
+def left_then_interrupted(state):
+    """remove_left, with the copy's own removal (its stand-in here fails), but a disguised interruption once it took
+    the copies' folder out of state."""
+    kept_remove_named(state["copy"], state["copy_id"])
+    real_release_copy(state)
+    raise Disguised()
 unstarted_main = []
-for ending, release in ((KeyboardInterrupt(), real_release_copy), (RuntimeError("no point of check"), real_release_copy),
-                        (Disguised(), real_release_copy), (RuntimeError("no point of check"), released_then_interrupted)):
+for ending, release, remove, left_by in (
+        (KeyboardInterrupt(), real_release_copy, kept_remove_named, real_remove_left),
+        (RuntimeError("no point of check"), real_release_copy, kept_remove_named, real_remove_left),
+        (Disguised(), real_release_copy, kept_remove_named, real_remove_left),
+        (RuntimeError("no point of check"), released_then_interrupted, kept_remove_named, real_remove_left),
+        (RuntimeError("no point of check"), real_release_copy, removed_then_fails, left_then_interrupted)):
     review.run_turns, review.release_copy = run_turns_ended(ending, False), release
+    review.remove_named, review.remove_left = remove, left_by
     try: code = cli_main([])
-    finally: review.run_turns, review.release_copy = real_run_turns, real_release_copy
+    finally:
+        review.run_turns, review.release_copy = real_run_turns, real_release_copy
+        review.remove_named, review.remove_left = kept_remove_named, real_remove_left
     got = run_of(cli_main.out) or {}
     unstarted_main.append((code, got.get("record", {}).get("attempts"), got.get("record", {}).get("not_counted"),
                            len(got.get("comments", [])), sorted(os.listdir(cli_main.work))))
 check("main writes the run run_turns left before its point of check, with no call sent, to stdout, removes the copies"
       " and raises the interruption again, or returns 1 after an error, as for any run that does not count (#5733);"
-      " an interruption that says it is an Exception, as what ended the run or as what the copy's removal left, is"
-      " raised again too, never taken for an error (#5812 A1 of GPT-6.1 Terra)",
+      " an interruption that says it is an Exception, as what ended the run, as what the copy's removal left or as"
+      " what main's removal of that copy raised, is raised again too, never taken for an error (#5812 A1 of GPT-6.1"
+      " Terra, N1 of Gemini 4 Neon)",
       unstarted_main,
       [("KeyboardInterrupt", 0, [UNSTARTED + "KeyboardInterrupt: ", "fora do formato (bad)"], 1, []),
        (1, 0, [UNSTARTED + "RuntimeError: no point of check", "fora do formato (bad)"], 1, []),
        ("Disguised", 0, [UNSTARTED + "Disguised: ", "fora do formato (bad)"], 1, []),
+       ("Disguised", 0, [UNSTARTED + "RuntimeError: no point of check", "fora do formato (bad)"], 1, []),
        ("Disguised", 0, [UNSTARTED + "RuntimeError: no point of check", "fora do formato (bad)"], 1, [])])
 real_call_model = review.call_model
 def interrupted(*args, **kwargs): raise KeyboardInterrupt()

@@ -13,7 +13,8 @@
  * check of the links of a copy a test runs in (links_step) and the commands of a test run, chosen by the file's name,
  * with their launcher (test_steps); and the limit notices, read from their file (limit_notice); and one review's turns, from its request to its answer, with
  * the read tools, the limit notice and the answer asked for again (run_turns); and the fields of a run's record, read
- * from what run_turns gave and left (run_record), with the run's comments for the PR (record_comments); one complete
+ * from what run_turns gave and left (run_record), also of a run that run_turns left before it made its point of
+ * check (unstarted_result), with the run's comments for the PR (record_comments); one complete
  * review, from the commits to its record and comments (review_full); and the command line, which writes them to
  * stdout as one JSON text (main and run_json). The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
@@ -42,6 +43,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_review.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
-is("and runs at least 861 checks", Number(total ?? 0) >= 861, true);
+is("and runs at least 875 checks", Number(total ?? 0) >= 875, true);
 
 done();

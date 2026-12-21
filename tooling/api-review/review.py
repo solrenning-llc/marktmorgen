@@ -4146,6 +4146,11 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     asked for again, which would only be stopped the same way: it stops the run, its tool calls not answered (#5716 A2
     of GPT-6.1 Terra). Any other error leaves run_turns as it was raised, and the caller
     that gave kept has the RunCheck there."""
+    # plain types only, refused before any call: run_record reads a run's lists and request as they are stored, so a
+    # subclass (which may keep its items elsewhere, or answer otherwise each time it is read) would make a run whose
+    # calls its record cannot show (#5800 A1 and A2 of GPT-6.1 Terra)
+    need(type(first) is str, "first is the request, a text")
+    need(type(messages) is list and type(attempts) is list, "messages and attempts are lists")
     need(not messages and not attempts, "a run starts with no messages and no attempts")
     need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
     if conference: need(isinstance(first_line, str) and first_line != "", "a conference needs the first line it asks for")
@@ -4287,10 +4292,13 @@ def error_result(kept, error):
     carries it was recorded (#5732 LEVE of GPT-6.1 Terra), and run_record reads it from the result. A kept with no RunCheck, no replies or no kinds is of a
     run that never started, which sent nothing, and one whose replies or kinds are not what run_turns leaves (more than
     one reply with no kind, a kind not in REPLY_KINDS, a reply after the one that ends or stops the run) is not of a run:
-    both refused (#5729 N2 of Gemini 4 Neon). messages and the attempts may be of a subclass of list, as run_turns
-    takes them; replies and kinds are as run_turns makes them."""
-    need(type(kept) is dict and isinstance(kept.get("run"), RunCheck) and type(kept.get("replies")) is list
-         and type(kept.get("kinds")) is list and isinstance(kept.get("messages"), list) and type(kept.get("noticed")) is dict,
+    both refused (#5729 N2 of Gemini 4 Neon). messages is checked to be a list by its type, as run_turns takes it, of
+    which only the identity of each item is read (#5804 A2 of GPT-6.1 Terra); replies and kinds are as run_turns makes
+    them. Its RunCheck is checked by its type, as run_record checks it, so a result this gives is one run_record can
+    record (#5804 N4 of GPT-6.1 Terra)."""
+    need(type(kept) is dict and type(kept.get("run")) is RunCheck and type(kept.get("replies")) is list
+         and type(kept.get("kinds")) is list and type(kept.get("messages")) is list
+         and type(kept.get("noticed")) is dict,
          "kept is what run_turns left of a run that started")
     replies, kinds = kept["replies"], kept["kinds"]
     need(len(kinds) <= len(replies) <= len(kinds) + 1 and all(k in REPLY_KINDS for k in kinds)
@@ -4311,14 +4319,38 @@ def error_result(kept, error):
             "nudges": nudges, "asked": asked, "said": said, "cuts": cuts, "notice": run.notice if sent else None, "run": run}
 
 
+def unstarted_result(begun, error):
+    """The result of a run that run_turns left with an error (error, what it raised) before it made its point of
+    check, so before any call was sent, as run_record reads it, so that run can get its record too, as RA (c) asks of
+    every run (#5733, A4 of GPT-6.1 Terra in #5732; review_full and main take it into use in a later change): ended as
+    stopped, why the error, with no answer, no reply and no notice, and, as its point of check, begun, a RunCheck with
+    the run's caps and prices at which no call was given, so its record says no request was given to a call, no
+    attempt and a cost of zero, known."""
+    # by their type, not isinstance, so an object that only says it is one, or a RunCheck of another kind, is refused
+    # (#5800 A4 of Gemini 4 Neon)
+    need(type(begun) is RunCheck and not begun.bounds and begun.notice is None and not begun.capped,
+         "begun is a point of check at which no call was given")
+    need(issubclass(type(error), BaseException), "error is what run_turns raised")
+    return {"answer": "", "ended": "stopped", "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": None,
+            "why": safe_text("the run ended with an error before its first call, so nothing was sent: "
+                             + told(error, 500)),
+            "run": begun}
+
+
 with open(__file__, "rb") as _program:   # this file as it was when the module was loaded, for the record (RA (c))
     PROGRAM_SHA256 = hashlib.sha256(_program.read()).hexdigest()
 
 
 def run_record(result, messages, attempts, pr, head, base, model, conference):
     """The record of one run (RA (c)), as a dict, read from what run_turns gave and left: its result, the conversation
-    (messages, whose first message is the request sent) and the attempts (attempts), with the PR (pr), the head and the
-    base reviewed (full IDs) and the model asked for (model). It holds the PR, head, base and model; the models and the
+    (messages, whose first message is the request sent, empty only for a run that gave no call, as unstarted_result's;
+    #5733) and the attempts (attempts), with the PR (pr), the head and the base reviewed (full IDs) and the model asked
+    for (model); messages and attempts are lists, as run_turns takes them, and a subclass is refused before it is read
+    (#5799 A2 and A5 to A10; #5800 A1 of GPT-6.1 Terra), and each attempt is a dict or a subclass of dict, as the call
+    records it, read through its own item, as RunCheck reads it (#5800 N2 and N4 of GPT-6.1 Terra): an attempt that
+    reads the same each time is recorded with the cost the run's point of check counted; one that reads otherwise each
+    time may not be, since the record reads it after the run (issue #5806). It holds the PR, head, base and model;
+    the models and the
     providers that served the attempts, each once, in the order they first served (served, providers), with whether a
     reply named more providers than the two its attempt keeps (providers_past, meta) and whether one kept is cut
     (providers_cut, meta); the SHA-256 of
@@ -4350,7 +4382,9 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     so its calls were not run, #5713 A1, or the cost cap stopped the next call, #5729 achado 2 of GPT-6.1 Terra), stopped, out of form, or, in a complete
     review, the verdict CONFERIR. An empty list means none of these: whether a CHANGES left something the diff touches
     unchecked, or a conference left its Part B unfinished, is read in the reviewer's text, not here."""
-    need(type(result) is dict and isinstance(result.get("run"), RunCheck) and RESULT_KEYS <= set(result)
+    # the point of check by its type, so a RunCheck of another kind, whose bounds may read otherwise each time, is
+    # refused (#5804 A4 of Gemini 4 Neon)
+    need(type(result) is dict and type(result.get("run")) is RunCheck and RESULT_KEYS <= set(result)
          and isinstance(result["answer"], str) and isinstance(result["asked"], list) and isinstance(result["said"], list)
          and all(isinstance(t, str) for t in result["asked"] + result["said"])
          and type(result["cuts"]) is int and result["cuts"] >= 0 and type(result["nudges"]) is int and result["nudges"] >= 0
@@ -4360,10 +4394,30 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
          "result is what run_turns returned")   # #5729 achado 3 of Gemini 4 Neon
     need_ids(head, base, pr=pr)
     need(isinstance(model, str) and model, "model is the model asked for")
-    need(isinstance(messages, list) and messages and isinstance(messages[0], dict) and messages[0].get("role") == "user"
-         and isinstance(messages[0].get("content"), str), "messages start with the request sent")
-    need(isinstance(attempts, list) and all(isinstance(a, dict) and "cost" in a for a in attempts),   # subclasses too (#5729 N2)
-         "attempts are as call_model records them")
+    # lists, as run_turns takes them, by their type, so a subclass or an object that only says it is a list is refused
+    # before it is read, never read through its own methods (#5799 A2 and A5 to A10; #5800 A1 of GPT-6.1 Terra); and
+    # the request message as run_turns makes it, read once
+    need(type(messages) is list, "messages start with the request sent")
+    need(type(attempts) is list, "attempts are as call_model records them")
+    first = messages[0] if messages and type(messages[0]) is dict else {}
+    role, request = first.get("role"), first.get("content")
+    # no message only for a run that gave no call, as unstarted_result's (#5733), with its result as unstarted_result
+    # gives it: stopped, with no answer, reply, cut or notice, each of its type, so a text that says it equals any
+    # other is refused (#5804 A1 of GPT-6.1 Terra), and its why a text by its type, so one that only says it is a text
+    # never writes the record through its own methods (#5804 A10, N6 of Gemini 4 Neon)
+    unstarted = {"answer": "", "ended": "stopped", "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": None}
+    shaped = type(result["why"]) is str and all(type(result[k]) is type(v) and result[k] == v
+                                                for k, v in unstarted.items())
+    # and its point of check one at which no call was given, as unstarted_result takes it: no bound, no notice, not
+    # capped (#5810 A1 of Gemini 4 Neon)
+    begun = result["run"]
+    need(not messages and not attempts and not begun.bounds and begun.notice is None and not begun.capped and shaped
+         or type(role) is str and role == "user" and type(request) is str, "messages start with the request sent")
+    # each attempt a dict or a subclass of dict, as run_turns takes what its call records (#5729 N2; #5800 N2 of
+    # GPT-6.1 Terra), read as RunCheck reads it, through its own item, so the record says the cost the run's point of
+    # check counted when the attempt reads the same each time (#5800 N4 of GPT-6.1 Terra; issue #5806); an object that
+    # only says it is a dict is refused
+    need(all(issubclass(type(a), dict) and "cost" in a for a in attempts), "attempts are as call_model records them")
     need(type(conference) is bool, "conference is True or False")
     run, answer = result["run"], result["answer"]
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -4404,11 +4458,12 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
             "providers_cut": any(a.get("providers_cut") for a in attempts),
             # a request was given to a call only when a call has its attempt (#5729 achado 3 of GPT-6.1 Terra); an answer that
             # is blank is no answer, as everywhere else (#5729 achado 2 of Gemini 4 Neon)
-            "request_sha256": sha(messages[0]["content"]) if attempts else None, "program_sha256": PROGRAM_SHA256,
+            "request_sha256": sha(request) if attempts else None, "program_sha256": PROGRAM_SHA256,
             "answer_sha256": sha(answer) if answer.strip() else None,
             "no_answer": None if answer.strip() else ("parada: " + result["why"] if result["ended"] == "stopped" else "a resposta veio vazia"),
             "gens": [a["gen"] for a in attempts if a.get("gen")], "attempts": len(attempts),
-            "cost": at_least(spending), "cost_exact": spending, "cost_known": all(a.get("cost") is not None for a in done),
+            # each cost through its own item, as RunCheck reads it (#5804 A3 of GPT-6.1 Terra, A5 of Gemini 4 Neon)
+            "cost": at_least(spending), "cost_exact": spending, "cost_known": all(a["cost"] is not None for a in done),
             "past_cap": not fits(spending, said_exactly(run.budget)),
             # whether the known costs alone pass the cap: only then did the run surely pass it, since an unknown cost is
             # counted at a bound it may not have spent, and with no known maximum at one it may pass (#5784 A2 of GPT-6.1

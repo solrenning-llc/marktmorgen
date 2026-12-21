@@ -145,6 +145,9 @@ async function main(): Promise<void> {
     const openMeta = await answerMeta({ params: Promise.resolve({ section: open.section, answer: open.id }) });
     const sameDay = [openMeta.description, (openMeta.openGraph as { description?: string }).description, open.item.a.join(" ")].map((t) => /selling the same day/i.test(String(t)));
     is("with plans closed, the page, its description and its share card do not promise selling the same day", PLANS_ON_SALE ? true : sameDay.every((said) => !said), true);
+    // Review of #5808 (GPT-6.1 Terra, LEVE): canSell needs an active plan, not PLANS_ON_SALE, so "it does not sell" is only true of a new store.
+    const closedWords = open.item.a[0];
+    is("with plans closed, the answer says a new store cannot sell yet, and that a store with an active plan keeps it", PLANS_ON_SALE ? true : [/a new store cannot sell yet/.test(closedWords), /only with an active plan/.test(closedWords), /already has one keeps it/.test(closedWords), /\bit does not sell yet\b/.test(closedWords)].join(), PLANS_ON_SALE ? true : "true,true,true,false");
   }
 
   part("Where to do it: the studio screen and the feature page");

@@ -186,7 +186,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         a: [
           PLANS_ON_SALE
             ? "Open. You can take an address and be selling the same day."
-            : "It is not a waiting list, but it does not sell yet. You can open a store and set it up today; its paid plans are not on sale yet, so it cannot take payments until they are.",
+            : "It is not a waiting list, but a new store cannot sell yet. You can open a store and set it up today; paid plans are not on sale yet, and a store takes payments only with an active plan. A store that already has one keeps it.",
           "It is also young, and the mission page lists what is built and what is not, in two columns, so you can see what you are signing up to before you do. That page is updated the day something new actually works, not the day it is planned.",
         ],
       },

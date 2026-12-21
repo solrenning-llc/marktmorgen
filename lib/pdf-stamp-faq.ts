@@ -24,17 +24,17 @@ export function stampBeginnerQuestions(onSale = PLANS_ON_SALE, trialDays = TRIAL
   return [
     {
       q: "What is PDF stamping here?",
-      a: `When it is on, each page of a PDF up to ${readableSize(MAX_STAMP_BYTES)}, not locked with a password, that a buyer downloads after paying carries one small line along the bottom with their email, the date of the order and the order, for personal use, so a copy that turns up somewhere else says whose it was.`,
+      a: `When it is on, each page of a PDF up to ${readableSize(MAX_STAMP_BYTES)}, not locked with a password or damaged, that a buyer downloads after paying carries one small line along the bottom with their email, the date of the order and the order, for personal use, so a copy that turns up somewhere else says whose it was.`,
     },
     {
       q: "How do I switch on PDF stamping?",
-      a: `In your studio, on a product that hands over a PDF, itself or in a price option, check “${STAMP_WORDS.box}”. The box shows once the product has a PDF${waits ? ", and a PDF can be uploaded once a paid plan starts" : ""}. PDFs up to ${readableSize(MAX_STAMP_BYTES)} are stamped; a bigger one, or one locked with a password or damaged, is handed over as you uploaded it, and your studio tells you. A free download is handed over as you uploaded it.`,
+      a: `In your studio, on a product that hands over a PDF or an EPUB, itself or in a price option, check “${STAMP_WORDS.box}”. The box shows once the product has a PDF or an EPUB${waits ? ", and a file can be uploaded once a paid plan starts" : ""}. PDFs and EPUBs up to ${readableSize(MAX_STAMP_BYTES)} are stamped. A bigger file is handed over as you uploaded it, and so can be a file the line cannot go into without breaking it, such as a PDF locked with a password, an EPUB with a digital signature or under DRM, or a damaged file; your studio tells you when that happens. A free download is handed over as you uploaded it.`,
     },
     {
       q: "Can I try PDF stamping before paying?",
       a: waits
-        ? `Not before a plan is paid: stamping works only on a PDF uploaded to the product, and a PDF can be uploaded once a paid plan starts.${onSale ? "" : " Paid plans are not on sale yet."}`
-        : `${tryBeforePaying("A product", "a product", onSale, trialDays)} Stamping itself works only on a PDF uploaded to the product.`,
+        ? `Not before a plan is paid: stamping works only on a PDF or an EPUB uploaded to the product, and a file can be uploaded once a paid plan starts.${onSale ? "" : " Paid plans are not on sale yet."}`
+        : `${tryBeforePaying("A product", "a product", onSale, trialDays)} Stamping itself works only on a PDF or an EPUB uploaded to the product.`,
     },
     {
       q: "Does stamping stop people sharing?",

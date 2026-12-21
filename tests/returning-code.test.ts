@@ -53,6 +53,8 @@ type Sessions = "documented" | "more" | "garbled";
 let sessionsAnswer: Sessions = "documented";
 let refusal: "none" | "coupon" | "consent" = "none";
 const opened: URLSearchParams[] = [];
+// When set, a checkout the stand-in is asked to open waits here, after telling `atStripe` it arrived (the race test).
+let holdCheckout: { atStripe: () => void; go: Promise<void> } | null = null;
 const mails: string[] = [];
 let reads = 0;
 
@@ -78,6 +80,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const body = new URLSearchParams(String(init?.body));
     if (refusal === "coupon" && body.has("discounts[0][coupon]")) return answer({ error: { type: "invalid_request_error", message: `Coupon ${body.get("discounts[0][coupon]")} has reached its max redemptions.` } }, 400);
     if (refusal === "consent") return answer({ error: { type: "invalid_request_error", message: "You cannot collect consent to promotional emails on this account." } }, 400);
+    const hold = holdCheckout;
+    if (hold) {
+      holdCheckout = null;
+      hold.atStripe();
+      await hold.go;
+    }
     opened.push(body);
     return answer({ id: `cs_test_${"r".repeat(24)}`, url: "https://checkout.stripe.com/c/pay/test" });
   }
@@ -259,9 +267,24 @@ async function main(): Promise<void> {
   // Review 6803880536 and Claude 1's review 6799154613 (LOW then MEDIUM): redemption read the link without claiming it.
   const twice = await linkFor(PAST, productId);
   const openedBefore = opened.length;
-  const both = await Promise.all([post({ rtoken: twice }, "198.51.100.30"), post({ rtoken: twice }, "198.51.100.31")]);
+  // The first use is held at Stripe, so the second surely arrives while its checkout opens. Run side by side
+  // with nothing held, the first could finish first and the second be told the link is spent ("link"), which
+  // failed this test at random.
+  let go: () => void = () => {};
+  const atStripe = new Promise<void>((arrived) => {
+    holdCheckout = { atStripe: () => arrived(), go: new Promise<void>((release) => (go = () => release())) };
+  });
+  const first = post({ rtoken: twice }, "198.51.100.30");
+  await atStripe;
+  const during = await post({ rtoken: twice }, "198.51.100.31");
+  const busy = [during.location, during.session];
+  is("a use while the first one's checkout opens: back to the field as busy, no checkout", busy, [back("busy"), null]);
+  go();
+  const won = await first;
+  is("the first goes on to Stripe", won.location, "https://checkout.stripe.com/c/pay/test");
   is("only one checkout is opened, with the coupon", [opened.length - openedBefore, opened.at(-1)?.get("discounts[0][coupon]")], [1, VIP.coupon]);
-  is("one goes on to Stripe, the other back to the field as busy", both.map((x) => x.location).sort(), [back("busy"), "https://checkout.stripe.com/c/pay/test"].sort());
+  const after = await post({ rtoken: twice }, "198.51.100.32");
+  is("a use once it has opened: 'link', no checkout", [after.location, after.session], [back("link"), null]);
 
   part("A spent link whose delete fails never opens a second checkout");
   // Claude 3 (cloud K) LOW 1: the claim ran out after 120 s while the undeleted link still worked for its half hour.

@@ -33,9 +33,9 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const path = helpAnswerPath(section, answer);
   return {
     title: `${found.q} — Marktmorgen Help`,
-    description: answerDescription(found.q, found.a),
+    description: answerDescription(found.q, found.a, found.section.title),
     alternates: { canonical: path },
-    openGraph: { type: "article", url: path, siteName: "Marktmorgen", title: found.q, description: answerDescription(found.q, found.a) },
+    openGraph: { type: "article", url: path, siteName: "Marktmorgen", title: found.q, description: answerDescription(found.q, found.a, found.section.title) },
   };
 }
 

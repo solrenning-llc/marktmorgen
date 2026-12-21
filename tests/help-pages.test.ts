@@ -21,7 +21,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HELP_SECTIONS, answerId } from "@/lib/help-content";
-import { DESCRIPTION_TAIL, SUMMARY_CHARS, answerDescription, answerSummary, helpAnswer, helpAnswerPath, helpPagePaths } from "@/lib/help-pages";
+import { SUMMARY_CHARS, answerDescription, answerSummary, helpAnswer, helpAnswerPath, helpPagePaths } from "@/lib/help-pages";
 import HelpSectionPage, { generateMetadata as sectionMeta } from "@/app/help/[section]/page";
 import HelpAnswerPage, { generateMetadata as answerMeta, generateStaticParams as answerParams } from "@/app/help/[section]/[answer]/page";
 import * as sectionRoute from "@/app/help/[section]/page";
@@ -69,7 +69,7 @@ async function main(): Promise<void> {
     is("the other answers of its section, linked, and not itself", [more.includes("More in "), more.includes(`href="${helpAnswerPath(first.section, first.id)}"`)], [true, false]);
     is("the side list marks this answer as the current page", html.includes(`aria-current="page" class="inline-flex min-h-11 items-center text-[0.9375rem] underline-offset-4 hover:underline font-semibold text-ink" href="${helpAnswerPath(first.section, first.id)}"`) || new RegExp(`href="${helpAnswerPath(first.section, first.id)}"[^>]*aria-current="page"|aria-current="page"[^>]*href="${helpAnswerPath(first.section, first.id)}"`).test(html), true);
     const meta = await answerMeta({ params: Promise.resolve({ section: first.section, answer: first.id }) });
-    is("its own title, description and canonical address", [meta.title, meta.description, (meta.alternates as { canonical: string }).canonical], [`${first.item.q} — Marktmorgen Help`, answerDescription(first.item.q, first.item.a), helpAnswerPath(first.section, first.id)]);
+    is("its own title, description and canonical address", [meta.title, meta.description, (meta.alternates as { canonical: string }).canonical], [`${first.item.q} — Marktmorgen Help`, answerDescription(first.item.q, first.item.a, HELP_SECTIONS.find((x) => x.id === first.section)!.title), helpAnswerPath(first.section, first.id)]);
   }
 
   part("A section's page");
@@ -108,24 +108,28 @@ async function main(): Promise<void> {
     is("every real answer's summary fits and is its own words", answers.every((a) => [...answerSummary(a.item.a)].length <= SUMMARY_CHARS && a.item.a[0].replace(/\s+/g, " ").startsWith(answerSummary(a.item.a).replace(/…$/, ""))), true);
   }
 
-  part("Descriptions for search: each its own, and never more than the answer says");
+  part("Descriptions for search: each its own, saying what it is about, and never more than the answer says");
   {
     const whole = (a: readonly string[]) => a.join(" ").replace(/\s+/g, " ").trim();
-    is("an answer that fits is its own description, whole", answerDescription("Can I?", ["Yes. Then more words follow here."]), "Yes. Then more words follow here.");
-    is("a longer one is never cut: its question, then a line that claims nothing", answerDescription("Can I put the buyer's email on a PDF?", ["Yes. " + "Every page is stamped. ".repeat(10), "But not a PDF over 50 MB."]), `Can I put the buyer's email on a PDF? ${DESCRIPTION_TAIL}`);
-    const descriptions = answers.map((a) => answerDescription(a.item.q, a.item.a));
+    const titleOf = (section: string) => HELP_SECTIONS.find((x) => x.id === section)!.title;
+    const describe = (a: (typeof answers)[number]) => answerDescription(a.item.q, a.item.a, titleOf(a.section));
+    is("an answer that fits is its own description, whole", answerDescription("Can I?", ["Yes. Then more words follow here."], "Your store"), "Yes. Then more words follow here.");
+    is("a longer one is never cut: its question, its section, and that the full answer is there", answerDescription("Can I put the buyer's email on a PDF?", ["Yes. " + "Every page is stamped. ".repeat(10), "But not a PDF over 50 MB."], "Your store"), "Can I put the buyer's email on a PDF? Your store, in Marktmorgen's help center: the full answer, with any conditions and limits.");
+    is("a question too long for all of it keeps the question and the section", answerDescription("x".repeat(100) + "?", ["y ".repeat(100)], "Money, fees and payouts"), `${"x".repeat(100)}? Money, fees and payouts, in Marktmorgen's help center.`);
+    const descriptions = answers.map(describe);
     is(`every real answer's description fits in ${SUMMARY_CHARS} characters`, answers.filter((a, i) => [...descriptions[i]].length > SUMMARY_CHARS).map((a) => a.id), []);
     // Review of #5805 (GPT-6.1 Terra, MÉDIO): a cut kept "every page" and dropped "a bigger one ... is handed over as uploaded".
     // So no description holds words of an answer unless it holds the whole answer.
-    is("every real answer's description is the whole answer, or its question and the line that claims nothing", answers.filter((a, i) => descriptions[i] !== whole(a.item.a) && descriptions[i] !== `${a.item.q} ${DESCRIPTION_TAIL}`).map((a) => a.id), []);
-    const stamp = answers.find((a) => a.id === "can-i-put-the-buyers-email-on-a-pdf")!;
-    const stampMeta = await answerMeta({ params: Promise.resolve({ section: stamp.section, answer: stamp.id }) });
-    is("the PDF stamping page's description and share card do not promise every page", [stampMeta.description, (stampMeta.openGraph as { description?: string }).description].map((t) => /every page/i.test(String(t))), [false, false]);
+    is("every real answer's description is the whole answer, or its question and its section with no words of the answer", answers.filter((a, i) => descriptions[i] !== whole(a.item.a) && !descriptions[i].startsWith(`${a.item.q} ${titleOf(a.section)}, in Marktmorgen's help center`)).map((a) => a.id), []);
+    const metaOf = async (id: string) => { const x = answers.find((a) => a.id === id)!; const m = await answerMeta({ params: Promise.resolve({ section: x.section, answer: x.id }) }); return [m.description, (m.openGraph as { description?: string }).description].map(String); };
+    is("the PDF stamping page's description and share card do not promise every page", (await metaOf("can-i-put-the-buyers-email-on-a-pdf")).map((t) => /every page/i.test(t)), [false, false]);
+    // Review of #5805, round 1 (GPT-6.1 Terra, N3, LEVE): "Does it work on a phone?" must say what "it" is.
+    is("a question that says \"it\" is told what it is about, in the description and the share card", (await metaOf("does-it-work-on-a-phone")).map((t) => t.includes("Your store")), [true, true]);
     const seen = new Map<string, string>();
     is("no two answers share a description", answers.filter((a, i) => { const other = seen.get(descriptions[i]); seen.set(descriptions[i], a.id); return other !== undefined; }).map((a) => a.id), []);
     const first = answers.find((a) => a.id === "can-i-put-my-own-products-on-my-store")!;
     const meta = await answerMeta({ params: Promise.resolve({ section: first.section, answer: first.id }) });
-    is("the page's description and its share card use it", [meta.description, (meta.openGraph as { description?: string }).description], [answerDescription(first.item.q, first.item.a), answerDescription(first.item.q, first.item.a)]);
+    is("the page's description and its share card use it", [meta.description, (meta.openGraph as { description?: string }).description], [describe(first), describe(first)]);
     is("and not the bare first sentence", meta.description === "Yes.", false);
     // Review of #5802 (GPT-6.1 Terra, MÉDIO): with plans closed, no description or answer promises selling the same day.
     const open = answers.find((a) => a.id === "is-it-open-or-is-this-a-waiting-list")!;

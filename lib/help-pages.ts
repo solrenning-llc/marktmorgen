@@ -55,24 +55,25 @@ export function answerSummary(paragraphs: readonly string[]): string {
 }
 
 /**
- * What follows an answer's question in its page's description when the whole
- * answer does not fit there. It claims nothing about the answer itself.
- */
-export const DESCRIPTION_TAIL = "The answer, with any conditions and limits, in Marktmorgen's help center.";
-
-/**
  * An answer page's description, for search results and share cards: the whole
- * answer when it fits in SUMMARY_CHARS; else its question followed by
- * DESCRIPTION_TAIL. Never a cut of a longer answer: a cut can keep a "Yes" or
- * an "every" and drop the limit that follows it (a PDF over 50 MB is not
- * stamped; a pixel waits for consent), so it would say more than the answer.
- * Each question is its own, so no two pages share a description, as 19 pages
- * once shared "Yes." (Search Console, December 2026: "Crawled, currently not
- * indexed"). The list under a section keeps answerSummary, its first line.
+ * answer when it fits in SUMMARY_CHARS; else its question, then the help
+ * center section it is in (which names what "it" is: your store, your data,
+ * the demo store...), then that the full answer is there with any conditions
+ * and limits, or, when that is too long, the question and the section alone.
+ * Never a cut of a longer answer: a cut can keep a "Yes" or an "every" and
+ * drop the limit that follows it (a PDF over 50 MB is not stamped; a pixel
+ * waits for consent), so it would say more than the answer; the section's
+ * title claims nothing about it. Each question is its own, so no two pages
+ * share a description, as 19 pages once shared "Yes." (Search Console,
+ * December 2026: "Crawled, currently not indexed"). The list under a section
+ * keeps answerSummary, its first line.
  */
-export function answerDescription(q: string, paragraphs: readonly string[]): string {
+export function answerDescription(q: string, paragraphs: readonly string[], sectionTitle: string): string {
   const text = paragraphs.join(" ").replace(/\s+/g, " ").trim();
-  return [...text].length <= SUMMARY_CHARS ? text : `${q.trim()} ${DESCRIPTION_TAIL}`;
+  if ([...text].length <= SUMMARY_CHARS) return text;
+  const where = `${q.trim()} ${sectionTitle}, in Marktmorgen's help center`;
+  const full = `${where}: the full answer, with any conditions and limits.`;
+  return [...full].length <= SUMMARY_CHARS ? full : `${where}.`;
 }
 
 /** The other answers of the same section, in its order, for "More in <section>". */

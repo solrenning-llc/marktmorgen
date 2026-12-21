@@ -65,11 +65,11 @@ async function main(): Promise<void> {
   // The next run is made when the plan is due again, read from the line of plans tried again (#5822).
   const [due] = await redis.pipeline([["ZRANGE", "nl:plans:retry", 0, -1, "WITHSCORES"]]);
   const dueAt = Number((due as string[])[1] ?? 0);
-  // Exactly 5 seconds after this run, so the clock is never moved on to a try put off for longer (#5831 A1 of GPT-6.1
-  // Terra): a try put off for months would leave the plan's end unset.
+  // Exactly 5 seconds after this run (#5831 A1 of GPT-6.1 Terra): the clock moves on those 5 seconds only, never to
+  // the try's own time, so a try put off for longer is not reached and the checks below fail too (#5831 A4).
   const wait = dueAt - Math.floor(clock / 1000);
   is("the plan's next try is 5 seconds after this run (half the 10 seconds it waited)", wait, 5);
-  clock = Math.max(clock, dueAt * 1000);
+  clock += 5_000;
   const second = await settlePlans();
   is("the plan gets its end (cancel_at set once)", posts.length, 1);
   is("and the run reads it as done (Stripe answered with that end)", second.done, 1);

@@ -8267,6 +8267,16 @@ check("a run the API stops after its first call (a status that is not tried agai
        [r[:16] for r in bad_record.get("not_counted", [])], [s["text"] for s in bad_record.get("said", [])],
        len(bad_comments), any("Lendo o arquivo." in c for c in bad_comments), cli_bad_left),
       (None, 2, "stopped", "parada: Refused:", ["parada: Refused:", "fora do formato ", "1 tentativa não ", "1 tentativa não "], ["Lendo o arquivo."], 2, True, []))
+real_tools = review.Tools
+def tools_fail(root):
+    raise RuntimeError("the tools could not be made")
+review.Tools = tools_fail
+try: tools_out, tools_bodies, tools_left = cli_run([], state=(tools_state := {}))
+finally: review.Tools = real_tools
+check("review_full makes the reviewer's tools before it marks the run begun: an error making them is raised as it is,"
+      " with no run recorded for it, nothing sent to the API and the copies removed (#5816, of GPT-6.1 Terra)",
+      (type(tools_out).__name__, str(tools_out), "begun" in tools_state, len(tools_bodies), tools_left),
+      ("RuntimeError", "the tools could not be made", False, 0, []))
 real_call_model = review.call_model
 def fails_second(next_body, attempts, price, **kw):
     """call_model, but the second call raises an error that run_turns does not handle."""

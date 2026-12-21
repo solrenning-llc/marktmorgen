@@ -5125,8 +5125,11 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             # the run is handed to run_turns: from here it is recorded however it ends, also when it ends before its
             # point of check is made, with no call sent, at a point of check of its caps and prices at which no call is
             # given, made before, so the record never makes one (unstarted_result; #5733, A4 of GPT-6.1 Terra in #5732)
+            # its tools are made before the run is marked begun, so an error making them is raised as it is, with no
+            # run recorded for it (#5816, of GPT-6.1 Terra in the weekly test of 21/12/2026)
+            tools = Tools(root)
             state["begun"] = RunCheck(budget, max_turns, dearest, None)
-            state["result"] = run_turns(first, Tools(root), False, model, provider, effort, max_tokens, budget, max_turns,
+            state["result"] = run_turns(first, tools, False, model, provider, effort, max_tokens, budget, max_turns,
                                         dearest, cheapest, notice, messages, attempts, call=call, kept=kept)
         except BaseException as e:
             if "begun" not in state: raise

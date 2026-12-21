@@ -55,12 +55,15 @@ const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 async function main(): Promise<void> {
   part("Days, run midnight to midnight UTC");
-  const start = Date.UTC(2026, 11, 1);
+  // Twelve days after today (UTC), from the real clock: every challenge, and its keep of CHALLENGE_KEEP_DAYS after the
+  // end, stays ahead of the real time the in-memory store expires keys by. Fixed dates (2026-12-01 here, 2026-11-20 for
+  // `now`) put the kept challenges past their keep from 2026-12-22, after which the test failed on every run.
+  const start = (Math.floor(Date.now() / DAY) + 12) * DAY;
   is("a day is 24 hours", DAY, 86_400_000);
   is("the first day is day 0, the next day 1", [challengeDay(start, start), challengeDay(start, start + DAY - 1), challengeDay(start, start + DAY)], [0, 0, 1]);
   is("before the first day there is none", challengeDay(start, start - 1), -1);
-  is("a challenge from the 1st to the 7th has 7 days", challengeDays({ start, end: start + 7 * DAY }), 7);
-  is("each day has its date", [dayDate(start, 0), dayDate(start, 6)], ["2026-12-01", "2026-12-07"]);
+  is("a challenge from its first day to the sixth day after has 7 days", challengeDays({ start, end: start + 7 * DAY }), 7);
+  is("each day has its date", [dayDate(start, 0), dayDate(start, 6)], [iso(start), iso(start + 6 * DAY)]);
   is("a streak counts back from today", streakOf([true, true, true], 2), 3);
   is("today not done yet: it counts back from yesterday", streakOf([true, true, false], 2), 2);
   is("a missed day ends it", streakOf([true, false, true, true], 3), 2);
@@ -68,19 +71,19 @@ async function main(): Promise<void> {
   is("over: it counts back from the last day", streakOf([true, true, true], 5), 3);
 
   part("What a creator may put");
-  const now = Date.UTC(2026, 10, 20, 15);
-  const good = { title: "Write every day", about: "Seven days of writing.", task: "Write 200 words.", from: "2026-12-01", to: "2026-12-07" };
+  const now = start - 11 * DAY + 15 * 3_600_000;
+  const good = { title: "Write every day", about: "Seven days of writing.", task: "Write 200 words.", from: iso(start), to: iso(start + 6 * DAY) };
   const read = (over: Record<string, unknown>) => readChallengeInput({ ...good, ...over }, now);
   const ok = read({});
   is("a good one reads, UTC midnight to the midnight after its last day", typeof ok === "string" ? ok : [ok.title, ok.task, ok.start, ok.end], ["Write every day", "Write 200 words.", start, start + 7 * DAY]);
   is("no title", read({ title: "  " }), "title");
   is("no task", read({ task: "" }), "task");
   is("a date that is not one", read({ from: "2026-13-01" }), "dates");
-  is("a last day before the first", read({ from: "2026-12-07", to: "2026-12-01" }), "dates");
+  is("a last day before the first", read({ from: iso(start + 6 * DAY), to: iso(start) }), "dates");
   is("longer than the most days", read({ to: iso(start + MAX_CHALLENGE_DAYS * DAY) }), "too_long");
   is("exactly the most days is fine", typeof read({ to: iso(start + (MAX_CHALLENGE_DAYS - 1) * DAY) }), "object");
-  is("a last day already over", read({ from: "2026-11-01", to: "2026-11-10" }), "past");
-  is("too far ahead", read({ from: "2028-01-01", to: "2028-01-02" }), "too_far");
+  is("a last day already over", read({ from: iso(start - 30 * DAY), to: iso(start - 21 * DAY) }), "past");
+  is("too far ahead", read({ from: iso(start + 400 * DAY), to: iso(start + 401 * DAY) }), "too_far");
   is("a title too long is cut, not refused", typeof ok !== "string" && (read({ title: "x".repeat(500) }) as { title: string }).title.length, 120);
 
   redis.clear();
@@ -142,7 +145,7 @@ async function main(): Promise<void> {
   is("an ended one no longer counts as open: one more can be made", (await createChallenge(store, { ...ok, start: after + DAY, end: after + 3 * DAY }, after)).ok, true);
 
   part("A person deleted from the store leaves every challenge");
-  is("her copy shows the challenge and her days", (await challengesOf(id, ada)).map((x) => [x.challenge, x.checkIns]), [[c.id, ["2026-12-01", "2026-12-02", "2026-12-04"]]]);
+  is("her copy shows the challenge and her days", (await challengesOf(id, ada)).map((x) => [x.challenge, x.checkIns]), [[c.id, [iso(start), iso(start + DAY), iso(start + 3 * DAY)]]]);
   const before = room(slot);
   await forgetCommunityPerson(id, ada, "ada@example.com", [], store);
   is("her copy is empty", await challengesOf(id, ada), []);

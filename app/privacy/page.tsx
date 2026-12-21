@@ -1407,15 +1407,18 @@ export default function PrivacyPage() {
         </p>
         <p id="stamping">
           <strong className="text-black">Stamped PDFs and EPUBs.</strong> When a
-          creator switches on stamping for a product, each page of a PDF up to{" "}
-          {readableSize(MAX_STAMP_BYTES)} that a buyer downloads after paying
-          carries the buyer&apos;s email address, the date and the end of the
-          order number, and an EPUB up to the same size carries the same line
-          hidden inside the book&apos;s files, where reading apps do not show
-          it but a copy keeps it. A larger file, a PDF locked with a password,
-          an EPUB under DRM or with a digital signature, a damaged file and
-          every free download are handed over as uploaded, with no line in
-          them. The stamped copy is made by our own code, is
+          creator switches on stamping for a product, a PDF or EPUB up to{" "}
+          {readableSize(MAX_STAMP_BYTES)} that a buyer downloads from an order,
+          including an order a discount made free, can carry the buyer&apos;s
+          email address, the date and the end of the order number: along the
+          bottom of each page of a PDF, and hidden inside an EPUB&apos;s files,
+          where reading apps do not show it but a copy keeps it. A larger file,
+          and the download of a product the creator gives away free, never
+          carry it. Our code may also hand a file over as uploaded, with no
+          line, when it cannot add the line without breaking the file, for
+          example a PDF locked with a password, an EPUB with a digital
+          signature or a damaged file; a file with only some parts protected or
+          damaged may still carry the line. The stamped copy is made by our own code, is
           kept privately beside the creator&apos;s file so a later download
           gets the same copy, and is deleted with that file; a note of which
           copy belongs to which sale is kept for about 400 days. Anyone the

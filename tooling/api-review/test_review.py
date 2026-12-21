@@ -8271,12 +8271,14 @@ real_tools = review.Tools
 def tools_fail(root):
     raise RuntimeError("the tools could not be made")
 review.Tools = tools_fail
-try: tools_out, tools_bodies, tools_left = cli_run([], state=(tools_state := {}))
+# a reply is served, so a request sent before the error would be caught (#5825 A2 of GPT-6.1 Terra)
+try: tools_out, tools_bodies, tools_left = cli_run([cli_reply(FULL_DONE)], state=(tools_state := {}))
 finally: review.Tools = real_tools
-check("review_full makes the reviewer's tools before it marks the run begun: an error making them is raised as it is,"
-      " with no run recorded for it, nothing sent to the API and the copies removed (#5816, of GPT-6.1 Terra)",
-      (type(tools_out).__name__, str(tools_out), "begun" in tools_state, len(tools_bodies), tools_left),
-      ("RuntimeError", "the tools could not be made", False, 0, []))
+check("review_full makes the reviewer's tools before the copies' folder and before it marks the run begun: an error"
+      " making them is raised as it is, with no run recorded for it, nothing sent to the API and no folder made"
+      " (#5816, of GPT-6.1 Terra; #5825 A1 and A2 of GPT-6.1 Terra)",
+      (type(tools_out).__name__, str(tools_out), "begun" in tools_state, sorted(tools_state), len(tools_bodies), tools_left),
+      ("RuntimeError", "the tools could not be made", False, [], 0, []))
 real_call_model = review.call_model
 def fails_second(next_body, attempts, price, **kw):
     """call_model, but the second call raises an error that run_turns does not handle."""

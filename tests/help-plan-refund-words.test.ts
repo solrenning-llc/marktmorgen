@@ -43,7 +43,10 @@ is("email stays for whoever cannot use the button", answer.includes("support@mar
 is("and the policy page is linked by name", answer.includes("refund policy page"), true);
 
 part("Nothing said as if it worked today while plans are not on sale (Claude 3 on #3683, LEVE; VR item 2)");
-is("while paid plans are not on sale, the answer says so first, like the policy page", answer.startsWith("Paid plans are not on sale yet, so no plan payment has been taken. "), !PLANS_ON_SALE);
+is("while paid plans are not on sale, the answer says so first, like the policy page", answer.startsWith("Paid plans are not on sale yet, so a new store cannot buy one. "), !PLANS_ON_SALE);
+// Issue #5814 (GPT-6.1 Terra, N4 on #5808, LEVE): a store that already has an active plan may already have paid for it
+// (or may be in its free trial), so the answer never says no plan payment has been taken.
+is("it never tells a store with a plan that no plan payment has been taken", /no plan payment has been taken/i.test(answer), false);
 is("and the policy page says the same while they are not", policy.includes("{!PLANS_ON_SALE ? ( <p> Paid plans are not on sale yet."), true);
 is("once they are on sale, the answer drops it", answer.includes("not on sale yet"), !PLANS_ON_SALE);
 

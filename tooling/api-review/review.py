@@ -4403,9 +4403,11 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     role, request = first.get("role"), first.get("content")
     # no message only for a run that gave no call, as unstarted_result's (#5733), with its result as unstarted_result
     # gives it: stopped, with no answer, reply, cut or notice, each of its type, so a text that says it equals any
-    # other is refused (#5804 A1 of GPT-6.1 Terra)
+    # other is refused (#5804 A1 of GPT-6.1 Terra), and its why a text by its type, so one that only says it is a text
+    # never writes the record through its own methods (#5804 A10, N6 of Gemini 4 Neon)
     unstarted = {"answer": "", "ended": "stopped", "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": None}
-    shaped = all(type(result[k]) is type(v) and result[k] == v for k, v in unstarted.items())
+    shaped = type(result["why"]) is str and all(type(result[k]) is type(v) and result[k] == v
+                                                for k, v in unstarted.items())
     need(not messages and not attempts and not result["run"].bounds and shaped
          or type(role) is str and role == "user" and type(request) is str, "messages start with the request sent")
     # each attempt a dict or a subclass of dict, as run_turns takes what its call records (#5729 N2; #5800 N2 of

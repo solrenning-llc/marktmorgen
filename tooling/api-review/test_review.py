@@ -7878,6 +7878,14 @@ check("run_record takes no message only with each field of the result of the typ
        unstarted_as({**UNSTARTED_RESULT, "ended": SaysUser("stopped")}),
        unstarted_as({**UNSTARTED_RESULT, "asked": Listed()}), unstarted_as({**UNSTARTED_RESULT, "said": Listed()})],
       ["messages start with the request sent"] * 4)
+class SneakyWhy(str):
+    """A text that writes another when something is added to it."""
+    def __radd__(self, other): return "SNUCK!"
+check("run_record takes no message only with a why that is a text by its type, so one that only says it is a text"
+      " never writes the record through its own methods (#5804 A10, N6 of Gemini 4 Neon)",
+      [unstarted_as({**UNSTARTED_RESULT, "why": SaysUser("foo")}),
+       unstarted_as({**UNSTARTED_RESULT, "why": SneakyWhy("foo")}), unstarted_as({**UNSTARTED_RESULT, "why": "foo"})],
+      ["messages start with the request sent"] * 2 + ["returned"])
 class SubCheck(review.RunCheck):
     """A RunCheck of another kind, with a run's own state."""
 def kept_with(run):

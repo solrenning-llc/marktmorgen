@@ -1619,7 +1619,7 @@ SLOW = {"quotes": [">" * LONG], "quotes on two lines": [">" * (LONG // 2)] * 2, 
 # limit the child inherits, which it keeps: #5720 A1 of GPT-6.1 Terra), so a reading that runs away is ended there, by
 # SIGXCPU (or by SIGKILL, when its hard limit is reached with its soft one), whatever the load. No child of these checks has a wall-clock bound of its own, which a child kept off the CPU
 # long enough would pass with no defect (#5718 A2, A3 and N4 of GPT-6.1 Terra; #5719); a child that hangs without using
-# the CPU is left to the time limit of the whole file, which tests/api-review-tool.test.ts runs in 540 seconds at most,
+# the CPU is left to the time limit of the whole file, which tests/api-review-tool.test.ts runs in 580 seconds at most,
 # and which a runner that kept the whole file off the CPU that long would still pass (#5720 A2 of GPT-6.1 Terra). With
 # "limit", the child says the CPU limit it set and ends. With "waits" after the folder, the
 # reading is a half-second sleep, which takes no CPU; with "spins", it spins under a CPU bound of 1 second, and ends by

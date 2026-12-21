@@ -41,7 +41,7 @@ export const HELP_DATES: Readonly<Record<string, HelpDates>> = {
   "which-currencies-and-ways-to-pay-can-i-offer": { created: "2026-09-27", updated: "2026-09-28", digest: "484e450503a6" },
   "who-handles-refunds-and-disputes": { created: "2026-09-18", updated: "2026-09-18", digest: "d3768d2ec590" },
   "why-does-my-checkout-ask-buyers-to-check-a-box-about-access": { created: "2026-10-30", updated: "2026-10-30", digest: "046ab678c978" },
-  "what-about-refunds-on-the-marktmorgen-subscription-itself": { created: "2026-10-02", updated: "2026-11-12", digest: "1eab2c0e30a3" },
+  "what-about-refunds-on-the-marktmorgen-subscription-itself": { created: "2026-10-02", updated: "2026-12-21", digest: "a6bf146872a7" },
   "where-do-i-find-my-plans-invoices": { created: "2026-11-12", updated: "2026-11-12", digest: "17d69517c9bf" },
   "can-i-take-a-break-instead-of-canceling": { created: "2026-10-11", updated: "2026-10-30", digest: "152b4bd5954f" },
   "are-creator-invitations-available": { created: "2026-10-16", updated: "2026-10-18", digest: "3de3d867246b" },

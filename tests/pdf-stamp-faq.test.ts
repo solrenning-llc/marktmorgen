@@ -14,6 +14,7 @@ import { MAX_STAMP_BYTES, readableSize } from "@/lib/product-file";
 import { AUTOMATIC_UPLOAD_CAPS } from "@/lib/upload-budget-policy";
 import { TRIAL_DAYS } from "@/lib/plan";
 import { findPage } from "@/lib/site-pages";
+import { CREATOR_PAGES, FEATURE_PAGES } from "@/lib/feature-pages";
 import { done, is, part } from "./check";
 
 const read = (file: string) => readFileSync(file, "utf8");
@@ -50,4 +51,15 @@ const faq = (findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b 
 is("first in the page's own Questions block", faq?.items.slice(0, 4).map((x) => x.q), now.map((x) => x.q));
 is("no question asked twice", new Set(faq?.items.map((x) => x.q)).size, faq?.items.length);
 
+part("No promise of every page without its limit (issue #5807)");
+// The card, the question on the delivery page, the menu and the creators' card each said every page of the PDF
+// is stamped; a PDF over the stamp limit, or locked with a password, goes out as uploaded.
+const strings: string[] = [];
+const collect = (v: unknown): void => { if (typeof v === "string") strings.push(v); else if (Array.isArray(v)) v.forEach(collect); else if (v && typeof v === "object") Object.values(v).forEach(collect); };
+collect([FEATURE_PAGES, CREATOR_PAGES]);
+const stampClaims = strings.filter((t) => /\b(stamp|email on)/i.test(t) && /\bPDF\b/.test(t) && /every page/i.test(t));
+is("the feature pages say which PDFs are stamped wherever they promise the buyer's email on a PDF", stampClaims.length > 0 && stampClaims.every((t) => t.includes(readableSize(MAX_STAMP_BYTES))), true);
+is("the menu entry says which PDFs are stamped", JSON.stringify(findPage("platform", "pdf-stamping")).includes(`The buyer's email on their PDF, up to ${readableSize(MAX_STAMP_BYTES)}.`), true);
+const mission = flat(read("app/mission/page.tsx"));
+is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();

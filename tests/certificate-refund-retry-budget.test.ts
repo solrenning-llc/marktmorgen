@@ -15,7 +15,7 @@
  *     never forgotten.
  *
  * Synthetic only: an in-memory Redis and a stand-in for the creator's Stripe account. The clock is moved to the first
- * day of a month, so the result does not depend on the day the test runs.
+ * day of a month of 31 days, so the result does not depend on the day the test runs.
  */
 import * as pass from "@/lib/certificate-refunds";
 import * as certificates from "@/lib/certificate";
@@ -49,11 +49,17 @@ const triedOn = new Map<string, Set<number>>();
 
 const listOf = (data: unknown[], url: string) => new Response(JSON.stringify({ object: "list", data, has_more: false, url }), { status: 200 });
 
-// The clock the pass and the in-memory Redis both read, moved by the test: from the first day of next month, 06:00 UTC.
+// The clock the pass and the in-memory Redis both read, moved by the test: from the first day, 06:00 UTC, of the next
+// month that has 31 days. A row tried again at its growing interval reaches its next try before the end of such a
+// month; in February it reaches it in March, so a start in February failed every January (#5826).
 const realNow = Date.now;
 const startOf = (() => {
   const now = new Date(realNow());
-  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 6);
+  for (let ahead = 1; ; ahead += 1) {
+    const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + ahead, 1, 6);
+    const first = new Date(start);
+    if (new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate() === 31) return start;
+  }
 })();
 let shift = startOf - realNow();
 Date.now = () => realNow() + shift;

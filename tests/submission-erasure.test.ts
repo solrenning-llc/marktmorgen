@@ -53,9 +53,10 @@ const BOB = "b".repeat(32);
 const LIST = "list_submission_erasure";
 const SHOP: DataStore & { statsId: string; tier: "creator" } = { sid: "submission-erasure-0", statsId: "c".repeat(32), tier: "creator", subscriptionActive: true, subscriptionId: "sub_x", trialEnds: 0, planEndedAt: "" };
 const SETUP: SubmissionSetup = { instruction: "Send your form check.", kinds: ["video", "pdf"], maxBytes: 200 * MiB, keepDays: 30 };
-// The test's time, in seconds: 08:00 UTC some 20 days after the real day. The code under test also reads the real
-// clock (the sweep's "due at once" is the real time) and the in-memory store expires keys by it, so the test's time
-// stays ahead of the real one; a fixed 1_800_000_000 (2027-01-15) failed once the real clock passed it (#5828).
+// The test's time, in seconds: 08:00 UTC some 20 days after the real day. The in-memory store expires keys by the real
+// clock, so the test's time stays ahead of it; a fixed 1_800_000_000 (2027-01-15) failed once the real clock passed it
+// (#5828). Every erasure whose "due at once" is checked is given this time, so a sweep entry put off past it fails
+// (#5829 A1 of GPT-6.1 Terra).
 const NOW = (Math.floor(Date.now() / 1000 / 86_400) + 20) * 86_400 + 8 * 3_600;
 const lesson = (n: number) => `lesson${String(n).padStart(4, "0")}ab`;
 
@@ -158,7 +159,8 @@ async function main(): Promise<void> {
     const files: string[] = [];
     const slotOf = async (who: string, at: string) => (await redis.pipeline([["HGET", dataKey(SHOP) ?? "", buyerSlotFor(FOLDER, COURSE, at, who) ?? ""]]))[0];
     is("control: their room slots are there before", (await Promise.all([1, 2, 3].map((n) => slotOf(ANA, lesson(n))))).every((v) => v !== null), true);
-    const gone = await forgetSubmissionsPerson(FOLDER, ANA, files, steps, SHOP);
+    // At the test's time, which the checks of "due at once" read (#5829 A1 of GPT-6.1 Terra).
+    const gone = await forgetSubmissionsPerson(FOLDER, ANA, files, steps, SHOP, NOW);
     is("their two records go", gone, 2);
     is("their open upload is given up at the vault", calls, [`abort ${open.path}`]);
     is("every file of theirs goes to the erasure to be deleted", [...files].sort(), [first.path, second.path, open.path].sort());
@@ -380,7 +382,7 @@ async function main(): Promise<void> {
     const racing = world({
       closeReservedVault: async (pathname) => {
         // The buyer's erasure runs while the vault completes the file, and says done.
-        erased = await forgetSubmissionsPerson(FOLDER, who, erasedFiles, world().steps);
+        erased = await forgetSubmissionsPerson(FOLDER, who, erasedFiles, world().steps, undefined, NOW);
         return { ok: true, file: { pathname, bytes: 5 * MiB, contentType: "video/mp4" } };
       },
     });
@@ -441,7 +443,8 @@ async function main(): Promise<void> {
     const erasedFiles: string[] = [];
     let erased: number | string;
     try {
-      erased = await forgetSubmissionsPerson(FOLDER, who, erasedFiles, world().steps).catch((error: unknown) => String(error));
+      erased = await forgetSubmissionsPerson(FOLDER, who, erasedFiles, world().steps, undefined, NOW)
+        .catch((error: unknown) => String(error));
     } finally {
       redis.pipeline = original;
     }

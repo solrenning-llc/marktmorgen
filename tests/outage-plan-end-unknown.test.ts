@@ -10,6 +10,12 @@ import { done, is, part } from "./check";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_outage_probe_plans";
 
+// The drill's own clock (#5822): the plan's waits are read from it, so a slow runner cannot move a try past the run
+// that should make it; it is moved only where the drill says so.
+const realNow = Date.now;
+let clock = realNow();
+Date.now = () => clock;
+
 const ACCOUNT = "acct_1ProbePlan0001";
 const SESSION = "cs_test_probeplan000001";
 let subscriptionBody: Record<string, unknown> = {};
@@ -26,7 +32,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === "/subscriptions/sub_ProbePlan0001" && method === "GET") return answer(subscriptionBody);
   if (path === "/subscriptions/sub_ProbePlan0001" && method === "POST") {
     posts.push(String(init?.body));
-    return answer({ id: "sub_ProbePlan0001", object: "subscription", cancel_at: 1 });
+    // Stripe answers with the end it was sent (#5821): a fixed cancel_at would not be the plan's end, so the plan
+    // would stay unread while a check that only counts the POST still passed.
+    const cancelAt = Number(new URLSearchParams(String(init?.body)).get("cancel_at"));
+    return answer({ id: "sub_ProbePlan0001", object: "subscription", cancel_at: cancelAt });
   }
   return answer({ error: { message: `no stand-in for ${method} ${path}` } }, 404);
 }) as typeof fetch;
@@ -35,6 +44,8 @@ async function main(): Promise<void> {
   redis.clear();
   part("A completed 3-payment plan; Stripe's subscription read answers 200 {} (not the subscription)");
   await rememberPlan(ACCOUNT, SESSION);
+  // A slow runner: 10 seconds pass before the run, so the plan's next try is due a few seconds after it (#5822).
+  clock += 10_000;
   subscriptionBody = {};
   const first = await settlePlans();
   console.log("  first run:", JSON.stringify(first));
@@ -50,8 +61,17 @@ async function main(): Promise<void> {
   subscriptionBody = {
     id: "sub_ProbePlan0001", object: "subscription", status: "active", billing_cycle_anchor: anchor,
   };
-  await settlePlans();
+  // The next run is made when the plan is due again, read from the line of plans tried again (#5822).
+  const [due] = await redis.pipeline([["ZRANGE", "nl:plans:retry", 0, -1, "WITHSCORES"]]);
+  const dueAt = Number((due as string[])[1] ?? 0);
+  is("the plan's next try is after this run (it waits, as a slow runner would see)", dueAt * 1000 > clock, true);
+  clock = Math.max(clock, dueAt * 1000);
+  const second = await settlePlans();
   is("the plan gets its end (cancel_at set once)", posts.length, 1);
+  is("and the run reads it as done (Stripe answered with that end)", second.done, 1);
+  const [after, afterLine] = await redis.pipeline([["SMEMBERS", "nl:plans:pending"], ["ZRANGE", "nl:plans:retry", 0, -1]]);
+  is("the plan leaves the pending set and the line of plans tried again", [(after as string[]).length, (afterLine as string[]).length], [0, 0]);
+  Date.now = realNow;
   done();
 }
 

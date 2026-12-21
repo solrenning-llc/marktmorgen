@@ -7878,6 +7878,11 @@ check("run_record takes no message only with each field of the result of the typ
        unstarted_as({**UNSTARTED_RESULT, "ended": SaysUser("stopped")}),
        unstarted_as({**UNSTARTED_RESULT, "asked": Listed()}), unstarted_as({**UNSTARTED_RESULT, "said": Listed()})],
       ["messages start with the request sent"] * 4)
+check("run_record takes no message only with a point of check at which no call was given, as unstarted_result takes"
+      " it: one with a notice or capped by the cost cap is refused (#5810 A1 of Gemini 4 Neon)",
+      [unstarted_as({**UNSTARTED_RESULT, "run": noticed_check}),
+       unstarted_as({**UNSTARTED_RESULT, "run": capped_check})],
+      ["messages start with the request sent"] * 2)
 class SneakyWhy(str):
     """A text that writes another when something is added to it."""
     def __radd__(self, other): return "SNUCK!"

@@ -4408,7 +4408,10 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     unstarted = {"answer": "", "ended": "stopped", "nudges": 0, "asked": [], "said": [], "cuts": 0, "notice": None}
     shaped = type(result["why"]) is str and all(type(result[k]) is type(v) and result[k] == v
                                                 for k, v in unstarted.items())
-    need(not messages and not attempts and not result["run"].bounds and shaped
+    # and its point of check one at which no call was given, as unstarted_result takes it: no bound, no notice, not
+    # capped (#5810 A1 of Gemini 4 Neon)
+    begun = result["run"]
+    need(not messages and not attempts and not begun.bounds and begun.notice is None and not begun.capped and shaped
          or type(role) is str and role == "user" and type(request) is str, "messages start with the request sent")
     # each attempt a dict or a subclass of dict, as run_turns takes what its call records (#5729 N2; #5800 N2 of
     # GPT-6.1 Terra), read as RunCheck reads it, through its own item, so the record says the cost the run's point of

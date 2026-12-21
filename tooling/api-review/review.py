@@ -4343,7 +4343,9 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     (messages, whose first message is the request sent, empty only for a run that gave no call, as unstarted_result's;
     #5733) and the attempts (attempts), with the PR (pr), the head and the base reviewed (full IDs) and the model asked
     for (model); messages and attempts are lists, as run_turns takes them, and a subclass is refused before it is read
-    (#5799 A2 and A5 to A10; #5800 A1 of GPT-6.1 Terra). It holds the PR, head, base and model; the models and the
+    (#5799 A2 and A5 to A10; #5800 A1 of GPT-6.1 Terra), and each attempt is a dict or a subclass of dict, as the call
+    records it, read once into a plain dict (#5800 N2 of GPT-6.1 Terra). It holds the PR, head, base and model; the
+    models and the
     providers that served the attempts, each once, in the order they first served (served, providers), with whether a
     reply named more providers than the two its attempt keeps (providers_past, meta) and whether one kept is cut
     (providers_cut, meta); the SHA-256 of
@@ -4395,9 +4397,12 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     # no message only for a run that gave no call, as unstarted_result's (#5733)
     need(not messages and not attempts and not result["run"].bounds
          or type(role) is str and role == "user" and type(request) is str, "messages start with the request sent")
-    # each attempt a dict, as call_model makes it, by its type, so none is read through its own methods (#5799 A5 to
-    # A10)
-    need(all(type(a) is dict and "cost" in a for a in attempts), "attempts are as call_model records them")
+    # each attempt a dict or a subclass of dict, as run_turns takes what its call records (#5729 N2; #5800 N2 of
+    # GPT-6.1 Terra), read once by dict's own view into a plain dict, so none is read again through its own methods
+    # (#5799 A5 to A10); an object that only says it is a dict is refused
+    need(all(issubclass(type(a), dict) for a in attempts), "attempts are as call_model records them")
+    attempts = [dict(dict.items(a)) for a in attempts]
+    need(all("cost" in a for a in attempts), "attempts are as call_model records them")
     need(type(conference) is bool, "conference is True or False")
     run, answer = result["run"], result["answer"]
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()

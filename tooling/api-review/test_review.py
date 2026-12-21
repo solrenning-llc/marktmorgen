@@ -7832,12 +7832,6 @@ class Elsewhere(list):
     def __len__(self): return len(self.kept)
     def __bool__(self): return bool(self.kept)
     def __getitem__(self, i): return self.kept[i]
-class CostShifting(dict):
-    """An attempt whose own cost answers otherwise each time it is read (#5799 A5 to A10)."""
-    reads = 0
-    def __getitem__(self, key):
-        self.reads += 1
-        return 0.0 if self.reads % 2 else 9.0
 class SaysUser(str):
     """A text that says it equals any other."""
     def __eq__(self, other): return True
@@ -7855,8 +7849,8 @@ check("run_record refuses, before it reads them, messages that are not the reque
                    Elsewhere(REQUEST_MESSAGE), Shifting([]), Raising([]))]
       + [unstarted_record(REQUEST_MESSAGE, a)
          for a in ("x", Pretending(list), Raising([]), Shifting([]), Elsewhere(), Elsewhere([{"cost": 0.05}]),
-                   [CostShifting(cost=0.0)], [Pretending(dict, cost=0.0)])],
-      ["messages start with the request sent"] * 14 + ["attempts are as call_model records them"] * 8)
+                   [Pretending(dict, cost=0.0)])],
+      ["messages start with the request sent"] * 14 + ["attempts are as call_model records them"] * 7)
 listed = loop([said(calls=[READ_A]), said(FULL_DONE)])
 def listed_record(messages, attempts):
     """run_record of listed's run, with its messages and attempts as given, or what it raised."""
@@ -7869,6 +7863,30 @@ check("run_record refuses a run's messages and attempts in a subclass of list, a
       [listed_record(Listed(listed[4]), listed[5][1]), listed_record(listed[4], Listed(listed[5][1])),
        listed_record(listed[4], listed[5][1])],
       ["messages start with the request sent", "attempts are as call_model records them", "returned"])
+class SubAttempt(dict):
+    """An attempt in a subclass of dict, as a call may record it (#5800 N2 of GPT-6.1 Terra)."""
+class ShiftingAttempt(dict):
+    """An attempt whose own item, get and keys answer otherwise each time they are read, or raise (#5799 A5 to A10)."""
+    reads = 0
+    def __getitem__(self, key):
+        self.reads += 1
+        if self.reads % 2: raise RuntimeError("read by its own item")
+        return 9.0
+    def get(self, key, default=None): raise RuntimeError("read by its own get")
+    def keys(self): raise RuntimeError("read by its own keys")
+    def __iter__(self): raise RuntimeError("walked by its own iterator")
+    def __contains__(self, key): raise RuntimeError("read by its own in")
+def record_with(kind):
+    """The record of listed's run with its attempts in kind, a subclass of dict, or what run_record raised."""
+    try: return review.run_record({**listed[0], "run": listed[5][0]}, listed[4], [kind(a) for a in listed[5][1]], 5697,
+                                  H40, B40, "m", False)
+    except Exception as e: return type(e).__name__
+check("run_record records a run whose call recorded its attempts in a subclass of dict, as run_turns takes them, as it"
+      " records the same attempts in plain dicts, each read once into a plain dict and never through its own methods"
+      " (#5800 N2 of GPT-6.1 Terra; #5799 A5 to A10)",
+      [record_with(SubAttempt) == record_with(dict), record_with(ShiftingAttempt) == record_with(dict),
+       record_with(dict)["attempts"] if isinstance(record_with(dict), dict) else None],
+      [True, True, len(listed[5][1])])
 def turns_refused(first, messages, attempts):
     """What run_turns raised for the request first and the lists given, with the calls it made, or "returned"."""
     calls = []

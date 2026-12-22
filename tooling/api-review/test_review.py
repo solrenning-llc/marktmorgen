@@ -1,7 +1,8 @@
 """Tests of review.py's read-only copies, diff, read tools, requests, the reading of the API's reply and the child that
 sends one call, on throwaway git repositories and folders, fake replies and local servers on the loopback: nothing real
 is touched and no network outside this machine is used.
-Run: python3 tooling/api-review/test_review.py (tests/api-review-tool.test.ts runs it in CI)."""
+Run: python3 tooling/api-review/test_review.py; CI runs it in two shares (TEST_REVIEW_SHARE, share() below), in
+tests/api-review-tool.test.ts and tests/api-review-tool-2.test.ts."""
 import io, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 
 
@@ -30,6 +31,37 @@ def report(checks, failures, not_run):
     if failures: return "\n".join(failures + not_run + [f"{len(failures)} of {checks} checks failing."]), 1
     left = f" {len(not_run)} not run here, said above." if not_run else ""
     return "\n".join(not_run + [f"{checks} checks, all passing.{left}"]), 0
+
+
+def share_of(spec):
+    """The share of the suite a TEST_REVIEW_SHARE of spec names, as (index, total), or None, unset, for the whole suite;
+    anything but "index/total" with 1 <= index <= total is refused, so a run never makes fewer checks unseen."""
+    if spec is None: return None
+    index, slash, total = spec.partition("/")
+    if not (slash and index.isdigit() and total.isdigit() and index.isascii() and total.isascii()
+            and 1 <= int(index) <= int(total)):
+        raise SystemExit(f"TEST_REVIEW_SHARE must be index/total, with 1 <= index <= total, not {spec!r}")
+    return int(index), int(total)
+
+
+# Checks marked share(): with TEST_REVIEW_SHARE set, they go to the shares in turn, and every other check runs in each
+# share, so CI runs the suite as two test files in two jobs (#5817: one file passed its 600 seconds there). Unset, a run
+# makes every check. A check is marked only when the work that takes its time is inside its block, so the share that
+# skips it skips that work too. Most checks of a second or more are marked, not all, and some checks under a second are
+# marked too (#5870); which ones is this file itself. A check whose work later checks also read is never marked (that
+# work runs in each share, so the check does too), nor nothing_left() below: it checks that no call made so far in its
+# share left a child running, so each share needs it.
+SHARE = share_of(os.environ.get("TEST_REVIEW_SHARE"))
+heavy = [0, 0, 0]  # the checks marked share() met, those made in this run, and the sum of their numbers (from 1)
+
+
+def share():
+    """Whether this run makes the next check marked share(): each n-th of them in share n, counting from 1."""
+    heavy[0] += 1
+    made = SHARE is None or (heavy[0] - 1) % SHARE[1] == SHARE[0] - 1
+    heavy[1] += made
+    heavy[2] += heavy[0] if made else 0
+    return made
 
 
 TMP = tempfile.mkdtemp(prefix="api-review-test-")
@@ -113,11 +145,12 @@ def limited(code, mib=256):
 
 huge = new_repo("hugerepo")
 hbase = commit(huge, {"a.txt": "0\n"})
-with open(os.path.join(huge, "a.txt"), "w") as f:
-    for i in range(1_000_000): f.write(f"{i:09}\n")
-hhead = commit(huge, {})
-check("a diff bigger than the bound is refused, within 256 MiB, never held whole (#5554 A20, GPT-6.1 Terra N8)",
-      limited(f"""
+if share():
+    with open(os.path.join(huge, "a.txt"), "w") as f:
+        for i in range(1_000_000): f.write(f"{i:09}\n")
+    hhead = commit(huge, {})
+    check("a diff bigger than the bound is refused, within 256 MiB, never held whole (#5554 A20, GPT-6.1 Terra N8)",
+          limited(f"""
 try: review.make_diff({huge!r}, {hbase!r}, {hhead!r}); print("done")
 except SystemExit as e: print(e)"""), f"the diff is larger than {review.MAX_DIFF_BYTES} bytes as the reviewer reads it")
 
@@ -230,23 +263,25 @@ check("a diff under the bound in git's bytes but over it as shown is refused, wi
 try: review.make_diff({exp!r}, {ebase!r}, {ehead!r}); print("done")
 except SystemExit as e: print(e)"""), f"the diff is larger than {review.MAX_DIFF_BYTES} bytes as the reviewer reads it")
 import tracemalloc
-tracemalloc.start()
-exp_refused = refused(lambda: review.make_diff(exp, ebase, ehead))
-exp_peak = tracemalloc.get_traced_memory()[1]
-tracemalloc.stop()
-check("and the lines are shown one at a time, so the memory used stays near the bound, under 32 MiB (#5555 A3)",
-      (exp_refused, exp_peak < 32 << 20), ("the diff is larger than 4194304 bytes as the reviewer reads it", True))
+if share():
+    tracemalloc.start()
+    exp_refused = refused(lambda: review.make_diff(exp, ebase, ehead))
+    exp_peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    check("and the lines are shown one at a time, so the memory used stays near the bound, under 32 MiB (#5555 A3)",
+          (exp_refused, exp_peak < 32 << 20), ("the diff is larger than 4194304 bytes as the reviewer reads it", True))
 # One long line is never shown whole at once, whatever it holds (#5555 A3, GPT-6.1 Terra, kept open in the conferences).
-one = new_repo("onelinerepo")
-obase = commit(one, {"l.txt": "0\n"})
-oline = b"\xe9" * (3 << 20) + "\U0001F600".encode() + b"\n"
-ohead = commit(one, {"l.txt": oline})
-tracemalloc.start()
-one_refused = refused(lambda: review.make_diff(one, obase, ohead))
-one_peak = tracemalloc.get_traced_memory()[1]
-tracemalloc.stop()
-check("a 3 MiB line that is not UTF-8 and holds a character outside the basic plane is refused, under 32 MiB (#5555 A3)",
-      (one_refused, one_peak < 32 << 20), ("the diff is larger than 4194304 bytes as the reviewer reads it", True))
+if share():
+    one = new_repo("onelinerepo")
+    obase = commit(one, {"l.txt": "0\n"})
+    oline = b"\xe9" * (3 << 20) + "\U0001F600".encode() + b"\n"
+    ohead = commit(one, {"l.txt": oline})
+    tracemalloc.start()
+    one_refused = refused(lambda: review.make_diff(one, obase, ohead))
+    one_peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    check("a 3 MiB line that is not UTF-8 and holds a character outside the basic plane is refused, under 32 MiB (#5555 A3)",
+          (one_refused, one_peak < 32 << 20), ("the diff is larger than 4194304 bytes as the reviewer reads it", True))
 mixed = b"a\\b \xe9 \xf0\x9f\x98\x80 \xff" * 50
 real_decode, review.DECODE_BYTES = review.DECODE_BYTES, 3
 pieces = list(review.shown_line(mixed)); utf8_pieces = list(review.shown_line("é😀".encode() * 100))
@@ -274,12 +309,13 @@ check("and commit_ids gives the format with the IDs", (review.commit_ids(s256, s
 many_wide = new_repo("widerepo")
 wbase = commit(many_wide, {"l.txt": "0\n"})
 whead = commit(many_wide, {"l.txt": ("\U0001F600".encode() + b"\xe9" * ((1 << 20) - 4)) * 3 + b"\n"})
-tracemalloc.start()
-wide_refused = refused(lambda: review.make_diff(many_wide, wbase, whead))
-wide_peak = tracemalloc.get_traced_memory()[1]
-tracemalloc.stop()
-check("a 3 MiB line that is not UTF-8, with a character outside the basic plane in each MiB, is refused under 32 MiB (#5556 A1 and A4)",
-      (wide_refused, wide_peak < 32 << 20), ("the diff is larger than 4194304 bytes as the reviewer reads it", True))
+if share():
+    tracemalloc.start()
+    wide_refused = refused(lambda: review.make_diff(many_wide, wbase, whead))
+    wide_peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    check("a 3 MiB line that is not UTF-8, with a character outside the basic plane in each MiB, is refused under 32 MiB (#5556 A1 and A4)",
+          (wide_refused, wide_peak < 32 << 20), ("the diff is larger than 4194304 bytes as the reviewer reads it", True))
 pulled = []
 def counted(raw):
     for piece in review.shown_line(raw): pulled.append(1); yield piece
@@ -406,10 +442,11 @@ review.subprocess.Popen, review.CHUNK = real_popen, real_chunk
 check("make_trees reads git's output at most one piece at a time (#5554 A15)", Spy.biggest, 1_000)
 check("and a file bigger than one piece is copied whole", open(os.path.join(TMP, "chunked/head/lib/big.txt"), "rb").read(),
       sh("git", "show", f"{HEAD}:lib/big.txt", cwd=REPO).encode() + b"\n")
-with open(os.path.join(huge, "b.bin"), "wb") as f:
-    for _ in range(100): f.write(b"B" * (1 << 20))
-hbig = commit(huge, {})
-check("a 100 MiB file is copied within 256 MiB", limited(f"""
+if share():
+    with open(os.path.join(huge, "b.bin"), "wb") as f:
+        for _ in range(100): f.write(b"B" * (1 << 20))
+    hbig = commit(huge, {})
+    check("a 100 MiB file is copied within 256 MiB", limited(f"""
 import os
 review.make_trees({huge!r}, {hbig!r}, {hbig!r}, {os.path.join(TMP, "hugetrees")!r}); print(os.path.getsize({os.path.join(TMP, "hugetrees/head/b.bin")!r}))"""), str(100 << 20))
 many = new_repo("manyrepo")
@@ -494,7 +531,7 @@ check("an empty folder a next to root's entry a/f, which looks like a file f in 
       ("the tree of " + fcommit + " is not what git lists at 'a/'", False))
 check("a tree of 120 files under 1,890 folders is checked within 256 MiB (#5555, Gemini 4 Neon 2)",
       limited(f"print(len(review.checked_items({dcommit!r}, review.tree_entries({deep!r}, {dcommit!r}))))"), "120")
-check("and 120 branches of 1,890 folders each, which share no folder, are checked within 256 MiB (#5555, Gemini 4 Neon N2)", limited("""
+if share(): check("and 120 branches of 1,890 folders each, which share no folder, are checked within 256 MiB (#5555, Gemini 4 Neon N2)", limited("""
 def entries():
     for b in range(120):
         path = f"b{b:03d}"
@@ -771,16 +808,17 @@ check("a file git cannot give is an error, never a missing file", refused(lambda
 
 # 11. The findings of #5557's full reviews and conferences, on the diff.
 # git's own memory is bounded: a big file is an error from git, never the machine's memory used up (A1, GPT-6.1 Terra 1).
-bigfile = new_repo("bigfilerepo")
-filler48 = b"".join(b"line %07d " % i + b"z" * 37 + b"\n" for i in range(1_000_000))
-fbase = commit(bigfile, {"big.txt": filler48 + b"end 1\n"})
-fhead = commit(bigfile, {"big.txt": filler48 + b"end 2\n"})
-real_memory, review.GIT_MEMORY_BYTES = getattr(review, "GIT_MEMORY_BYTES", None), 64 << 20
-small_ok = "+    x = 2" in review.make_diff(ctx, xbase, xhead)
-big_refused = refused(lambda: review.make_diff(bigfile, fbase, fhead))
-review.GIT_MEMORY_BYTES = real_memory
-check("with git's memory bounded at 64 MiB, a small diff is made and a 48 MB file's diff is an error from git (#5557 A1, GPT-6.1 Terra 1)",
-      (small_ok, big_refused.startswith("git --attr-source="), "+end 2" in review.make_diff(bigfile, fbase, fhead)), (True, True, True))
+if share():
+    bigfile = new_repo("bigfilerepo")
+    filler48 = b"".join(b"line %07d " % i + b"z" * 37 + b"\n" for i in range(1_000_000))
+    fbase = commit(bigfile, {"big.txt": filler48 + b"end 1\n"})
+    fhead = commit(bigfile, {"big.txt": filler48 + b"end 2\n"})
+    real_memory, review.GIT_MEMORY_BYTES = getattr(review, "GIT_MEMORY_BYTES", None), 64 << 20
+    small_ok = "+    x = 2" in review.make_diff(ctx, xbase, xhead)
+    big_refused = refused(lambda: review.make_diff(bigfile, fbase, fhead))
+    review.GIT_MEMORY_BYTES = real_memory
+    check("with git's memory bounded at 64 MiB, a small diff is made and a 48 MB file's diff is an error from git (#5557 A1, GPT-6.1 Terra 1)",
+          (small_ok, big_refused.startswith("git --attr-source="), "+end 2" in review.make_diff(bigfile, fbase, fhead)), (True, True, True))
 # The diff returned is made once from the bytes held. A diff near the bound, with one character outside the basic plane
 # and the rest ASCII (the widest text), between two small files, is made with each process (Python's, holding the text,
 # and git's) held to 128 MiB of address space, each its own limit, and the text takes 16 MiB and less than 100 bytes (A2, GPT-6.1 Terra 2; A7, its N9 and Gemini 4 Neon's N4).
@@ -895,16 +933,18 @@ check("search: no match, a missing path, a path outside, an empty pattern and a 
        "error: path_glob must start with head/ or base/", "error: empty pattern", True])
 check("search never follows a link out of the copies", (T.search("root", "head/out"), "head/out" in T.search("root", "head/")),
       ("error: paths start with head/ or base/, inside this folder", False))
-with open(os.path.join(TROOT, "head/huge.txt"), "wb") as f:
-    for _ in range(50): f.write(b"\\" * (1 << 20))
-    f.write(b"\xff\n")
-HUGE = (100 << 20) + 4 + len(review.NOT_UTF8_LINE)
-check("a line of 50 MiB of backslashes that is not UTF-8 is read and searched within 256 MiB (#5554 A22, GPT-6.1 Terra N10)", limited(f"""
+# The 50 MiB file is written only in the share that makes the check, and removed there (GPT-6.1 Terra on #5897).
+if share():
+    with open(os.path.join(TROOT, "head/huge.txt"), "wb") as f:
+        for _ in range(50): f.write(b"\\" * (1 << 20))
+        f.write(b"\xff\n")
+    HUGE = (100 << 20) + 4 + len(review.NOT_UTF8_LINE)
+    check("a line of 50 MiB of backslashes that is not UTF-8 is read and searched within 256 MiB (#5554 A22, GPT-6.1 Terra N10)", limited(f"""
 T = review.Tools({TROOT!r})
 r, s = T.read_file("head/huge.txt", 1, 1, 100 << 20), T.search("^[\\\\\\\\]+.$", "head/huge.txt")
 print(repr((r, len(s) < review.MAX_TOOL_CHARS, s.startswith("head/huge.txt:1!:" + 2 * chr(92) * 10), s.endswith(review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]"))))
 """), repr((f"head/huge.txt line 1 of 1, characters {100 << 20}-{HUGE} of {HUGE}\n1!\t\\xff" + review.NOT_UTF8_LINE, True, True, True)))
-os.remove(os.path.join(TROOT, "head/huge.txt"))
+    os.remove(os.path.join(TROOT, "head/huge.txt"))
 for i in range(600): put(f"head/wide/f{i:03}.txt", "".join(f"hit {j} " + "w" * 300 + "\n" for j in range(60)))
 wide = T.search("hit", "head/wide/")
 check("many files: the result stays within one tool result, the first rows in order, and says what it left out (A21)",
@@ -1673,11 +1713,12 @@ check("the child's CPU limit is CPU_GUARD, or a lower limit it inherits, soft or
 check("under a finite hard CPU limit of its own, this file gives its child only the limits it can, so it still runs whole"
       " (#5720 N1 of Gemini 4 Neon)", ([i for i, _ in settable(LIMIT_CASES, 300)], [i for i, _ in settable(LIMIT_CASES, 1)]),
       ([(60, 60), (1, 1), (300, 300)], [(1, 1)]))
-began = time.monotonic()
-waited = timed_read(["waits"], {"a": [""], "b": [""]})
-check("the time of each text is the child's CPU time, so a half second the child spends waiting, as for the CPU on a busy"
-      " runner, counts as no time, while the child did wait (#5714; #5718 A1 of GPT-6.1 Terra)",
-      (waited.returncode, waited.stdout.split(), time.monotonic() - began >= 1.0), (0, ["0.0", "0.0"], True))
+if share():
+    began = time.monotonic()
+    waited = timed_read(["waits"], {"a": [""], "b": [""]})
+    check("the time of each text is the child's CPU time, so a half second the child spends waiting, as for the CPU on a busy"
+          " runner, counts as no time, while the child did wait (#5714; #5718 A1 of GPT-6.1 Terra)",
+          (waited.returncode, waited.stdout.split(), time.monotonic() - began >= 1.0), (0, ["0.0", "0.0"], True))
 def cpu_end(hard):
     """The signal by which the system ends a child that spins under a CPU bound of 1 second (soft) and the hard limit
     hard: SIGXCPU, or SIGKILL when the hard limit is 1 second too, since the system ends a process at its hard limit by
@@ -1690,18 +1731,20 @@ def spun_under(inherited):
     return timed_read(["spins"], {"a": [""]}, run).returncode
 SPIN_CASES = settable((((1, 1), cpu_end(1)), ((1, 2), cpu_end(2)), ((INFINITE, INFINITE), cpu_end(INFINITE))),
                       resource.getrlimit(resource.RLIMIT_CPU)[1])
-check("the child's CPU is bounded by the system, so a reading that runs away is ended there, by SIGXCPU, or by SIGKILL"
+if share(): check("the child's CPU is bounded by the system, so a reading that runs away is ended there, by SIGXCPU, or by SIGKILL"
       " when the child inherits a hard limit of 1 second, whatever the load (#5719; #5720 A1 of GPT-6.1 Terra)",
       ([spun_under(i) for i, _ in SPIN_CASES], timed_read(["spins"], {"a": [""]}).returncode),
       ([w for _, w in SPIN_CASES], cpu_end(resource.getrlimit(resource.RLIMIT_CPU)[1])))
 check("and the signal expected is SIGKILL only at a hard limit of 1 second or less (#5720 A1 of GPT-6.1 Terra)",
       [cpu_end(h) for h in (1, 2, 300, INFINITE)], [-signal.SIGKILL, -signal.SIGXCPU, -signal.SIGXCPU, -signal.SIGXCPU])
-slow = timed_read([], SLOW)
-slow = (slow.returncode, len(slow.stdout.split()), all(float(x) < 10 for x in slow.stdout.split()))
-check("the lines in a fenced block of code are read in time in proportion to the text: each of the texts as long as a"
+def in_time(r):
+    """A timed reading's exit status, how many times it gave, and whether each was under 10 seconds."""
+    return r.returncode, len(r.stdout.split()), all(float(x) < 10 for x in r.stdout.split())
+if share(): check("the lines in a fenced block of code are read in time in proportion to the text: each of the texts as long as a"
       " reply that took time growing with the square of their length (a line of almost two million \">\" took 104"
       " seconds, and a tag whose unquoted value holds no-break blanks took seconds on a few thousand) is read in less"
-      " than 10 seconds (#5701 N5 and #5711 MÉDIO of GPT-6.1 Terra, #5711 ALTO of Gemini 4 Neon)", slow, (0, len(SLOW), True))
+      " than 10 seconds (#5701 N5 and #5711 MÉDIO of GPT-6.1 Terra, #5711 ALTO of Gemini 4 Neon)",
+      in_time(timed_read([], SLOW)), (0, len(SLOW), True))
 # Which lines are at the first level of an answer, as commonmark.js 0.31.2 puts them (blank lines, "-", left out): in no
 # block quote or list item, or the first line of a list item in none, also when that line opens a list or a block quote
 # in the item. Headings after the list of item 1 has ended, indented by three or not; a list nested in another list; the
@@ -2084,11 +2127,12 @@ check("a model sent as a list keeps the cost of its line: on a 402 line the 402 
 # A field sent again in each piece replaces itself, so it is counted once, at its latest size (#5572 A13, GPT-6.1 Terra
 # N7 and Gemini 4 Neon N3). The reasoning block's case passes the cap if its fields are counted once per piece: 50,000
 # pieces of 46 characters each (#5572 A17, Gemini 4 Neon N4).
-r1 = parse([ev(id="g", usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01})] * 60_000 + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}]), DONE])
-r2 = parse([ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "format": "f", "id": "rid", "text": "abcd"}]}}])] * 50_000
-           + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
-check("a usage repeated in 60,000 pieces, and a reasoning block whose fields repeat in 50,000 pieces, are read",
-      (r1["usage"], len(r2["reasoning"]), len(r2["reasoning"][0]["text"])), ({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}, 1, 200_000))
+if share():
+    r1 = parse([ev(id="g", usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01})] * 60_000 + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}]), DONE])
+    r2 = parse([ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "format": "f", "id": "rid", "text": "abcd"}]}}])] * 50_000
+               + [ev(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
+    check("a usage repeated in 60,000 pieces, and a reasoning block whose fields repeat in 50,000 pieces, are read",
+          (r1["usage"], len(r2["reasoning"]), len(r2["reasoning"][0]["text"])), ({"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}, 1, 200_000))
 # A failure to close the lines, of any kind, changes neither what was read nor the error the reading ended with (#5572
 # A12, GPT-6.1 Terra N6 and Gemini 4 Neon N2; A16, GPT-6.1 Terra N19).
 class BadClose(Lines):
@@ -2713,7 +2757,7 @@ def child_alone(ignored=False):
     start = time_.monotonic()
     code = child(call_bytes(url), start + START, ignore if ignored else None)[0]
     return code, on_time(start, START)
-check("a child ends itself at its call's end, even started with SIGALRM ignored and blocked (#5589 A2)",
+if share(): check("a child ends itself at its call's end, even started with SIGALRM ignored and blocked (#5589 A2)",
       (child_alone(), child_alone(ignored=True)), ((-signal.SIGALRM, True),) * 2)
 def never_given():
     """The child whose parent never gives it the call, nor closes its input: it ends at its deadline all the same."""
@@ -2723,7 +2767,7 @@ def never_given():
     except subprocess_.TimeoutExpired: p.kill(); p.wait(); code = "running"
     finally: p.stdin.close(); p.stdout.close()
     return code, on_time(start, START)
-check("a child given nothing to read ends at its deadline, its timer set before it reads (#5589 A1)", never_given(),
+if share(): check("a child given nothing to read ends at its deadline, its timer set before it reads (#5589 A1)", never_given(),
       (-signal.SIGALRM, True))
 def stopped_before_setting():
     """arm_deadline, in a process of its own, stopped 0.5 s before it first sets its timer (setitimer made slow once):
@@ -2800,7 +2844,7 @@ def stopped_past():
         if p.poll() is None: p.kill(); p.wait()
         p.stdout.close()
     return reached, alive, code, time_.monotonic() - resumed < MARGIN
-check("a child stopped past its deadline runs nothing until it runs again, and then ends at once: ending a stopped"
+if share(): check("a child stopped past its deadline runs nothing until it runs again, and then ends at once: ending a stopped"
       " child is its parent's (#5590)", stopped_past(), (True, True, -signal.SIGALRM, True))
 def armed(pause):
     """The timer arm_deadline leaves, read in this process: it fires within TIMER_SLACK of the deadline, also when the
@@ -2828,7 +2872,7 @@ def proxies_refused(proxies):
     time_.sleep(0.2); seen = list(got)
     release(url)
     return code, (head or {}).get("error"), rest, seen
-check("proxies other than null and {} are refused, and the URL's server receives nothing (#5590 A1, N3, N7)",
+if share(): check("proxies other than null and {} are refused, and the URL's server receives nothing (#5590 A1, N3, N7)",
       [proxies_refused(p) for p in ({"http": "http://127.0.0.1:9"}, {"https": "http://127.0.0.1:9"}, [], "x", False)],
       [(0, "ValueError: proxies must be null (the environment's) or {} (none)", b"", [])] * 5)
 def other_scheme(url, listener=None):
@@ -2877,7 +2921,7 @@ def timed(first, then=b"x", body=False):
     except review.Transient as e: out, gen = str(e), e.partial["gen"] if hasattr(e, "partial") else None
     except Exception as e: out = type(e).__name__
     return out, gen, on_time(start, START), children[-1].returncode is not None
-check("a call whose headers arrive one byte at a time, or whose body stops after its first event, ends after its end:"
+if share(): check("a call whose headers arrive one byte at a time, or whose body stops after its first event, ends after its end:"
       " as a TimeoutError while it opens, as a cut reply that keeps what had arrived once it is read; its child has ended",
       (timed(b"HTTP/1.1 200 OK\r\nX-Slow: "),
        timed(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" + FIRST, then=b"", body=True)),
@@ -3010,7 +3054,7 @@ def read_late():
     reply = call(url, end=START)
     time_.sleep(START + 0.2)
     return outcome(reply), children[-1].returncode is not None
-check("a reply read only after its call's end keeps the ID and the cost the child had written, and is never whole"
+if share(): check("a reply read only after its call's end keeps the ID and the cost the child had written, and is never whole"
       " (#5591 A2)", read_late(), ((LATE_CUT, "g1", 0.25), True))
 def paused_after_wait(reading):
     """The parent paused right after a wait for the reply returned: on reading, while it opens otherwise. The pause is
@@ -3149,10 +3193,13 @@ def fds(before=None):
     while count() > before and time_.monotonic() < stop: time_.sleep(0.01)
     return count() - before
 def nothing_left():
+    """Files counted just before and after the four calls below, so a file another call left open earlier is not seen
+    here (GPT-6.1 Terra on #5870); the children are those of every call this run made so far."""
     before = fds()
     opened_whole(b"{}"); timed(b"HTTP/1.1 200 OK\r\nX-Slow: "); opened_refused_status(); opened_no_server()
     return fds(before), [c.returncode is None for c in children].count(True)
-check("no call leaves a file open or a child running", nothing_left(), (0, 0))
+check("the four calls here (a whole reply, a slow one, a refused status, no server) leave no file open, and no call made"
+      " so far leaves a child running", nothing_left(), (0, 0))
 
 # The request to the API (open_reply): its headers, its body as JSON, and the status of its reply. The children are
 # still counted (Kept), so each check sees the child its own call started (#5595 A1 and A5).
@@ -3176,7 +3223,7 @@ def status(code, reason, body=b"no"):
     return b"HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n%s" % (code, reason, len(body), body)
 check("the request to the API says Bearer placeholder, sends its body as JSON, and a 200 reply is read whole; the"
       " child has ended", replied(OK), (("complete", "hi"), True, True, True, True))
-check("a 4xx other than 408 and 429 is Permanent, with its body; 408, 429, 5xx and a 3xx are Transient; the child"
+if share(): check("a 4xx other than 408 and 429 is Permanent, with its body; 408, 429, 5xx and a 3xx are Transient; the child"
       " has ended each time", [replied(status(c, r))[0::4] for c, r in ((401, b"No"), (402, b"No"), (408, b"Late"),
       (429, b"Busy"), (500, b"Err"), (503, b"Err"), (302, b"Found"))],
       [(("Permanent", "HTTP 401: no"), True), (("Permanent", "HTTP 402: no"), True), (("Transient", "HTTP 408: no"), True),
@@ -3313,7 +3360,7 @@ def peak_ratio(n):
     try: out = review.json_body(body, far()); peak = tracemalloc.get_traced_memory()[1]
     finally: tracemalloc.stop()
     return peak / len(out)
-check("json_body holds the body it writes about twice, not every piece of it apart (#5595 N29)", peak_ratio(100_000) < 3,
+if share(): check("json_body holds the body it writes about twice, not every piece of it apart (#5595 N29)", peak_ratio(100_000) < 3,
       True)
 def read_interrupted():
     """An error whose body's reading is interrupted (a KeyboardInterrupt) and whose reply then fails to close: the
@@ -3365,7 +3412,7 @@ check("a refusal carries its status, and the ID and the cost its own body gives,
 def own(code, message=b"busy"):
     """OpenRouter's own error body, as its errors page writes one: an error whose code is the status."""
     return b'{"error":{"code":%d,"message":"%s"}}' % (code, message)
-check("every refusal may have reached the model, its cost unknown when its body gives none: OpenRouter's own error for"
+if share(): check("every refusal may have reached the model, its cost unknown when its body gives none: OpenRouter's own error for"
       " a status it gives before a provider accepts the request (400, 401, 402, 403, 429, 503) too, since a gateway may"
       " send one shaped so after the provider accepted it; a 408, 500, 502 or 504; plain text; a code that is not the"
       " status (#5608 A1 of GPT-6.1 Terra, kept open in its conference)",
@@ -3468,7 +3515,7 @@ def turn(answers, body={"model": "m", "stream": True}, next_body=None):
     return out, rows, waits, [json.loads(b) for b in got] == sent[:len(got)] and len(got) == len(attempts)
 check("a reply with its text and its cost is returned at the first attempt, recorded with its ID and its cost",
       turn([TEXT_COST]), (("reply", "hi"), [("reply", None, "g1", 0.25, 0.25)], [], True))
-check("a refusal that the same call might not repeat (429, 503, 408, 500) is tried again after the first wait, with the"
+if share(): check("a refusal that the same call might not repeat (429, 503, 408, 500) is tried again after the first wait, with the"
       " body asked for again; its cost is unknown, never zero, and the run counts it at the most it could have cost",
       [turn([sends(status(c, b"Busy")), TEXT_COST]) for c in (429, 503, 408, 500)],
       [(("reply", "hi"), [(f"Transient: HTTP {c}: no", c, None, None, None), ("reply", None, "g1", 0.25, 0.25)], [15], True)
@@ -3514,7 +3561,7 @@ SALVAGED_BAD_COST = sse_ok(b'data: {"id":"g7","choices":[{"delta":{"content":5}}
 DUP_COST = sse_ok(b'data: {"id":"g5","usage":{"cost":0.01},"choices":[{"delta":{"content":"h"}}]}\n\n'
                   b'data: {"id":"g5","usage":{"cost":1.5,"cost":0},"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
                   b'data: [DONE]\n\n')
-check("a cost that cannot be read, or that one event gives twice, leaves the cost unknown and never takes away the cost"
+if share(): check("a cost that cannot be read, or that one event gives twice, leaves the cost unknown and never takes away the cost"
       " seen before it, read whole or after a failure; the attempt is tried again after the first wait, and the next"
       " one's reply is returned (#5598 N4, #5610 A1 and A4)",
       [turn([a, TEXT_COST]) for a in (BAD_LAST_COST, SALVAGED_BAD_COST, DUP_COST)],
@@ -3551,7 +3598,7 @@ def counted(**u):
     """A usage of 1,000 input tokens, none read from the cache or written to it, and 100 output tokens, none of them
     reasoning, with the fields u changes or adds."""
     return {"prompt_tokens": 1000, "prompt_tokens_details": NO_CACHE, "completion_tokens": 100, "completion_tokens_details": NO_REASONING, **u}
-check("a reply's cost is known only when it holds against the reply's own tokens at the model's cheapest price: a cost of"
+if share(): check("a reply's cost is known only when it holds against the reply's own tokens at the model's cheapest price: a cost of"
       " zero, or below what its tokens cost, a cost with no token counts or with counts that are not whole numbers, zero or"
       " more, text with no output token, and any cost when no price is given are unknown, the claim kept as the cost seen;"
       " a cost at its tokens' least cost, or above it, is known (#5610 N1 of GPT-6.1 Terra)",
@@ -3563,7 +3610,7 @@ check("a reply's cost is known only when it holds against the reply's own tokens
       + [cost_of(priced(counted(cost=0.25)), price=None)]
       + [cost_of(priced(counted(cost=c))) for c in (0.0002, 0.25)],
       [(None, 0), (None, 0.0001)] + [(None, 0.25)] * 8 + [(0.0002, 0.0002), (0.25, 0.25)])
-check("only the input tokens the reply says came from the cache are priced at the cached price: a cost at the cached price"
+if share(): check("only the input tokens the reply says came from the cache are priced at the cached price: a cost at the cached price"
       " for tokens read from no cache is unknown, and known when the reply says they all came from the cache; with no count"
       " of cached tokens, a count that is not a whole number, zero or more, or more cached tokens than input ones, the cost"
       " is unknown (#5611 A1, N1 of GPT-6.1 Terra)",
@@ -3586,7 +3633,7 @@ def attempt_on(answer):
     except review.Stopped: pass
     a = attempts[0]
     return a["outcome"], a["gen"], a["cost"], a["cost_seen"]
-check("a reply that brings anything the model wrote, reasoning or blanks too, with no output token, has its cost unknown;"
+if share(): check("a reply that brings anything the model wrote, reasoning or blanks too, with no output token, has its cost unknown;"
       " so has one that says it reasoned with more tokens than it put out, or whose detail of the output cannot be read, or"
       " does not give its reasoning count (#5614 A1); a reasoning count within the output is known; each reply is read whole, with no error, so its cost is the one known_cost"
       " gives (#5611 A2, N2 of GPT-6.1 Terra and of Gemini 4 Neon; N8 of GPT-6.1 Terra's and N1 of Gemini 4 Neon's conference)",
@@ -3654,7 +3701,7 @@ def worn():
     """A server that always answers 429: every wait of WAITS is taken, then the turn stops."""
     out, rows, waits, same = turn([sends(status(429, b"Slow"))] * (len(review.WAITS) + 1))
     return out, len(rows), waits == list(review.WAITS), same
-check("a call refused every time is tried after each wait of WAITS, and then the turn stops", worn(),
+if share(): check("a call refused every time is tried after each wait of WAITS, and then the turn stops", worn(),
       (("Stopped", f"every attempt failed, after {len(review.WAITS) + 1}: Transient: HTTP 429: no"),
        len(review.WAITS) + 1, True, True))
 def capped():
@@ -4935,7 +4982,7 @@ def run_turn(answers, max_tokens=100, max_turns=45):
     time_.sleep(0.2)
     return out, [(a["output"], a["reasoning"]) for a in attempts], len(run.bounds), len(got)
 ONE_MOST = review.call_most(json.dumps({"model": "m", "stream": True, "max_tokens": 100, "messages": [], "provider": KEPT}), 0, DEAR)
-check("in a turn, each attempt records the output and reasoning tokens it said it used (None when not a count), each call"
+if share(): check("in a turn, each attempt records the output and reasoning tokens it said it used (None when not a count), each call"
       " gets its bound before it is sent, and an attempt that passed max_tokens stops the run before the next attempt is"
       " sent, or, when it was the turn's last, when the run asks what it spent (#5613 A7, N11 of GPT-6.1 Terra)",
       [run_turn([sends(status(503, b"Busy")), TEXT_COST]),
@@ -4970,7 +5017,7 @@ check("an attempt with the limit notice that said it passed max_tokens and then 
        ([(True, True), (True, False), "Overran: the reply says it used 500 reasoning tokens, more than the call's max_tokens 100"], "turns"),
        ("Overran: the reply says it used 500 output tokens, more than the call's max_tokens 100", [(500, None)], 1, 1)])
 OVER = "Overran: the reply says it used {} output tokens, more than the call's max_tokens 100"
-check("an attempt keeps the most output and reasoning tokens any event said, also when the count comes after a failure of"
+if share(): check("an attempt keeps the most output and reasoning tokens any event said, also when the count comes after a failure of"
       " the stream, at the start of an event a line that is not UTF-8 spoiled, or in a refusal's own body, or before a lower"
       " count, so the run stops before the next attempt is sent (#5618; #5620 A3 of GPT-6.1 Terra and Gemini 4 Neon, A4 of"
       " GPT-6.1 Terra)",
@@ -5093,7 +5140,7 @@ def raised_inside(where, error, end_fails, end=None, answer=None):
     for proc in own: real_end(proc)
     return out, ending
 UNENDED = "the call's child could not be ended (OSError: cannot end)"
-check("an error raised in open_call or in a reply's read1, while the call waits, an interruption too, stays the error"
+if share(): check("an error raised in open_call or in a reply's read1, while the call waits, an interruption too, stays the error"
       " raised when ending the child there fails, and so does the TimeoutError of a call whose end passed while it read the"
       " body (go_late): the failure is put in the call's list of failures to end its child, never raised in its place;"
       " an interruption while ending there takes the place of an ordinary error, and is put in that list when the error"
@@ -5130,7 +5177,7 @@ check("the listing of a model's endpoints is read with a GET of its address, wit
       [listing_or_error(json_ok(json.dumps(LISTED).encode())),
        review.prices_of(listing_or_error(json_ok(json.dumps(LISTED).encode()))[0], ["openai/flex"])[1]["model"]],
       [(LISTED, b"GET /openai/gpt-6.1-terra/endpoints HTTP/1.1"), "openai/gpt-6.1-terra"])
-check("a model's name that is not an owner and a model, lower case, with no variant, is refused before anything is sent",
+if share(): check("a model's name that is not an owner and a model, lower case, with no variant, is refused before anything is sent",
       [listing_or_error(json_ok(b"{}"), m) for m in ("openai/gpt-6.1-terra:online", "../etc/passwd", "openai/..x", "OpenAI/gpt",
                                                      "openai", "openai/gpt/x", "openai/gpt?x=1", "openai/gpt\n", "", None, "openai/ gpt")],
       [("PriceError: the model's name is not an owner and a model, lower case, with no variant", None)] * 11)
@@ -5145,7 +5192,7 @@ class ListOfOwn(list):
 check("a fetch's list of failures to end its child that is not a plain list is refused before anything is sent: adding"
       " to a plain list runs no code of this program", [ending_refused(e) for e in (None, (), ListOfOwn())],
       [("ValueError: ending_failures is a plain list", 0)] * 3)
-check("a listing answered with a status other than 200 is an error, Permanent or Transient as a reply's, with the status",
+if share(): check("a listing answered with a status other than 200 is an error, Permanent or Transient as a reply's, with the status",
       [listing_or_error(sends(status(c, r)))[0] for c, r in ((404, b"Not Found"), (401, b"No"), (429, b"Busy"), (503, b"Err"), (302, b"Found"), (204, b"Empty"))],
       ["Permanent: HTTP 404 for the listing of openai/gpt-6.1-terra", "Permanent: HTTP 401 for the listing of openai/gpt-6.1-terra",
        "Transient: HTTP 429 for the listing of openai/gpt-6.1-terra", "Transient: HTTP 503 for the listing of openai/gpt-6.1-terra",
@@ -5154,7 +5201,7 @@ check("a listing of exactly its size is read, and one byte more is refused",
       [listing_or_error(json_ok(b" " * (review.MAX_LISTING_BYTES - len(json.dumps(LISTED).encode())) + json.dumps(LISTED).encode()))[0] == LISTED,
        listing_or_error(json_ok(b" " * (review.MAX_LISTING_BYTES + 1 - len(json.dumps(LISTED).encode())) + json.dumps(LISTED).encode()))[0]],
       [True, f"PriceError: the listing passes {review.MAX_LISTING_BYTES} bytes"])
-check("a listing is refused when it passes its size, is not UTF-8, is not a JSON object with each name once and no NaN,"
+if share(): check("a listing is refused when it passes its size, is not UTF-8, is not a JSON object with each name once and no NaN,"
       " or is the listing of another model; one cut short of its length is a Transient",
       [listing_or_error(json_ok(b" " * review.MAX_LISTING_BYTES + json.dumps(LISTED).encode()))[0],
        listing_or_error(json_ok(b"\xff{}"))[0][:53], listing_or_error(json_ok(b"not json"))[0][:43],
@@ -5363,7 +5410,7 @@ def late_listing(how):
     finally: review.end_child, review.open_call = real_end, real_open
     real_end(children[-1])
     return out, ending
-check("on a reply gone late, a failure to end its child at the call's end is in the fetch's list of failures, with the"
+if share(): check("on a reply gone late, a failure to end its child at the call's end is in the fetch's list of failures, with the"
       " error the fetch ends with: a status other than 200, or the call's end passing as the listing is read (#5638"
       " achado 1 of Gemini 4 Neon)", [late_listing("status"), late_listing("read")],
       [("Transient: HTTP 503 for the listing of openai/gpt-6.1-terra", [UNENDED]), ("TimeoutError: the call passed its deadline", [UNENDED])])
@@ -5466,7 +5513,7 @@ def every_ending_interrupted(answer, end_fails=False, child_ends=False):
     and the outcome of the run with no interruption."""
     runs = interrupted_runs(lambda n, deaf: ending_interrupted(answer, n, end_fails, child_ends, deaf))
     return len(runs) - 1 >= 3, sorted({r[1:] for r in runs[:-1]}), runs[-1][1:]
-check("an interruption at any instruction of the fetch's ending at which CPython raises one, before its first try of"
+if share(): check("an interruption at any instruction of the fetch's ending at which CPython raises one, before its first try of"
       " ending the child too, is kept: the child is ended, then the interruption goes on; with a child that cannot be"
       " ended, the interruption goes on, never ChildLeft (#5624 A1 of GPT-6.1 Terra), also when that child has ended by"
       " itself (#5662); a run whose tracer is told of no instruction is made again, not read as the ending's last (#5673)",
@@ -5500,7 +5547,7 @@ def every_stopped_ending_interrupted():
         return (len(ending) == len(set(ending)) and sum(x.startswith("the listing's child could not be ended") for x in ending) == 1
                 and sum(x.startswith("another interruption came while the listing's child was being ended") for x in ending) == 1)
     return len(runs) - 1 >= 3, all(r[1] == "SystemExit" and said(r[2]) for r in runs[:-1]), runs[-1][1:]
-check("a fetch stopped by an interruption whose child cannot be ended keeps its interruption, and its list says once that"
+if share(): check("a fetch stopped by an interruption whose child cannot be ended keeps its interruption, and its list says once that"
       " the child could not be ended and once that another interruption came, wherever in the ending that one comes, also"
       " as the list is added to or once what is raised was worked out (#5624 N1 of Gemini 4 Neon, N3 of GPT-6.1 Terra)",
       every_stopped_ending_interrupted(), (True, True, ("SystemExit", [LEFT.format("OSError: cannot end")])))
@@ -5774,12 +5821,12 @@ def unkillable(where, refusals=None, read_fails=False):
     return bytes(got), out, ending
 KILL_REFUSED = f"{LATE_KILL} (PermissionError: no kill)"
 NO_KILL = "the call's child could not be ended (PermissionError: no kill)"
-check("a call whose child cannot be killed at its end keeps its TimeoutError, while it waits for the headers and while"
+if share(): check("a call whose child cannot be killed at its end keeps its TimeoutError, while it waits for the headers and while"
       " it reads the body, what had come still read, and each failure is put once, with its step, in the call's list,"
       " never raised in its place (#5626 achados 1 and 2 of Gemini 4 Neon, N5 of GPT-6.1 Terra)",
       [unkillable("headers"), unkillable("body")],
       [(b"", "TimeoutError", [KILL_REFUSED, NO_KILL]), (b'{"a":', "TimeoutError", [KILL_REFUSED, NO_KILL])])
-check("the first failure to kill a call's child at its end is put in the list, with its step, also when the ending"
+if share(): check("the first failure to kill a call's child at its end is put in the list, with its step, also when the ending"
       " tried again then ends it, and a later failure is put apart from it (#5626 N5 of GPT-6.1 Terra)",
       [unkillable("headers", [PermissionError("first")]), unkillable("body", [PermissionError("first")]),
        unkillable("body", [PermissionError("first"), PermissionError("last")])],
@@ -5788,7 +5835,7 @@ check("the first failure to kill a call's child at its end is put in the list, w
        (b'{"a":', "TimeoutError", [f"{LATE_KILL} (PermissionError: first)",
                                    "the call's child could not be ended (PermissionError: last)"])])
 READ_CUT = f"{LATE_READ} (OSError: read failed)"
-check("a failure to read what a call's child wrote, once it was killed at the call's end, is put as a failure to read,"
+if share(): check("a failure to read what a call's child wrote, once it was killed at the call's end, is put as a failure to read,"
       " never as one to end the child, which was ended, while the call waits for its headers and while it reads the body"
       " (#5626 N6 of GPT-6.1 Terra)",
       [unkillable("headers", [], True), unkillable("body", [], True)],
@@ -5828,10 +5875,10 @@ def head_then_read_fails(head=b'{"status": 200, "reason": "OK", "headers": []}\n
     finally: review.CHILD, review.wait_on, review.os = real_child, real_wait, real_os
     for proc in children[before:]: review.end_child(proc)
     return out, ending
-check("a reply whose headers came whole by the call's end, though the read of what the child wrote then fails, still"
+if share(): check("a reply whose headers came whole by the call's end, though the read of what the child wrote then fails, still"
       " goes late with its ID and its cost, and the failure to read is in the call's list (#5626 N6 of GPT-6.1 Terra)",
       head_then_read_fails(), ((LATE_CUT, "g1", 0.25), [READ_CUT]))
-check("the failure to read what the child wrote at the call's end is in the call's list also when an error is raised"
+if share(): check("the failure to read what the child wrote at the call's end is in the call's list also when an error is raised"
       " before the reply is given, the child's own error in its first line, and with the error of a status other than"
       " 2xx (#5626 N10 of GPT-6.1 Terra)",
       [head_then_read_fails(b'{"error": "no route"}\n'),
@@ -6201,7 +6248,7 @@ def cap_properties(seeds=400):
             spent += bound if cost is None else F(repr(cost))
             attempts.append({"cost": cost, "output": 10, "reasoning": 0})
     return broken[:3]
-check("seeded random runs keep RunCheck's promises after every call: the stop, the room for the call with the notice,"
+if share(): check("seeded random runs keep RunCheck's promises after every call: the stop, the room for the call with the notice,"
       " the notice from 85% of the cap and from the last call the turn cap allows, and at most one call more after the"
       " notice, with no tools (RA (c))",
       cap_properties(), [])
@@ -6250,18 +6297,19 @@ LEAVING = (("test.py", "../copy2/code.py"), ("dirout", "../copy2"), ("lib/deep/x
            ("gone-out", "../nowhere"), ("above", ".."), ("root", "/"), ("lib/deep/node_modules", "../../../pk"), ("node_modules", "../pk"),
            ("sub/node_modules", "@/pk"), ("whole", "@/copy/lib/real.py"), ("back", "../copy/lib/real.py"), ("after", "none/../../copy2/code.py"),
            ("dot", "./../copy2/code.py"), ("slashes", "lib//../../copy2/code.py"), ("lib/below", "real.py/../../../copy2/code.py"))
-RAN_LEAVING = []
-for n, (path, to) in enumerate(LEAVING):
+if share():
+  RAN_LEAVING = []
+  for n, (path, to) in enumerate(LEAVING):
     top, copy = link_copy(f"leave{n}", {**STAYING, path: to}, ("lib/deep", "sub"))
     RAN_LEAVING.append(links_checked(copy, None if path == "node_modules" else os.path.join(top, "pk")))
-check("a link that leads out of the copy ends the check with 1 and an error that names it, and no link that stays: a link"
-      " to a file of a tree beside the copy whose name starts with the copy's (GPT-6.1 Terra's probe, #5672 A3), to a"
-      " folder, from any depth, by a whole path, to a name that is not there, to the folder above the copy, to /, and"
-      " to the packages' directory from a node_modules below the copy's top, with the packages named; the copy's"
-      " node_modules, at its top, with no packages named; a link back into the copy by the copy's own whole path, or"
-      " out of the copy and in again by its name (where they lead depends on where the copy is); and a way out after"
-      " a name that is not there, after a ., after an empty part and after a name below a file",
-      RAN_LEAVING, [led_out(path) for path, _ in LEAVING])
+  check("a link that leads out of the copy ends the check with 1 and an error that names it, and no link that stays: a link"
+        " to a file of a tree beside the copy whose name starts with the copy's (GPT-6.1 Terra's probe, #5672 A3), to a"
+        " folder, from any depth, by a whole path, to a name that is not there, to the folder above the copy, to /, and"
+        " to the packages' directory from a node_modules below the copy's top, with the packages named; the copy's"
+        " node_modules, at its top, with no packages named; a link back into the copy by the copy's own whole path, or"
+        " out of the copy and in again by its name (where they lead depends on where the copy is); and a way out after"
+        " a name that is not there, after a ., after an empty part and after a name below a file",
+        RAN_LEAVING, [led_out(path) for path, _ in LEAVING])
 TOP, COPY = link_copy("through", {**STAYING, "a": "b/code.py", "b": "../copy2", "node_modules": "@/pk", "via": "node_modules", "bin": "node_modules/.bin"})
 os.symlink("pk", os.path.join(TOP, "pk-link"))
 check("the copy's node_modules, at its top, may lead to the packages' directory when it is written in the link as the"
@@ -7218,7 +7266,7 @@ def wired_empty(finish):
                          review.limit_notice(NOTICES, False), messages, attempts, call=call, kept={})
     time_.sleep(0.2)   # a request the server took after the run would show here
     return r["ended"], r["answer"], r["why"], [a["outcome"] for a in attempts], len(got)
-check("from the reply as the API sends it: an empty reply that the provider stopped (content_filter, error) stops the run"
+if share(): check("from the reply as the API sends it: an empty reply that the provider stopped (content_filter, error) stops the run"
       " with no second request, while an empty reply that ended on its own is still asked for again (#5716 A2 of GPT-6.1"
       " Terra)", [wired_empty(why) for why in ("content_filter", "error", "stop")],
       [("stopped", "", f"Stopped: an empty reply the provider stopped (finish_reason {why})", ["empty"], 1) for why in ("content_filter", "error")]
@@ -9176,10 +9224,6 @@ def swapped(put):
     at = folder_entries(path)
     clean(path + "-moved", path)
     return (said, at, "copy" in state and "copy_id" in state)
-VICTIM = tempfile.mkdtemp(dir=TMP)
-open(os.path.join(VICTIM, "private"), "w").close()
-swap_folder = swapped(theirs)
-swap_link = swapped(lambda path: os.symlink(VICTIM, path))
 def swapped_to_self():
     """A run whose removal is interrupted before it removes anything, with the copies' folder then renamed away and a
     link to it put at its name; then remove_left: (its error, the renamed folder's entries, whether state still names
@@ -9194,14 +9238,19 @@ def swapped_to_self():
     kept, named = folder_entries(path + "-moved"), "copy" in state and "copy_id" in state
     clean(path, path + "-moved")
     return said, kept, named
-swap_self = swapped_to_self()
-check("remove_left never removes what is at the copies' folder's name when it is not that folder, another folder or a"
-      " link put there after it was renamed away (while it still exists, under another name), even a link to the"
-      " copies' folder itself: it raises, the copy stays named, with its device and inode, and the link is never"
-      " followed (#5753 A13 of GPT-6.1 Terra)",
-      (swap_folder, swap_link, folder_entries(VICTIM), swap_self),
-      (("FileExistsError", ["theirs"], True), ("FileExistsError", ["private"], True), ["private"],
-       ("FileExistsError", ["base", "head"], True)))
+if share():
+    VICTIM = tempfile.mkdtemp(dir=TMP)
+    open(os.path.join(VICTIM, "private"), "w").close()
+    swap_folder = swapped(theirs)
+    swap_link = swapped(lambda path: os.symlink(VICTIM, path))
+    swap_self = swapped_to_self()
+    check("remove_left never removes what is at the copies' folder's name when it is not that folder, another folder or a"
+          " link put there after it was renamed away (while it still exists, under another name), even a link to the"
+          " copies' folder itself: it raises, the copy stays named, with its device and inode, and the link is never"
+          " followed (#5753 A13 of GPT-6.1 Terra)",
+          (swap_folder, swap_link, folder_entries(VICTIM), swap_self),
+          (("FileExistsError", ["theirs"], True), ("FileExistsError", ["private"], True), ["private"],
+           ("FileExistsError", ["base", "head"], True)))
 # a signal handler's error as remove_left reads what is at the name, while the folder is there (#5758 A1)
 lstat_out, lstat_state, _ = copy_run(raising(KeyboardInterrupt()))
 lstat_path = lstat_state.get("copy")
@@ -9775,7 +9824,7 @@ def main_after_failed_removal(how):
         said = said.replace(repr(calls[0]), "<path>")
     for folder in left: real_remove_copy(folder)
     return got, written(), said, inside
-check("main removes a copies' folder whose removal failed in review_full after the run's point of check, which review_full"
+if share(): check("main removes a copies' folder whose removal failed in review_full after the run's point of check, which review_full"
       " still names as copy, and then returns as the run counts, with nothing said; when its own removal fails too, it"
       " says so once and raises review_full's error; when the folder itself was removed and another took its name as an"
       " interruption came, main never touches the other folder, whose device and inode are not the copy's, says the"
@@ -9820,7 +9869,7 @@ def main_finish_interrupted(when):
     for name in os.listdir(cli_main.work): real_remove_copy(os.path.join(cli_main.work, name))
     return got, written(), said, entries
 INTERRUPTED_LINE = "the copies' removal was interrupted, so the copies at <copy> may be left: KeyboardInterrupt: \n"
-check("an interruption as main finishes the copy review_full could not remove is raised, never swallowed nor taken for"
+if share(): check("an interruption as main finishes the copy review_full could not remove is raised, never swallowed nor taken for"
       " review_full's error, with the run written and stderr saying it came; a folder named only as maybe_copy is still"
       " named (#5762 A3 of GPT-6.1 Terra and Gemini 4 Neon)",
       [main_finish_interrupted(when) for when in ("before", "after", "maybe")],
@@ -9892,20 +9941,22 @@ def interrupted_after_write(how):
         runs.append(main_interrupted_after_write(len(runs) + 1, how))
         if not runs[-1][1]: break
     return runs
-after_write, after_write_maybe, after_write_twice = (interrupted_after_write(how) for how in ("again", "maybe", "twice"))
-check("an interruption that comes as any function main calls begins, once the run is written, while the copy review_full"
-      " could not remove is still there, is raised with the copy finished, or said on stderr to be left, and a folder"
-      " named only as maybe_copy named once when the copy was finished; one main could not remove is said to be left all"
-      " the same; with none, main returns as the run counts, or raises the removal's error (#5765 of GPT-6.1 Terra)",
-      (len(after_write) > 2, len(after_write_maybe) > 2, len(after_write_twice) > 2,
-       [r for r in after_write[:-1] if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or not (r[3] or r[4]) or r[5]],
-       [r for r in after_write_maybe[:-1]
-        if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or not (r[3] or r[4]) or r[5] != (1 if r[3] else 0)],
-       sum(r[3] for r in after_write_maybe[:-1]) > 0,
-       [r for r in after_write_twice[:-1] if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or r[3:] != (False, True, 0)],
-       after_write[-1], after_write_maybe[-1], after_write_twice[-1]),
-      (True, True, True, [], [], True, [], (0, False, ("READY", 2), True, False, 0), (0, False, ("READY", 2), True, False, 1),
-       ("OSError", False, ("READY", 2), False, True, 0)))
+if share():
+    # The runs it reads are made only in the share that makes the check (#5817).
+    after_write, after_write_maybe, after_write_twice = (interrupted_after_write(how) for how in ("again", "maybe", "twice"))
+    check("an interruption that comes as any function main calls begins, once the run is written, while the copy review_full"
+          " could not remove is still there, is raised with the copy finished, or said on stderr to be left, and a folder"
+          " named only as maybe_copy named once when the copy was finished; one main could not remove is said to be left all"
+          " the same; with none, main returns as the run counts, or raises the removal's error (#5765 of GPT-6.1 Terra)",
+          (len(after_write) > 2, len(after_write_maybe) > 2, len(after_write_twice) > 2,
+           [r for r in after_write[:-1] if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or not (r[3] or r[4]) or r[5]],
+           [r for r in after_write_maybe[:-1]
+            if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or not (r[3] or r[4]) or r[5] != (1 if r[3] else 0)],
+           sum(r[3] for r in after_write_maybe[:-1]) > 0,
+           [r for r in after_write_twice[:-1] if r[:3] != ("KeyboardInterrupt", True, ("READY", 2)) or r[3:] != (False, True, 0)],
+           after_write[-1], after_write_maybe[-1], after_write_twice[-1]),
+          (True, True, True, [], [], True, [], (0, False, ("READY", 2), True, False, 0), (0, False, ("READY", 2), True, False, 1),
+           ("OSError", False, ("READY", 2), False, True, 0)))
 # #5765 A1 and N2 of GPT-6.1 Terra: an interruption is raised, by a trace, at each instruction, not only as each
 # function begins, that main and the functions it defines run once the run's JSON was written: on Python 3.10 a
 # signal's handler may run before almost any instruction, so no instruction between the writing and the finishing may
@@ -10737,18 +10788,6 @@ def handler_raised():
 check("write_whole raises the BlockingIOError a signal's handler raised while a blocking file was full, never taking it"
       " for a full non-blocking file and waiting (#5764 N3 of GPT-6.1 Terra)", handler_raised(),
       ("[Errno 11] from a handler", 1))
-WRITTEN_CHILD = """import importlib.util, sys
-spec = importlib.util.spec_from_file_location("review", sys.argv[1])
-review = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(review)
-def full(*args, state, **kwargs):
-    state["kept"] = {"run": True}
-    return {"not_counted": [], "long": "x" * 300000}, ["c"], None, None
-review.review_full = full
-sys.exit(review.cli(["full", "--repo", "x", "--pr", "1", "--head", "x", "--base", "x", "--model", "x", "--provider",
-                     "{}", "--effort", "high", "--max-tokens", "10", "--budget", "1", "--max-turns", "2", "--by", "A",
-                     "--work", sys.argv[2]]))
-"""
 def piped_run(unbuffered, closed=False):
     """The command line in a process of its own, with a run of 300,000 characters, stdout and stderr on non-blocking
     pipes that are read only after half a second, so they fill first, and stdout's pipe closed (closed): what it
@@ -10780,10 +10819,23 @@ def long_run(text):
     """The length of the run's long field when text is one run's JSON, whole, else None."""
     got = run_of(text)
     return len(got["record"]["long"]) if got and got["comments"] == ["c"] else None
-piped = [piped_run(unbuffered) for unbuffered in (True, False)]
-check("the command line in its own process writes a run longer than a pipe holds whole to a non-blocking stdout read"
-      " late, unbuffered and buffered, and exits with 0 and nothing on stderr (#5764 MÉDIO of GPT-6.1 Terra)",
-      [(code, long_run(out), err) for code, out, err in piped], [(0, 300000, ""), (0, 300000, "")])
+WRITTEN_CHILD = """import importlib.util, sys
+spec = importlib.util.spec_from_file_location("review", sys.argv[1])
+review = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(review)
+def full(*args, state, **kwargs):
+    state["kept"] = {"run": True}
+    return {"not_counted": [], "long": "x" * 300000}, ["c"], None, None
+review.review_full = full
+sys.exit(review.cli(["full", "--repo", "x", "--pr", "1", "--head", "x", "--base", "x", "--model", "x", "--provider",
+                     "{}", "--effort", "high", "--max-tokens", "10", "--budget", "1", "--max-turns", "2", "--by", "A",
+                     "--work", sys.argv[2]]))
+"""
+if share():
+    piped = [piped_run(unbuffered) for unbuffered in (True, False)]
+    check("the command line in its own process writes a run longer than a pipe holds whole to a non-blocking stdout read"
+          " late, unbuffered and buffered, and exits with 0 and nothing on stderr (#5764 MÉDIO of GPT-6.1 Terra)",
+          [(code, long_run(out), err) for code, out, err in piped], [(0, 300000, ""), (0, 300000, "")])
 closed_code, _, closed_err = piped_run(True, closed=True)
 closed_run = None
 if closed_err.startswith(STDERR_LINE):
@@ -11335,7 +11387,15 @@ check("the listing refuses a provider's name longer than MAX_META_CHARS, so a re
       [price_refused(listing(endpoint("p", name="n" * (review.MAX_META_CHARS + 1), **P))),
        price_refused(listing(endpoint("p", name="n" * review.MAX_META_CHARS, **P)))],
       [f"the endpoint p gives a provider's name longer than {review.MAX_META_CHARS} characters, which a reply could not give whole", "read"])
+def refused_share(spec):
+    try: share_of(spec)
+    except SystemExit as e: return str(e)
+check("TEST_REVIEW_SHARE names a share as index/total, unset is the whole suite, and anything else is refused",
+      [share_of(None), share_of("1/2"), share_of("2/2"), share_of("3/3")]
+      + [refused_share(s) is not None for s in ("", "0/2", "3/2", "1", "1/", "/2", "a/2", "1/2/3", "-1/2", " 1/2", "١/٢")],
+      [None, (1, 2), (2, 2), (3, 3)] + [True] * 11)
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)
+print(f"{heavy[1]} of the {heavy[0]} checks marked share() made in this run; their numbers add up to {heavy[2]}.")
 print(text)
 sys.exit(status)

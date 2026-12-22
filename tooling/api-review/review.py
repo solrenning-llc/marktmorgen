@@ -4415,7 +4415,7 @@ with open(__file__, "rb") as _program:   # this file as it was when the module w
     PROGRAM_SHA256 = hashlib.sha256(_program.read()).hexdigest()
 
 
-def run_record(result, messages, attempts, pr, head, base, model, conference):
+def run_record(result, messages, attempts, pr, head, base, model, conference, tests=None):
     """The record of one run (RA (c)), as a dict, read from what run_turns gave and left: its result, the conversation
     (messages, whose first message is the request sent, empty only for a run that gave no call, as unstarted_result's;
     #5733) and the attempts (attempts), with the PR (pr), the head and the base reviewed (full IDs) and the model asked
@@ -4455,7 +4455,9 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     words): cut by a cap (the limit notice went, the answer ended for length, a reply with tool calls ended for length,
     so its calls were not run, #5713 A1, or the cost cap stopped the next call, #5729 achado 2 of GPT-6.1 Terra), stopped, out of form, or, in a complete
     review, the verdict CONFERIR. An empty list means none of these: whether a CHANGES left something the diff touches
-    unchecked, or a conference left its Part B unfinished, is read in the reviewer's text, not here."""
+    unchecked, or a conference left its Part B unfinished, is read in the reviewer's text, not here. tests is the
+    records of the tests the run ran, in order (TestRuns.records), an empty list when it could run tests and ran none,
+    or None for a run that only reads the code; the record keeps them as they are (tests)."""
     # the point of check by its type, so a RunCheck of another kind, whose bounds may read otherwise each time, is
     # refused (#5804 A4 of Gemini 4 Neon)
     need(type(result) is dict and type(result.get("run")) is RunCheck and RESULT_KEYS <= set(result)
@@ -4493,6 +4495,7 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
     # only says it is a dict is refused
     need(all(issubclass(type(a), dict) and "cost" in a for a in attempts), "attempts are as call_model records them")
     need(type(conference) is bool, "conference is True or False")
+    need(tests is None or type(tests) is list, "tests is the list of the tests the run ran, or None")
     run, answer = result["run"], result["answer"]
     sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
     given = len(run.bounds)
@@ -4550,7 +4553,8 @@ def run_record(result, messages, attempts, pr, head, base, model, conference):
             "ended": result["ended"], "why": result["why"], "notice": result["notice"], "nudges": result["nudges"],
             "asked": [{"text": t, "sha256": sha(t)} for t in result["asked"]],
             "said": [{"text": t, "sha256": sha(t)} for t in result["said"]], "cuts": result["cuts"],
-            "conference": conference, "form": form, "verdict": verdict, "not_counted": reasons}
+            "conference": conference, "form": form, "verdict": verdict, "not_counted": reasons,
+            "tests": None if tests is None else list(tests)}
 
 
 GITHUB_COMMENT = 65_536   # the most characters GitHub takes in one comment
@@ -4653,13 +4657,67 @@ def need_plain(name, text):
          f"{name} is one line of plain text")
 
 
+TESTS_HEAD = ("| Execução | Cópia | Arquivo | Arquivos da cópia trocados | Arquivos novos escritos | Copiados de outra cópia |"
+              " Códigos de saída | SHA-256 da saída |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+
+
+def packed(blocks, joiner):
+    """The blocks, in order, joined by joiner into as few texts as keep each at most COMMENT_TEXT characters, a block
+    never cut: one longer than that is a text alone."""
+    out = []
+    for block in blocks:
+        if out and len(out[-1]) + len(joiner) + len(block) <= COMMENT_TEXT: out[-1] += joiner + block
+        else: out.append(block)
+    return out
+
+
+def test_row(n, test):
+    """The row of one test run (a record of TestRuns), the run n, in the record's table (RA (e)): the copy, the file,
+    the files of the copy a written or copied file replaced, the new ones written and those copied from the other copy,
+    each "nenhum" when there are none, with the SHA-256 of each file written, each step's exit code and its limit, and
+    the SHA-256 of the output the reviewer was given. A list too long for its cell, or with a name the cell would change,
+    is counted there and whole in the run's annex (listed)."""
+    put = test["files"]
+    def files(chosen, sha):
+        names = [f["path"] for f in chosen]
+        shown, annex = listed(names, "<br>")
+        if annex or not chosen or not sha: return shown
+        return "<br>".join(cell(f["path"]) + (f" (SHA-256 `{f['sha256']}`)" if f["how"] == "written" else "") for f in chosen)
+    return "| " + " | ".join([
+        str(n), f"{test['tree']}/", listed([test["path"]], "")[0], files([f for f in put if f["replaced"]], True),
+        files([f for f in put if f["how"] == "written" and not f["replaced"]], True),
+        files([f for f in put if f["how"] == "copied"], False),
+        ", ".join(str(s["code"]) + (f" (limite: {cell(s['limit'])})" if s["limit"] else "") for s in test["steps"]),
+        f"`{test['output_sha256']}`"]) + " |"
+
+
+def test_blocks(n, test):
+    """The annex of the run n (a record of TestRuns), as blocks, each a comment can hold: the run's record as JSON text,
+    with no content, then the whole content of each file the reviewer wrote and the output it was given, each with its
+    SHA-256, in as many code blocks as it needs, whose texts, joined, are the text."""
+    texts = [("registro", None, json.dumps({k: [{x: y for x, y in f.items() if x != "content"} for f in v] if k == "files" else v
+                                            for k, v in test.items() if k != "output"}, ensure_ascii=True))]
+    texts += [(f"arquivo escrito pelo revisor, {k} de {sum(f['how'] == 'written' for f in test['files'])}", f["sha256"], f["content"])
+              for k, f in enumerate([f for f in test["files"] if f["how"] == "written"], 1)]
+    texts.append(("saída que o revisor recebeu", test["output_sha256"], test["output"]))
+    out = []
+    for what, sha, text in texts:
+        parts = pieces(text, COMMENT_TEXT // 3)   # room for the fence, at most one more than the piece
+        out += [f"**Execução {n}, {what}**" + (f", parte {k} de {len(parts)}" if len(parts) > 1 else "")
+                + (f" (SHA-256 do texto inteiro: `{sha}`)" if sha else "") + ":\n\n" + fenced(part)
+                for k, part in enumerate(parts, 1)]
+    return out
+
+
 def record_comments(record, answer, who, by, request_doc, reviewed=None):
     """The comments of one run for the PR (RA (c), DC (g)), from its record (run_record) and its answer, in the order
     they are published: the reviewer's text, whole and with no word changed, under one line of the publisher (with the
     verdict, the head and the reviewer, who, alone; or NÃO CONTA and the reasons, when the run does not count), in as
     many comments as it needs, each piece at most COMMENT_TEXT characters, cut at a line end, so the pieces joined are
     the text; then the record, a table of its fields, saying who published it (by) and the request text it was made from
-    (request_doc), and, for a conference, the head reviewed (reviewed); then, in annexes, each reply asked for again,
+    (request_doc), and, for a conference, the head reviewed (reviewed); then, for a run that ran tests, the record's
+    table of them, one row a test (test_row), and their annexes, with each file the reviewer wrote and each output it was
+    given, whole (test_blocks; RA (e)), in as many comments as they need; then, in annexes, each reply asked for again,
     whole, in a code block, with its SHA-256 (#5697 A2), and after them each text written beside a tool call, the same
     way (#5713 A2 of GPT-6.1 Terra: a finding written there counts too). A run with no answer has no comment of the reviewer's text:
     its record says why, and the annexes still hold each text it wrote (#5728 A6 of GPT-6.1 Terra). A text longer than
@@ -4681,6 +4739,9 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     for name, text in (("who", who), ("by", by)): need_plain(name, text)
     need(request_doc in ((CONFERENCE_REQUEST, CONFERENCE_REQUEST_READ) if conference else (FULL_REQUEST, FULL_REQUEST_READ)),
          "request_doc is the request text of this kind of run")
+    tests = record["tests"]
+    need((tests is None) == (request_doc in (CONFERENCE_REQUEST_READ, FULL_REQUEST_READ)),
+         "a run made from a request text with tests, and only one, has the record of its tests")
     if conference: need_ids(reviewed)
     kind = KINDS[conference]
     pr, head = record["pr"], record["head"]
@@ -4715,7 +4776,9 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
              + ("; e uma tentativa não diz o fornecedor que a atendeu" if record.get("cost_unnamed_provider") else "")),
             ("Texto do pedido", f"`{request_doc}`"), ("SHA-256 do pedido dado às chamadas", f"`{record['request_sha256']}`" if record["request_sha256"] else "nenhum: nenhuma chamada começou"),
             ("SHA-256 da resposta", f"`{record['answer_sha256']}`" if record["answer_sha256"] else "sem resposta: " + cell(record["no_answer"])),
-            ("SHA-256 do programa", f"`{record['program_sha256']}`"),
+            ("SHA-256 do programa" + (", que também roda os testes" if tests is not None else ""), f"`{record['program_sha256']}`"),
+            ("Testes rodados", "nenhum: a execução só lê o código" if tests is None else
+             f"{len(tests)}, na tabela logo abaixo, que é parte deste registro" if tests else "nenhum"),
             ("Identificadores das chamadas na API", shown["gens"][0]), ("Tentativas", str(record["attempts"])),
             ("Como terminou", cell(record["ended"]) + ("; motivo: " + cell(record["why"]) if record["why"] else "")
              + "; aviso de limite: " + (cell(record["notice"]) if record["notice"] else "não mandado")
@@ -4761,6 +4824,13 @@ def record_comments(record, answer, who, by, request_doc, reviewed=None):
     out.append(f"Registro da execução (regra RA (c)), publicado por {by}, que rodou o programa: isso não é verificação "
                "independente de quem o roda (RA (d)).\n\n| Campo | Valor |\n| --- | --- |\n"
                + "\n".join(f"| {k} | {v} |" for k, v in rows) + FOOT)
+    if tests:
+        tables = packed([test_row(n, test) for n, test in enumerate(tests, 1)], "\n")
+        out += ["Testes desta execução, parte do registro acima (regra RA (e))" + (f", {k} de {len(tables)}" if len(tables) > 1 else "")
+                + ".\n\n" + TESTS_HEAD + rows_ + FOOT for k, rows_ in enumerate(tables, 1)]
+        texts = packed([b for n, test in enumerate(tests, 1) for b in test_blocks(n, test)], "\n\n")
+        out += [f"Anexo dos testes acima ({k} de {len(texts)}): o que o revisor escreveu em cada execução e a saída que"
+                " recebeu, sem nenhuma palavra mudada.\n\n" + text + FOOT for k, text in enumerate(texts, 1)]
     annexes = [(what + ", inteiros, um por linha, cada um", record[key]) for key, (what, _) in lists.items() if shown[key][1]]
     if record["over_bound"]:
         annexes.append(("tentativas que custaram mais que o máximo da própria chamada, inteiras, uma por linha, cada uma",

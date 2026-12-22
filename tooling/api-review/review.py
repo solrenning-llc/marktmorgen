@@ -5213,9 +5213,10 @@ def put_file(dest, path, data, mode):
     if kind is not None and not stat.S_ISREG(kind):
         raise ValueError(f"{path} cannot be written: it is not a plain file in the copy")
     # Nothing runs in the copy while it is made (put_files is called before any command), so what lstat saw stays.
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with open(fd, "wb") as f:
-        os.fchmod(fd, mode)
+    # Opened as a file object at once, never as a number: an interruption before the with block has it still closes it
+    # (#5936 LEVE of GPT-6.1 Terra).
+    with open(target, "wb") as f:
+        os.fchmod(f.fileno(), mode)
         f.write(data)
     return kind is not None
 

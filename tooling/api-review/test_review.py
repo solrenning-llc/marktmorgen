@@ -3,7 +3,7 @@ sends one call, on throwaway git repositories and folders, fake replies and loca
 is touched and no network outside this machine is used.
 Run: python3 tooling/api-review/test_review.py; CI runs it in two shares (TEST_REVIEW_SHARE, share() below), in
 tests/api-review-tool.test.ts and tests/api-review-tool-2.test.ts."""
-import io, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time
+import io, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time, warnings
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -11823,6 +11823,35 @@ check("the part that is not a folder is named whole, whatever the copy's folder 
       ["ValueError: lib/out-dir/x cannot be written: lib/out-dir is not a folder in the copy",
        "ValueError: lib/a.ts/x cannot be written: lib/a.ts is not a folder in the copy",
        "ValueError: tests/a.test.ts/y/z cannot be written: tests/a.test.ts is not a folder in the copy"])
+def cut_puts():
+    """put_file interrupted before each instruction of its own, one call for each, until one call ends: how many files
+    each cut call left open, and whether there was a cut once the file existed. A call whose tracer was told of no
+    instruction says nothing, as CPython 3.12.3 does with the first one (interrupted_runs), and is made again."""
+    dest, left, made, deaf = test_copy("cut"), [], False, 0
+    target = os.path.join(dest, "new.txt")
+    opened = lambda: len(os.listdir("/proc/self/fd"))
+    while deaf < 3:
+        steps = [len(left) + 1]
+        def trace(frame, event, arg):
+            if frame.f_code is not review.put_file.__code__: return None
+            frame.f_trace_opcodes = True
+            if event == "opcode":
+                steps[0] -= 1
+                if not steps[0]: raise KeyboardInterrupt
+            return trace
+        if os.path.exists(target): os.unlink(target)
+        before, cut = opened(), False
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)   # a file closed by what let go of it is what is asked here
+            sys.settrace(trace)
+            try: review.put_file(dest, "new.txt", b"x", 0o644)
+            except KeyboardInterrupt: cut = True
+            finally: sys.settrace(None)
+        if not cut and steps[0] <= len(left): return max(left), made
+        if not cut: deaf += 1; continue
+        left.append(opened() - before); made = made or os.path.exists(target)
+    return "the tracer was told of no instruction"
+check("put_file leaves no file open wherever an interruption cuts it (#5936 LEVE of GPT-6.1 Terra)", cut_puts(), (0, True))
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)
 print(f"{heavy[1]} of the {heavy[0]} checks marked share() made in this run; their numbers add up to {heavy[2]}.")

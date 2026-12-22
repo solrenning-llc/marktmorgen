@@ -7,6 +7,7 @@ import { PAST_CALL_DAYS } from "@/lib/store-data-rules";
 import { CLOSING_DAYS, ERASE_WITHIN_DAYS } from "@/lib/plan-closing-rules";
 import { EXIT_NOTICE_DAYS } from "@/lib/exit-redirect-rules";
 import { MAX_SUBMISSION_KEEP_DAYS } from "@/lib/submission-rules";
+import { MAX_STAMP_BYTES, readableSize } from "@/lib/product-file";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LegalPage, LegalSection } from "@/components/legal-page";
@@ -31,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="November 22, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -1406,11 +1407,22 @@ export default function PrivacyPage() {
         </p>
         <p id="stamping">
           <strong className="text-black">Stamped PDFs and EPUBs.</strong> When a
-          creator switches on stamping for a product, every page of the PDF a
-          buyer downloads carries the buyer&apos;s email address, the date and
-          the end of the order number, and an EPUB carries the same line
-          hidden inside the book&apos;s files, where reading apps do not show
-          it but a copy keeps it. The stamped copy is made by our own code, is
+          creator switches on stamping for a product, a PDF or EPUB the
+          creator uploaded at up to {readableSize(MAX_STAMP_BYTES)} that a
+          buyer downloads from an order, including an order a discount made
+          free, can carry the buyer&apos;s email address, the date and the end
+          of the order number: along the bottom of each page of a PDF, and
+          hidden inside an EPUB&apos;s files, where reading apps do not show it
+          but a copy keeps it. A file uploaded larger than that never carries
+          it, nor
+          does a file handed over with no order, as a product the creator
+          gives away is. A download from an order can carry it even if the
+          product is free now. Our code may also hand a file over as uploaded,
+          with no line, when it cannot add the line without breaking the file,
+          for example a PDF locked with a password, an EPUB with a digital
+          signature or a damaged file; a file with only some parts protected
+          or damaged may still carry the line. The stamped copy is made by our
+          own code, is
           kept privately beside the creator&apos;s file so a later download
           gets the same copy, and is deleted with that file; a note of which
           copy belongs to which sale is kept for about 400 days. Anyone the

@@ -126,7 +126,13 @@ function epubPart(bytes: Uint8Array, name: string): string {
 async function main(): Promise<void> {
   part("The privacy policy says, in short sentences, only what the code does");
   is("the paragraph is there once", [start >= 0, page.indexOf('<p id="stamping">', start + 1)], [true, -1]);
-  is("a buyer's download may get the line, with their address, the date and the end of the order number, or of an internal reference when there is no order (review of #5871, N3)", [paragraph.includes("when someone downloads a PDF or EPUB of that product as a buyer, we may add a short line to it."), paragraph.includes("The line has their email address, the date and the end of the order number."), paragraph.includes("When there is no order, it has the end of an internal reference instead.")], [true, true, true]);
+  is("a buyer's download may get the line, with their address, the date and the end of the order number, or of an internal reference when there is no order or the order came through PayPal, a pre-order, a gift or a group buy (review of #5871, N3; issue #5875)", [paragraph.includes("when someone downloads a PDF or EPUB of that product as a buyer, we may add a short line to it."), paragraph.includes("The line has their email address, the date and the end of the order number."), paragraph.includes("Some lines have the end of an internal reference instead: when there is no order, or when the order was paid with PayPal, was a pre-order, a gift or a place in a group buy."), paragraph.includes("When there is no order, it has the end of an internal reference instead.")], [true, true, true, false]);
+  is("those four hand over the product the way an import does, so their download's reference is the internal one (issue #5875)", [
+    /await grantImported\(store\.statsId, `paypal:\$\{paid\.order\}`/.test(readFileSync("lib/paypal-sales.ts", "utf8")),
+    /await grantImported\(sid, preorderJob\(/.test(readFileSync("lib/preorders.ts", "utf8")),
+    /await grantImported\(gift\.s, `gift:\$\{gift\.id\}`/.test(readFileSync("lib/gifts.ts", "utf8")),
+    /await grantImported\(group\.s, groupJob\(group\.id\)/.test(readFileSync("lib/group-buy.ts", "utf8")),
+  ], [true, true, true, true]);
   is("the limit comes from the stamp's own constant, imported, and is on the file the creator uploaded", [paragraph.includes("We only add the line to a file the creator uploaded at up to {readableSize(MAX_STAMP_BYTES)}."), /import \{[^}]*\bMAX_STAMP_BYTES\b[^}]*\breadableSize\b[^}]*\} from "@\/lib\/product-file";/.test(page)], [true, true]);
   is("one limit for both: an EPUB is stamped up to the same size as a PDF", MAX_EPUB_BYTES === MAX_STAMP_BYTES, true);
   is("where we never add it: a larger file and a store's free download page, which stamps nothing", [paragraph.includes("We never add it to a larger file."), paragraph.includes("We also never add it to a file someone gets from a store's free download page."), /stampedDelivery|stampedCopy|wantsStamp|pdf-stamp|epub-stamp/.test(readFileSync("app/api/store/free/download/route.ts", "utf8"))], [true, true, false]);
@@ -206,6 +212,8 @@ async function main(): Promise<void> {
   const given = await giveAccess(store, "key_test1", { email: "api-given@example.test", product: made.product.id, notify: false });
   is("the creator gives the product through the API, with no order", given.ok, true);
   await grantImported(store.statsId!, "imp_job_1", [{ email: "imported@example.test", productId: made.product.id, items: null }], Math.floor(Date.now() / 1000), store.sid);
+  // A PayPal order is granted as lib/paypal-sales.ts grants it (issue #5875).
+  await grantImported(store.statsId!, "paypal:5O190127TN364715T", [{ email: "paypal@example.test", productId: made.product.id, items: null }], Math.floor(Date.now() / 1000), store.sid);
   await setPastBuyers(storeRef(store));
   store = (await storeForEmail(owner))!;
   const read = async (email: string, token: string, ip: string) => {
@@ -217,6 +225,7 @@ async function main(): Promise<void> {
   };
   is("the download of someone given the product through the API carries their line, ending in the internal reference (there is no order)", await read("api-given@example.test", "a".repeat(64), "203.0.113.10"), [200, true, true]);
   is("the download of someone imported from another platform carries their line, ending in the internal reference (there is no order)", await read("imported@example.test", "c".repeat(64), "203.0.113.12"), [200, true, true]);
+  is("the download of a PayPal order carries their line, ending in the internal reference, not the PayPal order number (issue #5875)", await read("paypal@example.test", "d".repeat(64), "203.0.113.14"), [200, true, true]);
 
   part("A copy is kept only when the store has room, and every kept copy goes with the file (issue #5866; review of #5882)");
   is("the policy says so, never that nothing is kept, and keeps the note only 'up to' its time", [

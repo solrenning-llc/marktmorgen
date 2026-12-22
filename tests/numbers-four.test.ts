@@ -277,7 +277,16 @@ async function main(): Promise<void> {
   await setHeardOff("harbor", true);
   is("a creator who stops asking is not counted for", [await heardOff("harbor"), await recordHeard(store, "cs_test_heard0000001", "tiktok")], [true, "off"]);
   await setHeardOff("harbor", false);
-  const kept = JSON.stringify(redis.keys().map((k) => redis.run(["HGETALL", k]) ?? redis.run(["GET", k])));
+  // Each key read by its own kind: HGETALL on a string key is refused, as Redis refuses it (before, the stand-in put an
+  // empty hash in its place, so a string never reached this check; review of #5907, A1).
+  const readAny = (k: string) => {
+    const kind = redis.run(["TYPE", k]);
+    return kind === "hash" ? redis.run(["HGETALL", k]) : kind === "string" ? redis.run(["GET", k]) : kind === "list" ? redis.run(["LRANGE", k, "0", "-1"]) : kind === "set" ? redis.run(["SMEMBERS", k]) : kind === "zset" ? redis.run(["ZRANGE", k, "0", "-1"]) : null;
+  };
+  // The creator's own account records (the store by handle, by id and by owner) hold the creator's address by design;
+  // they are the creator's, not the buyer's, and were never read here while HGETALL wiped strings.
+  const own = /^nl:store:(?:handle|id|owner):/;
+  const kept = JSON.stringify(redis.keys().filter((k) => !own.test(k)).map(readAny));
   is("nothing about the buyer is kept", /owner|example|cs_test_heard0000001"?\W*,\W*"?friend/.test(kept), false);
 
   part("When sales stop");

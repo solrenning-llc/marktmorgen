@@ -1410,7 +1410,8 @@ export default function PrivacyPage() {
           creator can switch on stamping for a product. Then, when someone
           downloads a PDF or EPUB of that product as a buyer, we may add a
           short line to it. The line has their email address, the date and the
-          end of the order number. This can happen even if they paid nothing,
+          end of the order number. When there is no order, it has the end of
+          an internal reference instead. This can happen even if they paid nothing,
           or if the creator gave them the product or brought them over from
           another platform. In a PDF, the line is at the bottom of each page.
           In an EPUB, it is hidden inside the book&apos;s files. Reading apps do

@@ -124,7 +124,7 @@ function epubPart(bytes: Uint8Array, name: string): string {
 async function main(): Promise<void> {
   part("The privacy policy says, in short sentences, only what the code does");
   is("the paragraph is there once", [start >= 0, page.indexOf('<p id="stamping">', start + 1)], [true, -1]);
-  is("a buyer's download may get the line, with their address, the date and the end of the order number", [paragraph.includes("when someone downloads a PDF or EPUB of that product as a buyer, we may add a short line to it."), paragraph.includes("The line has their email address, the date and the end of the order number.")], [true, true]);
+  is("a buyer's download may get the line, with their address, the date and the end of the order number, or of an internal reference when there is no order (review of #5871, N3)", [paragraph.includes("when someone downloads a PDF or EPUB of that product as a buyer, we may add a short line to it."), paragraph.includes("The line has their email address, the date and the end of the order number."), paragraph.includes("When there is no order, it has the end of an internal reference instead.")], [true, true, true]);
   is("the limit comes from the stamp's own constant, imported, and is on the file the creator uploaded", [paragraph.includes("We only add the line to a file the creator uploaded at up to {readableSize(MAX_STAMP_BYTES)}."), /import \{[^}]*\bMAX_STAMP_BYTES\b[^}]*\breadableSize\b[^}]*\} from "@\/lib\/product-file";/.test(page)], [true, true]);
   is("one limit for both: an EPUB is stamped up to the same size as a PDF", MAX_EPUB_BYTES === MAX_STAMP_BYTES, true);
   is("where we never add it: a larger file and a store's free download page, which stamps nothing", [paragraph.includes("We never add it to a larger file."), paragraph.includes("We also never add it to a file someone gets from a store's free download page."), /stampedDelivery|stampedCopy|wantsStamp|pdf-stamp|epub-stamp/.test(readFileSync("app/api/store/free/download/route.ts", "utf8"))], [true, true, false]);
@@ -210,10 +210,11 @@ async function main(): Promise<void> {
     await ordersLinkWithToken(store, email, "https://marktmorgen.com", token);
     const ref = importedReference(store.statsId!, email, made.product.id);
     const got = await GET(new NextRequest(`https://marktmorgen.com/api/store/download?handle=${handle}&token=${token}&ref=${ref}`, { headers: { host: "marktmorgen.com", "x-forwarded-for": ip } }));
-    return [got.status, pdfText(await PDFDocument.load(new Uint8Array(await got.arrayBuffer()))).includes(`Sold to ${email}`)];
+    const text = pdfText(await PDFDocument.load(new Uint8Array(await got.arrayBuffer())));
+    return [got.status, text.includes(`Sold to ${email}`), ref.startsWith("imp_") && text.includes(`order …${ref.slice(-6).toUpperCase()}`)];
   };
-  is("the download of someone given the product through the API carries their line", await read("api-given@example.test", "a".repeat(64), "203.0.113.10"), [200, true]);
-  is("the download of someone imported from another platform carries their line", await read("imported@example.test", "c".repeat(64), "203.0.113.12"), [200, true]);
+  is("the download of someone given the product through the API carries their line, ending in the internal reference (there is no order)", await read("api-given@example.test", "a".repeat(64), "203.0.113.10"), [200, true, true]);
+  is("the download of someone imported from another platform carries their line, ending in the internal reference (there is no order)", await read("imported@example.test", "c".repeat(64), "203.0.113.12"), [200, true, true]);
   done();
 }
 

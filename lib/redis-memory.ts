@@ -5375,6 +5375,15 @@ export class MemoryRedis {
       throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
     }
     const hash = held instanceof Map ? held : undefined;
+    // The scripts' writes, run as the Lua runs them, each billed right before it runs: a HINCRBY on a count Redis does not
+    // read as a whole number in 64 bits ("01" passes the scripts' own digits check) is refused there, and here too (issue
+    // #5918, item 11; before, the counts were written straight into the hash and "01" was taken). Each write gets the
+    // argument as the Lua passes it, unparsed: an amount the scripts read with tonumber ("010", "+5", "5.0") is refused by
+    // the HINCRBY, and one past 2^53 (9223372036854775807) is taken whole, not rounded.
+    const call = (command: (string | number)[]) => {
+      this.scriptCalls += 1;
+      return this.run(command);
+    };
     if (kind === "sessionRefuse") {
       // KEYS[1] the session's record; ARGV the session's refusals cap. Never makes a key.
       this.scriptCalls += 1;
@@ -5382,31 +5391,28 @@ export class MemoryRedis {
       const r = digits(field(hash, "refused")) ?? 0;
       if (r < 0) return -1;
       if (r >= Number(argv[0])) return -4;
-      hash.set("refused", String(r + 1));
-      this.scriptCalls += 1;
+      call(["HINCRBY", keys[0], "refused", "1"]);
       return 1;
     }
     if (kind === "refuse") {
       // KEYS[1] the day's addresses; ARGV the address's refusals field, the day's cap, the address's cap, the end (s).
       this.scriptCalls += 1;
-      const [mine, dayCap, addressCap, end] = [argv[0], Number(argv[1]), Number(argv[2]), Number(argv[3])];
+      const [mine, dayCap, addressCap] = [argv[0], Number(argv[1]), Number(argv[2])];
       const [r, q] = ["refused", mine].map((name) => digits(field(hash, name)) ?? 0);
       if (r < 0 || q < 0) return -1;
       if (r >= dayCap) return -2;
       if (q >= addressCap) return -4;
-      const addresses = this.hash(keys[0]);
-      addresses.set("refused", String(r + 1));
-      addresses.set(mine, String(q + 1));
-      this.until.set(keys[0], end * 1000);
-      this.scriptCalls += 3;
+      call(["HINCRBY", keys[0], "refused", "1"]);
+      call(["HINCRBY", keys[0], mine, "1"]);
+      call(["EXPIREAT", keys[0], argv[3]]);
       return 1;
     }
     if (kind === "door") {
       this.scriptCalls += 1;
       const [s, c, u] = ["sessions", "commands", "sent"].map((name) => digits(field(hash, name)) ?? 0);
       if (s < 0 || c < 0 || u < 0) return [-1, 0, 0];
-      const [sessionsCap, commandsCap, worst, start, keep, refusalsCap] = argv.slice(0, 6).map(Number);
-      const [addressField, addressCap, addressEnd, refusalsField, addressRefusalsCap] = [argv[6], Number(argv[7]), Number(argv[8]), argv[9], Number(argv[10])];
+      const [sessionsCap, commandsCap, worst, refusalsCap] = [argv[0], argv[1], argv[2], argv[5]].map(Number);
+      const [addressField, addressCap, refusalsField, addressRefusalsCap] = [argv[6], Number(argv[7]), argv[9], Number(argv[10])];
       const addresses = this.data.get(keys[1]);
       // The second HMGET, of KEYS[2], is billed before it runs, so addresses of another kind bill it as Redis does.
       this.scriptCalls += 1;
@@ -5417,23 +5423,19 @@ export class MemoryRedis {
       if (r >= refusalsCap) return [-2, s, c];
       if (q >= addressRefusalsCap) return [-4, s, c];
       const refuse = (code: number) => {
-        const counts = this.hash(keys[1]);
-        counts.set("refused", String(r + 1));
-        counts.set(refusalsField, String(q + 1));
-        this.until.set(keys[1], addressEnd * 1000);
-        this.scriptCalls += 3;
+        call(["HINCRBY", keys[1], "refused", "1"]);
+        call(["HINCRBY", keys[1], refusalsField, "1"]);
+        call(["EXPIREAT", keys[1], argv[8]]);
         return [code, s, c];
       };
       if (a >= addressCap) return refuse(-3);
       if (s >= sessionsCap || c + worst > commandsCap) return refuse(0);
-      const day = this.hash(keys[0]);
-      day.set("sessions", String(s + 1));
-      day.set("commands", String(c + worst));
-      day.set("sent", String(u + start));
-      this.until.set(keys[0], this.clock() + keep * 1000);
-      this.hash(keys[1]).set(addressField, String(a + 1));
-      this.until.set(keys[1], addressEnd * 1000);
-      this.scriptCalls += 6;
+      call(["HINCRBY", keys[0], "sessions", "1"]);
+      call(["HINCRBY", keys[0], "commands", argv[2]]);
+      call(["HINCRBY", keys[0], "sent", argv[3]]);
+      call(["EXPIRE", keys[0], argv[4]]);
+      call(["HINCRBY", keys[1], addressField, "1"]);
+      call(["EXPIREAT", keys[1], argv[8]]);
       return [1, s + 1, c + worst];
     }
     if (kind === "seed") {
@@ -5460,9 +5462,8 @@ export class MemoryRedis {
     if (now >= e) return [-2];
     if (a >= actionsCap) return [-3];
     if (b + by > bytesCap) return [-4];
-    hash!.set("actions", String(a + 1));
-    hash!.set("bytes", String(b + by));
-    this.scriptCalls += 2;
+    call(["HINCRBY", keys[0], "actions", "1"]);
+    call(["HINCRBY", keys[0], "bytes", argv[1]]);
     return [1, a + 1, b + by];
   }
 

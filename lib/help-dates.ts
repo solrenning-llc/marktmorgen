@@ -105,7 +105,7 @@ export const HELP_DATES: Readonly<Record<string, HelpDates>> = {
   "can-i-connect-zapier-make-or-my-own-server": { created: "2026-09-27", updated: "2026-11-12", digest: "91ea33bb230f" },
   "how-do-i-approve-changes-my-ai-assistant-prepared": { created: "2026-11-12", updated: "2026-11-12", digest: "d25603957cbe" },
   "can-i-sell-software-with-license-keys": { created: "2026-09-28", updated: "2026-09-28", digest: "1f5f0f948089" },
-  "can-i-put-the-buyers-email-on-a-pdf": { created: "2026-09-27", updated: "2026-12-21", digest: "e84ecf6ddbc5" },
+  "can-i-put-the-buyers-email-on-a-pdf": { created: "2026-09-27", updated: "2026-12-22", digest: "8f584fe96a95" },
   "does-it-work-on-a-phone": { created: "2026-09-18", updated: "2026-09-30", digest: "4605608f74fd" },
   "how-do-i-choose-which-alert-emails-i-get": { created: "2026-11-16", updated: "2026-11-16", digest: "822889dd3bd9" },
   "can-my-store-show-that-people-are-buying": { created: "2026-10-13", updated: "2026-10-13", digest: "962e56c0594d" },

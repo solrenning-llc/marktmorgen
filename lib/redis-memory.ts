@@ -2564,10 +2564,12 @@ export class MemoryRedis {
         }
         // lib/suppression.ts ERASED_WITHIN: a deleted person's print read against Redis's clock (this stand-in's).
         if (key.startsWith("-- marktmorgen:erased-within:v1\n") && args[0] === "1" && args.length === 4) {
-          this.scriptCalls += 2;
+          // Each call billed right before it runs: the TIME only when the print is a second (issue #5918, item 10).
+          this.scriptCalls += 1;
           const at = this.run(["HGET", args[1], args[2]]);
           if (at === null || at === undefined) return 0;
           if (!/^\d+$/.test(String(at))) return -1;
+          this.scriptCalls += 1;
           return Number(at) >= Math.floor(this.clock() / 1000) - Number(args[3]) ? 1 : 0;
         }
         // lib/path-lead.ts PATH_LEAD_COUNT: nothing for an address deleted from the store (-2); otherwise the erasure
@@ -2667,8 +2669,10 @@ export class MemoryRedis {
         // the store's key gone, no longer holding its ref, or its erasing mark set, the copy goes and [0] is answered.
         if (key.startsWith("-- marktmorgen:reading-copy-live:v3\n") && args[0] === "4" && args.length >= 11) {
           const [, live, erasing, copy, erased, field, value, seconds, statsId, ref, ...prints] = args;
-          this.scriptCalls += 2;
+          // Each call billed right before it runs: no GET when the erasing mark is there (issue #5918, item 10).
+          this.scriptCalls += 1;
           let alive = this.run(["HGET", erasing, field]) === null;
+          if (alive) this.scriptCalls += 1;
           if (alive && statsId === "") alive = this.run(["GET", live]) === ref;
           else if (alive) {
             const raw = this.run(["GET", live]);
@@ -2704,19 +2708,26 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           const at = this.run(["HGET", erased, print]);
           if (at !== null && !(String(at).trim() !== "" && Number.isFinite(Number(at)) && Number(at) < Number(paidAt))) return 0;
-          this.scriptCalls += 5;
+          // Each call billed right before it runs: notes of another kind stop the script at the ZADD (issue #5918, item 10).
+          this.scriptCalls += 1;
           this.run(["ZADD", notes, score, receipt]);
+          this.scriptCalls += 1;
           this.run(["ZREMRANGEBYSCORE", notes, "-inf", oldest]);
+          this.scriptCalls += 1;
           this.run(["EXPIRE", notes, notesSeconds]);
+          this.scriptCalls += 1;
           const written = this.run(["SET", receipt, value, "NX", "EX", seconds]);
+          this.scriptCalls += 1;
           const kept = this.run(["GET", receipt]);
           return kept === null ? [written === "OK" ? 1 : 0] : [written === "OK" ? 1 : 0, kept];
         }
         // The link's two identity reads and write mirror paypal-link-live:v2, including the legacy byte cap.
         if (key.startsWith("-- marktmorgen:paypal-link-live:v2\n") && args[0] === "3" && args.length === 9) {
           const [, live, erasing, link, field, value, statsId, ref, byteCap] = args;
-          this.scriptCalls += 2;
+          // Each call billed right before it runs: no second read when the erasing mark is there (issue #5918, item 10).
+          this.scriptCalls += 1;
           if (this.run(["HGET", erasing, field]) !== null) return 0;
+          this.scriptCalls += 1;
           if (statsId === "") {
             if (this.run(["GET", live]) !== ref) return 0;
           } else {
@@ -2735,8 +2746,11 @@ export class MemoryRedis {
         // another store's.
         if (key.startsWith("-- marktmorgen:paypal-open-live:v3\n") && args[0] === "4" && args.length === 11) {
           const [, live, erasing, open, stores, field, batch, value, sid, statsId, ref] = args;
-          this.scriptCalls += 2;
+          // Each call billed right before it runs: no second read when the erasing mark is there, and no SADD when the HSET
+          // is refused (issue #5918, item 10).
+          this.scriptCalls += 1;
           if (this.run(["HGET", erasing, field]) !== null) return -1;
+          this.scriptCalls += 1;
           if (statsId === "") {
             if (this.run(["GET", live]) !== ref) return -1;
           } else {
@@ -2750,9 +2764,11 @@ export class MemoryRedis {
             }
             if (!record || typeof record !== "object" || Array.isArray(record) || (record as { statsId?: unknown }).statsId !== statsId) return -1;
           }
-          this.scriptCalls += sid === "" ? 1 : 2;
+          this.scriptCalls += 1;
           const held = this.run(["HSET", open, batch, value]);
-          return [held, sid === "" ? 0 : this.run(["SADD", stores, sid])];
+          if (sid === "") return [held, 0];
+          this.scriptCalls += 1;
+          return [held, this.run(["SADD", stores, sid])];
         }
         // lib/imported-purchases.ts GRANT_UNLESS_ERASED: each grant written only when its print is not among the
         // store's deleted people (-1, nothing written); its address noted once among the buyers brought, its product HSETNX.
@@ -2789,9 +2805,11 @@ export class MemoryRedis {
           const n = argv.length / 7;
           if (!Number.isInteger(n) || n < 1 || keys.length !== 3 + 2 * n) throw new Error("ERR invite-unless-erased: wrong number of keys or arguments");
           const [erased, invites, due] = keys;
-          if (!["none", "hash"].includes(this.run(["TYPE", erased]) as string)) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
-          this.scriptCalls += 2;
+          // Each call billed right before it runs: erased prints of another kind are refused by the HMGET itself, which is
+          // billed, as on Redis (issue #5918, item 10: the refusal came before the HMGET was billed).
+          this.scriptCalls += 1;
           const found = this.run(["HMGET", erased, ...Array.from({ length: n }, (_, i) => argv[7 * i])]) as unknown[];
+          this.scriptCalls += 1;
           const gone = this.run(["MGET", ...Array.from({ length: n }, (_, i) => keys[4 + 2 * i])]) as unknown[];
           const queued: (string | number)[] = [];
           const out = Array.from({ length: n }, (_, i) => {
@@ -4068,9 +4086,11 @@ export class MemoryRedis {
             if ((record as { statsId?: unknown }).statsId !== statsId) return -2;
           }
           let all = 1;
+          // Each call billed right before it runs: a record of another kind stops the script at its HSET (issue #5918, item 10).
           for (const k of keys.slice(0, n)) {
-            this.scriptCalls += 2;
+            this.scriptCalls += 1;
             this.run(["HSET", k, checkout, hold]);
+            this.scriptCalls += 1;
             if (this.run(["HDEL", k, pending]) !== 1) all = 0;
           }
           return all;
@@ -5342,7 +5362,12 @@ export class MemoryRedis {
     const field = (hash: Map<string, string> | undefined, name: string) => hash?.get(name);
     const digits = (value: string | undefined) => (value === undefined ? null : /^\d{1,15}$/.test(value) ? Number(value) : -1);
     const held = this.data.get(keys[0]);
-    if (held !== undefined && !(held instanceof Map) && kind !== "seed") throw new Error("WRONGTYPE");
+    // Every script but the seed starts with an HMGET of KEYS[1], which Redis runs, bills and refuses on a key of another
+    // kind (issue #5918, item 10: the refusal came before that HMGET was billed).
+    if (held !== undefined && !(held instanceof Map) && kind !== "seed") {
+      this.scriptCalls += 1;
+      throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+    }
     const hash = held instanceof Map ? held : undefined;
     if (kind === "sessionRefuse") {
       // KEYS[1] the session's record; ARGV the session's refusals cap. Never makes a key.
@@ -5377,8 +5402,9 @@ export class MemoryRedis {
       const [sessionsCap, commandsCap, worst, start, keep, refusalsCap] = argv.slice(0, 6).map(Number);
       const [addressField, addressCap, addressEnd, refusalsField, addressRefusalsCap] = [argv[6], Number(argv[7]), Number(argv[8]), argv[9], Number(argv[10])];
       const addresses = this.data.get(keys[1]);
-      if (addresses !== undefined && !(addresses instanceof Map)) throw new Error("WRONGTYPE");
+      // The second HMGET, of KEYS[2], is billed before it runs, so addresses of another kind bill it as Redis does.
       this.scriptCalls += 1;
+      if (addresses !== undefined && !(addresses instanceof Map)) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
       const byAddress = addresses instanceof Map ? addresses : undefined;
       const [r, a, q] = ["refused", addressField, refusalsField].map((name) => digits(field(byAddress, name)) ?? 0);
       if (r < 0 || a < 0 || q < 0) return [-1, 0, 0];

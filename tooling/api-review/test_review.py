@@ -11749,6 +11749,76 @@ check("a copied file is read from git one byte past its size at most, and refuse
       [lying_git(b"y" * 5000), lying_git(b"y")],
       [(f"git cat-file gave 3 bytes for tests/b.test.ts of {TC_HEAD}, not 2", [3]),
        (f"git cat-file gave 1 bytes for tests/b.test.ts of {TC_HEAD}, not 2", [1])])
+def stopped_text(call):
+    """The whole text of the SystemExit call raises, or the name of any other interruption; "done" if none."""
+    try: call(); return "done"
+    except SystemExit as e: return str(e)
+    except BaseException as e: return type(e).__name__
+def stopped_after_mkdir():
+    """make_test_copy stopped by a signal that comes just after mkdir made the copy's folder: what it says, and
+    whether the folder is left (it is never removed, since that it is the call's cannot be shown)."""
+    dest, real = os.path.join(TMP, "tc-stopped"), os.mkdir
+    def fake(path, *args, **kwargs):
+        real(path, *args, **kwargs)
+        if path == dest: raise KeyboardInterrupt
+    os.mkdir = fake
+    try: return stopped_text(lambda: review.make_test_copy(TC, TC_BASE, dest)), os.path.isdir(dest)
+    finally: os.mkdir = real
+def stopped_removal():
+    """A copy that fails half written while its removal is itself stopped: what it says, and whether it is left."""
+    dest, real = os.path.join(TMP, "tc-unremoved"), review.remove_copy
+    half = tree_commit(TC, [f"100644 blob {blob(TC, b'first')}\ta", f"120000 blob {blob(TC, b'x' * 5_000)}\tl"])
+    def fake(path): raise KeyboardInterrupt
+    review.remove_copy = fake
+    try: return stopped_text(lambda: review.make_test_copy(TC, half, dest)), os.path.isdir(dest)
+    finally: review.remove_copy = real
+check("a copy stopped just after its folder is made, or whose removal is stopped, names the folder it may leave,"
+      " and a folder this call cannot show it made is never removed (#5928 A1 of GPT-6.1 Terra)",
+      (stopped_after_mkdir(), stopped_removal()),
+      (("the copy's folder may have been made before the call was stopped, and was not removed: "
+        + os.path.join(TMP, "tc-stopped"), True),
+       (f"a half-written copy could not be removed: {os.path.join(TMP, 'tc-unremoved')} (KeyboardInterrupt())", True)))
+LONG_PARENT = os.path.join(TMP, *(["d" * 200] * 16))
+os.makedirs(LONG_PARENT)
+def long_put(path):
+    dest = os.path.join(LONG_PARENT, "c")
+    if os.path.exists(dest): review.remove_copy(dest)
+    review.make_test_copy(TC, TC_BASE, dest)
+    return caught(lambda: review.put_files(TC, dest, TC_HEAD, [w(path)]))
+long_path = "/".join(["p" * 199] * 5)
+check("a name longer than the system holds, in one part or in all, is refused as a request (ValueError), never as the"
+      " system's error, before anything is put (#5928 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon)",
+      [tc_put([w("a" * 255)]), tc_put([w("a" * 256)]), tc_put([w("a" * 256 + "/x")]), tc_put(copies=["a" * 256]),
+       tc_put([w("x"), w("b/" + "a" * 256)]), os.path.exists(os.path.join(TMP, "tc-refuse", "x")),
+       long_put("short"), long_put(long_path)],
+      ["done"] + [f"ValueError: {p[:200]} has a part longer than 255 characters, the most a name may have"
+                  for p in ("a" * 256, "a" * 256 + "/x", "a" * 256, "b/" + "a" * 256)]
+      + [False, "done",
+         f"ValueError: {long_path[:200]} is too long for the copy: its whole path would pass 4095 bytes"])
+def refused_or_raised(call):
+    """What refused says of a SystemExit, or "Kind: text" of any other exception; "done" if none."""
+    try: return refused(call)
+    except Exception as e: return f"{type(e).__name__}: {e}"
+tc_dup = sh("git", "commit-tree", tc_obj("tree", b"100644 dup\0" + bytes.fromhex(blob(TC, b"1"))
+                                         + b"120000 dup\0" + bytes.fromhex(blob(TC, b"x"))), "-m", "d", cwd=TC)
+tc_mode = sh("git", "commit-tree", tc_obj("tree", b"100664 f\0" + bytes.fromhex(blob(TC, b"1"))), "-m", "m", cwd=TC)
+check("put_files copies from the other copy only once its tree is checked as make_test_copy checks it: never from a"
+      " tree that is not what git lists, with two entries of one path or a mode git does not store (#5928 A2 of"
+      " Gemini 4 Neon)",
+      [refused_or_raised(lambda: review.put_files(TC, test_copy("from-" + name), commit_id, copies=[path]))
+       for name, commit_id, path in (("fake", tc_fake, "a/f"), ("dup", tc_dup, "dup"), ("mode", tc_mode, "f"))],
+      [f"the tree of {tc_fake} is not what git lists at 'a/'", "two entries of one path",
+       f"the tree of {tc_mode} is not what git lists at '/'"])
+def slash_put(path):
+    dest = os.path.join(TMP, "tc-slash") + "/"
+    if os.path.exists(dest): review.remove_copy(dest)
+    review.make_test_copy(TC, TC_BASE, dest)
+    return caught(lambda: review.put_files(TC, dest, TC_HEAD, [w(path)]))
+check("the part that is not a folder is named whole, whatever the copy's folder ends with (#5928 A3 of Gemini 4 Neon)",
+      [slash_put("lib/out-dir/x"), slash_put("lib/a.ts/x"), slash_put("tests/a.test.ts/y/z")],
+      ["ValueError: lib/out-dir/x cannot be written: lib/out-dir is not a folder in the copy",
+       "ValueError: lib/a.ts/x cannot be written: lib/a.ts is not a folder in the copy",
+       "ValueError: tests/a.test.ts/y/z cannot be written: tests/a.test.ts is not a folder in the copy"])
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)
 print(f"{heavy[1]} of the {heavy[0]} checks marked share() made in this run; their numbers add up to {heavy[2]}.")

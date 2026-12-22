@@ -358,11 +358,18 @@ def make_trees(repo, head, base, root):
 def checked_tree(repo, commit):
     """The files and links of commit (checked_items), after checking that git lists its trees as stored
     (listed_as_stored): what a copy of commit writes, read before anything is written."""
+    return checked_listing(repo, commit)[1]
+
+
+def checked_listing(repo, commit):
+    """(entries, items): every entry of commit's tree (tree_entries) and its files and links (checked_items), after
+    both checks of checked_tree, so whatever reads a commit's tree reads it only once it is checked (#5928 A2 of
+    Gemini 4 Neon: put_files read the other copy's tree unchecked)."""
     entries = tree_entries(repo, commit)
     tree = git_output(repo, ["rev-parse", "--verify", "--end-of-options", commit + "^{tree}"],
                       lambda o: o.read(200).decode().strip())
     listed_as_stored(commit, tree, entries)
-    return checked_items(commit, entries)
+    return entries, checked_items(commit, entries)
 
 
 def remove_copy(dest):
@@ -5176,14 +5183,29 @@ def make_test_copy(repo, commit, dest):
     refuse_partial_clone(repo)
     _, (commit,) = commit_ids(repo, commit)
     items = checked_tree(repo, commit)
-    os.mkdir(dest)
+    made = False
     try:
+        os.mkdir(dest)
+        made = True
         os.chmod(dest, 0o755)   # a umask never leaves the copy unreadable
         copy_tree(repo, commit, items, dest)
     except BaseException as failure:
+        # An interruption (a signal) can come after mkdir made the folder and before made says so: the folder is then
+        # never removed, since that it is this call's cannot be shown, but named, so the caller can remove it or say
+        # it is left (#5928 A1 of GPT-6.1 Terra). mkdir's own error (FileExistsError) made nothing.
+        if not made:
+            if isinstance(failure, OSError) or not os.path.lexists(dest): raise
+            raise SystemExit(f"the copy's folder may have been made before the call was stopped, and was not removed:"
+                             f" {dest}") from failure
+        # A removal that fails, or is itself stopped, says which copy is left.
         try: remove_copy(dest)
-        except OSError as e: raise SystemExit(f"a half-written copy could not be removed: {dest} ({e})") from failure
+        except BaseException as e:
+            raise SystemExit(f"a half-written copy could not be removed: {dest} ({e!r})") from failure
         raise
+
+
+NAME_BYTES = 255    # the longest name of one part of a path (Linux NAME_MAX)
+PATH_BYTES = 4096   # a whole path is shorter than this (Linux PATH_MAX, its final zero byte included)
 
 
 def put_file(dest, path, data, mode):
@@ -5192,12 +5214,13 @@ def put_file(dest, path, data, mode):
     file, if it exists, a plain file, never a link, so nothing is ever written outside the copy; a part that does not
     exist is made as a folder (0o755). Anything else raises ValueError, after which the copy is not used."""
     parts, at = path.split("/"), dest
-    for part in parts[:-1]:
+    for i, part in enumerate(parts[:-1]):
         at = os.path.join(at, part)
         try: kind = os.lstat(at).st_mode
         except FileNotFoundError: os.mkdir(at); os.chmod(at, 0o755); continue
         if not stat.S_ISDIR(kind):
-            raise ValueError(f"{path} cannot be written: {path[:len(at) - len(dest) - 1]} is not a folder in the copy")
+            # the part is named from the path's own parts, whatever dest ends with (#5928 A3 of Gemini 4 Neon)
+            raise ValueError(f"{path} cannot be written: {'/'.join(parts[:i + 1])} is not a folder in the copy")
     target = os.path.join(at, parts[-1])
     try: kind = os.lstat(target).st_mode
     except FileNotFoundError: kind = None
@@ -5235,13 +5258,21 @@ def put_files(repo, dest, source, writes=(), copies=()):
         asked.append(("written", checked_path(w["path"]), data))
     paths = [p for _, p, _ in asked]
     if len(set(paths)) != len(paths): raise ValueError("a path is given twice")
+    # A name the system cannot hold is refused here, as any other request, never as the OSError (ENAMETOOLONG) a
+    # write would raise (#5928 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon): checked_path allows only one-byte characters.
+    for path in paths:
+        if max(map(len, path.split("/"))) > NAME_BYTES:
+            raise ValueError(f"{path[:200]} has a part longer than {NAME_BYTES} characters, the most a name may have")
+        if len(os.fsencode(os.path.join(dest, path))) >= PATH_BYTES:
+            raise ValueError(f"{path[:200]} is too long for the copy: its whole path would pass {PATH_BYTES - 1} bytes")
     found = {}
     if copies:
         refuse_partial_clone(repo)
         _, (source,) = commit_ids(repo, source)
         wanted = set(copies)
+        # read only once the other copy's tree is checked as make_test_copy checks it (#5928 A2 of Gemini 4 Neon)
         found = {path: (mode, oid, size)
-                 for mode, kind, oid, size, path in tree_entries(repo, source) if path in wanted}
+                 for mode, kind, oid, size, path in checked_listing(repo, source)[0] if path in wanted}
     record = []
     for how, path, data in asked:
         mode = 0o644

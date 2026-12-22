@@ -7,6 +7,7 @@ import { PAST_CALL_DAYS } from "@/lib/store-data-rules";
 import { CLOSING_DAYS, ERASE_WITHIN_DAYS } from "@/lib/plan-closing-rules";
 import { EXIT_NOTICE_DAYS } from "@/lib/exit-redirect-rules";
 import { MAX_SUBMISSION_KEEP_DAYS } from "@/lib/submission-rules";
+import { MAX_STAMP_BYTES, readableSize } from "@/lib/product-file";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LegalPage, LegalSection } from "@/components/legal-page";
@@ -31,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="November 22, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -1405,16 +1406,28 @@ export default function PrivacyPage() {
           deleted when the creator disconnects the server.
         </p>
         <p id="stamping">
-          <strong className="text-black">Stamped PDFs and EPUBs.</strong> When a
-          creator switches on stamping for a product, every page of the PDF a
-          buyer downloads carries the buyer&apos;s email address, the date and
-          the end of the order number, and an EPUB carries the same line
-          hidden inside the book&apos;s files, where reading apps do not show
-          it but a copy keeps it. The stamped copy is made by our own code, is
-          kept privately beside the creator&apos;s file so a later download
-          gets the same copy, and is deleted with that file; a note of which
-          copy belongs to which sale is kept for about 400 days. Anyone the
-          buyer passes the file to can read that line.
+          <strong className="text-black">Stamped PDFs and EPUBs.</strong> A
+          creator can switch on stamping for a product. Then, when someone
+          downloads a PDF or EPUB of that product as a buyer, we may add a
+          short line to it. The line has their email address, the date and the
+          end of the order number. When there is no order, it has the end of
+          an internal reference instead. This can happen even if they paid nothing,
+          or if the creator gave them the product or brought them over from
+          another platform. In a PDF, the line is at the bottom of each page.
+          In an EPUB, it is hidden inside the book&apos;s files. Reading apps do
+          not show it, but a copy keeps it. We only add the line to a file the
+          creator uploaded at up to {readableSize(MAX_STAMP_BYTES)}. We never
+          add it to a larger file. We also never add it to a file someone gets
+          from a store&apos;s free download page. We may leave a file as it was
+          uploaded if the line would break it. This can happen with a PDF
+          locked with a password, an EPUB with a digital signature, or a
+          damaged file. A file with only some parts locked or damaged may still
+          get the line. When we leave a file as it was uploaded, you get
+          exactly the file the creator uploaded. We make the stamped copy with
+          our own code. We keep it privately beside the creator&apos;s file, so
+          a later download gets the same copy, and we delete it with that
+          file. We keep a note of which copy belongs to which sale for about
+          400 days. Anyone the buyer passes the file to can read the line.
         </p>
         <p id="teams">
           <strong className="text-black">A store&apos;s team.</strong> A

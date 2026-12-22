@@ -35,9 +35,12 @@ const today = new Date().toISOString().slice(0, 10);
 const M = 500;
 
 let commands = 0;
+// Called just before a batch that sets the pass mark reaches the store, so a check can make that SET arrive late.
+let beforePassSet: (() => void) | null = null;
 const original = redis.pipeline;
 redis.pipeline = async (batch: (string | number)[][]) => {
   commands += batch.length;
+  if (beforePassSet && batch.some((c) => c[0] === "SET" && c[1] === "nl:metaads:pass")) beforePassSet();
   return original(batch);
 };
 const counted = async <T>(work: () => Promise<T>): Promise<{ value: T; commands: number }> => {
@@ -103,16 +106,32 @@ is("once every store is settled again, the run is O(1) again", quiet.commands <=
 // A run out of time sees only part of the list: no mark.
 await redis.pipeline([["DEL", "nl:metaads:pass"], ["INCR", "nl:metaads:gen"]]);
 await readMetaDue(Date.now() - 1, noStore);
-const afterShort = await counted(() => readMetaDue(Date.now() + 60_000, noStore));
+// That next run leaves the mark. It runs, and the mark is read, on a clock that moves only when this check moves it
+// (Date.now, which both readMetaDue and the Redis stub read), starting at a whole second: the mark's end then owes
+// nothing to rounding or to the runner's speed, so it is exact (#5863: a bound read against the running clock failed on
+// a slow runner). The clock moves on 1.5 seconds just before the SET that leaves the mark reaches Redis, as a slow
+// command would (#5868: seconds from now let such a SET carry the mark past the day).
+let clock = Math.floor(Date.now() / 1000) * 1000;
+const runningNow = Date.now;
+Date.now = () => clock;
+beforePassSet = () => {
+  clock += 1_500;
+};
+let afterShort: { value: { read: number; skipped: number }; commands: number };
+let ttl: number;
+let pttl: number;
+try {
+  afterShort = await counted(() => readMetaDue(Date.now() + 60_000, noStore));
+  ttl = Number((await original([["TTL", "nl:metaads:pass"]]))[0]);
+  pttl = Number((await original([["PTTL", "nl:metaads:pass"]]))[0]);
+} finally {
+  Date.now = runningNow;
+  beforePassSet = null;
+}
 is("a run that ran out of time leaves no mark: the next one walks", afterShort.commands > M, true);
 
-// The mark runs out by the next UTC day. Its end is compared as an instant, so the time this check takes to run does not
-// move it (#5863: seconds left, compared with seconds left read later, failed on a slow runner). readMetaDue rounds the
-// mark's seconds up, so it may end up to a second after the day; half a second more covers its command reaching Redis.
-const ttl = Number((await original([["TTL", "nl:metaads:pass"]]))[0]);
-const pttl = Number((await original([["PTTL", "nl:metaads:pass"]]))[0]);
-const ends = Date.now() + pttl;
-is("the mark lasts no longer than the rest of the UTC day", pttl > 0 && ends <= Date.parse(`${today}T00:00:00Z`) + 86_400_000 + 1_500, true);
+// The mark runs out at the next UTC day: not later, so the daily read is never lost, and not sooner.
+is("the mark ends at the next UTC midnight, to the millisecond, its SET reaching Redis late", clock + pttl, Date.parse(`${today}T00:00:00Z`) + 86_400_000);
 redis.advance((ttl + 1) * 1000);
 const tomorrow = await counted(() => readMetaDue(Date.now() + 60_000, noStore));
 is("once it runs out, the next run walks every store again", tomorrow.commands > M, true);

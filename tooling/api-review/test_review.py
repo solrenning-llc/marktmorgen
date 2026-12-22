@@ -12688,6 +12688,159 @@ check("own_copy gives the copy and everything under it to the run's user, each l
       (all_owned, LINKED, owned), (sorted((p, 996, 995) for p in (".", "a", "a/b", "a/b/f", "a/up", "flink")),
        [f"NotADirectoryError: not a folder, or a link to one: {path!r}" for path in (os.path.join(OWN, "a/up"), os.path.join(OWN, "a/up/"))], []))
 
+# The run_test tool (RA (e)): a run in a copy made for it alone, its steps, what the model is given and the record. The
+# steps run here as they are (plain_runner), which needs no root; isolated_runner is checked with a false run_limited, and, at
+# the end, for real, where this run may isolate a step.
+TR = new_repo("test-runs")
+USES_V = "import sys; sys.path.insert(0, 'lib'); import v\n"
+TR_BASE = commit(TR, {"lib/v.py": "V = 1\n", "t_ok.py": USES_V + "print('value', v.V)\n"})
+TR_HEAD = commit(TR, {"lib/v.py": "V = 2\n", "t_mod.mjs": "console.log(process.argv.slice(2).join(' '));\n",
+                      "t_new.py": USES_V + "print('checking')\nif v.V != 2: print('FAIL value', v.V); sys.exit(1)\nprint('ok')\n",
+                      "t_leave.py": "import os; print(sorted(os.listdir('.'))); open('left', 'w').write('x')\n"})
+os.symlink("/etc/hostname", os.path.join(TR, "out-link")); TR_LINK = commit(TR, {})
+os.unlink(os.path.join(TR, "out-link")); TR_OWN = commit(TR, {"node_modules/a.js": "x\n"})
+TR_WORK = os.path.join(TMP, "test-runs-work"); os.makedirs(TR_WORK)
+ran = []
+def plain_runner(step, copy, folder, out, uid, gid, reads):
+    """Runs a step as it is, in copy, its output in out; ran keeps what it was given."""
+    ran.append((review.step_label(step), os.path.relpath(copy, folder), os.path.dirname(folder) == TR_WORK,
+                os.path.dirname(out.name) == folder, stat.S_IMODE(os.stat(folder).st_mode), (uid, gid), reads))
+    return subprocess.run(step, cwd=copy, stdout=out, stderr=out, env={"PATH": os.environ["PATH"]}).returncode, None
+def runs(most=5, packages=None, runner=plain_runner, **more):
+    return review.TestRuns(TR, {"head": TR_HEAD, "base": TR_BASE, **more}, TR_WORK, packages, os.getuid(), os.getgid(),
+                           most, runner)
+def timeless(text): return re.sub(r"ran in \d+ s", "ran in N s", text)
+LINKS = "check that no link of the copy leads out of it"
+ENDED = ("; ran in N s, with no network, as a user with no privileges, in a copy made for this run alone, with memory,"
+         " process, file, disk and time limits]")
+check("a step is named by what it does: the links' check in words, with the packages or not, the launcher by its name"
+      " with its arguments, any other command as it is",
+      [review.step_label(step) for step in review.test_steps("tests/a.test.ts", ["x=1"]) + review.test_steps("lib/b.ts")[1:]
+       + review.test_steps("s.mjs", ["y"], "/pk")],
+      [LINKS, "launcher test a.test.ts x=1", "launcher ts lib/b.ts", LINKS, "node s.mjs y"])
+real_own_copy = review.own_copy
+def own_copy_seen(folder, uid, gid): ran.append(("own_copy", os.listdir(folder), uid, gid)); real_own_copy(folder, uid, gid)
+review.own_copy = own_copy_seen
+try: tr = runs(); passed = tr.run_test("head", "t_new.py")
+finally: review.own_copy = real_own_copy
+me = (os.getuid(), os.getgid())
+check("the model is given the run's number, each step with its exit code and output, and how the run ended",
+      timeless(passed), f"run 1 of at most 5\n$ {LINKS}\nexit code 0\n$ python3 t_new.py\nexit code 0\n--- output ---\n"
+      "checking\nok\n[exit code 0" + ENDED)
+check("the run's folder, open to every user to read, is given to the run's user before any step; each step runs as that"
+      " user, in the copy inside it, with its output beside the copy; and the folder is removed when the run ends",
+      (ran, os.listdir(TR_WORK)),
+      ([("own_copy", ["copy"], *me), *((label, "copy", True, True, 0o755, me, []) for label in (LINKS, "python3 t_new.py"))], []))
+check("a run's record: its copy and commit, the file, its args, the files put, each step's code and limit, its seconds"
+      " and the text the model was given, with its SHA-256",
+      tr.records, [{"tree": "head", "commit": TR_HEAD, "path": "t_new.py", "args": [], "files": [],
+                    "steps": [{"step": s, "code": 0, "limit": None} for s in (LINKS, "python3 t_new.py")],
+                    "seconds": int(re.search(r"ran in (\d+) s", passed)[1]),
+                    "output_sha256": hashlib.sha256(passed.encode()).hexdigest(), "output": passed}])
+copied = tr.run_test("base", "t_new.py", copy_from_other_tree=["t_new.py"])
+check("the PR's test, copied from head/ into base/, fails there: its failure lines come after its output, and the model"
+      " is told that base/ was not run as it is",
+      (timeless(copied), tr.records[1]["commit"],
+       [(f["path"], f["how"], f["replaced"], "content" in f) for f in tr.records[1]["files"]]),
+      (f"run 2 of at most 5\n$ {LINKS}\nexit code 0\n$ python3 t_new.py\nexit code 1\n--- output ---\nchecking\nFAIL value 1\n"
+       "--- lines reporting a failure, from the whole output ---\npython3 t_new.py: 1 line(s) reporting a failure:\nFAIL value 1\n"
+       "[this run wrote or copied files into base/: it did not run base/ as it is; for the test of base/, run it with"
+       " nothing written or copied]\n[exit code 1" + ENDED, TR_BASE, [("t_new.py", "copied", False, False)]))
+probe = tr.run_test("head", "t_mod.mjs", ["a=1", "b"],
+                    write_files=[{"path": "lib/v.py", "content": "V = 3\n"}, {"path": "p.py", "content": "x"}])
+check("args reach the file and the record; a written file is kept in the record with its content, and only one that"
+      " replaces a file of the copy is named as replaced",
+      ("--- output ---\na=1 b\n" in probe, probe.split("\n")[-2], tr.records[2]["args"],
+       [(f["path"], f["how"], f["replaced"], f.get("content")) for f in tr.records[2]["files"]]),
+      (True, "[this run wrote or copied files into head/ (files of head/ replaced: lib/v.py): it did not run head/ as it"
+       " is; for the test of head/, run it with nothing written or copied]", ["a=1", "b"],
+       [("lib/v.py", "written", True, "V = 3\n"), ("p.py", "written", False, "x")]))
+left = [tr.run_test("head", "t_leave.py") for _ in range(2)]
+check("every run starts from its commit's files: what a run left is not in the next one",
+      [timeless(text).split("\n")[5:7] for text in left],
+      [["--- output ---", "['lib', 't_leave.py', 't_mod.mjs', 't_new.py', 't_ok.py']"]] * 2)
+other = runs(revisado=TR_LINK, own=TR_OWN, packages="/packages")
+check("past the most runs a call is refused, as is one of another copy, of a file that is not there, of a path or args a"
+      " run does not take, of a file the other copy does not have, or in a copy with a node_modules of its own: none is"
+      " a run, and none leaves anything in the work folder",
+      ([caught(lambda: tr.run_test("head", "t_ok.py")),
+        *(caught(lambda: other.run_test(*call)) for call in (
+            ("other", "t_ok.py"), ("base", "t_new.py"), ("head", "../t_ok.py"), ("head", "t_ok.py", ["a b"]),
+            ("head", "t_ok.py", ""), ("head", "t_ok.py", None, None, ["no.py"]), ("own", "t_ok.py")))],
+       len(tr.records), other.records, os.listdir(TR_WORK)),
+      (["ValueError: the limit of 5 test runs of this review was reached: no test was run",
+        "ValueError: tree is head or base or revisado or own", "ValueError: t_new.py does not exist in base/",
+        caught(lambda: review.test_steps("../t_ok.py")), *[caught(lambda: review.test_steps("t_ok.py", ["a b"]))] * 2,
+        "ValueError: no.py is not a file in the other copy",
+        "ValueError: own/ has a node_modules of its own: no test is run in it"], 5, [], []))
+linked = runs(revisado=TR_LINK)
+check("a copy with a link that leads out of it stops at the links' check: its test is never run",
+      (timeless(linked.run_test("revisado", "t_ok.py")), linked.records[0]["steps"]),
+      (f"run 1 of at most 5\n$ {LINKS}\nexit code 1\n--- output ---\nno test is run: 1 link(s) of the copy lead out of it:"
+       " 'out-link'\n[exit code 1" + ENDED, [{"step": LINKS, "code": 1, "limit": None}]))
+check("revisado/, the reviewed head, takes files from head/, and head/ from base/",
+      [value.split("\n")[6] for value in (
+          runs(revisado=TR_BASE).run_test("revisado", "t_ok.py", copy_from_other_tree=["lib/v.py"]),
+          runs().run_test("head", "t_ok.py", copy_from_other_tree=["lib/v.py"]))], ["value 2", "value 1"])
+PK = os.path.join(TMP, "packages"); os.makedirs(PK)
+check("with the installed packages, the copy's node_modules is a link to them, which the links' check accepts, and each step"
+      " is given them to read",
+      (runs(packages=PK).run_test("head", "p.py", write_files=[
+          {"path": "p.py", "content": "import os; print(os.readlink('node_modules'))\n"}]).split("\n")[2:7],
+       [r[-1] for r in ran[-2:]]),
+      (["exit code 0", "$ python3 p.py", "exit code 0", "--- output ---", PK], [[PK], [PK]]))
+def limited(codes):
+    """The record's steps and the text of a run whose steps end as codes says."""
+    said = iter(codes); r = runs(runner=lambda *given: next(said, (0, None))); text = r.run_test("head", "t_ok.py")
+    return [(s["code"], s["limit"]) for s in r.records[0]["steps"]], timeless(text).split("\n")[2::2]
+check("a step a limit ended is said with it, and no other step runs after one that passed a limit or failed, whatever its"
+      " exit code", [limited([(0, None), (-9, "time")]), limited([(0, "disk")]), limited([(3, None)])],
+      [([(0, None), (-9, "time")], ["exit code 0", "exit code -9 (time limit)"]), ([(0, "disk")], ["exit code 0 (disk limit)"]),
+       ([(3, None)], ["exit code 3"])])
+many = runs().run_test("head", "p.py", write_files=[
+    {"path": "p.py", "content": f"for n in range({review.FAIL_LINES_MOST} + 2): print('FAIL', n)\n"}])
+check("when more lines report a failure than are shown, the model is told how many there are and how many it is given",
+      (f"python3 p.py: {review.FAIL_LINES_MOST + 2} line(s) reporting a failure, the first {review.FAIL_LINES_MOST} shown:\nFAIL 0\n"
+       in many, many.count(f"\nFAIL {review.FAIL_LINES_MOST - 1}\n"), many.count(f"\nFAIL {review.FAIL_LINES_MOST}\n")), (True, 2, 1))
+def planted(step, copy, folder, *given):
+    """A first step that leaves a link where the next one's output goes."""
+    os.symlink(os.path.join(TMP, "planted"), os.path.join(folder, "output-1")); return 0, None
+check("a link a step left where the next step's output goes is never written through, and stops the run",
+      (caught(lambda: runs(runner=planted).run_test("head", "t_ok.py")).split("]")[0],
+       os.path.lexists(os.path.join(TMP, "planted")), os.listdir(TR_WORK)), ("FileExistsError: [Errno 17", False, []))
+def stops(*given): raise KeyboardInterrupt
+def said_by(call):
+    """The lines of what a run gives, or of its error."""
+    try: return call().split("\n")
+    except OSError as e: return [f"{type(e).__name__} {e.errno}"] * 7
+deep = "import os\nfor _ in range(30): os.mkdir('d' * 200); os.chdir('d' * 200)\nprint('deep')\n"
+check("the run's folder is removed when a stop ends the run, and when a test leaves folders deeper than a path can name;"
+      " any other failure to remove it is raised",
+      (stopped_text(lambda: runs(runner=stops).run_test("head", "t_ok.py")), os.listdir(TR_WORK),
+       said_by(lambda: runs().run_test("head", "p.py", write_files=[{"path": "p.py", "content": deep}]))[6], os.listdir(TR_WORK),
+       caught(lambda: review.remove_run(os.path.join(TMP, "not-there"))).split("]")[0]),
+      ("KeyboardInterrupt", [], "deep", [], "FileNotFoundError: [Errno 2"))
+def isolated_run(code, limit, seconds, stop=None):
+    """What isolated_runner gives and does when run_limited ends so after seconds: (its answer or its error, calls)."""
+    calls, clock, real = [], [100.0], (review.run_limited, review.time)
+    def bounded(command, cwd, folder, out, err):
+        calls.append((command == review.isolated(["node"], "/w/copy", 996, 995, reads=["/p"]), cwd, folder, out, err))
+        clock[0] += seconds
+        if stop: raise stop
+        return code, limit
+    review.run_limited = bounded
+    review.time = type("Clock", (), {"monotonic": staticmethod(lambda: clock[0])})
+    try: said = review.isolated_runner(["node"], "/w/copy", "/w", "out", 996, 995, ["/p"])
+    except OSError as e: said = str(e)
+    finally: review.run_limited, review.time = real
+    return said, calls == [(True, "/w/copy", "/w", "out", "out")]
+T = review.TEST_SECONDS
+check("isolated_runner runs the isolated step inside a run's limits, its stdout and stderr in one file, and gives what ends"
+      " it as it came; a step ended at its time passed the time limit, unless it passed another one",
+      [isolated_run(*case) for case in ((0, None, 1), (124, None, T), (124, None, T - 1), (0, None, T), (-9, "memory", T),
+                                        (0, None, 1, OSError("stopped")))],
+      [((0, None), True), ((124, "time"), True), ((124, None), True), ((0, None), True), ((-9, "memory"), True), ("stopped", True)])
+
 # One step really isolated, where this run may make namespaces and change its user (root).
 STEP_CHECK = ("a step really isolated runs as its user with no group and no way back to root, sees one network interface,"
               " the loopback, which works, writes its own folder and an empty /dev/shm and nothing else, finds of the folders open"
@@ -12747,6 +12900,28 @@ else:
            (1, f"no test runs: it would find sockets of the system's: {open_folder}/s\n"), 124, True, ["s"]])
     service.close()
     marker.close()
+RUN_CHECK = ("a whole run of the run_test tool, isolated for real: the links' check and the test run as the run's user, in"
+             " the copy, which can write beside the copy, as the launcher does, and nothing else, reads the packages, and nothing is left")
+RUN_PROBE = """import os
+def tried(path):
+    try: open(path, "w"); return "done"
+    except OSError as e: return type(e).__name__
+print(os.getuid(), os.getcwd() == os.path.join(os.environ["HOME"], "copy"), tried("a"), tried("../b"), tried("../../c"), tried("node_modules/d"), os.listdir("node_modules"))
+"""
+def cannot_run_whole():
+    """Why this run cannot make a whole isolated run, or None: it needs what a step does, and control groups."""
+    if cannot_isolate(): return cannot_isolate()
+    try: review.RunGroup().remove()
+    except (OSError, SystemExit) as e: return f"no control group: {e}"
+if cannot_run_whole(): cannot_run(RUN_CHECK, cannot_run_whole())
+else:
+    for folder in (TR_WORK, PK): os.chmod(folder, 0o777)
+    open(os.path.join(PK, "given"), "w").close()
+    whole = review.TestRuns(TR, {"head": TR_HEAD, "base": TR_BASE}, TR_WORK, PK, 65534, 65534, 1)
+    check(RUN_CHECK, (timeless(whole.run_test("head", "p.py", write_files=[{"path": "p.py", "content": RUN_PROBE}])).split("\n")[1:7],
+                      os.listdir(TR_WORK), os.listdir(PK)),
+          ([f"$ {LINKS}", "exit code 0", "$ python3 p.py", "exit code 0", "--- output ---",
+            "65534 True done done OSError OSError ['given']"], [], ["given"]))
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)
 print(f"{heavy[1]} of the {heavy[0]} checks marked share() made in this run; their numbers add up to {heavy[2]}.")

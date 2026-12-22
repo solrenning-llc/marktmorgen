@@ -35,8 +35,9 @@ failure (RA (e)); make_test_copy and put_files make the copy a test runs in, fro
 the model writes and copies from the other copy and a record of each; and RunGroup, folder_bytes and run_limited bound a
 test's run, its memory and processes in control groups of its own, its folder's disk and its time, and end every process
 it left; and isolated, launch and own_copy run one step as a user with no privileges, in an empty network namespace, with
-an empty environment, a size limit on each file and nothing it can write but its own folder (RA (e)). README.md lists what
-these parts guarantee and what they do not.
+an empty environment, a size limit on each file and nothing it can write but its own folder (RA (e)); and
+TestRuns is the run_test tool, each run in a copy made for it alone, with what the model gets and the run's record; the
+reviews do not offer it yet. README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, ctypes, decimal, errno, fcntl, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 import unicodedata
@@ -6442,6 +6443,109 @@ def cli(argv, **kwargs):
     old = signal.signal(signal.SIGTERM, terminated)
     try: return main(argv, **kwargs)
     finally: signal.signal(signal.SIGTERM, old)
+
+
+def isolated_runner(step, copy, folder, out, uid, gid, reads):
+    """Runs one step of a test's run for real: isolated, as uid and gid, given reads to read (isolated), in control groups
+    of its own, with folder's disk and the step's time watched (run_limited), which removes the groups after; its stdout and stderr go together to out.
+    Returns (exit code, the limit passed or None): a step timeout ended at TEST_SECONDS passed the time limit too."""
+    start = time.monotonic()
+    code, limit = run_limited(isolated(step, copy, uid, gid, reads=reads), copy, folder, out, out)
+    return code, limit or ("time" if code != 0 and time.monotonic() - start >= TEST_SECONDS else None)
+
+
+def step_label(step):
+    """How a step of test_steps is named to the model and in the record: the check of the copy's links in words, the
+    launcher by its name, any other command as it is."""
+    if step[:4] == ["python3", "-I", "-c", LINKS_TEXT]: return "check that no link of the copy leads out of it"
+    if step[:len(RUN_ONE)] == RUN_ONE: return " ".join(["launcher", *step[len(RUN_ONE):]])
+    return " ".join(step)
+
+
+def remove_run(work):
+    """Removes the folder of a run, whatever the run left in it: a folder too deep for a path (a process can make one
+    step by step), which remove_copy cannot name, is removed by rm, which goes down as the process did."""
+    try: remove_copy(work)
+    except OSError as e:
+        if e.errno != errno.ENAMETOOLONG: raise
+        subprocess.run(["rm", "-rf", "--", work], check=True, stdin=subprocess.DEVNULL)
+
+
+class TestRuns:
+    """The run_test tool (RA (e)): each call runs one test file in a copy made for it alone, of one of the review's
+    commits (commits: {"head": ID, "base": ID}, and "revisado", the reviewed head, in a conference), with the files the
+    model writes into it and copies from the other copy (head/'s for base/ and revisado/, base/'s for head/). At most
+    most calls run a test; a call refused before a step starts is not a run, and its ValueError says why. repo is the
+    repository; work_root, a folder made for this review alone, whose folders uid can reach, holds each run's folder while it
+    runs, and the caller removes it at the end, with what a run that could not be removed left; packages is the
+    directory of the installed packages, the copy's node_modules, or None. runner runs one step (isolated_runner, which
+    needs root; the tests give others), given the packages to read. records has each run's record, in order: the copy and its commit, the file and
+    its args, the files put (put_files, with the content of each written one), each step's exit code and limit, the
+    run's seconds, and the text the model was given, with its SHA-256."""
+
+    def __init__(self, repo, commits, work_root, packages, uid, gid, most, runner=isolated_runner):
+        self.repo, self.commits, self.work_root, self.packages = repo, dict(commits), work_root, packages
+        self.uid, self.gid, self.most, self.runner, self.records = uid, gid, most, runner, []
+        self.reads = [packages] if packages is not None else []
+
+    def run_test(self, tree, path, args=None, write_files=None, copy_from_other_tree=None):
+        """One run. Returns the text the model is given (answer), or raises ValueError, whose text it is given."""
+        if tree not in self.commits: raise ValueError(f"tree is {' or '.join(self.commits)}")
+        if len(self.records) >= self.most:
+            raise ValueError(f"the limit of {self.most} test runs of this review was reached: no test was run")
+        args, writes, copies = ([] if v is None else v for v in (args, write_files, copy_from_other_tree))
+        steps = test_steps(path, args, self.packages)
+        work = os.path.join(self.work_root, "run-" + secrets.token_hex(16))
+        copy, done = os.path.join(work, "copy"), []
+        try:
+            os.mkdir(work); os.chmod(work, 0o755)
+            make_test_copy(self.repo, self.commits[tree], copy)
+            put = put_files(self.repo, copy, self.commits["base" if tree == "head" else "head"], writes, copies)
+            if not os.path.lexists(os.path.join(copy, path)): raise ValueError(f"{path} does not exist in {tree}/")
+            if self.packages is not None:
+                if os.path.lexists(os.path.join(copy, "node_modules")):
+                    raise ValueError(f"{tree}/ has a node_modules of its own: no test is run in it")
+                os.symlink(self.packages, os.path.join(copy, "node_modules"))
+            own_copy(work, self.uid, self.gid)
+            start = time.monotonic()
+            for n, step in enumerate(steps):
+                # The output is in the run's folder, so it counts in the run's disk; "x": a file of this name that is
+                # already there, a link too, is never opened.
+                with open(os.path.join(work, f"output-{n}"), "x+b") as out:
+                    code, limit = self.runner(step, copy, work, out, self.uid, self.gid, self.reads)
+                    done.append((step_label(step), code, limit, output_end(out), *fail_lines(out)))
+                if code != 0 or limit: break
+            seconds = int(time.monotonic() - start)
+        finally:
+            if os.path.lexists(work): remove_run(work)
+        written = {w["path"]: w["content"] for w in writes}
+        files = [{**f, "content": written[f["path"]]} if f["how"] == "written" else f for f in put]
+        text = self.answer(tree, put, done, seconds)
+        self.records.append({
+            "tree": tree, "commit": self.commits[tree], "path": path, "args": list(args), "files": files,
+            "steps": [{"step": d[0], "code": d[1], "limit": d[2]} for d in done], "seconds": seconds,
+            "output_sha256": hashlib.sha256(text.encode()).hexdigest(), "output": text})
+        return text
+
+    def answer(self, tree, put, done, seconds):
+        """The text of a run: its number, each step with its exit code, its limit and the end of its output, the lines
+        that report a failure, read from the whole output, what the run put into the copy, and how the run ended."""
+        def ended(code, limit): return f"exit code {code}" + (f" ({limit} limit)" if limit else "")
+        parts, failing = [f"run {len(self.records) + 1} of at most {self.most}"], []
+        for label, code, limit, end, found, count in done:
+            parts += [f"$ {label}", ended(code, limit)] + (["--- output ---", end.removesuffix("\n")] if end else [])
+            if count:
+                failing += [f"{label}: {count} line(s) reporting a failure"
+                            + (f", the first {len(found)} shown" if count > len(found) else "") + ":", *found]
+        if failing: parts += ["--- lines reporting a failure, from the whole output ---", *failing]
+        if put:
+            replaced = ", ".join(f["path"] for f in put if f["replaced"])
+            parts.append(f"[this run wrote or copied files into {tree}/"
+                         + (f" (files of {tree}/ replaced: {replaced})" if replaced else "") + f": it did not run {tree}/"
+                         f" as it is; for the test of {tree}/, run it with nothing written or copied]")
+        parts.append(f"[{ended(*done[-1][1:3])}; ran in {seconds} s, with no network, as a user with no privileges, in a"
+                     " copy made for this run alone, with memory, process, file, disk and time limits]")
+        return "\n".join(parts)
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "fetch":

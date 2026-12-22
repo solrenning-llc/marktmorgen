@@ -9,11 +9,13 @@ import { is } from "./check";
  * The checks no runner of the CI can make, by the words test_review.py says them with, since each takes root. The first
  * makes control groups of the system's own; the checks before it there hold the same limits on groups that are not real.
  * The second makes namespaces and changes its user; the checks before it there hold the order of what is done for it, and
- * that no step starts when one of them fails, with nothing of it really done.
+ * that no step starts when one of them fails, with nothing of it really done. The third is
+ * a whole run so isolated, with its control groups; the checks before it there run the tool with nothing isolated.
  */
 export const RUNNER_CANNOT = [
   "on the system's own control groups, a run that starts more processes than its limit is held to it, one past its memory is ended and said so, and none of their processes, nor their groups, is left",
   "a step really isolated runs as its user with no group and no way back to root, sees one network interface, the loopback, which works, writes its own folder and an empty /dev/shm and nothing else, finds of the folders open to every user, and of /run, nothing but the way to its own and to what it is given to read, calls no socket there, does not start when it would find one, holds each file to its limit, has only the environment it is given, and is ended at its time",
+  "a whole run of the run_test tool, isolated for real: the links' check and the test run as the run's user, in the copy, which can write beside the copy, as the launcher does, and nothing else, reads the packages, and nothing is left",
 ];
 
 /**

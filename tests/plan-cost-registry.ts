@@ -290,9 +290,10 @@ export const CART_STOCK_STRIPE_WAIT_MS = 5 * 2_000;
  * A limited product's units counted as sold (lib/stock.ts, STOCK_SELL; Claude 3's performance audit, 13 November 2026, and
  * Claude 7's MÉDIO on #4472, 14 and 15 November 2026): one script that lets go of the checkouts' own fields (1 to
  * MAX_CHECKS of them, one HDEL; Claude 5's MÉDIO on #4472, 16 November 2026) and raises the product's sold count by the
- * number let go, billed as the EVAL and its two calls (HDEL, HINCRBY) whatever the number of checkouts.
+ * number let go, billed as the EVAL and its calls (HDEL, HINCRBY) whatever the number of checkouts; since issue #5921
+ * it reads the units sold first (HGET), so a count HINCRBY would refuse writes nothing: three calls.
  */
-export const STOCK_SELL_COMMANDS = 3;
+export const STOCK_SELL_COMMANDS = 4;
 /**
  * What a page's count of one limited product writes at the most when it settles holds that ran out (lib/stock.ts,
  * countStock; Claude 5's MÉDIO on #4472, 16 November 2026): one HDEL of every hold let go (Stripe says expired, or a
@@ -309,10 +310,12 @@ export const STOCK_PAGE_SETTLE_COMMANDS_MOST = 1 + STOCK_SELL_COMMANDS;
  * and Stripe says paid; whichever comes second finds no field and counts nothing, and a page's settling is priced in
  * STOCK_PAGE_SETTLE_COMMANDS_MOST, not here). A thanks page opened again sends the HEXISTS only, as main's confirmation
  * did. Measured in tests/stock-sell-cost.test.ts, held inside its own share of ORDER_COMPUTE, which with the cart's stock
- * share stays inside one order's compute (the contact write is priced in its own line, order-contact-write).
+ * share stays inside one order's compute (the contact write is priced in its own line, order-contact-write). Since issue
+ * #5921, STOCK_SELL reads the units sold first: a product at the most is one HEXISTS and STOCK_SELL_COMMANDS, 5 commands,
+ * 20 for MAX_CART (16 before), and the share went from 0.12 to 0.14 of the same ORDER_COMPUTE, which does not change.
  */
-export const STOCK_CONFIRM_COMMANDS_MOST = 16;
-export const STOCK_CONFIRM_SHARE_OF_ORDER_COMPUTE = 0.12;
+export const STOCK_CONFIRM_COMMANDS_MOST = 20;
+export const STOCK_CONFIRM_SHARE_OF_ORDER_COMPUTE = 0.14;
 /**
  * Every look the five-minute job takes at one offer after paying still waiting on Stripe (lib/upsell.ts,
  * settlePendingOffers), from its first minute to the day it is let go: a payment the bank asked the buyer to confirm,

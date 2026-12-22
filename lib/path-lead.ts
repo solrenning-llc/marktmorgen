@@ -71,15 +71,18 @@ export const PATH_LEAD_COMMANDS = 9;
  *
  * - An address deleted from the store (its print present) writes nothing and answers -2 (Codex T on #3591): a
  *   confirmation that resumes after the erasure never makes the person's mark or note again.
- * - A record or notes of another type write nothing and answer -1.
+ * - A record or notes of another type write nothing and answer -1, and so does a count the record holds that is not a
+ *   whole number of at most 16 digits (read with the HGET that checks the record's type, in place of a TYPE: the same
+ *   number of calls), which the HINCRBY at the end could refuse after the note and the mark were written (issue #5921).
  * - Otherwise the note is written first, so a mark never stands without it (Codex X8), then the mark, and the count
  *   only when the mark was taken, so a mark never stands without its count (Codex X5): 0 when it was there already,
  *   else the count after one more.
  */
-export const PATH_LEAD_COUNT = `-- marktmorgen:path-lead-count:v2
+export const PATH_LEAD_COUNT = `-- marktmorgen:path-lead-count:v3
 if redis.call('HEXISTS', KEYS[4], ARGV[6]) == 1 then return -2 end
-local held = redis.call('TYPE', KEYS[3]).ok
-if held ~= 'none' and held ~= 'hash' then return -1 end
+local count = redis.pcall('HGET', KEYS[3], ARGV[5])
+if type(count) == 'table' then return -1 end
+if count and not (count == '0' or (string.match(count, '^[1-9]%d*$') and #count <= 16)) then return -1 end
 local notes = redis.call('TYPE', KEYS[1]).ok
 if notes ~= 'none' and notes ~= 'zset' then return -1 end
 redis.call('ZADD', KEYS[1], ARGV[1], KEYS[2])

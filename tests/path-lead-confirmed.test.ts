@@ -263,7 +263,7 @@ async function main(): Promise<void> {
     is("the counting call: the note, the mark and the count", [first, firstCommands], ["counted", PATH_LEAD_COMMANDS]);
     is("a call for an address already counted: the note and the mark only", [again, sent.length + redis.scriptCalls - insideAgain], ["already", PATH_LEAD_COMMANDS - 1]);
     is("and neither takes a public request or touches a capped count: its only script is the mark and the count's own",
-      [...firstSent, ...sent].filter((c) => c[0] === "EVAL").every((c) => String(c[1]).startsWith("-- marktmorgen:path-lead-count:v2\n")), true);
+      [...firstSent, ...sent].filter((c) => c[0] === "EVAL").every((c) => String(c[1]).startsWith("-- marktmorgen:path-lead-count:v3\n")), true);
   }
 
   part("Asking counts nothing for Path");

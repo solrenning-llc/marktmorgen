@@ -1657,15 +1657,19 @@ export class MemoryRedis {
           if (this.run(["HGET", hash, field]) !== value) return 0;
           return this.run(["HDEL", hash, field, mark]);
         }
-        // lib/traffic.ts FLY_SHARE_HOLD: a hold added to a connection's share of copies only under a token not yet there.
-        if (key.startsWith("-- marktmorgen:fly-share-hold:v1\n") && args[0] === "1" && args.length === 6) {
+        // lib/traffic.ts FLY_SHARE_HOLD: the share's count first (a count HINCRBY refuses ends the script, nothing
+        // written), then the token only when it is not there, the units taken back when it was (issue #5921), then the
+        // expiry. Each call billed right before it runs.
+        if (key.startsWith("-- marktmorgen:fly-share-hold:v2\n") && args[0] === "1" && args.length === 6) {
           const [, hash, field, token, units, keep] = args;
           this.scriptCalls += 1;
-          if (this.run(["HSETNX", hash, token, units]) === 0) return -1;
-          // Each counted before it runs: a refused HINCRBY ends the script, so its EXPIRE is never billed (review of
-          // #5919, A1).
-          this.scriptCalls += 1;
           const count = this.run(["HINCRBY", hash, field, units]);
+          this.scriptCalls += 1;
+          if (this.run(["HSETNX", hash, token, units]) === 0) {
+            this.scriptCalls += 1;
+            this.run(["HINCRBY", hash, field, `-${units}`]);
+            return -1;
+          }
           this.scriptCalls += 1;
           this.run(["EXPIRE", hash, keep]);
           return count;
@@ -2574,16 +2578,23 @@ export class MemoryRedis {
         }
         // lib/path-lead.ts PATH_LEAD_COUNT: nothing for an address deleted from the store (-2); otherwise the erasure
         // note, then the mark, and the count only with the mark; -1 when the record or the notes are of another type.
-        if (key.startsWith("-- marktmorgen:path-lead-count:v2\n") && args[0] === "4" && args.length === 11) {
+        if (key.startsWith("-- marktmorgen:path-lead-count:v3\n") && args[0] === "4" && args.length === 11) {
           const [, notes, mark, life, erased, score, cutoff, noteSeconds, seconds, field, print] = args;
           // Each call billed right before it runs, as Upstash bills a call that fails and Redis runs none after the script
           // stops (issue #5918, item 8: two and three were billed at once, so a record of another kind billed a TYPE that
           // never ran).
           this.scriptCalls += 1;
           if (this.run(["HEXISTS", erased, print]) === 1) return -2;
+          // The count read with a pcall'd HGET: a record of another kind, or a count that is not a whole number of at most
+          // 16 digits (one the HINCRBY at the end could refuse after the note and the mark), writes nothing (issue #5921).
           this.scriptCalls += 1;
-          const held = this.run(["TYPE", life]);
-          if (held !== "none" && held !== "hash") return -1;
+          let held: unknown;
+          try {
+            held = this.run(["HGET", life, field]);
+          } catch {
+            return -1;
+          }
+          if (held !== null && held !== undefined && !/^(0|[1-9][0-9]{0,15})$/.test(String(held))) return -1;
           this.scriptCalls += 1;
           const kind = this.run(["TYPE", notes]);
           if (kind !== "none" && kind !== "zset") return -1;
@@ -4047,13 +4058,18 @@ export class MemoryRedis {
         }
         // lib/stock.ts STOCK_SELL (Claude 3's performance audit, 13 November 2026): each sale counted once, from its own
         // field; 1 to MAX_CHECKS (5) checkouts in one script since Claude 5's MÉDIO on #4472.
-        if (key.startsWith("-- marktmorgen:stock-sell:v2\n")) {
+        if (key.startsWith("-- marktmorgen:stock-sell:v3\n")) {
           const count = Number(args[0]);
           const keys = args.slice(1, 1 + count), argv = args.slice(1 + count);
           if (count !== 1 || argv.length < 1 || argv.length > 5) return -1;
           // Its calls are billed beside the EVAL, as Upstash bills them (Claude 7's MÉDIO on #4472; tests/stock-sell-cost.test.ts),
           // each right before it runs: a record of another kind is refused by the HDEL itself, which is billed, as on
           // Redis (issue #5918, item 9: the refusal came before the HDEL was billed).
+          // The units sold read first: a count readEntries would not read, which HINCRBY could refuse after the HDEL,
+          // writes nothing (issue #5921).
+          this.scriptCalls += 1;
+          const had = this.run(["HGET", keys[0], "#sold"]);
+          if (had !== null && had !== undefined && !/^(0|[1-9][0-9]{0,15})$/.test(String(had))) return -1;
           this.scriptCalls += 1;
           const sold = this.run(["HDEL", keys[0], ...argv]) as number;
           if (sold === 0) return 0;

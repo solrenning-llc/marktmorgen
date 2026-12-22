@@ -501,14 +501,20 @@ export async function holdPublicRequests(store: Store, units: number, now: numbe
 
 /**
  * A connection's share of copies taken for one hold, under the hold's own token (Codex C2's and X4's MEDIUM on #3899):
- * the token's field is written first, and only when it is not there, so one hold is never added twice and a hold
- * fenced by FLY_SHARE_SETTLE never lands after it; then the share's count, then its expiry. Answers the share's count,
- * or -1 when the token was already there (nothing added). KEYS: the share's hash; ARGV: the share's field, the token's
- * field, the hold's units, the share's expiry in seconds.
+ * the share's count first, which Redis refuses for a count it cannot add to (not a whole number, or past 64 bits), and
+ * then nothing is written, not even the token, so FLY_SHARE_SETTLE finds no token and answers the hold not held (issue
+ * #5921: the token was written first, and a hold whose count was refused was then settled as held). Then the token's
+ * field, only when it is not there, so one hold is never added twice and a hold fenced by FLY_SHARE_SETTLE never lands
+ * after it: when it was there, the units just added are taken back. Then the share's expiry. Answers the share's count,
+ * or -1 when the token was already there (nothing added in the end). The same three calls on the way a hold is added.
+ * KEYS: the share's hash; ARGV: the share's field, the token's field, the hold's units, the share's expiry in seconds.
  */
-const FLY_SHARE_HOLD = `-- marktmorgen:fly-share-hold:v1
-if redis.call('HSETNX', KEYS[1], ARGV[2], ARGV[3]) == 0 then return -1 end
+const FLY_SHARE_HOLD = `-- marktmorgen:fly-share-hold:v2
 local n = redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[3])
+if redis.call('HSETNX', KEYS[1], ARGV[2], ARGV[3]) == 0 then
+  redis.call('HINCRBY', KEYS[1], ARGV[1], '-' .. ARGV[3])
+  return -1
+end
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 return n`;
 

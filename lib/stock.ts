@@ -71,7 +71,7 @@ const SOLD = "#sold";
  * unit before the buyer can pay (withCartStockHolds, before the checkout is
  * handed over), and a hold is let go only once Stripe says its checkout
  * expired or once it is counted here, so a paid checkout always has its field
- * until it is counted. Billed as the EVAL and its two calls, one HDEL of
+ * until it is counted. Billed as the EVAL and its three calls, the units sold read, one HDEL of
  * every checkout named and one HINCRBY by the number let go
  * (STOCK_SELL_COMMANDS in tests/plan-cost-registry.ts), whatever the number of
  * checkouts: a paid order's confirmation names its own (confirmCartStock), and
@@ -80,11 +80,17 @@ const SOLD = "#sold";
  * time each sent a script a hold, priced nowhere; now each page sends at most
  * one, inside STOCK_PAGE_SETTLE_COMMANDS_MOST, and a page that comes second
  * lets go of nothing and counts nothing).
+ * The units sold are read first (HGET): a count that is not the whole number of at most 16 digits readEntries reads,
+ * and that HINCRBY could then refuse after the HDEL let go of the paid holds, answers -1 with nothing written, so a try
+ * after it is repaired still finds the holds and counts them (issue #5921). That read is one call more, billed in
+ * STOCK_SELL_COMMANDS.
  * KEYS: the product's stock record; ARGV: 1 to MAX_CHECKS checkout ids. Returns how many were counted now (0 when
- * there was nothing to count), or -1 for any other shape.
+ * there was nothing to count), or -1 for any other shape or such a count.
  */
-export const STOCK_SELL = `-- marktmorgen:stock-sell:v2
+export const STOCK_SELL = `-- marktmorgen:stock-sell:v3
 if #KEYS ~= 1 or #ARGV < 1 or #ARGV > ${MAX_CHECKS} then return -1 end
+local had = redis.call("HGET", KEYS[1], "#sold")
+if had and not (had == "0" or (string.match(had, "^[1-9]%d*$") and #had <= 16)) then return -1 end
 local sold = redis.call("HDEL", KEYS[1], unpack(ARGV))
 if sold > 0 then redis.call("HINCRBY", KEYS[1], "#sold", sold) end
 return sold`;

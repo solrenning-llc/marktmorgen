@@ -1783,7 +1783,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
     title: "Every page says",
     highlight: "whose copy it is",
     intro:
-      `Switch it on for an ebook or a workbook, and each page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads from their purchases carries their email, a date and a short reference along the bottom. One locked with a password goes out as uploaded, and so can a damaged one. A copy from a free download page is never stamped.`,
+      `Switch it on for an ebook or a workbook, and each page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads from their purchases carries their email, a date and a short reference along the bottom. One locked with a password goes out as uploaded, and so can a damaged one. A free download page adds no line: it hands over the file as you uploaded it.`,
     visual: "stamp",
     badge: WORKING,
     accent: "from-pink-brand to-amber-brand",
@@ -1814,7 +1814,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
           "An EPUB with a digital signature or encryption (DRM) is handed over as you uploaded it, since the line would break it. Your studio tells you.",
           "PDFs and EPUBs only. Images, ZIP files and everything else are handed over as uploaded.",
           "A product sold as a link is not stamped: the file is wherever you keep it.",
-          "A copy from a free download page is handed over as you uploaded it. A download from the buyer's purchases is stamped, even when the order cost nothing or you gave them the product.",
+          "A copy from a free download page is handed over as you uploaded it. With stamping on, a file from the buyer's purchases gets the line wherever it can go in, even when the order cost nothing or you gave them the product.",
         ],
       },
       {

@@ -20,6 +20,7 @@ import { MAX_PRODUCTS } from "@/lib/catalog-rules";
 import { MAX_STORE_LINKS } from "@/lib/store-link";
 import { STORE_PAGE_SIZE } from "@/lib/catalog";
 import { MAX_ABOUT_LENGTH } from "@/lib/product-about";
+import { MAX_EPUB_BYTES } from "@/lib/epub-stamp";
 import { MAX_FILE_BYTES, MAX_STAMP_BYTES, MULTIPART_ABOVE_BYTES } from "@/lib/product-file";
 import { TRIAL_DAYS } from "@/lib/plan";
 import { KEPT_DAYS } from "@/lib/stats";
@@ -153,7 +154,8 @@ const HELP_CLAIMS: [string, string][] = [
   ["lead hold", `hold of ${MIN_LEAD_HOLD_DAYS} to ${MAX_LEAD_HOLD_DAYS} days`],
   ["second tier", `second tier of ${Math.min(...real(SECOND_TIER_OPTIONS))}% to ${Math.max(...SECOND_TIER_OPTIONS)}%`],
   ["committed share", `never passes ${MAX_COMMITTED_SHARE}%`],
-  ["PDF stamp", `PDFs up to ${mb(MAX_STAMP_BYTES)} MB are stamped`],
+  ["PDF stamp", `each page of a PDF up to ${mb(MAX_STAMP_BYTES)} MB that a buyer downloads`],
+  ["EPUB stamp", `An EPUB up to ${mb(MAX_EPUB_BYTES)} MB gets the same line`],
   ["recent sales", `for ${RECENT_DAYS} days each: up to ${SHOWN} a visit`],
   ["form questions", `up to ${MAX_FIELDS} questions`],
   ["inbox keep", `kept ${INBOX_KEEP_DAYS} days after their last message, the newest ${MAX_CONVERSATIONS}`],

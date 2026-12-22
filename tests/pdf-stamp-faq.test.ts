@@ -22,6 +22,7 @@ import { findPage } from "@/lib/site-pages";
 import { CREATOR_PAGES, FEATURE_PAGES } from "@/lib/feature-pages";
 import { HELP_SECTIONS } from "@/lib/help-content";
 import { HELP_TERMS } from "@/lib/help-glossary";
+import { mount, texts } from "./client-hooks";
 import { done, is, part } from "./check";
 
 const read = (file: string) => readFileSync(file, "utf8");
@@ -52,7 +53,7 @@ part("The answers");
 const now = stampBeginnerQuestions(false);
 const later = stampBeginnerQuestions(true, TRIAL_DAYS);
 is("four questions", now.map((x) => x.q), ["What is PDF stamping here?", "How do I switch on PDF stamping?", "Can I try PDF stamping before paying?", "Does stamping stop people sharing?"]);
-is("switch it on: the box's words, when it shows, the upload wait from the policy, the largest file, the files the line cannot go into and free downloads", [answer(now, "How do I switch on PDF stamping?").includes(`check “${STAMP_WORDS.box}”, or “${STAMP_WORDS.epubBox}” on a product with only an EPUB.`), answer(now, "How do I switch on PDF stamping?").includes(`The box shows once the product has a PDF or an EPUB${AUTOMATIC_UPLOAD_CAPS.setup.opens === 0 && AUTOMATIC_UPLOAD_CAPS.trial.opens === 0 ? ", and a file can be uploaded once a paid plan starts" : ""}.`), answer(now, "How do I switch on PDF stamping?").includes(`PDFs and EPUBs up to ${readableSize(MAX_STAMP_BYTES)} are stamped`), answer(now, "How do I switch on PDF stamping?").includes("a PDF locked with a password, an EPUB with a digital signature or under digital rights management (DRM), or a file that is damaged or cannot be read"), answer(now, "How do I switch on PDF stamping?").includes("A free download is handed over as you uploaded it.")], [true, true, true, true, true]);
+is("switch it on: the box's words, when it shows, the upload wait from the policy, the largest file, the files the line cannot go into and free downloads", [answer(now, "How do I switch on PDF stamping?").includes(`check “${STAMP_WORDS.box}”, or “${STAMP_WORDS.epubBox}” on a product with only an EPUB.`), answer(now, "How do I switch on PDF stamping?").includes(`The box shows once the product has a PDF or an EPUB${AUTOMATIC_UPLOAD_CAPS.setup.opens === 0 && AUTOMATIC_UPLOAD_CAPS.trial.opens === 0 ? ", and a file can be uploaded once a paid plan starts" : ""}.`), answer(now, "How do I switch on PDF stamping?").includes(`PDFs and EPUBs up to ${readableSize(MAX_STAMP_BYTES)} are stamped`), answer(now, "How do I switch on PDF stamping?").includes("a PDF locked with a password, an EPUB with a digital signature or under digital rights management (DRM, a lock that limits which apps can open the book), or a file that is damaged or cannot be read"), answer(now, "How do I switch on PDF stamping?").includes("A free download is handed over as you uploaded it.")], [true, true, true, true, true]);
 const apart = " Stamping itself works only on a PDF or an EPUB uploaded to the product.";
 const waits = AUTOMATIC_UPLOAD_CAPS.setup.opens === 0 && AUTOMATIC_UPLOAD_CAPS.trial.opens === 0;
 const notYet = "Not before a plan is paid: stamping works only on a PDF or an EPUB uploaded to the product, and a file can be uploaded once a paid plan starts.";
@@ -107,7 +108,10 @@ const firstAnswer = answer(now, "What is PDF stamping here?");
 // if no damaged PDF gets it, while one damaged only in part may (#5862 A2). Pinned word for word (lesson of #5881).
 is("the introduction, word for word (issue #5887)", intro, `Switch it on for an ebook or a workbook, and each page of a PDF up to ${size} that a buyer downloads from their purchases carries their email, a date and a short reference along the bottom. One locked with a password goes out as uploaded, and so can a damaged one. A free download page adds no line: it hands over the file as you uploaded it.`);
 is("the first answer, word for word (issue #5887)", firstAnswer, `When it is on, each page of a PDF up to ${size} that a buyer downloads from their purchases carries one small line along the bottom with their email, a date and the end of their order number, or of an internal reference when the product reached them another way, for personal use, so a copy that turns up somewhere else says whose it was. One locked with a password goes out as uploaded, and so can a damaged one.`);
-const stampingTexts = [read("lib/feature-pages.ts"), read("lib/pdf-stamp-faq.ts"), read("app/mission/page.tsx")].join(" ");
+// Issue #5913 and the review of #5915: the help center's answer is held to the same rules as the other stamping texts.
+const helpAnswer = HELP_SECTIONS.flatMap((s) => s.items).filter((x) => x.q === "Can I put the buyer's email on a PDF?").flatMap((x) => x.a).join(" ");
+is("the help center's stamping answer is found once (issue #5913)", HELP_SECTIONS.flatMap((s) => s.items).filter((x) => x.q === "Can I put the buyer's email on a PDF?").length, 1);
+const stampingTexts = [read("lib/feature-pages.ts"), read("lib/pdf-stamp-faq.ts"), read("app/mission/page.tsx"), helpAnswer].join(" ");
 is("no stamping text says a paid PDF, only a paid one, or a buyer who downloads after paying (issue #5887; review of #5905, A1)", [/paid PDF/.test(stampingTexts), /only a paid/.test(stampingTexts), /downloads after paying/.test(stampingTexts)], [false, false, false]);
 // Review of #5905, round 2: a free download page adds no line, but a PDF the creator uploaded already stamped keeps
 // its own (N2); and a download from the purchases gets the line only with stamping on and only where it can go in, not
@@ -131,11 +135,11 @@ is("the stamping page's limit on size and on files the line cannot go into, word
 is("the limit's 50 MB is the stamp's own limit, exactly (review of #5898, A1)", [MAX_STAMP_BYTES, readableSize(MAX_STAMP_BYTES)], [50 * 1024 * 1024, "50.0 MB"]);
 // Issues #5886 and #5901. In lib/epub-stamp.ts a signed EPUB is always handed over as uploaded, and so is one the
 // stamper cannot read at all (not a ZIP, a part that does not read back, too many or too large pages, a page not in
-// UTF-8). But a book with digital rights management (DRM) only on a part the line does not go into (a picture) is still
+// UTF-8). But a book with DRM only on a part the line does not go into (a picture) is still
 // stamped, and so is one damaged only in such a part; so the texts say such an EPUB "can" be handed over as uploaded,
 // never that it always is. And the studio's note is not sure to be shown (it is written to Redis, not written when that
 // fails, and it expires), so no text promises it.
-is("the stamping page's limit on EPUBs, word for word (issues #5886 and #5901)", (((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined)?.items ?? []).filter((t) => /EPUB with/.test(t)), ["An EPUB with a digital signature is handed over as you uploaded it, since the line would break it; one with digital rights management (DRM) or one that cannot be read can be too."]);
+is("the stamping page's limit on EPUBs, word for word (issues #5886 and #5901)", (((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined)?.items ?? []).filter((t) => /EPUB with/.test(t)), ["An EPUB with a digital signature is handed over as you uploaded it, since the line would break it; one with digital rights management (DRM, a lock that limits which apps can open the book) or one that cannot be read can be too."]);
 is("the switch-on answer ends with a note that may be shown, not a promise (issue #5901)", answer(now, "How do I switch on PDF stamping?").includes("or a file that is damaged or cannot be read; your studio may show a note about it."), true);
 
 /**
@@ -148,9 +152,9 @@ is("the switch-on answer ends with a note that may be shown, not a promise (issu
  * DRM is spelled out in each (AX274, 3.1.4), and the help center's glossary explains it (WCAG 3.1.3).
  */
 const APPROVED_DRM = [
-  "one with digital rights management (DRM) or one that cannot be read can be too",
-  "one with a digital signature is handed over as uploaded, and one with digital rights management (DRM) or one that cannot be read can be too",
-  "A bigger file is handed over as you uploaded it, and so can be a file the line cannot go into without breaking it, such as a PDF locked with a password, an EPUB with a digital signature or under digital rights management (DRM), or a file that is damaged or cannot be read",
+  "one with digital rights management (DRM, a lock that limits which apps can open the book) or one that cannot be read can be too",
+  "one with a digital signature is handed over as uploaded, and one with digital rights management (DRM, a lock that limits which apps can open the book) or one that cannot be read can be too",
+  "A bigger file is handed over as you uploaded it, and so can be a file the line cannot go into without breaking it, such as a PDF locked with a password, an EPUB with a digital signature or under digital rights management (DRM, a lock that limits which apps can open the book), or a file that is damaged or cannot be read",
 ];
 const strings = (v: unknown): string[] => (typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(strings) : v && typeof v === "object" ? Object.values(v).flatMap(strings) : []);
 const boxText = (files: ReturnType<typeof fileOf>[]) =>
@@ -162,16 +166,36 @@ const boxText = (files: ReturnType<typeof fileOf>[]) =>
 const epubBox = boxText([fileOf("book.epub", "application/epub+zip")]);
 const bothBox = boxText([fileOf("book.pdf", "application/pdf"), fileOf("book.epub", "application/epub+zip")]);
 const readerTexts = [...strings(FEATURE_PAGES), ...strings(CREATOR_PAGES), ...strings(HELP_SECTIONS), ...[...now, ...later].map((x) => x.a), epubBox, bothBox];
-const drmClauses = (texts: string[]) => texts.flatMap((text) => text.split(/[.;:](?=\s|$)/)).map((clause) => clause.trim()).filter((clause) => /\bDRM\b/.test(clause));
+// A clause names DRM by its letters or by its full name (review of #5915, A2).
+const drmClauses = (list: string[]) => list.flatMap((text) => text.split(/[.;:](?=\s|$)/)).map((clause) => clause.trim()).filter((clause) => /\bDRM\b|digital\s+rights\s+management/i.test(clause));
 const unapproved = (texts: string[]) => drmClauses(texts).filter((clause) => !APPROVED_DRM.includes(clause));
-is("controls: any other wording of DRM is caught, the approved one is not", [unapproved(["An EPUB under DRM is always handed over as uploaded."]).length, unapproved(["An EPUB under DRM is always delivered unchanged."]).length, unapproved(["A book with DRM goes out as you uploaded it."]).length, unapproved([`EPUBs up to 50 MB; ${APPROVED_DRM[0]}.`]).length], [1, 1, 1, 0]);
+is("controls: any other wording of DRM is caught, the approved one is not", [unapproved(["An EPUB under DRM is always handed over as uploaded."]).length, unapproved(["An EPUB under DRM is always delivered unchanged."]).length, unapproved(["A book with DRM goes out as you uploaded it."]).length, unapproved(["Every book with digital rights management is delivered unstamped."]).length, unapproved(["A book under Digital Rights Management goes out as uploaded."]).length, unapproved([`EPUBs up to 50 MB; ${APPROVED_DRM[0]}.`]).length], [1, 1, 1, 1, 1, 0]);
 is("control: two items read apart pass, the same two run together are caught (review of #5912, N5)", [unapproved([`${APPROVED_DRM[0]}.`, "PDFs and EPUBs only."]).length, unapproved([`${APPROVED_DRM[0]}.", "PDFs and EPUBs only.`]).length], [0, 1]);
 is("every clause about DRM on the site, in the help center and in the studio's box is an approved one (review of #5912, A3 and A6)", unapproved(readerTexts), []);
 is("the box speaks of DRM for a product with only an EPUB and for one with a PDF and an EPUB", [drmClauses([epubBox]).length > 0, drmClauses([bothBox]).length > 0], [true, true]);
-is("the studio's note about one file under DRM spells it out", flat(read("components/pdf-stamp-toggle.tsx")).includes('" is under digital rights management (DRM), so buyers get it unstamped."'), true);
+is("the studio's note about one file under DRM spells it out", flat(read("components/pdf-stamp-toggle.tsx")).includes('" is under digital rights management (DRM, a lock that limits which apps can open the book), so buyers get it unstamped."'), true);
 is("the help center's glossary explains DRM (WCAG 3.1.3; issue #5913, item 1)", HELP_TERMS.find((t) => t.term === "DRM")?.meaning.startsWith("Digital rights management:"), true);
+// Review of #5915, A3: the studio's notes as the box shows them, from the answer it fetches, not a string in its file.
+// A reversed branch for "encrypted" would give a book under DRM the note for a file that cannot be read.
+const notesFor = async (reasons: string[]) => {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ ok: true, problems: reasons.map((reason) => ({ name: `${reason}.epub`, bytes: 10, kind: "epub", reason })) }))) as typeof fetch;
+  try {
+    const view = await mount(PdfStampToggle as never, { product: { id: "p1", file: fileOf("book.epub", "application/epub+zip"), options: [], stamp: true } } as never);
+    const found = Object.fromEntries(reasons.map((reason) => [reason, (texts(view.tree()).join("").match(new RegExp(`${reason}\\.epub([^]*?unstamped\\.)`)) ?? [])[1] ?? ""]));
+    view.unmount();
+    return found;
+  } finally {
+    globalThis.fetch = real;
+  }
+};
+void (async () => {
+const notes = await notesFor(["encrypted", "unreadable", "signed"]);
+is("the studio's note for a book under DRM, as shown (review of #5915, A3)", notes.encrypted, " is under digital rights management (DRM, a lock that limits which apps can open the book), so buyers get it unstamped.");
+is("the notes for a damaged book and a signed one are their own, not the DRM one", [notes.unreadable.startsWith(" could not be stamped"), notes.signed.startsWith(" carries a digital signature")], [true, true]);
 const promiseTexts = [read("lib/feature-pages.ts"), read("lib/pdf-stamp-faq.ts"), read("lib/help-content.ts"), flat(read("components/pdf-stamp-toggle.tsx"))].join(" ");
 is("no stamping text promises the studio's note (issue #5901)", /[Yy]our studio tells you/.test(promiseTexts), false);
 const mission = flat(read("app/mission/page.tsx"));
 is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads from their purchases; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();
+})();

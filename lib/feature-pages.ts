@@ -1810,7 +1810,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
         kind: "limits",
         title: "What it does not do",
         items: [
-          "PDFs and EPUBs up to 50 MB. A bigger one, or one locked with a password or damaged, is handed over as you uploaded it, and your studio tells you.",
+          "PDFs and EPUBs up to 50 MB. A bigger one, or one locked with a password, is handed over as you uploaded it, and a damaged one can be too.",
           "An EPUB with a digital signature or encryption (DRM) is handed over as you uploaded it, since the line would break it. Your studio tells you.",
           "PDFs and EPUBs only. Images, ZIP files and everything else are handed over as uploaded.",
           "A product sold as a link is not stamped: the file is wherever you keep it.",

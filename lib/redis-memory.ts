@@ -4651,15 +4651,9 @@ export class MemoryRedis {
       }
 
       case "HSET": {
-        // How many fields are new, as Redis answers: 0 when every field was already there (issue #5918, item 12; before,
-        // always 1).
         const hash = this.hash(key);
-        let added = 0;
-        for (let i = 0; i + 1 < args.length; i += 2) {
-          if (!hash.has(args[i])) added += 1;
-          hash.set(args[i], args[i + 1]);
-        }
-        return added;
+        for (let i = 0; i + 1 < args.length; i += 2) hash.set(args[i], args[i + 1]);
+        return 1;
       }
       case "HSETNX": {
         const hash = this.hash(key);
@@ -5375,13 +5369,6 @@ export class MemoryRedis {
       throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
     }
     const hash = held instanceof Map ? held : undefined;
-    // The scripts' writes, run as the Lua runs them, each billed right before it runs: a HINCRBY on a count Redis does not
-    // read as a whole number in 64 bits ("01" passes the scripts' own digits check) is refused there, and here too (issue
-    // #5918, item 11; before, the counts were written straight into the hash and "01" was taken).
-    const call = (command: (string | number)[]) => {
-      this.scriptCalls += 1;
-      return this.run(command);
-    };
     if (kind === "sessionRefuse") {
       // KEYS[1] the session's record; ARGV the session's refusals cap. Never makes a key.
       this.scriptCalls += 1;
@@ -5389,7 +5376,8 @@ export class MemoryRedis {
       const r = digits(field(hash, "refused")) ?? 0;
       if (r < 0) return -1;
       if (r >= Number(argv[0])) return -4;
-      call(["HINCRBY", keys[0], "refused", "1"]);
+      hash.set("refused", String(r + 1));
+      this.scriptCalls += 1;
       return 1;
     }
     if (kind === "refuse") {
@@ -5400,9 +5388,11 @@ export class MemoryRedis {
       if (r < 0 || q < 0) return -1;
       if (r >= dayCap) return -2;
       if (q >= addressCap) return -4;
-      call(["HINCRBY", keys[0], "refused", "1"]);
-      call(["HINCRBY", keys[0], mine, "1"]);
-      call(["EXPIREAT", keys[0], String(end)]);
+      const addresses = this.hash(keys[0]);
+      addresses.set("refused", String(r + 1));
+      addresses.set(mine, String(q + 1));
+      this.until.set(keys[0], end * 1000);
+      this.scriptCalls += 3;
       return 1;
     }
     if (kind === "door") {
@@ -5421,19 +5411,23 @@ export class MemoryRedis {
       if (r >= refusalsCap) return [-2, s, c];
       if (q >= addressRefusalsCap) return [-4, s, c];
       const refuse = (code: number) => {
-        call(["HINCRBY", keys[1], "refused", "1"]);
-        call(["HINCRBY", keys[1], refusalsField, "1"]);
-        call(["EXPIREAT", keys[1], String(addressEnd)]);
+        const counts = this.hash(keys[1]);
+        counts.set("refused", String(r + 1));
+        counts.set(refusalsField, String(q + 1));
+        this.until.set(keys[1], addressEnd * 1000);
+        this.scriptCalls += 3;
         return [code, s, c];
       };
       if (a >= addressCap) return refuse(-3);
       if (s >= sessionsCap || c + worst > commandsCap) return refuse(0);
-      call(["HINCRBY", keys[0], "sessions", "1"]);
-      call(["HINCRBY", keys[0], "commands", String(worst)]);
-      call(["HINCRBY", keys[0], "sent", String(start)]);
-      call(["EXPIRE", keys[0], String(keep)]);
-      call(["HINCRBY", keys[1], addressField, "1"]);
-      call(["EXPIREAT", keys[1], String(addressEnd)]);
+      const day = this.hash(keys[0]);
+      day.set("sessions", String(s + 1));
+      day.set("commands", String(c + worst));
+      day.set("sent", String(u + start));
+      this.until.set(keys[0], this.clock() + keep * 1000);
+      this.hash(keys[1]).set(addressField, String(a + 1));
+      this.until.set(keys[1], addressEnd * 1000);
+      this.scriptCalls += 6;
       return [1, s + 1, c + worst];
     }
     if (kind === "seed") {
@@ -5460,8 +5454,9 @@ export class MemoryRedis {
     if (now >= e) return [-2];
     if (a >= actionsCap) return [-3];
     if (b + by > bytesCap) return [-4];
-    call(["HINCRBY", keys[0], "actions", "1"]);
-    call(["HINCRBY", keys[0], "bytes", String(by)]);
+    hash!.set("actions", String(a + 1));
+    hash!.set("bytes", String(b + by));
+    this.scriptCalls += 2;
     return [1, a + 1, b + by];
   }
 

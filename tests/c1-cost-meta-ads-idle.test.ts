@@ -35,7 +35,11 @@ process.env.META_APP_SECRET = "meta-app-secret-for-tests-0123456789";
 // The file names the UTC day once (today, the stores read on it, the mark's end) and readMetaDue reads the clock at
 // each call: the file's clock is kept inside one UTC day, so a real midnight mid-file does not make every store due
 // (#5869).
+const RealDate = Date;
 const realClock = withinOneUtcDay();
+// Held, so the call above cannot go without a check failing on every run, not only on one that crosses midnight.
+is("the file's clock is the one kept inside one UTC day", Date !== RealDate, true);
+is("the file's clock starts at noon UTC", new Date().getUTCHours(), 12);
 const today = new Date().toISOString().slice(0, 10);
 const M = 500;
 

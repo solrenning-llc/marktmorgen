@@ -5,28 +5,26 @@ review.py writes a run to stdout as one JSON text, {"record": ..., "comments": [
 This program reads that text from a file and posts its comments on the PR the record names, in order, each one as it is,
 with one line more, that a reader of the PR does not see: which comment of which run it is (mark).
 
-    GITHUB_TOKEN=... python3 -I publish.py --run RUN.json --repo OWNER/NAME --as LOGIN --tried RUN.tried
+    GITHUB_TOKEN=... python3 -I publish.py --run RUN.json --repo OWNER/NAME --as LOGIN --begun RUN.begun
 
 It is a program apart so the process that reviews needs no token of GitHub, and the one that publishes no key of the
 API: whoever starts them gives each one only its own (python3 -I does not take the environment away).
 
-The same command, after any stop, posts what is not on the PR yet. What is there is known by its line and by its author,
-LOGIN, the account the token is of, so no comment of another account, and no other of LOGIN's, is taken for one of the
-run. One of the run with another text, or there twice, ends the program before it posts anything more. A post whose
-answer never came may still be made by GitHub, so RUN.tried says, on the disk before each post, which comment is about to
-be posted and when, and that one is posted again only SETTLED seconds later, if it is not on the PR by then.
+It posts a run once, and never goes on with one that stopped halfway: GitHub may still make a comment whose answer never
+came, so what is missing then is for a person to say. Before the first post it makes RUN.begun, a file that was not
+there. After that the same command only reads the PR. When the whole run is on it, as LOGIN, the account the token is of,
+wrote it, in order and with each text as it is, it gives the numbers, as it does after publishing; when not, it says so
+and posts nothing. A person who then takes off the comments of the run that are there, and RUN.begun, has the command
+publish it whole.
 """
-import argparse, fcntl, hashlib, http.client, json, os, re, sys, time
+import argparse, hashlib, http.client, json, os, re, sys, time
 import urllib.error, urllib.request
 
 API = "https://api.github.com"
 SECONDS = 30                 # the longest wait for GitHub to connect or to send more of a reply
 REPLY_BYTES = 64 << 20       # the most of a reply that is read: a page of the longest comments fits, each character in 12 bytes
 PAGE = 50                    # the comments of one page of the PR's list
-PAGES = 200                  # the most pages of it that may have comments
 PAUSE = 1.0                  # the seconds between two posts, as GitHub asks of a program that writes
-SETTLED = 600                # the seconds after which a post with no answer is over: GitHub ends a request at 10 (its REST
-                             # guide, "Timeouts", read on 22 December 2026)
 COMMENT_MOST = 65_536 - 200  # the most characters of a comment, of the 65,536 GitHub takes, with room for its line
 
 
@@ -91,84 +89,60 @@ def mark(sha, n, of):
 
 
 def comments_of(call, at):
-    """[(number, author, text)] of every comment of the PR, the oldest first, each line of the text ended by a line
-    feed alone, whatever ends it there; a comment of the run is compared so too."""
-    found = []
-    for page in range(1, PAGES + 2):
-        path = f"{at}?per_page={PAGE}&page={page}"
+    """[(number, author, text)] of every comment of the PR, the oldest first, as GitHub gives them."""
+    found, page = [], 0
+    while len(found) == PAGE * page:   # every page until now was full
+        page += 1; path = f"{at}?per_page={PAGE}&page={page}"
         status, reply = call("GET", path)
         need(status == 200, refused("GET", path, status, reply))
-        need(type(reply) is list and all(type(c) is dict and type(c.get("id")) is int for c in reply),
-             f"GET {path}: GitHub's reply is not a list of comments")
-        found += [(c["id"], login_of(c), body_of(c)) for c in reply]
-        if len(reply) < PAGE: return found
-    raise SystemExit(f"GET {at}: more than {PAGE * PAGES} comments")
+        found += [comment_of(c) for c in reply] if type(reply) is list else [None]
+        need(None not in found, f"GET {path}: GitHub's reply is not a list of comments")
+        need(all(a[0] < b[0] for a, b in zip(found, found[1:])), f"GET {path}: comments out of order, or given twice")
+    return found
 
 
-def login_of(comment): return (comment.get("user") or {}).get("login")
-def body_of(comment): return lines(comment.get("body") or "")
-def lines(text): return text.replace("\r\n", "\n").replace("\r", "\n")
+def comment_of(said):
+    """(number, author, text) of a comment as GitHub gives it, or None when it is not one. A comment of an account that is
+    gone has no author."""
+    if type(said) is not dict or type(said.get("id")) is not int: return None
+    user, text = said.get("user") or {}, said.get("body") or ""
+    return (said["id"], user.get("login"), lines(text)) if type(user) is dict and type(text) is str else None
 
 
-class Tried:
-    """The last post that was about to be made of a run (its file's SHA-256, the repository and the PR), in a file:
-    comment, its number, or 0; at, when; and login, the account GitHub said wrote it when it was not the one expected."""
-
-    def __init__(self, path, run):
-        self.path, self.last = path, {**run, "comment": 0, "at": 0, "login": None}
-        try:
-            with open(path, encoding="utf-8") as f: last = json.load(f)
-        except FileNotFoundError: return
-        except ValueError: raise SystemExit(f"{path} is not a file of this program") from None
-        need(type(last) is dict and last.keys() == self.last.keys() and all(last[k] == run[k] for k in run),
-             f"{path} is not of this run")
-        self.last = last
-
-    def write(self, **new):
-        """Puts it on the disk, whole, before anything else is done."""
-        self.last.update(new)
-        with open(self.path + ".new", "w", encoding="utf-8") as f: json.dump(self.last, f); f.flush(); os.fsync(f.fileno())
-        os.replace(self.path + ".new", self.path); os.sync()
+def lines(text):
+    """The text with each line ended by a line feed alone, as every text is compared here, whatever GitHub does to it."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def publish(comments, sha, repo, pr, login, tried, call, sleep=time.sleep, clock=time.time):
-    """Posts what is left of the comments of a run on the PR, as login, checks that every one is there with its text, and
-    returns the number of each. tried is the name of its file. See the program's own text."""
-    at, tried = f"/repos/{repo}/issues/{pr}/comments", Tried(tried, {"run": sha, "repo": repo, "pr": pr})
-    marks = [mark(sha, n, len(comments)) for n in range(1, len(comments) + 1)]
-    texts = [f"{text}\n\n{m}" for text, m in zip(comments, marks)]
+def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
+    """Posts the comments of a run on the PR, as login, and returns the number of each, read there when all are done; of a
+    run that is whole there already, posts none. begun is the name of its file. See the program's own text."""
+    at, first = f"/repos/{repo}/issues/{pr}/comments", mark(sha, 1, 1).split(",")[0]   # how every line of this run begins
+    texts = [f"{text}\n\n{mark(sha, n, len(comments))}" for n, text in enumerate(comments, 1)]
 
     def there():
-        """(the number of each comment of the run on the PR, None for one that is not; how many comments the PR has)"""
-        found, ids = comments_of(call, at), []
-        for n, (text, m) in enumerate(zip(texts, marks), 1):
-            ours = [(i, body) for i, who, body in found if who == login and body.endswith(m)]
-            need(len(ours) < 2, f"comment {n} is on the PR more than once ({', '.join(str(i) for i, _ in ours)})")
-            need(not ours or ours[0][1] == lines(text), f"comment {n} is on the PR with another text ({ours and ours[0][0]})")
-            ids.append(ours[0][0] if ours else None)
-        return ids, len(found)
+        """[the number of each comment of login's on the PR with a line of this run]; whether they are the run, whole"""
+        found = [(i, body) for i, who, body in comments_of(call, at) if who == login and first in body]
+        return [i for i, _ in found], [body for _, body in found] == [lines(text) for text in texts]
 
-    need(tried.last["login"] is None, f"the token is of {tried.last['login']}, not of {login}")
     path = f"/repos/{repo}/pulls/{pr}"   # an issue of that number is not a PR, and its comments are not this run's place
     status, reply = call("GET", path)
     need(status == 200, refused("GET", path, status, reply))
-    ids, many = there()
-    left = [n for n, i in enumerate(ids, 1) if i is None]
-    need(many + len(left) <= PAGE * PAGES, f"the PR has {many} comments, and could not be read with {len(left)} more")
-    ago = clock() - tried.last["at"]
-    need(tried.last["comment"] not in left or ago >= SETTLED,
-         f"comment {tried.last['comment']} had no answer {ago:.0f} s ago: GitHub may still be at it, for {SETTLED} s")
-    for n in left:
-        if n != left[0]: sleep(PAUSE)
-        tried.write(comment=n, at=clock())
-        status, reply = call("POST", at, {"body": texts[n - 1]})
+    ids, whole = there()
+    if whole: return ids
+    need(not ids, f"the PR has part of this run, or another text of it, for a person to see: {ids}")
+    try: file = open(begun, "x", encoding="utf-8")   # one process alone makes it, and never over another file
+    except FileExistsError: raise SystemExit(f"{begun}: this run was begun and is not on the PR: for a person to see") from None
+    with file: file.write(f"{repo} {pr} {sha}\n"); file.flush(); os.fsync(file.fileno())
+    os.sync()   # its name too is on the disk before the first post
+    for n, text in enumerate(texts, 1):
+        if n > 1: sleep(PAUSE)
+        status, reply = call("POST", at, {"body": text})
         need(status == 201, refused("POST", at, status, reply))
-        need(type(reply) is dict and type(reply.get("id")) is int, f"POST {at}: GitHub's reply has no comment number")
-        if login_of(reply) != login:   # so the next run would not know it for its own, and would post it again
-            tried.write(login=str(login_of(reply)))
-            raise SystemExit(f"comment {n} was posted ({reply['id']}), but the token is of {login_of(reply)}, not of {login}")
-    if left: ids, _ = there()
-    need(None not in ids, f"comment {None in ids and ids.index(None) + 1} is no longer on the PR")
+        need((comment_of(reply) or (None,))[1:] == (login, lines(text)),
+             f"comment {n} is on the PR, and GitHub does not say it is of {login} with its text: no other was posted")
+    ids, whole = there()
+    need(whole, f"the run was posted, and is not whole on the PR, for a person to see: {ids}")
     return ids
 
 
@@ -177,15 +151,12 @@ def main(argv, api=API):
     p.add_argument("--run", required=True, help="the file with the JSON review.py wrote")
     p.add_argument("--repo", required=True, help="OWNER/NAME")
     p.add_argument("--as", dest="login", required=True, help="the account the token is of (an App's is NAME[bot])")
-    p.add_argument("--tried", required=True, help="the file, of this run alone, that says which post was last tried")
+    p.add_argument("--begun", required=True, help="the file, of this run alone, that is made before its first post")
     args = p.parse_args(argv)
     need(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9._-]*", args.repo), "--repo is OWNER/NAME")
     call = github(os.environ.get("GITHUB_TOKEN"), api)
     pr, comments, sha = read_run(args.run)
-    with open(args.run, "rb") as held:   # one process publishes a run at a time
-        try: fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError: raise SystemExit(f"{args.run}: another process is publishing this run") from None
-        ids = publish(comments, sha, args.repo, pr, args.login, args.tried, call)
+    ids = publish(comments, sha, args.repo, pr, args.login, args.begun, call)
     print(json.dumps({"pr": pr, "comments": ids}))
 
 

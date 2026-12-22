@@ -30,7 +30,8 @@ comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) na
 reply. review_full makes one complete review, only reading the code, from the commits to the record and the comments,
 and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
 command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
-nothing. README.md lists what these parts guarantee and what they do not.
+nothing. output_end and fail_lines give what the model gets of a test's output: its end, and the lines that report a
+failure (RA (e)). README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import unicodedata
@@ -4920,6 +4921,233 @@ def test_steps(path, args=(), packages=None):
     if re.search(r"\.(mjs|js|cjs)$", path): return [first, ["node", path, *args]]
     if path.endswith(".py"): return [first, ["python3", path, *args]]
     raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
+
+
+# What the model gets of a test's output (RA (e)): its end, and the lines that report a failure, read from the whole
+# output, so a failure printed early is not lost when only the end of a long output is shown.
+OUTPUT_END_CHARS = 20_000         # the characters of the end of an output the model gets
+FAIL_LINES_MOST, FAIL_LINE_CHARS = 100, 300   # the failure lines shown, and the characters shown of each
+# A line reports a failure when it has, anywhere, FAIL or failing as a word, AssertionError (node's assert) or the head
+# of a Python traceback, or when it starts with "not ok" and a number (TAP) or, after blanks, with a word ending in
+# Error; a passing line of tests/check.ts ("  ok    <name>") or of TAP ("ok" and a number) does not, even when its name
+# says "failing". The patterns read text, so a word is a word in any language: a letter that is not ASCII is a letter
+# (#5914 A4 of GPT-6.1 Terra), and so is a mark that joins the letter before it, as the accent of "a\u0303" (Unicode
+# category M, which Python's \w leaves out; #5914 A4, conference of GPT-6.1 Terra).
+def word_class():
+    """A regular expression class of the characters of a word: \\w and every mark (Unicode category M)."""
+    spans, first = [], None
+    for code in range(sys.maxunicode + 2):
+        mark = code <= sys.maxunicode and unicodedata.category(chr(code)).startswith("M")
+        if mark and first is None:
+            first = code
+        elif not mark and first is not None:
+            spans.append("\\U%08x-\\U%08x" % (first, code - 1))
+            first = None
+    return "[\\w" + "".join(spans) + "]"
+PASS_LINE = re.compile(r"  ok    |\s*ok \d+(?!\S)")   # only the two formats, never any line that starts with ok (#5914 A3)
+OUTPUT_PIECE = 1 << 20   # an output is read this many bytes at a time
+OUTPUT_OVERLAP = 64      # bytes kept of the piece before, more than the longest text FAIL_ANYWHERE finds and one
+SHOWN_BYTES = 4 * FAIL_LINE_CHARS   # the bytes kept of a line's start, to show its first FAIL_LINE_CHARS characters
+BLANK_RUN, DIGIT_RUN = re.compile(r"\s*"), re.compile(r"\d*")
+NOT_OK, CHECK_OK = re.compile(r"not ok \d"), "  ok    "   # the two parts of FAIL_AT_START and PASS_LINE at column 0
+# FAIL_LINE: FAIL_ANYWHERE, FAIL_AT_START and PASS_LINE on each line of a text of whole lines at once, read by the regular
+# expression engine and not by a Python loop over the lines (#5917 achado 1 of GPT-6.1 Terra: 8 MiB of empty lines
+# took 25 s, one line at a time): a blank is one other than the line feed, so no pattern reads past a line's end;
+# each match is one whole line that reports a failure and is not a passing line. It first looks for a text every such
+# line holds, so a line with none, an empty one above all, is passed over at once.
+# WORD and the patterns built on it are made on their first use, never when this file loads: review.py runs itself as a
+# child for each request (CHILD, fetch), and building WORD reads every code point, about 0.1 s that each child paid
+# before it armed its deadline, and that made the test suite 65% slower (#5920 A1 of Gemini 4 Neon). They are read as
+# names of this module all the same (__getattr__).
+PATTERN_NAMES = ("WORD", "FAIL_ANYWHERE", "FAIL_AT_START", "WORD_RUN", "FAIL_LINE")
+_patterns = {}
+
+
+def failure_patterns():
+    """WORD and the patterns built on it (PATTERN_NAMES), made once, at their first use."""
+    if not _patterns:
+        word = word_class()
+        made = {"WORD": word,
+                "FAIL_ANYWHERE": re.compile(r"(?<!W)FAIL(?!W)|AssertionError|Traceback \(most recent call last\)"
+                                            r"|(?<!W)failing(?!W)".replace("W", word)),
+                "FAIL_AT_START": re.compile(r"not ok \d|\s*W*Error(?!W)".replace("W", word)),
+                "WORD_RUN": re.compile(word + "*"),
+                "FAIL_LINE": re.compile((r"(?m)^(?=[^\n]*?(?:FAIL|failing|Traceback \(most|not ok \d|Error))"
+                                         r"(?!  ok    |[^\S\n]*ok \d+(?!\S))"
+                                         r"(?:not ok \d|[^\S\n]*W*Error(?!W)|[^\n]*?(?:"
+                                         r"(?<!W)FAIL(?!W)|AssertionError|Traceback \(most recent call last\)"
+                                         r"|(?<!W)failing(?!W)))[^\n]*").replace("W", word))}
+        _patterns.update(made)
+    return _patterns
+
+
+def __getattr__(name):
+    if name in PATTERN_NAMES:
+        return failure_patterns()[name]
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
+
+
+class LineStart:
+    """FAIL_AT_START and PASS_LINE read on a line as its bytes come, none of them kept, so a line of any length is
+    read whole (#5914 N4 of GPT-6.1 Terra: a start read to a fixed length could not tell a passing line whose number
+    went on past it). After its blanks (\\s), the line's first word (WORD characters) is read to its end, however
+    long: it ends in Error (FAIL_AT_START), or it is ok and a space (" ") follows it, and then the number after that is
+    read to its end and is followed by a blank or the line's end (PASS_LINE). Its first 8 characters give "not ok"
+    and a digit, and "  ok    ". What it says of a line is what the two patterns say of the whole line."""
+    def __init__(self):
+        self.decode = codecs.getincrementaldecoder("utf-8")("surrogateescape").decode
+        self.first, self.phase, self.word, self.end, self.digits = "", "blank", "", "", 0
+        self.error = self.number = False
+
+    def feed(self, data, final=False):
+        """Reads the line's next bytes, data; final, the line has ended."""
+        if self.phase == "done" and len(self.first) >= 8:
+            return
+        text, at = self.decode(data, final), 0
+        self.first += text[:8 - len(self.first)]
+        while self.phase != "done":
+            if self.phase == "blank":
+                at = BLANK_RUN.match(text, at).end()
+                if at == len(text):
+                    if final:
+                        self.phase = "done"
+                    return
+                self.phase = "word"
+            elif self.phase == "word":
+                stop = failure_patterns()["WORD_RUN"].match(text, at).end()
+                self.word, self.end = (self.word + text[at:stop][:3])[:3], (self.end + text[at:stop][-5:])[-5:]
+                if stop == len(text) and not final:
+                    return
+                self.error = self.end == "Error"
+                if stop < len(text) and self.word == "ok" and text[stop] == " ":
+                    self.phase, at = "number", stop + 1
+                else:
+                    self.phase = "done"
+            else:
+                stop = DIGIT_RUN.match(text, at).end()
+                self.digits += stop - at
+                if stop == len(text) and not final:
+                    return
+                self.number = self.digits > 0 and (stop == len(text) or BLANK_RUN.match(text, stop).end() > stop)
+                self.phase = "done"
+
+    def fails(self):
+        """Whether FAIL_AT_START matches the line; read once it has ended."""
+        return self.error or bool(NOT_OK.match(self.first))
+
+    def passes(self):
+        """Whether PASS_LINE matches the line; read once it has ended."""
+        return self.number or self.first == CHECK_OK
+
+
+ESCAPED_BYTES = {c: "\ufffd" for c in range(0xDC80, 0xDD00)}   # what surrogateescape reads a byte that is not UTF-8 as
+
+
+def output_end(f, chars=OUTPUT_END_CHARS):
+    """The end of a test's output, f, a binary file open for reading and seeking, as text: its last chars characters at
+    most, read from its last 4 * chars bytes at most (a character is 4 bytes at most), so a long output costs no more
+    to read than a short one. A character cut at the start of what is read is left out whole: its bytes are read as
+    one character each, and what is read then holds more than chars characters, so they are never among the last ones.
+    A byte that is not UTF-8 is one character, shown as U+FFFD, so the characters shown are the ones counted. When the
+    output does not fit, a first line says how many of its bytes are not shown."""
+    size = f.seek(0, 2)
+    start = max(0, size - 4 * chars)
+    f.seek(start)
+    data = b""
+    # a read may give fewer bytes than asked, so it is read again until the end is all there (#5917 achado 3 of GPT-6.1
+    # Terra: one read of a file that gave 3 bytes at a time showed the wrong bytes)
+    while len(data) < size - start and (got := f.read(size - start - len(data))):
+        data += got
+    text = data.decode("utf-8", "surrogateescape")
+    if len(text) > chars:
+        start += len(text[:-chars].encode("utf-8", "surrogateescape"))
+        text = text[-chars:]
+    # each byte that is not UTF-8 is one character, as it was counted, so what is shown is never fewer characters than
+    # what was kept (#5914 A5)
+    shown = text.translate(ESCAPED_BYTES)
+    return (f"[the first {start} bytes of this output are not shown]\n" if start else "") + shown
+
+
+def complete_utf8(data):
+    """data without an incomplete UTF-8 character at its end: the bytes of a character a piece's end cut are left for
+    the piece after it."""
+    for back in range(1, min(4, len(data)) + 1):
+        lead = data[-back]
+        if lead < 0x80: return data
+        if lead >= 0xC0:
+            return data[:-back] if (2 if lead < 0xE0 else 3 if lead < 0xF0 else 4) > back else data
+    return data
+
+
+def found_in(window, inside, more):
+    """Whether window, bytes of one line, holds a text FAIL_ANYWHERE finds, each word boundary read from a character
+    that is really there (#5914 A1 and A2): when inside, the window starts inside the line, after bytes that are no
+    longer kept, so a text at its first character, whose neighbour before is gone, is not taken (it lay, with its
+    neighbour, in the window before); when more, the line goes on after the window, so a text at its end, whose
+    neighbour after is not read yet, is not taken (it is in the next window whole, with its neighbour), and the bytes
+    of a character the end cut are left for that window."""
+    text = (complete_utf8(window) if more else window).decode("utf-8", "surrogateescape")
+    return any(not (more and m.end() == len(text)) for m in failure_patterns()["FAIL_ANYWHERE"].finditer(text, 1 if inside else 0))
+
+
+def fail_lines(f):
+    """The lines of a test's whole output, f, a binary file open for reading and seeking, that report a failure
+    (FAIL_ANYWHERE, FAIL_AT_START, not PASS_LINE): the first FAIL_LINES_MOST of them, each cut at FAIL_LINE_CHARS
+    characters (a byte that is not UTF-8 shown as U+FFFD), and how many there are in all. The output is read
+    OUTPUT_PIECE bytes at a time, and of each line only its first SHOWN_BYTES bytes and the last OUTPUT_OVERLAP bytes
+    read are kept, so a line of any length costs a few pieces of memory: a text FAIL_ANYWHERE finds is found across
+    two pieces, and its word boundaries are read from the characters around it (found_in); FAIL_AT_START and
+    PASS_LINE are read on the whole line as it comes (LineStart). The lines whole in a piece, which most are, are read
+    all at once by FAIL_LINE, so such a line that reports no failure costs no Python work; each one that does is
+    counted, and the first ones kept. A line cut by a piece's end is read as it comes, as above. The last line
+    counts also with no line feed after it."""
+    found, count = [], 0
+    head, carry, hit, open_line, inside, start = b"", b"", False, False, False, LineStart()
+    def shown(text):
+        # each byte that is not UTF-8 is one character, shown as one U+FFFD, as output_end shows it (#5917 achado 2 of
+        # GPT-6.1 Terra and achado of Gemini 4 Neon: "replace" made one U+FFFD of 2 or 3 such bytes)
+        return text[:FAIL_LINE_CHARS].translate(ESCAPED_BYTES)
+    def finish():
+        nonlocal count
+        start.feed(b"", True)
+        if (hit or start.fails()) and not start.passes():
+            count += 1
+            if len(found) < FAIL_LINES_MOST:
+                # SHOWN_BYTES hold FAIL_LINE_CHARS whole characters at least (4 bytes each at most, and a byte that is
+                # not UTF-8 is one), so a character their end cuts is never among the ones shown
+                found.append(shown(head.decode("utf-8", "surrogateescape")))
+    f.seek(0)
+    while chunk := f.read(OUTPUT_PIECE):
+        at = 0
+        while at < len(chunk):
+            if not open_line and (last := chunk.rfind(b"\n", at)) >= 0:
+                # the lines whole in this piece, read at once; a line feed ends a character, so none is cut
+                for m in failure_patterns()["FAIL_LINE"].finditer(chunk[at:last].decode("utf-8", "surrogateescape")):
+                    count += 1
+                    if len(found) < FAIL_LINES_MOST:
+                        found.append(shown(m.group()))
+                at = last + 1
+                continue
+            feed = chunk.find(b"\n", at)
+            piece = chunk[at:len(chunk) if feed < 0 else feed]
+            if len(head) < SHOWN_BYTES: head += piece[:SHOWN_BYTES - len(head)]
+            start.feed(piece)
+            window = carry + piece
+            hit = hit or found_in(window, inside, feed < 0)
+            carry, open_line = window[-OUTPUT_OVERLAP:], True
+            if len(window) > OUTPUT_OVERLAP:
+                inside = True
+                # the kept bytes start at a character's start: the bytes of one the cut split are left out
+                for _ in range(3):
+                    if carry and 0x80 <= carry[0] < 0xC0: carry = carry[1:]
+            if feed < 0: break
+            finish()
+            head, carry, hit, open_line, inside, start, at = b"", b"", False, False, False, LineStart(), feed + 1
+    if open_line:
+        # the output ends the last line: a text at the end of what is kept of it has nothing after it
+        hit = hit or found_in(carry, inside, False)
+        finish()
+    return found, count
 
 
 PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program

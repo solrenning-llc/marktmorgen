@@ -94,6 +94,16 @@ function evalShape(args: string[]): { keys: string[]; argv: string[] } {
   return { keys: args.slice(1, 1 + count), argv: args.slice(1 + count) };
 }
 
+const REDIS_MAX = BigInt("9223372036854775807");
+const REDIS_MIN = -REDIS_MAX - BigInt(1);
+
+/** A whole number as Redis reads one for INCR and INCRBY: plain digits, no sign but "-", no "-0", no leading zero, in signed 64 bits; anything else is null. */
+function redisInteger(text: string | undefined): bigint | null {
+  if (text === undefined || !/^(0|-?[1-9][0-9]*)$/.test(text)) return null;
+  const value = BigInt(text);
+  return value > REDIS_MAX || value < REDIS_MIN ? null : value;
+}
+
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */
   private until = new Map<string, number>();
@@ -4322,21 +4332,26 @@ export class MemoryRedis {
         return Math.max(0, ends - this.now());
       }
       case "INCRBY":
-      case "DECRBY": {
-        // Returns the new total, which is how lib/delivery.ts knows the
-        // exact delivery that took a store past its allowance.
-        const held = this.data.get(key);
-        const by = (Number(args[0]) || 0) * (name === "DECRBY" ? -1 : 1);
-        const next = (typeof held === "string" ? Number(held) || 0 : 0) + by;
-        this.data.set(key, String(next));
-        return next;
-      }
+      case "DECRBY":
       case "INCR":
       case "DECR": {
+        // Returns the new total, which is how lib/delivery.ts knows the
+        // exact delivery that took a store past its allowance. Counted as Redis
+        // counts (issue #5895, held to a real Redis in
+        // tests/redis-memory-incr.test.ts): exactly, in signed 64 bits; a value
+        // or an amount that is not a plain whole number in that range is refused,
+        // and so is a total that would leave it, with the key as it was. The
+        // reply is the total as a JavaScript number, as a client reads it.
         const held = this.data.get(key);
-        const next = (typeof held === "string" ? Number(held) || 0 : 0) + (name === "DECR" ? -1 : 1);
-        this.data.set(key, String(next));
-        return next;
+        if (held !== undefined && typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+        const by = name === "INCR" ? BigInt(1) : name === "DECR" ? BigInt(-1) : redisInteger(args[0]);
+        const from = held === undefined ? BigInt(0) : redisInteger(held);
+        if (by === null || from === null) throw new Error("ERR value is not an integer or out of range");
+        if (name === "DECRBY" && by === REDIS_MIN) throw new Error("ERR decrement would overflow");
+        const next = from + (name === "DECRBY" ? -by : by);
+        if (next > REDIS_MAX || next < REDIS_MIN) throw new Error("ERR increment or decrement would overflow");
+        this.data.set(key, next.toString());
+        return Number(next);
       }
       case "GET": {
         const held = this.data.get(key);

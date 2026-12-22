@@ -167,6 +167,32 @@ try {
 is("a wait that ends within the second ends the mark with it, not after", waitEnds, due);
 redis.clear();
 
+// The same wait with Redis's clock a second behind this one: when the store is due, Redis still holds the mark, and
+// the run reads the end kept in it on its own clock, walks and asks for the store (#5872, GPT-6.1 Terra).
+await redis.pipeline([
+  ["SET", `nl:metaads:conn:${statsIdOf(1)}`, connection(1)],
+  ["SET", `nl:metaads:read:${statsIdOf(1)}`, JSON.stringify({ day: "", at: 0, problem: "busy", after: due / 1000, lines: 0, cents: 0, campaigns: 0 })],
+  ["SADD", "nl:metaads:stores", statsIdOf(1)],
+]);
+let appClock = due - 500;
+Date.now = () => appClock;
+redis.advance(-1_000);
+let behindHeld: number;
+let behindAsked = 0;
+try {
+  await readMetaDue(Date.now() + 60_000, noStore);
+  appClock = due;
+  behindHeld = Number((await original([["PTTL", "nl:metaads:pass"]]))[0]);
+  await readMetaDue(Date.now() + 60_000, async () => {
+    behindAsked += 1;
+    return null;
+  });
+} finally {
+  Date.now = runningNow;
+}
+is("with Redis's clock behind, a store due is asked for although Redis still holds the mark", [behindHeld > 0, behindAsked], [true, 1]);
+redis.clear();
+
 // A store whose plan's costs are paused: looked up once, then tried again the next day, not every five minutes.
 const OWNER = "paused-meta@example.com";
 await claimHandle(OWNER, "paused-meta-shop", "Paused Meta Shop", "");

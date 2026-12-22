@@ -1053,9 +1053,13 @@ export async function readMetaDue(
   }
   if (whole && seen === stores.length) {
     // A paused store starts again on its own once its payment is recorded, and nothing moves GEN_KEY then: with one
-    // paused, the mark lasts at most PAUSED_PASS_SECONDS, so it is read within the hour, not the next day.
-    const seconds = Math.min(paused ? PAUSED_PASS_SECONDS : Infinity, Math.max(1, Math.ceil((wake - Date.now()) / 1000)));
-    await redisPipeline([["SET", PASS_KEY, generation as string, "EX", seconds]]);
+    // paused, the mark lasts at most PAUSED_PASS_SECONDS, so it is read within the hour, not the next day. Its end is an
+    // instant (EXAT), not seconds from now: a SET that reaches Redis late could otherwise carry the mark past the next
+    // UTC day and lose that day's read (#5868). It never ends after `wake`, rounded down, so no run skips a store
+    // already due; an end not after now leaves no mark, and the next run walks. So does a SET that arrives after it.
+    const at = Date.now() / 1000;
+    const until = Math.min(paused ? Math.floor(at) + PAUSED_PASS_SECONDS : Infinity, Math.floor(wake / 1000));
+    if (until > at) await redisPipeline([["SET", PASS_KEY, generation as string, "EXAT", until]]);
   }
   return counts;
 }

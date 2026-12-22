@@ -1,0 +1,252 @@
+/**
+ * The stand-in reads the time of EXPIRE, PEXPIRE and EXPIREAT as Redis 7 does: a plain whole number in signed 64 bits,
+ * and anything else ("060", "09999999999", "", " 60", "60.0", "+60", "1e3") is refused with the key left as it was
+ * (issue #5930). Before, it read the time with Number(), took them all, and deleted the key on "".
+ *
+ * As in Redis, the options are checked before the time (review of #5933, A1), and an option given twice is taken (N2 of
+ * Gemini). COUNT_ORDER and KEEP_AFFILIATE_SETTLED read their numbers with tonumber() and hand the command the number,
+ * so "060" there is 60 (A2). The stand-in reads those numbers only as the plain decimal digits lib/ sends, and refuses
+ * any other text loudly, before the script writes anything: it does not imitate Lua's other readings.
+ *
+ * No case compared with the real server depends on a key still being alive when it is read: every time there is a day
+ * or more, and the end is read with PEXPIRETIME, held between the server's own TIME just before the command and just
+ * after it (A3). The stand-in runs on a still clock, so its end is exact.
+ *
+ * With REDIS_ARITY_SERVER naming a Redis 7 server binary, every compared case also runs on a private real Redis, whose
+ * replies must be the ones written here.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { spawn, spawnSync } from "node:child_process";
+import { createConnection, createServer } from "node:net";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { MemoryRedis } from "@/lib/redis-memory";
+
+const script = (file: string, name: string) => readFileSync(file, "utf8").match(new RegExp(`const ${name} = \`([^\`]*)\``))?.[1] ?? "";
+const COUNT_ORDER = script("lib/orders.ts", "COUNT_ORDER");
+const SETTLED = script("lib/checkout-sweep.ts", "KEEP_AFFILIATE_SETTLED");
+
+const REFUSED = "-ERR value is not an integer or out of range";
+const UNSUPPORTED = "-ERR Unsupported option SOON";
+const NX_AND = "-ERR NX and XX, GT or LT options at the same time are not compatible";
+const GT_AND_LT = "-ERR GT and LT options at the same time are not compatible";
+const DAY = 86_400_000;
+
+/** When a key ends after the command: none, gone, `in` ms from the command's instant, or `at` ms since the epoch. */
+type End = "none" | "gone" | { in: number } | { at: number };
+
+/**
+ * Whether "k" is set before; the command; Redis's reply as written on the wire; the key whose end is then read, and that
+ * end; and a read whose reply must follow, to show what a script wrote.
+ */
+type Case = { name: string; set: boolean; command: string[]; reply: string; endKey: string; end: End; read?: [command: string[], reply: string] };
+const CASES: Case[] = [];
+for (const name of ["EXPIRE", "PEXPIRE", "EXPIREAT"]) {
+  for (const time of ["060", "09999999999", "", " 60", "60.0", "+60", "1e3", "9223372036854775808"]) {
+    CASES.push({ name: `${name} k ${JSON.stringify(time)}`, set: true, command: [name, "k", time], reply: REFUSED, endKey: "k", end: "none" });
+  }
+}
+CASES.push({ name: "EXPIRE k 86400", set: true, command: ["EXPIRE", "k", "86400"], reply: ":1", endKey: "k", end: { in: DAY } });
+CASES.push({ name: "PEXPIRE k 86400000", set: true, command: ["PEXPIRE", "k", "86400000"], reply: ":1", endKey: "k", end: { in: DAY } });
+CASES.push({ name: "EXPIREAT k 9999999999", set: true, command: ["EXPIREAT", "k", "9999999999"], reply: ":1", endKey: "k", end: { at: 9_999_999_999_000 } });
+CASES.push({ name: "EXPIRE k -1", set: true, command: ["EXPIRE", "k", "-1"], reply: ":1", endKey: "k", end: "gone" });
+CASES.push({ name: "PEXPIRE k 0", set: true, command: ["PEXPIRE", "k", "0"], reply: ":1", endKey: "k", end: "gone" });
+CASES.push({ name: "EXPIREAT k 1", set: true, command: ["EXPIREAT", "k", "1"], reply: ":1", endKey: "k", end: "gone" });
+// A1: an option Redis refuses is refused before the time is read, on a key there and on one that is not.
+for (const set of [true, false]) {
+  const where = set ? "" : ", no key";
+  const end = set ? "none" : "gone";
+  CASES.push({ name: `EXPIRE k bad SOON${where}`, set, command: ["EXPIRE", "k", "bad", "SOON"], reply: UNSUPPORTED, endKey: "k", end });
+  CASES.push({ name: `PEXPIRE k 060 SOON${where}`, set, command: ["PEXPIRE", "k", "060", "SOON"], reply: UNSUPPORTED, endKey: "k", end });
+  CASES.push({ name: `EXPIREAT k bad NX GT${where}`, set, command: ["EXPIREAT", "k", "bad", "NX", "GT"], reply: NX_AND, endKey: "k", end });
+  CASES.push({ name: `EXPIRE k 060 NX GT${where}`, set, command: ["EXPIRE", "k", "060", "NX", "GT"], reply: NX_AND, endKey: "k", end });
+  CASES.push({ name: `EXPIRE k bad GT LT${where}`, set, command: ["EXPIRE", "k", "bad", "GT", "LT"], reply: GT_AND_LT, endKey: "k", end });
+  CASES.push({ name: `EXPIRE k bad NX${where}`, set, command: ["EXPIRE", "k", "bad", "NX"], reply: REFUSED, endKey: "k", end });
+  CASES.push({ name: `EXPIRE k bad NX NX${where}`, set, command: ["EXPIRE", "k", "bad", "NX", "NX"], reply: REFUSED, endKey: "k", end });
+}
+// N2 of Gemini: an option given twice is taken, as given once.
+CASES.push({ name: "EXPIRE k 86400 NX NX", set: true, command: ["EXPIRE", "k", "86400", "NX", "NX"], reply: ":1", endKey: "k", end: { in: DAY } });
+CASES.push({ name: "EXPIRE k 86400 XX XX", set: true, command: ["EXPIRE", "k", "86400", "XX", "XX"], reply: ":0", endKey: "k", end: "none" });
+CASES.push({ name: "EXPIRE k 86400 GT GT", set: true, command: ["EXPIRE", "k", "86400", "GT", "GT"], reply: ":0", endKey: "k", end: "none" });
+CASES.push({ name: "EXPIRE k 86400 LT LT", set: true, command: ["EXPIRE", "k", "86400", "LT", "LT"], reply: ":1", endKey: "k", end: { in: DAY } });
+
+// A2: the scripts hand EXPIRE the number tonumber() read, so "086400" is 86400 seconds, as on Redis.
+const ONE = "$1\r\n1\r\n";
+const NONE = "$-1\r\n";
+const counted = (name: string, argv: string[], reply: string, endKey: string, end: End, count: string) =>
+  CASES.push({ name: `COUNT_ORDER, ${name}`, set: false, command: ["EVAL", COUNT_ORDER, "2", "mark", "count", ...argv], reply, endKey, end, read: [["GET", "count"], count] });
+counted("keep of 086400", ["86400", "086400", "1"], ":1", "count", { in: DAY }, ONE);
+counted("mark of 086400", ["086400", "86400", "1"], ":1", "mark", { in: DAY }, ONE);
+counted("mark of 0, a refusal", ["0", "86400", "1"], ":-1", "mark", "gone", NONE);
+counted("n of 2, a refusal", ["86400", "86400", "2"], ":-1", "mark", "gone", NONE);
+const settled = (name: string, argv: string[], reply: string, end: End, marks: string) =>
+  CASES.push({ name: `KEEP_AFFILIATE_SETTLED, ${name}`, set: false, command: ["EVAL", SETTLED, "1", "settled", ...argv], reply, endKey: "settled", end, read: [["ZRANGE", "settled", "0", "-1", "WITHSCORES"], marks] });
+settled("keep of 086400", ["1000", "086400", "s1"], ":1", { in: DAY }, "*2\r\n$2\r\ns1\r\n$4\r\n1000\r\n");
+settled("at of 01000", ["01000", "86400", "s1"], ":1", { in: DAY }, "*2\r\n$2\r\ns1\r\n$4\r\n1000\r\n");
+
+/** What the stand-in answers, written as Redis writes it on the wire. */
+function wire(reply: unknown): string {
+  if (reply === null || reply === undefined) return "$-1\r\n";
+  if (typeof reply === "number") return `:${reply}\r\n`;
+  if (Array.isArray(reply)) return `*${reply.length}\r\n${reply.map(wire).join("")}`;
+  return `$${Buffer.byteLength(String(reply))}\r\n${String(reply)}\r\n`;
+}
+function standIn(store: MemoryRedis, command: string[]): string {
+  try {
+    return wire(store.run(command));
+  } catch (error) {
+    return `-${(error as Error).message}\r\n`;
+  }
+}
+
+/** A reply as written: the line itself for a command, or the error with the script's name after it. */
+const matches = (got: string, reply: string) => got === `${reply}\r\n` || (reply.startsWith("-") && got.startsWith(`${reply} script:`));
+
+/** The PEXPIRETIME a key must have: -1 for none, -2 for gone, or an end in ms since the epoch, from the instants given. */
+const endOf = (end: End, from: number, to: number): [number, number] =>
+  end === "none" ? [-1, -1] : end === "gone" ? [-2, -2] : "at" in end ? [end.at, end.at] : [from + end.in, to + end.in];
+
+/** A store on a clock that does not move. */
+const stillStore = () => {
+  const store = new MemoryRedis();
+  const at = Date.now();
+  store.now = () => at;
+  return { store, at };
+};
+
+test("the scripts are read from their files", () => {
+  assert.match(COUNT_ORDER, /^-- marktmorgen:orders-count:v1\n/);
+  assert.match(SETTLED, /^-- marktmorgen:sweep-affiliate-settled:v1\n/);
+});
+
+for (const one of CASES) {
+  test(`stand-in: ${one.name} answers as Redis 7, and ${one.endKey} ends as there`, () => {
+    const { store, at } = stillStore();
+    if (one.set) store.run(["SET", "k", "v"]);
+    assert.equal(standIn(store, one.command), `${one.reply}\r\n`);
+    assert.equal(store.run(["PEXPIRETIME", one.endKey]), endOf(one.end, at, at)[0]);
+    if (one.read) assert.equal(standIn(store, one.read[0]), one.read[1]);
+  });
+}
+
+// On the stand-in's still clock only: a short time ends exactly where it should.
+test("stand-in: PEXPIRE k 1500 ends 1500 ms after the command, on a still clock", () => {
+  const { store, at } = stillStore();
+  store.run(["SET", "k", "v"]);
+  assert.equal(store.run(["PEXPIRE", "k", "1500"]), 1);
+  assert.equal(store.run(["PEXPIRETIME", "k"]), at + 1500);
+});
+
+// The forms Redis's Lua also reads but lib/ never sends are refused loudly, before the script writes anything.
+const ODD = ["", " 60", "60 ", "+60", "-60", "60.5", "1e3", "0x3c", "inf", "nan", "60\u0000"];
+for (const odd of ODD) {
+  test(`stand-in: COUNT_ORDER refuses a number written ${JSON.stringify(odd)}, and writes nothing`, () => {
+    for (const at of [0, 1, 2]) {
+      const { store } = stillStore();
+      const argv = ["86400", "86400", "1"];
+      argv[at] = odd;
+      assert.throws(() => store.run(["EVAL", COUNT_ORDER, "2", "mark", "count", ...argv]), { message: /^MemoryRedis reads COUNT_ORDER's numbers only as plain decimal digits/ });
+      assert.equal(store.run(["EXISTS", "mark"]), 0);
+      assert.equal(store.run(["EXISTS", "count"]), 0);
+    }
+  });
+  test(`stand-in: KEEP_AFFILIATE_SETTLED refuses a number written ${JSON.stringify(odd)}, and writes nothing`, () => {
+    for (const at of [0, 1]) {
+      const { store } = stillStore();
+      const argv = ["1000", "86400"];
+      argv[at] = odd;
+      assert.throws(() => store.run(["EVAL", SETTLED, "1", "settled", ...argv, "s1"]), { message: /^MemoryRedis reads KEEP_AFFILIATE_SETTLED's numbers only as plain decimal digits/ });
+      assert.equal(store.run(["EXISTS", "settled"]), 0);
+    }
+  });
+}
+
+/** Where the reply that starts at `at` ends, or null while it is not all there. */
+function replyEnd(buffer: Buffer, at: number): number | null {
+  const line = buffer.indexOf("\r\n", at);
+  if (line < 0) return null;
+  if (buffer[at] === 0x2a) {
+    const count = Number(buffer.toString("latin1", at + 1, line));
+    let next = line + 2;
+    for (let n = 0; n < count; n += 1) {
+      const end = replyEnd(buffer, next);
+      if (end === null) return null;
+      next = end;
+    }
+    return next;
+  }
+  if (buffer[at] !== 0x24) return line + 2;
+  const size = Number(buffer.toString("latin1", at + 1, line));
+  if (size < 0) return line + 2;
+  return buffer.length >= line + 2 + size + 2 ? line + 2 + size + 2 : null;
+}
+
+test("Redis 7 answers every compared case as written here", { skip: !process.env.REDIS_ARITY_SERVER }, async () => {
+  const binary = process.env.REDIS_ARITY_SERVER!;
+  const version = spawnSync(binary, ["--version"], { encoding: "utf8" });
+  assert.equal(version.status, 0);
+  assert.match(version.stdout, /Redis server v=7\./);
+  const reservation = createServer();
+  await new Promise<void>((resolve) => reservation.listen(0, "127.0.0.1", resolve));
+  const address = reservation.address();
+  assert.ok(address && typeof address !== "string");
+  const port = address.port;
+  await new Promise<void>((resolve, reject) => reservation.close((error) => (error ? reject(error) : resolve())));
+  const child = spawn(binary, ["--bind", "127.0.0.1", "--port", String(port), "--save", "", "--appendonly", "no"], { stdio: ["ignore", "pipe", "pipe"] });
+  const closed = once(child, "close");
+  const send = (command: string[]) =>
+    new Promise<string>((resolve, reject) => {
+      const socket = createConnection({ host: "127.0.0.1", port });
+      let buffer = Buffer.alloc(0);
+      socket.once("error", reject);
+      socket.once("connect", () => socket.write(`*${command.length}\r\n` + command.map((text) => `$${Buffer.byteLength(text)}\r\n${text}\r\n`).join("")));
+      socket.on("data", (chunk: Buffer) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        const end = replyEnd(buffer, 0);
+        if (end !== null) {
+          socket.end();
+          resolve(buffer.toString("utf8", 0, end));
+        }
+      });
+    });
+  /** The server's own clock, in ms, from TIME. */
+  const serverMs = async () => {
+    const [seconds, micros] = (await send(["TIME"])).split("\r\n").filter((line) => /^\d+$/.test(line));
+    return Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+  };
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error("Redis did not report readiness")), 5000);
+      child.once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.once("exit", () => {
+        clearTimeout(timer);
+        reject(Error("Redis exited before readiness"));
+      });
+      child.stdout.on("data", (chunk) => {
+        if (/ready to accept connections/i.test(String(chunk))) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+    for (const one of CASES) {
+      await send(["FLUSHALL"]);
+      if (one.set) await send(["SET", "k", "v"]);
+      const before = await serverMs();
+      const got = await send(one.command);
+      const after = await serverMs();
+      assert.ok(matches(got, one.reply), `${one.name}: ${got}`);
+      const end = Number((await send(["PEXPIRETIME", one.endKey])).slice(1, -2));
+      const [low, high] = endOf(one.end, before, after);
+      assert.ok(end >= low && end <= high, `${one.name}, then PEXPIRETIME ${one.endKey}: ${end}, not in [${low}, ${high}]`);
+      if (one.read) assert.equal(await send(one.read[0]), one.read[1], `${one.name}, then ${one.read[0].join(" ")}`);
+    }
+  } finally {
+    child.kill("SIGTERM");
+    await closed;
+  }
+});

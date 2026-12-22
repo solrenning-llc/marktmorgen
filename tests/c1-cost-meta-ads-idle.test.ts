@@ -35,6 +35,27 @@ process.env.META_APP_SECRET = "meta-app-secret-for-tests-0123456789";
 // The file names the UTC day once (today, the stores read on it, the mark's end) and readMetaDue reads the clock at
 // each call: the file's clock is kept inside one UTC day, so a real midnight mid-file does not make every store due
 // (#5869).
+//
+// Held on every run, not only on one that happens to cross midnight (#5878, GPT-6.1 Terra): the file runs on a stand-in
+// for the machine's clock that starts an hour before the next UTC midnight and is moved on to a second past it between
+// the first run and the second below, however long the setup took. Without the clock kept inside one day, that second
+// run finds every store due and walks all of them, and the check after it fails.
+const MachineDate = Date;
+const machineStart = MachineDate.now();
+const machineMidnight = Math.floor(machineStart / 86_400_000) * 86_400_000 + 86_400_000;
+const beforeMidnight = machineMidnight - 3_600_000;
+let machineMoved = 0;
+const machineNow = () => beforeMidnight + (MachineDate.now() - machineStart) + machineMoved;
+class MachineClock extends MachineDate {
+  constructor(...args: unknown[]) {
+    if (args.length) super(...(args as [number]));
+    else super(machineNow());
+  }
+  static now(): number {
+    return machineNow();
+  }
+}
+globalThis.Date = MachineClock as DateConstructor;
 const RealDate = Date;
 const realClock = withinOneUtcDay();
 // Held, so the call above cannot go without a check failing on every run, not only on one that crosses midnight.
@@ -94,6 +115,9 @@ const noStore = async (sid: string) => {
 
 const first = await counted(() => readMetaDue(Date.now() + 60_000, noStore));
 is("the first run reads nobody: every store was read today", [first.value.read, asked.length], [0, 0]);
+const dayBefore = new RealDate().toISOString().slice(0, 10);
+machineMoved += machineMidnight + 1_000 - machineNow();
+is("the machine's clock has crossed a UTC midnight since the first run", new RealDate().toISOString().slice(0, 10) !== dayBefore, true);
 const second = await counted(() => readMetaDue(Date.now() + 60_000, noStore));
 is(`with ${M} stores all read today, the next run sends at most 5 Redis commands (it sent ${second.commands})`, second.commands <= 5, true);
 const third = await counted(() => readMetaDue(Date.now() + 60_000, noStore));
@@ -236,6 +260,7 @@ await readMetaDue(Date.now() + 60_000, counting);
 is("an hour on, it is looked up again", lookups, 2);
 
 realClock();
+globalThis.Date = MachineDate;
 done();
 }
 

@@ -345,15 +345,23 @@ return 1`;
  * could not promise that (a lost reply between the two left the store skipped by the pass's mark until the next UTC
  * day, and a retry found the account already chosen). Calls inside, as Upstash bills them: five on a choice with two
  * keys dropped (GET, INCR, SET and two DEL), as many as the write and the separate INCR it replaces (GPT-6.1 Terra on
- * #5890); two when INCR refuses; four when SET refuses (GET, INCR, SET, DECR). The credential is taken to allow
- * every command the script calls: INCR and DECR share every ACL category (@write @string @fast), so only a rule naming
- * DECR alone could refuse it after INCR passed, and then no script with two writes could be all-or-nothing; this one
- * would leave the generation moved, which costs the daily pass one walk, never a store hidden (GPT-6.1 Terra on
- * #5902). Mirrored for tests in lib/redis-memory.ts.
+ * #5890); two when INCR refuses; four when SET refuses (GET, INCR, SET, DECR). Before any write, where Redis offers
+ * redis.acl_check_cmd (Redis 7 and later), the script asks it whether the credential may make that SET and answers -1
+ * with nothing changed if not (GPT-6.1 Terra on #5902): an ACL that allows INCR and refuses both SET and DECR, by naming
+ * them or by allowing only some commands (-@all +eval +get +incr), would otherwise leave the generation moved. Once
+ * the SET is allowed, nothing after the first write can refuse it (Redis checks memory only before a script's first
+ * write, and SET replaces a key of any kind), so DECR is needed only where that function is missing or fails, and
+ * there the same ACL would still leave the generation moved, which costs the daily pass one walk, never a store
+ * hidden. The check is no command, so it adds no call to the count above. Mirrored for tests in lib/redis-memory.ts,
+ * which has no ACL.
  */
 const CHOOSE_IF_CONNECTED = `-- marktmorgen:meta-choose:v1
 if #KEYS < 2 or #ARGV ~= 2 then return -1 end
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+if type(redis.acl_check_cmd) == "function" then
+  local checked, allowed = pcall(redis.acl_check_cmd, "SET", KEYS[1], ARGV[2])
+  if checked and not allowed then return -1 end
+end
 local moved = redis.pcall("INCR", KEYS[2])
 if type(moved) == "table" and moved.err then return -1 end
 local wrote = redis.pcall("SET", KEYS[1], ARGV[2])

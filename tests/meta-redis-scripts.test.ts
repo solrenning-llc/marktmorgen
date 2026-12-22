@@ -174,6 +174,8 @@ test("CHOOSE_IF_CONNECTED calls Redis no more than the write and the INCR it rep
   // against a full memory, so INCR is the one that can be refused for it, with nothing changed (Gemini 4 Neon on
   // #5890), and the connection is touched only by the SET that chooses (GPT-6.1 Terra on #5890).
   assert.ok(C.indexOf('redis.pcall("INCR", KEYS[2])') >= 0 && C.indexOf('redis.pcall("INCR", KEYS[2])') < C.indexOf('redis.pcall("SET", KEYS[1], ARGV[2])'), "INCR before the connection is written");
+  assert.match(C, /if type\(redis\.acl_check_cmd\) == "function" then\n  local checked, allowed = pcall\(redis\.acl_check_cmd, "SET", KEYS\[1\], ARGV\[2\]\)\n  if checked and not allowed then return -1 end\nend\n/, "where Redis can say so, a SET the credential may not make is -1 before any write (GPT-6.1 Terra on #5902)");
+  assert.ok(C.indexOf("redis.acl_check_cmd") < C.indexOf('redis.pcall("INCR", KEYS[2])'), "the check comes before the first write");
   const store = new MemoryRedis();
   for (const command of [["SET", "c", "S"], ["SET", "g", "7"], ["SET", "r", "old"], ["SET", "l", "old"]]) store.run(command);
   const before = store.scriptCalls;
@@ -293,6 +295,24 @@ test("Redis 7 answers every case exactly as the stand-in does", { skip: !process
       assert.deepEqual(after, chUntouched, "a SET refused leaves the generation, the connection and the key dropped as they were");
       const ttl = await send(["TTL", "c"]);
       assert.ok(typeof ttl === "number" && ttl > 0 && ttl <= 120, `a SET refused leaves the connection's time to live (${JSON.stringify(ttl)})`);
+      // An ACL that allows only some commands, INCR among them and neither SET nor DECR (GPT-6.1 Terra on #5902): the
+      // check before the first write answers -1, so the generation does not move, over two tries.
+      assert.equal(await send(["FLUSHALL"]), "OK");
+      for (const command of CH_SETUP) await send(command);
+      assert.equal(await send(["ACL", "SETUSER", "onlyincr", "on", "nopass", "~*", "-@all", "+eval", "+get", "+incr", "+auth"]), "OK");
+      const third = createConnection({ path });
+      await once(third, "connect");
+      try {
+        const asOnlyIncr = client(third);
+        assert.equal(await asOnlyIncr(["AUTH", "onlyincr", "any"]), "OK");
+        assert.equal(await asOnlyIncr(["EVAL", C, 3, "c", "g", "r", "S", "S2"]), -1, "a SET and a DECR refused is -1");
+        assert.equal(await asOnlyIncr(["EVAL", C, 3, "c", "g", "r", "S", "S2"]), -1, "and again");
+      } finally {
+        third.end();
+      }
+      const afterOnly: unknown[] = [];
+      for (const command of CH_STATE) afterOnly.push(await send(command));
+      assert.deepEqual(afterOnly, chUntouched, "a SET and a DECR refused leave the generation, the connection and the key dropped as they were");
       // A full memory (Gemini 4 Neon on #5890): with maxmemory below what is used and no eviction, Redis refuses the
       // script's first write, INCR, and the choice is -1 with nothing changed.
       assert.equal(await send(["FLUSHALL"]), "OK");

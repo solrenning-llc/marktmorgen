@@ -112,6 +112,8 @@ const connGet = (statsId: string) => (commands: Command[]) => commands.length ==
 // A write held to the connection read is one EVAL (WRITE_IF_CONNECTED, #3322): KEYS[1] the connection, KEYS[2] the key written.
 const heldWrite = (commands: Command[], key: string) => commands.length === 1 && commands[0][0] === "EVAL" && commands[0][4] === key;
 const connSet = (statsId: string) => (commands: Command[]) => (commands[0]?.[0] === "SET" && commands[0][1] === connKey(statsId)) || heldWrite(commands, connKey(statsId));
+// The account chosen is one EVAL with the daily pass's generation (CHOOSE_IF_CONNECTED, #5874): KEYS[1] the connection.
+const chooseWrite = (statsId: string) => (commands: Command[]) => commands.length === 1 && commands[0][0] === "EVAL" && String(commands[0][1]).startsWith("-- marktmorgen:meta-choose:v1\n") && commands[0][3] === connKey(statsId);
 const linesSet = (statsId: string) => (commands: Command[]) => (commands.length === 1 && commands[0][0] === "SET" && commands[0][1] === linesKey(statsId)) || heldWrite(commands, linesKey(statsId));
 const ODD: [string, unknown][] = [["no reply", []], ["a number", [7]], ["a record cut short", ["{"]], ["a list", [["x"]]]];
 
@@ -203,9 +205,50 @@ test("chooseAccount: a record with an account out of shape is never rewritten wi
 
 test('chooseAccount: a choice written but not answered in its shape is never "chosen"', async () => {
   const { statsId } = await fresh();
-  answerNth(connSet(statsId), 1, (got: unknown[]) => got.map(() => "?"));
+  answerNth(chooseWrite(statsId), 1, (got: unknown[]) => got.map(() => "?"));
   const seen = await settle(() => chooseAccount(statsId, "act_444"));
   assert.ok(seen.error instanceof UnknownReplyError, `it throws instead of answering ${JSON.stringify(seen.value)}`);
+});
+
+const GEN = "nl:metaads:gen";
+const gen = async () => (await real([["GET", GEN]]))[0] ?? null;
+
+test("chooseAccount: the account is never written without the daily pass's generation moving (#5874)", async () => {
+  const { statsId } = await fresh();
+  const kept = await gen();
+  const before = await conn(statsId);
+  // A generation INCR refuses: the account must not be written either, or the pass's mark would keep skipping the
+  // store with the new account until the next UTC day.
+  await real([["SET", GEN, "not a number"]]);
+  try {
+    const seen = await settle(() => chooseAccount(statsId, "act_444"));
+    assert.ok(seen.error instanceof Error, `it throws instead of answering ${JSON.stringify(seen.value)}`);
+    assert.deepEqual(await conn(statsId), before);
+    assert.equal(await gen(), "not a number");
+  } finally {
+    await real(kept === null ? [["DEL", GEN]] : [["SET", GEN, String(kept)]]);
+  }
+});
+
+test("chooseAccount: a choice whose reply is lost was written with its generation, and its retry moves nothing more (#5874)", async () => {
+  const { statsId } = await fresh();
+  const before = Number((await gen()) ?? 0);
+  // The script ran; its reply is lost on the way back.
+  answerNth(chooseWrite(statsId), 1, () => []);
+  const first = await settle(() => chooseAccount(statsId, "act_444"));
+  assert.ok(first.error instanceof UnknownReplyError, `it throws instead of answering ${JSON.stringify(first.value)}`);
+  assert.equal((await conn(statsId)).account, "act_444");
+  assert.equal(Number(await gen()), before + 1);
+  // The retry finds that account chosen: a yes, with no write and no other walk of every store by the daily pass.
+  assert.equal(await chooseAccount(statsId, "act_444"), true);
+  assert.equal(Number(await gen()), before + 1);
+});
+
+test("chooseAccount: choosing the account it already reads leaves the daily pass's generation as it is", async () => {
+  const { statsId } = await fresh();
+  const before = await gen();
+  assert.equal(await chooseAccount(statsId, "act_333"), true);
+  assert.equal(await gen(), before);
 });
 
 test("the Meta route answers 503 when the connection cannot be read, never 400 \"account\"", async () => {

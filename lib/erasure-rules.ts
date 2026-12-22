@@ -95,14 +95,16 @@ export type ErasureSize = {
  * forgetSubmissionsPerson) at MAX_SUBMISSIONS_PER_PERSON (20): their index
  * read, each entry's door read and its record, door, place on the studio's list and on the sweep's
  * list deleted, each open upload given up at the vault (its record read and
- * deleted, its storage reservation given back under its lock: at most eight
- * commands), their places' keys deleted, and each entry's door deleted again after
- * them (Claude 6 on #3570: 20 more; with the studio's list, 40 more than
- * before both), and their slots' turns taken off the store's list in one
- * ZREM (Claude 6 on #3568). [commands, bytes], held by
- * tests/submission-erasure.test.ts to cover what it sends.
+ * deleted, its cancel counted, taken and written down), their places' keys deleted in one command, and the
+ * doors deleted again after them in another (Claude 6 on #3570), and their slots' turns taken off the store's list in
+ * one ZREM (Claude 6 on #3568). Their storage reservations are given back together, in one change of the store's list
+ * of uploads under way, under its lock: one change for each upload read and wrote that whole list 20 times, and billed
+ * 469 commands with no wait for the lock, against the 301 counted (#5837, #5859). The bytes are of that list at its longest,
+ * 64 uploads with the longest session id a record is read with, read and written once: 70,000 before it was counted.
+ * [commands, bytes], held by tests/submission-erasure.test.ts and, with the real cancel, every command inside a script
+ * and the longest wait for the lock, by tests/submission-erasure-vault.test.ts to cover what it sends.
  */
-export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 70_000];
+export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 220_000];
 
 /**
  * Commands every erasure sends whatever the store: each module's own, workflows at their cap, a sync log at its length,

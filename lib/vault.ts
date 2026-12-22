@@ -521,13 +521,16 @@ export async function forgetFreshUpload(pathname: string): Promise<void> {
  * past the finish and cancel requests one upload may make; "busy" while a
  * cancel is still running. A repeat after a confirmed cancel is given that
  * answer, R2 not asked; one after an unconfirmed cancel asks R2 again.
+ * `reserved` is told the storage reservation the open upload's record names, so the caller that gives it back
+ * (lib/vault-storage.ts) does not read the same record again.
  */
-export async function abortVaultUpload(pathname: string): Promise<boolean | "tries" | "busy"> {
+export async function abortVaultUpload(pathname: string, reserved?: (id: string | undefined) => void): Promise<boolean | "tries" | "busy"> {
   const config = vaultConfig();
   if (!config || !isRedisConfigured()) return false;
   if (!isVaultPath(pathname)) return true;
   const before = await readControl(pathname, "abort");
   const upload = before ? null : await readUpload(pathname);
+  if (upload) reserved?.(upload.reservation);
   // Nothing open and nothing canceled here: not a confirmed cancel, since a finish may have taken it; nothing counted.
   if (!before && !upload) return false;
   if (!(await countControl(pathname))) return "tries";

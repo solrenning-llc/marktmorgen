@@ -111,11 +111,11 @@ export async function bindStorage(folder: string, id: string, pathname: string, 
   }, fence);
 }
 
-/** Call only after completion or confirmed provider cancellation. */
-export async function releaseStorage(folder: string, id: string, fence?: StoreLiveFence): Promise<void> {
+/** Call only after completion or confirmed provider cancellation. Many of one folder are given back in one change. */
+export async function releaseStorage(folder: string, id: string | readonly string[], fence?: StoreLiveFence): Promise<void> {
+  const over = new Set(typeof id === "string" ? [id] : id);
   await change(folder, async rows => {
-    const index = rows.findIndex(row => row.id === id);
-    if (index >= 0) rows.splice(index, 1);
+    rows.splice(0, rows.length, ...rows.filter(row => !over.has(row.id)));
   }, fence);
 }
 

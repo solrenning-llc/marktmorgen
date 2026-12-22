@@ -38,6 +38,7 @@ import { dataBytes } from "@/lib/store-data-rules";
 import { UPLOAD_SECONDS, readVaultPath } from "@/lib/vault-rules";
 import { reserveStoreUpload, reserveUploadControl, type UploadStore } from "@/lib/upload-budget";
 import { abortReservedVault, closeReservedVault, openReservedVault } from "@/lib/vault-storage";
+import { releaseStorage } from "@/lib/storage-reservations";
 import type { StoreLiveFence } from "@/lib/live-fence";
 import { deleteVault, signPieces, type OpenedUpload } from "@/lib/vault";
 import { withLock } from "@/lib/redis-lock";
@@ -985,12 +986,13 @@ async function entriesOf(folder: string, who: string): Promise<NonNullable<Retur
 
 /**
  * Deletes everything one buyer sent for review in a store (lib/person-erasure.ts):
- * each upload still open is given up at the vault (and its storage reservation
- * given back), each record and door deleted, each file handed to the erasure in
+ * each upload still open is given up at the vault, each record and door deleted, each file handed to the erasure in
  * `files` (deleted at once, or by the daily job within a day), left due at once
  * on the sweep's list, and the buyer's places and entries let go. Answers how many
  * submissions went. A step whose answer is unknown throws: the erasure says it
- * is not finished, and pressing again finishes it.
+ * is not finished, and pressing again finishes it. The storage the uploads given up had reserved is given back once
+ * for all of them; what could not be, a later upload of the store gives back once the uploads' own time is over
+ * (lib/vault-storage.ts openReservedVault, retireStorage).
  */
 export async function forgetSubmissionsPerson(
   folder: string,
@@ -1012,30 +1014,36 @@ export async function forgetSubmissionsPerson(
   // it writes nothing. Deleted after the records instead, a close waiting at the vault could write in between and its
   // record outlive the erasure that said done (Codex N1 on #3570, MEDIUM). The same commands, in this order.
   if (places.length > 0) {
-    const fenced = repliesFor(await redisPipeline(places.map((key) => ["DEL", key])), places.length);
-    if (!fenced || fenced.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission places deleted");
+    const fenced = repliesFor(await redisPipeline([["DEL", ...places]]), 1);
+    if (!fenced || countOf(fenced[0]) === null) throw new UnknownReplyError("a buyer's submission places deleted");
   }
-  for (const entry of entries) {
-    const door = await readDoorById(folder, entry.id);
-    const pathname = door?.pathname ?? entry.pathname;
-    // Only the vault's own true is a cancel (lib/vault.ts abortVaultUpload): "busy" and "tries" cancelled nothing, so
-    // the erasure is not finished and pressing again finishes it, as when the vault could not confirm.
-    if (door && (await steps.abortReservedVault(door.pathname)) !== true) throw new Error("a submission upload could not be given up");
-    if (pathname) files.push(pathname);
-    const replies = repliesFor(
-      await redisPipeline([
-        ["DEL", recordKey(folder, entry.id)],
-        ["DEL", doorKey(folder, entry.id)],
-        ["ZREM", listKey(folder, entry.courseId), listMember(entry.lessonId, entry.id)],
-        // The file stays on the sweep's list, due at once (Claude 6 on #3570): the caller deletes it at the end of the
-        // erasure, but if that delete fails or never runs, this entry is its only durable reminder, and the next daily
-        // sweep deletes it. Deleting a file already gone is harmless, and the sweep's record DEL finds nothing.
-        ...(pathname ? [["ZADD", DUE_KEY, nowSeconds, dueMember(folder, pathname)]] : []),
-      ]),
-      pathname ? 4 : 3,
-    );
-    if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission deleted");
-    if (replies[0] === 1) gone += 1;
+  const owed: string[] = [];
+  try {
+    for (const entry of entries) {
+      const door = await readDoorById(folder, entry.id);
+      const pathname = door?.pathname ?? entry.pathname;
+      // Only the vault's own true is a cancel (lib/vault.ts abortVaultUpload): "busy" and "tries" cancelled nothing, so
+      // the erasure is not finished and pressing again finishes it, as when the vault could not confirm.
+      if (door && (await steps.abortReservedVault(door.pathname, owed)) !== true) throw new Error("a submission upload could not be given up");
+      if (pathname) files.push(pathname);
+      const replies = repliesFor(
+        await redisPipeline([
+          ["DEL", recordKey(folder, entry.id)],
+          ["DEL", doorKey(folder, entry.id)],
+          ["ZREM", listKey(folder, entry.courseId), listMember(entry.lessonId, entry.id)],
+          // The file stays on the sweep's list, due at once (Claude 6 on #3570): the caller deletes it at the end of the
+          // erasure, but if that delete fails or never runs, this entry is its only durable reminder, and the next daily
+          // sweep deletes it. Deleting a file already gone is harmless, and the sweep's record DEL finds nothing.
+          ...(pathname ? [["ZADD", DUE_KEY, nowSeconds, dueMember(folder, pathname)]] : []),
+        ]),
+        pathname ? 4 : 3,
+      );
+      if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission deleted");
+      if (replies[0] === 1) gone += 1;
+    }
+  } finally {
+    // Also when a step failed: pressing again finds no upload record left of the ones given up, so nothing to give back.
+    if (owed.length > 0) await releaseStorage(folder, owed).catch((error) => console.error("storage reservations retained", error));
   }
   // Delete the doors again, after the live places went above (Claude 6 on #3570). A refused close or abort that put a
   // door back before those places were removed is undone here. Once the live place is gone, the put-back check refuses it.
@@ -1046,7 +1054,7 @@ export async function forgetSubmissionsPerson(
     const slot = buyerSlotFor(folder, courseId, lessonId, who);
     return slot ? [`${slot}|${courseId}|${lessonId}|${who}`] : [];
   });
-  const commands: (string | number)[][] = [...keys.map((key) => ["DEL", key]), ...(turns.length > 0 ? [["ZREM", slotsKey(folder), ...turns]] : [])];
+  const commands: (string | number)[][] = [...(keys.length > 0 ? [["DEL", ...keys]] : []), ...(turns.length > 0 ? [["ZREM", slotsKey(folder), ...turns]] : [])];
   if (commands.length > 0) {
     const replies = repliesFor(await redisPipeline(commands), commands.length);
     if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission doors and turns deleted");

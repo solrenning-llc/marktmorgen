@@ -73,9 +73,15 @@ export async function closeReservedVault(pathname: string, etags: string[]) {
   else if (id && result.reason === "invalid" && (await deadUpload(pathname))) await release(pathname, id);
   return result;
 }
-export async function abortReservedVault(pathname: string) {
-  const id = await vaultReservationId(pathname);
-  const result = await abortVaultUpload(pathname);
-  if (result === true) await release(pathname, id);
+/**
+ * Gives an open upload up, and the storage it reserved back. Whoever gives many up at once passes `owed`: each
+ * reservation to give back is added to it, for one releaseStorage of them all (lib/submission-store.ts
+ * forgetSubmissionsPerson), in place of the store's list read and written again for each (#5837, #5859).
+ */
+export async function abortReservedVault(pathname: string, owed?: string[]) {
+  let id: string | undefined;
+  const result = await abortVaultUpload(pathname, (reserved) => { id = reserved; });
+  if (result === true && id && owed) owed.push(id);
+  else if (result === true) await release(pathname, id);
   return result;
 }

@@ -153,8 +153,8 @@ test("a cancellation never reports done, nor frees reserved bytes, on an upload 
   if (!opened.ok) throw new Error("open failed");
   const pathname = opened.upload.pathname;
   asked.length = 0;
-  // vaultReservationId reads the record healthily; abortVaultUpload's own read is unknown.
-  recordReads = [undefined, () => []];
+  // The one read of the record that a cancellation makes (lib/vault.ts abortVaultUpload) is unknown.
+  recordReads = [() => []];
   const outcome = await abortReservedVault(pathname).then(r => r, e => e);
   recordReads = [];
   const askedOnAbort = [...asked];

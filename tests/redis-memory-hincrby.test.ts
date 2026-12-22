@@ -124,10 +124,11 @@ test("stand-in: a refused count in a pipeline does not stop the command after it
 });
 
 /**
- * The two scripts of the stand-in that bill their calls and run a HINCRBY (review of #5919, A1): each call is billed
- * before it runs, as Upstash bills a call that fails, so a refused HINCRBY is billed and a call after it is not. The
- * scripts are the product's own, read from their files; on a real Redis the same counts are read from its command
- * statistics below.
+ * The scripts of the stand-in that bill their calls and run a HINCRBY: each call is billed before it runs, as Upstash
+ * bills a call that fails, so a refused HINCRBY is billed and a call after it is not. FLOW_QUEUED and FLY_SHARE_HOLD
+ * billed theirs after a refused HINCRBY could stop them (review of #5919, A1); PATH_LEAD_COUNT and STOCK_SELL already
+ * billed each before it runs, and are held here too (review of #5919, N4). The scripts are the product's own, read from
+ * their files; on a real Redis the same counts are read from its command statistics below.
  */
 const script = (file: string, name: string) => {
   const found = readFileSync(file, "utf8").match(new RegExp(`const ${name} = \`([^\`]*)\``));
@@ -136,6 +137,9 @@ const script = (file: string, name: string) => {
 };
 const FLOW_QUEUED = script("lib/flows.ts", "FLOW_QUEUED");
 const FLY_SHARE_HOLD = script("lib/traffic.ts", "FLY_SHARE_HOLD");
+const PATH_LEAD_COUNT = script("lib/path-lead.ts", "PATH_LEAD_COUNT");
+// STOCK_SELL's checkouts limit is MAX_CHECKS in lib/stock.ts, read from the same file.
+const STOCK_SELL = script("lib/stock.ts", "STOCK_SELL").replace("${MAX_CHECKS}", readFileSync("lib/stock.ts", "utf8").match(/const MAX_CHECKS = (\d+);/)![1]);
 /** Each script run as it is called: its commands, the calls Redis makes inside it, and its reply or error. */
 type Run = { name: string; setup: string[][]; eval: string[]; calls: number; reply: number | { error: string } };
 const RUNS: Run[] = [
@@ -148,6 +152,12 @@ const RUNS: Run[] = [
   { name: "fly-share-hold, a count Redis refuses", setup: [["HSET", "share", "count", "01"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 2, reply: { error: NOT_HASH_INTEGER } },
   { name: "fly-share-hold, an overflow", setup: [["HSET", "share", "count", MAX]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 2, reply: { error: OVERFLOW } },
   { name: "fly-share-hold, a token already there", setup: [["HSET", "share", "token", "3"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 1, reply: -1 },
+  // PATH_LEAD_COUNT: HEXISTS, TYPE, TYPE, ZADD, ZREMRANGEBYSCORE, EXPIRE, SET and the HINCRBY, its last call.
+  { name: "path-lead-count, counted", setup: [], eval: ["EVAL", PATH_LEAD_COUNT, "4", "notes", "mark", "life", "erased", "100", "0", "60", "60", "leads", "print"], calls: 8, reply: 1 },
+  { name: "path-lead-count, a count Redis refuses", setup: [["HSET", "life", "leads", "01"]], eval: ["EVAL", PATH_LEAD_COUNT, "4", "notes", "mark", "life", "erased", "100", "0", "60", "60", "leads", "print"], calls: 8, reply: { error: NOT_HASH_INTEGER } },
+  // STOCK_SELL: HDEL, then the HINCRBY of the sales, its last call.
+  { name: "stock-sell, counted", setup: [["HSET", "stock", "cs_1", "1"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 2, reply: 1 },
+  { name: "stock-sell, a count Redis refuses", setup: [["HSET", "stock", "cs_1", "1", "#sold", "01"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 2, reply: { error: NOT_HASH_INTEGER } },
 ];
 
 for (const one of RUNS) {

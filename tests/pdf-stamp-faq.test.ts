@@ -140,17 +140,30 @@ is("the box's hint for a product with only an EPUB, word for word (issue #5886)"
 is("the switch-on answer ends with a note that may be shown, not a promise (issue #5901)", answer(now, "How do I switch on PDF stamping?").includes("or a file that is damaged or cannot be read; your studio may show a note about it."), true);
 const LIMIT_TEXT = (((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined)?.items ?? []).filter((t) => /EPUB with/.test(t)).join(" ");
 const HELP_TEXT = read("lib/help-content.ts").split("\n").filter((line) => line.includes("An EPUB gets the same line hidden")).join(" ");
-const TOGGLE_TEXT = flat(read("components/pdf-stamp-toggle.tsx")).split("EPUBs up to").slice(1).join(" ");
+const toggleFlat = flat(read("components/pdf-stamp-toggle.tsx"));
+// The box's two EPUB notices, each read on its own (review of #5912, N4): the hint for a product with only an EPUB (up to
+// its closing </p>) and the note added for a product that also has an EPUB (up to its closing backtick).
+const TOGGLE_HINT = (toggleFlat.split("EPUBs up to{\" \"} ")[1] ?? "").split("</p>")[0];
+const TOGGLE_NOTE = (toggleFlat.split("EPUBs up to ${readableSize(MAX_STAMP_BYTES)}")[1] ?? "").split("`")[0];
 const promiseTexts = [read("lib/feature-pages.ts"), read("lib/pdf-stamp-faq.ts"), read("lib/help-content.ts"), flat(read("components/pdf-stamp-toggle.tsx"))].join(" ");
 is("no stamping text promises the studio's note, or says an EPUB under DRM always goes out as uploaded (issues #5886 and #5901)", [/[Yy]our studio tells you/.test(promiseTexts), /encryption \(DRM\) is handed over/.test(promiseTexts)], [false, false]);
 /**
  * A clause (between a full stop, a semicolon or a colon) that speaks of DRM and of a file going out as uploaded, with no
  * "can" or "may": a promise that a book under DRM always goes out unstamped, in any words (review of #5912, A3).
  */
-const drmPromises = (text: string) => text.split(/[.;:](?:\s|$)/).filter((clause) => /DRM/.test(clause) && /handed over|as (?:you )?uploaded|goes out/i.test(clause) && !/\b(?:can|may)\b/i.test(clause));
+const drmPromises = (text: string) => text.split(/(?:[.;:](?=["'`<)\]\s]|$)|\r?\n)/).filter((clause) => /DRM/.test(clause) && /handed over|as (?:you )?uploaded|goes out/i.test(clause) && !/\b(?:can|may)\b/i.test(clause));
 is("controls: a DRM promise in other words is caught; the true wording is not", [drmPromises("An EPUB under DRM is always handed over as uploaded.").length, drmPromises("A book with DRM goes out as you uploaded it.").length, drmPromises("One with a digital signature is handed over as you uploaded it; one with encryption (DRM) or one that cannot be read can be too.").length], [1, 1, 0]);
-is("no stamping text promises that a book under DRM goes out as uploaded, in any words (review of #5912, A3)", drmPromises([promiseTexts, read("app/mission/page.tsx")].join(" ")), []);
-is("the acronym is explained where these texts use it (review of #5912, A1)", [LIMIT_TEXT, HELP_TEXT, TOGGLE_TEXT].map((text) => text.includes("encryption (DRM)")), [true, true, true]);
+const stampingSources = [read("lib/feature-pages.ts"), read("lib/pdf-stamp-faq.ts"), read("lib/help-content.ts"), read("components/pdf-stamp-toggle.tsx"), read("app/mission/page.tsx")].join("\n");
+is("controls: array items next to each other are read one at a time (review of #5912, A3 and N3)", [drmPromises('"An EPUB under DRM is always handed over as uploaded.",\n          "PDFs and EPUBs only."').length, drmPromises('"One is handed over as uploaded.", "One with DRM can be too."').length], [1, 0]);
+is("no stamping text promises that a book under DRM goes out as uploaded, in any words (review of #5912, A3)", drmPromises(stampingSources), []);
+// The clause that speaks of DRM in each place, cut at a semicolon or a full stop, word for word (review of #5912, A1, N4 and N6).
+const drmClause = (text: string) => text.split(/[.;]/).map((part) => part.trim()).filter((part) => /DRM/.test(part));
+is("the acronym is explained in the approved words, in each of the four places (review of #5912, A1, N4 and N6)", [LIMIT_TEXT, HELP_TEXT, TOGGLE_HINT, TOGGLE_NOTE].map(drmClause), [
+  ["one with encryption (DRM) or one that cannot be read can be too"],
+  ["one with a digital signature is handed over as uploaded, and one with encryption (DRM) or one that cannot be read can be too"],
+  ["one with encryption (DRM) or one that cannot be read can be too"],
+  ["one with encryption (DRM) or one that cannot be read can be too"],
+]);
 const mission = flat(read("app/mission/page.tsx"));
 is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads from their purchases; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();

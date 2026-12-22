@@ -25,7 +25,7 @@ export function stampBeginnerQuestions(onSale = PLANS_ON_SALE, trialDays = TRIAL
   return [
     {
       q: "What is PDF stamping here?",
-      a: `When it is on, each page of a PDF up to ${readableSize(MAX_STAMP_BYTES)}, not locked with a password or damaged, that a buyer downloads after paying carries one small line along the bottom with their email, the date of the order and the order, for personal use, so a copy that turns up somewhere else says whose it was.`,
+      a: `When it is on, each page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads from their purchases carries one small line along the bottom with their email, a date and the end of their order number, or of an internal reference when the product reached them another way, for personal use, so a copy that turns up somewhere else says whose it was. One locked with a password goes out as uploaded, and so can a damaged one.`,
     },
     {
       q: "How do I switch on PDF stamping?",

@@ -334,19 +334,26 @@ return 1`;
  * was read, ARGV[2] the connection with the account chosen. 1 written and the generation moved on, 0 the connection
  * is no longer the one read and nothing is written, -1 a call of any other shape (fewer than two keys, not exactly two
  * arguments), refused before anything is read, or a generation INCR refuses (not a whole number written the plain way,
- * outside the 64 bits Redis counts in, the largest, where it would overflow, or a key of another kind), with nothing
- * written. Redis does not undo a script that stops half-way, so the INCR runs first, under pcall: INCR either moves
- * the generation or changes nothing, and the account is written only after it moved. A separate INCR after the write
- * could not promise that (a lost reply between the two left the store skipped by the pass's mark until the next UTC
- * day, and a retry found the account already chosen). Five calls inside for two keys dropped, as many as the write and
- * the separate INCR it replaces (GPT-6.1 Terra on #5890). Mirrored for tests in lib/redis-memory.ts.
+ * outside the 64 bits Redis counts in, the largest, where it would overflow, or a key of another kind), with the
+ * connection written back as it was read and nothing else changed. Redis does not undo a script that stops half-way,
+ * so the order is what keeps the two together: the connection is written first, and a write that fails stops the
+ * script before the generation moves (a generation moved with no account chosen makes the daily pass read every
+ * store again, GPT-6.1 Terra on #5890); then INCR, under pcall, which either moves the generation or changes nothing,
+ * and on its error the connection read is put back, so the account is never left chosen without the generation
+ * moving. A separate INCR after the write could not promise that (a lost reply between the two left the store
+ * skipped by the pass's mark until the next UTC day, and a retry found the account already chosen). Five calls inside
+ * for two keys dropped, as many as the write and the separate INCR it replaces (GPT-6.1 Terra on #5890); a sixth only
+ * when INCR refuses. Mirrored for tests in lib/redis-memory.ts.
  */
 const CHOOSE_IF_CONNECTED = `-- marktmorgen:meta-choose:v1
 if #KEYS < 2 or #ARGV ~= 2 then return -1 end
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
-local moved = redis.pcall("INCR", KEYS[2])
-if type(moved) == "table" and moved.err then return -1 end
 redis.call("SET", KEYS[1], ARGV[2])
+local moved = redis.pcall("INCR", KEYS[2])
+if type(moved) == "table" and moved.err then
+  redis.call("SET", KEYS[1], ARGV[1])
+  return -1
+end
 for i = 3, #KEYS do redis.call("DEL", KEYS[i]) end
 return 1`;
 

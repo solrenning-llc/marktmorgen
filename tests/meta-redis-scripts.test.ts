@@ -160,11 +160,16 @@ function onStandIn(c: Case): { reply: unknown; state: unknown[] } {
 }
 
 // What a choice is billed (GPT-6.1 Terra on #5890): Upstash counts each call inside a script. CHOOSE_IF_CONNECTED
-// makes, for the connection, the generation and two keys dropped, five (GET, INCR, SET and two DEL), as many as the
+// makes, for the connection, the generation and two keys dropped, five (GET, SET, INCR and two DEL), as many as the
 // write it replaced (GET, SET and two DEL) and the separate INCR after it; one more would raise every account switch.
+// The SET that puts the connection back runs only when INCR refuses.
 test("CHOOSE_IF_CONNECTED calls Redis no more than the write and the INCR it replaced", () => {
-  assert.equal((C.match(/redis\.p?call\(/g) ?? []).length, 4, "four calls in the script: GET, INCR, SET, and DEL in its loop");
+  assert.equal((C.match(/redis\.p?call\(/g) ?? []).length, 5, "five calls in the script: GET, SET, INCR, the SET back on its error, and DEL in its loop");
+  assert.match(C, /if type\(moved\) == "table" and moved\.err then\n  redis\.call\("SET", KEYS\[1\], ARGV\[1\]\)\n  return -1\nend/);
   assert.match(C, /for i = 3, #KEYS do redis\.call\("DEL", KEYS\[i\]\) end/);
+  // The connection is written before the generation moves: a write that fails stops the script with the generation as
+  // it was, so a failed choice never makes the daily pass read every store again (GPT-6.1 Terra on #5890).
+  assert.ok(C.indexOf('redis.call("SET", KEYS[1], ARGV[2])') >= 0 && C.indexOf('redis.call("SET", KEYS[1], ARGV[2])') < C.indexOf('redis.pcall("INCR", KEYS[2])'), "the connection is written before INCR");
   const store = new MemoryRedis();
   for (const command of [["SET", "c", "S"], ["SET", "g", "7"], ["SET", "r", "old"], ["SET", "l", "old"]]) store.run(command);
   const before = store.scriptCalls;
@@ -263,6 +268,24 @@ test("Redis 7 answers every case exactly as the stand-in does", { skip: !process
         assert.deepEqual({ reply, state }, { reply: c.reply, state: c.state }, `Redis: ${c.name} (${JSON.stringify(raw)})`);
         assert.deepEqual(standIn, { reply, state }, `stand-in and Redis: ${c.name}`);
       }
+      // A write the script cannot make stops it before the generation moves (GPT-6.1 Terra on #5890): run by a user
+      // whose rights leave out SET, the choice fails with the generation, the connection and the key dropped as they were.
+      assert.equal(await send(["FLUSHALL"]), "OK");
+      for (const command of CH_SETUP) await send(command);
+      assert.equal(await send(["ACL", "SETUSER", "noset", "on", "nopass", "~*", "+@all", "-set"]), "OK");
+      const other = createConnection({ path });
+      await once(other, "connect");
+      try {
+        const asNoSet = client(other);
+        assert.equal(await asNoSet(["AUTH", "noset", "any"]), "OK");
+        const refused = await asNoSet(["EVAL", C, 3, "c", "g", "r", "S", "S2"]);
+        assert.ok(refused !== null && typeof refused === "object" && "error" in refused, `a refused SET is an error (${JSON.stringify(refused)})`);
+      } finally {
+        other.end();
+      }
+      const after: unknown[] = [];
+      for (const command of CH_STATE) after.push(await send(command));
+      assert.deepEqual(after, chUntouched, "a SET refused leaves the generation, the connection and the key dropped as they were");
     } finally {
       socket.end();
     }

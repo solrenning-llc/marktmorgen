@@ -1811,7 +1811,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
         title: "What it does not do",
         items: [
           "PDFs and EPUBs up to 50 MB. A bigger one, or one locked with a password, is handed over as you uploaded it, and a damaged one can be too.",
-          "An EPUB with a digital signature or encryption (DRM) is handed over as you uploaded it, since the line would break it. Your studio tells you.",
+          "An EPUB with a digital signature is handed over as you uploaded it, since the line would break it; one with digital rights management (DRM) or one that cannot be read can be too.",
           "PDFs and EPUBs only. Images, ZIP files and everything else are handed over as uploaded.",
           "A product sold as a link is not stamped: the file is wherever you keep it.",
           "A copy from a free download page is handed over as you uploaded it. With stamping on, a file from the buyer's purchases gets the line wherever it can go in, even when the order cost nothing or you gave them the product.",

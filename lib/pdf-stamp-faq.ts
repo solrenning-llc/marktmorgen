@@ -29,7 +29,7 @@ export function stampBeginnerQuestions(onSale = PLANS_ON_SALE, trialDays = TRIAL
     },
     {
       q: "How do I switch on PDF stamping?",
-      a: `In your studio, on a product that hands over a PDF or an EPUB, itself or in a price option, check “${STAMP_WORDS.box}”, or “${STAMP_WORDS.epubBox}” on a product with only an EPUB. The box shows once the product has a PDF or an EPUB${waits ? ", and a file can be uploaded once a paid plan starts" : ""}. PDFs and EPUBs up to ${readableSize(MAX_STAMP_BYTES)} are stamped. A bigger file is handed over as you uploaded it, and so can be a file the line cannot go into without breaking it, such as a PDF locked with a password, an EPUB with a digital signature or under DRM, or a damaged file; your studio tells you when that happens. A free download is handed over as you uploaded it.`,
+      a: `In your studio, on a product that hands over a PDF or an EPUB, itself or in a price option, check “${STAMP_WORDS.box}”, or “${STAMP_WORDS.epubBox}” on a product with only an EPUB. The box shows once the product has a PDF or an EPUB${waits ? ", and a file can be uploaded once a paid plan starts" : ""}. PDFs and EPUBs up to ${readableSize(MAX_STAMP_BYTES)} are stamped. A bigger file is handed over as you uploaded it, and so can be a file the line cannot go into without breaking it, such as a PDF locked with a password, an EPUB with a digital signature or under digital rights management (DRM), or a file that is damaged or cannot be read; your studio may show a note about it. A free download is handed over as you uploaded it.`,
     },
     {
       q: "Can I try PDF stamping before paying?",

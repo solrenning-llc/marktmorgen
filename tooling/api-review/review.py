@@ -5076,8 +5076,8 @@ def fail_lines(f):
     read are kept, so a line of any length costs a few pieces of memory: a text FAIL_ANYWHERE finds is found across
     two pieces, and its word boundaries are read from the characters around it (found_in); FAIL_AT_START and
     PASS_LINE are read on the whole line as it comes (LineStart). The lines whole in a piece, which most are, are read
-    all at once by FAIL_LINE, so many short lines cost no Python work each. The last line counts also with no line
-    feed after it."""
+    all at once by FAIL_LINE, so a line that reports no failure costs no Python work; each one that does is counted,
+    and the first ones kept. The last line counts also with no line feed after it."""
     found, count = [], 0
     head, carry, hit, open_line, inside, start = b"", b"", False, False, False, LineStart()
     def shown(text):

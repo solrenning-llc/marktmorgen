@@ -27,10 +27,15 @@ import { costsPaused } from "@/lib/plan-standing";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is } from "./check";
+import { withinOneUtcDay } from "./one-utc-day";
 
 process.env.META_APP_ID = "123456789012345";
 process.env.META_APP_SECRET = "meta-app-secret-for-tests-0123456789";
 
+// The file names the UTC day once (today, the stores read on it, the mark's end) and readMetaDue reads the clock at
+// each call: the file's clock is kept inside one UTC day, so a real midnight mid-file does not make every store due
+// (#5869).
+const realClock = withinOneUtcDay();
 const today = new Date().toISOString().slice(0, 10);
 const M = 500;
 
@@ -226,6 +231,7 @@ redis.advance((pausedTtl + 1) * 1000);
 await readMetaDue(Date.now() + 60_000, counting);
 is("an hour on, it is looked up again", lookups, 2);
 
+realClock();
 done();
 }
 

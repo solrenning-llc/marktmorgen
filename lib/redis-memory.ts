@@ -105,6 +105,17 @@ function redisInteger(text: string | undefined): bigint | null {
 }
 
 /**
+ * The time of EXPIRE, PEXPIRE or EXPIREAT, read as Redis reads it: a plain whole number in signed 64 bits, refused before
+ * the key is looked at (issue #5930; before, Number() took "060", "", " 60", "60.0", "+60" and "1e3", and "" deleted
+ * the key).
+ */
+function expireTime(text: string | undefined): number {
+  const value = redisInteger(text);
+  if (value === null) throw new Error("ERR value is not an integer or out of range");
+  return Number(value);
+}
+
+/**
  * A HyperLogLog, kept as the set of what was added, so its count is exact. It is its own kind, not a Set: Redis keeps it
  * as a string, so TYPE says "string", every set and sorted-set command refuses it, PFADD and PFCOUNT refuse any other
  * kind, and the string reads see an opaque value that starts with "HYLL", as Redis's own bytes do (review of #5916, A1).
@@ -4444,7 +4455,7 @@ export class MemoryRedis {
       // one (a key with none counts as never expiring); expireAt applies them (before, they were ignored, which turned a
       // fixed window (EXPIRE … NX, lib/window-count.ts) into a sliding one in tests: C7 TTL hunt).
       case "EXPIRE":
-        return this.expireAt(key, this.clock() + Number(args[0]) * 1000, args.slice(1));
+        return this.expireAt(key, this.clock() + expireTime(args[0]) * 1000, args.slice(1));
       case "TTL": {
         if (!this.data.has(key)) return -2;
         const ends = this.until.get(key);
@@ -4452,9 +4463,9 @@ export class MemoryRedis {
         return Math.max(0, Math.ceil((ends - this.clock()) / 1000));
       }
       case "PEXPIRE":
-        return this.expireAt(key, this.clock() + Number(args[0]), args.slice(1));
+        return this.expireAt(key, this.clock() + expireTime(args[0]), args.slice(1));
       case "EXPIREAT":
-        return this.expireAt(key, Number(args[0]) * 1000, args.slice(1));
+        return this.expireAt(key, expireTime(args[0]) * 1000, args.slice(1));
       case "PEXPIRETIME": {
         // When the key ends, in ms since the epoch: -1 for none, -2 for a key that is not there (lib/backup-export.ts).
         if (!this.data.has(key)) return -2;

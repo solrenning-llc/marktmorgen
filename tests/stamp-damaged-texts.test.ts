@@ -55,5 +55,17 @@ for (const [name, found] of places) {
 part("None promises that a damaged file always goes out unstamped, or that the studio always says so");
 const all = places.flatMap(([, found]) => found).join(" ");
 is("no 'damaged … goes out / is handed over as uploaded' without 'can'", /damaged (file|one|PDF)[^.;]*\b(goes out|is handed over) as (you )?uploaded/.test(all), false);
-is("the help answer does not promise the studio's note", /a damaged one can be too; your studio tells you/.test(all), false);
+/**
+ * A sentence about a damaged file that promises the studio's note with no condition (review of #5881, A1 and N2): any
+ * tense of tell, warn, notify or let you know after "studio", unless a "when", "if", "once" or "whenever" follows it.
+ */
+const promisesNote = (text: string) =>
+  text.split(/(?<=\.)\s+/).some((sentence) => {
+    if (!/damaged/.test(sentence)) return false;
+    const after = sentence.match(/\bstudio\b(.*)$/i)?.[1];
+    return after !== undefined && /\b(tells?|told|telling|will tell|warns?|warned|will warn|notif(?:y|ies|ied)|will notify|lets? you know|will let you know)\b/i.test(after) && !/\b(when|if|once|whenever)\b/i.test(after);
+  });
+is("controls: an unconditional promise of the studio's note fails, in any tense", ["A bigger one is handed over as uploaded, and a damaged one can be too; your studio tells you.", "and a damaged one can be too; your studio will tell you.", "and a damaged one can be too, and the studio warns you.", "and a damaged one can be too; your studio lets you know."].map(promisesNote), [true, true, true, true]);
+is("controls: a note with its condition, or none at all, passes", ["and a damaged one can be too; your studio tells you when a note is available.", "and a damaged one can be too.", "Your studio tells you when a file is too big."].map(promisesNote), [false, false, false]);
+is("no place promises the studio's note for a damaged file without its condition", places.flatMap(([, found]) => found).filter(promisesNote), []);
 done();

@@ -283,11 +283,19 @@ async function main(): Promise<void> {
     const kind = redis.run(["TYPE", k]);
     return kind === "hash" ? redis.run(["HGETALL", k]) : kind === "string" ? redis.run(["GET", k]) : kind === "list" ? redis.run(["LRANGE", k, "0", "-1"]) : kind === "set" ? redis.run(["SMEMBERS", k]) : kind === "zset" ? redis.run(["ZRANGE", k, "0", "-1"]) : null;
   };
-  // The creator's own account records (the store by handle, by id and by owner) hold the creator's address by design;
-  // they are the creator's, not the buyer's, and were never read here while HGETALL wiped strings.
+  // Every key is read, the creator's own account records too (the store by handle, by id and by owner). Only the
+  // creator's own address is left out of those records, as it is there by design: anything else in them, a buyer's
+  // detail written there by mistake included, is still caught (review of #5907, N5).
   const own = /^nl:store:(?:handle|id|owner):/;
-  const kept = JSON.stringify(redis.keys().filter((k) => !own.test(k)).map(readAny));
-  is("nothing about the buyer is kept", /owner|example|cs_test_heard0000001"?\W*,\W*"?friend/.test(kept), false);
+  const buyerDetail = /owner|example|cs_test_heard0000001"?\W*,\W*"?friend/;
+  const seen = (keys: string[]) => JSON.stringify(keys.map((k) => (own.test(k) ? JSON.stringify(readAny(k)).split(OWNER).join("") : readAny(k))));
+  is("nothing about the buyer is kept", buyerDetail.test(seen(redis.keys())), false);
+  // A control: a buyer's detail written into one of the creator's own records is caught.
+  const ownKey = redis.keys().find((k) => k.startsWith("nl:store:handle:"))!;
+  const ownValue = redis.run(["GET", ownKey]);
+  redis.run(["SET", ownKey, "cs_test_heard0000001,friend"]);
+  is("control: a buyer's detail in the creator's own record is caught", buyerDetail.test(seen(redis.keys())), true);
+  redis.run(["SET", ownKey, String(ownValue)]);
 
   part("When sales stop");
   const pace = (n: number, everyDays: number, lastDaysAgo: number) => Array.from({ length: n }, (_, i) => NOW - (lastDaysAgo + i * everyDays) * DAY);

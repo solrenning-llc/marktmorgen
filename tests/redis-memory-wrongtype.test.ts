@@ -52,6 +52,32 @@ test("stand-in: a pipeline whose reads fail on keys of another kind leaves both 
   assert.deepEqual(store.run(["HGETALL", "stages"]), ["a", "1"]);
 });
 
+/** A plain set is a source ZUNIONSTORE and ZINTERSTORE take, each member scored 1; a hash is not (review of #5907, N4). */
+const SET_AS_SOURCE: string[][] = [["ZADD", "z", "2", "a", "3", "b"], ["SADD", "s", "a", "c"], ["HSET", "h", "f", "v"]];
+
+test("stand-in: a plain set is a source of ZUNIONSTORE and ZINTERSTORE, scored 1; a hash is refused", () => {
+  const store = new MemoryRedis();
+  for (const command of SET_AS_SOURCE) store.run(command);
+  assert.equal(store.run(["ZUNIONSTORE", "u", "2", "z", "s"]), 3);
+  assert.deepEqual(store.run(["ZRANGE", "u", "0", "-1", "WITHSCORES"]), ["c", "1", "a", "3", "b", "3"]);
+  assert.equal(store.run(["ZINTERSTORE", "i", "2", "z", "s"]), 1);
+  assert.deepEqual(store.run(["ZRANGE", "i", "0", "-1", "WITHSCORES"]), ["a", "3"]);
+  assert.throws(() => store.run(["ZUNIONSTORE", "x", "2", "z", "h"]), { message: /^WRONGTYPE/ });
+  assert.deepEqual(store.run(["HGETALL", "h"]), ["f", "v"]);
+});
+
+test("stand-in: a key whose time is up is gone before its kind is read, also when it is not the command's first key (review of #5907, N3)", () => {
+  const store = new MemoryRedis();
+  const at = Date.now();
+  store.now = () => at;
+  store.run(["PFADD", "hll", "a"]);
+  store.run(["SET", "gone", "1", "EX", "1"]);
+  store.run(["SET", "gone-list", "1", "EX", "1"]);
+  store.advance(2_000);
+  assert.equal(store.run(["PFCOUNT", "hll", "gone"]), 1);
+  assert.equal(store.run(["LPUSH", "gone-list", "a"]), 1);
+});
+
 /** Where the reply that starts at `at` ends, or null while it is not all there (as tests/redis-memory-incr.test.ts reads). */
 function replyEnd(buffer: Buffer, at: number): number | null {
   const line = buffer.indexOf("\r\n", at);
@@ -137,6 +163,19 @@ test("Redis 7 refuses every case the same way, keeps the key, and runs the whole
         assert.equal(await exchange([kind.read]), before, `the key made by ${kind.make[0]} is kept`);
       }
     }
+    // A plain set as a source: the same totals and scores; a hash refused.
+    await exchange([["DEL", "z", "s", "h", "u", "i", "x"]]);
+    for (const command of SET_AS_SOURCE) await exchange([command]);
+    assert.equal(await exchange([["ZUNIONSTORE", "u", "2", "z", "s"]]), ":3\r\n");
+    assert.equal(await exchange([["ZRANGE", "u", "0", "-1", "WITHSCORES"]]), "*6\r\n$1\r\nc\r\n$1\r\n1\r\n$1\r\na\r\n$1\r\n3\r\n$1\r\nb\r\n$1\r\n3\r\n");
+    assert.equal(await exchange([["ZINTERSTORE", "i", "2", "z", "s"]]), ":1\r\n");
+    assert.equal(await exchange([["ZUNIONSTORE", "x", "2", "z", "h"]]), `-${WRONGTYPE}\r\n`);
+    // A key whose time is up does not count against its kind.
+    await exchange([["DEL", "hll", "gone"]]);
+    await exchange([["PFADD", "hll", "a"]]);
+    await exchange([["SET", "gone", "1", "PX", "50"]]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(await exchange([["PFCOUNT", "hll", "gone"]]), ":1\r\n");
     await exchange([["DEL", "stages", "deal"]]);
     await exchange([["HSET", "stages", "a", "1"]]);
     await exchange([["SET", "deal", "important"]]);

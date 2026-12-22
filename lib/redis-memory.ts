@@ -144,6 +144,9 @@ export class MemoryRedis {
   // A key of another kind is refused, as Redis refuses it, and left as it is: before, the collection commands put a new
   // one in its place, which a pipeline that goes on after an error made visible (review of #5907, A1).
   private list(key: string): string[] {
+    // A key whose time is up is gone before its kind is read, as Redis drops it, also when it is not the command's
+    // first key (a PFCOUNT's second set, a script's list) (review of #5907, N3).
+    this.live(key);
     const held = this.data.get(key);
     if (Array.isArray(held) && (held.length === 0 || typeof held[0] === "string")) return held as string[];
     if (held !== undefined) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
@@ -154,6 +157,7 @@ export class MemoryRedis {
   }
 
   private hash(key: string): Map<string, string> {
+    this.live(key);
     const held = this.data.get(key);
     if (held instanceof Map) return held;
     if (held !== undefined) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
@@ -164,6 +168,7 @@ export class MemoryRedis {
   }
 
   private set(key: string): Set<string> {
+    this.live(key);
     const held = this.data.get(key);
     if (held instanceof Set) return held;
     if (held !== undefined) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
@@ -175,13 +180,18 @@ export class MemoryRedis {
 
   /** A sorted set read without making it: a missing key stays missing (EXISTS 0), as a read leaves it in Redis. */
   private zsetSeen(key: string): { score: number; member: string }[] {
+    this.live(key);
     const held = this.data.get(key);
     if (held === undefined) return [];
+    // A plain set is a source ZUNIONSTORE and ZINTERSTORE take, each member with score 1, as Redis does (review of
+    // #5907, N4); a key of any other kind is refused.
+    if (held instanceof Set) return [...held].map((member) => ({ score: 1, member }));
     if (Array.isArray(held) && (held.length === 0 || typeof held[0] === "object")) return held as { score: number; member: string }[];
     throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
   }
 
   private zset(key: string): { score: number; member: string }[] {
+    this.live(key);
     const held = this.data.get(key);
     if (Array.isArray(held) && (held.length === 0 || typeof held[0] === "object")) {
       return held as { score: number; member: string }[];

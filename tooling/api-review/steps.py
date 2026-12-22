@@ -16,21 +16,34 @@ what these facts do not say: that each finding has its situation, written by its
 the proof of RED (RA (e)); and what RA (f), DC and FQ (1) ask of some PRs (a workflow, what decides which tests the CI
 runs, the cost PRs' four jobs).
 """
+import re
 
 REVIEWERS = ("openai/gpt-6.1-terra", "google/gemini-4-neon")   # the two RA (e) and (f) count, with tests
 ROUNDS = 2                                                      # DC (i)
 NAMES = ("complete review", "first conference", "second conference")   # what a run of each round is
 RUN_KEYS = {"who", "round", "head", "reviewed", "tests", "ran", "counts", "verdict", "refused", "found"}
+COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+def a_commit(x): return type(x) is str and COMMIT.fullmatch(x) is not None
 
 
 def well_made(r):
     """Whether r is a run as next_step takes it, with nothing in it that contradicts the rest."""
-    return (type(r) is dict and set(r) == RUN_KEYS
+    return (type(r) is dict and set(r) == RUN_KEYS and type(r["who"]) is str and a_commit(r["head"])
+            and (r["reviewed"] is None or a_commit(r["reviewed"])) and r["verdict"] in ("READY", "CHANGES", "CONFERIR", None)
             and type(r["round"]) is int and 0 <= r["round"] <= ROUNDS and (r["round"] == 0) == (r["reviewed"] is None)
             and all(type(r[k]) is bool for k in ("tests", "ran", "refused", "found")) and (r["tests"] or not r["ran"])
             and (r["counts"] is None or type(r["counts"]) is bool)
             and (not r["counts"] or not r["refused"] and r["verdict"] in ("READY", "CHANGES"))
             and (r["found"] or not r["counts"] or r["verdict"] == "READY"))
+
+
+def answer_made(a):
+    """Whether a is an answer as next_step takes it: two commits, and whether any file is different between them, which two
+    different commits may not have either (an empty commit, a change taken back)."""
+    return (type(a) is dict and set(a) == {"reviewed", "head", "changed"} and type(a["changed"]) is bool
+            and a_commit(a["reviewed"]) and a_commit(a["head"]) and not (a["changed"] and a["reviewed"] == a["head"]))
 
 
 def leaves(r):
@@ -47,14 +60,17 @@ def next_step(pr, runs, answers):
     reviewed (None in a complete review), whether it could run tests, whether it ran any, whether it counts (RA (c);
     None when a person has to say), its verdict, whether the provider refused it, and whether its text has a finding, one
     that already was in the base included.
-    answers: each answer of the author (DC (h)), in order: the head it answers (reviewed) and the head it leaves (head).
+    answers: each answer of the author (DC (h)), in order: the head it answers (reviewed), the head it leaves (head), and
+    whether any file is different between the two (changed).
 
     what is "run", with the runs to make now, each {who, round, head, reviewed, tests, more}, where more asks for higher
-    limits than the run before; "wait", with what it waits for; "done", with the head, when no other run is owed; "ended", when the second round
-    did not end in READY, so the PR gets no other correction and its author does what DC (i) says; or "person", with why a
-    person decides."""
+    limits than the run before; "wait", with what it waits for; "done", with the head, when no other run is owed;
+    "ended", when the second round did not end in READY, so the PR gets no other correction and its author does what DC (i)
+    says; or "person", with why a person decides."""
     for r in runs:
         if not well_made(r): raise ValueError(f"a run of another shape: {r}")
+    for a in answers:
+        if not answer_made(a): raise ValueError(f"an answer of another shape: {a}")
     if not pr["open"] or pr["draft"] or pr["base"] != "main":
         return "wait", "an open PR to main that is not a draft"
     strange = sorted({r["who"] for r in runs} - set(REVIEWERS))
@@ -72,14 +88,14 @@ def next_step(pr, runs, answers):
         if a["reviewed"] != at: return "person", f"answer {n} is to the head {a['reviewed']}, and the reviews are of {at}"
         stages.append((a["head"], at)); at = a["head"]
 
-    # Every run is of one of them, and one that counts is never made again. Only a complete review that does not count
+    # Every run is of one of them, and one that counts is never made again, whatever the other one is. Only a complete review that does not count
     # may be of a head since left: it is asked for at the new one (RA (c)).
     astray = [r for r in runs if (r["counts"] or r["round"])
               and (r["head"], r["reviewed"]) not in stages[r["round"]:r["round"] + 1]]
     if astray: return "person", f"not of the PR's reviews and answers: {named(astray)}"
     made = lambda w, n: [r for r in runs if (r["who"], r["round"]) == (w, n)]
     before = lambda i: [r for r in runs[:i] if (r["who"], r["round"]) == (runs[i]["who"], runs[i]["round"])]
-    twice = [r for i, r in enumerate(runs) if r["counts"] and any(e["counts"] for e in before(i))]
+    twice = [r for i, r in enumerate(runs) if any(e["counts"] for e in before(i))]
     if twice: return "person", f"made again though it counted: {named(twice)}"
     bare = [r for i, r in enumerate(runs) if r["counts"] and not r["tests"]
             and not any(e["refused"] and e["tests"] for e in before(i))]
@@ -89,7 +105,7 @@ def next_step(pr, runs, answers):
     for n, (head, reviewed) in enumerate(stages):
         last, name = n == len(stages) - 1, NAMES[n]
         done = {w: next((r for r in made(w, n) if r["counts"]), None) for w in REVIEWERS}
-        if head == reviewed:
+        if n and not answers[n - 1]["changed"]:
             return "person", f"answer {n} changed no file, so who owes its conference is read in the reviews (DC (e))"
         due = [w for w in REVIEWERS if done[w] is None]
         if due:

@@ -243,12 +243,12 @@ except SystemExit as e:
     os.truncate(run[1], 0)   # e still holds the call that was refused
     with P.Journal(run[1], {"run": "x"}): check("a journal that is refused is let go at once", read(run[1]), '{"run": "x"}\n')
 
-order, real = [], os.fsync
+order, real, real_all = [], os.fsync, os.sync
 def fsync(n): order.append("disk"); real(n)
 g, run = GitHub(lambda n, m, path: order.append(m)), files(RUN)
-os.fsync = fsync
+os.fsync, os.sync = fsync, lambda: order.append("disk")
 try: go(g, run)
-finally: os.fsync = real
+finally: os.fsync, os.sync = real, real_all
 check("each line of the journal is on the disk before the next step: the run's, with the file's name, then one before and"
       " one after each post", order, ["disk", "disk", "GET", "GET", "disk", "POST", "disk", "disk", "POST", "disk", "disk", "POST", "disk", "GET"])
 slept = []

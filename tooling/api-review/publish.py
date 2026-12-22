@@ -100,7 +100,7 @@ class Journal:
     whose number is looked for again."""
 
     def __init__(self, path, run):
-        self.file = open(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "r+b")
+        self.file = open(path, "a+b")   # made when there is none, never emptied; what is written goes to its end
         try: self.read(path, run)
         except BaseException: self.file.close(); raise
 
@@ -111,12 +111,13 @@ class Journal:
         """Holds the file, reads what was posted, and writes the first line of a journal that has none."""
         try: fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError: raise SystemExit(f"{path}: another process is publishing this run") from None
-        data = self.file.read()
+        self.file.seek(0); data = self.file.read()
         self.ids, self.after = [], None
         whole = data[:data.rfind(b"\n") + 1]
         if not whole:
             need(self.line(run).startswith(data), f"{path} is not a journal")   # empty, or its first line was cut
-            self.file.truncate(0); self.file.seek(0); self.write(run); self.name_on_disk(path); return
+            self.file.truncate(0); self.write(run)
+            os.sync(); return   # the name of a new journal goes to the disk too, so a machine that stops never loses the file
         try: lines = [json.loads(line) for line in whole.splitlines()]
         except ValueError: raise SystemExit(f"{path} is not a journal") from None
         need(lines[0] == run, f"{path} is the journal of another run")
@@ -129,19 +130,12 @@ class Journal:
                     and type(line["id"]) is int:
                 self.ids.append(line["id"]); self.after = None
             else: raise SystemExit(f"{path} is not a journal")
-        self.file.truncate(len(whole)); self.file.seek(len(whole))   # only now, when it is known to be this run's
+        self.file.truncate(len(whole))   # only now, when it is known to be this run's
 
     @staticmethod
     def line(value): return json.dumps(value).encode() + b"\n"
 
     def write(self, value): self.file.write(self.line(value)); self.file.flush(); os.fsync(self.file.fileno())
-
-    @staticmethod
-    def name_on_disk(path):
-        """Puts the name of a new journal on the disk too, so a machine that stops does not lose the whole file."""
-        folder = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        try: os.fsync(folder)
-        finally: os.close(folder)
 
     def posting(self, after): self.write({"post": len(self.ids), "after": after}); self.after = after
 

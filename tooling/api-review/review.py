@@ -4929,12 +4929,17 @@ OUTPUT_END_CHARS = 20_000         # the characters of the end of an output the m
 FAIL_LINES_MOST, FAIL_LINE_CHARS = 100, 300   # the failure lines shown, and the characters shown of each
 # A line reports a failure when it has, anywhere, FAIL or failing as a word, AssertionError (node's assert) or the head
 # of a Python traceback, or when it starts with "not ok" and a number (TAP) or, after blanks, with a word ending in
-# Error; a passing line of tests/check.ts ("  ok    <name>") does not, even when its name says "failing".
-FAIL_ANYWHERE = re.compile(rb"\bFAIL\b|AssertionError|Traceback \(most recent call last\)|\bfailing\b")
-FAIL_AT_START = re.compile(rb"not ok \d|\s*\w*Error\b")
-PASS_LINE = re.compile(rb"\s*ok\s")
+# Error; a passing line of tests/check.ts ("  ok    <name>") or of TAP ("ok" and a number) does not, even when its name
+# says "failing". The patterns read text, so a word is a word in any language: a letter that is not ASCII is a letter
+# (#5914 A4 of GPT-6.1 Terra).
+FAIL_ANYWHERE = re.compile(r"(?<!\w)FAIL(?!\w)|AssertionError|Traceback \(most recent call last\)|(?<!\w)failing(?!\w)")
+FAIL_AT_START = re.compile(r"not ok \d|\s*\w*Error(?!\w)")
+PASS_LINE = re.compile(r"  ok    |\s*ok \d+(?!\S)")   # only the two formats, never any line that starts with ok (#5914 A3)
 OUTPUT_PIECE = 1 << 20   # an output is read this many bytes at a time, and a line's start is read from this many
 OUTPUT_OVERLAP = 64      # bytes kept of the piece before, more than the longest text FAIL_ANYWHERE finds and one
+
+
+ESCAPED_BYTES = {c: "\ufffd" for c in range(0xDC80, 0xDD00)}   # what surrogateescape reads a byte that is not UTF-8 as
 
 
 def output_end(f, chars=OUTPUT_END_CHARS):
@@ -4942,8 +4947,8 @@ def output_end(f, chars=OUTPUT_END_CHARS):
     most, read from its last 4 * chars bytes at most (a character is 4 bytes at most), so a long output costs no more
     to read than a short one. A character cut at the start of what is read is left out whole: its bytes are read as
     one character each, and what is read then holds more than chars characters, so they are never among the last ones.
-    A byte that is not UTF-8 is shown as U+FFFD. When the output does not fit, a first line says how many of its bytes
-    are not shown."""
+    A byte that is not UTF-8 is one character, shown as U+FFFD, so the characters shown are the ones counted. When the
+    output does not fit, a first line says how many of its bytes are not shown."""
     size = f.seek(0, 2)
     start = max(0, size - 4 * chars)
     f.seek(start)
@@ -4952,8 +4957,32 @@ def output_end(f, chars=OUTPUT_END_CHARS):
     if len(text) > chars:
         start += len(text[:-chars].encode("utf-8", "surrogateescape"))
         text = text[-chars:]
-    shown = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    # each byte that is not UTF-8 is one character, as it was counted, so what is shown is never fewer characters than
+    # what was kept (#5914 A5)
+    shown = text.translate(ESCAPED_BYTES)
     return (f"[the first {start} bytes of this output are not shown]\n" if start else "") + shown
+
+
+def complete_utf8(data):
+    """data without an incomplete UTF-8 character at its end: the bytes of a character a piece's end cut are left for
+    the piece after it."""
+    for back in range(1, min(4, len(data)) + 1):
+        lead = data[-back]
+        if lead < 0x80: return data
+        if lead >= 0xC0:
+            return data[:-back] if (2 if lead < 0xE0 else 3 if lead < 0xF0 else 4) > back else data
+    return data
+
+
+def found_in(window, inside, more):
+    """Whether window, bytes of one line, holds a text FAIL_ANYWHERE finds, each word boundary read from a character
+    that is really there (#5914 A1 and A2): when inside, the window starts inside the line, after bytes that are no
+    longer kept, so a text at its first character, whose neighbour before is gone, is not taken (it lay, with its
+    neighbour, in the window before); when more, the line goes on after the window, so a text at its end, whose
+    neighbour after is not read yet, is not taken (it is in the next window whole, with its neighbour), and the bytes
+    of a character the end cut are left for that window."""
+    text = (complete_utf8(window) if more else window).decode("utf-8", "surrogateescape")
+    return any(not (more and m.end() == len(text)) for m in FAIL_ANYWHERE.finditer(text, 1 if inside else 0))
 
 
 def fail_lines(f):
@@ -4962,14 +4991,18 @@ def fail_lines(f):
     characters (a byte that is not UTF-8 shown as U+FFFD), and how many there are in all. The output is read
     OUTPUT_PIECE bytes at a time, and of each line only its start (OUTPUT_PIECE bytes) and the last OUTPUT_OVERLAP
     bytes read are kept, so a line of any length costs a few pieces of memory: a text FAIL_ANYWHERE finds is found
-    across two pieces, and its word boundaries are read from the bytes around it. A line's start, read for
-    FAIL_AT_START and PASS_LINE, is its first OUTPUT_PIECE bytes. The last line counts also with no line feed after
-    it."""
+    across two pieces, and its word boundaries are read from the characters around it (found_in). A line's start, read
+    for FAIL_AT_START and PASS_LINE, is its first OUTPUT_PIECE bytes and the 4 after them, so the character after the
+    first OUTPUT_PIECE bytes is read whole; a match there that reaches the end of a start the line goes on after is not
+    taken, since the character after it is not read. The last line counts also with no line
+    feed after it."""
     found, count = [], 0
-    head, carry, hit, open_line = b"", b"", False, False
+    head, carry, hit, open_line, inside, cut = b"", b"", False, False, False, False
     def finish():
         nonlocal count
-        if (hit or FAIL_AT_START.match(head)) and not PASS_LINE.match(head):
+        text = (complete_utf8(head) if cut else head).decode("utf-8", "surrogateescape")
+        start = FAIL_AT_START.match(text)
+        if (hit or (start and not (cut and start.end() == len(text)))) and not PASS_LINE.match(text):
             count += 1
             if len(found) < FAIL_LINES_MOST:
                 found.append(head[:4 * FAIL_LINE_CHARS].decode("utf-8", "replace")[:FAIL_LINE_CHARS])
@@ -4979,15 +5012,25 @@ def fail_lines(f):
         while at < len(chunk):
             feed = chunk.find(b"\n", at)
             piece = chunk[at:len(chunk) if feed < 0 else feed]
-            if len(head) < OUTPUT_PIECE: head += piece[:OUTPUT_PIECE - len(head)]
-            # a match that starts at the window's first byte, after a carry, lay whole in the window before
+            # a line's start is its first OUTPUT_PIECE bytes and the character after them whole (4 bytes at most), so
+            # a word that ends at the start's end is read with the character after it (#5914 A1 and A4)
+            cut = cut or len(head) + len(piece) > OUTPUT_PIECE + 4   # the line is longer than its start kept
+            if len(head) < OUTPUT_PIECE + 4: head += piece[:OUTPUT_PIECE + 4 - len(head)]
             window = carry + piece
-            hit = hit or bool(FAIL_ANYWHERE.search(window, 1 if carry else 0))
+            hit = hit or found_in(window, inside, feed < 0)
             carry, open_line = window[-OUTPUT_OVERLAP:], True
+            if len(window) > OUTPUT_OVERLAP:
+                inside = True
+                # the kept bytes start at a character's start: the bytes of one the cut split are left out
+                for _ in range(3):
+                    if carry and 0x80 <= carry[0] < 0xC0: carry = carry[1:]
             if feed < 0: break
             finish()
-            head, carry, hit, open_line, at = b"", b"", False, False, feed + 1
-    if open_line: finish()
+            head, carry, hit, open_line, inside, cut, at = b"", b"", False, False, False, False, feed + 1
+    if open_line:
+        # the output ends the last line: a text at the end of what is kept of it has nothing after it
+        hit = hit or found_in(carry, inside, False)
+        finish()
     return found, count
 
 

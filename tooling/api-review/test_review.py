@@ -11416,13 +11416,13 @@ check("the end of a test's output is its last characters, read from at most 4 by
 def fails_of(data): return review.fail_lines(io.BytesIO(data))
 check("the lines of a test's output that report a failure are FAIL or failing as a word, AssertionError and a Python"
       " traceback's head anywhere, and \"not ok\" and a number, or a word ending in Error after blanks, at the start; a"
-      " passing line of tests/check.ts is not one, even when its name says failing; the last line counts with no line"
-      " feed after it (RA (e))",
+      " passing line of tests/check.ts is not one, even when its name says failing, while one that only starts with ok"
+      " is (#5914 A3); the last line counts with no line feed after it (RA (e))",
       fails_of(b"ok\n  ok    a check whose name says failing\nFAIL a\nnot ok 3 b\n   TypeError: c\nxFAILED d\n"
                b"AssertionError [ERR]: e\nTraceback (most recent call last):\n3 failing\nnot ok x\nan Error here\n"
                b"ok\tFAIL\nlast FAIL"),
       (["FAIL a", "not ok 3 b", "   TypeError: c", "AssertionError [ERR]: e", "Traceback (most recent call last):",
-        "3 failing", "last FAIL"], 7))
+        "3 failing", "ok\tFAIL", "last FAIL"], 8))
 PIECE = review.OUTPUT_PIECE
 check("the failure lines are read from the whole output, a piece at a time: a FAIL across two pieces of a long line is"
       " found, and one whose letter before it lay in the piece before is not taken as a word; the first 100 are shown,"
@@ -11435,6 +11435,50 @@ check("the failure lines are read from the whole output, a piece at a time: a FA
        (lambda r: (len(r[0][0]), r[0][0][:6]) if r[0] else r)(fails_of(b"FAIL " + b"z" * 5000)),
        fails_of(b"FAIL \xff\n")],
       [(["x" * 300], 1), 0, 1, (100, 250, "FAIL 0", "FAIL 99"), (300, "FAIL z"), (["FAIL \ufffd"], 1)])
+class Short(io.BytesIO):
+    """An output read at most 3 bytes at a time, as a pipe may give it."""
+    def read(self, n=-1): return super().read(3 if n is None or n < 0 else min(n, 3))
+check("a word that a piece's end cuts is read whole: FAILED, FAILURE, FAIL_OK and failings cut after FAIL or failing"
+      " are not taken for the words (#5914 A1 of GPT-6.1 Terra and Gemini 4 Neon), and FAIL, failing and a traceback's"
+      " head at the start of a line that a piece's end cuts are found (#5914 A2 of Gemini 4 Neon), also when the output"
+      " is read 3 bytes at a time",
+      [fails_of(b"a" * (PIECE - 5) + b" FAILED\n")[1], fails_of(b"\n" * (PIECE - 5) + b" FAILURE\n")[1],
+       fails_of(b"a" * (PIECE - 5) + b" FAIL_OK\n")[1], fails_of(b"a" * (PIECE - 8) + b" failings\n")[1],
+       fails_of(b"\n" * (PIECE - 2) + b"FAIL a\n")[1], fails_of(b"\n" * (PIECE - 1) + b"FAIL a\n")[1],
+       fails_of(b"\n" * (PIECE - 3) + b"FAIL a\n")[1], fails_of(b"\n" * (PIECE - 4) + b"failing test\n")[1],
+       fails_of(b"\n" * (PIECE - 10) + b"Traceback (most recent call last):\n")[1],
+       review.fail_lines(Short(b"FAIL a\nfailing x\nFAILED y\nok AssertionError: z\nx failings\n  ok    failing\n"))],
+      [0, 0, 0, 0, 1, 1, 1, 1, 1, (["FAIL a", "failing x", "ok AssertionError: z"], 3)])
+check("only the passing lines of tests/check.ts (\"  ok    <name>\") and of TAP (ok and a number) are not failures: a"
+      " line that only starts with ok is one when it reports a failure (#5914 A3 of GPT-6.1 Terra)",
+      fails_of(b"ok AssertionError: incorrect\nok 3 - a failing name\n  ok    a check named failing\nok FAIL\n"
+               b"ok 12\n ok 4 failing\nok 1x failing\n"),
+      (["ok AssertionError: incorrect", "ok FAIL", "ok 1x failing"], 3))
+check("a word is a word in any language: a letter that is not ASCII is a letter, also where a piece's end cuts it or"
+      " the bytes kept of a line start inside it, and other characters are not (#5914 A4 of GPT-6.1 Terra)",
+      [fails_of("ConexãoError: conexão falhou\npréFAIL x\nFAIL—x\nfailingé\nüfailing\n".encode()),
+       fails_of(b"a" * (PIECE - 1) + "éFAIL\n".encode())[1], fails_of(b" " * (PIECE - 1) + "—FAIL\n".encode())[1],
+       fails_of(b"x" * (PIECE - 65) + "é".encode() + b"FAIL " + b"z" * 58 + b"more\n")[1],
+       fails_of(b"x" * (PIECE - 66) + "—".encode() + b"FAIL " + b"z" * 58 + b"more\n")[1],
+       fails_of("Ünicode".encode() * 3 + b"Error: x\n")[1],
+       fails_of(b" " * (PIECE - 5) + "FAILé\n".encode())[1], fails_of(b" " * (PIECE - 8) + "failingü\n".encode())[1],
+       fails_of(b" " * (PIECE - 5) + "FAIL—\n".encode())[1]],
+      [(["ConexãoError: conexão falhou", "FAIL—x"], 2), 0, 1, 0, 1, 1, 0, 0, 1])
+check("a word ending in Error at the start of a line longer than its start kept is taken only when the character after"
+      " it was read: one that goes on past the start, or whose next character the start's end cuts, is not (#5914 A1"
+      " and A4, at a line's start)",
+      [fails_of(b"x" * (PIECE - 5) + b"ErrorFoo bar\n")[1], fails_of(b"x" * (PIECE - 6) + "Erroré bar\n".encode())[1],
+       fails_of(b"x" * (PIECE - 6) + b"Error: bar\n")[1], fails_of(b"x" * (PIECE - 7) + "Error— bar\n".encode())[1],
+       fails_of(b"x" * (PIECE - 1) + b"ErrorFoo\n")[1], fails_of(b"x" * (PIECE - 1) + b"Error\n")[1]],
+      [0, 0, 1, 1, 0, 1])
+check("the end of an output counts each byte that is not UTF-8 as one character and shows it as one U+FFFD, so it"
+      " never shows fewer characters than it kept (#5914 A5 of GPT-6.1 Terra and Gemini 4 Neon)",
+      [(lambda r: (r.split("\n", 1)[0], len(r.split("\n", 1)[1])))(end_of(b"\xe2\x82A" * 20, 10)[0]),
+       end_of(b"x" * 10 + b"\xe2\x82", 2)[0], end_of(b"FAIL: boom\n" + b"\xf0\x9f\x98" * 10, 25)[0],
+       end_of(b"ab\xe2\x82", 10)[0]],
+      [("[the first 50 bytes of this output are not shown]", 10),
+       "[the first 10 bytes of this output are not shown]\n\ufffd\ufffd",
+       "[the first 16 bytes of this output are not shown]\n" + "\ufffd" * 25, "ab\ufffd\ufffd"])
 LONG_LINE = Reads(b"q" * (24 * PIECE) + b" FAIL")
 tracemalloc.start()
 long_fails = review.fail_lines(LONG_LINE)

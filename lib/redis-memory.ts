@@ -117,12 +117,54 @@ function expireTime(text: string | undefined): number {
 }
 
 /**
- * An argument as a script hands it on after tonumber(): the number Lua reads ("060" is 60, " 60 " is 60, "60.5" is 60.5),
- * written back as text the way Redis writes a Lua number it is given ("60", "60.5"). A mirror whose Lua converts an
- * argument before passing it to a command uses this, so the command sees what Redis's would (review of #5933, A2).
- * Only for arguments the script has already checked are numbers.
+ * A number as Redis's Lua 5.1 holds it after tonumber(), and the text Redis writes for it when a script passes it to a
+ * command (review of #5933, A2 and its conference). Held to Redis 7 in tests/redis-memory-expire-time.test.ts.
  */
-const luaNumber = (raw: string): string => String(Number(raw));
+type LuaNumber = { value: number; text: string };
+
+/** A double written as C's "%.17g" writes it, the format Redis 7 gives a Lua number passed to a command. */
+function luaNumberText(value: number): string {
+  // C writes a NaN's sign ("-nan"); no command these mirrors call takes either, so the sign is not kept here.
+  if (Number.isNaN(value)) return "nan";
+  if (value === Infinity) return "inf";
+  if (value === -Infinity) return "-inf";
+  if (Object.is(value, -0)) return "-0";
+  const [mantissa, power] = value.toExponential(16).split("e");
+  const exponent = Number(power);
+  if (exponent < -4 || exponent >= 17) {
+    const digits = mantissa.includes(".") ? mantissa.replace(/0+$/, "").replace(/\.$/, "") : mantissa;
+    return `${digits}e${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
+  }
+  const fixed = value.toFixed(16 - exponent);
+  return fixed.includes(".") ? fixed.replace(/0+$/, "").replace(/\.$/, "") : fixed;
+}
+
+/**
+ * What tonumber() gives for a string in Redis's Lua 5.1: C's strtod (C locale) on the text up to its first NUL, after
+ * leading white space: a sign, then inf or infinity, nan or nan(...), a hexadecimal number with an optional binary
+ * exponent, or a decimal one; only white space may follow, and a decimal stopped at an "x" is nil (Lua's strtoul reads no
+ * further there). Anything else is nil (null here): "", "   ", "0b111100", "0o74", "1_0", "--5". Before, Number() read it,
+ * so "", "   ", "0b111100" and "0o74" became numbers, and "0x1p+6" did not (review of #5933, conference 1: N7, N1, N8).
+ */
+function luaNumber(raw: string): LuaNumber | null {
+  const text = raw.split("\u0000")[0];
+  const found = /^[ \t\n\v\f\r]*([+-]?)(?:(inf(?:inity)?)|(nan(?:\([0-9A-Za-z_]*\))?)|0[xX]([0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)(?:[pP]([+-]?\d+))?|(\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/i.exec(text);
+  if (!found) return null;
+  const rest = text.slice(found[0].length);
+  if (/^[xX]/.test(rest) || !/^[ \t\n\v\f\r]*$/.test(rest)) return null;
+  const [, sign, inf, nan, hex, binaryPower] = found;
+  const negative = sign === "-";
+  if (nan) return { value: NaN, text: "nan" };
+  let value: number;
+  if (inf) value = Infinity;
+  else if (hex !== undefined) {
+    const [whole, fraction = ""] = hex.split(".");
+    const digits = `${whole}${fraction}` || "0";
+    value = Number(BigInt(`0x${digits}`)) * 2 ** (Number(binaryPower ?? "0") - 4 * fraction.length);
+  } else value = Number(found[0].trim().replace(/^[+-]/, ""));
+  value = negative ? -value : value;
+  return { value, text: luaNumberText(value) };
+}
 
 /**
  * A HyperLogLog, kept as the set of what was added, so its count is exact. It is its own kind, not a Set: Redis keeps it
@@ -274,6 +316,16 @@ export class MemoryRedis {
     return (held instanceof Map || held instanceof Set) ? held.size === 0 : Array.isArray(held) && held.length === 0;
   }
 
+  /** A command a script mirror runs: as Redis words it inside a script, an arity error is its own sentence. */
+  private scriptStep(command: (string | number)[]): unknown {
+    try {
+      return this.run(command);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("ERR wrong number of arguments for ")) throw new Error("ERR Wrong number of args calling Redis command from script");
+      throw error;
+    }
+  }
+
   /**
    * EXPIRE, PEXPIRE and EXPIREAT as Redis 7 answers them (redis.io/docs/latest/commands/expire): NX sets an expiry only
    * on a key that has none, XX only on one that has one, GT only when the new one is later (no expiry counts as never,
@@ -286,7 +338,8 @@ export class MemoryRedis {
   private expireAt(key: string, time: string | undefined, ends: (value: number) => number, options: string[]): number {
     const flags = options.map((o) => o.toUpperCase());
     if (flags.some((f) => !["NX", "XX", "GT", "LT"].includes(f))) throw new Error("ERR Unsupported option " + options.join(" "));
-    if (flags.includes("NX") && flags.length > 1) throw new Error("ERR NX and XX, GT or LT options at the same time are not compatible");
+    // An option given twice is taken, as Redis takes it (review of #5933, conference 1, N2): only NX with another refuses.
+    if (flags.includes("NX") && flags.some((f) => f !== "NX")) throw new Error("ERR NX and XX, GT or LT options at the same time are not compatible");
     if (flags.includes("GT") && flags.includes("LT")) throw new Error("ERR GT and LT options at the same time are not compatible");
     const at = ends(expireTime(time));
     if (!this.data.has(key)) return 0;
@@ -899,11 +952,14 @@ export class MemoryRedis {
         // lib/flows.ts WRITE_FLOWS_IF: the workflows written only over the text they were read from, sent as its SHA-1.
         // lib/checkout-sweep.ts KEEP_AFFILIATE_SETTLED: the sessions marked, the day trimmed and the expiry set, in one step.
         if (key.startsWith("-- marktmorgen:sweep-affiliate-settled:v1\n") && args[0] === "1" && args.length >= 4) {
-          // EXPIRE gets the number tonumber() read, as the Lua passes it, not the argument as sent (review of #5933, A2).
-          const [, mark, at, keep, ...ids] = args;
-          for (const id of ids) this.run(["ZADD", mark, at, id]);
-          this.run(["ZREMRANGEBYSCORE", mark, "-inf", String(Number(at) - Number(keep) - 1)]);
-          this.run(["EXPIRE", mark, luaNumber(keep)]);
+          // Step by step as the Lua runs, with the numbers tonumber() read, written as Redis writes them (review of #5933,
+          // A2 and its conference): a time Lua reads as nil leaves no score in ZADD, and fails the arithmetic after it.
+          const [, mark, rawAt, rawKeep, ...ids] = args;
+          const at = luaNumber(rawAt), keep = luaNumber(rawKeep);
+          this.scriptStep(["ZADD", mark, ...ids.flatMap((id) => (at ? [at.text, id] : [id]))]);
+          if (!at || !keep) throw new Error(`ERR user_script:10: attempt to perform arithmetic on local '${at ? "keep" : "at"}' (a nil value)`);
+          this.scriptStep(["ZREMRANGEBYSCORE", mark, "-inf", luaNumberText(at.value - keep.value - 1)]);
+          this.scriptStep(["EXPIRE", mark, keep.text]);
           return ids.length;
         }
         if (key.startsWith("-- marktmorgen:flows-write-if:v2\n") && args[0] === "1" && args.length === 5) {
@@ -2531,19 +2587,19 @@ export class MemoryRedis {
         // lib/orders.ts COUNT_ORDER: an order's mark and its count written in one step, nothing written unless the
         // count reads as a whole number (a hash or other type there is an error before any write, as GET's in Redis).
         if (key.startsWith("-- marktmorgen:orders-count:v1\n") && args[0] === "2" && args.length === 6) {
+          // The numbers tonumber() reads (nil where Lua gives nil; NaN passes "< 1", as in Lua), passed on as Redis writes
+          // them (review of #5933, A2 and its conference).
           const [, mark, count, rawMark, rawKeep, rawN] = args;
-          const num = (raw: string) => raw.trim() === "" || !Number.isFinite(Number(raw)) ? null : Number(raw);
-          const seconds = num(rawMark), keep = num(rawKeep), n = num(rawN);
-          if (seconds === null || seconds < 1 || keep === null || keep < 1 || (n !== 0 && n !== 1)) return -1;
-          if (n === 1) {
+          const seconds = luaNumber(rawMark), keep = luaNumber(rawKeep), n = luaNumber(rawN);
+          if (!seconds || seconds.value < 1 || !keep || keep.value < 1 || (n?.value !== 0 && n?.value !== 1)) return -1;
+          if (n.value === 1) {
             const have = this.run(["GET", count]);
             if (have !== null && (String(have).length > 15 || (have !== "0" && !/^[1-9]\d*$/.test(String(have))))) return -1;
           }
-          // EXPIRE gets the number tonumber() read, as the Lua passes it, not the argument as sent (review of #5933, A2).
-          if (this.run(["SET", mark, "1", "NX", "EX", rawMark]) === null) return 0;
-          if (n === 0) return 0;
-          const made = this.run(["INCR", count]);
-          this.run(["EXPIRE", count, luaNumber(rawKeep)]);
+          if (this.scriptStep(["SET", mark, "1", "NX", "EX", seconds.text]) === null) return 0;
+          if (n.value === 0) return 0;
+          const made = this.scriptStep(["INCR", count]);
+          this.scriptStep(["EXPIRE", count, keep.text]);
           return made;
         }
         if (key.startsWith("-- marktmorgen:order-admission-settle:v2\n") && args[0] === "2" && args.length === 6) {

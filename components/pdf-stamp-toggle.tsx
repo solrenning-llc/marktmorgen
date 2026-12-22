@@ -111,7 +111,7 @@ export function PdfStampToggle({ product }: { product: Product }) {
           When a buyer downloads it, each page carries one small line along the bottom, like{" "}
           <span className="break-words font-mono text-xs text-ink">Sold to maya@example.com on Sep 26, 2026 · order …E54F2A · for personal use</span>
           . It makes a shared copy traceable to its buyer; it cannot stop anyone from sharing. PDFs up to{" "}
-          {readableSize(MAX_STAMP_BYTES)}; a bigger one, or one locked with a password, is handed over as you uploaded it.
+          {readableSize(MAX_STAMP_BYTES)}; a bigger one, or one locked with a password, is handed over as you uploaded it, and a damaged one can be too.
           {epubs.length > 0
             ? ` An EPUB on this product gets the same line hidden inside the book, where reading apps do not show it and a copy still carries it. EPUBs up to ${readableSize(MAX_STAMP_BYTES)}; one with a digital signature or encryption (DRM) is handed over as you uploaded it, since a mark would break it.`
             : null}

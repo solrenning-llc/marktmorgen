@@ -6,11 +6,14 @@ import { spawnSync } from "node:child_process";
 import { is } from "./check";
 
 /**
- * The checks no runner of the CI can make, by the words test_review.py says them with. This one makes control groups of
- * the system's own, which takes root; the checks before it there hold the same limits on groups that are not real.
+ * The checks no runner of the CI can make, by the words test_review.py says them with, since each takes root. The first
+ * makes control groups of the system's own; the checks before it there hold the same limits on groups that are not real.
+ * The second makes namespaces and changes its user; the checks before it there hold the order of what is done for it, and
+ * that no step starts when one of them fails, with nothing of it really done.
  */
 export const RUNNER_CANNOT = [
   "on the system's own control groups, a run that starts more processes than its limit is held to it, one past its memory is ended and said so, and none of their processes, nor their groups, is left",
+  "a step really isolated runs as its user with no group and no way back to root, sees one network interface, the loopback, which works, writes its own folder and an empty /dev/shm and nothing else, not even what is open to every user, finds nothing in /run, holds each file to its limit, has only the environment it is given, and is ended at its time",
 ];
 
 /**

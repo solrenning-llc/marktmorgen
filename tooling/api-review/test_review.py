@@ -12489,6 +12489,129 @@ if real_groups(): cannot_run(REAL_CHECK, real_groups())
 else:
     check(REAL_CHECK, [real_run(FORKS, TEST_PROCESSES=40), real_run(HOG, TEST_MEMORY_BYTES=64 << 20)[0]],
           [([True, "time", set(), False], 40), [True, "memory", set(), False]])
+
+# The isolated command of one step (RA (e)): its form, the order and the checks of launch with fake operations, and the
+# real no_new_privs and file size limit in a child; the namespaces and the change of user are checked at the end, where
+# this run may make them.
+check("a step runs under unshare, in network, mount and IPC namespaces of its own, by this interpreter with -I running"
+      " launch from this file, with the user, the copy and the seconds before the step; a copy that is not a full"
+      " path, as it is written, to a folder below another is refused",
+      (review.isolated(["node", "t.mjs"], "/w/copy", 996, 995, 600),
+       [caught(lambda: review.isolated(["node"], c, 996, 995)) for c in ("w/copy", "/copy", "/w/", "/w/../copy", "//w")]),
+      ([review.UNSHARE, "--net", "--mount", "--ipc", "--", sys.executable, "-I", "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); import review; review.launch(sys.argv[2:])",
+        os.path.dirname(os.path.abspath(review.__file__)), "996", "995", "/w/copy", "600", "node", "t.mjs"],
+       [f"ValueError: the copy is not a full path to a folder in the run's own: {c!r}"
+        for c in ("w/copy", "/copy", "/w/", "/w/../copy", "//w")]))
+real_unshare, review.UNSHARE = review.UNSHARE, None
+try: no_unshare = caught(lambda: review.isolated(["node"], "/w/copy", 996, 995))
+finally: review.UNSHARE = real_unshare
+check("no step runs where unshare is not on the fixed PATH", no_unshare, "SystemExit: no test runs: unshare is not on /usr/local/bin:/usr/bin:/bin")
+class FakeOps:
+    """LaunchOps that record each call; ids and regain say what a dropped process would, unless told otherwise."""
+    def __init__(self, ids=None, regains=False, fail=None): self.calls, self._ids, self.regains, self.fail = [], ids, regains, fail
+    def _do(self, *call):
+        self.calls.append(call)
+        if self.fail == call[0]: raise PermissionError(1, "Operation not permitted")
+    def read_only_but(self, copy): self._do("read_only_but", copy)
+    def loopback_up(self): self._do("loopback_up")
+    def file_limit(self, size): self._do("file_limit", size)
+    def no_new_privs(self): self._do("no_new_privs")
+    def drop(self, uid, gid): self._do("drop", uid, gid); self.dropped = (uid, gid)
+    def ids(self): self._do("ids"); u, g = self.dropped; return self._ids or (u, u, g, g, [])
+    def regain(self):
+        self._do("regain")
+        if not self.regains: raise PermissionError(1, "Operation not permitted")
+    def enter(self, folder): self._do("enter", folder)
+    def execute(self, command, env): self._do("execute", command, env)
+def launched(argv, **how):
+    ops = FakeOps(**how)
+    try: review.launch(argv, ops); said = "done"
+    except SystemExit as e: said = str(e)
+    except PermissionError as e: said = f"PermissionError {e.errno}"
+    return said, ops.calls
+env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/w", "TMPDIR": "/w", "LANG": "C.UTF-8"}
+check("launch leaves nothing to write but the copy's parent folder, brings the loopback up, limits each file, sets"
+      " no_new_privs, drops to the run's user with no group, checks every id and that root cannot be taken back, and only then starts the step under timeout, with only PATH, HOME,"
+      " TMPDIR and LANG",
+      launched(["996", "995", "/w/copy", "600", "node", "t.mjs"]),
+      ("done", [("read_only_but", "/w"), ("loopback_up",), ("file_limit", review.TEST_FILE_BYTES), ("no_new_privs",), ("drop", 996, 995), ("ids",), ("regain",), ("enter", "/w/copy"),
+                ("execute", ["timeout", "-k", "10", "600", "node", "t.mjs"], env)]))
+def started(argv, **how): return any(c[0] == "execute" for c in launched(argv, **how)[1])
+check("launch never starts the step as root, with no command, with an id that is not the user's, when root can be taken"
+      " back, or when a step before fails",
+      [launched(a)[0] for a in (["0", "995", "/w", "600", "x"], ["996", "0", "/w", "600", "x"], ["996", "995", "/w", "600"])]
+      + [started(["996", "995", "/w", "600", "x"], **h) for h in ({"ids": (996, 0, 995, 995, [])}, {"ids": (996, 996, 995, 995, [0])}, {"regains": True},
+                                                                   {"fail": "read_only_but"}, {"fail": "loopback_up"}, {"fail": "file_limit"}, {"fail": "no_new_privs"}, {"fail": "drop"}, {"fail": "enter"})],
+      ["no test runs: the run's user is root, or it has no command"] * 3 + [False] * 9)
+real_ops = subprocess.run([sys.executable, "-I", "-c", "import errno, sys; sys.path.insert(0, sys.argv[1]); import review\n"
+                           "review.TEST_FILE_BYTES = 1000; ops = review.LaunchOps(); ops.file_limit(1000); ops.no_new_privs()\n"
+                           "print([l.split()[1] for l in open('/proc/self/status') if l.startswith('NoNewPrivs:')][0])\n"
+                           "import os, tempfile\nfd, path = tempfile.mkstemp(); os.unlink(path); print(os.write(fd, b'x' * 1000))\n"
+                           "try: os.write(fd, b'x'); print('written')\nexcept OSError as e: print(errno.errorcode[e.errno])",
+                           os.path.dirname(os.path.abspath(review.__file__))], capture_output=True, text=True)
+check("no_new_privs is set, and a file is written up to the size limit and not one byte past it, in the process itself"
+      " (RA (e))", (real_ops.returncode, real_ops.stdout.split()), (0, ["1", "1000", "EFBIG"]))
+check("a system call that fails is an error that names it, so no step starts without what it was to set",
+      caught(lambda: review.LaunchOps().call("prctl", -1, 0, 0, 0, 0)), "OSError: [Errno 22] prctl: Invalid argument")
+OWN = os.path.join(TMP, "own"); os.makedirs(os.path.join(OWN, "a/b"))
+os.makedirs(os.path.join(TMP, "own-outside")); open(os.path.join(TMP, "own-outside/x"), "w").write("x")
+open(os.path.join(OWN, "a/b/f"), "w").write("x"); os.symlink(os.path.join(TMP, "own-outside"), os.path.join(OWN, "a/up")); os.symlink(os.path.join(TMP, "fb-outside"), os.path.join(OWN, "flink"))
+real_lchown, owned = os.lchown, []
+os.lchown = lambda path, uid, gid: owned.append((os.path.relpath(path, OWN), uid, gid))
+try: review.own_copy(OWN, 996, 995)
+finally: os.lchown = real_lchown
+check("own_copy gives the copy and everything under it to the run's user, each link itself and never what it leads to",
+      sorted(owned), sorted((p, 996, 995) for p in (".", "a", "a/b", "a/b/f", "a/up", "flink")))
+
+# One step really isolated, where this run may make namespaces and change its user (root).
+STEP_CHECK = ("a step really isolated runs as its user with no group and no way back to root, sees one network interface,"
+              " the loopback, which works, writes its own folder and an empty /dev/shm and nothing else, not even what is open"
+              " to every user, finds nothing in /run, holds each file to its limit, has only the environment it is given, and is ended at its"
+              " time")
+STEP = r"""
+import errno, os, socket, sys
+def tried(call):
+    try: call(); return "done"
+    except OSError as e: return errno.errorcode[e.errno]
+def write(path, n=1):
+    with open(path, "wb") as f: f.write(b"x" * n)
+def loopback():
+    with socket.create_server(("127.0.0.1", 0)) as s, socket.create_connection(s.getsockname()): pass
+print(os.getresuid(), os.getresgid(), os.getgroups(), tried(lambda: os.setuid(0)))
+print([n for _, n in socket.if_nameindex()], tried(loopback))
+print(os.path.samefile(os.getcwd(), sys.argv[1]), tried(lambda: write("in-copy")), tried(lambda: write("../beside")), os.listdir("/dev/shm"), tried(lambda: write("/dev/shm/x")), os.listdir("/run"), tried(lambda: write("/run/x")))
+print([tried(lambda: write(os.path.join(d, "api-review-probe"))) for d in sys.argv[2:]])
+print(sorted(m[4] for m in map(str.split, open("/proc/self/mountinfo")) if "ro" not in m[5].split(",")) == sorted(["/dev/shm", os.path.dirname(sys.argv[1])]))
+print(tried(lambda: write("big", (1 << 20) + 1)), os.path.getsize("big"))
+print(sorted(set(os.environ) - {"LC_CTYPE"}), os.environ["HOME"] == os.environ["TMPDIR"] == os.path.dirname(sys.argv[1]), os.umask(0) >= 0)
+"""
+def isolated_step(command, copy, seconds):
+    """The command isolated() gives, run with files held to 1 MiB: its code and what it wrote."""
+    step = review.isolated(command, copy, 65534, 65534, seconds); at = step.index("-c") + 1
+    step[at] = step[at].replace("import review;", "import review; review.TEST_FILE_BYTES = 1 << 20;")
+    r = subprocess.run(step, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       env={"SECRET": "s", "PATH": "/none"}, extra_groups=[0, 4], timeout=60)
+    return r.returncode, r.stdout.splitlines() or r.stderr
+def cannot_isolate():
+    """Why this run cannot isolate a step, or None."""
+    if os.geteuid() != 0: return "it is not root"
+    if not review.UNSHARE: return "unshare is not here"
+    r = subprocess.run([review.UNSHARE, "--net", "--mount", "--ipc", "--", "true"], capture_output=True, text=True)
+    return r.stderr.strip() or f"unshare ended with {r.returncode}" if r.returncode else None
+if cannot_isolate(): cannot_run(STEP_CHECK, cannot_isolate())
+else:
+    os.chmod(TMP, 0o711)
+    copy, open_folder = os.path.join(TMP, "step/copy"), os.path.join(TMP, "step-open")
+    os.makedirs(copy); os.mkdir(open_folder); os.chmod(open_folder, 0o777)
+    review.own_copy(os.path.dirname(copy), 65534, 65534); marker = tempfile.NamedTemporaryFile(dir="/dev/shm")
+    check(STEP_CHECK,
+          [isolated_step(["python3", "-c", STEP, copy, open_folder, "/tmp", "/var/tmp"], copy, 30),
+           isolated_step(["sleep", "30"], copy, 1)[0], os.path.exists(os.path.join(copy, "in-copy")), os.listdir(open_folder)],
+          [(0, ["(65534, 65534, 65534) (65534, 65534, 65534) [] EPERM", "['lo'] done", "True done done [] done [] EROFS",
+                "['EROFS', 'EROFS', 'EROFS']", "True", "EFBIG 1048576", "['HOME', 'LANG', 'PATH', 'TMPDIR'] True True"]),
+           124, True, []])
+    marker.close()
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)
 print(f"{heavy[1]} of the {heavy[0]} checks marked share() made in this run; their numbers add up to {heavy[2]}.")

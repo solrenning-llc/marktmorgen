@@ -34,9 +34,11 @@ nothing. output_end and fail_lines give what the model gets of a test's output: 
 failure (RA (e)); make_test_copy and put_files make the copy a test runs in, from the commit's objects, with the files
 the model writes and copies from the other copy and a record of each; and RunGroup, folder_bytes and run_limited bound a
 test's run, its memory and processes in control groups of its own, its folder's disk and its time, and end every process
-it left (RA (e)). README.md lists what these parts guarantee and what they do not.
+it left; and isolated, launch and own_copy run one step as a user with no privileges, in an empty network namespace, with
+an empty environment, a size limit on each file and nothing it can write but its own folder (RA (e)). README.md lists what
+these parts guarantee and what they do not.
 """
-import bisect, codecs, decimal, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
+import bisect, codecs, ctypes, decimal, fcntl, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 import unicodedata
 import urllib.error, urllib.request
 
@@ -5293,6 +5295,7 @@ def put_files(repo, dest, source, writes=(), copies=()):
 TEST_SECONDS = 600               # the run's time, at which it is ended
 TEST_MEMORY_BYTES = 4 << 30      # the memory of all its processes together, swap included
 TEST_PROCESSES = 512             # its processes and threads together
+TEST_FILE_BYTES = 1 << 30        # one file it writes (launch)
 TEST_DISK_BYTES = 2 << 30        # the files and folders under its folder, its copy and its output included
 TEST_DISK_LEFT = 2 << 30         # what the disk it is on is to have left, before a run and all along it
 ENTRY_BYTES = 4096               # what each of them counts for at least, so empty ones are bounded too (524,288 of them)
@@ -5577,6 +5580,113 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
             for one in (disk, found, ends):
                 if one is not None: os.close(one)
         return proc.returncode, limit or ("memory" if memory else None)
+
+
+# The command one step of a test's run is started with (RA (e)): in network, mount and IPC namespaces of its own
+# (unshare), where launch, run as root, leaves the run nothing to write but its folder and an empty /dev/shm, and nothing
+# in /run, brings the loopback interface up, sets the size limit of each file (TEST_FILE_BYTES), drops to the run's
+# unprivileged user, with no groups and with no_new_privs (so no setuid program gives privileges back), and starts the
+# step under timeout, with only TEST_PATH, HOME and TMPDIR (the run's folder, so a test's own files are never in the
+# tree it reads) and LANG.
+TEST_PATH = "/usr/local/bin:/usr/bin:/bin"   # the fixed PATH of a test's run
+TEST_KILL_SECONDS = 10                       # timeout's wait between SIGTERM and SIGKILL
+UNSHARE = (found := shutil.which("unshare", path=TEST_PATH)) and os.path.abspath(found)
+SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP, PR_SET_NO_NEW_PRIVS = 0x8913, 0x8914, 0x1, 38
+MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND = 1, 2, 4, 8, 4096         # mount(2)
+SYS_MOUNT_SETATTR, AT_FDCWD, AT_RECURSIVE, MOUNT_ATTR_RDONLY = 442, -100, 0x8000, 1   # mount_setattr(2), Linux 5.12
+SHM_BYTES = 1 << 30                          # the run's own /dev/shm, held in its memory limit
+
+
+class LaunchOps:
+    """What launch does to the system, one method each, so its order and its checks can be tested with no root."""
+    def __init__(self): self.libc = ctypes.CDLL(None, use_errno=True)
+    def call(self, name, *args):
+        """Calls name of the C library, each number as a long, as the kernel reads it; an OSError when it fails."""
+        args = [ctypes.c_long(a) if isinstance(a, int) else a for a in args]
+        if getattr(self.libc, name)(*args) == -1:
+            e = ctypes.get_errno(); raise OSError(e, f"{name}: {os.strerror(e)}")
+    def read_only_but(self, folder):
+        """Makes every mount of the run's mount namespace read-only, then folder, a mount of its own, writable again, and
+        /dev/shm an empty one: /tmp and the other folders every user can write are not the run's, so it leaves nothing
+        in them, takes nothing another run left, and its disk is what folder_bytes counts. /run is an empty one nobody
+        can write: the sockets of the system's services are files there, which a network namespace does not hide, and
+        one that every user may call (the resolver of names) would reach the network for the run."""
+        def read_only(path, recursive, on):
+            attr = struct.pack("QQQQ", MOUNT_ATTR_RDONLY if on else 0, 0 if on else MOUNT_ATTR_RDONLY, 0, 0)
+            self.call("syscall", SYS_MOUNT_SETATTR, AT_FDCWD, os.fsencode(path), AT_RECURSIVE if recursive else 0,
+                      attr, len(attr))
+        self.call("mount", os.fsencode(folder), os.fsencode(folder), None, MS_BIND, None)
+        read_only("/", True, True); read_only(folder, False, False)
+        self.call("mount", b"tmpfs", b"/dev/shm", b"tmpfs", MS_NOSUID | MS_NODEV, b"mode=1777,size=%d" % SHM_BYTES)
+        self.call("mount", b"tmpfs", b"/run", b"tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, b"mode=755")
+    def loopback_up(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            flags = struct.unpack("16sh", fcntl.ioctl(s, SIOCGIFFLAGS, struct.pack("16sh", b"lo", 0)))[1]
+            fcntl.ioctl(s, SIOCSIFFLAGS, struct.pack("16sh", b"lo", flags | IFF_UP))
+    def file_limit(self, size): resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
+    def no_new_privs(self): self.call("prctl", PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+    def drop(self, uid, gid): os.setgroups([]); os.setgid(gid); os.setuid(uid)
+    def ids(self): return os.getuid(), os.geteuid(), os.getgid(), os.getegid(), os.getgroups()
+    def regain(self): os.setuid(0)
+    def enter(self, folder): os.chdir(folder)
+    def execute(self, command, env): os.execvpe(command[0], command, env)
+
+
+def launch(argv, ops=None):
+    """Run as root inside the run's own namespaces, by the command isolated() gives: argv is the user's uid, its gid, the
+    copy (the working directory), the run's seconds, then the step's command. The run's folder is the copy's parent, HOME
+    and TMPDIR of the step. Leaves nothing the run can write but that folder and an empty /dev/shm, and nothing in /run,
+    brings the loopback interface up (the only one there: no site, proxy or API is reachable), sets the size limit of
+    each file the run writes, sets no_new_privs, drops to uid and gid with no other group, checks that every id is now theirs and that
+    root cannot be taken back, enters the copy as that user, and only then starts the step, under timeout (seconds, then
+    SIGKILL after TEST_KILL_SECONDS), with an environment of TEST_PATH, HOME, TMPDIR and LANG=C.UTF-8 only. Any failure
+    ends it before the step starts."""
+    ops = ops or LaunchOps()
+    uid, gid, copy, seconds, command = int(argv[0]), int(argv[1]), argv[2], int(argv[3]), list(argv[4:])
+    if uid == 0 or gid == 0 or not command: raise SystemExit("no test runs: the run's user is root, or it has no command")
+    folder = os.path.dirname(copy)
+    ops.read_only_but(folder)   # the launcher of test_steps makes its bundle beside the copy
+    ops.loopback_up()
+    ops.file_limit(TEST_FILE_BYTES)
+    ops.no_new_privs()
+    ops.drop(uid, gid)
+    ids = ops.ids()
+    if ids != (uid, uid, gid, gid, []): raise SystemExit(f"no test runs: the run's ids are {ids}, not {uid} and {gid}")
+    try: ops.regain()
+    except PermissionError: pass
+    else: raise SystemExit("no test runs: root could be taken back after dropping it")
+    ops.enter(copy)
+    env = {"PATH": TEST_PATH, "HOME": folder, "TMPDIR": folder, "LANG": "C.UTF-8"}
+    ops.execute(["timeout", "-k", str(TEST_KILL_SECONDS), str(seconds), *command], env)
+
+
+def isolated(step, copy, uid, gid, seconds=TEST_SECONDS):
+    """The command that runs step (a list of arguments, as test_steps gives it) isolated, with copy as its working
+    directory: copy is a full path as it is written (no . or .. part and no / at its end), and its parent folder, not
+    the root, is the run's alone, since it is all the run can write. unshare makes network, mount and IPC namespaces of
+    its own, and in them this interpreter runs launch (from this file, with -I, so nothing of the copy or of the
+    environment is imported), as root until it drops to uid and gid. No other process may run as uid meanwhile: a
+    process may signal those of its own user, whatever run they are of."""
+    if not UNSHARE: raise SystemExit(f"no test runs: unshare is not on {TEST_PATH}")
+    if not re.fullmatch(r"(/[^/]+){2,}", copy) or {".", ".."} & set(copy.split("/")):
+        raise ValueError(f"the copy is not a full path to a folder in the run's own: {copy!r}")
+    here = os.path.dirname(os.path.abspath(__file__))
+    return [UNSHARE, "--net", "--mount", "--ipc", "--", sys.executable, "-I", "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); import review; review.launch(sys.argv[2:])",
+            here, str(uid), str(gid), copy, str(seconds), *step]
+
+
+def own_copy(folder, uid, gid):
+    """Gives folder and everything under it to uid and gid, links themselves and never what they lead to, so the run's
+    user can write there (a test writes its own files, and the .ts launcher its bundle beside the copy). The folders are
+    listed one at a time from a list of their own, as remove_copy lists them."""
+    todo = [folder]
+    os.lchown(folder, uid, gid)
+    while todo:
+        with os.scandir(todo.pop()) as entries:
+            for e in entries:
+                os.lchown(e.path, uid, gid)
+                if e.is_dir(follow_symlinks=False): todo.append(e.path)
 
 
 PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program

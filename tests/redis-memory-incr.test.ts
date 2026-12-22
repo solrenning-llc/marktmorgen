@@ -73,6 +73,48 @@ const put = (store: MemoryRedis, start: Start) => {
 };
 const kept = (store: MemoryRedis, start: Start) => (isHash(start) ? store.run(["HGETALL", "k"]) : store.run(["GET", "k"]));
 
+/**
+ * Where the reply that starts at `at` ends, or null while it is not all there: a status, an error or an integer runs
+ * to its CRLF; a bulk string to its header's CRLF and then its stated number of bytes and a CRLF ($-1 is null and
+ * ends at its header). The test reads every reply this way, so a reply TCP delivers in pieces is never cut short
+ * (review of #5900, N4).
+ */
+function replyEnd(buffer: Buffer, at: number): number | null {
+  const line = buffer.indexOf("\r\n", at);
+  if (line < 0) return null;
+  if (buffer[at] !== 0x24) return line + 2;
+  const size = Number(buffer.toString("latin1", at + 1, line));
+  if (size < 0) return line + 2;
+  return buffer.length >= line + 2 + size + 2 ? line + 2 + size + 2 : null;
+}
+/** The first `count` whole replies in `buffer`, as text, or null while they are not all there. */
+function wholeReplies(buffer: Buffer, count: number): string | null {
+  let at = 0;
+  for (let n = 0; n < count; n += 1) {
+    const end = replyEnd(buffer, at);
+    if (end === null) return null;
+    at = end;
+  }
+  return buffer.toString("utf8", 0, at);
+}
+
+test("the reply reader waits for a whole bulk reply, and for every reply of a pipeline, however TCP cuts them", () => {
+  const read = (pieces: string[], count: number) => {
+    let buffer = Buffer.alloc(0);
+    const seen: (string | null)[] = [];
+    for (const piece of pieces) {
+      buffer = Buffer.concat([buffer, Buffer.from(piece)]);
+      seen.push(wholeReplies(buffer, count));
+    }
+    return seen;
+  };
+  assert.deepEqual(read(["$7\r\n", "applied\r\n"], 1), [null, "$7\r\napplied\r\n"]);
+  assert.deepEqual(read(["$7\r\napp", "lied\r", "\n"], 1), [null, null, "$7\r\napplied\r\n"]);
+  assert.deepEqual(read(["$-1\r\n"], 1), ["$-1\r\n"]);
+  assert.deepEqual(read(["+OK\r\n-ERR x\r\n", ":1\r\n"], 3), [null, "+OK\r\n-ERR x\r\n:1\r\n"]);
+  assert.deepEqual(read([":10", "0\r\n"], 1), [null, ":100\r\n"]);
+});
+
 const label = ([start, command]: Case) => `${isHash(start) ? "a hash" : JSON.stringify(start)} then ${command.join(" ")}`;
 
 for (const one of cases) {
@@ -103,8 +145,16 @@ test("stand-in: a key of another kind is refused, and kept", () => {
 /** A pipeline whose count is refused: Redis still runs the EXPIRE after it (review of #5900, A1). */
 const REFUSED_THEN_EXPIRE = [["SET", "k", "bad"], ["INCRBY", "k", "1"], ["EXPIRE", "k", "100", "NX"]];
 
-test("stand-in: a refused count in a pipeline does not stop the commands after it, and the pipeline then throws it", async () => {
+/** A stand-in whose clock does not move, so a TTL it reads is exact however long the test takes (review of #5900, N3). */
+const stillStore = () => {
   const store = new MemoryRedis();
+  const at = Date.now();
+  store.now = () => at;
+  return store;
+};
+
+test("stand-in: a refused count in a pipeline does not stop the commands after it, and the pipeline then throws it", async () => {
+  const store = stillStore();
   await assert.rejects(store.pipeline(REFUSED_THEN_EXPIRE), { message: NOT_INTEGER });
   assert.equal(store.run(["TTL", "k"]), 100);
   assert.equal(store.run(["GET", "k"]), "bad");
@@ -124,7 +174,7 @@ test("stand-in: a script's count that is refused is still billed as a call (revi
 });
 
 test("stand-in: a count keeps the key's expiry, as Redis does", () => {
-  const store = new MemoryRedis();
+  const store = stillStore();
   store.run(["SET", "k", "5", "EX", 100]);
   store.run(["INCR", "k"]);
   assert.equal(store.run(["TTL", "k"]), 100);
@@ -143,20 +193,23 @@ test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_AR
   await new Promise<void>((resolve, reject) => reservation.close((error) => (error ? reject(error) : resolve())));
   const child = spawn(binary, ["--bind", "127.0.0.1", "--port", String(port), "--save", "", "--appendonly", "no"], { stdio: ["ignore", "pipe", "pipe"] });
   const closed = once(child, "close");
-  const send = (command: string[]) =>
+  // Writes the commands in one go, as a pipeline when there are several, and reads one whole reply for each.
+  const exchange = (commands: string[][]) =>
     new Promise<string>((resolve, reject) => {
       const socket = createConnection({ host: "127.0.0.1", port });
-      let reply = "";
+      let buffer = Buffer.alloc(0);
       socket.once("error", reject);
-      socket.once("connect", () => socket.write(`*${command.length}\r\n` + command.map((text) => `$${Buffer.byteLength(text)}\r\n${text}\r\n`).join("")));
-      socket.on("data", (chunk) => {
-        reply += String(chunk);
-        if (reply.endsWith("\r\n")) {
+      socket.once("connect", () => socket.write(commands.map((command) => `*${command.length}\r\n` + command.map((text) => `$${Buffer.byteLength(text)}\r\n${text}\r\n`).join("")).join("")));
+      socket.on("data", (chunk: Buffer) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        const replies = wholeReplies(buffer, commands.length);
+        if (replies !== null) {
           socket.end();
-          resolve(reply);
+          resolve(replies);
         }
       });
     });
+  const send = (command: string[]) => exchange([command]);
   try {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(Error("Redis did not report readiness")), 5000);
@@ -184,39 +237,17 @@ test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_AR
     }
     // The pipeline: every command runs, the count is refused, the EXPIRE still applies.
     await send(["DEL", "k"]);
-    const piped = await new Promise<string>((resolve, reject) => {
-      const socket = createConnection({ host: "127.0.0.1", port });
-      let reply = "";
-      socket.once("error", reject);
-      socket.once("connect", () => socket.write(REFUSED_THEN_EXPIRE.map((command) => `*${command.length}\r\n` + command.map((text) => `$${Buffer.byteLength(text)}\r\n${text}\r\n`).join("")).join("")));
-      socket.on("data", (chunk) => {
-        reply += String(chunk);
-        if (reply.split("\r\n").length > REFUSED_THEN_EXPIRE.length) {
-          socket.end();
-          resolve(reply);
-        }
-      });
-    });
-    assert.equal(piped, `+OK\r\n-${NOT_INTEGER}\r\n:1\r\n`);
-    assert.equal(await send(["TTL", "k"]), ":100\r\n");
+    const sent = Date.now();
+    assert.equal(await exchange(REFUSED_THEN_EXPIRE), `+OK\r\n-${NOT_INTEGER}\r\n:1\r\n`);
+    // A real clock runs: the TTL is 100 less the whole seconds since the EXPIRE was sent, at most (review of #5900, N3).
+    const ttl = Number((await send(["TTL", "k"])).slice(1, -2));
+    const passed = Math.ceil((Date.now() - sent) / 1000);
+    assert.ok(ttl <= 100 && ttl >= 100 - passed, `TTL ${ttl} after ${passed} s`);
     // The same with a command of the wrong arity: refused alone, and the command after it still runs
     // (tests/redis-memory-arity.test.ts holds the stand-in to this).
     await send(["DEL", "before", "bad", "after"]);
     const arityPipe = [["SET", "before", "kept"], ["HSET", "bad"], ["SET", "after", "applied"]];
-    const pipedArity = await new Promise<string>((resolve, reject) => {
-      const socket = createConnection({ host: "127.0.0.1", port });
-      let reply = "";
-      socket.once("error", reject);
-      socket.once("connect", () => socket.write(arityPipe.map((command) => `*${command.length}\r\n` + command.map((text) => `$${Buffer.byteLength(text)}\r\n${text}\r\n`).join("")).join("")));
-      socket.on("data", (chunk) => {
-        reply += String(chunk);
-        if (reply.split("\r\n").length > arityPipe.length) {
-          socket.end();
-          resolve(reply);
-        }
-      });
-    });
-    assert.equal(pipedArity, `+OK\r\n-ERR wrong number of arguments for 'hset' command\r\n+OK\r\n`);
+    assert.equal(await exchange(arityPipe), `+OK\r\n-ERR wrong number of arguments for 'hset' command\r\n+OK\r\n`);
     assert.equal(await send(["GET", "after"]), "$7\r\napplied\r\n");
     assert.equal(await send(["EXISTS", "bad"]), ":0\r\n");
     await send(["DEL", "k"]);

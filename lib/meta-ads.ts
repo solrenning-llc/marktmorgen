@@ -158,6 +158,15 @@ function appSecret(): string {
   return process.env.META_APP_SECRET?.trim() ?? "";
 }
 
+/**
+ * Studio requests choosing another Meta ad account is counted as, all taken with the first before anything is read
+ * (guardStoreWrite's `units`; issue #5894): the choice, the read of the new account it starts at once, and the view and
+ * the spend lines answered after it, 27 commands sent and 11 run inside their scripts, with the take and lockedUntil a
+ * studio request carries, 45 in all and about 17 kB, held in tests/studio-route-units.test.ts. One studio request
+ * prices 27 commands and 50 kB (tests/plan-cost-registry.ts UNIT_COST.studio); two price 54 and 100 kB.
+ */
+export const META_ACCOUNT_UNITS = 2;
+
 /** Whether this deployment has a Meta app to connect with. */
 export function isMetaConfigured(): boolean {
   return Boolean(appId() && appSecret());

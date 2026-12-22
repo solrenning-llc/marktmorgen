@@ -3136,6 +3136,13 @@ export const COST_LINES: CostLine[] = [
       // read (C3-125, 4 November 2026; tests/plan-cost-registry.ts, CRM_VALUE_SAVE).
       { file: "lib/crm.ts", names: ["CRM_VALUE_SAVE_UNITS", "CRM_VALUE_SAVE_TRIPS", "CRM_VALUE_SAVE_COMMANDS", "CRM_VALUE_SAVE_BYTES", "CRM_VALUE_SCRIPT_CALLS"] },
       { file: "app/api/store/crm/route.ts", names: ["body.action === \"value\" ? CRM_VALUE_SAVE_UNITS : 1"] },
+      // A file put on a product or taken off is counted as FILE_ATTACH_UNITS studio requests, and choosing another Meta ad
+      // account as META_ACCOUNT_UNITS, all taken with the first (issues #5884 and #5894; tests/studio-route-units.test.ts
+      // measures both routes at their worst under those units).
+      { file: "lib/product-file.ts", names: ["FILE_ATTACH_UNITS"] },
+      { file: "app/api/store/file/attach/route.ts", names: ["FILE_ATTACH_UNITS)"] },
+      { file: "lib/meta-ads.ts", names: ["META_ACCOUNT_UNITS"] },
+      { file: "app/api/store/meta-ads/route.ts", names: ["undefined, META_ACCOUNT_UNITS)"] },
       { file: "lib/store-request.ts", names: ["typeof units === \"function\" ? units(body) : units"] },
       // A campaign landing's save checks its words against up to AD_REVIEWS of the product's reviews: AD_CONTEXT_UNITS studio requests first, at the reviews' heaviest, refused without reading (Claude 5's review of #1950; tests/ad-context-cost.test.ts holds the bytes).
       { file: "lib/ad-context.ts", names: ["AD_REVIEWS", "AD_REVIEW_BYTES", "STUDIO_REQUEST_BYTES", "AD_CONTEXT_UNITS"] },

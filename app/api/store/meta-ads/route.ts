@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { guardStoreWrite } from "@/lib/store-request";
-import { chooseAccount, isMetaConfigured, metaView, readMetaSpend } from "@/lib/meta-ads";
+import { META_ACCOUNT_UNITS, chooseAccount, isMetaConfigured, metaView, readMetaSpend } from "@/lib/meta-ads";
 import { readSpendLines } from "@/lib/ad-spend";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { costsPaused } from "@/lib/plan-standing";
@@ -13,7 +13,8 @@ import { costsPaused } from "@/lib/plan-standing";
  */
 export async function POST(request: NextRequest) {
   if (!isMetaConfigured()) return new Response("Not found.", { status: 404 });
-  const guarded = await guardStoreWrite(request, "settings", 1_000);
+  // Counted as META_ACCOUNT_UNITS studio requests, all taken first (issue #5894).
+  const guarded = await guardStoreWrite(request, "settings", 1_000, undefined, META_ACCOUNT_UNITS);
   if (!guarded.ok) return guarded.response;
   const { body, store } = guarded;
   if (!store.statsId) return Response.json({ ok: false, error: "unavailable" }, { status: 503 });

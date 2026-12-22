@@ -21,12 +21,16 @@ import { sendCourseLink } from "@/lib/learn";
 import type { Listing } from "@/lib/catalog";
 import { paidPeriod } from "./billing-period-fixture";
 import { advance, store as redis } from "./redis-stub";
+import { afterEnded } from "./erasure-timing-after-world";
 import { done, is, part } from "./check";
 
 const sent: { to: string; text: string }[] = [];
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   if (url.hostname === "api.resend.com") {
+    // Reached a moment later, as a real provider is: a check that reads `sent` without waiting for the email
+    // (afterEnded) then fails here too, and not only on a busy machine.
+    await new Promise((resolve) => setTimeout(resolve, 15));
     const body = JSON.parse(String(init?.body)) as { to?: unknown; text?: string };
     sent.push({ to: String(body.to), text: String(body.text ?? "") });
     return new Response(JSON.stringify({ id: `email_${sent.length}` }), { status: 200 });
@@ -66,12 +70,14 @@ async function main(): Promise<void> {
       for (let t = 0; t < 3; t += 1) {
         const from = sent.length;
         await requestErasureLink({ email: `x${i}@catchall.example`, ip: `203.0.113.${((i * 3 + t) % 12) + hour * 12}`, origin: "https://marktmorgen.com", handle: "erase-asked" });
+        await afterEnded();
         if (sent.length > from) links += 1;
       }
     }
     advance(3_601_000);
   }
   is("some deletion links still go", links > 0, true);
+  is("and each was counted with the ask it answers", links, sent.length - confirmations);
   is("but confirmations and deletion links together stay within a visitor's share", confirmations + links <= 75, true);
 
   part("A buyer still gets their way in");

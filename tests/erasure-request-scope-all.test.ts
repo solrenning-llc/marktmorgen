@@ -23,6 +23,7 @@ import { POST as eraseRoute } from "@/app/api/privacy/erase/route";
 import DeletePage from "@/app/privacy/delete/page";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
+import { afterEnded } from "./erasure-timing-after-world";
 import { done, is, part } from "./check";
 
 const sent: { to: string; text: string }[] = [];
@@ -30,6 +31,9 @@ let resendFails = false;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   if (url.hostname === "api.resend.com") {
+    // Reached a moment later, as a real provider is: a check that reads `sent` without waiting for the email
+    // (afterEnded) then fails here too, and not only on a busy machine.
+    await new Promise((resolve) => setTimeout(resolve, 15));
     if (resendFails) return new Response(JSON.stringify({ message: "down" }), { status: 500 });
     const body = JSON.parse(String(init?.body)) as { to?: unknown; text?: string };
     sent.push({ to: String(body.to), text: String(body.text ?? "") });
@@ -73,7 +77,10 @@ function walk(node: ReactNode, out = { text: "", hrefs: [] as string[] }): typeo
 }
 
 let ip = 0;
-/** One ask with no store chosen, each from its own network address so the hourly limits never decide it. */
+/**
+ * One ask with no store chosen, each from its own network address so the hourly limits never decide it. Its email goes
+ * after the answer (lib/erasure-request.ts, afterAnswer): the answer is given once that has ended, sent or not.
+ */
 async function askAll(email: string): Promise<{ status: number; body: string; location: string }> {
   ip += 1;
   const response = await eraseRoute(
@@ -83,6 +90,7 @@ async function askAll(email: string): Promise<{ status: number; body: string; lo
       body: new URLSearchParams({ action: "ask", email, scope: "all" }),
     }),
   );
+  await afterEnded();
   return { status: response.status, body: await response.text(), location: response.headers.get("location") ?? "" };
 }
 

@@ -92,7 +92,7 @@ def mark(sha, n, of):
 
 def comments_of(call, at):
     """[(number, author, text)] of every comment of the PR, the oldest first, each line of the text ended by a line
-    feed alone, whatever GitHub ends it with."""
+    feed alone, whatever ends it there; a comment of the run is compared so too."""
     found = []
     for page in range(1, PAGES + 2):
         path = f"{at}?per_page={PAGE}&page={page}"
@@ -106,7 +106,8 @@ def comments_of(call, at):
 
 
 def login_of(comment): return (comment.get("user") or {}).get("login")
-def body_of(comment): return (comment.get("body") or "").replace("\r\n", "\n")
+def body_of(comment): return lines(comment.get("body") or "")
+def lines(text): return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 class Tried:
@@ -143,7 +144,7 @@ def publish(comments, sha, repo, pr, login, tried, call, sleep=time.sleep, clock
         for n, (text, m) in enumerate(zip(texts, marks), 1):
             ours = [(i, body) for i, who, body in found if who == login and body.endswith(m)]
             need(len(ours) < 2, f"comment {n} is on the PR more than once ({', '.join(str(i) for i, _ in ours)})")
-            need(not ours or ours[0][1] == text, f"comment {n} is on the PR with another text ({ours and ours[0][0]})")
+            need(not ours or ours[0][1] == lines(text), f"comment {n} is on the PR with another text ({ours and ours[0][0]})")
             ids.append(ours[0][0] if ours else None)
         return ids, len(found)
 

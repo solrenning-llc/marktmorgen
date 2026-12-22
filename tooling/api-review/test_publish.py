@@ -147,6 +147,11 @@ for k, how in ((1, "dropped"), (2, "dropped")):
 
 g, run = GitHub(keeps=lambda t: t.replace("\n", "\r\n")), files(RUN)
 check("a text whose lines GitHub ends in another way is the same", go(g, run), ALL)
+ENDS = ["one\r\ntwo", "10%\r20%\n", "three"]
+for keeps in (lambda t: t, lambda t: t.replace("\r\n", "\n").replace("\r", "\n")):
+    g, run = GitHub(keeps=keeps), files({**RUN, "comments": ENDS})
+    check("and so is one with a carriage return of its own, kept by GitHub or not",
+          (go(g, run), go(g, run), texts(g)[1]), (ALL, ALL, keeps(marked(2, of=ENDS))))
 for name, change in (("a letter", lambda t: t.replace("two", "tw0")), ("a space", lambda t: t.replace("two", "t wo")), ("a line", lambda t: t.replace("two\n", "two"))):
     g, run = GitHub(at_post(3, "dropped")), files(RUN); go(g, run); later(run)
     i, who, text = g.comments[1]; g.comments[1] = (i, who, change(text)); n = posts(g)

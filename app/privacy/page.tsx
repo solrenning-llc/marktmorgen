@@ -1424,10 +1424,12 @@ export default function PrivacyPage() {
           damaged file. A file with only some parts locked or damaged may still
           get the line. When we leave a file as it was uploaded, you get
           exactly the file the creator uploaded. We make the stamped copy with
-          our own code. We keep it privately beside the creator&apos;s file, so
-          a later download gets the same copy, and we delete it with that
-          file. We keep a note of which copy belongs to which sale for about
-          400 days. Anyone the buyer passes the file to can read the line.
+          our own code. When the store has room, we keep it privately beside
+          the creator&apos;s file, so a later download gets the same copy, and
+          we delete it with that file. When the store has no room, or the copy
+          cannot be saved, we make it again for each download and keep
+          nothing. We may keep a note of which copy belongs to which sale for
+          up to about 400 days. Anyone the buyer passes the file to can read the line.
         </p>
         <p id="teams">
           <strong className="text-black">A store&apos;s team.</strong> A

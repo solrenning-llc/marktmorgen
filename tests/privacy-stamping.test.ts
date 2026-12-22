@@ -33,7 +33,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import PrivacyPage from "@/app/privacy/page";
 import { MAX_STAMP_BYTES } from "@/lib/product-file";
-import { stampedDelivery } from "@/lib/pdf-stamp";
+import { noRoomKey, stampedDelivery } from "@/lib/pdf-stamp";
+import { store as redis } from "./redis-stub";
 import { MAX_EPUB_BYTES, stampEpub } from "@/lib/epub-stamp";
 import { paidPeriod } from "./billing-period-fixture";
 import * as blob from "./stamped-drop-retry-world";
@@ -215,6 +216,12 @@ async function main(): Promise<void> {
   };
   is("the download of someone given the product through the API carries their line, ending in the internal reference (there is no order)", await read("api-given@example.test", "a".repeat(64), "203.0.113.10"), [200, true, true]);
   is("the download of someone imported from another platform carries their line, ending in the internal reference (there is no order)", await read("imported@example.test", "c".repeat(64), "203.0.113.12"), [200, true, true]);
+
+  part("With no room, the copy is made for each download and kept nowhere (issue #5866)");
+  is("the policy says so, and keeps the note only 'up to' its time", [paragraph.includes("When the store has room, we keep it privately beside the creator's file, so a later download gets the same copy, and we delete it with that file."), paragraph.includes("When the store has no room, or the copy cannot be saved, we make it again for each download and keep nothing."), paragraph.includes("We may keep a note of which copy belongs to which sale for up to about 400 days.")], [true, true, true]);
+  await redis.pipeline([["SET", noRoomKey(folder), "1", "EX", 3600]]);
+  const tight = await stampedDelivery({ pathname, name: "book.pdf", bytes: bytes.length, contentType: "application/pdf", addedAt: "2026-11-11T00:00:00Z" }, { reference: "cs_test_PrivacyNoRoom0000000001", email: "tight@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
+  is("a store with no room: the stamped copy is sent, not kept", [tight.kind, tight.kind === "fly" && pdfText(await PDFDocument.load(tight.bytes)).includes("Sold to tight@example.test")], ["fly", true]);
   done();
 }
 

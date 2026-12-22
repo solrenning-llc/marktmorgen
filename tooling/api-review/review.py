@@ -36,8 +36,8 @@ the model writes and copies from the other copy and a record of each; and RunGro
 test's run, its memory and processes in control groups of its own, its folder's disk and its time, and end every process
 it left; and isolated, launch and own_copy run one step as a user with no privileges, in an empty network namespace, with
 an empty environment, a size limit on each file and nothing it can write but its own folder (RA (e)); and
-TestRuns is the run_test tool, each run in a copy made for it alone, with what the model gets and the run's record; the
-reviews do not offer it yet. README.md lists what these parts guarantee and what they do not.
+TestRuns is the run_test tool, each run in a copy made for it alone, with what the model gets and the run's record,
+which Tools and tool_decls offer when they are given one; no review gives them one yet. README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, ctypes, decimal, errno, fcntl, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 import unicodedata
@@ -549,6 +549,15 @@ def copy_tree(repo, commit, items, dest):
 
 # The three read tools the reviewer is given: read_file, search and list_dir, over <root>/head and <root>/base only.
 TREES = ("head", "base")
+REVISED_TREES = ("head", "base", "revisado")   # a conference with tests: revisado/ is the reviewed head (RA (e))
+
+
+def trees_named(trees):
+    """The copies as the model is told them: "head/ or base/", or "head/, base/ or revisado/"."""
+    names = [t + "/" for t in trees]
+    return ", ".join(names[:-1]) + " or " + names[-1]
+
+
 MAX_TOOL_CHARS = 60_000      # one tool result
 MAX_PATH_CHARS = 4_096       # a path or filter a tool is given, as results show it, so a result's first and last lines stay small
 BODY_CHARS = MAX_TOOL_CHARS - 2 * MAX_PATH_CHARS   # what a result holds besides those lines
@@ -656,31 +665,37 @@ def as_int(value, name, default):
 
 
 class Tools:
-    """read_file, search and list_dir over <root>/head and <root>/base. Each result is cut at a line and says what it
+    """read_file, search and list_dir over the copies <root>/<tree> of trees (head and base, or REVISED_TREES), and
+    run_test when tests (a TestRuns over the same copies) is given. Each result is cut at a line and says what it
     left out, so a cut is never read as the end of a file, of a folder or of the matches; no file, line or output is
     held whole. A path outside the copies, or an argument that is not a number where one is asked, raises ValueError,
     which the caller returns to the model as an error."""
 
-    def __init__(self, root):
-        self.root = os.path.realpath(root)
+    def __init__(self, root, trees=TREES, tests=None):
+        self.root, self.trees, self.tests = os.path.realpath(root), tuple(trees), tests
+        self.named, self.other = trees_named(self.trees), "the other copy" if len(self.trees) == 2 else "another copy"
+
+    def run_test(self, tree, path, args=None, write_files=None, copy_from_other_tree=None):
+        """One run of a test file (TestRuns.run_test); answer_call offers it only when tests is given."""
+        return self.tests.run_test(tree, path, args, write_files, copy_from_other_tree)
 
     def inside(self, path):
-        """The real path of path, which must start with head/ or base/ and stay inside that copy."""
+        """The real path of path, which must start with one of the copies (head/ or base/) and stay inside that copy."""
         # The bound is on the path as a result shows it, so the first and last lines of a result always fit.
         if len(shown(str(path))) > MAX_PATH_CHARS: raise ValueError(f"a path is at most {MAX_PATH_CHARS} characters, as results show it")
         # The path given must itself start with head/ or base/ ("./head/a" or an absolute path does not), so the error
         # says what is wrong with it, never that a link led elsewhere (#5563 A5, Gemini 4 Neon 4).
-        if str(path).split("/")[0] not in TREES: raise ValueError("paths start with head/ or base/, inside this folder")
+        if str(path).split("/")[0] not in self.trees: raise ValueError(f"paths start with {self.named}, inside this folder")
         # A ".." that leaves the copy the path starts with is said as such, before any link is resolved, so the link
         # message below is only ever about a link (#5563 A11, Gemini 4 Neon 2).
         if os.path.normpath(str(path)).replace(os.sep, "/").split("/")[0] != str(path).split("/")[0]:
-            raise ValueError("this path leaves the copy it starts with by '..'; give the other copy's path instead")
+            raise ValueError(f"this path leaves the copy it starts with by '..'; give {self.other}'s path instead")
         p = os.path.realpath(os.path.join(self.root, str(path)))
         rel = os.path.relpath(p, self.root).replace(os.sep, "/")
         # A path that leaves the folder (resolved links included) starts with "..", so it is refused here too.
-        if rel.split("/")[0] not in TREES: raise ValueError("paths start with head/ or base/, inside this folder")
+        if rel.split("/")[0] not in self.trees: raise ValueError(f"paths start with {self.named}, inside this folder")
         # A link never leads from one copy into the other, so what a head/ path shows is always the PR's code.
-        if rel.split("/")[0] != str(path).split("/")[0]: raise ValueError("this path leads by a link into the other copy; read that copy's path instead")
+        if rel.split("/")[0] != str(path).split("/")[0]: raise ValueError(f"this path leads by a link into {self.other}; read that copy's path instead")
         return p
 
     def read_file(self, path, start_line=1, end_line=None, from_char=0):
@@ -743,8 +758,8 @@ class Tools:
         wildcards; [, ] and \\ are part of a name."""
         glob = str(path_glob or "head/")
         if len(shown(glob)) > MAX_PATH_CHARS: return f"error: a path is at most {MAX_PATH_CHARS} characters, as results show it"
-        if glob in TREES: glob += "/"
-        if not any(glob.startswith(t + "/") for t in TREES): return "error: path_glob must start with head/ or base/"
+        if glob in self.trees: glob += "/"
+        if not any(glob.startswith(t + "/") for t in self.trees): return f"error: path_glob must start with {self.named}"
         if ".." in glob.split("/"): return "error: path not allowed"
         if not pattern: return "error: empty pattern"
         # git takes the pattern as one argument, which Linux bounds at 128 KiB: a longer one would fail to start git, an
@@ -851,30 +866,55 @@ TOOL_PARAMETERS = {   # each read tool's arguments, with their JSON types, and t
     "search": ({"pattern": "string", "path_glob": "string"}, ("pattern",)),
     "list_dir": ({"path": "string", "contains": "string", "start": "integer"}, ("path",)),
 }
+RUN_TEST_PARAMETERS = ({"tree": "string", "path": "string", "args": "array", "write_files": "array", "copy_from_other_tree": "array"},
+                       ("tree", "path"))   # run_test's, offered only with a TestRuns (Tools.tests); what the lists hold TestRuns checks
 
 
-def tool_decls(conference):
-    """The read tools as the model is given them (the tools of a request), each described as Tools does it: head/ is
-    the PR's code in a full review, and the current head, the PR with the author's correction, in a conference."""
+def tool_decls(conference, trees=TREES, tests=False):
+    """The tools as the model is given them (the tools of a request), each described as Tools does it: head/ is the
+    PR's code in a full review, and the current head, the PR with the author's correction, in a conference. trees are
+    the copies (TREES, or REVISED_TREES in a conference with tests, whose revisado/ is the reviewed head); with tests,
+    run_test follows the read tools (RA (e))."""
+    named = trees_named(trees)
+    revised = " revisado/ is the repository at the reviewed head (before the correction)." if "revisado" in trees else ""
     head_is = "the current head: the PR with the author's correction" if conference else "the PR's code"
     described = {
         "read_file": "Read lines of a file, each numbered (number, a tab and the line; a ! after the number marks a line that"
                      " is not UTF-8). The path starts with head/ (" + head_is + ") or base/ (the code before the PR). Without"
                      f" end_line, 400 lines from start_line are returned. A result is cut at {MAX_TOOL_CHARS:,} characters, on"
                      " a line boundary, and then says from which line to continue; a line longer than that comes alone, in"
-                     " pieces, from the character from_char on.",
+                     " pieces, from the character from_char on." + revised,
         "search": "Search file contents with a Perl-compatible regular expression (git grep -P; case-sensitive unless the"
                   " pattern starts with (?i)). By default only head/ is searched. path_glob limits the search and must"
-                  " start with head/ or base/, e.g. 'head/lib/*.ts' or 'base/'; only * and ? are wildcards. At most"
+                  f" start with {named}, e.g. 'head/lib/*.ts' or 'base/'; only * and ? are wildcards. At most"
                   f" {MAX_PER_FILE} matches per file; a binary file is not searched (read_file reads it). A long result"
                   " is cut and then lists the files whose matches were not shown.",
         "list_dir": f"List a directory, {MAX_LIST} entries at a time; a folder's name ends in /. The path starts with"
-                    " head/ or base/. contains keeps only the names that contain that text, in capitals or not (useful"
+                    f" {named}. contains keeps only the names that contain that text, in capitals or not (useful"
                     " in large folders such as head/tests); start is the number of the first entry to return.",
     }
-    return [{"type": "function", "function": {"name": name, "description": described[name], "parameters": {
+    decls = [{"type": "function", "function": {"name": name, "description": described[name], "parameters": {
         "type": "object", "properties": {k: {"type": t} for k, t in kinds.items()}, "required": list(needed)}}}
-            for name, (kinds, needed) in TOOL_PARAMETERS.items()]
+             for name, (kinds, needed) in TOOL_PARAMETERS.items()]
+    if tests: decls.append({"type": "function", "function": {"name": "run_test", "description": (
+        f"Run one test file in a throwaway copy of {named}, with no network, as a user with no privileges, in"
+        f" at most {TEST_SECONDS // 60} minutes. The command is chosen by the file's name: a tests/*.test.ts file runs"
+        " as the repository's test runner runs one file in CI (esbuild, CommonJS, the test aliases and environment of"
+        " tests/test-config.mjs); another .ts file is bundled with esbuild as CommonJS and run with node; a .mjs, .js or"
+        " .cjs file runs with node; a .py file with python3, as CI runs it. args are passed to the file. write_files"
+        " writes files into the copy before the run (for example a short probe test of your own, or a changed line);"
+        " copy_from_other_tree copies files from the other tree into the copy (for example the PR's test from head/ into"
+        " base/, to see whether it fails before the change). Nothing you write or copy is kept: every run starts from a"
+        " fresh copy. Returns the exit code of each step, the end of its output and the lines that report a failure"
+        " anywhere in it." + (revised[:-1] + "; copy_from_other_tree copies from head/ into base/ or revisado/." if revised else "")),
+        "parameters": {"type": "object", "properties": {
+            "tree": {"type": "string", "enum": list(trees)},
+            "path": {"type": "string", "description": "the file to run, relative to the tree, e.g. tests/agent-mail-tool.test.ts"},
+            "args": {"type": "array", "items": {"type": "string"}},
+            "write_files": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                                                       "required": ["path", "content"]}},
+            "copy_from_other_tree": {"type": "array", "items": {"type": "string"}}}, "required": ["tree", "path"]}}})
+    return decls
 
 
 class WrittenNumber:
@@ -923,10 +963,12 @@ def answer_call(tools, name, arguments):
     read by the tool, as_int, when it is written as a whole number (3); one written with a fraction or an exponent
     (3.0, 1e3, 0e4300) is an error, never a float it rounds to (#5661 A3, A7 and A8, #5663 A1 and A2). A ValueError of
     the tool, as for a path outside the copies, is returned as an error too, its text cut at MAX_ERROR_CHARS; any other
-    failure of the program is raised."""
-    if not isinstance(name, str) or name not in TOOL_PARAMETERS:
-        return f"error: there is no tool {json.dumps(str(name))[:200]}; the tools are {', '.join(TOOL_PARAMETERS)}"
-    kinds, needed = TOOL_PARAMETERS[name]
+    failure of the program is raised. run_test is a tool only when tools has a TestRuns (Tools.tests): its list
+    arguments are lists, or null for one it can go without, and what they hold TestRuns checks (RA (e))."""
+    offered = {**TOOL_PARAMETERS, **({"run_test": RUN_TEST_PARAMETERS} if getattr(tools, "tests", None) is not None else {})}
+    if not isinstance(name, str) or name not in offered:
+        return f"error: there is no tool {json.dumps(str(name))[:200]}; the tools are {', '.join(offered)}"
+    kinds, needed = offered[name]
     if not (arguments is None or isinstance(arguments, str)): return "error: the arguments are not JSON text"
     if arguments and nesting(arguments) > MAX_NESTING:
         return f"error: the arguments are not JSON as read here: lists and objects nested more than {MAX_NESTING} deep"
@@ -942,6 +984,8 @@ def answer_call(tools, name, arguments):
     for k, v in given.items():
         if kinds[k] == "string":
             if not (isinstance(v, str) or (v is None and k not in needed)): return f"error: {k} is a text, not {json_kind(v)}"
+        elif kinds[k] == "array":
+            if not (isinstance(v, list) or v is None): return f"error: {k} is a list, not {json_kind(v)}"
         elif isinstance(v, WrittenNumber): return f"error: {k} is a whole number, written without a fraction or an exponent"
     try: return getattr(tools, name)(**given)
     except ValueError as e: return f"error: {str(e)[:MAX_ERROR_CHARS]}"
@@ -4094,8 +4138,9 @@ ENDS = frozenset({"stop", "tool_calls", "length", None})   # the finish_reason o
 
 def run_turns(first, tools, conference, model, provider, effort, max_tokens, budget, max_turns, dearest, price, notice,
               messages, attempts, first_line=None, call=call_model, kept=None):
-    """The turns of one review, from its request (first, the text sent first) to its answer, with the read tools
-    (tools, a Tools) given to the model as tool_decls gives them, each call answered by answer_calls. Each body asks for
+    """The turns of one review, from its request (first, the text sent first) to its answer, with the tools of tools
+    (a Tools: the read tools over its copies, and run_test when it has a TestRuns) given to the model as tool_decls
+    gives them, each call answered by answer_calls. Each body asks for
     model, with the providers of provider (the order and no fallback that call_most needs), effort and max_tokens. The
     run's point of check is a RunCheck with its cost cap (budget), its turn cap (max_turns) and the model's dearest
     prices (dearest); each turn is one call (call, call_model with its price, given the run's point of check as its
@@ -4182,7 +4227,7 @@ def run_turns(first, tools, conference, model, provider, effort, max_tokens, bud
     need(not messages and not attempts, "a run starts with no messages and no attempts")
     need(kept is None or (type(kept) is dict and not kept), "kept, when given, is an empty dict")
     if conference: need(isinstance(first_line, str) and first_line != "", "a conference needs the first line it asks for")
-    decls, wrap = tool_decls(conference), model.startswith("google/")
+    decls, wrap = tool_decls(conference, tools.trees, tools.tests is not None), model.startswith("google/")
     noticed = {"role": "user", "content": notice}
     carrier = []   # how many attempts there were when the first body with the notice was given: its attempt's index
 

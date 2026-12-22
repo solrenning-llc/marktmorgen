@@ -6933,7 +6933,7 @@ CONF_FIRST = "Conferência do PR #1 no head " + "a" * 40
 CONF_DONE = CONF_FIRST + "\n" + IC + "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
 READ_A = ("read_file", '{"path": "head/a.txt"}')
 A_READ = "head/a.txt lines 1-1 of 1\n1\talpha"   # what read_file gives for READ_A
-def loop(replies, conference=False, budget=20.0, max_turns=45, model="m", first_line=None):
+def loop(replies, conference=False, budget=20.0, max_turns=45, model="m", first_line=None, tools=None):
     """run_turns at DEAR, with a stand-in for call_model that sends nothing: each turn asks the run's check for a body,
     as call_model does before an attempt, records the attempt at the reply's cost and gives the next of replies, each
     (text, calls, cost, finish, reasoning, output, ids, stop) with calls a list of (name, arguments), output the output
@@ -6956,7 +6956,7 @@ def loop(replies, conference=False, budget=20.0, max_turns=45, model="m", first_
                  "reasoning": reasoning, "thinking": thinking, "usage": {"cost": cost, "completion_tokens": output}, "finish": finish}
         return reply
     try:
-        got = review.run_turns("the request", review.Tools(LOOP), conference, model, KEPT, "high", 100, budget, max_turns, dearest,
+        got = review.run_turns("the request", tools or review.Tools(LOOP), conference, model, KEPT, "high", 100, budget, max_turns, dearest,
                                None, review.limit_notice(NOTICES, conference), messages, attempts, first_line=first_line, call=call,
                                kept=kept)
         run = got.pop("run")
@@ -8003,7 +8003,7 @@ def turns_refused(first, messages, attempts):
     """What run_turns raised for the request first and the lists given, with the calls it made, or "returned"."""
     calls = []
     def call(*args): calls.append(args); raise RuntimeError("a call was made")
-    try: review.run_turns(first, None, False, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", messages, attempts,
+    try: review.run_turns(first, review.Tools(LOOP), False, "m", KEPT, "high", 100, 1.0, 3, DEAR, None, "n", messages, attempts,
                           call=call)
     except review.RequestError as e: return str(e), len(calls)
     except Exception as e: return type(e).__name__, len(calls)
@@ -9060,7 +9060,7 @@ def overran_record(output, reasoning, cost=None, cost_seen=None, max_tokens=100)
                     "output": output, "reasoning": reasoning})
         return {"text": "review", "calls": [], "reasoning": [], "thinking": "", "finish": "stop"}
     dearest = {"input": 0.000001, "output": 0.001, "request": 0, "model": "m", "order": ("p",)}
-    res = review.run_turns("request", None, False, "m", {"order": ["p"], "allow_fallbacks": False}, "high", max_tokens, 50.0,
+    res = review.run_turns("request", review.Tools(LOOP), False, "m", {"order": ["p"], "allow_fallbacks": False}, "high", max_tokens, 50.0,
                            5, dearest, None, "notice", msgs, attempts, call=call)
     rec = review.run_record(res, msgs, attempts, 1, H40, B40, "m", False)
     return rec, past_comments_cost(review.record_comments(rec, res["answer"], WHO, BY, DOC))
@@ -12840,6 +12840,104 @@ check("isolated_runner runs the isolated step inside a run's limits, its stdout 
       [isolated_run(*case) for case in ((0, None, 1), (124, None, T), (124, None, T - 1), (0, None, T), (-9, "memory", T),
                                         (0, None, 1, OSError("stopped")))],
       [((0, None), True), ((124, "time"), True), ((124, None), True), ((0, None), True), ((-9, "memory"), True), ("stopped", True)])
+
+# run_test given to the model (RA (e)): its declaration, revisado/ among the copies of a conference with tests, its
+# arguments read by answer_call, and run_turns giving the model the tools of its Tools.
+def tool_names(decls): return [d["function"]["name"] for d in decls]
+def told(decls, n): return decls[n]["function"]["description"]
+check("the copies are told to the model as head/ or base/, and as head/, base/ or revisado/ in a conference with tests",
+      [review.trees_named(trees) for trees in (review.TREES, review.REVISED_TREES)],
+      ["head/ or base/", "head/, base/ or revisado/"])
+OF_TWO, OF_THREE = review.tool_decls(False, review.TREES, True), review.tool_decls(True, review.REVISED_TREES, True)
+TEXTS = {"type": "array", "items": {"type": "string"}}
+WRITTEN = {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}
+def test_parameters(trees):
+    return {"type": "object", "required": ["tree", "path"], "properties": {
+        "tree": {"type": "string", "enum": trees}, "path": {"type": "string", "description": "the file to run, relative"
+        " to the tree, e.g. tests/agent-mail-tool.test.ts"}, "args": TEXTS,
+        "write_files": {"type": "array", "items": WRITTEN}, "copy_from_other_tree": TEXTS}}
+check("without tests the tools are the three read tools, as before; with tests run_test follows them, with the"
+      " arguments answer_call reads and one of the review's copies as its tree",
+      (tool_names(review.tool_decls(False)), OF_TWO[:3] == review.tool_decls(False), tool_names(OF_TWO), tool_names(OF_THREE),
+       [decls[3]["function"]["parameters"] for decls in (OF_TWO, OF_THREE)], tuple(review.RUN_TEST_PARAMETERS[0])),
+      (["read_file", "search", "list_dir"], True, *[["read_file", "search", "list_dir", "run_test"]] * 2,
+       [test_parameters(["head", "base"]), test_parameters(["head", "base", "revisado"])], tuple(test_parameters([])["properties"])))
+OF_REVISED = " revisado/ is the repository at the reviewed head (before the correction)"
+check("run_test is described with its copies, its time and where a copied file comes from; with revisado/, read_file and"
+      " run_test say what it is, and search and list_dir name it among the copies, as they do with no tests",
+      (told(OF_TWO, 3).startswith("Run one test file in a throwaway copy of head/ or base/, with no network, as a user with"
+                                  " no privileges, in at most 10 minutes. The command is chosen by the file's name: "),
+       told(OF_TWO, 3).endswith(" fresh copy. Returns the exit code of each step, the end of its output and the lines that"
+                                " report a failure anywhere in it."), "revisado" in json.dumps(OF_TWO),
+       " in a throwaway copy of head/, base/ or revisado/, " in told(OF_THREE, 3), told(OF_THREE, 0).endswith(OF_REVISED + "."),
+       told(OF_THREE, 3).endswith(OF_REVISED + "; copy_from_other_tree copies from head/ into base/ or revisado/."),
+       [told(OF_THREE, n).count("head/, base/ or revisado/") for n in (1, 2)],
+       review.tool_decls(True, review.REVISED_TREES) == OF_THREE[:3]),
+      (True, True, False, True, True, True, [1, 1], True))
+RV = os.path.join(TMP, "revised-tools")
+for tree, text in (("head", "now\n"), ("base", "before\n"), ("revisado", "reviewed\n")):
+    os.makedirs(os.path.join(RV, tree)); open(os.path.join(RV, tree, "a.txt"), "w").write(text)
+os.symlink(os.path.join(RV, "head", "a.txt"), os.path.join(RV, "revisado", "to-head"))
+three = review.Tools(RV, review.REVISED_TREES)
+def read_by(tools, name, **given): return got_or_raised(lambda: review.answer_call(tools, name, json.dumps(given)))
+check("Tools over the three copies read revisado/ too and name the three in their errors; over two, revisado/ is no copy",
+      [read_by(three, "read_file", path="revisado/a.txt"), read_by(three, "search", pattern="reviewed", path_glob="revisado"),
+       read_by(three, "list_dir", path="revisado").split("\n")[1:], read_by(three, "read_file", path="other/a.txt"),
+       read_by(three, "read_file", path="revisado/../head/a.txt"), read_by(three, "read_file", path="revisado/to-head"),
+       read_by(three, "search", pattern="x", path_glob="other/"),
+       read_by(review.Tools(RV), "search", pattern="x", path_glob="revisado/"), read_by(review.Tools(RV), "read_file", path="revisado/a.txt")],
+      ["revisado/a.txt lines 1-1 of 1\n1\treviewed", "revisado/a.txt:1:reviewed", ["a.txt", "to-head"],
+       "error: paths start with head/, base/ or revisado/, inside this folder",
+       "error: this path leaves the copy it starts with by '..'; give another copy's path instead",
+       "error: this path leads by a link into another copy; read that copy's path instead",
+       "error: path_glob must start with head/, base/ or revisado/", "error: path_glob must start with head/ or base/",
+       "error: paths start with head/ or base/, inside this folder"])
+class SeenTests:
+    """A TestRuns that runs nothing: calls keeps what each call gave."""
+    def __init__(self): self.calls = []
+    def run_test(self, *given):
+        self.calls.append(given)
+        if given[1] == "bad.py": raise ValueError("bad.py is not run")
+        return f"ran {given[1]}"
+seen = SeenTests(); tested = review.Tools(LOOP, review.TREES, seen)
+check("run_test is no tool without tests; with them answer_call gives the tests the call's arguments, null for one it can"
+      " go without, refuses a list that is not one and a missing or unknown argument, and gives back the tests' errors",
+      ([read_by(review.Tools(LOOP), "run_test", tree="head", path="t.py"), read_by(tested, "nope"),
+        *(read_by(tested, "run_test", **given) for given in (
+            {"tree": "head", "path": "t.py", "args": ["a"], "write_files": [{"path": "p", "content": "c"}], "copy_from_other_tree": None},
+            {"tree": "base", "path": "t.py", "copy_from_other_tree": ["b"]}, {"tree": "head", "path": "bad.py"},
+            {"tree": "head", "path": "t.py", "args": "a"}, {"tree": "head", "path": "t.py", "write_files": {}},
+            {"tree": "head", "path": "t.py", "copy_from_other_tree": 1}, {"tree": "head"}, {"path": "t.py"},
+            {"tree": 1, "path": "t.py"},
+            {"tree": "head", "path": "t.py", "module": "esm"}))], seen.calls),
+      (['error: there is no tool "run_test"; the tools are read_file, search, list_dir',
+        'error: there is no tool "nope"; the tools are read_file, search, list_dir, run_test', "ran t.py", "ran t.py",
+        "error: bad.py is not run", "error: args is a list, not a text", "error: write_files is a list, not an object",
+        "error: copy_from_other_tree is a list, not a number", "error: run_test needs path", "error: run_test needs tree", "error: tree is a text, not a number",
+        'error: run_test has no argument "module"; its arguments are tree, path, args, write_files, copy_from_other_tree'],
+       [("head", "t.py", ["a"], [{"path": "p", "content": "c"}], None), ("base", "t.py", None, None, ["b"]),
+        ("head", "bad.py", None, None, None)]))
+odd = runs()
+check("what the lists of a call hold is checked by the run itself: anything a model could send there is an error it is"
+      " given, never an exception, and no run",
+      ([review.answer_call(review.Tools(LOOP, review.TREES, odd), "run_test", '{"tree": "head", "path": "t_ok.py", ' + more + "}")
+        .startswith("error: ") for more in ('"args": [1]', '"args": [1.5]', '"args": [null]', '"args": [["a"]]', '"write_files": [1]',
+                                            '"write_files": [null]', '"write_files": [{"path": "p"}]', '"write_files": [{"path": 1, "content": "c"}]',
+                                            '"write_files": [{"path": "p", "content": 1.5}]', '"write_files": [{"path": "p", "content": "\\ud800"}]',
+                                            '"write_files": [{"path": "p", "content": "c", "mode": 1}]',
+                                            '"copy_from_other_tree": [1]', '"copy_from_other_tree": [{}]', '"copy_from_other_tree": [null]')],
+       odd.records), ([True] * 14, []))
+check("answer_call gives the model a real run of a test", timeless(read_by(review.Tools(LOOP, review.TREES, runs()), "run_test",
+                                                                            tree="head", path="t_new.py")), timeless(passed))
+asked = SeenTests()
+with_tests = loop([said(calls=[("run_test", '{"tree": "head", "path": "t.py"}')]), said(FULL_DONE)],
+                  tools=review.Tools(LOOP, review.TREES, asked))
+check("run_turns gives the model the tools of its Tools, run_test among them when it has tests, and answers its calls",
+      ([tool_names(body["tools"]) for body in with_tests[2]], with_tests[1][2], asked.calls, tool_names(full_end[2][0]["tools"])),
+      ([["read_file", "search", "list_dir", "run_test"]] * 2, ("tool", "ran t.py"), [("head", "t.py", None, None, None)],
+       ["read_file", "search", "list_dir"]))
+of_three = loop([said(CONF_DONE)], conference=True, tools=review.Tools(RV, review.REVISED_TREES, asked), first_line=CONF_FIRST)
+check("run_turns tells the model the copies its Tools read", of_three[2][0]["tools"] == OF_THREE, True)
 
 # One step really isolated, where this run may make namespaces and change its user (root).
 STEP_CHECK = ("a step really isolated runs as its user with no group and no way back to root, sees one network interface,"

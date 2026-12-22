@@ -5,7 +5,8 @@
  * (#5907), a later HGETALL on a string key deleted the string, where Redis keeps it.
  *
  * With REDIS_ARITY_SERVER naming a Redis 7 server binary, as tests/redis-memory-arity.test.ts does, every case also
- * runs on a private real Redis, whose replies must match.
+ * runs on a private real Redis, whose replies must match. GETDEL and STRLEN are among them since issue #5918, item 1:
+ * before, they answered null and 0 on a key of another kind.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -19,10 +20,10 @@ const WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of v
 /** A key of each kind, and the commands of the other kinds that must refuse it. */
 const KINDS: { make: string[]; read: string[]; refused: string[][] }[] = [
   { make: ["SET", "k", "important"], read: ["GET", "k"], refused: [["HGETALL", "k"], ["HGET", "k", "f"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["RPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
-  { make: ["HSET", "k", "f", "v"], read: ["HGETALL", "k"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
-  { make: ["RPUSH", "k", "a"], read: ["LRANGE", "k", "0", "-1"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
-  { make: ["SADD", "k", "a"], read: ["SMEMBERS", "k"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
-  { make: ["ZADD", "k", "1", "a"], read: ["ZRANGE", "k", "0", "-1"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"]] },
+  { make: ["HSET", "k", "f", "v"], read: ["HGETALL", "k"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["GETDEL", "k"], ["STRLEN", "k"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
+  { make: ["RPUSH", "k", "a"], read: ["LRANGE", "k", "0", "-1"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["GETDEL", "k"], ["STRLEN", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
+  { make: ["SADD", "k", "a"], read: ["SMEMBERS", "k"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["GETDEL", "k"], ["STRLEN", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
+  { make: ["ZADD", "k", "1", "a"], read: ["ZRANGE", "k", "0", "-1"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["GETDEL", "k"], ["STRLEN", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"]] },
   // A HyperLogLog is its own kind: Redis keeps it as a string, so every set, hash, list and sorted-set command refuses it
   // (review of #5916, A1; before, it was a Set here, and SMEMBERS, SADD, SUNION and the rest read and changed it).
   { make: ["PFADD", "k", "a", "b"], read: ["PFCOUNT", "k"], refused: [["SADD", "k", "c"], ["SMEMBERS", "k"], ["SREM", "k", "a"], ["SCARD", "k"], ["SISMEMBER", "k", "a"], ["SMISMEMBER", "k", "a"], ["SUNION", "k"], ["SSCAN", "k", "0"], ["SPOP", "k"], ["SRANDMEMBER", "k", "1"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },

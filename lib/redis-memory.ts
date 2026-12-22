@@ -4510,9 +4510,11 @@ export class MemoryRedis {
         });
       }
       case "GETDEL": {
-        // Read once and gone: what a consent's state is taken with.
+        // Read once and gone: what a consent's state is taken with. A key of another kind is refused and kept, as Redis does
+        // (issue #5918, item 1; before, it answered null).
         const held = asText(this.data.get(key));
-        if (typeof held !== "string") return null;
+        if (held === undefined) return null;
+        if (typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
         this.data.delete(key);
         this.until.delete(key);
         return held;
@@ -4624,8 +4626,11 @@ export class MemoryRedis {
         return gone;
       }
       case "STRLEN": {
+        // A key of another kind is refused, as Redis does (issue #5918, item 1; before, it answered 0).
         const held = asText(this.data.get(key));
-        return typeof held === "string" ? Buffer.byteLength(held, "utf8") : 0;
+        if (held === undefined) return 0;
+        if (typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+        return Buffer.byteLength(held, "utf8");
       }
       case "ZSCAN": {
         // ZSCAN key cursor [COUNT n]: everything at once, member and score, the cursor back at "0", as HSCAN does.
@@ -4635,14 +4640,6 @@ export class MemoryRedis {
       }
       case "LLEN":
         return this.data.has(key) ? this.list(key).length : 0;
-      case "LPOP": {
-        // LPOP key, one at a time as lib/licence-keys.ts takes a key from its pool: nil on an empty list, which goes.
-        if (!this.data.has(key)) return null;
-        const list = this.list(key);
-        const first = list.shift() ?? null;
-        if (!list.length) this.data.delete(key);
-        return first;
-      }
       case "LINDEX": {
         if (!this.data.has(key)) return null;
         const list = this.list(key);

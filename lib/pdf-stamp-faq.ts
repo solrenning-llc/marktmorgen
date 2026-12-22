@@ -1,13 +1,14 @@
 /**
  * The questions someone starting out asks about PDF stamping (534 [FQ1],
  * unit 14, added 2 November 2026), answered only by what the code does today:
- * the product's stamping box, which shows only once the product has a PDF
- * (components/pdf-stamp-toggle.tsx), the largest PDF stamped
+ * the product's stamping box, which shows only once the product has a PDF or
+ * an EPUB, with its own words for a product with only an EPUB
+ * (components/pdf-stamp-toggle.tsx), the largest PDF or EPUB stamped
  * (lib/product-file.ts, MAX_STAMP_BYTES), the upload policy
  * (lib/upload-budget-policy.ts), the stamp line itself (lib/pdf-stamp-line.ts),
  * and the shared answer to "Can I try PDF stamping before paying?" (lib/beginner-faq.ts),
  * said of a product rather than of stamping, since stamping needs an uploaded
- * PDF. No number of copies or sales. Shown first in the page's own "Questions"
+ * PDF or EPUB. No number of copies or sales. Shown first in the page's own "Questions"
  * block.
  */
 import { PLANS_ON_SALE } from "@/lib/opening";
@@ -16,8 +17,8 @@ import { MAX_STAMP_BYTES, readableSize } from "@/lib/product-file";
 import { AUTOMATIC_UPLOAD_CAPS } from "@/lib/upload-budget-policy";
 import { tryBeforePaying } from "@/lib/beginner-faq";
 
-/** The stamping box's own words. */
-export const STAMP_WORDS = { box: "Stamp each buyer's email on every page of the PDF" } as const;
+/** The stamping box's own words: for a product with a PDF, and for one with only an EPUB. */
+export const STAMP_WORDS = { box: "Stamp each buyer's email on every page of the PDF", epubBox: "Mark each buyer's email inside the EPUB" } as const;
 
 export function stampBeginnerQuestions(onSale = PLANS_ON_SALE, trialDays = TRIAL_DAYS): { q: string; a: string }[] {
   const waits = AUTOMATIC_UPLOAD_CAPS.setup.opens === 0 && AUTOMATIC_UPLOAD_CAPS.trial.opens === 0;
@@ -28,7 +29,7 @@ export function stampBeginnerQuestions(onSale = PLANS_ON_SALE, trialDays = TRIAL
     },
     {
       q: "How do I switch on PDF stamping?",
-      a: `In your studio, on a product that hands over a PDF or an EPUB, itself or in a price option, check “${STAMP_WORDS.box}”. The box shows once the product has a PDF or an EPUB${waits ? ", and a file can be uploaded once a paid plan starts" : ""}. PDFs and EPUBs up to ${readableSize(MAX_STAMP_BYTES)} are stamped. A bigger file is handed over as you uploaded it, and so can be a file the line cannot go into without breaking it, such as a PDF locked with a password, an EPUB with a digital signature or under DRM, or a damaged file; your studio tells you when that happens. A free download is handed over as you uploaded it.`,
+      a: `In your studio, on a product that hands over a PDF or an EPUB, itself or in a price option, check “${STAMP_WORDS.box}”, or “${STAMP_WORDS.epubBox}” on a product with only an EPUB. The box shows once the product has a PDF or an EPUB${waits ? ", and a file can be uploaded once a paid plan starts" : ""}. PDFs and EPUBs up to ${readableSize(MAX_STAMP_BYTES)} are stamped. A bigger file is handed over as you uploaded it, and so can be a file the line cannot go into without breaking it, such as a PDF locked with a password, an EPUB with a digital signature or under DRM, or a damaged file; your studio tells you when that happens. A free download is handed over as you uploaded it.`,
     },
     {
       q: "Can I try PDF stamping before paying?",

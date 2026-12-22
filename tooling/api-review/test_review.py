@@ -12706,9 +12706,9 @@ def plain_runner(step, copy, folder, out, uid, gid, reads):
     ran.append((review.step_label(step), os.path.relpath(copy, folder), os.path.dirname(folder) == TR_WORK,
                 os.path.dirname(out.name) == folder, stat.S_IMODE(os.stat(folder).st_mode), (uid, gid), reads))
     return subprocess.run(step, cwd=copy, stdout=out, stderr=out, env={"PATH": os.environ["PATH"]}).returncode, None
-def runs(most=5, packages=None, runner=plain_runner, **more):
+def runs(most=5, packages=None, runner=plain_runner, redis=None, browsers=None, **more):
     return review.TestRuns(TR, {"head": TR_HEAD, "base": TR_BASE, **more}, TR_WORK, packages, os.getuid(), os.getgid(),
-                           most, runner)
+                           most, runner, redis, browsers)
 def timeless(text): return re.sub(r"ran in \d+ s", "ran in N s", text)
 LINKS = "check that no link of the copy leads out of it"
 ENDED = ("; ran in N s, with no network, as a user with no privileges, in a copy made for this run alone, with memory,"
@@ -12868,12 +12868,13 @@ check("run_test is described with its copies, its time and where a copied file c
       (told(OF_TWO, 3).startswith("Run one test file in a throwaway copy of head/ or base/, with no network, as a user with"
                                   " no privileges, in at most 10 minutes. The command is chosen by the file's name: "),
        told(OF_TWO, 3).endswith(" fresh copy. Returns the exit code of each step, the end of its output and the lines that"
-                                " report a failure anywhere in it."), "revisado" in json.dumps(OF_TWO),
+                                " report a failure anywhere in it."), " and a scripts/test_*_redis.py against a Redis 7.4 of the"
+                                " run's own. " in told(OF_TWO, 3), "revisado" in json.dumps(OF_TWO),
        " in a throwaway copy of head/, base/ or revisado/, " in told(OF_THREE, 3), told(OF_THREE, 0).endswith(OF_REVISED + "."),
        told(OF_THREE, 3).endswith(OF_REVISED + "; copy_from_other_tree copies from head/ into base/ or revisado/."),
        [told(OF_THREE, n).count("head/, base/ or revisado/") for n in (1, 2)],
        review.tool_decls(True, review.REVISED_TREES) == OF_THREE[:3]),
-      (True, True, False, True, True, True, [1, 1], True))
+      (True, True, True, False, True, True, True, [1, 1], True))
 RV = os.path.join(TMP, "revised-tools")
 for tree, text in (("head", "now\n"), ("base", "before\n"), ("revisado", "reviewed\n")):
     os.makedirs(os.path.join(RV, tree)); open(os.path.join(RV, tree, "a.txt"), "w").write(text)
@@ -12938,6 +12939,89 @@ check("run_turns gives the model the tools of its Tools, run_test among them whe
        ["read_file", "search", "list_dir"]))
 of_three = loop([said(CONF_DONE)], conference=True, tools=review.Tools(RV, review.REVISED_TREES, asked), first_line=CONF_FIRST)
 check("run_turns tells the model the copies its Tools read", of_three[2][0]["tools"] == OF_THREE, True)
+
+# The Redis and the browsers a test's run is given (RA (e)): the steps of a Redis integration test and of a file of
+# tests/, the system's redis-server taken only at the CI's version, the run's own Redis, started and ended with the test
+# (here a false one, on a free port), and the browsers where Playwright looks for them.
+import socket
+REDIS_STEP = ["python3", "-I", "-c", review.REDIS_TEXT, "/r/redis-server", "16379"]
+check("with the system's Redis, a scripts/test_*_redis.py runs against one of the run's own, at the CI job's port, and a"
+      " file of tests/ is given it as REDIS_ARITY_SERVER; without it the first is refused and the second runs as in CI;"
+      " no other file is given it",
+      [[review.step_label(step) for step in review.test_steps(path, ["x"], None, "/r/redis-server")[1:]]
+       for path in ("scripts/test_a_redis.py", "tests/a.test.ts", "lib/a.ts", "scripts/test_a.py", "test_a_redis.py", "a.mjs")]
+      + [review.test_steps("scripts/test_a_redis.py", ["x"], None, "/r/redis-server")[1] == [*REDIS_STEP, "scripts/test_a_redis.py", "x"],
+         review.test_steps("tests/a.test.ts", (), None, "/r/redis-server")[1][:2],
+         review.test_steps("tests/a.test.ts")[1] == [*review.RUN_ONE, "test", "a.test.ts"],
+         caught(lambda: review.test_steps("scripts/test_a_redis.py"))],
+      [["with a Redis 7.4 of its own: python3 scripts/test_a_redis.py x"], ["env REDIS_ARITY_SERVER=/r/redis-server launcher"
+       " test a.test.ts x"], ["launcher ts lib/a.ts x"], ["python3 scripts/test_a.py x"], ["python3 test_a_redis.py x"],
+       ["node a.mjs x"], True, ["env", "REDIS_ARITY_SERVER=/r/redis-server"], True,
+       "ValueError: scripts/test_a_redis.py runs against a Redis 7.4, the version CI runs it against, and none is here: no test is run"])
+FAKE_BIN = os.path.join(TMP, "fake-redis"); os.makedirs(FAKE_BIN); FAKE_REDIS = os.path.join(FAKE_BIN, "redis-server")
+def false_redis(text):
+    with open(FAKE_REDIS, "w") as f: f.write(text)
+    os.chmod(FAKE_REDIS, 0o755)
+def redis_found(text):
+    """What redis_server gives where the system's redis-server is a script of text, or, with None, is not there."""
+    if text is None: os.unlink(FAKE_REDIS)
+    else: false_redis(text)
+    path, review.TEST_PATH = review.TEST_PATH, FAKE_BIN
+    try: return got_or_raised(review.redis_server)
+    finally: review.TEST_PATH = path
+def says(version): return f"#!/bin/sh\necho 'Redis server v={version} sha=00000000:0 malloc=libc bits=64'\n"
+check("the system's redis-server is taken only when it says it is a 7.4, the version of the CI job: not another version,"
+      " one that says none or cannot be run, nor none at all",
+      [redis_found(text) for text in (says("7.4.2"), says("7.2.4"), says("8.7.4"), says("7.40.1"), says("17.4.1"),
+                                      "#!/bin/sh\nexit 1\n", "#!/no/such/program\n", None)], [FAKE_REDIS] + [None] * 7)
+# a false Redis: it says what it was given, takes calls late and is still loading at the first two, as a real one can be,
+# then answers PING, and says when it was ended
+false_redis(f"#!{sys.executable}\n" + """import os, signal, socket, sys, time
+given = dict(zip(sys.argv[1::2], sys.argv[2::2])); note = os.path.join(given["--dir"], "note")
+def ended(*_): open(note, "a").write("ended\\n"); os._exit(0)
+signal.signal(signal.SIGTERM, ended)
+open(note, "w").write(" ".join(f"{k}={v}" for k, v in given.items() if k not in ("--dir", "--port")) + "\\n")
+time.sleep(0.3); s = socket.create_server((given["--bind"], int(given["--port"])))
+says = [b"+PONG\\r\\n", b"-LOADING\\r\\n", b"-LOADING\\r\\n"]
+while True: c, _ = s.accept(); c.recv(9) == b"PING\\r\\n" and c.sendall(says[-1]); c.close(); says[1:] = says[2:]
+""")
+def own_redis(name, test, server=FAKE_REDIS):
+    """A run of test, a Python text, against a Redis of its own: its exit code, its output, what the Redis noted, and
+    what is in the copy after it."""
+    folder = os.path.join(TMP, name); copy = os.path.join(folder, "copy"); os.makedirs(copy)
+    with open(os.path.join(copy, "t.py"), "w") as f: f.write(test)
+    with socket.create_server(("127.0.0.1", 0)) as s: port = str(s.getsockname()[1])
+    r = subprocess.run([*REDIS_STEP[:4], server, port, "t.py", port], cwd=copy, capture_output=True, text=True, timeout=60)
+    beside = [d for d in os.listdir(folder) if d.startswith("redis-")]
+    note = os.path.join(folder, beside[0], "note") if len(beside) == 1 else ""
+    return r.returncode, r.stdout + r.stderr, open(note).read().split("\n") if os.path.exists(note) else None, os.listdir(copy)
+ASKS = """import os, socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1]))); s.sendall(b"PING\\r\\n")
+print(s.recv(7), os.environ["MARKTMORGEN_REDIS_INTEGRATION"], flush=True)
+"""
+NOTED = ["--bind=127.0.0.1 --save= --appendonly=no", "ended", ""]
+check("a Redis integration test runs once the run's own Redis answers, with the CI job's variable and its args, and the"
+      " Redis is ended with it, however it ends; its files are beside the copy, not in it; the exit code is the test's,"
+      " 128 and the signal's number when a signal ended it",
+      [own_redis("redis-ok", ASKS), own_redis("redis-fails", ASKS + "sys.exit(3)\n"),
+       own_redis("redis-killed", ASKS + "os.kill(os.getpid(), 9)\n")],
+      [(code, "b'+PONG\\r\\n' 1\n", NOTED, ["t.py"]) for code in (0, 3, 137)])
+start = time.monotonic()
+check("a Redis that does not start is said at once, and the test never runs",
+      (own_redis("redis-none", "print('ran')\n", "/bin/false"), time.monotonic() - start < 20),
+      ((1, "no test is run: the run's own Redis did not start\n", None, ["t.py"]), True))
+BROWSERS = os.path.join(TMP, "browsers"); os.makedirs(BROWSERS)
+SEES = "import os; print(*(os.readlink(p) if os.path.islink(p) else os.path.lexists(p) for p in ('../.cache/ms-playwright', '.cache')))\n"
+given = runs(redis="/r/redis-server", browsers=BROWSERS, packages=PK)
+given_said = given.run_test("head", "p.py", write_files=[{"path": "p.py", "content": SEES}]).split("\n")[6]
+given.run_test("head", "tests/a.test.ts", write_files=[{"path": "tests/a.test.ts", "content": ""}])
+given_reads = [r[-1] for r in ran[-2:]]
+check("a run finds the browsers where Playwright looks, in .cache/ms-playwright of its home beside the copy, never in the"
+      " copy, whose links' check passes; its steps are given the system's Redis, and the"
+      " packages and the browsers to read; without browsers there is no .cache",
+      (given_said, [step["step"] for step in given.records[1]["steps"]], given_reads,
+       runs().run_test("head", "p.py", write_files=[{"path": "p.py", "content": SEES}]).split("\n")[6]),
+      (f"{BROWSERS} False", [LINKS, "env REDIS_ARITY_SERVER=/r/redis-server launcher test a.test.ts"], [[PK, BROWSERS]] * 2, "False False"))
 
 # One step really isolated, where this run may make namespaces and change its user (root).
 STEP_CHECK = ("a step really isolated runs as its user with no group and no way back to root, sees one network interface,"

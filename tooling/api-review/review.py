@@ -901,7 +901,8 @@ def tool_decls(conference, trees=TREES, tests=False):
         f" at most {TEST_SECONDS // 60} minutes. The command is chosen by the file's name: a tests/*.test.ts file runs"
         " as the repository's test runner runs one file in CI (esbuild, CommonJS, the test aliases and environment of"
         " tests/test-config.mjs); another .ts file is bundled with esbuild as CommonJS and run with node; a .mjs, .js or"
-        " .cjs file runs with node; a .py file with python3, as CI runs it. args are passed to the file. write_files"
+        " .cjs file runs with node; a .py file with python3, as CI runs it, and a scripts/test_*_redis.py against a Redis"
+        " 7.4 of the run's own. args are passed to the file. write_files"
         " writes files into the copy before the run (for example a short probe test of your own, or a changed line);"
         " copy_from_other_tree copies files from the other tree into the copy (for example the PR's test from head/ into"
         " base/, to see whether it fails before the change). Nothing you write or copy is kept: every run starts from a"
@@ -4969,7 +4970,48 @@ def checked_path(path):
     return path
 
 
-def test_steps(path, args=(), packages=None):
+# A Redis integration test (scripts/test_*_redis.py) runs as the CI's job runs it (RA (e)): with
+# MARKTMORGEN_REDIS_INTEGRATION=1, against a Redis at REDIS_PORT of the loopback, here one of the run's own, which this
+# text, run by python3 with the redis-server, the port, the test and its args, starts in a folder beside the copy, waits
+# for and ends with the test, whose exit code it gives (128 and the number of the signal that ended it, as a shell does).
+REDIS_TEST = re.compile(r"scripts/test_[A-Za-z0-9_]+_redis\.py")
+REDIS_VERSION = re.compile(r"\bv=7\.4\.\d+\b")   # the version of the CI job's image, as redis-server --version gives it
+REDIS_PORT = "16379"
+REDIS_TEXT = """import os, socket, subprocess, sys, tempfile, time
+server, port, test = sys.argv[1], sys.argv[2], sys.argv[3:]
+folder = tempfile.mkdtemp(prefix="redis-", dir="..")
+def answers():
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), 1) as s:
+            s.sendall(b"PING\\r\\n")
+            return s.recv(7) == b"+PONG\\r\\n"
+    except OSError: return False
+with open(os.path.join(folder, "log"), "wb") as log:
+    redis = subprocess.Popen([server, "--bind", "127.0.0.1", "--port", port, "--save", "", "--appendonly", "no", "--dir",
+                              folder], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+try:
+    end = time.monotonic() + 30
+    while not answers():
+        if redis.poll() is not None or time.monotonic() > end: sys.exit("no test is run: the run's own Redis did not start")
+        time.sleep(0.05)
+    code = subprocess.run(["python3", *test], env={**os.environ, "MARKTMORGEN_REDIS_INTEGRATION": "1"}).returncode
+finally:
+    redis.terminate(); redis.wait()
+sys.exit(code if code >= 0 else 128 - code)
+"""
+
+
+def redis_server():
+    """The system's redis-server, by its full path, when it is of the CI job's version (REDIS_VERSION); None when there
+    is none, or it is of another version: a test is never run against a Redis the CI does not run it against."""
+    path = shutil.which("redis-server", path=TEST_PATH)
+    if path is None: return None
+    try: said = subprocess.run([path, "--version"], capture_output=True, stdin=subprocess.DEVNULL, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired): return None
+    return path if REDIS_VERSION.search(said.decode("utf-8", "replace")) else None
+
+
+def test_steps(path, args=(), packages=None, redis=None):
     """The commands that run one test file with its copy as the working directory, in order, each a list of arguments:
     the caller runs each after the one before ended, and none after one that ended with a code other than 0. The first
     is always the check of the copy's links (links_step, with packages, the directory of the installed packages the
@@ -4977,7 +5019,10 @@ def test_steps(path, args=(), packages=None):
     runs the file, chosen by the file's name: a file of tests/ whose name ends with .test.ts, tests/.test.ts too
     (#5688 A3 of GPT-6.1 Terra), runs as the repository's runner, which picks one by that ending, runs one file in CI,
     by the launcher (RUN_ONE) with "test"; another .ts by the launcher with "ts", bundled as CommonJS too; a .mjs, .js
-    or .cjs runs with node; a .py with python3, as CI runs scripts/test_*.py. args, ARGS_MOST texts of SAFE_ARG at
+    or .cjs runs with node; a .py with python3, as CI runs scripts/test_*.py. redis is the system's redis-server
+    (redis_server) or None: with it, a scripts/test_*_redis.py runs against a Redis of the run's own (REDIS_TEXT), and
+    with none it is refused, since it would check nothing; and a file of tests/ is given it as REDIS_ARITY_SERVER, with
+    which some of them start a Redis of their own to compare with, and which CI does not set (RA (e)). args, ARGS_MOST texts of SAFE_ARG at
     most, each of ARG_CHARS characters at most, follow the file: the system starts a command of that size, when the
     environment the caller gives it leaves the room (#5687 A2 of GPT-6.1 Terra). The launcher writes no file into the
     copy or to a place with a fixed name: its bundle is in a directory of its own beside the copy, in the copy's
@@ -4988,9 +5033,16 @@ def test_steps(path, args=(), packages=None):
             and all(isinstance(a, str) and SAFE_ARG.fullmatch(a) and len(a) <= ARG_CHARS for a in args)):
         raise ValueError("args are texts of letters, digits and _ . - / = : , @ + only,"
                          f" {ARGS_MOST} at most, each of {ARG_CHARS} characters at most")
-    if re.fullmatch(r"tests/[^/]*\.test\.ts", path): return [first, [*RUN_ONE, "test", path.split("/", 1)[1], *args]]
+    if re.fullmatch(r"tests/[^/]*\.test\.ts", path):
+        given = ["env", f"REDIS_ARITY_SERVER={redis}"] if redis else []
+        return [first, [*given, *RUN_ONE, "test", path.split("/", 1)[1], *args]]
     if path.endswith(".ts"): return [first, [*RUN_ONE, "ts", path, *args]]
     if re.search(r"\.(mjs|js|cjs)$", path): return [first, ["node", path, *args]]
+    if REDIS_TEST.fullmatch(path):
+        if not redis:
+            raise ValueError(f"{path} runs against a Redis 7.4, the version CI runs it against, and none is here: no test"
+                             " is run")
+        return [first, ["python3", "-I", "-c", REDIS_TEXT, redis, REDIS_PORT, path, *args]]
     if path.endswith(".py"): return [first, ["python3", path, *args]]
     raise ValueError("only .ts, .mjs, .js, .cjs and .py files can be run")
 
@@ -6501,8 +6553,10 @@ def isolated_runner(step, copy, folder, out, uid, gid, reads):
 
 def step_label(step):
     """How a step of test_steps is named to the model and in the record: the check of the copy's links in words, the
-    launcher by its name, any other command as it is."""
+    launcher by its name, what runs a test against a Redis of its own in words, any other command as it is."""
     if step[:4] == ["python3", "-I", "-c", LINKS_TEXT]: return "check that no link of the copy leads out of it"
+    if step[:4] == ["python3", "-I", "-c", REDIS_TEXT]: return " ".join(["with a Redis 7.4 of its own: python3", *step[6:]])
+    if step[0] == "env": return " ".join([*step[:2], step_label(step[2:])])
     if step[:len(RUN_ONE)] == RUN_ONE: return " ".join(["launcher", *step[len(RUN_ONE):]])
     return " ".join(step)
 
@@ -6524,14 +6578,19 @@ class TestRuns:
     repository; work_root, a folder made for this review alone, whose folders uid can reach, holds each run's folder while it
     runs, and the caller removes it at the end, with what a run that could not be removed left; packages is the
     directory of the installed packages, the copy's node_modules, or None. runner runs one step (isolated_runner, which
-    needs root; the tests give others), given the packages to read. records has each run's record, in order: the copy and its commit, the file and
+    needs root; the tests give others), given the packages and the browsers to read. redis is the system's redis-server
+    (redis_server), or None, and browsers the folder of the browsers the repository's Playwright expects, or None, which
+    the run finds where Playwright looks, in .cache/ms-playwright of its home, beside the copy. records has each run's
+    record, in order: the copy and its commit, the file and
     its args, the files put (put_files, with the content of each written one), each step's exit code and limit, the
     run's seconds, and the text the model was given, with its SHA-256."""
 
-    def __init__(self, repo, commits, work_root, packages, uid, gid, most, runner=isolated_runner):
+    def __init__(self, repo, commits, work_root, packages, uid, gid, most, runner=isolated_runner, redis=None,
+                 browsers=None):
         self.repo, self.commits, self.work_root, self.packages = repo, dict(commits), work_root, packages
         self.uid, self.gid, self.most, self.runner, self.records = uid, gid, most, runner, []
-        self.reads = [packages] if packages is not None else []
+        self.redis, self.browsers = redis, browsers
+        self.reads = [path for path in (packages, browsers) if path is not None]
 
     def run_test(self, tree, path, args=None, write_files=None, copy_from_other_tree=None):
         """One run. Returns the text the model is given (answer), or raises ValueError, whose text it is given."""
@@ -6539,7 +6598,7 @@ class TestRuns:
         if len(self.records) >= self.most:
             raise ValueError(f"the limit of {self.most} test runs of this review was reached: no test was run")
         args, writes, copies = ([] if v is None else v for v in (args, write_files, copy_from_other_tree))
-        steps = test_steps(path, args, self.packages)
+        steps = test_steps(path, args, self.packages, self.redis)
         work = os.path.join(self.work_root, "run-" + secrets.token_hex(16))
         copy, done = os.path.join(work, "copy"), []
         try:
@@ -6551,6 +6610,9 @@ class TestRuns:
                 if os.path.lexists(os.path.join(copy, "node_modules")):
                     raise ValueError(f"{tree}/ has a node_modules of its own: no test is run in it")
                 os.symlink(self.packages, os.path.join(copy, "node_modules"))
+            if self.browsers is not None:
+                os.mkdir(os.path.join(work, ".cache"))
+                os.symlink(self.browsers, os.path.join(work, ".cache", "ms-playwright"))
             own_copy(work, self.uid, self.gid)
             start = time.monotonic()
             for n, step in enumerate(steps):

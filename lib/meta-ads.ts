@@ -345,8 +345,11 @@ return 1`;
  * could not promise that (a lost reply between the two left the store skipped by the pass's mark until the next UTC
  * day, and a retry found the account already chosen). Calls inside, as Upstash bills them: five on a choice with two
  * keys dropped (GET, INCR, SET and two DEL), as many as the write and the separate INCR it replaces (GPT-6.1 Terra on
- * #5890); two when INCR refuses; four when SET refuses (GET, INCR, SET, DECR). Mirrored for tests in
- * lib/redis-memory.ts.
+ * #5890); two when INCR refuses; four when SET refuses (GET, INCR, SET, DECR). The credential is taken to allow
+ * every command the script calls: INCR and DECR share every ACL category (@write @string @fast), so only a rule naming
+ * DECR alone could refuse it after INCR passed, and then no script with two writes could be all-or-nothing; this one
+ * would leave the generation moved, which costs the daily pass one walk, never a store hidden (GPT-6.1 Terra on
+ * #5902). Mirrored for tests in lib/redis-memory.ts.
  */
 const CHOOSE_IF_CONNECTED = `-- marktmorgen:meta-choose:v1
 if #KEYS < 2 or #ARGV ~= 2 then return -1 end

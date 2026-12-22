@@ -4931,9 +4931,22 @@ FAIL_LINES_MOST, FAIL_LINE_CHARS = 100, 300   # the failure lines shown, and the
 # of a Python traceback, or when it starts with "not ok" and a number (TAP) or, after blanks, with a word ending in
 # Error; a passing line of tests/check.ts ("  ok    <name>") or of TAP ("ok" and a number) does not, even when its name
 # says "failing". The patterns read text, so a word is a word in any language: a letter that is not ASCII is a letter
-# (#5914 A4 of GPT-6.1 Terra).
-FAIL_ANYWHERE = re.compile(r"(?<!\w)FAIL(?!\w)|AssertionError|Traceback \(most recent call last\)|(?<!\w)failing(?!\w)")
-FAIL_AT_START = re.compile(r"not ok \d|\s*\w*Error(?!\w)")
+# (#5914 A4 of GPT-6.1 Terra), and so is a mark that joins the letter before it, as the accent of "a\u0303" (Unicode
+# category M, which Python's \w leaves out; #5914 A4, conference of GPT-6.1 Terra).
+def word_class():
+    """A regular expression class of the characters of a word: \\w and every mark (Unicode category M)."""
+    spans, first = [], None
+    for code in range(sys.maxunicode + 2):
+        mark = code <= sys.maxunicode and unicodedata.category(chr(code)).startswith("M")
+        if mark and first is None:
+            first = code
+        elif not mark and first is not None:
+            spans.append("\\U%08x-\\U%08x" % (first, code - 1))
+            first = None
+    return "[\\w" + "".join(spans) + "]"
+WORD = word_class()
+FAIL_ANYWHERE = re.compile(r"(?<!W)FAIL(?!W)|AssertionError|Traceback \(most recent call last\)|(?<!W)failing(?!W)".replace("W", WORD))
+FAIL_AT_START = re.compile(r"not ok \d|\s*W*Error(?!W)".replace("W", WORD))
 PASS_LINE = re.compile(r"  ok    |\s*ok \d+(?!\S)")   # only the two formats, never any line that starts with ok (#5914 A3)
 OUTPUT_PIECE = 1 << 20   # an output is read this many bytes at a time, and a line's start is read from this many
 OUTPUT_OVERLAP = 64      # bytes kept of the piece before, more than the longest text FAIL_ANYWHERE finds and one
@@ -4998,11 +5011,16 @@ def fail_lines(f):
     feed after it."""
     found, count = [], 0
     head, carry, hit, open_line, inside, cut = b"", b"", False, False, False, False
+    def whole(match, text):
+        """match, when a cut line start's end does not cut it: the character after a match that reaches the end of a
+        start the line goes on after is not read, so neither its FAIL_AT_START nor its PASS_LINE is taken (#5914 A3,
+        conference of GPT-6.1 Terra, and N1 of Gemini 4 Neon)."""
+        return match and not (cut and match.end() == len(text))
     def finish():
         nonlocal count
         text = (complete_utf8(head) if cut else head).decode("utf-8", "surrogateescape")
-        start = FAIL_AT_START.match(text)
-        if (hit or (start and not (cut and start.end() == len(text)))) and not PASS_LINE.match(text):
+        start, passed = FAIL_AT_START.match(text), PASS_LINE.match(text)
+        if (hit or whole(start, text)) and not whole(passed, text):
             count += 1
             if len(found) < FAIL_LINES_MOST:
                 found.append(head[:4 * FAIL_LINE_CHARS].decode("utf-8", "replace")[:FAIL_LINE_CHARS])

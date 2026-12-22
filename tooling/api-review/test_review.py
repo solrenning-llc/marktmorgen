@@ -11464,6 +11464,32 @@ check("a word is a word in any language: a letter that is not ASCII is a letter,
        fails_of(b" " * (PIECE - 5) + "FAILé\n".encode())[1], fails_of(b" " * (PIECE - 8) + "failingü\n".encode())[1],
        fails_of(b" " * (PIECE - 5) + "FAIL—\n".encode())[1]],
       [(["ConexãoError: conexão falhou", "FAIL—x"], 2), 0, 1, 0, 1, 1, 0, 0, 1])
+check("a mark that joins the letter before it is part of the word, as Python's \\w is not: the accent of Conexa\\u0303o"
+      " ends no word, before or after FAIL, failing or Error, also where a piece's end or the bytes kept of a line put"
+      " it apart from the letter (#5914 A4, conference of GPT-6.1 Terra)",
+      [fails_of("Conexa\u0303oError: conexa\u0303o falhou\npre\u0301FAIL x\nFAIL\u0301 x\nfailing\u0308 x\n".encode()),
+       fails_of(b" " * (PIECE - 5) + "FAIL\u0301\n".encode())[1],
+       fails_of(b" " * (PIECE - 8) + "failing\u0308\n".encode())[1],
+       fails_of(b"x" * (PIECE - 66) + "e\u0301".encode() + b"FAIL " + b"z" * 58 + b"more\n")[1],
+       fails_of("Error\u0301 x\n".encode())[1]],
+      [(["Conexa\u0303oError: conexa\u0303o falhou"], 1), 0, 0, 0, 0])
+import unicodedata
+word_re = re.compile(review.WORD)
+check("the characters of a word are exactly \\w and the marks (Unicode category M): every mark, the first and the last"
+      " of each run of them included, and no other character",
+      [c for c in range(sys.maxunicode + 1)
+       if bool(word_re.fullmatch(chr(c))) != (unicodedata.category(chr(c)).startswith("M")
+                                             or bool(re.fullmatch(r"\w", chr(c))))],
+      [])
+check("a passing line's number that goes on past the start read of its line is not taken for a passing line, since the"
+      " character after it is not read: a failure after it counts (#5914 A3, conference of GPT-6.1 Terra, and N1 of"
+      " Gemini 4 Neon)",
+      [fails_of(b"ok " + b"1" * (PIECE + 9) + b"X AssertionError: incorrect\n")[1],
+       fails_of(b"ok " + b"1" * (PIECE + 1) + b"x FAIL\n")[1],
+       fails_of(b"ok " + b"1" * PIECE + "\u00e9 FAIL\n".encode())[1],
+       fails_of(b"ok " + b"1" * (PIECE - 3) + b" a check named failing\n")[1],
+       fails_of(b"ok " + b"1" * (PIECE - 2) + b" failing\n")[1]],
+      [1, 1, 1, 0, 0])
 check("a word ending in Error at the start of a line longer than its start kept is taken only when the character after"
       " it was read: one that goes on past the start, or whose next character the start's end cuts, is not (#5914 A1"
       " and A4, at a line's start)",

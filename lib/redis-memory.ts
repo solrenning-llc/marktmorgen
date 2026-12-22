@@ -330,7 +330,8 @@ export class MemoryRedis {
       : name === "DEL" || name === "MGET" ? 2
       : ["HDEL", "SADD", "SREM", "ZREM", "LPUSH", "RPUSH", "HMGET", "ZMSCORE"].includes(name) ? 3 : 0;
     // INCR and DECR take exactly a key, INCRBY and DECRBY a key and an amount (review of #5900, held to Redis 7).
-    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : 0;
+    // HINCRBY takes exactly a key, a field and an amount (issue #5903, held to Redis 7).
+    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : name === "HINCRBY" ? 4 : 0;
     if (command.length < minimum || (name === "HSET" && command.length % 2 !== 0) || (exact > 0 && command.length !== exact)) {
       throw new Error(`ERR wrong number of arguments for '${name.toLowerCase()}' command`);
     }
@@ -4676,10 +4677,20 @@ export class MemoryRedis {
         return ["0", flat];
       }
       case "HINCRBY": {
+        // Counted as Redis counts it (issue #5903, held to a real Redis in tests/redis-memory-hincrby.test.ts): exactly,
+        // in signed 64 bits. In Redis's order: the amount first, then the key's kind, then the field's value; an amount
+        // or a value that is not a plain whole number in that range is refused, and so is a total that would leave it,
+        // with the hash as it was. The reply is the total as a JavaScript number, as a client reads it.
+        const by = redisInteger(args[1]);
+        if (by === null) throw new Error("ERR value is not an integer or out of range");
         const hash = this.hash(key);
-        const next = (Number(hash.get(args[0])) || 0) + Number(args[1]);
-        hash.set(args[0], String(next));
-        return next;
+        const held = hash.get(args[0]);
+        const from = held === undefined ? BigInt(0) : redisInteger(held);
+        if (from === null) throw new Error("ERR hash value is not an integer");
+        const next = from + by;
+        if (next > REDIS_MAX || next < REDIS_MIN) throw new Error("ERR increment or decrement would overflow");
+        hash.set(args[0], next.toString());
+        return Number(next);
       }
 
       case "SADD": {

@@ -1000,7 +1000,10 @@ export async function readMetaDue(
   const marks = repliesFor(await redisPipeline([["MGET", PASS_KEY, GEN_KEY]]), 1)?.[0];
   const pair = Array.isArray(marks) && marks.length === 2 ? marks : null;
   const generation = pair && (pair[1] === null || (typeof pair[1] === "string" && /^\d{1,20}$/.test(pair[1]))) ? (pair[1] ?? "0") : null;
-  if (generation !== null && pair?.[0] === generation) return counts;
+  // The mark holds its generation and the second it ends, and that end is read on this clock, not on Redis's: a Redis
+  // clock behind this one would otherwise keep the mark past a store's wait and skip it (#5872, GPT-6.1 Terra).
+  const mark = typeof pair?.[0] === "string" ? /^(\d{1,20}):(\d{1,12})$/.exec(pair[0]) : null;
+  if (generation !== null && mark !== null && mark[1] === generation && Number(mark[2]) * 1000 > Date.now()) return counts;
   // Read exactly (CX-123 rule 24): an unknown list throws, so the daily job says it failed and the next run reads it.
   const stores = stringList(repliesFor(await redisPipeline([["SMEMBERS", STORES_KEY]]), 1)?.[0]);
   if (!stores) throw new UnknownReplyError("the stores with Meta connected");
@@ -1053,9 +1056,15 @@ export async function readMetaDue(
   }
   if (whole && seen === stores.length) {
     // A paused store starts again on its own once its payment is recorded, and nothing moves GEN_KEY then: with one
-    // paused, the mark lasts at most PAUSED_PASS_SECONDS, so it is read within the hour, not the next day.
-    const seconds = Math.min(paused ? PAUSED_PASS_SECONDS : Infinity, Math.max(1, Math.ceil((wake - Date.now()) / 1000)));
-    await redisPipeline([["SET", PASS_KEY, generation as string, "EX", seconds]]);
+    // paused, the mark lasts at most PAUSED_PASS_SECONDS, so it is read within the hour, not the next day. Its end is an
+    // instant (EXAT), not seconds from now: a SET that reaches Redis late could otherwise carry the mark past the next
+    // UTC day and lose that day's read (#5868). It never ends after `wake`, rounded down, so no run skips a store
+    // already due; an end not after now leaves no mark, and the next run walks. So does a SET that arrives after it.
+    // The end is kept in the mark too, and the run that reads it checks it on its own clock (above): Redis's clock only
+    // drops the key.
+    const at = Date.now() / 1000;
+    const until = Math.min(paused ? Math.floor(at) + PAUSED_PASS_SECONDS : Infinity, Math.floor(wake / 1000));
+    if (until > at) await redisPipeline([["SET", PASS_KEY, `${generation}:${until}`, "EXAT", until]]);
   }
   return counts;
 }

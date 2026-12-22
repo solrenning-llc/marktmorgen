@@ -5,6 +5,16 @@
 import { spawnSync } from "node:child_process";
 import { is } from "./check";
 
+/**
+ * How many checks a run of the suite made, from what it printed, or undefined when it did not make every one: a check that
+ * the machine could not make fails nothing there, and is said after the count ("1 not run here, said above."), so a run
+ * that left one out is no pass here, whatever its count (#5941).
+ */
+export function madeAll(stdout: string): number | undefined {
+  const total = /^(\d+) checks, all passing\.$/m.exec(stdout)?.[1];
+  return total === undefined ? undefined : Number(total);
+}
+
 /** Runs share index of 2, which must pass with at least least checks and make its turn of the checks marked share(). */
 export function runShare(index: 1 | 2, least: number): void {
   // The limit ends a hung run, and a busy runner does not reach it: 300 seconds did, on a run whose checks all passed
@@ -15,10 +25,10 @@ export function runShare(index: 1 | 2, least: number): void {
     timeout: 580_000,
     env: { ...process.env, TEST_REVIEW_SHARE: `${index}/2` },
   });
-  const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
+  const total = madeAll(r.stdout ?? "");
   is(`test_review.py share ${index} of 2 passes`, r.status === 0 && Boolean(total), true);
   if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
-  is(`and runs at least ${least} checks`, Number(total ?? 0) >= least, true);
+  is(`and runs at least ${least} checks`, (total ?? 0) >= least, true);
   // The share makes the checks marked share() whose numbers (from 1) are index, index + 2, ...: their count and their sum
   // tell that it made its own turn and not the other share's.
   const marked = /(\d+) of the (\d+) checks marked share\(\) made in this run; their numbers add up to (\d+)\./.exec(r.stdout ?? "");

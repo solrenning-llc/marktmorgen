@@ -8689,7 +8689,7 @@ def cli_main(replies, argv=(), stdout=None, listing=True):
     api_url, got = serve_many(replies) if replies else ("http://127.0.0.1:9/", [])
     cli_main.got = got   # the requests the API got, read after main returns
     work = tempfile.mkdtemp(dir=TMP)
-    line = ["full", "--repo", CLI_REPO, "--pr", "5800", "--head", CLI_HEAD, "--base", CLI_BASE, "--model", "openai/gpt-6.1-terra",
+    line = [cli_main.command, "--repo", CLI_REPO, "--pr", "5800", "--head", cli_main.head, "--base", CLI_BASE, "--model", "openai/gpt-6.1-terra",
             "--provider", json.dumps(CLI_PROVIDER), "--effort", "high", "--max-tokens", "1000", "--budget", "1", "--max-turns", "5",
             "--by", BY, "--work", work, *argv]
     cli_main.work = work
@@ -8699,6 +8699,7 @@ def cli_main(replies, argv=(), stdout=None, listing=True):
             return (cli_main.entry or review.main)(line, api_url=api_url, listing_url=listing_url + "{}/endpoints", proxies={})
     except BaseException as e: return type(e).__name__
     finally: cli_main.out = out.getvalue()
+cli_main.command, cli_main.head = "full", CLI_HEAD
 cli_main.entry = None   # what cli_main runs in place of review.main, when set
 def run_of(text):
     """The run in text, read as JSON with each name once and no NaN or Infinity, or None when text is not that."""
@@ -8730,6 +8731,35 @@ def tests_refused(text):
 check("a --tests that is not JSON, gives a name twice or a NaN, or is null, or lacks what the tests need, sends nothing",
       [tests_refused(t) for t in ("most", '{"most": 1, "most": 2}', '{"most": NaN}', "null", '{"most": 1}', "[]")],
       [("SystemExit", 0, "", True)] * 4 + [("RequestError", 0, "", False)] * 2)
+def conference_main(given, argv=None):
+    """main making a conference of CLI_FIXED from a file that holds given (a text, or what is written as JSON), or with
+    argv: how it ends, the calls sent, and the run it wrote."""
+    path = os.path.join(tempfile.mkdtemp(dir=TMP), "conference.json")
+    with open(path, "w", encoding="utf-8") as f: f.write(given if isinstance(given, str) else json.dumps(given))
+    cli_main.command, cli_main.head = "conference", CLI_FIXED
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = cli_main([cli_reply(CLI_CONFIRMED)], ["--from", path] if argv is None else argv)
+    finally: cli_main.command, cli_main.head = "full", CLI_HEAD
+    return code, [json.loads(b) for b in cli_main.got], run_of(cli_main.out)
+OLD_RUN = {"kind": "conferencia", "head": CLI_HEAD, "text": "Cortada.", "why": "a execução foi cortada"}
+CONF_FILE = {"reviewed": CLI_HEAD, "reviews": [{"kind": "completa", "head": CLI_HEAD, "text": FULL_DONE}, OLD_RUN], "answer": "A1: corrigido."}
+filed_code, filed_bodies, filed = conference_main(CONF_FILE)
+check("the command conference makes one conference from its file, with the reviewer's reviews as review_block writes each,"
+      " in order, and writes its record and comments as full does",
+      (filed_code, filed_bodies[0]["messages"][0]["content"] == review.conference_request(
+          open(os.path.join(DOCS, review.CONFERENCE_REQUEST_READ), encoding="utf-8").read(), 5800, CLI_FIXED, CLI_HEAD, CLI_BASE, 4, None,
+          [CONF_REVIEW, review.review_block("conferencia", CLI_HEAD, "Cortada.", 5800, "a execução foi cortada")], "A1: corrigido.",
+          review.make_diff(CLI_REPO, CLI_BASE, CLI_HEAD), review.make_diff(CLI_REPO, CLI_HEAD, CLI_FIXED)) if filed_bodies else None,
+       [((filed or {}).get("record") or {}).get(k) for k in ("conference", "head", "verdict", "not_counted")], len((filed or {}).get("comments", []))),
+      (0, True, [True, CLI_FIXED, "READY", []], 2))
+check("a conference's file that is not JSON, gives a name twice, lacks a name or has another, or holds a review that is not"
+      " as review_block takes it, and a conference with no file, send nothing",
+      [conference_main(g, *more)[:2] for g, *more in (("reviewed",), ('{"answer": "a", "answer": "b"}',), ({"reviewed": CLI_HEAD, "reviews": []},),
+        (dict(CONF_FILE, more=1),), (dict(CONF_FILE, reviews=5),), ([1],), (dict(CONF_FILE, reviews=["A review."]),),
+        (dict(CONF_FILE, reviews=[dict(OLD_RUN, pr=1)]),), (dict(CONF_FILE, reviews=[{"kind": "completa", "head": CLI_HEAD}]),),
+        (dict(CONF_FILE, reviews=[dict(OLD_RUN, text=5)]),), (dict(CONF_FILE, reviews=[dict(OLD_RUN, kind=[])]),), (dict(CONF_FILE, reviews=[dict(OLD_RUN, why=None)]),), (CONF_FILE, []))],
+      [("JSONDecodeError", []), ("ValueError", [])] + [("RequestError", [])] * 10 + [("SystemExit", [])])
 check("the run's JSON cut short anywhere before its closing brace is never JSON, so a cut output is never read as a run;"
       " only the line end can be missing from a whole one (#5762)",
       ([run_of(cli_out[:k]) for k in range(1, len(cli_out) - 1)] == [None] * (len(cli_out) - 2), run_of(cli_out[:-1]) == cli_got),

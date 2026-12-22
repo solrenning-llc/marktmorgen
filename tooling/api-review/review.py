@@ -29,8 +29,9 @@ reviewer_name and served_reasons are the checks a complete review makes that do 
 comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
 reply. review_full makes one complete review or one conference (DC (e)), only reading the code or, with tests, running
 tests too, from the commits to the record and the comments,
-and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
-command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
+and publishes nothing, and recorded gives them for a run an interruption left in state; main is the command
+line ("full", a complete review, and "conference"), which writes the run's record and comments to stdout as one JSON
+text (run_json) and publishes
 nothing. output_end and fail_lines give what the model gets of a test's output: its end, and the lines that report a
 failure (RA (e)); make_test_copy and put_files make the copy a test runs in, from the commit's objects, with the files
 the model writes and copies from the other copy and a record of each; and RunGroup, folder_bytes and run_limited bound a
@@ -6335,8 +6336,24 @@ def tests_json(text):
     return tests
 
 
+def conference_file(path, pr):
+    """What a conference of the PR pr needs, as review_full takes it, from the file at path: a JSON text with reviewed,
+    the head reviewed; answer, the author's answer; and reviews, a list, in order, of what the reviewer wrote before,
+    each with kind, head and text, and why and by_api when it has them, as review_block takes them. A file, since the
+    reviews of one PR can be longer than an argument of a command may be. A name given twice, or one a
+    review does not have, is refused here, and the file's other names by review_full, before anything is sent."""
+    with open(path, encoding="utf-8") as f: given = provider_json(f.read())
+    need(type(given) is dict and type(given.get("reviews")) is list, "the conference's file is an object with reviews, a list")
+    for x in given["reviews"]:
+        need(type(x) is dict and {"kind", "head", "text"} <= set(x) <= {"kind", "head", "text", "why", "by_api"}
+             and type(x["kind"]) is str and type(x["text"]) is str,
+             "each review of the conference's file gives kind, head and text, and why and by_api when it has them")
+    return {**given, "reviews": [review_block(pr=pr, **x) for x in given["reviews"]]}
+
+
 def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
-    """The command line: "full", one complete review by API (review_full), with the run's record and comments written
+    """The command line: "full", one complete review by API, or "conference", one conference, from what its file gives
+    (conference_file, read before anything is sent), each by review_full, with the run's record and comments written
     to stdout as one JSON text (run_json), for whoever runs the command to keep where it wants; it writes no file and
     publishes nothing (#5762: a folder of files written whole whatever stops them was the source of every finding of
     #5734, #5753 and #5762, so the command line leaves where the run is kept to its caller). review_full checks every
@@ -6378,8 +6395,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     import argparse
     parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
     sub = parser.add_subparsers(dest="command", required=True)
-    full = sub.add_parser("full", help="one complete review, from the commits to the comments,"
-                                       " written to stdout as one JSON text")
+    kinds = [sub.add_parser(name, help=f"one {what}, from the commits to the comments, written to stdout as one JSON text")
+             for name, what in (("full", "complete review"), ("conference", "conference"))]
     for name, kind, what in (("--repo", str, "the repository"), ("--pr", int, "the PR's number"),
                              ("--head", str, "the head, a full ID"), ("--base", str, "the base, a full ID"),
                              ("--model", str, "the model, as OpenRouter names it"),
@@ -6388,10 +6405,14 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                              ("--budget", float, "the run's cost cap, in dollars"),
                              ("--max-turns", int, "the run's turn cap"),
                              ("--by", str, "who publishes"), ("--work", str, "an existing folder for the copies")):
-        full.add_argument(name, type=kind, required=True, help=what)
-    full.add_argument("--tests", type=tests_json, help="what the tests need, as JSON: most, uid, gid, packages and"
-                      " browsers (need_tests); without it, the review only reads the code")
+        for run in kinds: run.add_argument(name, type=kind, required=True, help=what)
+    for run in kinds:
+        run.add_argument("--tests", type=tests_json, help="what the tests need, as JSON: most, uid, gid, packages and"
+                         " browsers (need_tests); without it, the reviewer only reads the code")
+    kinds[1].add_argument("--from", dest="given", required=True, help="the file with what the conference needs, as JSON:"
+                          " reviewed, reviews and answer (conference_file)")
     args = parser.parse_args(argv)
+    conference = conference_file(args.given, args.pr) if args.command == "conference" else None
     # began: the run's JSON, once it began to be written, so it is never written twice to stdout; whole: stdout took
     # it whole
     state, began, whole = {}, [], []
@@ -6533,7 +6554,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         try:
             record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model,
                                                         args.provider, args.effort, args.max_tokens, args.budget,
-                                                        args.max_turns, args.by, args.work, tests=args.tests, api_url=api_url,
+                                                        args.max_turns, args.by, args.work, tests=args.tests, conference=conference, api_url=api_url,
                                                         listing_url=listing_url, proxies=proxies, state=state)
             write(record, comments)
             finish()

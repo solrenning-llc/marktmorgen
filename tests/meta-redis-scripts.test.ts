@@ -77,7 +77,9 @@ const CASES: Case[] = [
   chCase("a generation INCR would refuse is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "x", "old"], [["SET", "c", "S"], ["SET", "g", "x"], ["SET", "r", "old"]]),
   chCase("a generation with a leading zero is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "07", "old"], [["SET", "c", "S"], ["SET", "g", "07"], ["SET", "r", "old"]]),
   chCase("a generation of \"-0\" is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "-0", "old"], [["SET", "c", "S"], ["SET", "g", "-0"], ["SET", "r", "old"]]),
-  chCase("a generation longer than 18 characters is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "1234567890123456789", "old"], [["SET", "c", "S"], ["SET", "g", "1234567890123456789"], ["SET", "r", "old"]]),
+  chCase("a generation longer than 15 characters is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "1234567890123456", "old"], [["SET", "c", "S"], ["SET", "g", "1234567890123456"], ["SET", "r", "old"]]),
+  chCase("a generation past 2^53 is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "9007199254740992", "old"], [["SET", "c", "S"], ["SET", "g", "9007199254740992"], ["SET", "r", "old"]]),
+  chCase("a generation of 15 characters still moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "1000000000000000", "old"], [["SET", "c", "S"], ["SET", "g", "999999999999999"], ["SET", "r", "old"]]),
   chCase("a negative generation moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "-4", "old"], [["SET", "c", "S"], ["SET", "g", "-5"], ["SET", "r", "old"]]),
   // Read by its kind (TYPE): GET on a hash is itself an error.
   { ...chCase("a generation of another kind is Redis's own error, nothing written", [3, "c", "g", "r", "S", "S2"], "error", ["S", "hash", "old"], [["SET", "c", "S"], ["HSET", "g", "f", "1"], ["SET", "r", "old"]]), after: [["GET", "c"], ["TYPE", "g"], ["GET", "r"]] },

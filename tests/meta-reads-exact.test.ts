@@ -210,6 +210,9 @@ test('chooseAccount: a choice written but not answered in its shape is never "ch
   assert.ok(seen.error instanceof UnknownReplyError, `it throws instead of answering ${JSON.stringify(seen.value)}`);
 });
 
+const readKey = (statsId: string) => `nl:metaads:read:${statsId}`;
+const readToday = { day: today, at: 1, problem: "", after: 0, lines: 0, cents: 0, campaigns: 0 };
+
 const GEN = "nl:metaads:gen";
 const gen = async () => (await real([["GET", GEN]]))[0] ?? null;
 
@@ -230,7 +233,7 @@ test("chooseAccount: the account is never written without the daily pass's gener
   }
 });
 
-test("chooseAccount: a choice whose reply is lost was written with its generation, and its retry moves nothing more (#5874)", async () => {
+test("chooseAccount: a choice whose reply is lost was written with its generation, and once read its retry moves nothing more (#5874)", async () => {
   const { statsId } = await fresh();
   const before = Number((await gen()) ?? 0);
   // The script ran; its reply is lost on the way back.
@@ -239,16 +242,32 @@ test("chooseAccount: a choice whose reply is lost was written with its generatio
   assert.ok(first.error instanceof UnknownReplyError, `it throws instead of answering ${JSON.stringify(first.value)}`);
   assert.equal((await conn(statsId)).account, "act_444");
   assert.equal(Number(await gen()), before + 1);
-  // The retry finds that account chosen: a yes, with no write and no other walk of every store by the daily pass.
+  // The pass reads the store; a retry then finds that account chosen and read today: a yes, with no write and no
+  // other walk of every store by the daily pass.
+  await real([["SET", readKey(statsId), JSON.stringify(readToday)]]);
   assert.equal(await chooseAccount(statsId, "act_444"), true);
   assert.equal(Number(await gen()), before + 1);
 });
 
-test("chooseAccount: choosing the account it already reads leaves the daily pass's generation as it is", async () => {
+test("chooseAccount: choosing the account it already reads, read today, leaves the daily pass's generation as it is", async () => {
   const { statsId } = await fresh();
+  await real([["SET", readKey(statsId), JSON.stringify(readToday)]]);
   const before = await gen();
   assert.equal(await chooseAccount(statsId, "act_333"), true);
   assert.equal(await gen(), before);
+});
+
+test("chooseAccount: the account already chosen but not read today moves the generation, so the pass's mark cannot hide it (#5877 N2)", async () => {
+  // The state the code before #5877 could leave: the account written, its INCR lost, so nothing read since.
+  const { statsId } = await fresh();
+  await real([["DEL", readKey(statsId)]]);
+  const before = Number((await gen()) ?? 0);
+  assert.equal(await chooseAccount(statsId, "act_333"), true);
+  assert.equal(Number(await gen()), before + 1);
+  // Waiting out a problem is not due: nothing moves.
+  await real([["SET", readKey(statsId), JSON.stringify({ ...readToday, day: "", after: Math.floor(Date.now() / 1000) + 3600 })]]);
+  assert.equal(await chooseAccount(statsId, "act_333"), true);
+  assert.equal(Number(await gen()), before + 1);
 });
 
 test("the Meta route answers 503 when the connection cannot be read, never 400 \"account\"", async () => {

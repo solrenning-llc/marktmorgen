@@ -4165,7 +4165,8 @@ export class MemoryRedis {
           return 1;
         }
         // lib/meta-ads.ts CHOOSE_IF_CONNECTED: the account chosen and the generation moved on, together, only while the
-        // connection is exactly the one read; a generation INCR would refuse is -1 before anything is written, one of
+        // connection is exactly the one read; a generation the script refuses (INCR would, or more than 15 characters, past
+        // what a JavaScript number holds exactly) is -1 before anything is written, one of
         // another kind Redis's own WRONGTYPE error (tests/meta-redis-scripts.test.ts holds it to Redis). Every call
         // inside it is counted as Upstash bills a script (scriptCalls).
         if (key.startsWith("-- marktmorgen:meta-choose:v1\n")) {
@@ -4176,7 +4177,7 @@ export class MemoryRedis {
             return this.run(command);
           };
           const gen = call(["GET", keys[1]]);
-          if (gen !== null && (String(gen).length > 18 || !/^(0|-?[1-9][0-9]*)$/.test(String(gen)))) return -1;
+          if (gen !== null && (String(gen).length > 15 || !/^(0|-?[1-9][0-9]*)$/.test(String(gen)))) return -1;
           if (call(["GET", keys[0]]) !== argv[0]) return 0;
           call(["SET", keys[0], argv[1]]);
           for (const drop of keys.slice(2)) call(["DEL", drop]);

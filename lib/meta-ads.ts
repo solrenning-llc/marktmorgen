@@ -333,8 +333,9 @@ return 1`;
  * connection, KEYS[2] the generation (GEN_KEY), KEYS[3..] keys dropped with it; ARGV[1] the connection exactly as it
  * was read, ARGV[2] the connection with the account chosen. 1 written and the generation moved on, 0 the connection
  * is no longer the one read and nothing is written, -1 a call of any other shape (fewer than two keys, not exactly two
- * arguments) or a generation that INCR would refuse (not a whole number written the plain way, or more than 18
- * characters), refused before anything is written; a generation of another kind is Redis's own WRONGTYPE error, also
+ * arguments) or a generation this script refuses (not a whole number written the plain way, which INCR would refuse
+ * too, or more than 15 characters: Redis counts to 64 bits, but the stand-in in lib/redis-memory.ts counts in
+ * JavaScript numbers, exact only to 15 digits, and the two must answer alike), refused before anything is written; a generation of another kind is Redis's own WRONGTYPE error, also
  * before anything is written. Redis does not undo a script that stops half-way, so everything that could make the
  * INCR fail is read first: the account is never written without the generation moving, which a separate INCR after
  * it could not promise (a lost reply between the two left the store skipped by the pass's mark until the next UTC
@@ -343,7 +344,7 @@ return 1`;
 const CHOOSE_IF_CONNECTED = `-- marktmorgen:meta-choose:v1
 if #KEYS < 2 or #ARGV ~= 2 then return -1 end
 local gen = redis.call("GET", KEYS[2])
-if gen and (#gen > 18 or not (gen == "0" or string.match(gen, "^%-?[1-9]%d*$"))) then return -1 end
+if gen and (#gen > 15 or not (gen == "0" or string.match(gen, "^%-?[1-9]%d*$"))) then return -1 end
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call("SET", KEYS[1], ARGV[2])
 for i = 3, #KEYS do redis.call("DEL", KEYS[i]) end
@@ -640,9 +641,22 @@ export async function chooseAccount(statsId: string, id: unknown): Promise<boole
   if (!read) return false;
   const { c, seen } = read;
   if (!c.accounts.some((a) => a.id === id)) return false;
-  // The account it already reads: nothing to write, and the daily pass's mark still holds. The account is never
-  // written without the generation moving (CHOOSE_IF_CONNECTED), so a choice already made always moved it (#5874).
-  if (c.account === id) return true;
+  // The account it already reads: nothing to write. A choice made by this code moved the generation with it
+  // (CHOOSE_IF_CONNECTED), but one made by the code before it could be written with its INCR lost (#5874), and a retry
+  // lands here with the daily pass's mark still hiding the store. So the generation is moved on only while the store
+  // is due as readMetaDue reads it (not broken, not read this UTC day, not waiting out a problem): the walk that move
+  // starts is one the pass owes that store. A store read today costs one GET and nothing more, however often the same
+  // account is chosen again (the cost case of #5877's review).
+  if (c.account === id) {
+    const kept = repliesFor(await redisPipeline([["GET", readKey(statsId)]]), 1);
+    if (!kept) throw new UnknownReplyError("Meta's last read");
+    const last = parseRead(kept[0]);
+    const now = Date.now();
+    if (c.broken || last?.day === new Date(now).toISOString().slice(0, 10) || (last?.after ?? 0) * 1000 > now) return true;
+    const bumped = repliesFor(await redisPipeline([["INCR", GEN_KEY]]), 1);
+    if (!bumped || countOf(bumped[0]) === null) throw new UnknownReplyError("a Meta ad account chosen");
+    return true;
+  }
   // Only onto the connection read: one forgotten in between is not written back with the account chosen. Due now, in
   // the same write: the daily pass's mark no longer holds (readMetaDue). A reply in another shape throws (CX-123 rule
   // 24), never "chosen" unseen.

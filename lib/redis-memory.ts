@@ -4164,6 +4164,30 @@ export class MemoryRedis {
           for (const drop of keys.slice(2)) this.run(["DEL", drop]);
           return 1;
         }
+        // lib/meta-ads.ts CHOOSE_IF_CONNECTED: the account chosen and the generation moved on, together, only while the
+        // connection is exactly the one read; a generation INCR would refuse is -1 before anything is written, one of
+        // another kind Redis's own WRONGTYPE error (tests/meta-redis-scripts.test.ts holds it to Redis). Every call
+        // inside it is counted as Upstash bills a script (scriptCalls).
+        if (key.startsWith("-- marktmorgen:meta-choose:v1\n")) {
+          const { keys, argv } = evalShape(args);
+          if (keys.length < 2 || argv.length !== 2) return -1;
+          const call = (command: (string | number)[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          const gen = call(["GET", keys[1]]);
+          // In whole numbers, as Redis counts: a JavaScript number is exact only to 2^53 (GPT-6.1 Terra on #5877).
+          const held = gen === null ? BigInt(0) : /^(0|-?[1-9][0-9]*)$/.test(String(gen)) ? BigInt(String(gen)) : null;
+          const top = BigInt("9223372036854775807");
+          if (held === null || held < -top - BigInt(1) || held >= top) return -1;
+          if (call(["GET", keys[0]]) !== argv[0]) return 0;
+          call(["SET", keys[0], argv[1]]);
+          for (const drop of keys.slice(2)) call(["DEL", drop]);
+          // INCR, exact: the stand-in's own INCR counts in JavaScript numbers.
+          this.scriptCalls += 1;
+          this.data.set(keys[1], String(held + BigInt(1)));
+          return 1;
+        }
         // lib/meta-ads.ts FINISH_UNLESS_GONE: a new connection kept only while its store is live and not erasing (2
         // otherwise, -2 for a record from before ids that does not read, as SET_IF_STORE_LIVE reads them) and no deletion
         // of its Meta user is at or after the cutoff; -1 for a call of any other shape, as the script answers. Every call

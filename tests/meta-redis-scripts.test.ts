@@ -28,10 +28,12 @@ const source = readFileSync("lib/meta-ads.ts", "utf8");
 const script = (name: string): string => source.match(new RegExp(`const ${name} = \`([\\s\\S]*?)\`;`))?.[1] ?? "";
 const W = script("WRITE_IF_CONNECTED");
 const F = script("FINISH_UNLESS_GONE");
+const C = script("CHOOSE_IF_CONNECTED");
 
 test("lib/meta-ads.ts defines both scripts", () => {
   assert.match(W, /^-- marktmorgen:meta-if-connected:v1\n/);
   assert.match(F, /^-- marktmorgen:meta-finish:v2\n/);
+  assert.match(C, /^-- marktmorgen:meta-choose:v1\n/);
 });
 
 type Arg = string | number;
@@ -62,7 +64,33 @@ const finCase = (name: string, gone: string | null, run: Arg[], reply: number | 
   state,
 });
 
+// CHOOSE_IF_CONNECTED (#5874): the connection, the generation, a key dropped; the account chosen and the generation moved together.
+const CH_SETUP: Arg[][] = [["SET", "c", "S"], ["SET", "g", "7"], ["SET", "r", "old"]];
+const CH_STATE: Arg[][] = [["GET", "c"], ["GET", "g"], ["GET", "r"]];
+const chUntouched = ["S", "7", "old"];
+const chCase = (name: string, run: Arg[], reply: number | "error", state: unknown[] = chUntouched, setup: Arg[][] = CH_SETUP): Case => ({ name, setup, run: ["EVAL", C, ...run], reply, after: CH_STATE, state });
+
 const CASES: Case[] = [
+  chCase("chooses: writes the connection, drops the keys named and moves the generation on", [3, "c", "g", "r", "S", "S2"], 1, ["S2", "8", null]),
+  chCase("chooses nothing once the connection is another", [3, "c", "g", "r", "X", "S2"], 0),
+  chCase("chooses with no generation yet: it starts at 1", [2, "c", "g", "S", "S2"], 1, ["S2", "1", "old"], [["SET", "c", "S"], ["SET", "r", "old"]]),
+  chCase("a generation INCR would refuse is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "x", "old"], [["SET", "c", "S"], ["SET", "g", "x"], ["SET", "r", "old"]]),
+  chCase("a generation with a leading zero is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "07", "old"], [["SET", "c", "S"], ["SET", "g", "07"], ["SET", "r", "old"]]),
+  chCase("a generation of \"-0\" is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "-0", "old"], [["SET", "c", "S"], ["SET", "g", "-0"], ["SET", "r", "old"]]),
+  chCase("a generation past 2^53 moves on exactly (GPT-6.1 Terra on #5877)", [2, "c", "g", "S", "S2"], 1, ["S2", "9007199254740993", "old"], [["SET", "c", "S"], ["SET", "g", "9007199254740992"], ["SET", "r", "old"]]),
+  chCase("a generation of 16 digits and more still moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "1000000000000000", "old"], [["SET", "c", "S"], ["SET", "g", "999999999999999"], ["SET", "r", "old"]]),
+  chCase("the largest generation INCR can still move on moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "9223372036854775807", "old"], [["SET", "c", "S"], ["SET", "g", "9223372036854775806"], ["SET", "r", "old"]]),
+  chCase("the 64-bit largest, where INCR would overflow, is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "9223372036854775807", "old"], [["SET", "c", "S"], ["SET", "g", "9223372036854775807"], ["SET", "r", "old"]]),
+  chCase("a generation past 64 bits is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "9223372036854775808", "old"], [["SET", "c", "S"], ["SET", "g", "9223372036854775808"], ["SET", "r", "old"]]),
+  chCase("the 64-bit smallest moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "-9223372036854775807", "old"], [["SET", "c", "S"], ["SET", "g", "-9223372036854775808"], ["SET", "r", "old"]]),
+  chCase("below the 64-bit smallest is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "-9223372036854775809", "old"], [["SET", "c", "S"], ["SET", "g", "-9223372036854775809"], ["SET", "r", "old"]]),
+  chCase("a generation of 20 digits is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "12345678901234567890", "old"], [["SET", "c", "S"], ["SET", "g", "12345678901234567890"], ["SET", "r", "old"]]),
+  chCase("a negative generation moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "-4", "old"], [["SET", "c", "S"], ["SET", "g", "-5"], ["SET", "r", "old"]]),
+  // Read by its kind (TYPE): GET on a hash is itself an error.
+  { ...chCase("a generation of another kind is Redis's own error, nothing written", [3, "c", "g", "r", "S", "S2"], "error", ["S", "hash", "old"], [["SET", "c", "S"], ["HSET", "g", "f", "1"], ["SET", "r", "old"]]), after: [["GET", "c"], ["TYPE", "g"], ["GET", "r"]] },
+  chCase("a single key is refused", [1, "c", "S", "S2"], -1),
+  chCase("an argument too many is refused", [3, "c", "g", "r", "S", "S2", "extra"], -1),
+  chCase("an argument too few is refused", [3, "c", "g", "r", "S"], -1),
   ifCase("writes with an expiry while the connection is the one read", [2, "c", "r", "S", "new", 60], 1, ["S", "new", "old", "ttl"]),
   ifCase("writes nothing once the connection is another", [2, "c", "r", "X", "new", 60], 0),
   ifCase("writes the connection itself and drops the keys named", [4, "c", "c", "r", "l", "S", "S2", 0], 1, ["S2", null, null, -2]),

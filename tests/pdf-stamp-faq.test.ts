@@ -38,7 +38,8 @@ const page = JSON.stringify(findPage("platform", "pdf-stamping"));
 const fileOf = (name: string, contentType: string) => ({ pathname: `stores/f/p/${name}`, name, bytes: 10, contentType, addedAt: "2026-11-11T00:00:00Z" });
 const labelOf = (file: ReturnType<typeof fileOf>) => {
   const html = renderToStaticMarkup(createElement(PdfStampToggle, { product: { id: "p1", file, options: [], stamp: false } as unknown as Product }));
-  return (html.match(/<label[^>]*>([\s\S]*?)<\/label>/)?.[1] ?? "").replace(/<[^>]+>/g, "").replace(/&#x27;|&apos;/g, "'").replace(/\s+/g, " ").trim();
+  // The words are the text run right before </label>, after the box's <input/>: read as they are, with no tag stripping.
+  return (html.match(/<label\b[^>]*>(?:<input\b[^>]*\/>)?([^<>]+)<\/label>/)?.[1] ?? "").replace(/&#x27;/g, "'").trim();
 };
 const pdfLabel = labelOf(fileOf("book.pdf", "application/pdf"));
 const epubLabel = labelOf(fileOf("book.epub", "application/epub+zip"));

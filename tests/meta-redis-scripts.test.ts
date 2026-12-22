@@ -1,8 +1,10 @@
 /**
- * The two Redis scripts of lib/meta-ads.ts, read from the file itself, answer the same on the stand-in
+ * The three Redis scripts of lib/meta-ads.ts, read from the file itself, answer the same on the stand-in
  * (lib/redis-memory.ts) as on Redis (CX-123 rules 24 and 30):
  *
  *   - WRITE_IF_CONNECTED writes only while the connection is exactly the one read;
+ *   - CHOOSE_IF_CONNECTED writes the account chosen only while the connection is exactly the one read, and only
+ *     with the daily pass's generation moved on in the same script (#5874);
  *   - FINISH_UNLESS_GONE keeps a new connection only while no deletion of that Meta user was confirmed since its
  *     consent flow began (forgetMetaUser's mark).
  *
@@ -30,7 +32,7 @@ const W = script("WRITE_IF_CONNECTED");
 const F = script("FINISH_UNLESS_GONE");
 const C = script("CHOOSE_IF_CONNECTED");
 
-test("lib/meta-ads.ts defines both scripts", () => {
+test("lib/meta-ads.ts defines all three scripts", () => {
   assert.match(W, /^-- marktmorgen:meta-if-connected:v1\n/);
   assert.match(F, /^-- marktmorgen:meta-finish:v2\n/);
   assert.match(C, /^-- marktmorgen:meta-choose:v1\n/);
@@ -87,7 +89,8 @@ const CASES: Case[] = [
   chCase("a generation of 20 digits is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "12345678901234567890", "old"], [["SET", "c", "S"], ["SET", "g", "12345678901234567890"], ["SET", "r", "old"]]),
   chCase("a negative generation moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "-4", "old"], [["SET", "c", "S"], ["SET", "g", "-5"], ["SET", "r", "old"]]),
   // Read by its kind (TYPE): GET on a hash is itself an error.
-  { ...chCase("a generation of another kind is Redis's own error, nothing written", [3, "c", "g", "r", "S", "S2"], "error", ["S", "hash", "old"], [["SET", "c", "S"], ["HSET", "g", "f", "1"], ["SET", "r", "old"]]), after: [["GET", "c"], ["TYPE", "g"], ["GET", "r"]] },
+  { ...chCase("a generation of another kind is -1 (INCR under pcall), nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "hash", "old"], [["SET", "c", "S"], ["HSET", "g", "f", "1"], ["SET", "r", "old"]]), after: [["GET", "c"], ["TYPE", "g"], ["GET", "r"]] },
+  chCase("a connection no longer the one read is 0 before the generation is touched, even one INCR refuses", [3, "c", "g", "r", "X", "S2"], 0, ["S", "x", "old"], [["SET", "c", "S"], ["SET", "g", "x"], ["SET", "r", "old"]]),
   chCase("a single key is refused", [1, "c", "S", "S2"], -1),
   chCase("an argument too many is refused", [3, "c", "g", "r", "S", "S2", "extra"], -1),
   chCase("an argument too few is refused", [3, "c", "g", "r", "S"], -1),
@@ -155,6 +158,19 @@ function onStandIn(c: Case): { reply: unknown; state: unknown[] } {
   const state = c.after.map((command) => store.run(command));
   return { reply, state: state.map((v, i) => (c.after[i][0] === "TTL" && typeof v === "number" && v > 0 ? "ttl" : v)) };
 }
+
+// What a choice is billed (GPT-6.1 Terra on #5890): Upstash counts each call inside a script. CHOOSE_IF_CONNECTED
+// makes, for the connection, the generation and two keys dropped, five (GET, INCR, SET and two DEL), as many as the
+// write it replaced (GET, SET and two DEL) and the separate INCR after it; one more would raise every account switch.
+test("CHOOSE_IF_CONNECTED calls Redis no more than the write and the INCR it replaced", () => {
+  assert.equal((C.match(/redis\.p?call\(/g) ?? []).length, 4, "four calls in the script: GET, INCR, SET, and DEL in its loop");
+  assert.match(C, /for i = 3, #KEYS do redis\.call\("DEL", KEYS\[i\]\) end/);
+  const store = new MemoryRedis();
+  for (const command of [["SET", "c", "S"], ["SET", "g", "7"], ["SET", "r", "old"], ["SET", "l", "old"]]) store.run(command);
+  const before = store.scriptCalls;
+  assert.equal(store.run(["EVAL", C, 4, "c", "g", "r", "l", "S", "S2"]), 1);
+  assert.equal(store.scriptCalls - before, 5, "the stand-in bills five calls, as Redis makes them");
+});
 
 for (const c of CASES) {
   test(`stand-in: ${c.name}`, () => {

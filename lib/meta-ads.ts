@@ -333,26 +333,21 @@ return 1`;
  * connection, KEYS[2] the generation (GEN_KEY), KEYS[3..] keys dropped with it; ARGV[1] the connection exactly as it
  * was read, ARGV[2] the connection with the account chosen. 1 written and the generation moved on, 0 the connection
  * is no longer the one read and nothing is written, -1 a call of any other shape (fewer than two keys, not exactly two
- * arguments) or a generation that INCR would refuse (not a whole number written the plain way, or outside the 64 bits
- * Redis counts in) or could not move on (the largest, where INCR would overflow), refused before anything is written; a generation of another kind is Redis's own WRONGTYPE error, also
- * before anything is written. Redis does not undo a script that stops half-way, so everything that could make the
- * INCR fail is read first: the account is never written without the generation moving, which a separate INCR after
- * it could not promise (a lost reply between the two left the store skipped by the pass's mark until the next UTC
- * day, and a retry found the account already chosen). Mirrored for tests in lib/redis-memory.ts.
+ * arguments), refused before anything is read, or a generation INCR refuses (not a whole number written the plain way,
+ * outside the 64 bits Redis counts in, the largest, where it would overflow, or a key of another kind), with nothing
+ * written. Redis does not undo a script that stops half-way, so the INCR runs first, under pcall: INCR either moves
+ * the generation or changes nothing, and the account is written only after it moved. A separate INCR after the write
+ * could not promise that (a lost reply between the two left the store skipped by the pass's mark until the next UTC
+ * day, and a retry found the account already chosen). Five calls inside for two keys dropped, as many as the write and
+ * the separate INCR it replaces (GPT-6.1 Terra on #5890). Mirrored for tests in lib/redis-memory.ts.
  */
 const CHOOSE_IF_CONNECTED = `-- marktmorgen:meta-choose:v1
 if #KEYS < 2 or #ARGV ~= 2 then return -1 end
-local gen = redis.call("GET", KEYS[2])
-if gen then
-  if not (gen == "0" or string.match(gen, "^%-?[1-9]%d*$")) then return -1 end
-  local digits = string.gsub(gen, "^%-", "")
-  local most = string.sub(gen, 1, 1) == "-" and "9223372036854775808" or "9223372036854775806"
-  if #digits > 19 or (#digits == 19 and digits > most) then return -1 end
-end
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+local moved = redis.pcall("INCR", KEYS[2])
+if type(moved) == "table" and moved.err then return -1 end
 redis.call("SET", KEYS[1], ARGV[2])
 for i = 3, #KEYS do redis.call("DEL", KEYS[i]) end
-redis.call("INCR", KEYS[2])
 return 1`;
 
 /**
@@ -645,8 +640,9 @@ export async function chooseAccount(statsId: string, id: unknown): Promise<boole
   if (!read) return false;
   const { c, seen } = read;
   if (!c.accounts.some((a) => a.id === id)) return false;
-  // The account it already reads: nothing to write, and the daily pass's mark still holds. The account is never
-  // written without the generation moving (CHOOSE_IF_CONNECTED), so a choice already made always moved it (#5874).
+  // The account it already reads: nothing to write. CHOOSE_IF_CONNECTED never writes the account without the
+  // generation moving, so a choice it made moved it (#5874); one made before it, whose separate INCR was lost, is
+  // read again on the next UTC day (#5889).
   if (c.account === id) return true;
   // Only onto the connection read: one forgotten in between is not written back with the account chosen. Due now, in
   // the same write: the daily pass's mark no longer holds (readMetaDue). A reply in another shape throws (CX-123 rule

@@ -329,6 +329,28 @@ for i = 3, #KEYS do redis.call("DEL", KEYS[i]) end
 return 1`;
 
 /**
+ * Another ad account chosen (chooseAccount), in one write with the daily pass's generation (#5874): KEYS[1] the
+ * connection, KEYS[2] the generation (GEN_KEY), KEYS[3..] keys dropped with it; ARGV[1] the connection exactly as it
+ * was read, ARGV[2] the connection with the account chosen. 1 written and the generation moved on, 0 the connection
+ * is no longer the one read and nothing is written, -1 a call of any other shape (fewer than two keys, not exactly two
+ * arguments) or a generation that INCR would refuse (not a whole number written the plain way, or more than 18
+ * characters), refused before anything is written; a generation of another kind is Redis's own WRONGTYPE error, also
+ * before anything is written. Redis does not undo a script that stops half-way, so everything that could make the
+ * INCR fail is read first: the account is never written without the generation moving, which a separate INCR after
+ * it could not promise (a lost reply between the two left the store skipped by the pass's mark until the next UTC
+ * day, and a retry found the account already chosen). Mirrored for tests in lib/redis-memory.ts.
+ */
+const CHOOSE_IF_CONNECTED = `-- marktmorgen:meta-choose:v1
+if #KEYS < 2 or #ARGV ~= 2 then return -1 end
+local gen = redis.call("GET", KEYS[2])
+if gen and (#gen > 18 or not (gen == "0" or string.match(gen, "^%-?[1-9]%d*$"))) then return -1 end
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call("SET", KEYS[1], ARGV[2])
+for i = 3, #KEYS do redis.call("DEL", KEYS[i]) end
+redis.call("INCR", KEYS[2])
+return 1`;
+
+/**
  * KEYS[1] the connection, KEYS[2] the last read's record, KEYS[3] the stores connected, KEYS[4] the stores the Meta
  * user connected, KEYS[5] that user's deletion mark (forgetMetaUser); ARGV[1] the new connection, ARGV[2] the cutoff:
  * the time, in milliseconds, at or after which a deletion of that user stops this flow (finishMeta), ARGV[3] the
@@ -618,16 +640,17 @@ export async function chooseAccount(statsId: string, id: unknown): Promise<boole
   if (!read) return false;
   const { c, seen } = read;
   if (!c.accounts.some((a) => a.id === id)) return false;
-  // Only onto the connection read: one forgotten in between is not written back with the account chosen. A reply in
-  // another shape throws (writeIfConnected), never "chosen" unseen.
-  if (c.account !== id && !(await writeIfConnected(statsId, seen, connKey(statsId), JSON.stringify({ ...c, account: id }), 0, [readKey(statsId), linesKey(statsId)]))) return false;
-  // Due now: the daily pass's mark no longer holds (readMetaDue). Its reply confirmed too (CX-123 rule 24). Moved on
-  // also when the account is already the one chosen: a call before this one may have written it and failed before the
-  // generation moved, and its retry lands here (#5874); that costs the daily pass one walk over the stores, as choosing
-  // another account does.
-  const bumped = repliesFor(await redisPipeline([["INCR", GEN_KEY]]), 1);
-  if (!bumped || countOf(bumped[0]) === null) throw new UnknownReplyError("a Meta ad account chosen");
-  return true;
+  // The account it already reads: nothing to write, and the daily pass's mark still holds. The account is never
+  // written without the generation moving (CHOOSE_IF_CONNECTED), so a choice already made always moved it (#5874).
+  if (c.account === id) return true;
+  // Only onto the connection read: one forgotten in between is not written back with the account chosen. Due now, in
+  // the same write: the daily pass's mark no longer holds (readMetaDue). A reply in another shape throws (CX-123 rule
+  // 24), never "chosen" unseen.
+  const keys = [connKey(statsId), GEN_KEY, readKey(statsId), linesKey(statsId)];
+  const replies = repliesFor(await redisPipeline([["EVAL", CHOOSE_IF_CONNECTED, keys.length, ...keys, seen, JSON.stringify({ ...c, account: id })]]), 1);
+  const chosen = replies ? countOf(replies[0]) : null;
+  if (chosen !== 0 && chosen !== 1) throw new UnknownReplyError("a Meta ad account chosen");
+  return chosen === 1;
 }
 
 async function giveBack(statsId: string, c: Connection): Promise<void> {
@@ -980,9 +1003,10 @@ function sameHost(link: string): boolean {
  * UTC day, or the earliest wait out of a problem). Each five-minute run before
  * then reads only the mark and the generation, one command, instead of two
  * keys of every connected store (1 + 2M commands, 288 runs a day, for a read
- * owed once a day). Whatever makes a store due before then moves GEN_KEY on in
- * the same write (a new connection, another account chosen), so the next run
- * no longer finds its mark and walks. A run that did not see every store
+ * owed once a day). Whatever makes a store due before then moves GEN_KEY on
+ * (another account chosen, in the same write: CHOOSE_IF_CONNECTED; a new
+ * connection, right after it is kept: #5883), so the next run no longer finds
+ * its mark and walks. A run that did not see every store
  * exactly (out of time, a reply it could not read, a store it could not look
  * up) or asked Meta for anything leaves no mark: the next run walks, as before.
  */

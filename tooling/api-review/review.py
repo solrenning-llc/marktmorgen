@@ -4944,25 +4944,47 @@ def word_class():
             spans.append("\\U%08x-\\U%08x" % (first, code - 1))
             first = None
     return "[\\w" + "".join(spans) + "]"
-WORD = word_class()
-FAIL_ANYWHERE = re.compile(r"(?<!W)FAIL(?!W)|AssertionError|Traceback \(most recent call last\)|(?<!W)failing(?!W)".replace("W", WORD))
-FAIL_AT_START = re.compile(r"not ok \d|\s*W*Error(?!W)".replace("W", WORD))
 PASS_LINE = re.compile(r"  ok    |\s*ok \d+(?!\S)")   # only the two formats, never any line that starts with ok (#5914 A3)
 OUTPUT_PIECE = 1 << 20   # an output is read this many bytes at a time
 OUTPUT_OVERLAP = 64      # bytes kept of the piece before, more than the longest text FAIL_ANYWHERE finds and one
 SHOWN_BYTES = 4 * FAIL_LINE_CHARS   # the bytes kept of a line's start, to show its first FAIL_LINE_CHARS characters
-BLANK_RUN, WORD_RUN, DIGIT_RUN = re.compile(r"\s*"), re.compile(WORD + "*"), re.compile(r"\d*")
+BLANK_RUN, DIGIT_RUN = re.compile(r"\s*"), re.compile(r"\d*")
 NOT_OK, CHECK_OK = re.compile(r"not ok \d"), "  ok    "   # the two parts of FAIL_AT_START and PASS_LINE at column 0
-# FAIL_ANYWHERE, FAIL_AT_START and PASS_LINE on each line of a text of whole lines at once, read by the regular
+# FAIL_LINE: FAIL_ANYWHERE, FAIL_AT_START and PASS_LINE on each line of a text of whole lines at once, read by the regular
 # expression engine and not by a Python loop over the lines (#5917 achado 1 of GPT-6.1 Terra: 8 MiB of empty lines
 # took 25 s, one line at a time): a blank is one other than the line feed, so no pattern reads past a line's end;
 # each match is one whole line that reports a failure and is not a passing line. It first looks for a text every such
-# line holds, so a line with none, an empty one above all, is passed over at once
-FAIL_LINE = re.compile((r"(?m)^(?=[^\n]*?(?:FAIL|failing|Traceback \(most|not ok \d|Error))"
-                        r"(?!  ok    |[^\S\n]*ok \d+(?!\S))"
-                        r"(?:not ok \d|[^\S\n]*W*Error(?!W)|[^\n]*?(?:"
-                        r"(?<!W)FAIL(?!W)|AssertionError|Traceback \(most recent call last\)|(?<!W)failing(?!W)))[^\n]*")
-                       .replace("W", WORD))
+# line holds, so a line with none, an empty one above all, is passed over at once.
+# WORD and the patterns built on it are made on their first use, never when this file loads: review.py runs itself as a
+# child for each request (CHILD, fetch), and building WORD reads every code point, about 0.1 s that each child paid
+# before it armed its deadline, and that made the test suite 65% slower (#5920 A1 of Gemini 4 Neon). They are read as
+# names of this module all the same (__getattr__).
+PATTERN_NAMES = ("WORD", "FAIL_ANYWHERE", "FAIL_AT_START", "WORD_RUN", "FAIL_LINE")
+_patterns = {}
+
+
+def failure_patterns():
+    """WORD and the patterns built on it (PATTERN_NAMES), made once, at their first use."""
+    if not _patterns:
+        word = word_class()
+        made = {"WORD": word,
+                "FAIL_ANYWHERE": re.compile(r"(?<!W)FAIL(?!W)|AssertionError|Traceback \(most recent call last\)"
+                                            r"|(?<!W)failing(?!W)".replace("W", word)),
+                "FAIL_AT_START": re.compile(r"not ok \d|\s*W*Error(?!W)".replace("W", word)),
+                "WORD_RUN": re.compile(word + "*"),
+                "FAIL_LINE": re.compile((r"(?m)^(?=[^\n]*?(?:FAIL|failing|Traceback \(most|not ok \d|Error))"
+                                         r"(?!  ok    |[^\S\n]*ok \d+(?!\S))"
+                                         r"(?:not ok \d|[^\S\n]*W*Error(?!W)|[^\n]*?(?:"
+                                         r"(?<!W)FAIL(?!W)|AssertionError|Traceback \(most recent call last\)"
+                                         r"|(?<!W)failing(?!W)))[^\n]*").replace("W", word))}
+        _patterns.update(made)
+    return _patterns
+
+
+def __getattr__(name):
+    if name in PATTERN_NAMES:
+        return failure_patterns()[name]
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 class LineStart:
@@ -4992,7 +5014,7 @@ class LineStart:
                     return
                 self.phase = "word"
             elif self.phase == "word":
-                stop = WORD_RUN.match(text, at).end()
+                stop = failure_patterns()["WORD_RUN"].match(text, at).end()
                 self.word, self.end = (self.word + text[at:stop][:3])[:3], (self.end + text[at:stop][-5:])[-5:]
                 if stop == len(text) and not final:
                     return
@@ -5065,7 +5087,7 @@ def found_in(window, inside, more):
     neighbour after is not read yet, is not taken (it is in the next window whole, with its neighbour), and the bytes
     of a character the end cut are left for that window."""
     text = (complete_utf8(window) if more else window).decode("utf-8", "surrogateescape")
-    return any(not (more and m.end() == len(text)) for m in FAIL_ANYWHERE.finditer(text, 1 if inside else 0))
+    return any(not (more and m.end() == len(text)) for m in failure_patterns()["FAIL_ANYWHERE"].finditer(text, 1 if inside else 0))
 
 
 def fail_lines(f):
@@ -5100,7 +5122,7 @@ def fail_lines(f):
         while at < len(chunk):
             if not open_line and (last := chunk.rfind(b"\n", at)) >= 0:
                 # the lines whole in this piece, read at once; a line feed ends a character, so none is cut
-                for m in FAIL_LINE.finditer(chunk[at:last].decode("utf-8", "surrogateescape")):
+                for m in failure_patterns()["FAIL_LINE"].finditer(chunk[at:last].decode("utf-8", "surrogateescape")):
                     count += 1
                     if len(found) < FAIL_LINES_MOST:
                         found.append(shown(m.group()))

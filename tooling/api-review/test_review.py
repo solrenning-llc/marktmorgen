@@ -11544,6 +11544,15 @@ check("the lines whole in a piece, read all at once, and the lines a piece's end
       [(data, got, want) for data in (lines_sample() for _ in range(3000))
        for want in [fails_whole(data)] for got in (fails_of(data), review.fail_lines(Short(data))) if got != want][:3],
       [])
+def loads_without_patterns():
+    """What a fresh Python that loads review.py has made of WORD and the patterns on it, before and after one use."""
+    code = (f"import sys; sys.path.insert(0, {os.path.dirname(os.path.abspath(review.__file__))!r}); import io, review; "
+            "a = sorted(review._patterns); review.fail_lines(io.BytesIO(b'x FAIL\\n')); "
+            "print(a, sorted(review._patterns) == sorted(review.PATTERN_NAMES), review.WORD == review.word_class())")
+    return subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60).stdout.strip()
+check("loading review.py builds neither WORD nor a pattern on it: each child (fetch) loads it for every request, and"
+      " building WORD reads every code point (#5920 A1 of Gemini 4 Neon); the first use builds them all, the same",
+      loads_without_patterns(), "[] True True")
 def blank_lines_time():
     """Whether fail_lines takes less than 2.5 s of this thread's processor time on 8 MiB of empty lines, and what it
     finds there: processor time, and not the time on a clock, so a machine busy with other work does not make it

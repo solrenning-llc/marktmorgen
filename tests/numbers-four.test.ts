@@ -277,8 +277,53 @@ async function main(): Promise<void> {
   await setHeardOff("harbor", true);
   is("a creator who stops asking is not counted for", [await heardOff("harbor"), await recordHeard(store, "cs_test_heard0000001", "tiktok")], [true, "off"]);
   await setHeardOff("harbor", false);
-  const kept = JSON.stringify(redis.keys().map((k) => redis.run(["HGETALL", k]) ?? redis.run(["GET", k])));
-  is("nothing about the buyer is kept", /owner|example|cs_test_heard0000001"?\W*,\W*"?friend/.test(kept), false);
+  // Each key read by its own kind: HGETALL on a string key is refused, as Redis refuses it (before, the stand-in put an
+  // empty hash in its place, so a string never reached this check; review of #5907, A1).
+  const readAny = (k: string) => {
+    const kind = redis.run(["TYPE", k]);
+    return kind === "hash" ? redis.run(["HGETALL", k]) : kind === "string" ? redis.run(["GET", k]) : kind === "list" ? redis.run(["LRANGE", k, "0", "-1"]) : kind === "set" ? redis.run(["SMEMBERS", k]) : kind === "zset" ? redis.run(["ZRANGE", k, "0", "-1"]) : null;
+  };
+  // Every key is read, the creator's own account records too. In those records only the identity field each one
+  // holds by design is left out, and only when it is exactly the creator's own address: the whole value of the store's
+  // handle and id lookups (nl:store:handle:, nl:store:id:), and the "email" field of the account (nl:store:owner:).
+  // Never by the value alone, so the same address under another field, a "buyerEmail" for one, is still caught; and
+  // never a part of another value, so "buyerowner@example.com" is caught too (review of #5907, N5 and A4; review of
+  // #5916, A4).
+  const own = /^nl:store:(?:handle|id|owner):/;
+  const buyerDetail = /owner|example|cs_test_heard0000001"?\W*,\W*"?friend/;
+  const notTheOwner = (k: string, value: unknown): unknown => {
+    if (/^nl:store:(?:handle|id):/.test(k)) return value === OWNER ? null : value;
+    if (/^nl:store:owner:/.test(k) && typeof value === "string" && value.startsWith("{")) {
+      try {
+        const record = JSON.parse(value) as Record<string, unknown>;
+        if (record.email === OWNER) delete record.email;
+        return JSON.stringify(record);
+      } catch {
+        return value;
+      }
+    }
+    return value;
+  };
+  const seen = (keys: string[]) => JSON.stringify(keys.map((k) => (own.test(k) ? notTheOwner(k, readAny(k)) : readAny(k))));
+  is("nothing about the buyer is kept", buyerDetail.test(seen(redis.keys())), false);
+  // A control: a buyer's detail written into one of the creator's own records is caught.
+  const ownKey = redis.keys().find((k) => k.startsWith("nl:store:handle:"))!;
+  const ownValue = redis.run(["GET", ownKey]);
+  redis.run(["SET", ownKey, "cs_test_heard0000001,friend"]);
+  is("control: a buyer's detail in the creator's own record is caught", buyerDetail.test(seen(redis.keys())), true);
+  redis.run(["SET", ownKey, String(ownValue)]);
+  // And the reviewer's case: an address that only contains the creator's, in a hash under nl:store:id:, is caught.
+  redis.run(["HSET", "nl:store:id:probe", "f", `buyer${OWNER}`]);
+  is("control: an address that only contains the creator's is caught (review of #5907, A4)", buyerDetail.test(seen(redis.keys())), true);
+  redis.run(["DEL", "nl:store:id:probe"]);
+  // The review of #5916's case: the creator's own address under another field of the account record is a buyer's
+  // detail, and is caught; only its "email" field is left out.
+  const accountKey = redis.keys().find((k) => k.startsWith("nl:store:owner:"))!;
+  const account = String(redis.run(["GET", accountKey]));
+  redis.run(["SET", accountKey, JSON.stringify({ ...(JSON.parse(account) as Record<string, unknown>), buyerEmail: OWNER })]);
+  is("control: the creator's address as a buyerEmail in the account record is caught (review of #5916, A4)", buyerDetail.test(seen(redis.keys())), true);
+  redis.run(["SET", accountKey, account]);
+  is("and with it back, nothing is caught", buyerDetail.test(seen(redis.keys())), false);
 
   part("When sales stop");
   const pace = (n: number, everyDays: number, lastDaysAgo: number) => Array.from({ length: n }, (_, i) => NOW - (lastDaysAgo + i * everyDays) * DAY);

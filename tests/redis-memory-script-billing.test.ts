@@ -33,6 +33,7 @@ const DOOR = script("lib/studio-demo.ts", "STUDIO_DEMO_DOOR_SCRIPT");
 const REFUSE = script("lib/studio-demo.ts", "STUDIO_DEMO_REFUSE_SCRIPT");
 const SESSION_REFUSE = script("lib/studio-demo.ts", "STUDIO_DEMO_SESSION_REFUSE_SCRIPT");
 const TAKE = script("lib/studio-demo.ts", "STUDIO_DEMO_TAKE_SCRIPT");
+const GRANT = script("lib/imported-purchases.ts", "GRANT_UNLESS_ERASED");
 
 /** Each script run as it is called: the keys set before, the EVAL, the calls Redis makes inside it, its reply or error, and a value it keeps (key, field, value). */
 type Run = { name: string; setup: string[][]; eval: string[]; calls: number; reply: unknown; error?: string; stored?: [string, string, string] };
@@ -41,6 +42,7 @@ const copy = ["EVAL", COPY, "4", "live", "erasing", "copy", "erased", "f", "v", 
 const receipt = ["EVAL", RECEIPT, "3", "receipt", "erased", "notes", "v", "60", "p", "100", "5", "0", "60"];
 const link = ["EVAL", LINK, "3", "live", "erasing", "link", "f", "v", "", "ref", "100"];
 const open = ["EVAL", OPEN, "4", "live", "erasing", "open", "stores", "f", "b", "v", "sid", "", "ref"];
+const grant = ["EVAL", GRANT, "3", "erased", "who", "t1", "brought", "p", "addr", "f", "v"];
 const invite = ["EVAL", INVITE, "5", "erased", "invites", "due", "k4", "k5", "p", "f", "v", "s", "60", "", ""];
 const bind = ["EVAL", BIND, "3", "k1", "live", "erasing", "1", "pend", "cs", "hold", "f", "", "ref"];
 const door = ["EVAL", DOOR, "2", "day", "addr", "5", "1000", "10", "1", "60", "5", "af", "5", "9999999999", "rf", "5"];
@@ -64,6 +66,10 @@ const RUNS: Run[] = [
   { name: "KEEP_OPEN_IF_LIVE, the batch already kept", setup: [["SET", "live", "ref"], ["HSET", "open", "b", "old"], ["SADD", "stores", "sid"]], eval: open, calls: 4, reply: [0, 0] },
   { name: "INVITE_UNLESS_ERASED, erased prints of another kind", setup: [["SET", "erased", "x"]], eval: invite, calls: 1, reply: null, error: WRONGTYPE },
   { name: "INVITE_UNLESS_ERASED, invited", setup: [], eval: invite, calls: 4, reply: [1] },
+  // Issue #5918, item 13: GRANT_UNLESS_ERASED refused erased prints of another kind with the stand-in's own TYPE, before
+  // billing the HMGET that Redis runs, bills and refuses.
+  { name: "GRANT_UNLESS_ERASED, erased prints of another kind", setup: [["SET", "erased", "x"]], eval: grant, calls: 1, reply: null, error: WRONGTYPE },
+  { name: "GRANT_UNLESS_ERASED, granted", setup: [], eval: grant, calls: 3, reply: [1] },
   { name: "STOCK_BIND, a record of another kind", setup: [["SET", "live", "ref"], ["SET", "k1", "x"]], eval: bind, calls: 3, reply: null, error: WRONGTYPE },
   { name: "STOCK_BIND, bound", setup: [["SET", "live", "ref"], ["HSET", "k1", "pend", "1"]], eval: bind, calls: 4, reply: 1 },
   { name: "studio-demo door, the day of another kind", setup: [["SET", "day", "x"]], eval: door, calls: 1, reply: null, error: WRONGTYPE },

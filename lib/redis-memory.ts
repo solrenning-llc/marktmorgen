@@ -2778,8 +2778,8 @@ export class MemoryRedis {
           const keys = args.slice(3, 3 + n);
           const brought = args[3 + n];
           const rest = args.slice(4 + n);
-          // As Redis: the script stops at its HMGET, nothing written, when the prints are not a hash.
-          if (!["none", "hash"].includes(this.run(["TYPE", erased]) as string)) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+          // As Redis: the script stops at its HMGET, nothing written, when the prints are not a hash; that HMGET is billed
+          // before it runs and refused by itself, as on Redis (issue #5918, item 13: the stand-in's own TYPE refused first).
           this.scriptCalls += 1;
           const found = this.run(["HMGET", erased, ...keys.map((_, i) => rest[4 * i])]) as unknown[];
           const noted = new Set<string>();

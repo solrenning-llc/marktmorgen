@@ -34,8 +34,8 @@ const REFUSE = script("lib/studio-demo.ts", "STUDIO_DEMO_REFUSE_SCRIPT");
 const SESSION_REFUSE = script("lib/studio-demo.ts", "STUDIO_DEMO_SESSION_REFUSE_SCRIPT");
 const TAKE = script("lib/studio-demo.ts", "STUDIO_DEMO_TAKE_SCRIPT");
 
-/** Each script run as it is called: the keys set before, the EVAL, the calls Redis makes inside it, and its reply or error. */
-type Run = { name: string; setup: string[][]; eval: string[]; calls: number; reply: unknown; error?: string };
+/** Each script run as it is called: the keys set before, the EVAL, the calls Redis makes inside it, its reply or error, and a value it keeps (key, field, value). */
+type Run = { name: string; setup: string[][]; eval: string[]; calls: number; reply: unknown; error?: string; stored?: [string, string, string] };
 const within = ["EVAL", WITHIN, "1", "list", "p", "60"];
 const copy = ["EVAL", COPY, "4", "live", "erasing", "copy", "erased", "f", "v", "60", "", "ref", "p1"];
 const receipt = ["EVAL", RECEIPT, "3", "receipt", "erased", "notes", "v", "60", "p", "100", "5", "0", "60"];
@@ -87,7 +87,7 @@ const RUNS: Run[] = [
   // Issue #5918, item 11 (A1 of the review of #5927): the writes get each argument as the Lua passes it, unparsed, so an
   // amount past 2^53 is counted whole and one the scripts read with tonumber but Redis does not ("010", "05", "+5", "5.0")
   // is refused by the HINCRBY that takes it.
-  { name: "studio-demo door, sent of 9223372036854775807", setup: [], eval: door.map((a, i) => (i === 8 ? "9223372036854775807" : a)), calls: 8, reply: [1, 1, 10] },
+  { name: "studio-demo door, sent of 9223372036854775807", setup: [], eval: door.map((a, i) => (i === 8 ? "9223372036854775807" : a)), calls: 8, reply: [1, 1, 10], stored: ["day", "sent", "9223372036854775807"] },
   { name: "studio-demo door, commands of 010", setup: [], eval: door.map((a, i) => (i === 7 ? "010" : a)), calls: 4, reply: null, error: INTEGER },
   { name: "studio-demo door, sent of 05", setup: [], eval: door.map((a, i) => (i === 8 ? "05" : a)), calls: 5, reply: null, error: INTEGER },
   { name: "studio-demo take, bytes of +5", setup: [["HSET", "k", "actions", "0", "bytes", "0", "expiresAt", "9999999999"]], eval: take.map((a, i) => (i === 5 ? "+5" : a)), calls: 3, reply: null, error: INTEGER },
@@ -102,6 +102,7 @@ for (const one of RUNS) {
     if (one.error) assert.throws(() => store.run(one.eval), { message: one.error });
     else assert.deepEqual(store.run(one.eval), one.reply);
     assert.equal(store.scriptCalls - before, one.calls);
+    if (one.stored) assert.equal(store.run(["HGET", one.stored[0], one.stored[1]]), one.stored[2]);
   });
 }
 
@@ -181,6 +182,7 @@ test("Redis 7 makes the calls written here inside each script", { skip: !process
       const stats = await send(["INFO", "commandstats"]);
       const calls = [...stats.matchAll(/cmdstat_(\w+):calls=(\d+)/g)].filter(([, name]) => !["eval", "config", "info"].includes(name)).reduce((sum, [, , n]) => sum + Number(n), 0);
       assert.equal(calls, one.calls, `${one.name}: calls inside the script`);
+      if (one.stored) assert.equal(await send(["HGET", one.stored[0], one.stored[1]]), `$${one.stored[2].length}\r\n${one.stored[2]}\r\n`, `${one.name}: the value kept`);
     }
   } finally {
     child.kill("SIGTERM");

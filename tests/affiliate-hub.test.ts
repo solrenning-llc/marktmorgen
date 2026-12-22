@@ -16,6 +16,7 @@ import { affiliateByEmail, joinAsBuyer, linkEmail, signInLinkFor } from "@/lib/a
 import { hubOwner, requestHubLink, storesPromoted } from "@/lib/affiliate-hub";
 import { NO_AFFILIATES } from "@/lib/affiliate-setting";
 import { store as redis } from "./redis-stub";
+import { afterEnded } from "./erasure-timing-after-world";
 import { done, is, part } from "./check";
 
 // A store with no plan counts its emails in the calendar month (lib/allowance-window.ts), and sendEmail (lib/email.ts)
@@ -79,9 +80,9 @@ async function main(): Promise<void> {
   is("and the address itself is nowhere in the key", keys.some((k) => k.includes("dana")), false);
 
   part("Signing in by email");
-  is("an address that is nobody's affiliate: the same answer, and no email", [await requestHubLink({ email: "nobody@example.com", ip: "203.0.113.1", origin: "https://marktmorgen.com" }), sent.length], ["sent", 0]);
+  is("an address that is nobody's affiliate: the same answer, and no email", [await requestHubLink({ email: "nobody@example.com", ip: "203.0.113.1", origin: "https://marktmorgen.com" }), await afterEnded(), sent.length], ["sent", undefined, 0]);
   is("not an address", await requestHubLink({ email: "nope", ip: "203.0.113.1", origin: "https://marktmorgen.com" }), "email");
-  is("an affiliate: a link to their page", [await requestHubLink({ email: "dana@example.com", ip: "203.0.113.1", origin: "https://marktmorgen.com" }), sent.at(-1)?.to, sent.at(-1)?.text.includes("2 stores")], ["sent", "dana@example.com", true]);
+  is("an affiliate: a link to their page", [await requestHubLink({ email: "dana@example.com", ip: "203.0.113.1", origin: "https://marktmorgen.com" }), await afterEnded(), sent.at(-1)?.to, sent.at(-1)?.text.includes("2 stores")], ["sent", undefined, "dana@example.com", true]);
   const token = sent.at(-1)?.text.match(/token=([0-9a-f]{64})/)?.[1] ?? "";
   is("it opens the page for that address, and a made-up one for nobody", [await hubOwner(token), await hubOwner("0".repeat(64))], ["dana@example.com", null]);
 

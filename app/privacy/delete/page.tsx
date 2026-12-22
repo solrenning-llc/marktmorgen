@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 type Params = { searchParams: Promise<{ [key: string]: string | string[] | undefined }> };
 
 const STATUS: Record<string, { tone: "ok" | "error"; text: string }> = {
-  sent: { tone: "ok", text: "If that address is known there, a link to delete it is on its way to it. It works for an hour, and nothing is deleted until you press the button on the page it opens." },
+  sent: { tone: "ok", text: "If that address is known there, look in its inbox for a link to delete it. It can take a few minutes. The link works for an hour, and nothing is deleted until you press the button on the page it opens." },
   email: { tone: "error", text: "That does not look like an email address. Type the one the store has." },
   limited: { tone: "error", text: "Too many tries for now. Wait an hour and ask again." },
   error: { tone: "error", text: "That could not be done just now. Nothing was deleted. Try again in a moment." },
@@ -174,7 +174,7 @@ export default async function DeletePage({ searchParams }: Params) {
                   {status.text}
                   {statusKey === "sent" ? (
                     <>
-                      {" "}No email after an hour? Check your spam folder, then write to{" "}
+                      {" "}If nothing comes, look in the spam folder, then ask again. If it still does not come, write to{" "}
                       <a href="mailto:support@marktmorgen.com" className="underline underline-offset-4">support@marktmorgen.com</a>{" "}
                       from this address and ask us to delete your data. We answer within the time the law requires.
                     </>

@@ -35,7 +35,8 @@
  * shown and runs out of it by itself. Until then one set held them all,
  * kept three years after the last, and is still read until it ends.
  */
-import { storeForId } from "@/lib/store";
+import { afterAnswer } from "@/lib/after-answer";
+import { type Store, storeForId } from "@/lib/store";
 import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -75,7 +76,10 @@ export type HubRequest = "sent" | "email" | "limited" | "error";
 
 /**
  * Emails a link that opens the page. "sent" whether or not the address is
- * anybody's affiliate; nothing is sent to one that is not.
+ * anybody's affiliate; nothing is sent to one that is not. Which stores it is
+ * in, its link and its email come only after the answer (lib/after-answer.ts),
+ * so neither the answer nor its time tells who promotes whom (#5949): the page
+ * promises no email, and says what to do when none comes.
  */
 export async function requestHubLink(input: { email: string; ip: string; origin: string }): Promise<HubRequest> {
   const raw = input.email.trim();
@@ -86,14 +90,21 @@ export async function requestHubLink(input: { email: string; ip: string; origin:
   if (byIp !== "within") return byIp === "exceeded" ? "limited" : "error";
   const byAddress = await essentialLimitState("affhub-address", sha(email), 5, 3_600);
   if (byAddress !== "within") return byAddress === "exceeded" ? "limited" : "error";
+  afterAnswer("sending an affiliate's page link", () => emailHubLink(email, input.origin));
+  return "sent";
+}
+
+/** Emails an address the link to its page, when it is an affiliate of any store; throws what failed, for the log. */
+async function emailHubLink(email: string, origin: string): Promise<void> {
   const stores = await storesPromoted(email);
-  if (!stores.length) return "sent";
+  if (!stores.length) return;
   const token = randomBytes(32).toString("hex");
   await redisPipeline([["SET", linkKey(token), email, "EX", HUB_LINK_SECONDS]]);
-  const link = `${input.origin}/affiliate?token=${token}`;
-  // One of the access emails of the first store in the list (lib/store-allowance-rules.ts).
-  const charged = await storeForId(stores[0]).catch(() => null);
-  if (!charged) return "error";
+  const link = `${origin}/affiliate?token=${token}`;
+  // One of the access emails of the first store in the list still open (lib/store-allowance-rules.ts).
+  let charged: Store | null = null;
+  for (const sid of stores) if ((charged = await storeForId(sid).catch(() => null))) break;
+  if (!charged) throw new Error("none of its stores is open, or could be read");
   const sent = await sendEmail({ meter: { by: "store", store: charged, kind: "transactional" },
     from: NIMBUS_FROM,
     to: email,
@@ -108,7 +119,7 @@ export async function requestHubLink(input: { email: string; ip: string; origin:
       "If you did not ask for this, you can ignore it: nobody can open the page without this email.",
     ].join("\n"),
   });
-  return sent ? "sent" : "error";
+  if (!sent) throw new Error("the email was not sent");
 }
 
 /** The address a live link was sent to, or null. */

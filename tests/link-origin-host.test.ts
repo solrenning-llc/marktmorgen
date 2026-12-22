@@ -64,7 +64,14 @@ function post(path: string, fields: Record<string, string>): NextRequest {
 }
 
 const linkIn = (text: string) => text.match(/https?:\/\/[^\s]+token=[0-9a-f]{64}/)?.[0] ?? text.match(/https?:\/\/[^\s]+\/takedown\/[0-9a-f]{48}/)?.[0] ?? "";
-const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+/**
+ * Waits for the email a form sends after its answer (lib/after-answer.ts), here with the real next/server, whose after()
+ * throws with no request to wait for: the link then goes at once and unwaited. Only an email that never goes reaches the
+ * end of the ten seconds, and the check after it fails.
+ */
+async function emailed(from: number): Promise<void> {
+  for (const until = Date.now() + 10_000; sent.length === from && Date.now() < until; ) await new Promise((resolve) => setTimeout(resolve, 5));
+}
 
 async function main(): Promise<void> {
   redis.clear();
@@ -80,6 +87,7 @@ async function main(): Promise<void> {
   part("Buyer library (/api/library)");
   let from = sent.length;
   await libraryRoute(post("/api/library", { email: VICTIM }));
+  await emailed(from);
   let link = linkIn(sent.slice(from).map((m) => m.text).join("\n"));
   is("the victim was emailed a library link", link !== "", true);
   is("the library link points at this site, not at the host the request named", link.startsWith(`${SITE_URL}/`), true);
@@ -87,6 +95,7 @@ async function main(): Promise<void> {
   part("Affiliate hub (/api/affiliate)");
   from = sent.length;
   await affiliateRoute(post("/api/affiliate", { email: VICTIM }));
+  await emailed(from);
   link = linkIn(sent.slice(from).map((m) => m.text).join("\n"));
   is("the victim was emailed an affiliate link", link !== "", true);
   is("the affiliate link points at this site", link.startsWith(`${SITE_URL}/`), true);
@@ -94,7 +103,7 @@ async function main(): Promise<void> {
   part("Deletion (/api/privacy/erase)");
   from = sent.length;
   await eraseRoute(post("/api/privacy/erase", { action: "ask", email: VICTIM, scope: "all" }));
-  await settle();
+  await emailed(from);
   link = linkIn(sent.slice(from).map((m) => m.text).join("\n"));
   is("the victim was emailed a deletion link", link !== "", true);
   is("the deletion link points at this site", link.startsWith(`${SITE_URL}/`), true);

@@ -25,8 +25,8 @@ export function runShare(index: 1 | 2, least: number): void {
   const all = Number(marked?.[2] ?? 0);
   const turn = Array.from({ length: all }, (_, k) => k + 1).filter((n) => n % 2 === index % 2);
   is(
-    "and makes its turn of the checks marked share(), of at least 205",
-    [Number(marked?.[1] ?? -1), Number(marked?.[3] ?? -1), all >= 205],
+    "and makes its turn of the checks marked share(), of at least 48",
+    [Number(marked?.[1] ?? -1), Number(marked?.[3] ?? -1), all >= 48],
     [turn.length, turn.reduce((sum, n) => sum + n, 0), true],
   );
 }

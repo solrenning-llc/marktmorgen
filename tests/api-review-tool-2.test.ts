@@ -6,6 +6,6 @@ import { done, part } from "./check";
 import { runShare } from "./api-review-share";
 
 part("the program's own tests, share 2 of 2");
-runShare(2, 779);
+runShare(2, 858);
 
 done();

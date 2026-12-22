@@ -35,7 +35,7 @@ failure (RA (e)); make_test_copy and put_files make the copy a test runs in, fro
 the model writes and copies from the other copy and a record of each (RA (e)). README.md lists what these parts
 guarantee and what they do not.
 """
-import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
+import bisect, codecs, decimal, errno, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import unicodedata
 import urllib.error, urllib.request
 
@@ -5179,10 +5179,13 @@ def make_test_copy(repo, commit, dest):
     every tree checked first, checked_tree, before anything is made), so a run starts from the commit's files and
     nothing else, whatever an earlier run left: never from a copy on disk, whose links a copy of files could follow.
     dest is a folder that does not exist yet, in a folder that does; on any failure what this call made is removed
-    (remove_copy), and a copy that cannot be removed is an error that says so."""
+    (remove_copy), and a copy that may be left, since its removal failed or was stopped, is an error that names it."""
     refuse_partial_clone(repo)
     _, (commit,) = commit_ids(repo, commit)
     items = checked_tree(repo, commit)
+    # A name already taken is refused here, as mkdir refuses it, so whatever fails below with a folder at dest may have
+    # left this call's (#5928 A1 of GPT-6.1 Terra).
+    if os.path.lexists(dest): raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dest)
     made = False
     try:
         os.mkdir(dest)
@@ -5190,17 +5193,22 @@ def make_test_copy(repo, commit, dest):
         os.chmod(dest, 0o755)   # a umask never leaves the copy unreadable
         copy_tree(repo, commit, items, dest)
     except BaseException as failure:
-        # An interruption (a signal) can come after mkdir made the folder and before made says so: the folder is then
-        # never removed, since that it is this call's cannot be shown, but named, so the caller can remove it or say
-        # it is left (#5928 A1 of GPT-6.1 Terra). mkdir's own error (FileExistsError) made nothing.
+        # An interruption (a signal, whose handler may raise any error, an OSError too) can come after mkdir made the
+        # folder and before made says so: the folder is then never removed, since that it is this call's cannot be
+        # shown, but named, so the caller can remove it or say it is left (#5928 A1 of GPT-6.1 Terra). With no folder
+        # there, mkdir's own error made nothing and is raised as it is.
         if not made:
-            if isinstance(failure, OSError) or not os.path.lexists(dest): raise
+            if not os.path.lexists(dest): raise
             raise SystemExit(f"the copy's folder may have been made before the call was stopped, and was not removed:"
                              f" {dest}") from failure
-        # A removal that fails, or is itself stopped, says which copy is left.
+        # A removal that fails, or is itself stopped, names the copy that may be left: a stop can come once all of it is
+        # removed (#5928 N10 of GPT-6.1 Terra). Whatever happens while the error is described, the copy is named (N9).
         try: remove_copy(dest)
         except BaseException as e:
-            raise SystemExit(f"a half-written copy could not be removed: {dest} ({e!r})") from failure
+            why = ""
+            try: why = f" ({described(e)})"
+            except BaseException: pass
+            raise SystemExit(f"a half-written copy may be left, its removal failed or was stopped: {dest}{why}") from failure
         raise
 
 

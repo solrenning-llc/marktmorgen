@@ -11645,7 +11645,7 @@ def failed_copy():
 def caught(call):
     """The exception call raises, as "Kind: text"; "done" if none."""
     try: call(); return "done"
-    except Exception as e: return f"{type(e).__name__}: {e}"
+    except (Exception, SystemExit) as e: return f"{type(e).__name__}: {e}"
 check("a copy that fails half written leaves nothing, and an existing folder is never taken as one",
       (failed_copy(), caught(lambda: review.make_test_copy(TC, TC_BASE, os.path.join(TMP, "tc-same"))).split(":")[0]),
       ((f"a link's target longer than {review.MAX_LINK_BYTES} bytes", False), "FileExistsError"))
@@ -11754,30 +11754,60 @@ def stopped_text(call):
     try: call(); return "done"
     except SystemExit as e: return str(e)
     except BaseException as e: return type(e).__name__
-def stopped_after_mkdir():
-    """make_test_copy stopped by a signal that comes just after mkdir made the copy's folder: what it says, and
-    whether the folder is left (it is never removed, since that it is the call's cannot be shown)."""
+def stopped_after_mkdir(stop):
+    """make_test_copy stopped by a signal whose handler raises stop just after mkdir made the copy's folder: what it
+    says, and whether the folder is left (it is never removed, since that it is the call's cannot be shown)."""
     dest, real = os.path.join(TMP, "tc-stopped"), os.mkdir
     def fake(path, *args, **kwargs):
         real(path, *args, **kwargs)
-        if path == dest: raise KeyboardInterrupt
+        if path == dest: raise stop
     os.mkdir = fake
     try: return stopped_text(lambda: review.make_test_copy(TC, TC_BASE, dest)), os.path.isdir(dest)
-    finally: os.mkdir = real
-def stopped_removal():
-    """A copy that fails half written while its removal is itself stopped: what it says, and whether it is left."""
+    finally: os.mkdir = real; shutil.rmtree(dest, ignore_errors=True)
+def stopped_removal(stop, removed=False):
+    """A copy that fails half written while its removal raises stop, before it removes anything or once all is removed:
+    what it says, and whether it is left."""
     dest, real = os.path.join(TMP, "tc-unremoved"), review.remove_copy
     half = tree_commit(TC, [f"100644 blob {blob(TC, b'first')}\ta", f"120000 blob {blob(TC, b'x' * 5_000)}\tl"])
-    def fake(path): raise KeyboardInterrupt
+    def fake(path):
+        if removed: real(path)
+        raise stop
     review.remove_copy = fake
     try: return stopped_text(lambda: review.make_test_copy(TC, half, dest)), os.path.isdir(dest)
-    finally: review.remove_copy = real
-check("a copy stopped just after its folder is made, or whose removal is stopped, names the folder it may leave,"
-      " and a folder this call cannot show it made is never removed (#5928 A1 of GPT-6.1 Terra)",
-      (stopped_after_mkdir(), stopped_removal()),
-      (("the copy's folder may have been made before the call was stopped, and was not removed: "
-        + os.path.join(TMP, "tc-stopped"), True),
-       (f"a half-written copy could not be removed: {os.path.join(TMP, 'tc-unremoved')} (KeyboardInterrupt())", True)))
+    finally: review.remove_copy = real; shutil.rmtree(dest, ignore_errors=True)
+class Unsaid(OSError):
+    """An error that cannot be described: its __str__ and __repr__ raise what it holds."""
+    def __init__(self, other): super().__init__(); self.other = other
+    def __str__(self): raise self.other
+    __repr__ = __str__
+MAY_BE_MADE = ("the copy's folder may have been made before the call was stopped, and was not removed: "
+               + os.path.join(TMP, "tc-stopped"), True)
+MAY_BE_LEFT = f"a half-written copy may be left, its removal failed or was stopped: {os.path.join(TMP, 'tc-unremoved')}"
+check("a copy stopped just after its folder is made, whatever error the stop raises (an OSError, a FileExistsError),"
+      " names the folder it may leave, and never removes a folder it cannot show it made (#5928 A1 of GPT-6.1 Terra)",
+      [stopped_after_mkdir(stop) for stop in (KeyboardInterrupt(), OSError("late"), FileExistsError(17, "late", "x"))],
+      [MAY_BE_MADE] * 3)
+def made_nothing(name, folder=False):
+    """What make_test_copy raises for a name mkdir cannot make, and what is at the name after it."""
+    dest = os.path.join(TMP, name)
+    if folder: os.mkdir(dest); open(os.path.join(dest, "kept"), "w").close()
+    try: review.make_test_copy(TC, TC_BASE, dest)
+    except OSError as e: said = type(e).__name__, str(e) == f"[Errno {e.errno}] {os.strerror(e.errno)}: {dest!r}"
+    except SystemExit as e: said = "SystemExit", str(e)
+    else: said = "done", None
+    return *said, os.listdir(dest) if os.path.isdir(dest) else None
+check("a copy whose folder is already there, or whose parent is not, raises the system's own error, not that a folder"
+      " may have been made, and what is there is kept (#5928 A1 of GPT-6.1 Terra)",
+      [made_nothing("tc-there", True), made_nothing("tc-no-parent/copy")],
+      [("FileExistsError", True, ["kept"]), ("FileNotFoundError", True, None)])
+check("a removal that fails or is stopped names the copy that may be left, with the error when it can be described and"
+      " without it when describing it fails or is stopped (#5928 A1 and N9 of GPT-6.1 Terra)",
+      [stopped_removal(stop) for stop in (KeyboardInterrupt(), OSError("busy"), Unsaid(RuntimeError()),
+                                          Unsaid(KeyboardInterrupt()))],
+      [(f"{MAY_BE_LEFT} (KeyboardInterrupt: )", True), (f"{MAY_BE_LEFT} (OSError: busy)", True),
+       (f"{MAY_BE_LEFT} (Unsaid: {review.UNREADABLE})", True), (MAY_BE_LEFT, True)])
+check("a removal stopped once the copy is gone says only that the copy may be left (#5928 N10 of GPT-6.1 Terra)",
+      stopped_removal(KeyboardInterrupt(), removed=True), (f"{MAY_BE_LEFT} (KeyboardInterrupt: )", False))
 LONG_PARENT = os.path.join(TMP, *(["d" * 200] * 16))
 os.makedirs(LONG_PARENT)
 def long_put(path):

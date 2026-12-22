@@ -16,6 +16,7 @@ import { test } from "node:test";
 import { spawn, spawnSync } from "node:child_process";
 import { createConnection, createServer } from "node:net";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { MemoryRedis } from "@/lib/redis-memory";
 
 const NOT_INTEGER = "ERR value is not an integer or out of range";
@@ -122,6 +123,52 @@ test("stand-in: a refused count in a pipeline does not stop the command after it
   assert.deepEqual(store.run(["HGETALL", "k"]), ["f", "abc", "g", "after"]);
 });
 
+/**
+ * The two scripts of the stand-in that bill their calls and run a HINCRBY (review of #5919, A1): each call is billed
+ * before it runs, as Upstash bills a call that fails, so a refused HINCRBY is billed and a call after it is not. The
+ * scripts are the product's own, read from their files; on a real Redis the same counts are read from its command
+ * statistics below.
+ */
+const script = (file: string, name: string) => {
+  const found = readFileSync(file, "utf8").match(new RegExp(`const ${name} = \`([^\`]*)\``));
+  assert.ok(found, `${name} in ${file}`);
+  return found[1];
+};
+const FLOW_QUEUED = script("lib/flows.ts", "FLOW_QUEUED");
+const FLY_SHARE_HOLD = script("lib/traffic.ts", "FLY_SHARE_HOLD");
+/** Each script run as it is called: its commands, the calls Redis makes inside it, and its reply or error. */
+type Run = { name: string; setup: string[][]; eval: string[]; calls: number; reply: number | { error: string } };
+const RUNS: Run[] = [
+  // FLOW_QUEUED: GET, SET, ZADD and the HINCRBY of the count.
+  { name: "flow-queued, counted", setup: [["SET", "claim", "pending"]], eval: ["EVAL", FLOW_QUEUED, "3", "queue", "stats", "claim", "100", "60", "pending", "member"], calls: 4, reply: 1 },
+  { name: "flow-queued, a count Redis refuses", setup: [["SET", "claim", "pending"], ["HSET", "stats", "started", "01"]], eval: ["EVAL", FLOW_QUEUED, "3", "queue", "stats", "claim", "100", "60", "pending", "member"], calls: 4, reply: { error: NOT_HASH_INTEGER } },
+  { name: "flow-queued, nothing to queue", setup: [], eval: ["EVAL", FLOW_QUEUED, "3", "queue", "stats", "claim", "100", "60", "pending", "member"], calls: 1, reply: 0 },
+  // FLY_SHARE_HOLD: HSETNX, then HINCRBY, then EXPIRE; a refused HINCRBY ends the script before the EXPIRE.
+  { name: "fly-share-hold, held", setup: [], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 3, reply: 3 },
+  { name: "fly-share-hold, a count Redis refuses", setup: [["HSET", "share", "count", "01"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 2, reply: { error: NOT_HASH_INTEGER } },
+  { name: "fly-share-hold, an overflow", setup: [["HSET", "share", "count", MAX]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 2, reply: { error: OVERFLOW } },
+  { name: "fly-share-hold, a token already there", setup: [["HSET", "share", "token", "3"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 1, reply: -1 },
+];
+
+for (const one of RUNS) {
+  test(`stand-in: ${one.name} bills ${one.calls} call(s) besides the EVAL (review of #5919, A1)`, () => {
+    const store = new MemoryRedis();
+    for (const command of one.setup) store.run(command);
+    const before = store.scriptCalls;
+    if (typeof one.reply === "number") assert.equal(store.run(one.eval), one.reply);
+    else assert.throws(() => store.run(one.eval), { message: one.reply.error });
+    assert.equal(store.scriptCalls - before, one.calls);
+  });
+}
+
+test("stand-in: a refused HINCRBY in fly-share-hold leaves the share with no expiry, as the EXPIRE never runs", () => {
+  const store = new MemoryRedis();
+  store.run(["HSET", "share", "count", "01"]);
+  assert.throws(() => store.run(["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"]), { message: NOT_HASH_INTEGER });
+  assert.equal(store.run(["TTL", "share"]), -1);
+  assert.equal(store.run(["HGET", "share", "token"]), "3");
+});
+
 test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_ARITY_SERVER }, async () => {
   const binary = process.env.REDIS_ARITY_SERVER!;
   const version = spawnSync(binary, ["--version"], { encoding: "utf8" });
@@ -181,6 +228,22 @@ test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_AR
     assert.equal(await send(["HINCRBY", "k", "f", "x"]), `-${NOT_INTEGER}\r\n`);
     assert.equal(await send(["EXISTS", "k"]), ":0\r\n");
     assert.equal(await exchange([["HSET", "k", "f", "abc"], ["HINCRBY", "k", "f", "1"], ["HSET", "k", "g", "after"]]), `:1\r\n-${NOT_HASH_INTEGER}\r\n:1\r\n`);
+    // The scripts: the calls Redis made inside each, read from its command statistics (every command but the EVAL),
+    // and its reply or error, as the stand-in counts and answers them.
+    for (const one of RUNS) {
+      await send(["FLUSHALL"]);
+      for (const command of one.setup) await send(command);
+      await send(["CONFIG", "RESETSTAT"]);
+      const reply = await send(one.eval);
+      assert.ok(typeof one.reply === "number" ? reply === `:${one.reply}\r\n` : reply.startsWith("-") && reply.includes(one.reply.error), `${one.name}: ${reply}`);
+      const stats = await send(["INFO", "commandstats"]);
+      const calls = [...stats.matchAll(/cmdstat_(\w+):calls=(\d+)/g)].filter(([, name]) => !["eval", "config", "info"].includes(name)).reduce((sum, [, , n]) => sum + Number(n), 0);
+      assert.equal(calls, one.calls, `${one.name}: calls inside the script`);
+    }
+    await send(["FLUSHALL"]);
+    await send(["HSET", "share", "count", "01"]);
+    await send(["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"]);
+    assert.equal(await send(["TTL", "share"]), ":-1\r\n");
   } finally {
     child.kill("SIGTERM");
     await closed;

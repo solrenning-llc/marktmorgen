@@ -1066,17 +1066,20 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:flow-queued:v1\n") && Number(args[0]) >= 3) {
           const keys = args.slice(1, 1 + Number(args[0])), argv = args.slice(1 + Number(args[0]));
           let queued = 0;
+          // Each call counted before it runs, as Upstash bills a call that fails: the HINCRBY refuses a count that is
+          // not a whole number in 64 bits (review of #5919, A1).
           for (let i = 2; i < keys.length; i++) {
             this.scriptCalls += 1;
             if (this.run(["GET", keys[i]]) !== argv[2]) continue;
+            this.scriptCalls += 1;
             this.run(["SET", keys[i], "1", "EX", argv[1]]);
+            this.scriptCalls += 1;
             this.run(["ZADD", keys[0], argv[0], argv[i + 1]]);
-            this.scriptCalls += 2;
             queued += 1;
           }
           if (queued > 0) {
-            this.run(["HINCRBY", keys[1], "started", String(queued)]);
             this.scriptCalls += 1;
+            this.run(["HINCRBY", keys[1], "started", String(queued)]);
           }
           return queued;
         }
@@ -1659,8 +1662,11 @@ export class MemoryRedis {
           const [, hash, field, token, units, keep] = args;
           this.scriptCalls += 1;
           if (this.run(["HSETNX", hash, token, units]) === 0) return -1;
-          this.scriptCalls += 2;
+          // Each counted before it runs: a refused HINCRBY ends the script, so its EXPIRE is never billed (review of
+          // #5919, A1).
+          this.scriptCalls += 1;
           const count = this.run(["HINCRBY", hash, field, units]);
+          this.scriptCalls += 1;
           this.run(["EXPIRE", hash, keep]);
           return count;
         }

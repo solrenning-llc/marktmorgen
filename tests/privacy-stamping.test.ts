@@ -33,7 +33,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import PrivacyPage from "@/app/privacy/page";
 import { MAX_STAMP_BYTES } from "@/lib/product-file";
-import { noRoomKey, stampedDelivery } from "@/lib/pdf-stamp";
+import { dropStamped, noRoomKey, stampedDelivery } from "@/lib/pdf-stamp";
 import { store as redis } from "./redis-stub";
 import { MAX_EPUB_BYTES, stampEpub } from "@/lib/epub-stamp";
 import { paidPeriod } from "./billing-period-fixture";
@@ -217,11 +217,36 @@ async function main(): Promise<void> {
   is("the download of someone given the product through the API carries their line, ending in the internal reference (there is no order)", await read("api-given@example.test", "a".repeat(64), "203.0.113.10"), [200, true, true]);
   is("the download of someone imported from another platform carries their line, ending in the internal reference (there is no order)", await read("imported@example.test", "c".repeat(64), "203.0.113.12"), [200, true, true]);
 
-  part("With no room, the copy is made for each download and kept nowhere (issue #5866)");
-  is("the policy says so, and keeps the note only 'up to' its time", [paragraph.includes("When the store has room, we keep it privately beside the creator's file, so a later download gets the same copy, and we delete it with that file."), paragraph.includes("When the store has no room, or the copy cannot be saved, we make it again for each download and keep nothing."), paragraph.includes("We may keep a note of which copy belongs to which sale for up to about 400 days.")], [true, true, true]);
+  part("A copy is kept only when the store has room, and every kept copy goes with the file (issue #5866; review of #5882)");
+  is("the policy says so, never that nothing is kept, and keeps the note only 'up to' its time", [
+    paragraph.includes("When the store has room, we keep it privately beside the creator's file, so a later download gets the same copy."),
+    paragraph.includes("A copy kept before the store filled up is still used."),
+    paragraph.includes("When the store has no room, or we cannot confirm a copy was saved, we make a new one for that download."),
+    paragraph.includes("A copy whose saving we could not confirm may still be kept."),
+    paragraph.includes("We delete every kept copy with that file."),
+    paragraph.includes("We may keep a note of which copy belongs to which sale for up to about 400 days."),
+    /keep nothing|nothing is kept/.test(paragraph),
+  ], [true, true, true, true, true, true, false]);
+  const fileNow = { pathname, name: "book.pdf", bytes: bytes.length, contentType: "application/pdf", addedAt: "2026-11-11T00:00:00Z" };
+  const earlier = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
   await redis.pipeline([["SET", noRoomKey(folder), "1", "EX", 3600]]);
-  const tight = await stampedDelivery({ pathname, name: "book.pdf", bytes: bytes.length, contentType: "application/pdf", addedAt: "2026-11-11T00:00:00Z" }, { reference: "cs_test_PrivacyNoRoom0000000001", email: "tight@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
-  is("a store with no room: the stamped copy is sent, not kept", [tight.kind, tight.kind === "fly" && pdfText(await PDFDocument.load(tight.bytes)).includes("Sold to tight@example.test")], ["fly", true]);
+  const tight = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyNoRoom0000000001", email: "tight@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
+  is("a store with no room: a new sale's copy is sent, not kept", [tight.kind, tight.kind === "fly" && pdfText(await PDFDocument.load(tight.bytes)).includes("Sold to tight@example.test")], ["fly", true]);
+  const reused = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
+  is("a copy kept before the store filled up is still used (review of #5882, A1)", [earlier.kind, reused.kind, reused.kind === "kept" && earlier.kind === "kept" && reused.copy.pathname === earlier.copy.pathname], ["kept", "kept", true]);
+  await redis.pipeline([["DEL", noRoomKey(folder)]]);
+  const set = blob.files.set.bind(blob.files);
+  blob.files.set = (key: string, value: Uint8Array) => {
+    set(key, value);
+    if (key.includes("/stamped/")) throw new Error("the answer was lost after the write (timeout)");
+    return blob.files;
+  };
+  const lost = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyLost00000000000001", email: "lost@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
+  blob.files.set = set;
+  const left = [...blob.files.keys()].filter((key) => key.includes("/stamped/"));
+  is("a write whose answer was lost: the copy is sent, and a copy may still be kept (review of #5882, A2)", [lost.kind, left.length > 0], ["fly", true]);
+  await dropStamped(fileNow);
+  is("every kept copy, the lost write's too, goes with the file", [...blob.files.keys()].filter((key) => key.includes("/stamped/")).length, 0);
   done();
 }
 

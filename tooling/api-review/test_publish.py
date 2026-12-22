@@ -8,8 +8,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import publish as P
 
 P.PAUSE = 0.0
-ME = "app[bot]"
+ME, HEAD = "app[bot]", "a" * 40
 TMP = tempfile.TemporaryDirectory()
+REAL, P.LOCK = P.LOCK, os.path.join(TMP.name, "lock")   # a file of this test's own, so another one can run at the same time
+open(P.LOCK, "w").close()
 CHECKS, FAILED, TOKEN = 0, 0, "synthetic-token-of-the-test"
 
 
@@ -47,7 +49,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         said = g.how(len(g.seen), self.command, self.path)
         if said == "lost": g.add(body["body"]); self.close_connection = True; return   # posted, and the answer never comes
         if said == "dropped": self.close_connection = True; return                     # not posted, and no answer
-        if said is None and at.path == "/repos/o/r/pulls/7": said = (200, {"number": 7})
+        if said is None and at.path == "/repos/o/r/pulls/7": said = (200, {"number": 7, "head": {"sha": HEAD}})
         if said is None and at.path == "/repos/o/r/issues/7/comments":
             if body is not None: said = (201, shown(*g.add(body["body"])))
             else:
@@ -92,19 +94,21 @@ def texts(g): return [t for *_, t in g.comments]
 
 
 THREE = ["um: ção\n\n", "two\n```\nx\n```", "three"]
-RUN = {"record": {"pr": 7, "head": "a" * 40}, "comments": THREE}
-def marked(n, path=None, of=THREE):
+RUN = {"record": {"pr": 7, "head": HEAD}, "comments": THREE}
+def sha_of(run): return P.read_run(run[0])[3]
+def marked(n, of=THREE):
     """Comment n of a run as it goes to the PR."""
-    return f"{of[n - 1]}\n\n{P.mark(P.read_run(path or run[0])[2], n, len(of))}"
+    return f"{P.mark(sha_of(run), n, len(of))}\n\n{of[n - 1]}"
 def whole(): return [marked(n) for n in (1, 2, 3)]
 
 g, run = GitHub(before=[(40, "x", "theirs")]), files(RUN)
 check("the comments of a run go to the PR its record names, in order, each as it is and with its own line, and the numbers"
       " are printed", (go(g, run), texts(g)), ({"pr": 7, "comments": [45, 50, 55]}, ["theirs", *whole()]))
-check("that line names the run and the comment, and GitHub shows nothing of it",
-      P.mark("ab12", 2, 3), "<!-- api-review run ab12, comment 2 of 3 -->")
+check("that line names the run and the comment, and GitHub shows nothing of it: it is the first one, so no block of code that"
+      " a text leaves open has it", (P.mark("ab12", 2, 3), [t.split("\n\n")[0] for t in texts(g)[1:]]),
+      ("<!-- api-review run ab12, comment 2 of 3 -->", [P.mark(sha_of(run), n, 3) for n in (1, 2, 3)]))
 check("the token goes only in the header, and every request is made with it", g.tokens, {"Bearer " + TOKEN})
-check("the file made before the first post says which run it is, and has no token", read(run[1]), f"o/r 7 {P.read_run(run[0])[2]}\n")
+check("the file made before the first post says which run it is, and has no token", read(run[1]), f"o/r 7 {sha_of(run)}\n")
 before = posts(g)
 check("a run already published is not posted again: the same command gives the same numbers, with that file or without it",
       (go(g, run), os.remove(run[1]), go(g, run), posts(g) - before, os.path.exists(run[1])), ({"pr": 7, "comments": [45, 50, 55]}, None, {"pr": 7, "comments": [45, 50, 55]}, 0, False))
@@ -141,7 +145,7 @@ g, run = GitHub(at_post(2, (403, {"message": "You have exceeded a secondary rate
 check("a refusal of GitHub ends the program with its status and message, and nothing more is posted",
       (go(g, run), posts(g), again(g, run)), (LIMIT, 2, (part_of(105), 0)))
 
-g, run = GitHub(before=[(1, "other", "x")]), files(RUN); sha = P.read_run(run[0])[2]
+g, run = GitHub(before=[(1, "other", "x")]), files(RUN)
 g.comments += [*[(10 + n, "other", marked(n)) for n in (1, 2, 3)], *[(20 + n, ME, THREE[n - 1]) for n in (1, 2, 3)], (30, ME, P.mark("f" * 64, 1, 3))]
 g.next = 105
 check("no other comment is taken for one of the run: one of another account with its line, or one of this account with"
@@ -161,7 +165,7 @@ def changed(change, begun):
     return again(g, run)
 def text(c, new): c[1] = (110, ME, new(c[1][2]))
 CHANGES = [("a letter of one", lambda c: text(c, lambda t: t.replace("two", "tw0")), (105, 110, 115)), ("a space", lambda c: text(c, lambda t: t.replace("two", "t wo")), (105, 110, 115)),
-           ("a line", lambda c: text(c, lambda t: t.replace("two\n", "two")), (105, 110, 115)), ("something after its line", lambda c: text(c, lambda t: t + "\nmore"), (105, 110, 115)),
+           ("a line", lambda c: text(c, lambda t: t.replace("two\n", "two")), (105, 110, 115)), ("something after its text", lambda c: text(c, lambda t: t + "\nmore"), (105, 110, 115)), ("something before its line", lambda c: text(c, lambda t: "more\n" + t), (105, 110, 115)),
            ("one there twice", lambda c: c.append((120, ME, c[0][2])), (105, 110, 115, 120)), ("the first gone", lambda c: c.pop(0), (110, 115)), ("the last gone", lambda c: c.pop(), (105, 110)),
            ("the order", lambda c: c.append((120, *c.pop(0)[1:])), (110, 115, 120))]
 for name, change, ids in CHANGES:
@@ -184,6 +188,20 @@ for n in (49, 50, 98, 100, 125):
     g, run = GitHub(before=many[:n]), files(RUN); ids = {"pr": 7, "comments": [n + 5, n + 10, n + 15]}
     check(f"the PR's comments are read page by page, to the last: {n} before", (go(g, run), texts(g)[n:], again(g, run)), (ids, whole(), (ids, 0)))
 def pages(*ids): return GitHub(lambda n, m, path: (200, [{"id": i, "user": None, "body": "c"} for i in ids[int(path[-1]) - 1]]) if "comments" in path else None)
+shifted = GitHub(before=many[:60]); run = files(RUN); go(shifted, run); os.remove(run[1])
+def off(times):
+    """how: while the PR's list is read, one comment of its first page is taken off before each of the first pages 2."""
+    left = [times]
+    def how(n, method, path):
+        if method == "GET" and path.endswith("page=2") and left[0]: left[0] -= 1; shifted.comments.pop(0)
+    return how
+for before in (60, 49):   # with 48 before it, the run's own first two are the last of the first page: the third goes there
+    del shifted.comments[:len(shifted.comments) - 3 - before + 1]; shifted.how = off(1)
+    check(f"a comment taken off the PR between two pages does not hide one of the run, so it is not posted again: {before} before",
+          again(shifted, run), ({"pr": 7, "comments": [65, 70, 75]}, 0))
+shifted.comments[:] = many[:70]; shifted.how = off(9)
+check("a list that changes in every reading ends the program, and nothing is posted", again(shifted, run),
+      ("GET /repos/o/r/issues/7/comments: the comments were not the same in two readings in a row, of 5: start this again later", 0))
 check("a page that GitHub gives again, whole or in part, is an error, so the reading ends",
       [(go(g := pages(range(1, 51), ids), files(RUN)), posts(g)) for ids in (range(1, 51), [50])],
       [("GET /repos/o/r/issues/7/comments?per_page=50&page=2: comments out of order, or given twice", 0)] * 2)
@@ -195,6 +213,9 @@ other = GitHub()
 g = GitHub(lambda n, m, path: (302, {}, ("Location", other.api + path)))
 check("a redirect is never followed, so the token goes nowhere else",
       (go(g, files(RUN)), other.seen), ("GET /repos/o/r/pulls/7: GitHub answered 302", []))
+check("not even when the place it names is not one, whatever kind it is",
+      [go(GitHub(lambda n, m, path: (s, {}, ("Location", "http://[::1"))), files(RUN)) for s in (301, 302, 303, 307, 308)],
+      [f"GET /repos/o/r/pulls/7: GitHub answered {s}" for s in (301, 302, 303, 307, 308)])
 check("a reply that is not JSON is an error", go(GitHub(lambda n, m, path: (200, b"<html>")), files(RUN)),
       "GET /repos/o/r/pulls/7: status 200, with a reply that is not JSON")
 P.REPLY_BYTES = 20
@@ -216,10 +237,12 @@ check("a reply that was cut is an error, though what came is whole JSON", [go(cu
 check("a page of the comments that GitHub refuses is an error",
       go(GitHub(lambda n, m, path: (502, []) if "comments" in path else None), files(RUN)),
       "GET /repos/o/r/issues/7/comments?per_page=50&page=1: GitHub answered 502")
+LISTS = [{}, [1], [{"id": "4"}], *[[{"id": 4, "body": x}] for x in (1, 0, False, [], {})], *[[{"id": 4, "user": x}] for x in ("a", "", 0, False, [])],
+         [{"id": 4, "user": {"login": 123}}], [{"id": i, "body": "c"} for i in range(1, 52)]]   # the last: more than a page
 check("a list of comments, or a comment's answer, of another shape is an error",
-      [go(GitHub(lambda n, m, path: (200, x) if "comments" in path else None), files(RUN)) for x in ({}, [1], [{"id": "4"}], [{"id": 4, "body": 1}], [{"id": 4, "user": "a"}])]
+      [go(GitHub(lambda n, m, path: (200, x) if "comments" in path else None), files(RUN)) for x in LISTS]
       + [go(GitHub(at_post(1, (201, x))), files(RUN)) for x in ([], {"id": None}, {"id": 4, "body": 1}, {"id": 4, "user": ME})],
-      ["GET /repos/o/r/issues/7/comments?per_page=50&page=1: GitHub's reply is not a list of comments"] * 5
+      ["GET /repos/o/r/issues/7/comments?per_page=50&page=1: GitHub's reply is not a list of at most 50 comments"] * len(LISTS)
       + [f"comment 1 is on the PR, and GitHub does not say it is of {ME} with its text: none after it was posted"] * 4)
 
 def refusal(paths, **kw):
@@ -229,17 +252,44 @@ check("a file that is not a whole run is refused before anything is sent: cut, a
       " one, one longer than GitHub takes",
       [refusal(files(text=cut_run[:-1])), refusal(files([1])), refusal(files({**RUN, "x": 1})), refusal(files({**RUN, "record": []})),
        refusal(files({**RUN, "record": {"pr": True}})), refusal(files({**RUN, "record": {"pr": 0}})),
+       *[refusal(files({**RUN, "record": {"pr": 7, "head": h}})) for h in (None, "a" * 39, "A" * 40, "a" * 40 + "\n")],
        *[refusal(files({**RUN, "comments": c})) for c in ([], "x", ["a", 1], ["a", " \n"], ["x" * 65_337])]],
       [("RUN is not a run's JSON: it was cut, or is another file", [])]
       + [("RUN is not a run: it needs its record and its comments", [])] * 3
-      + [("RUN: the run's record names no PR", [])] * 2
+      + [("RUN: the run's record names no PR", [])] * 2 + [("RUN: the run's record names no head", [])] * 4
       + [("RUN: a run has at least one comment, each a text of at most 65336 characters", [])] * 5)
+check("so is one with a second name, whose own RUN.json.begun would be another", (lambda run: (os.link(run[0], run[0] + "2"), refusal(run))[1])(files(RUN)),
+      ("RUN has 2 names: a run is kept in one file, with one name", []))
+check("and a login that is none", [refusal(files(RUN), login=x) for x in ("", "a b", "app[bot]\n", "app[bot]x", "[bot]")],
+      [("--as is the login of an account, or an App's NAME[bot]", [])] * 5)
 check("a missing token, one with a line end, or a repository not named OWNER/NAME is refused before anything is sent",
       [refusal(files(RUN), token=None), refusal(files(RUN), token="a\nb"), refusal(files(RUN), repo="o/../x"),
        refusal(files(RUN), repo="o/r?x")],
       [("GITHUB_TOKEN is missing, or is not a token", [])] * 2 + [("--repo is OWNER/NAME", [])] * 2)
 
 check("the longest comment fits in what GitHub takes, with its line", 65_536 - 65_336 >= len("\n\n" + P.mark("f" * 64, 9999, 9999)), True)
+
+def commits(*pages, at="b" * 40):
+    """A PR 7 whose head is another commit, at, with these pages of commits, how many each, and the run's head as the last."""
+    def how(n, m, path):
+        if path == "/repos/o/r/pulls/7": return 200, {"number": 7, "head": {"sha": at}}
+        if "/commits" in path:
+            n = int(path[-1]); assert path == f"/repos/o/r/pulls/7/commits?per_page=100&page={n}"
+            return 200, [{"sha": HEAD if (n, i) == (len(pages), pages[-1]) else f"{n:020}{i:020}"} for i in range(1, abs(pages[n - 1]) + 1)]
+    return GitHub(how)
+check("a run of an earlier head of the PR is published, wherever that commit is in the PR",
+      [go(commits(*p), files(RUN)) for p in ((1,), (100,), (100, 3), (100, 100, 50))], [ALL] * 4)
+def stranger(*pages): g = commits(*pages); return go(g, files(RUN)), posts(g), len(g.seen)
+NOT_OF = f"{HEAD}, the head the run reviewed, is not a commit of o/r's PR 7"
+check("on a PR that has not the head the run reviewed, as the one of that number of another repository, nothing is posted",
+      [stranger(*p) for p in ((-2,), (100, -4), (100, 100, -50))], [(NOT_OF, 0, 2), (NOT_OF, 0, 3), (NOT_OF, 0, 4)])
+check("a PR, or a page of its commits, that GitHub does not give as one is not taken for it",
+      [go(GitHub(lambda n, m, path: said if "/commits" in path else (200, pr) if path.endswith("/7") else None), files(RUN))
+       for pr, said in (([], (200, [])), ({"head": None}, (200, [1])), ({"head": {"sha": None}}, (200, {})), ({}, (500, {})), ({}, (502, [{"sha": HEAD}])))],
+      [NOT_OF, NOT_OF, *[f"GET /repos/o/r/pulls/7/commits?per_page=100&page=1: GitHub answered {s}" for s in (200, 500, 502)]])
+
+g, run = GitHub(poster="Some-One"), files(RUN)
+check("a login in other letters is the same account, for GitHub and here", (go(g, run, login="some-oNE"), go(g, run, login="SOME-one"), posts(g)), (ALL, ALL, 3))
 
 g, run = GitHub(lambda n, m, path: (200, [{"id": 3, "body": None}, {"id": 4, "user": None}]) if m == "GET" and "comments" in path else None), files(RUN)
 check("a comment with no text, or of an account that is gone, is read as one", go(g, run), "the run was posted, and is not whole on the PR, for a person to see: []")
@@ -251,12 +301,24 @@ for name, named in (("the same name", lambda path: path), ("another name of it, 
                     ("its name from the folder it is in", os.path.basename)):
     g, run, together, was = GitHub(), files(RUN), [], os.getcwd(); second = named(run[0])
     if second.endswith("-link"): os.symlink(run[0], second)
-    def other(n, m, path):   # the same run, started again by another process between the reading and the first post of this one
+    def other(n, m, path):   # the same run, started again by another file of the program between the reading and the first post of this one
         if m == "GET" and "comments" in path and not together:
-            together.append(None); together[0] = go(g, (second,)); return 200, []   # what the PR had when it was read
+            together.append(None); P.LOCK, was = second, P.LOCK
+            try: together[0] = go(g, (second,))
+            finally: P.LOCK = was
+            return 200, []   # what the PR had when it was read
     g.how = other; os.chdir(os.path.dirname(run[0]))
     try: check(f"two processes never both publish a run, the second given its file by {name}", (again(g, run)[0], together, texts(g)), (BEGUN, [ALL], whole()))
     finally: os.chdir(was)
+
+g, run, two, sent = GitHub(), files(RUN), files({**RUN, "comments": ["other"]}), []
+def mixed(n, m, path):   # another run, started while this one is published
+    if not sent or m == "POST" and len(sent) < 4: sent.append(None); sent[-1] = go(g, two)
+g.how = mixed
+check("while a run is published, another one is not: it asks GitHub nothing, and can be started again after it",
+      (go(g, run), len(g.seen), sent, os.path.exists(two[1]), texts(g) == whole(), go(g, two)),
+      (ALL, 6, ["another run is being published: start this one again after it"] * 4, False, True, {"pr": 7, "comments": [120]}))
+check("what is held then is the program's own file, which every process that runs it has", REAL, os.path.abspath(P.__file__))
 
 order, real, real_all = [], os.fsync, os.sync
 def fsync(n): order.append("disk"); real(n)
@@ -268,7 +330,7 @@ finally: os.fsync, os.sync = real, real_all
 check("that the run was begun is on the disk, under the file's name, before the first post",
       order, ["GET", "GET", "disk", "named", "POST", "POST", "POST", "GET"])
 slept = []
-P.publish(["a", "b"], "s", "o/r", 7, ME, files(RUN)[1], P.github(TOKEN, GitHub().api), slept.append)
+P.publish(["a", "b"], "s", "o/r", 7, HEAD, ME, files(RUN)[1], P.github(TOKEN, GitHub().api), slept.append)
 check("the program waits between two posts, and not after the last", slept, [P.PAUSE])
 
 TMP.cleanup()

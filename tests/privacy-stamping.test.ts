@@ -234,7 +234,7 @@ async function main(): Promise<void> {
     paragraph.includes("If there is no such copy, and the store has no room or we cannot confirm a copy was saved, we make a new one for that download."),
     paragraph.includes("A copy whose saving we could not confirm may still be kept."),
     paragraph.includes("We delete every kept copy with that file."),
-    paragraph.includes("We may keep a note of which copy belongs to which sale for up to about 400 days after that sale's last download."),
+    paragraph.includes("We may keep a note of which copy belongs to which sale for up to about 400 days after the last time someone tried to download that sale's file."),
     /keep nothing|nothing is kept/.test(paragraph),
     // A new copy is promised only where no earlier copy can be used (review of #5882, A1, round 2).
     /(?:^|\. )(?:When|If) the store has no room[^.]*we make a new one/.test(paragraph),
@@ -246,15 +246,23 @@ async function main(): Promise<void> {
   is("a store with no room: a new sale's copy is sent, not kept", [tight.kind, tight.kind === "fly" && pdfText(await PDFDocument.load(tight.bytes)).includes("Sold to tight@example.test")], ["fly", true]);
   const reused = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
   is("a copy kept before the store filled up is still used (review of #5882, A1)", [earlier.kind, reused.kind, reused.kind === "kept" && earlier.kind === "kept" && reused.copy.pathname === earlier.copy.pathname], ["kept", "kept", true]);
-  // Issue #5888: the note is written again by a download that finds the copy after the note expired, for another 400
-  // days, so its time runs from the sale's last download, not from the first.
+  // Issue #5888, and its review: the note is written for 400 days when a copy is first kept. While it lives, a download
+  // reads it and does not renew it. Once it has expired, the next try to download that finds the copy writes it again
+  // for 400 days, before anything is handed over, so even a try whose download then fails renews it. Its time runs
+  // from the last try to download, at most.
   const earlierNote = copyKey("cs_test_PrivacyEarlier000000000001", fileNow);
-  const [firstTtl] = (await redis.pipeline([["TTL", earlierNote]])) as number[];
-  await redis.pipeline([["DEL", earlierNote]]);
-  const afterExpiry = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
-  const [againTtl] = (await redis.pipeline([["TTL", earlierNote]])) as number[];
+  const earlierSale = { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() };
+  const ttl = async () => ((await redis.pipeline([["TTL", earlierNote]])) as number[])[0];
   const days = 24 * 60 * 60;
-  is("the note lasts about 400 days, and a download after it expired writes it again for about 400 more (issue #5888)", [firstTtl > 399 * days && firstTtl <= 400 * days, afterExpiry.kind, againTtl > 399 * days && againTtl <= 400 * days], [true, "kept", true]);
+  const firstTtl = await ttl();
+  await redis.pipeline([["EXPIRE", earlierNote, 100]]);
+  const whileLive = await stampedDelivery(fileNow, earlierSale, (await storeForEmail(owner))!, meter);
+  const liveTtl = await ttl();
+  await redis.pipeline([["DEL", earlierNote]]);
+  // stampedDelivery alone, with nothing then handed over: a try to download whose download never reaches the buyer.
+  const afterExpiry = await stampedDelivery(fileNow, earlierSale, (await storeForEmail(owner))!, meter);
+  const againTtl = await ttl();
+  is("the note lasts about 400 days; a download while it lives does not renew it; a try after it expired, even one never handed over, writes it again for about 400 more (issue #5888; review of #5899, A1 and A2)", [firstTtl > 399 * days && firstTtl <= 400 * days, whileLive.kind, liveTtl <= 100, afterExpiry.kind, againTtl > 399 * days && againTtl <= 400 * days], [true, "kept", true, "kept", true]);
   await redis.pipeline([["DEL", noRoomKey(folder)]]);
   const lostSale = "cs_test_PrivacyLost00000000000001";
   const lostKey = `${copyFolder(fileNow)}${createHash("sha256").update(`${lostSale}|${fileNow.addedAt}`).digest("hex").slice(0, 24)}/book.pdf`;

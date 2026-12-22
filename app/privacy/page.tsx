@@ -1433,7 +1433,8 @@ export default function PrivacyPage() {
           saved, we make a new one for that download. A copy whose saving we could not confirm may
           still be kept. We delete every kept copy with that file. We may keep
           a note of which copy belongs to which sale for
-          up to about 400 days after that sale&apos;s last download. Anyone the buyer passes the file to can read the line.
+          up to about 400 days after the last time someone tried to download
+          that sale&apos;s file. Anyone the buyer passes the file to can read the line.
         </p>
         <p id="teams">
           <strong className="text-black">A store&apos;s team.</strong> A

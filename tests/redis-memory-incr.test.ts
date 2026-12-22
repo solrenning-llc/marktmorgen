@@ -24,6 +24,7 @@ const MIN = "-9223372036854775808";
 /** A starting value: null for no key, a string for SET, or HASH for a key of another kind. */
 const HASH = { hash: true } as const;
 type Start = string | null | typeof HASH;
+const isHash = (start: Start): start is typeof HASH => typeof start === "object" && start !== null;
 type Case = [start: Start, command: string[], reply: string | { error: string }];
 const arity = (name: string) => `ERR wrong number of arguments for '${name}' command`;
 const cases: Case[] = [
@@ -67,12 +68,12 @@ const cases: Case[] = [
 ];
 
 const put = (store: MemoryRedis, start: Start) => {
-  if (start === HASH) store.run(["HSET", "k", "a", "1"]);
+  if (isHash(start)) store.run(["HSET", "k", "a", "1"]);
   else if (start !== null) store.run(["SET", "k", start]);
 };
-const kept = (store: MemoryRedis, start: Start) => (start === HASH ? store.run(["HGETALL", "k"]) : store.run(["GET", "k"]));
+const kept = (store: MemoryRedis, start: Start) => (isHash(start) ? store.run(["HGETALL", "k"]) : store.run(["GET", "k"]));
 
-const label = ([start, command]: Case) => `${start === HASH ? "a hash" : JSON.stringify(start)} then ${command.join(" ")}`;
+const label = ([start, command]: Case) => `${isHash(start) ? "a hash" : JSON.stringify(start)} then ${command.join(" ")}`;
 
 for (const one of cases) {
   test(`stand-in: ${label(one)}`, () => {
@@ -177,7 +178,7 @@ test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_AR
     for (const one of cases) {
       const [start, command, reply] = one;
       await send(["DEL", "k"]);
-      if (start === HASH) await send(["HSET", "k", "a", "1"]);
+      if (isHash(start)) await send(["HSET", "k", "a", "1"]);
       else if (start !== null) await send(["SET", "k", start]);
       assert.equal(await send(command), typeof reply === "string" ? `:${reply}\r\n` : `-${reply.error}\r\n`, label(one));
     }

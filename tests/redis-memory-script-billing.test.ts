@@ -73,6 +73,14 @@ const RUNS: Run[] = [
   { name: "studio-demo session refuse, counted", setup: [["HSET", "k", "expiresAt", "9999999999"]], eval: sessionRefuse, calls: 2, reply: 1 },
   { name: "studio-demo take, a key of another kind", setup: [["SET", "k", "x"]], eval: take, calls: 1, reply: null, error: WRONGTYPE },
   { name: "studio-demo take, taken", setup: [["HSET", "k", "actions", "0", "bytes", "0", "expiresAt", "9999999999"]], eval: take, calls: 3, reply: [1, 1, 5] },
+  // Issue #5918, item 11: a count of "01" passes the studio-demo scripts' own digits check and is refused by Redis's
+  // HINCRBY; before, the stand-in wrote the counts straight into the hash and took it.
+  { name: "studio-demo take, actions of 01", setup: [["HSET", "k", "actions", "01", "bytes", "0", "expiresAt", "9999999999"]], eval: take, calls: 2, reply: null, error: "ERR hash value is not an integer" },
+  { name: "studio-demo take, bytes of 01", setup: [["HSET", "k", "actions", "0", "bytes", "01", "expiresAt", "9999999999"]], eval: take, calls: 3, reply: null, error: "ERR hash value is not an integer" },
+  { name: "studio-demo door, sessions of 01", setup: [["HSET", "day", "sessions", "01"]], eval: door, calls: 3, reply: null, error: "ERR hash value is not an integer" },
+  { name: "studio-demo door, refusals of 01 at the address's cap", setup: [["HSET", "addr", "af", "5", "refused", "01"]], eval: door, calls: 3, reply: null, error: "ERR hash value is not an integer" },
+  { name: "studio-demo refuse, refusals of 01", setup: [["HSET", "k", "refused", "01"]], eval: refuse, calls: 2, reply: null, error: "ERR hash value is not an integer" },
+  { name: "studio-demo session refuse, refusals of 01", setup: [["HSET", "k", "refused", "01", "expiresAt", "9999999999"]], eval: sessionRefuse, calls: 2, reply: null, error: "ERR hash value is not an integer" },
 ];
 
 for (const one of RUNS) {

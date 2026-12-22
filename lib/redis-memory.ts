@@ -105,15 +105,24 @@ function redisInteger(text: string | undefined): bigint | null {
 }
 
 /**
- * The time of EXPIRE, PEXPIRE or EXPIREAT, read as Redis reads it: a plain whole number in signed 64 bits, refused before
- * the key is looked at (issue #5930; before, Number() took "060", "", " 60", "60.0", "+60" and "1e3", and "" deleted
- * the key).
+ * The time of EXPIRE, PEXPIRE or EXPIREAT, read as Redis reads it: a plain whole number in signed 64 bits (issue #5930;
+ * before, Number() took "060", "", " 60", "60.0", "+60" and "1e3", and "" deleted the key). expireAt reads it after the
+ * options, as Redis does. A time it refuses leaves a key that is there as it was; a key already past its end has been
+ * dropped before, as every command here does when it reads a key (review of #5933, A4).
  */
 function expireTime(text: string | undefined): number {
   const value = redisInteger(text);
   if (value === null) throw new Error("ERR value is not an integer or out of range");
   return Number(value);
 }
+
+/**
+ * An argument as a script hands it on after tonumber(): the number Lua reads ("060" is 60, " 60 " is 60, "60.5" is 60.5),
+ * written back as text the way Redis writes a Lua number it is given ("60", "60.5"). A mirror whose Lua converts an
+ * argument before passing it to a command uses this, so the command sees what Redis's would (review of #5933, A2).
+ * Only for arguments the script has already checked are numbers.
+ */
+const luaNumber = (raw: string): string => String(Number(raw));
 
 /**
  * A HyperLogLog, kept as the set of what was added, so its count is exact. It is its own kind, not a Set: Redis keeps it
@@ -271,26 +280,27 @@ export class MemoryRedis {
    * so never later) and LT only when it is earlier (so always, on a key with none); 0 and nothing changed otherwise. A
    * time already past deletes the key and answers 1. Before, every option was ignored and the expiry always moved, so a
    * fixed window kept with EXPIRE NX (lib/podcast-access.ts, lib/store-readings.ts, lib/calendar-sync.ts,
-   * lib/plan-withdrawal.ts) slid forward on every use here, never on Redis (Claude 7, Redis race hunt).
+   * lib/plan-withdrawal.ts) slid forward on every use here, never on Redis (Claude 7, Redis race hunt). The options are
+   * checked first, then the time (`ends` turns it into ms since the epoch), as Redis does (review of #5933, A1).
    */
-  private expireAt(key: string, ends: number, options: string[]): number {
+  private expireAt(key: string, time: string | undefined, ends: (value: number) => number, options: string[]): number {
     const flags = options.map((o) => o.toUpperCase());
     if (flags.some((f) => !["NX", "XX", "GT", "LT"].includes(f))) throw new Error("ERR Unsupported option " + options.join(" "));
     if (flags.includes("NX") && flags.length > 1) throw new Error("ERR NX and XX, GT or LT options at the same time are not compatible");
     if (flags.includes("GT") && flags.includes("LT")) throw new Error("ERR GT and LT options at the same time are not compatible");
-    if (!Number.isFinite(ends)) throw new Error("ERR value is not an integer or out of range");
+    const at = ends(expireTime(time));
     if (!this.data.has(key)) return 0;
     const current = this.until.get(key);
     if (flags.includes("NX") && current !== undefined) return 0;
     if (flags.includes("XX") && current === undefined) return 0;
-    if (flags.includes("GT") && (current === undefined || ends <= current)) return 0;
-    if (flags.includes("LT") && current !== undefined && ends >= current) return 0;
-    if (ends <= this.clock()) {
+    if (flags.includes("GT") && (current === undefined || at <= current)) return 0;
+    if (flags.includes("LT") && current !== undefined && at >= current) return 0;
+    if (at <= this.clock()) {
       this.data.delete(key);
       this.until.delete(key);
       return 1;
     }
-    this.until.set(key, ends);
+    this.until.set(key, at);
     return 1;
   }
 
@@ -889,10 +899,11 @@ export class MemoryRedis {
         // lib/flows.ts WRITE_FLOWS_IF: the workflows written only over the text they were read from, sent as its SHA-1.
         // lib/checkout-sweep.ts KEEP_AFFILIATE_SETTLED: the sessions marked, the day trimmed and the expiry set, in one step.
         if (key.startsWith("-- marktmorgen:sweep-affiliate-settled:v1\n") && args[0] === "1" && args.length >= 4) {
+          // EXPIRE gets the number tonumber() read, as the Lua passes it, not the argument as sent (review of #5933, A2).
           const [, mark, at, keep, ...ids] = args;
           for (const id of ids) this.run(["ZADD", mark, at, id]);
           this.run(["ZREMRANGEBYSCORE", mark, "-inf", String(Number(at) - Number(keep) - 1)]);
-          this.run(["EXPIRE", mark, keep]);
+          this.run(["EXPIRE", mark, luaNumber(keep)]);
           return ids.length;
         }
         if (key.startsWith("-- marktmorgen:flows-write-if:v2\n") && args[0] === "1" && args.length === 5) {
@@ -2528,10 +2539,11 @@ export class MemoryRedis {
             const have = this.run(["GET", count]);
             if (have !== null && (String(have).length > 15 || (have !== "0" && !/^[1-9]\d*$/.test(String(have))))) return -1;
           }
+          // EXPIRE gets the number tonumber() read, as the Lua passes it, not the argument as sent (review of #5933, A2).
           if (this.run(["SET", mark, "1", "NX", "EX", rawMark]) === null) return 0;
           if (n === 0) return 0;
           const made = this.run(["INCR", count]);
-          this.run(["EXPIRE", count, rawKeep]);
+          this.run(["EXPIRE", count, luaNumber(rawKeep)]);
           return made;
         }
         if (key.startsWith("-- marktmorgen:order-admission-settle:v2\n") && args[0] === "2" && args.length === 6) {
@@ -4455,7 +4467,7 @@ export class MemoryRedis {
       // one (a key with none counts as never expiring); expireAt applies them (before, they were ignored, which turned a
       // fixed window (EXPIRE … NX, lib/window-count.ts) into a sliding one in tests: C7 TTL hunt).
       case "EXPIRE":
-        return this.expireAt(key, this.clock() + expireTime(args[0]) * 1000, args.slice(1));
+        return this.expireAt(key, args[0], (seconds) => this.clock() + seconds * 1000, args.slice(1));
       case "TTL": {
         if (!this.data.has(key)) return -2;
         const ends = this.until.get(key);
@@ -4463,9 +4475,9 @@ export class MemoryRedis {
         return Math.max(0, Math.ceil((ends - this.clock()) / 1000));
       }
       case "PEXPIRE":
-        return this.expireAt(key, this.clock() + expireTime(args[0]), args.slice(1));
+        return this.expireAt(key, args[0], (ms) => this.clock() + ms, args.slice(1));
       case "EXPIREAT":
-        return this.expireAt(key, expireTime(args[0]) * 1000, args.slice(1));
+        return this.expireAt(key, args[0], (seconds) => seconds * 1000, args.slice(1));
       case "PEXPIRETIME": {
         // When the key ends, in ms since the epoch: -1 for none, -2 for a key that is not there (lib/backup-export.ts).
         if (!this.data.has(key)) return -2;

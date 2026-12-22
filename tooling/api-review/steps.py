@@ -4,9 +4,11 @@ already done, and does nothing itself: no request, no file, no clock. The same f
 
 It decides only the plain course of a PR, and gives every other case to a person, saying why:
 - the complete review of each reviewer, at one head (RA (c), DC (e));
-- after each answer of the author, the conference of each reviewer that owes it (DC (e)), in at most two rounds (DC (i));
+- after each answer of the author that changed a file, the conference of each reviewer (DC (e)), in at most two rounds
+  (DC (i));
 - a run that does not count asked for again, once, and a run the provider refused asked for once without tests (RA (c)
-  and (f)).
+  and (f)). What such a run finds waits for the author like any other finding; when nothing is left open and one of the
+  two ran no test, for this or another reason, a person reads whether the tests that were run are enough.
 "ready" says that the reviews are done, not that the PR may be queued. Whoever queues it still reads them (DC (j)): that
 each finding has its situation, written by its reviewer; which tests each one ran, and the proof of RED (RA (e)); and what
 RA (f), DC and FQ (1) ask of some PRs (a workflow, what decides which tests the CI runs, the cost PRs' four jobs).
@@ -25,7 +27,13 @@ def well_made(r):
             and all(type(r[k]) is bool for k in ("tests", "ran", "refused", "found")) and (r["tests"] or not r["ran"])
             and (r["counts"] is None or type(r["counts"]) is bool)
             and (not r["counts"] or not r["refused"] and r["verdict"] in ("READY", "CHANGES"))
-            and (r["found"] or r["verdict"] != "CHANGES"))
+            and (r["found"] or not r["counts"] or r["verdict"] == "READY"))
+
+
+def leaves(r):
+    """Whether a run that counts leaves something open for the author: CHANGES, or, in a complete review, a defect that
+    already was in the base, which has no situation yet. In a conference that is READY each one has it (DC (f) and (g))."""
+    return r["verdict"] != "READY" or r["round"] == 0 and r["found"]
 
 
 def next_step(pr, runs, answers):
@@ -74,12 +82,11 @@ def next_step(pr, runs, answers):
     if bare: return "person", f"without tests, and none with them was refused (RA (f)): {named(bare)}"
     loose = [r for r in runs if not r["counts"] and r["found"]]   # their findings stand, though they do not count (RA (c))
 
-    clean = {}   # each reviewer whose last run left nothing open, with that run
     for n, (head, reviewed) in enumerate(stages):
         last, name = n == len(stages) - 1, NAMES[n]
         done = {w: next((r for r in made(w, n) if r["counts"]), None) for w in REVIEWERS}
-        if head == reviewed:   # no file changed: what was clean at this head still is, with no conference (DC (e))
-            done = {w: done[w] or clean.get(w) for w in REVIEWERS}
+        if head == reviewed:
+            return "person", f"answer {n} changed no file, so who owes its conference is read in the reviews (DC (e))"
         due = [w for w in REVIEWERS if done[w] is None]
         if due:
             if not last: return "person", f"the author answered with the {name} of {', '.join(due)} at {head} still due"
@@ -93,18 +100,17 @@ def next_step(pr, runs, answers):
                 return "person", f"no {name} at {head} can run the tests, and one has to (RA (f))"
             return "run", [{"who": w, "round": n, "head": head, "reviewed": reviewed, "tests": tests,
                             "more": any(not r["refused"] for r in made(w, n))} for w, (tests, _) in zip(due, plans)]
-        if not any(r["ran"] for r in done.values()):   # RA (f): one without tests counts beside one that ran them
-            return "person", f"no {name} at {head} ran a test"
-        clean = {w: r for w, r in done.items() if not r["found"] and w not in {l["who"] for l in loose}}
         if not last: continue
-        if not any(r["found"] for r in done.values()):   # CHANGES has a finding (well_made)
-            if head != pr["head"]:
-                return "person", f"the reviews are READY at {head}, and the head is {pr['head']}: a focal review (DC (e))"
-            if loose:
-                return "person", f"READY, and a finding of a run that does not count needs its situation read: {named(loose)}"
-            return "ready", head
-        if n == ROUNDS: return "ended", f"the second round ended with CHANGES at {head} (DC (i))"
-        return "wait", f"the author's answer to each {name} at {head}"
+        if any(leaves(r) for r in done.values()):
+            if n == ROUNDS: return "ended", f"the second round ended with CHANGES at {head} (DC (i))"
+            return "wait", f"the author's answer to each {name} at {head}"
+        if head != pr["head"]:
+            return "person", f"the reviews are READY at {head}, and the head is {pr['head']}: a focal review (DC (e))"
+        if loose:
+            return "person", f"READY, and a finding of a run that does not count needs its situation read: {named(loose)}"
+        idle = [r for r in done.values() if not r["ran"]]
+        if idle: return "person", f"READY, and whether the tests that were run are enough is read (RA (e) and (f)): {named(idle)} ran none"
+        return "ready", head
 
 
 def again(tried):

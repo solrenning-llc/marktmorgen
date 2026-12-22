@@ -46,27 +46,27 @@ check("one CHANGES waits for the author's answer, also when the head already mov
 one = [run(T), run(G, verdict=CH)]
 check("the answer gets the conference of both reviewers, from the head reviewed to the new one",
       step(pr(B), one, [answer(A, B)]), ("run", [ask(T, B, A), ask(G, B, A)]))
-check("an answer that changed no file gets the conference only of who found something: the other's review still stands (DC (e))",
-      [step(pr(A), rs, [answer(A, A)]) for rs in (one, [run(T, verdict=CH), run(G)], [run(T, verdict=CH), run(G, verdict=CH)], one + [run(G, A, A)])],
-      [("run", [ask(G, A, A)]), ("run", [ask(T, A, A)]), ("run", [ask(T, A, A), ask(G, A, A)]), ("ready", A)])
-check("and a correction after it gets both, from that head", step(pr(B), one + [run(G, A, A, CH)], [answer(A, A), answer(A, B)]),
-      ("run", [ask(T, B, A, n=2), ask(G, B, A, n=2)]))
-old = run(T, found=True)
-check("READY with a defect that was in the base waits for the answer, and then for the situation of it, also at the same head",
-      [step(pr(), [old, run(G)]), step(pr(), [old, run(G)], [answer(A, A)]), step(pr(), [old, run(G), run(T, A, A)], [answer(A, A)])],
-      [("wait", f"the author's answer to each complete review at {A}"), ("run", [ask(T, A, A)]), ("ready", A)])
+check("an answer that changed no file is for a person, in either round, whatever was run after it",
+      [step(pr(A), rs, [answer(A, A)]) for rs in (one, one + [run(G, A, A)], one + [run(T, A, A), run(G, A, A)])]
+      + [step(pr(B), one + [run(T, B, A), run(G, B, A, CH)], [answer(A, B), answer(B, B)])],
+      [("person", f"answer {n} changed no file, so who owes its conference is read in the reviews (DC (e))") for n in (1, 1, 1, 2)])
+old = [run(T, found=True), run(G)]
+check("READY with a defect that was in the base waits for the answer, and then for the situation of it",
+      [step(pr(), old), step(pr(B), old, [answer(A, B)]), step(pr(B), old + [run(T, B, A), run(G, B, A)], [answer(A, B)])],
+      [("wait", f"the author's answer to each complete review at {A}"), ("run", [ask(T, B, A), ask(G, B, A)]), ("ready", B)])
 two = one + [run(T, B, A), run(G, B, A)]
 check("two READY conferences at the head are ready", step(pr(B), two, [answer(A, B)]), ("ready", B))
+check("and so when one of them has a finding in its text, which has its situation there",
+      step(pr(B), one + [run(T, B, A, found=True), run(G, B, A, found=True)], [answer(A, B)]), ("ready", B))
 two = one + [run(T, B, A, CH), run(G, B, A)]
 check("CHANGES in the first round waits for the second answer", step(pr(B), two, [answer(A, B)]), ("wait", f"the author's answer to each first conference at {B}"))
 check("which gets the second conferences, from the head of the first", step(pr(C), two, [answer(A, B), answer(B, C)]),
       ("run", [ask(T, C, B, n=2), ask(G, C, B, n=2)]))
-check("a second answer that changed no file gets it too, though the first conference was at the same heads",
-      step(pr(A), one + [run(T, A, A, CH), run(G, A, A)], [answer(A, A)] * 2), ("run", [ask(T, A, A, n=2)]))
 three = two + [run(T, C, B, n=2), run(G, C, B, CH, n=2)]
 check("CHANGES in the second round ends the PR's corrections", step(pr(C), three, [answer(A, B), answer(B, C)]),
       ("ended", f"the second round ended with CHANGES at {C} (DC (i))"))
-check("READY in it is ready", step(pr(C), two + [run(T, C, B, n=2), run(G, C, B, n=2)], [answer(A, B), answer(B, C)]), ("ready", C))
+check("READY in it is ready, with a finding that has its situation or with none",
+      [step(pr(C), two + [run(T, C, B, n=2, found=f), run(G, C, B, n=2)], [answer(A, B), answer(B, C)]) for f in (False, True)], [("ready", C)] * 2)
 check("a third answer is for a person", step(pr(D), three, [answer(A, B), answer(B, C), answer(C, D)])[0], "person")
 
 check("a run that does not count is asked for again with higher limits, once, and then a person decides",
@@ -80,10 +80,15 @@ check("a refused run is asked for once without tests, and after another refusal 
 check("a run lost after a refusal is asked for again without tests",
       step(pr(), [run(G), refused(T), lost(T, tests=False)]), ("run", [ask(T, tests=False, more=True)]))
 bare = [refused(T), run(T, tests=False)]
-check("a review without tests, after the provider refused it with them, counts beside one that ran them, and not beside one that ran none",
-      [step(pr(), bare + [run(G, ran=g)]) for g in (True, False)], [("ready", A), ("person", f"no complete review at {A} ran a test")])
-check("two that could run them and ran none are for a person too", step(pr(), [run(T, ran=False), run(G, ran=False)]),
-      ("person", f"no complete review at {A} ran a test"))
+ENOUGH = "READY, and whether the tests that were run are enough is read (RA (e) and (f)): "
+check("a review without tests, after the provider refused it with them, is read beside the tests of the other: a person, before the PR is ready",
+      step(pr(), bare + [run(G)]), ("person", ENOUGH + f"complete review of {T} at {A} ran none"))
+check("and what it found waits for the author like any other finding, after which each conference is asked for with tests",
+      [step(pr(), [refused(T), run(T, tests=False, verdict=CH), run(G)]), step(pr(B), [refused(T), run(T, tests=False, verdict=CH), run(G)], [answer(A, B)])],
+      [("wait", f"the author's answer to each complete review at {A}"), ("run", [ask(T, B, A), ask(G, B, A)])])
+check("so is one that could run them and ran none, and so are two",
+      [step(pr(), [run(T, ran=False), run(G, ran=g)]) for g in (True, False)],
+      [("person", ENOUGH + f"complete review of {T} at {A}{x} ran none") for x in ("", f"; complete review of {G} at {A}")])
 check("one without tests that none with them was refused before is for a person: of another reviewer, of another round, after it, not refused, or refused without them too",
       [step(pr(), rs) for rs in ([run(T, tests=False), run(G)], [lost(T), run(T, tests=False), run(G)], [refused(G), run(T, tests=False), run(G, tests=False)], [run(T, tests=False), refused(T), run(G)],
        [refused(T, tests=False), run(T, tests=False), run(G)])]
@@ -124,8 +129,8 @@ check("a finding of a run that does not count stands: a person reads what became
       [step(pr(), [run(T), found, run(G)]), step(pr(B), [run(T, verdict=CH), found, run(G), run(T, B, A), run(G, B, A)], [answer(A, B)]),
        step(pr(B), [run(T, verdict=CH), run(G), run(T, B, A), lost(G, B, A, found=True), run(G, B, A)], [answer(A, B)])],
       [("person", NEEDS + f"complete review of {G} at {A}")] * 2 + [("person", NEEDS + f"first conference of {G} at {B}")])
-check("and its reviewer owes the conference of an answer that changed no file", step(pr(), [run(T, verdict=CH), found, run(G)], [answer(A, A)]),
-      ("run", [ask(T, A, A), ask(G, A, A)]))
+check("one of the second round changes nothing before it: its conference is asked for again",
+      step(pr(C), two + [lost(T, C, B, found=True, n=2), run(G, C, B, n=2)], [answer(A, B), answer(B, C)]), ("run", [ask(T, C, B, n=2, more=True)]))
 check("a reviewer that is not one of the two: a person", step(pr(), [run("x/other")]),
       ("person", "a run of a reviewer that is not one of the two: x/other"))
 check("a run whose text says whether it counts: a person", step(pr(B), one + [run(T, B, A), run(G, B, A, CH, counts=None)], [answer(A, B)]),
@@ -136,9 +141,12 @@ def shape(r):
 check("a run of another shape, or with something that contradicts the rest, is an error, never read as a run",
       [shape(r) for r in ({"who": T}, {**run(T), "x": 1}, set(run(T)), {**run(T, B, A), "round": 3}, {**run(T, B, A), "round": -1}, {**run(T, B, A), "round": True},
        {**run(T), "round": False}, {**run(T), "round": 1}, {**run(T), "reviewed": A}, *({**run(T), k: 1} for k in ("tests", "ran", "refused", "found")),
-       run(T, counts="false"), run(T, counts=1), run(T, tests=False, ran=True), run(T, refused=True), run(T, verdict="CONFERIR"), run(T, verdict=None),
-       run(T, verdict=CH, found=False), lost(T, verdict=CH), lost(T, refused=1))],
-      ["a run of another shape"] * 22)
+       run(T, counts="false"), run(T, counts=1), run(T, tests=False, ran=True), run(T, refused=True), run(T, verdict="CONFERIR", found=True), run(T, verdict=None, found=True),
+       run(T, verdict=CH, found=False), lost(T, refused=1))],
+      ["a run of another shape"] * 21)
+check("a run cut with nothing found, whose verdict is CHANGES for that, is asked for again, or read by a person",
+      [step(pr(), [run(T), lost(G, verdict=CH)]), step(pr(), [run(T), lost(G, verdict=CH, counts=None)])],
+      [("run", [ask(G, more=True)]), ("person", f"whether it counts is read in its text: complete review of {G} at {A}")])
 check("and one that a person has to read is not", shape(run(T, counts=None, verdict="CONFERIR")), "taken")
 
 print(f"{FAILED} of {CHECKS} checks failing." if FAILED else f"{CHECKS} checks, all passing.")

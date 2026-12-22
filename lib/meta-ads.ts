@@ -329,6 +329,39 @@ for i = 3, #KEYS do redis.call("DEL", KEYS[i]) end
 return 1`;
 
 /**
+ * Another ad account chosen (chooseAccount), in one write with the daily pass's generation (#5874): KEYS[1] the
+ * connection, KEYS[2] the generation (GEN_KEY), KEYS[3..] keys dropped with it; ARGV[1] the connection exactly as it
+ * was read, ARGV[2] the connection with the account chosen. 1 written and the generation moved on, 0 the connection
+ * is no longer the one read and nothing is written, -1 a call of any other shape (fewer than two keys, not exactly two
+ * arguments), refused before anything is read, or a choice one of its two writes refused, with nothing changed.
+ * Redis does not undo a script that stops half-way, so each write runs under pcall and the order is what keeps the two
+ * together: the generation moves first, and an INCR refused (not a whole number written the plain way, outside the 64
+ * bits Redis counts in, the largest, where it would overflow, a key of another kind, or memory full: the first write
+ * of a script is the one Redis checks against maxmemory) leaves both as they were; then the connection is written, and
+ * a SET refused (an ACL, for one) moves the generation back with DECR (a generation of "0" reads as none, readMetaDue),
+ * so the daily pass is never made to read every store again by a choice not made (GPT-6.1 Terra on #5890) and the
+ * account is never chosen without the generation moving (#5874). The connection is touched only by the SET that
+ * chooses, so a refused choice leaves its time to live too (GPT-6.1 Terra on #5890). A separate INCR after the write
+ * could not promise that (a lost reply between the two left the store skipped by the pass's mark until the next UTC
+ * day, and a retry found the account already chosen). Calls inside, as Upstash bills them: five on a choice with two
+ * keys dropped (GET, INCR, SET and two DEL), as many as the write and the separate INCR it replaces (GPT-6.1 Terra on
+ * #5890); two when INCR refuses; four when SET refuses (GET, INCR, SET, DECR). Mirrored for tests in
+ * lib/redis-memory.ts.
+ */
+const CHOOSE_IF_CONNECTED = `-- marktmorgen:meta-choose:v1
+if #KEYS < 2 or #ARGV ~= 2 then return -1 end
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+local moved = redis.pcall("INCR", KEYS[2])
+if type(moved) == "table" and moved.err then return -1 end
+local wrote = redis.pcall("SET", KEYS[1], ARGV[2])
+if type(wrote) == "table" and wrote.err then
+  redis.call("DECR", KEYS[2])
+  return -1
+end
+for i = 3, #KEYS do redis.call("DEL", KEYS[i]) end
+return 1`;
+
+/**
  * KEYS[1] the connection, KEYS[2] the last read's record, KEYS[3] the stores connected, KEYS[4] the stores the Meta
  * user connected, KEYS[5] that user's deletion mark (forgetMetaUser); ARGV[1] the new connection, ARGV[2] the cutoff:
  * the time, in milliseconds, at or after which a deletion of that user stops this flow (finishMeta), ARGV[3] the
@@ -618,14 +651,18 @@ export async function chooseAccount(statsId: string, id: unknown): Promise<boole
   if (!read) return false;
   const { c, seen } = read;
   if (!c.accounts.some((a) => a.id === id)) return false;
+  // The account it already reads: nothing to write. CHOOSE_IF_CONNECTED never writes the account without the
+  // generation moving, so a choice it made moved it (#5874); one made before it, whose separate INCR was lost, is
+  // read again on the next UTC day (#5889).
   if (c.account === id) return true;
-  // Only onto the connection read: one forgotten in between is not written back with the account chosen. A reply in
-  // another shape throws (writeIfConnected), never "chosen" unseen.
-  if (!(await writeIfConnected(statsId, seen, connKey(statsId), JSON.stringify({ ...c, account: id }), 0, [readKey(statsId), linesKey(statsId)]))) return false;
-  // Due now: the daily pass's mark no longer holds (readMetaDue). Its reply confirmed too (CX-123 rule 24).
-  const bumped = repliesFor(await redisPipeline([["INCR", GEN_KEY]]), 1);
-  if (!bumped || countOf(bumped[0]) === null) throw new UnknownReplyError("a Meta ad account chosen");
-  return true;
+  // Only onto the connection read: one forgotten in between is not written back with the account chosen. Due now, in
+  // the same write: the daily pass's mark no longer holds (readMetaDue). A reply in another shape throws (CX-123 rule
+  // 24), never "chosen" unseen.
+  const keys = [connKey(statsId), GEN_KEY, readKey(statsId), linesKey(statsId)];
+  const replies = repliesFor(await redisPipeline([["EVAL", CHOOSE_IF_CONNECTED, keys.length, ...keys, seen, JSON.stringify({ ...c, account: id })]]), 1);
+  const chosen = replies ? countOf(replies[0]) : null;
+  if (chosen !== 0 && chosen !== 1) throw new UnknownReplyError("a Meta ad account chosen");
+  return chosen === 1;
 }
 
 async function giveBack(statsId: string, c: Connection): Promise<void> {
@@ -978,9 +1015,10 @@ function sameHost(link: string): boolean {
  * UTC day, or the earliest wait out of a problem). Each five-minute run before
  * then reads only the mark and the generation, one command, instead of two
  * keys of every connected store (1 + 2M commands, 288 runs a day, for a read
- * owed once a day). Whatever makes a store due before then moves GEN_KEY on in
- * the same write (a new connection, another account chosen), so the next run
- * no longer finds its mark and walks. A run that did not see every store
+ * owed once a day). Whatever makes a store due before then moves GEN_KEY on
+ * (another account chosen, in the same write: CHOOSE_IF_CONNECTED; a new
+ * connection, right after it is kept: #5883), so the next run no longer finds
+ * its mark and walks. A run that did not see every store
  * exactly (out of time, a reply it could not read, a store it could not look
  * up) or asked Meta for anything leaves no mark: the next run walks, as before.
  */

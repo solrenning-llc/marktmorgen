@@ -1,8 +1,10 @@
 /**
- * The two Redis scripts of lib/meta-ads.ts, read from the file itself, answer the same on the stand-in
+ * The three Redis scripts of lib/meta-ads.ts, read from the file itself, answer the same on the stand-in
  * (lib/redis-memory.ts) as on Redis (CX-123 rules 24 and 30):
  *
  *   - WRITE_IF_CONNECTED writes only while the connection is exactly the one read;
+ *   - CHOOSE_IF_CONNECTED writes the account chosen only while the connection is exactly the one read, and only
+ *     with the daily pass's generation moved on in the same script (#5874);
  *   - FINISH_UNLESS_GONE keeps a new connection only while no deletion of that Meta user was confirmed since its
  *     consent flow began (forgetMetaUser's mark).
  *
@@ -28,10 +30,12 @@ const source = readFileSync("lib/meta-ads.ts", "utf8");
 const script = (name: string): string => source.match(new RegExp(`const ${name} = \`([\\s\\S]*?)\`;`))?.[1] ?? "";
 const W = script("WRITE_IF_CONNECTED");
 const F = script("FINISH_UNLESS_GONE");
+const C = script("CHOOSE_IF_CONNECTED");
 
-test("lib/meta-ads.ts defines both scripts", () => {
+test("lib/meta-ads.ts defines all three scripts", () => {
   assert.match(W, /^-- marktmorgen:meta-if-connected:v1\n/);
   assert.match(F, /^-- marktmorgen:meta-finish:v2\n/);
+  assert.match(C, /^-- marktmorgen:meta-choose:v1\n/);
 });
 
 type Arg = string | number;
@@ -62,7 +66,36 @@ const finCase = (name: string, gone: string | null, run: Arg[], reply: number | 
   state,
 });
 
+// CHOOSE_IF_CONNECTED (#5874): the connection, the generation, a key dropped; the account chosen and the generation moved together.
+const CH_SETUP: Arg[][] = [["SET", "c", "S"], ["SET", "g", "7"], ["SET", "r", "old"]];
+const CH_STATE: Arg[][] = [["GET", "c"], ["GET", "g"], ["GET", "r"]];
+const chUntouched = ["S", "7", "old"];
+const chCase = (name: string, run: Arg[], reply: number | "error", state: unknown[] = chUntouched, setup: Arg[][] = CH_SETUP): Case => ({ name, setup, run: ["EVAL", C, ...run], reply, after: CH_STATE, state });
+
 const CASES: Case[] = [
+  chCase("chooses: writes the connection, drops the keys named and moves the generation on", [3, "c", "g", "r", "S", "S2"], 1, ["S2", "8", null]),
+  chCase("chooses nothing once the connection is another", [3, "c", "g", "r", "X", "S2"], 0),
+  chCase("chooses with no generation yet: it starts at 1", [2, "c", "g", "S", "S2"], 1, ["S2", "1", "old"], [["SET", "c", "S"], ["SET", "r", "old"]]),
+  chCase("a generation INCR would refuse is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "x", "old"], [["SET", "c", "S"], ["SET", "g", "x"], ["SET", "r", "old"]]),
+  chCase("a generation with a leading zero is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "07", "old"], [["SET", "c", "S"], ["SET", "g", "07"], ["SET", "r", "old"]]),
+  chCase("a generation of \"-0\" is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "-0", "old"], [["SET", "c", "S"], ["SET", "g", "-0"], ["SET", "r", "old"]]),
+  chCase("a generation past 2^53 moves on exactly (GPT-6.1 Terra on #5877)", [2, "c", "g", "S", "S2"], 1, ["S2", "9007199254740993", "old"], [["SET", "c", "S"], ["SET", "g", "9007199254740992"], ["SET", "r", "old"]]),
+  chCase("a generation of 16 digits and more still moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "1000000000000000", "old"], [["SET", "c", "S"], ["SET", "g", "999999999999999"], ["SET", "r", "old"]]),
+  chCase("the largest generation INCR can still move on moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "9223372036854775807", "old"], [["SET", "c", "S"], ["SET", "g", "9223372036854775806"], ["SET", "r", "old"]]),
+  chCase("the 64-bit largest, where INCR would overflow, is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "9223372036854775807", "old"], [["SET", "c", "S"], ["SET", "g", "9223372036854775807"], ["SET", "r", "old"]]),
+  chCase("a generation past 64 bits is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "9223372036854775808", "old"], [["SET", "c", "S"], ["SET", "g", "9223372036854775808"], ["SET", "r", "old"]]),
+  chCase("the 64-bit smallest moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "-9223372036854775807", "old"], [["SET", "c", "S"], ["SET", "g", "-9223372036854775808"], ["SET", "r", "old"]]),
+  chCase("below the 64-bit smallest is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "-9223372036854775809", "old"], [["SET", "c", "S"], ["SET", "g", "-9223372036854775809"], ["SET", "r", "old"]]),
+  chCase("a generation of 20 digits is -1, nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "12345678901234567890", "old"], [["SET", "c", "S"], ["SET", "g", "12345678901234567890"], ["SET", "r", "old"]]),
+  chCase("a negative generation moves on", [2, "c", "g", "S", "S2"], 1, ["S2", "-4", "old"], [["SET", "c", "S"], ["SET", "g", "-5"], ["SET", "r", "old"]]),
+  // Read by its kind (TYPE): GET on a hash is itself an error.
+  { ...chCase("a generation of another kind is -1 (INCR under pcall), nothing written", [3, "c", "g", "r", "S", "S2"], -1, ["S", "hash", "old"], [["SET", "c", "S"], ["HSET", "g", "f", "1"], ["SET", "r", "old"]]), after: [["GET", "c"], ["TYPE", "g"], ["GET", "r"]] },
+  // The connection is touched only by the SET that chooses: one INCR refuses keeps its time to live (GPT-6.1 Terra on #5890).
+  { ...chCase("a generation INCR refuses leaves the connection's time to live", [3, "c", "g", "r", "S", "S2"], -1, ["S", "x", "ttl"], [["SET", "c", "S", "EX", 120], ["SET", "g", "x"], ["SET", "r", "old"]]), after: [["GET", "c"], ["GET", "g"], ["TTL", "c"]] },
+  chCase("a connection no longer the one read is 0 before the generation is touched, even one INCR refuses", [3, "c", "g", "r", "X", "S2"], 0, ["S", "x", "old"], [["SET", "c", "S"], ["SET", "g", "x"], ["SET", "r", "old"]]),
+  chCase("a single key is refused", [1, "c", "S", "S2"], -1),
+  chCase("an argument too many is refused", [3, "c", "g", "r", "S", "S2", "extra"], -1),
+  chCase("an argument too few is refused", [3, "c", "g", "r", "S"], -1),
   ifCase("writes with an expiry while the connection is the one read", [2, "c", "r", "S", "new", 60], 1, ["S", "new", "old", "ttl"]),
   ifCase("writes nothing once the connection is another", [2, "c", "r", "X", "new", 60], 0),
   ifCase("writes the connection itself and drops the keys named", [4, "c", "c", "r", "l", "S", "S2", 0], 1, ["S2", null, null, -2]),
@@ -127,6 +160,26 @@ function onStandIn(c: Case): { reply: unknown; state: unknown[] } {
   const state = c.after.map((command) => store.run(command));
   return { reply, state: state.map((v, i) => (c.after[i][0] === "TTL" && typeof v === "number" && v > 0 ? "ttl" : v)) };
 }
+
+// What a choice is billed (GPT-6.1 Terra on #5890): Upstash counts each call inside a script. CHOOSE_IF_CONNECTED
+// makes, for the connection, the generation and two keys dropped, five (GET, INCR, SET and two DEL), as many as the
+// write it replaced (GET, SET and two DEL) and the separate INCR after it; one more would raise every account switch.
+// The DECR that moves the generation back runs only when SET refuses.
+test("CHOOSE_IF_CONNECTED calls Redis no more than the write and the INCR it replaced", () => {
+  assert.equal((C.match(/redis\.p?call\(/g) ?? []).length, 5, "five calls in the script: GET, INCR, SET, the DECR back on its error, and DEL in its loop");
+  assert.match(C, /local moved = redis\.pcall\("INCR", KEYS\[2\]\)\nif type\(moved\) == "table" and moved\.err then return -1 end\n/);
+  assert.match(C, /local wrote = redis\.pcall\("SET", KEYS\[1\], ARGV\[2\]\)\nif type\(wrote\) == "table" and wrote\.err then\n  redis\.call\("DECR", KEYS\[2\]\)\n  return -1\nend/);
+  assert.match(C, /for i = 3, #KEYS do redis\.call\("DEL", KEYS\[i\]\) end/);
+  // The generation moves before the connection is written: the first write of a script is the one Redis checks
+  // against a full memory, so INCR is the one that can be refused for it, with nothing changed (Gemini 4 Neon on
+  // #5890), and the connection is touched only by the SET that chooses (GPT-6.1 Terra on #5890).
+  assert.ok(C.indexOf('redis.pcall("INCR", KEYS[2])') >= 0 && C.indexOf('redis.pcall("INCR", KEYS[2])') < C.indexOf('redis.pcall("SET", KEYS[1], ARGV[2])'), "INCR before the connection is written");
+  const store = new MemoryRedis();
+  for (const command of [["SET", "c", "S"], ["SET", "g", "7"], ["SET", "r", "old"], ["SET", "l", "old"]]) store.run(command);
+  const before = store.scriptCalls;
+  assert.equal(store.run(["EVAL", C, 4, "c", "g", "r", "l", "S", "S2"]), 1);
+  assert.equal(store.scriptCalls - before, 5, "the stand-in bills five calls, as Redis makes them");
+});
 
 for (const c of CASES) {
   test(`stand-in: ${c.name}`, () => {
@@ -219,6 +272,43 @@ test("Redis 7 answers every case exactly as the stand-in does", { skip: !process
         assert.deepEqual({ reply, state }, { reply: c.reply, state: c.state }, `Redis: ${c.name} (${JSON.stringify(raw)})`);
         assert.deepEqual(standIn, { reply, state }, `stand-in and Redis: ${c.name}`);
       }
+      // A SET the script cannot make moves the generation back (GPT-6.1 Terra on #5890): run by a user whose rights
+      // leave out SET, the choice is -1 with the generation, the connection, its time to live and the key dropped as
+      // they were.
+      assert.equal(await send(["FLUSHALL"]), "OK");
+      for (const command of CH_SETUP) await send(command);
+      assert.equal(await send(["EXPIRE", "c", 120]), 1);
+      assert.equal(await send(["ACL", "SETUSER", "noset", "on", "nopass", "~*", "+@all", "-set"]), "OK");
+      const other = createConnection({ path });
+      await once(other, "connect");
+      try {
+        const asNoSet = client(other);
+        assert.equal(await asNoSet(["AUTH", "noset", "any"]), "OK");
+        assert.equal(await asNoSet(["EVAL", C, 3, "c", "g", "r", "S", "S2"]), -1, "a refused SET is -1");
+      } finally {
+        other.end();
+      }
+      const after: unknown[] = [];
+      for (const command of CH_STATE) after.push(await send(command));
+      assert.deepEqual(after, chUntouched, "a SET refused leaves the generation, the connection and the key dropped as they were");
+      const ttl = await send(["TTL", "c"]);
+      assert.ok(typeof ttl === "number" && ttl > 0 && ttl <= 120, `a SET refused leaves the connection's time to live (${JSON.stringify(ttl)})`);
+      // A full memory (Gemini 4 Neon on #5890): with maxmemory below what is used and no eviction, Redis refuses the
+      // script's first write, INCR, and the choice is -1 with nothing changed.
+      assert.equal(await send(["FLUSHALL"]), "OK");
+      for (const command of CH_SETUP) await send(command);
+      assert.equal(await send(["CONFIG", "SET", "maxmemory-policy", "noeviction"]), "OK");
+      assert.equal(await send(["CONFIG", "SET", "maxmemory", "1"]), "OK");
+      let full: unknown;
+      try {
+        full = await send(["EVAL", C, 3, "c", "g", "r", "S", "S2"]);
+      } finally {
+        assert.equal(await send(["CONFIG", "SET", "maxmemory", "0"]), "OK");
+      }
+      assert.equal(full, -1, `a full memory is -1 (${JSON.stringify(full)})`);
+      const afterFull: unknown[] = [];
+      for (const command of CH_STATE) afterFull.push(await send(command));
+      assert.deepEqual(afterFull, chUntouched, "a full memory leaves the generation, the connection and the key dropped as they were");
     } finally {
       socket.end();
     }

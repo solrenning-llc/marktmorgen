@@ -4153,6 +4153,36 @@ export class MemoryRedis {
           this.run(["ZADD", doors, at, path]);
           return 1;
         }
+        // lib/meta-ads.ts CHOOSE_IF_CONNECTED: the account chosen and the generation moved on, together, only while the
+        // connection is exactly the one read, the generation moved first; a generation INCR refuses (a key of another
+        // kind included, under pcall) is -1 with nothing changed (tests/meta-redis-scripts.test.ts holds it to Redis,
+        // with the SET an ACL refuses and a full memory, which the stand-in does not have). Every call inside it is counted as Upstash bills a script (scriptCalls).
+        if (key.startsWith("-- marktmorgen:meta-choose:v1\n")) {
+          const { keys, argv } = evalShape(args);
+          if (keys.length < 2 || argv.length !== 2) return -1;
+          const call = (command: (string | number)[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          if (call(["GET", keys[0]]) !== argv[0]) return 0;
+          // INCR under pcall, exact: the stand-in's own INCR counts in JavaScript numbers, exact only to 2^53 (GPT-6.1
+          // Terra on #5877), and an error is -1 with the generation as it was.
+          this.scriptCalls += 1;
+          let gen: unknown;
+          try {
+            gen = this.run(["GET", keys[1]]);
+          } catch (error) {
+            if (!(error instanceof Error && error.message.startsWith("WRONGTYPE"))) throw error;
+            gen = undefined;
+          }
+          const held = gen === null ? BigInt(0) : typeof gen === "string" && /^(0|-?[1-9][0-9]*)$/.test(gen) ? BigInt(gen) : null;
+          const top = BigInt("9223372036854775807");
+          if (held === null || held < -top - BigInt(1) || held >= top) return -1;
+          this.data.set(keys[1], String(held + BigInt(1)));
+          call(["SET", keys[0], argv[1]]);
+          for (const drop of keys.slice(2)) call(["DEL", drop]);
+          return 1;
+        }
         // lib/meta-ads.ts WRITE_IF_CONNECTED: a write (and its deletes) only while the connection is exactly the one read;
         // -1, as the script answers, for a call of any other shape (tests/meta-redis-scripts.test.ts holds it to Redis).
         if (key.startsWith("-- marktmorgen:meta-if-connected:v1\n")) {

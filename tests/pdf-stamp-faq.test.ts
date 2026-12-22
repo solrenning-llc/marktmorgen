@@ -109,7 +109,7 @@ is("no answer says the box or the stamp is for a PDF only", [...now, ...later].f
 // The item is pinned word for word, so any change to it goes back to review (lesson of #5881).
 const limits = ((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined)?.items ?? [];
 is("the stamping page's limit on size and on files the line cannot go into, word for word", limits.filter((t) => /damag|password|bigger/i.test(t)), ["PDFs and EPUBs up to 50 MB. A bigger one, or one locked with a password, is handed over as you uploaded it, and a damaged one can be too."]);
-is("the limit's 50 MB is the stamp's own limit", readableSize(MAX_STAMP_BYTES).startsWith("50"), true);
+is("the limit's 50 MB is the stamp's own limit, exactly (review of #5898, A1)", [MAX_STAMP_BYTES, readableSize(MAX_STAMP_BYTES)], [50 * 1024 * 1024, "50.0 MB"]);
 const mission = flat(read("app/mission/page.tsx"));
 is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();

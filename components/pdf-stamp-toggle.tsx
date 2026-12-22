@@ -104,7 +104,7 @@ export function PdfStampToggle({ product }: { product: Product }) {
           When a buyer downloads it, the book carries one line hidden inside its files, where reading apps do not show it, like{" "}
           <span className="break-words font-mono text-xs text-ink">Sold to maya@example.com on Sep 26, 2026 · order …E54F2A · for personal use</span>
           . It makes a shared copy traceable to its buyer; it cannot stop anyone from sharing. EPUBs up to{" "}
-          {readableSize(MAX_STAMP_BYTES)}; one with a digital signature is handed over as you uploaded it, since a mark would break it, and so can one under DRM or one that cannot be read.
+          {readableSize(MAX_STAMP_BYTES)}; one with a digital signature is handed over as you uploaded it, since a mark would break it; one with encryption (DRM) or one that cannot be read can be too.
         </p>
       ) : (
         <p id={`${id}-hint`} className="mt-2 text-sm text-ink-soft">
@@ -113,7 +113,7 @@ export function PdfStampToggle({ product }: { product: Product }) {
           . It makes a shared copy traceable to its buyer; it cannot stop anyone from sharing. PDFs up to{" "}
           {readableSize(MAX_STAMP_BYTES)}; a bigger one, or one locked with a password, is handed over as you uploaded it, and a damaged one can be too.
           {epubs.length > 0
-            ? ` An EPUB on this product gets the same line hidden inside the book, where reading apps do not show it and a copy still carries it. EPUBs up to ${readableSize(MAX_STAMP_BYTES)}; one with a digital signature is handed over as you uploaded it, since a mark would break it, and so can one under DRM or one that cannot be read.`
+            ? ` An EPUB on this product gets the same line hidden inside the book, where reading apps do not show it and a copy still carries it. EPUBs up to ${readableSize(MAX_STAMP_BYTES)}; one with a digital signature is handed over as you uploaded it, since a mark would break it; one with encryption (DRM) or one that cannot be read can be too.`
             : null}
         </p>
       )}

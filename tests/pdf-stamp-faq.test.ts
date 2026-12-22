@@ -127,16 +127,30 @@ is("no answer says the box or the stamp is for a PDF only", [...now, ...later].f
 const limits = ((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined)?.items ?? [];
 is("the stamping page's limit on size and on files the line cannot go into, word for word", limits.filter((t) => /damag|password|bigger/i.test(t)), ["PDFs and EPUBs up to 50 MB. A bigger one, or one locked with a password, is handed over as you uploaded it, and a damaged one can be too."]);
 is("the limit's 50 MB is the stamp's own limit, exactly (review of #5898, A1)", [MAX_STAMP_BYTES, readableSize(MAX_STAMP_BYTES)], [50 * 1024 * 1024, "50.0 MB"]);
-// Issues #5886 and #5901: an EPUB under DRM (on one picture only it is still stamped) or one the stamper cannot read
-// (lib/epub-stamp.ts: not a ZIP, a part that does not read back, too many or too large pages, a page not in UTF-8)
-// can go out as uploaded; only a signed one always does. And the studio's note is not sure to be shown (it is written
-// to Redis, not written when that fails, and it expires), so no text promises it. Pinned word for word.
-is("the stamping page's limit on EPUBs, word for word (issues #5886 and #5901)", (((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined)?.items ?? []).filter((t) => /EPUB with/.test(t)), ["An EPUB with a digital signature is handed over as you uploaded it, since the line would break it, and so can one under DRM or one that cannot be read."]);
-is("the studio's note on EPUBs, word for word (issue #5886)", flat(read("components/pdf-stamp-toggle.tsx")).includes("EPUBs up to ${readableSize(MAX_STAMP_BYTES)}; one with a digital signature is handed over as you uploaded it, since a mark would break it, and so can one under DRM or one that cannot be read.`"), true);
-is("the box's hint for a product with only an EPUB, word for word (issue #5886)", flat(read("components/pdf-stamp-toggle.tsx")).includes("{readableSize(MAX_STAMP_BYTES)}; one with a digital signature is handed over as you uploaded it, since a mark would break it, and so can one under DRM or one that cannot be read. </p>"), true);
+// Issues #5886 and #5901. In lib/epub-stamp.ts a signed EPUB is always handed over as uploaded, and so is one the
+// stamper cannot read at all (not a ZIP, a part that does not read back, too many or too large pages, a page not in
+// UTF-8). But a book with encryption (DRM) only on a part the line does not go into (a picture) is still stamped, and so
+// is one damaged only in such a part; so the texts say an EPUB with encryption (DRM), or one that cannot be read, "can"
+// be handed over as uploaded, never that it always is (review of #5912, A4). And the studio's note is not sure to be
+// shown (it is written to Redis, not written when that fails, and it expires), so no text promises it. Pinned word for
+// word, with the acronym explained where it is used (review of #5912, A1).
+is("the stamping page's limit on EPUBs, word for word (issues #5886 and #5901)", (((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined)?.items ?? []).filter((t) => /EPUB with/.test(t)), ["An EPUB with a digital signature is handed over as you uploaded it, since the line would break it; one with encryption (DRM) or one that cannot be read can be too."]);
+is("the studio's note on EPUBs, word for word (issue #5886)", flat(read("components/pdf-stamp-toggle.tsx")).includes("EPUBs up to ${readableSize(MAX_STAMP_BYTES)}; one with a digital signature is handed over as you uploaded it, since a mark would break it; one with encryption (DRM) or one that cannot be read can be too.`"), true);
+is("the box's hint for a product with only an EPUB, word for word (issue #5886)", flat(read("components/pdf-stamp-toggle.tsx")).includes("{readableSize(MAX_STAMP_BYTES)}; one with a digital signature is handed over as you uploaded it, since a mark would break it; one with encryption (DRM) or one that cannot be read can be too. </p>"), true);
 is("the switch-on answer ends with a note that may be shown, not a promise (issue #5901)", answer(now, "How do I switch on PDF stamping?").includes("or a file that is damaged or cannot be read; your studio may show a note about it."), true);
+const LIMIT_TEXT = (((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined)?.items ?? []).filter((t) => /EPUB with/.test(t)).join(" ");
+const HELP_TEXT = read("lib/help-content.ts").split("\n").filter((line) => line.includes("An EPUB gets the same line hidden")).join(" ");
+const TOGGLE_TEXT = flat(read("components/pdf-stamp-toggle.tsx")).split("EPUBs up to").slice(1).join(" ");
 const promiseTexts = [read("lib/feature-pages.ts"), read("lib/pdf-stamp-faq.ts"), read("lib/help-content.ts"), flat(read("components/pdf-stamp-toggle.tsx"))].join(" ");
 is("no stamping text promises the studio's note, or says an EPUB under DRM always goes out as uploaded (issues #5886 and #5901)", [/[Yy]our studio tells you/.test(promiseTexts), /encryption \(DRM\) is handed over/.test(promiseTexts)], [false, false]);
+/**
+ * A clause (between a full stop, a semicolon or a colon) that speaks of DRM and of a file going out as uploaded, with no
+ * "can" or "may": a promise that a book under DRM always goes out unstamped, in any words (review of #5912, A3).
+ */
+const drmPromises = (text: string) => text.split(/[.;:](?:\s|$)/).filter((clause) => /DRM/.test(clause) && /handed over|as (?:you )?uploaded|goes out/i.test(clause) && !/\b(?:can|may)\b/i.test(clause));
+is("controls: a DRM promise in other words is caught; the true wording is not", [drmPromises("An EPUB under DRM is always handed over as uploaded.").length, drmPromises("A book with DRM goes out as you uploaded it.").length, drmPromises("One with a digital signature is handed over as you uploaded it; one with encryption (DRM) or one that cannot be read can be too.").length], [1, 1, 0]);
+is("no stamping text promises that a book under DRM goes out as uploaded, in any words (review of #5912, A3)", drmPromises([promiseTexts, read("app/mission/page.tsx")].join(" ")), []);
+is("the acronym is explained where these texts use it (review of #5912, A1)", [LIMIT_TEXT, HELP_TEXT, TOGGLE_TEXT].map((text) => text.includes("encryption (DRM)")), [true, true, true]);
 const mission = flat(read("app/mission/page.tsx"));
 is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads from their purchases; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();

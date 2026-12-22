@@ -11550,7 +11550,7 @@ def blank_lines_time():
     fail (#5917 N7, conference of GPT-6.1 Terra)."""
     data = io.BytesIO(b"\n" * (8 * PIECE)); began = time.thread_time(); got = review.fail_lines(data)
     return got, time.thread_time() - began < 2.5
-check("a line that reports no failure costs no Python work: 8 MiB of empty lines take less than 2.5 s of processor time"
+check("a line whole in a piece that reports no failure costs no Python work: 8 MiB of empty lines take less than 2.5 s of processor time"
       " (24 s one line at a time, #5917 achado 1 of GPT-6.1 Terra; 0.2 s here)",
       blank_lines_time(), (([], 0), True))
 check("a byte that is not UTF-8 in a failure line is one character, shown as one U+FFFD, as the end of the output shows"

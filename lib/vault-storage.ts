@@ -1,4 +1,4 @@
-import { reserveStorage, bindStorage, releaseStorage, retireStorage } from "@/lib/storage-reservations";
+import { reserveStorage, bindStorage, releaseStorage, releaseUploads, retireStorage } from "@/lib/storage-reservations";
 import { storageUsedToday, type StorageUse } from "@/lib/storage-quota";
 import { openVaultUpload, closeVaultUpload, abortVaultUpload, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
 import { readVaultPath, UPLOAD_SECONDS } from "@/lib/vault-rules";
@@ -74,14 +74,19 @@ export async function closeReservedVault(pathname: string, etags: string[]) {
   return result;
 }
 /**
- * Gives an open upload up, and the storage it reserved back. Whoever gives many up at once passes `owed`: each
- * reservation to give back is added to it, for one releaseStorage of them all (lib/submission-store.ts
+ * Gives an open upload up, and the storage it reserved back. Whoever gives many up at once passes `owed`: the path of
+ * each one given up is added to it, for one giveBackUploads of them all (lib/submission-store.ts
  * forgetSubmissionsPerson), in place of the store's list read and written again for each (#5837, #5859).
  */
 export async function abortReservedVault(pathname: string, owed?: string[]) {
   let id: string | undefined;
   const result = await abortVaultUpload(pathname, (reserved) => { id = reserved; });
-  if (result === true && id && owed) owed.push(id);
+  if (result === true && owed) owed.push(pathname);
   else if (result === true) await release(pathname, id);
   return result;
+}
+
+/** Gives back, in one change, what uploads the vault confirmed as given up had reserved. Not confirmed, it throws. */
+export async function giveBackUploads(folder: string, pathnames: readonly string[], fence?: Parameters<typeof releaseUploads>[2]): Promise<void> {
+  await releaseUploads(folder, pathnames, fence).catch(gone);
 }

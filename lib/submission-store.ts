@@ -37,10 +37,9 @@ import { type DataStore, dataKey, giveData, needData, noteData, takeData } from 
 import { dataBytes } from "@/lib/store-data-rules";
 import { UPLOAD_SECONDS, readVaultPath } from "@/lib/vault-rules";
 import { reserveStoreUpload, reserveUploadControl, type UploadStore } from "@/lib/upload-budget";
-import { abortReservedVault, closeReservedVault, openReservedVault } from "@/lib/vault-storage";
-import { releaseStorage } from "@/lib/storage-reservations";
+import { abortReservedVault, closeReservedVault, giveBackUploads, openReservedVault } from "@/lib/vault-storage";
 import type { StoreLiveFence } from "@/lib/live-fence";
-import { deleteVault, signPieces, type OpenedUpload } from "@/lib/vault";
+import { deleteVault, signPieces, vaultCancelKept, type OpenedUpload } from "@/lib/vault";
 import { withLock } from "@/lib/redis-lock";
 import { isSuppressed } from "@/lib/suppression";
 import { STUDIO_UNIT_SENT_BYTES } from "@/lib/sent-bytes";
@@ -991,8 +990,9 @@ async function entriesOf(folder: string, who: string): Promise<NonNullable<Retur
  * on the sweep's list, and the buyer's places and entries let go. Answers how many
  * submissions went. A step whose answer is unknown throws: the erasure says it
  * is not finished, and pressing again finishes it. The storage the uploads given up had reserved is given back once
- * for all of them; what could not be, a later upload of the store gives back once the uploads' own time is over
- * (lib/vault-storage.ts openReservedVault, retireStorage).
+ * for all of them, and not confirmed, the erasure is not finished either: pressing again finds each upload given up
+ * before by what the vault wrote down of its cancel. With the store's fence, nothing is written back for a store
+ * whose own erasure began meanwhile.
  */
 export async function forgetSubmissionsPerson(
   folder: string,
@@ -1001,6 +1001,7 @@ export async function forgetSubmissionsPerson(
   steps: Pick<DoorSteps, "abortReservedVault"> = VAULT_STEPS,
   data?: DataStore,
   nowSeconds = Math.floor(Date.now() / 1000),
+  fence?: StoreLiveFence,
 ): Promise<number> {
   const entries = await entriesOf(folder, who);
   let gone = 0;
@@ -1040,11 +1041,15 @@ export async function forgetSubmissionsPerson(
       );
       if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission deleted");
       if (replies[0] === 1) gone += 1;
+      // Neither open nor kept: given up by an erasure that did not finish, which may not have given its storage back.
+      else if (!door && pathname && (await vaultCancelKept(pathname))) owed.push(pathname);
     }
-  } finally {
-    // Also when a step failed: pressing again finds no upload record left of the ones given up, so nothing to give back.
-    if (owed.length > 0) await releaseStorage(folder, owed).catch((error) => console.error("storage reservations retained", error));
+  } catch (error) {
+    // What was given up before the step that failed is given back now too, in case nobody presses again.
+    if (owed.length > 0) await giveBackUploads(folder, owed, fence).catch((held) => console.error("storage reservations retained", held));
+    throw error;
   }
+  if (owed.length > 0) await giveBackUploads(folder, owed, fence);
   // Delete the doors again, after the live places went above (Claude 6 on #3570). A refused close or abort that put a
   // door back before those places were removed is undone here. Once the live place is gone, the put-back check refuses it.
   const keys = entries.map((entry) => doorKey(folder, entry.id));

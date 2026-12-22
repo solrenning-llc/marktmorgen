@@ -73,6 +73,7 @@ import { finishMarkProbes, forgetFinishPerson } from "@/lib/course-finish";
 import { forgetQuizPerson, passedProbe } from "@/lib/quiz";
 import { forgetTasksPerson } from "@/lib/assignment";
 import { forgetSubmissionsPerson } from "@/lib/submission-store";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { certificateProbe, forgetCertificatesPerson } from "@/lib/certificate";
 import { forgetLessonCommentsPerson } from "@/lib/lesson-comments";
 import { forgetLessonNotesPerson } from "@/lib/lesson-notes";
@@ -163,7 +164,7 @@ export const ERASERS: Eraser[] = [
     },
   },
   // Files they sent for review (750 [CD1]): open uploads given up, records deleted, files deleted with the rest below.
-  { module: "lib/submission-store.ts", run: async (s, files) => forgetSubmissionsPerson(await storeFolder(storeRef(s.store)), s.learner, files, undefined, s.store) },
+  { module: "lib/submission-store.ts", run: async (s, files) => forgetSubmissionsPerson(await storeFolder(storeRef(s.store)), s.learner, files, undefined, s.store, undefined, await storeLiveFence(s.store)) },
   { module: "lib/certificate.ts", run: (s) => forgetCertificatesPerson(s.courses.map((c) => c.courseId), s.email, s.store) },
   {
     module: "lib/lesson-comments.ts",

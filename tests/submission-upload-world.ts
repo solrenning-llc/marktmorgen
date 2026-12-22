@@ -88,5 +88,7 @@ export const openReservedVault = async (input: { folder: string; ownerId: string
 };
 export const closeReservedVault = async (pathname: string) => (state.events.push("vault:close"), { ok: true as const, file: { pathname, bytes: 50 * MiB, contentType: state.measuredType } });
 export const abortReservedVault = async () => (state.events.push("vault:abort"), true);
+export const giveBackUploads = async () => {};
+export const vaultCancelKept = async () => false;
 export const signPieces = async (_pathname: string, numbers: number[]) => (state.events.push("sign"), numbers.map((number) => ({ number, url: "https://vault.example.test/p", type: null })));
 export const deleteVault = async () => (state.events.push("vault:delete"), true);

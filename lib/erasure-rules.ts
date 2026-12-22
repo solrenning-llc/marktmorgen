@@ -100,11 +100,12 @@ export type ErasureSize = {
  * one ZREM (Claude 6 on #3568). Their storage reservations are given back together, in one change of the store's list
  * of uploads under way, under its lock: one change for each upload read and wrote that whole list 20 times, and billed
  * 469 commands with no wait for the lock, against the 301 counted (#5837, #5859). The bytes are of that list at its longest,
- * 64 uploads with the longest session id a record is read with, read and written once: 70,000 before it was counted.
- * [commands, bytes], held by tests/submission-erasure.test.ts and, with the real cancel, every command inside a script
- * and the longest wait for the lock, by tests/submission-erasure-vault.test.ts to cover what it sends.
+ * 64 uploads with the longest file name and the longest session id a record is read with, read and written once: 70,000
+ * before it was counted. [commands, bytes], held by tests/submission-erasure.test.ts and, with the real cancel, every name,
+ * address and id at its longest, every command inside a script and the longest wait for the lock, by
+ * tests/submission-erasure-vault.test.ts to cover what it sends.
  */
-export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 220_000];
+export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 270_000];
 
 /**
  * Commands every erasure sends whatever the store: each module's own, workflows at their cap, a sync log at its length,

@@ -4948,8 +4948,64 @@ WORD = word_class()
 FAIL_ANYWHERE = re.compile(r"(?<!W)FAIL(?!W)|AssertionError|Traceback \(most recent call last\)|(?<!W)failing(?!W)".replace("W", WORD))
 FAIL_AT_START = re.compile(r"not ok \d|\s*W*Error(?!W)".replace("W", WORD))
 PASS_LINE = re.compile(r"  ok    |\s*ok \d+(?!\S)")   # only the two formats, never any line that starts with ok (#5914 A3)
-OUTPUT_PIECE = 1 << 20   # an output is read this many bytes at a time, and a line's start is read from this many
+OUTPUT_PIECE = 1 << 20   # an output is read this many bytes at a time
 OUTPUT_OVERLAP = 64      # bytes kept of the piece before, more than the longest text FAIL_ANYWHERE finds and one
+SHOWN_BYTES = 4 * FAIL_LINE_CHARS   # the bytes kept of a line's start, to show its first FAIL_LINE_CHARS characters
+BLANK_RUN, WORD_RUN, DIGIT_RUN = re.compile(r"\s*"), re.compile(WORD + "*"), re.compile(r"\d*")
+NOT_OK, CHECK_OK = re.compile(r"not ok \d"), "  ok    "   # the two parts of FAIL_AT_START and PASS_LINE at column 0
+
+
+class LineStart:
+    """FAIL_AT_START and PASS_LINE read on a line as its bytes come, none of them kept, so a line of any length is
+    read whole (#5914 N4 of GPT-6.1 Terra: a start read to a fixed length could not tell a passing line whose number
+    went on past it). After its blanks (\\s), the line's first word (WORD characters) is read to its end, however
+    long: it ends in Error (FAIL_AT_START), or it is ok and a blank follows it, and then the number after that is
+    read to its end and is followed by a blank or the line's end (PASS_LINE). Its first 8 characters give "not ok"
+    and a digit, and "  ok    ". What it says of a line is what the two patterns say of the whole line."""
+    def __init__(self):
+        self.decode = codecs.getincrementaldecoder("utf-8")("surrogateescape").decode
+        self.first, self.phase, self.word, self.end, self.digits = "", "blank", "", "", 0
+        self.error = self.number = False
+
+    def feed(self, data, final=False):
+        """Reads the line's next bytes, data; final, the line has ended."""
+        if self.phase == "done" and len(self.first) >= 8:
+            return
+        text, at = self.decode(data, final), 0
+        self.first += text[:8 - len(self.first)]
+        while self.phase != "done":
+            if self.phase == "blank":
+                at = BLANK_RUN.match(text, at).end()
+                if at == len(text):
+                    if final:
+                        self.phase = "done"
+                    return
+                self.phase = "word"
+            elif self.phase == "word":
+                stop = WORD_RUN.match(text, at).end()
+                self.word, self.end = (self.word + text[at:stop][:3])[:3], (self.end + text[at:stop][-5:])[-5:]
+                if stop == len(text) and not final:
+                    return
+                self.error = self.end == "Error"
+                if stop < len(text) and self.word == "ok" and text[stop] == " ":
+                    self.phase, at = "number", stop + 1
+                else:
+                    self.phase = "done"
+            else:
+                stop = DIGIT_RUN.match(text, at).end()
+                self.digits += stop - at
+                if stop == len(text) and not final:
+                    return
+                self.number = self.digits > 0 and (stop == len(text) or BLANK_RUN.match(text, stop).end() > stop)
+                self.phase = "done"
+
+    def fails(self):
+        """Whether FAIL_AT_START matches the line; read once it has ended."""
+        return self.error or bool(NOT_OK.match(self.first))
+
+    def passes(self):
+        """Whether PASS_LINE matches the line; read once it has ended."""
+        return self.number or self.first == CHECK_OK
 
 
 ESCAPED_BYTES = {c: "\ufffd" for c in range(0xDC80, 0xDD00)}   # what surrogateescape reads a byte that is not UTF-8 as
@@ -5002,38 +5058,30 @@ def fail_lines(f):
     """The lines of a test's whole output, f, a binary file open for reading and seeking, that report a failure
     (FAIL_ANYWHERE, FAIL_AT_START, not PASS_LINE): the first FAIL_LINES_MOST of them, each cut at FAIL_LINE_CHARS
     characters (a byte that is not UTF-8 shown as U+FFFD), and how many there are in all. The output is read
-    OUTPUT_PIECE bytes at a time, and of each line only its start (OUTPUT_PIECE bytes) and the last OUTPUT_OVERLAP
-    bytes read are kept, so a line of any length costs a few pieces of memory: a text FAIL_ANYWHERE finds is found
-    across two pieces, and its word boundaries are read from the characters around it (found_in). A line's start, read
-    for FAIL_AT_START and PASS_LINE, is its first OUTPUT_PIECE bytes and the 4 after them, so the character after the
-    first OUTPUT_PIECE bytes is read whole; a match there that reaches the end of a start the line goes on after is not
-    taken, since the character after it is not read. The last line counts also with no line
-    feed after it."""
+    OUTPUT_PIECE bytes at a time, and of each line only its first SHOWN_BYTES bytes and the last OUTPUT_OVERLAP bytes
+    read are kept, so a line of any length costs a few pieces of memory: a text FAIL_ANYWHERE finds is found across
+    two pieces, and its word boundaries are read from the characters around it (found_in); FAIL_AT_START and
+    PASS_LINE are read on the whole line as it comes (LineStart). The last line counts also with no line feed after
+    it."""
     found, count = [], 0
-    head, carry, hit, open_line, inside, cut = b"", b"", False, False, False, False
-    def whole(match, text):
-        """match, when a cut line start's end does not cut it: the character after a match that reaches the end of a
-        start the line goes on after is not read, so neither its FAIL_AT_START nor its PASS_LINE is taken (#5914 A3,
-        conference of GPT-6.1 Terra, and N1 of Gemini 4 Neon)."""
-        return match and not (cut and match.end() == len(text))
+    head, carry, hit, open_line, inside, start = b"", b"", False, False, False, LineStart()
     def finish():
         nonlocal count
-        text = (complete_utf8(head) if cut else head).decode("utf-8", "surrogateescape")
-        start, passed = FAIL_AT_START.match(text), PASS_LINE.match(text)
-        if (hit or whole(start, text)) and not whole(passed, text):
+        start.feed(b"", True)
+        if (hit or start.fails()) and not start.passes():
             count += 1
             if len(found) < FAIL_LINES_MOST:
-                found.append(head[:4 * FAIL_LINE_CHARS].decode("utf-8", "replace")[:FAIL_LINE_CHARS])
+                # SHOWN_BYTES hold FAIL_LINE_CHARS whole characters at least (4 bytes each at most, and a byte that is
+                # not UTF-8 is one), so a character their end cuts is never among the ones shown
+                found.append(head.decode("utf-8", "replace")[:FAIL_LINE_CHARS])
     f.seek(0)
     while chunk := f.read(OUTPUT_PIECE):
         at = 0
         while at < len(chunk):
             feed = chunk.find(b"\n", at)
             piece = chunk[at:len(chunk) if feed < 0 else feed]
-            # a line's start is its first OUTPUT_PIECE bytes and the character after them whole (4 bytes at most), so
-            # a word that ends at the start's end is read with the character after it (#5914 A1 and A4)
-            cut = cut or len(head) + len(piece) > OUTPUT_PIECE + 4   # the line is longer than its start kept
-            if len(head) < OUTPUT_PIECE + 4: head += piece[:OUTPUT_PIECE + 4 - len(head)]
+            if len(head) < SHOWN_BYTES: head += piece[:SHOWN_BYTES - len(head)]
+            start.feed(piece)
             window = carry + piece
             hit = hit or found_in(window, inside, feed < 0)
             carry, open_line = window[-OUTPUT_OVERLAP:], True
@@ -5044,7 +5092,7 @@ def fail_lines(f):
                     if carry and 0x80 <= carry[0] < 0xC0: carry = carry[1:]
             if feed < 0: break
             finish()
-            head, carry, hit, open_line, inside, cut, at = b"", b"", False, False, False, False, feed + 1
+            head, carry, hit, open_line, inside, start, at = b"", b"", False, False, False, LineStart(), feed + 1
     if open_line:
         # the output ends the last line: a text at the end of what is kept of it has nothing after it
         hit = hit or found_in(carry, inside, False)

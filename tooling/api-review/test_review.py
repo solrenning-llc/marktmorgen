@@ -11481,18 +11481,51 @@ check("the characters of a word are exactly \\w and the marks (Unicode category 
        if bool(word_re.fullmatch(chr(c))) != (unicodedata.category(chr(c)).startswith("M")
                                              or bool(re.fullmatch(r"\w", chr(c))))],
       [])
-check("a passing line's number that goes on past the start read of its line is not taken for a passing line, since the"
-      " character after it is not read: a failure after it counts (#5914 A3, conference of GPT-6.1 Terra, and N1 of"
-      " Gemini 4 Neon)",
+check("a passing line's number is read to its end, however long: one that goes on past a piece and is followed by a"
+      " character that is not a blank makes no passing line, and a failure after it counts (#5914 A3, conference of"
+      " GPT-6.1 Terra, and N1 of Gemini 4 Neon), and one followed by a blank or the line's end is a passing line, whose"
+      " name saying failing counts for nothing, so such lines never fill the list a real failure belongs in (#5914 N4"
+      " of GPT-6.1 Terra); blanks and a first word of any length are read the same way",
       [fails_of(b"ok " + b"1" * (PIECE + 9) + b"X AssertionError: incorrect\n")[1],
        fails_of(b"ok " + b"1" * (PIECE + 1) + b"x FAIL\n")[1],
        fails_of(b"ok " + b"1" * PIECE + "\u00e9 FAIL\n".encode())[1],
        fails_of(b"ok " + b"1" * (PIECE - 3) + b" a check named failing\n")[1],
-       fails_of(b"ok " + b"1" * (PIECE - 2) + b" failing\n")[1]],
-      [1, 1, 1, 0, 0])
-check("a word ending in Error at the start of a line longer than its start kept is taken only when the character after"
-      " it was read: one that goes on past the start, or whose next character the start's end cuts, is not (#5914 A1"
-      " and A4, at a line's start)",
+       fails_of(b"ok " + b"1" * (PIECE - 2) + b" failing\n")[1],
+       fails_of(b"ok " + b"1" * (PIECE + 9) + b" failing test\n")[1],
+       fails_of((b"ok " + b"1" * (PIECE + 9) + b" failing test\n") * 3 + b"FAIL real\n"),
+       fails_of(b"ok " + b"1" * (2 * PIECE))[1],
+       fails_of(b" " * (PIECE + 5) + b"ok 1 failing\n")[1], fails_of(b" " * (PIECE + 5) + b"Error: x\n")[1],
+       fails_of(b"x" * (PIECE + 5) + b"Error: y\n")[1], fails_of(b"x" * (PIECE - 3) + b"ErrorError z\n")[1]],
+      [1, 1, 1, 0, 0, 0, (["FAIL real"], 1), 0, 0, 1, 1, 1])
+check("a failure line is shown by its first 300 characters, of any width: characters of 2 and 4 bytes are shown whole,"
+      " and the character the end of the kept bytes cuts is never among them, shown as U+FFFD",
+      [fails_of(("FAIL " + "\u00e9" * 400 + "\n").encode())[0], fails_of(("FAIL " + "\U0001f600" * 400 + "\n").encode())[0],
+       fails_of(b"FAIL " + b"\xff" * 400 + b"\n")[0]],
+      [["FAIL " + "\u00e9" * 295], ["FAIL " + "\U0001f600" * 295], ["FAIL " + "\ufffd" * 295]])
+rng_start = random.Random(5914)
+START_TOKENS = ["ok", "ok ", " ", "  ", "\t", "\u3000", "not", "not ok ", "1", "12", "\u0661", "Error", "xError", "Err",
+                "or", "\u0301", "\u00e9", "x", "-", "  ok    ", ":", "\xff"]
+def start_sample():
+    """A line made of a few START_TOKENS, as bytes (\\xff stands for a byte that is not UTF-8), and its pieces."""
+    data = b"".join(b"\xff" if tok == "\xff" else tok.encode() for tok in rng_start.choices(START_TOKENS, k=rng_start.randint(0, 7)))
+    cuts = sorted(rng_start.sample(range(len(data) + 1), min(len(data) + 1, rng_start.randint(0, 4))))
+    return data, [data[a:b] for a, b in zip([0] + cuts, cuts + [len(data)])]
+def start_reads(data, pieces):
+    """What LineStart says of a line fed in pieces, and what FAIL_AT_START and PASS_LINE say of it whole."""
+    line = review.LineStart()
+    for piece in pieces:
+        line.feed(piece)
+    line.feed(b"", True)
+    text = data.decode("utf-8", "surrogateescape")
+    return (line.fails(), line.passes()), (bool(review.FAIL_AT_START.match(text)), bool(review.PASS_LINE.match(text)))
+check("LineStart says of a line what FAIL_AT_START and PASS_LINE say of the whole line, however the line comes in"
+      " pieces, a character cut between two of them included (#5914 N4 of GPT-6.1 Terra), on 4,000 lines drawn",
+      [(data, got, want) for data, pieces in (start_sample() for _ in range(4000))
+       for got, want in [start_reads(data, pieces)] if got != want][:3],
+      [])
+check("a word ending in Error at the start of a line is read with the character after it, wherever a piece's end cuts"
+      " the line: one that goes on after Error, or whose next character a piece's end cuts, is not one (#5914 A1 and"
+      " A4, at a line's start)",
       [fails_of(b"x" * (PIECE - 5) + b"ErrorFoo bar\n")[1], fails_of(b"x" * (PIECE - 6) + "Erroré bar\n".encode())[1],
        fails_of(b"x" * (PIECE - 6) + b"Error: bar\n")[1], fails_of(b"x" * (PIECE - 7) + "Error— bar\n".encode())[1],
        fails_of(b"x" * (PIECE - 1) + b"ErrorFoo\n")[1], fails_of(b"x" * (PIECE - 1) + b"Error\n")[1]],

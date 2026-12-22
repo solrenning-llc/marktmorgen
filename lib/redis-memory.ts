@@ -330,8 +330,9 @@ export class MemoryRedis {
       : name === "DEL" || name === "MGET" ? 2
       : ["HDEL", "SADD", "SREM", "ZREM", "LPUSH", "RPUSH", "HMGET", "ZMSCORE"].includes(name) ? 3 : 0;
     // INCR and DECR take exactly a key, INCRBY and DECRBY a key and an amount (review of #5900, held to Redis 7).
-    // HINCRBY takes exactly a key, a field and an amount (issue #5903, held to Redis 7).
-    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : name === "HINCRBY" ? 4 : 0;
+    // HINCRBY takes exactly a key, a field and an amount (issue #5903, held to Redis 7), and HSETNX a key, a field and a
+    // value (issue #5918, item 6: without one, it kept the field undefined).
+    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : name === "HINCRBY" || name === "HSETNX" ? 4 : 0;
     if (command.length < minimum || (name === "HSET" && command.length % 2 !== 0) || (exact > 0 && command.length !== exact)) {
       throw new Error(`ERR wrong number of arguments for '${name.toLowerCase()}' command`);
     }
@@ -5151,12 +5152,14 @@ export class MemoryRedis {
       }
       let reply: unknown;
       try {
-        if ((name === "HSET" || name === "HSETNX" || name === "HINCRBY") && t !== "hash" && t !== "none") throw new Error("WRONGTYPE");
-        if (name === "SADD" && t !== "set" && t !== "none") throw new Error("WRONGTYPE");
+        // The command itself refuses a key of another kind, after its arity and its values, as Redis does (issue #5918,
+        // item 6: a WRONGTYPE of the mirror's own came first, with a bare message).
         reply = this.run([name, key, ...rest]);
         if (name === "HSET") reply = (before as Map<string, number | null>).size === 0 ? 0 : [...(before as Map<string, number | null>).values()].filter((v) => v === null).length;
       } catch (error) {
-        replies.push(`\u0000order-write-error:${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        // Called from a script, Redis words an arity error its own way.
+        replies.push(`\u0000order-write-error:${message.startsWith("ERR wrong number of arguments for ") ? "ERR Wrong number of args calling Redis command from script" : message}`);
         continue;
       }
       replies.push(reply === undefined ? null : reply);

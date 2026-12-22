@@ -933,16 +933,18 @@ check("search: no match, a missing path, a path outside, an empty pattern and a 
        "error: path_glob must start with head/ or base/", "error: empty pattern", True])
 check("search never follows a link out of the copies", (T.search("root", "head/out"), "head/out" in T.search("root", "head/")),
       ("error: paths start with head/ or base/, inside this folder", False))
-with open(os.path.join(TROOT, "head/huge.txt"), "wb") as f:
-    for _ in range(50): f.write(b"\\" * (1 << 20))
-    f.write(b"\xff\n")
-HUGE = (100 << 20) + 4 + len(review.NOT_UTF8_LINE)
-if share(): check("a line of 50 MiB of backslashes that is not UTF-8 is read and searched within 256 MiB (#5554 A22, GPT-6.1 Terra N10)", limited(f"""
+# The 50 MiB file is written only in the share that makes the check, and removed there (GPT-6.1 Terra on #5897).
+if share():
+    with open(os.path.join(TROOT, "head/huge.txt"), "wb") as f:
+        for _ in range(50): f.write(b"\\" * (1 << 20))
+        f.write(b"\xff\n")
+    HUGE = (100 << 20) + 4 + len(review.NOT_UTF8_LINE)
+    check("a line of 50 MiB of backslashes that is not UTF-8 is read and searched within 256 MiB (#5554 A22, GPT-6.1 Terra N10)", limited(f"""
 T = review.Tools({TROOT!r})
 r, s = T.read_file("head/huge.txt", 1, 1, 100 << 20), T.search("^[\\\\\\\\]+.$", "head/huge.txt")
 print(repr((r, len(s) < review.MAX_TOOL_CHARS, s.startswith("head/huge.txt:1!:" + 2 * chr(92) * 10), s.endswith(review.NOT_UTF8_LINE + " [long line cut: read_file shows it whole]"))))
 """), repr((f"head/huge.txt line 1 of 1, characters {100 << 20}-{HUGE} of {HUGE}\n1!\t\\xff" + review.NOT_UTF8_LINE, True, True, True)))
-os.remove(os.path.join(TROOT, "head/huge.txt"))
+    os.remove(os.path.join(TROOT, "head/huge.txt"))
 for i in range(600): put(f"head/wide/f{i:03}.txt", "".join(f"hit {j} " + "w" * 300 + "\n" for j in range(60)))
 wide = T.search("hit", "head/wide/")
 check("many files: the result stays within one tool result, the first rows in order, and says what it left out (A21)",

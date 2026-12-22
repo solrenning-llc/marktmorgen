@@ -8641,6 +8641,23 @@ check("main writes the run's record and each comment, whole, as it is to be publ
        (cli_got.get("record", {}).get("pr"), cli_got.get("record", {}).get("verdict"), cli_got.get("record", {}).get("not_counted")),
        cli_out.isascii(), cli_out.endswith("}\n")),
       (0, ["comments", "record"], True, 2, (5800, "READY", []), True, True))
+kept_seams = review.isolated_runner, review.redis_server, review.own_copy
+review.isolated_runner, review.redis_server, review.own_copy = steps_here(), lambda: None, lambda *a: None
+try: tests_code = cli_main([cli_reply(calls=[CLI_TEST]), cli_reply(FULL_DONE)], ["--tests", json.dumps(CLI_TESTS)])
+finally: review.isolated_runner, review.redis_server, review.own_copy = kept_seams
+tests_got = run_of(cli_main.out) or {}
+check("with --tests, main runs a review whose reviewer runs tests, and writes each test's record and its comments",
+      (tests_code, [(x["path"], [s["code"] for s in x["steps"]]) for x in tests_got.get("record", {}).get("tests") or []],
+       offered([json.loads(b) for b in cli_main.got]), any("it ran" in c for c in tests_got.get("comments", [])[2:])),
+      (0, [("p.py", [0, 0])], [["read_file", "search", "list_dir", "run_test"]] * 2, True))
+def tests_refused(text):
+    """main with --tests text, a reply served so a request sent is seen: how it ends, the calls sent, what it says."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err): code = cli_main([cli_reply(FULL_DONE)], ["--tests", text])
+    return code, len(cli_main.got), cli_main.out, "--tests" in err.getvalue()
+check("a --tests that is not JSON, gives a name twice or a NaN, or is null, or lacks what the tests need, sends nothing",
+      [tests_refused(t) for t in ("most", '{"most": 1, "most": 2}', '{"most": NaN}', "null", '{"most": 1}', "[]")],
+      [("SystemExit", 0, "", True)] * 4 + [("RequestError", 0, "", False)] * 2)
 check("the run's JSON cut short anywhere before its closing brace is never JSON, so a cut output is never read as a run;"
       " only the line end can be missing from a whole one (#5762)",
       ([run_of(cli_out[:k]) for k in range(1, len(cli_out) - 1)] == [None] * (len(cli_out) - 2), run_of(cli_out[:-1]) == cli_got),

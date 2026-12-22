@@ -27,7 +27,7 @@ comments for the PR from them: the reviewer's text under the publisher's line, t
 error_result gives the result of a run an error ended, from what run_turns kept of it. need_plain, held_text,
 reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
 comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
-reply. review_full makes one complete review, only reading the code, from the commits to the record and the comments,
+reply. review_full makes one complete review, only reading the code or, with tests, running tests too, from the commits to the record and the comments,
 and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
 command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
 nothing. output_end and fail_lines give what the model gets of a test's output: its end, and the lines that report a
@@ -5945,8 +5945,9 @@ def isolation_works(runs):
 
 def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, by, work, *, state,
                 docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None, tests=None):
-    """One complete review by API, only reading the code (RA (c)) or, with tests, running tests too (RA (e)), from the commits to the comments for the PR, which
-    it gives and does not publish: the record of the run (run_record) and its comments (record_comments), in order.
+    """One complete review by API, only reading the code (RA (c)) or, with tests, running tests too (RA (e)), from the
+    commits to the comments for the PR, which it gives and does not publish: the record of the run (run_record) and its
+    comments (record_comments), in order.
     repo is the repository, pr the PR, head and base full IDs; model the model's name, provider the providers that may
     serve it (a dict: order, allow_fallbacks false and, optionally, data_collection, as call_most asks), effort and
     max_tokens each call's, budget and max_turns the run's caps; by names the publisher, as record_comments writes it,
@@ -6304,6 +6305,14 @@ def provider_json(text):
     return json.loads(text, object_pairs_hook=unique_names, parse_constant=not_json)
 
 
+def tests_json(text):
+    """--tests as JSON, read as --provider is; null, which review_full takes for a review with no tests, is refused, so
+    a review asked for with --tests is never paid for without them."""
+    tests = provider_json(text)
+    if tests is None: raise ValueError("--tests gives what the tests need")
+    return tests
+
+
 def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     """The command line: "full", one complete review by API (review_full), with the run's record and comments written
     to stdout as one JSON text (run_json), for whoever runs the command to keep where it wants; it writes no file and
@@ -6339,14 +6348,15 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     again, as an interruption or an error came once it began to be written, is said again on a line of its own that
     says only what is known, that a notice of it may have been written above, whole or in part, never what did not
     happen (#5765 N2, A4, N4 and N5 of GPT-6.1 Terra). The reviewer is named by the model and its price
-    listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the
+    listing (reviewer_name). --provider and --tests are read as JSON with each name once and no NaN
+    or Infinity; without --tests the review only reads the code, and with it the reviewer runs tests too (RA (e)). Returns 0 when the
     run counts as far as the run shows (its record's not_counted is empty), 1 when it does not; once the run is
     written, it raises again an interruption that ended the run, or one that came as the copy was removed, or else, when
     the copy is still left, the error of its removal by review_full (#5734 A2)."""
     import argparse
     parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
     sub = parser.add_subparsers(dest="command", required=True)
-    full = sub.add_parser("full", help="one complete review, only reading the code, from the commits to the comments,"
+    full = sub.add_parser("full", help="one complete review, from the commits to the comments,"
                                        " written to stdout as one JSON text")
     for name, kind, what in (("--repo", str, "the repository"), ("--pr", int, "the PR's number"),
                              ("--head", str, "the head, a full ID"), ("--base", str, "the base, a full ID"),
@@ -6357,6 +6367,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                              ("--max-turns", int, "the run's turn cap"),
                              ("--by", str, "who publishes"), ("--work", str, "an existing folder for the copies")):
         full.add_argument(name, type=kind, required=True, help=what)
+    full.add_argument("--tests", type=tests_json, help="what the tests need, as JSON: most, uid, gid, packages and"
+                      " browsers (need_tests); without it, the review only reads the code")
     args = parser.parse_args(argv)
     # began: the run's JSON, once it began to be written, so it is never written twice to stdout; whole: stdout took
     # it whole
@@ -6499,7 +6511,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         try:
             record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model,
                                                         args.provider, args.effort, args.max_tokens, args.budget,
-                                                        args.max_turns, args.by, args.work, api_url=api_url,
+                                                        args.max_turns, args.by, args.work, tests=args.tests, api_url=api_url,
                                                         listing_url=listing_url, proxies=proxies, state=state)
             write(record, comments)
             finish()

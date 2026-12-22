@@ -11852,6 +11852,21 @@ def cut_puts():
         left.append(opened() - before); made = made or os.path.exists(target)
     return "the tracer was told of no instruction"
 check("put_file leaves no file open wherever an interruption cuts it (#5936 LEVE of GPT-6.1 Terra)", cut_puts(), (0, True))
+def made_open():
+    """Under a umask of 0, the modes that let another user write to what the copies hold, each read as it is given its
+    own mode; and how many were read, in make_trees and in a test's copy with its files."""
+    real, seen, old_umask = (os.chmod, os.fchmod), [], os.umask(0)
+    def spy(call):
+        def spied(at, mode): seen.append((stat.S_IMODE(os.stat(at).st_mode), at)); call(at, mode)
+        return spied
+    os.chmod, os.fchmod = map(spy, real)
+    try:
+        review.make_trees(TC, TC_HEAD, TC_BASE, os.path.join(TMP, "tc-trees/above/copies")); trees = len(seen)
+        review.put_files(TC, test_copy("open"), TC_HEAD, [w("a/new/folder.txt")], ["tests/b.test.ts"])
+    finally: os.umask(old_umask); os.chmod, os.fchmod = real
+    return [oct(mode) for mode, _ in seen if mode & 0o022], trees > 8, len(seen) - trees > 8
+check("nothing of a copy is ever another user's to write, even while it is made and under a umask of 0"
+      " (#5936 N11 of GPT-6.1 Terra)", made_open(), ([], True, True))
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)
 print(f"{heavy[1]} of the {heavy[0]} checks marked share() made in this run; their numbers add up to {heavy[2]}.")

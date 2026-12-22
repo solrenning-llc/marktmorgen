@@ -35,7 +35,7 @@ failure (RA (e)); make_test_copy and put_files make the copy a test runs in, fro
 the model writes and copies from the other copy and a record of each (RA (e)). README.md lists what these parts
 guarantee and what they do not.
 """
-import bisect, codecs, decimal, fractions, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
+import bisect, codecs, decimal, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import unicodedata
 import urllib.error, urllib.request
 
@@ -339,8 +339,8 @@ def make_trees(repo, head, base, root):
                 # A file (or a link that leads to no folder) in the way is refused before anything is made (#5560 A10).
                 if os.path.lexists(up): raise SystemExit(f"{up!r}, in the name of the copies' folder, is not a folder")
                 missing.append(up); up = os.path.dirname(up)
-            for folder in reversed(missing): os.mkdir(folder); os.chmod(folder, 0o755)
-            os.mkdir(dest)
+            for folder in reversed(missing): os.mkdir(folder, 0o755); os.chmod(folder, 0o755)
+            os.mkdir(dest, 0o755)
             made.append(dest)
             os.chmod(dest, 0o755)   # a umask never leaves a copy unreadable (#5560 A2)
             copy_tree(repo, commit, items, dest)
@@ -476,6 +476,12 @@ def remove_left(state):
     release_copy(state)
 
 
+# How a file of a copy is made, for open: its owner's alone until it gets its mode, and every folder of a copy is made
+# with no other mode than its own, so no umask lets another user of the machine write to one while it is being made
+# (#5936 N11 of GPT-6.1 Terra). It is C code, so an interruption never comes between the file made and open holding it.
+OWNERS = functools.partial(os.open, mode=0o600)
+
+
 def make_folders(dest, path, made):
     """The folders of path under dest, made one level at a time (never by recursion, so a tree as deep as a path of 4,096
     bytes allows is copied), each readable by everyone whatever the umask; made holds the folders already there. A file
@@ -487,7 +493,7 @@ def make_folders(dest, path, made):
         folder = folder.rpartition("/")[0]
     for folder in reversed(missing):
         full = os.path.join(dest, folder)
-        os.mkdir(full)
+        os.mkdir(full, 0o755)
         os.chmod(full, 0o755)
         made.add(folder)
 
@@ -517,7 +523,7 @@ def copy_tree(repo, commit, items, dest):
                     if not link or b"\0" in link: raise SystemExit(f"a link's target empty or holding a NUL byte in {commit}: {path!r}")
                     os.symlink(link, target)
                 else:
-                    with open(target, "wb") as f: copy_blob(cat, oid, size, path, commit, f)
+                    with open(target, "wb", opener=OWNERS) as f: copy_blob(cat, oid, size, path, commit, f)
                     os.chmod(target, 0o755 if mode == "100755" else 0o644)
             failure = None
         except BaseException as e:
@@ -5185,7 +5191,7 @@ def make_test_copy(repo, commit, dest):
     refuse_partial_clone(repo)
     _, (commit,) = commit_ids(repo, commit)
     items = checked_tree(repo, commit)
-    os.mkdir(dest)   # refuses a name already taken, a link too
+    os.mkdir(dest, 0o755)   # refuses a name already taken, a link too
     os.chmod(dest, 0o755)   # a umask never leaves the copy unreadable
     copy_tree(repo, commit, items, dest)
 
@@ -5203,7 +5209,7 @@ def put_file(dest, path, data, mode):
     for i, part in enumerate(parts[:-1]):
         at = os.path.join(at, part)
         try: kind = os.lstat(at).st_mode
-        except FileNotFoundError: os.mkdir(at); os.chmod(at, 0o755); continue
+        except FileNotFoundError: os.mkdir(at, 0o755); os.chmod(at, 0o755); continue
         if not stat.S_ISDIR(kind):
             # the part is named from the path's own parts, whatever dest ends with (#5928 A3 of Gemini 4 Neon)
             raise ValueError(f"{path} cannot be written: {'/'.join(parts[:i + 1])} is not a folder in the copy")
@@ -5215,7 +5221,7 @@ def put_file(dest, path, data, mode):
     # Nothing runs in the copy while it is made (put_files is called before any command), so what lstat saw stays.
     # Opened as a file object at once, never as a number: an interruption before the with block has it still closes it
     # (#5936 LEVE of GPT-6.1 Terra).
-    with open(target, "wb") as f:
+    with open(target, "wb", opener=OWNERS) as f:
         os.fchmod(f.fileno(), mode)
         f.write(data)
     return kind is not None

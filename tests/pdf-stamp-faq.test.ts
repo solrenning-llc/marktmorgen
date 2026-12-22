@@ -93,14 +93,20 @@ for (const [name, found] of changed) is(`${name}: found once, with the ${size} l
 is("the menu entry says which PDFs are stamped", JSON.stringify(findPage("platform", "pdf-stamping")).includes(`The buyer's email on their PDF, up to ${size}.`), true);
 // Issue #5848: the page's introduction promised each page of the PDF, with no limit.
 const intro = String(findPage("platform", "pdf-stamping")?.intro ?? "");
-is("the PDF stamping page's introduction: a paid PDF, the limit and the password case", [intro.includes(`a paid PDF up to ${size}`), /password/i.test(intro), /each page of the PDF a buyer downloads/.test(intro)], [true, true, false]);
+is("the PDF stamping page's introduction: the limit and the password case", [intro.includes(`a PDF up to ${size}`), /password/i.test(intro), /each page of the PDF a buyer downloads/.test(intro)], [true, true, false]);
 // Issue #5850: the designers' page said stamping works on PDFs only; EPUBs are stamped too (lib/epub-stamp.ts).
 const designers = (CREATOR_PAGES.find((p) => p.slug === "designers")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined;
 const stampLimit = designers?.items.filter((t) => /^Stamping works on/.test(t)) ?? [];
 is("the designers' page names PDFs and EPUBs as what is stamped", [stampLimit.length, stampLimit.every((t) => t.includes("PDFs and EPUBs"))], [1, true]);
 // Issue #5864: a small PDF that cannot be read goes out unstamped, so the introduction and the first answer say so.
 const firstAnswer = answer(now, "What is PDF stamping here?");
-is("the introduction and the first answer leave out a damaged PDF", [intro.includes("not locked with a password or damaged"), firstAnswer.includes("not locked with a password or damaged")], [true, true]);
+// Issue #5887: they said a paid PDF, or after paying, but a $0 order, someone given the product through the API and an
+// imported buyer get the line too (tests/privacy-stamping.test.ts); and "not locked with a password or damaged" read as
+// if no damaged PDF gets it, while one damaged only in part may (#5862 A2). Pinned word for word (lesson of #5881).
+is("the introduction, word for word (issue #5887)", intro, `Switch it on for an ebook or a workbook, and each page of a PDF up to ${size} that a buyer downloads carries their email, the date and their order along the bottom. One locked with a password goes out as uploaded, and so can a damaged one.`);
+is("the first answer, word for word (issue #5887)", firstAnswer, `When it is on, each page of a PDF up to ${size} that a buyer downloads carries one small line along the bottom with their email, the date of the order and the order, for personal use, so a copy that turns up somewhere else says whose it was. One locked with a password goes out as uploaded, and so can a damaged one.`);
+const stampingTexts = [read("lib/feature-pages.ts"), read("lib/pdf-stamp-faq.ts"), read("app/mission/page.tsx")].join(" ");
+is("no stamping text says a paid PDF, or a buyer who downloads after paying (issue #5887)", [/paid PDF/.test(stampingTexts), /downloads after paying/.test(stampingTexts)], [false, false]);
 // Issue #5865: the box shows for an EPUB too (components/pdf-stamp-toggle.tsx), and an EPUB is stamped (lib/epub-stamp.ts).
 const pdfOnly = /(has|on|over) a PDF(?! or an EPUB)\b|works only on a PDF(?! or an EPUB)/;
 is("no answer says the box or the stamp is for a PDF only", [...now, ...later].filter((x) => pdfOnly.test(x.a)).map((x) => x.q), []);
@@ -111,5 +117,5 @@ const limits = ((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) =>
 is("the stamping page's limit on size and on files the line cannot go into, word for word", limits.filter((t) => /damag|password|bigger/i.test(t)), ["PDFs and EPUBs up to 50 MB. A bigger one, or one locked with a password, is handed over as you uploaded it, and a damaged one can be too."]);
 is("the limit's 50 MB is the stamp's own limit, exactly (review of #5898, A1)", [MAX_STAMP_BYTES, readableSize(MAX_STAMP_BYTES)], [50 * 1024 * 1024, "50.0 MB"]);
 const mission = flat(read("app/mission/page.tsx"));
-is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}; a bigger or password-locked one goes out as uploaded")], [false, true]);
+is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();

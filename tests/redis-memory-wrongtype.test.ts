@@ -164,6 +164,15 @@ test("stand-in: a HyperLogLog is a string to Redis: TYPE, GET, INCR, PFADD on a 
   assert.equal(store.run(["PFADD", "e"]), 0);
   assert.equal(store.run(["PFCOUNT", "missing"]), 0);
   assert.equal(store.run(["EXISTS", "missing"]), 0);
+  // An empty HyperLogLog and one holding only "" read differently, so a write that compares the value it read sees the
+  // change (review of #5916, N5: before, both read the same, and such a write went through).
+  const empty = store.run(["GET", "e"]);
+  assert.equal(store.run(["PFADD", "e", ""]), 1);
+  assert.equal(store.run(["PFCOUNT", "e"]), 1);
+  assert.notEqual(store.run(["GET", "e"]), empty);
+  store.run(["PFADD", "two", "a\nb"]);
+  store.run(["PFADD", "pair", "a", "b"]);
+  assert.notEqual(store.run(["GET", "two"]), store.run(["GET", "pair"]));
 });
 
 test("stand-in: DUMP and RESTORE keep a HyperLogLog one, so the copy is refused where the original is (review of #5916, A1)", () => {
@@ -299,6 +308,10 @@ test("Redis 7 refuses every case the same way, keeps the key, and runs the whole
     assert.equal(await exchange([["PFADD", "e"]]), ":0\r\n");
     assert.equal(await exchange([["PFCOUNT", "missing"]]), ":0\r\n");
     assert.equal(await exchange([["EXISTS", "missing"]]), ":0\r\n");
+    const emptyRead = await exchange([["GET", "e"]]);
+    assert.equal(await exchange([["PFADD", "e", ""]]), ":1\r\n");
+    assert.equal(await exchange([["PFCOUNT", "e"]]), ":1\r\n");
+    assert.notEqual(await exchange([["GET", "e"]]), emptyRead);
     // A restored copy of a HyperLogLog is still one: refused as a ZUNIONSTORE source and by SMEMBERS.
     await exchange([["DEL", "copy", "x"]]);
     // DUMP's bytes are binary, so the copy is made inside Redis, by a script, rather than read back as text here.

@@ -111,9 +111,13 @@ function redisInteger(text: string | undefined): bigint | null {
  */
 class HyperLogLog {
   constructor(readonly seen: Set<string> = new Set<string>()) {}
-  /** What GET, STRLEN and the other string reads see: "HYLL" and a digest, never the members, which Redis's bytes do not hold either. */
+  /**
+   * What GET, STRLEN and the other string reads see: "HYLL" and a digest, never the members, which Redis's bytes do not
+   * hold either. The members are written one by one in JSON before the digest, so no two different HyperLogLogs read
+   * the same: an empty one and one holding only "" differ, as on Redis (review of #5916, N5).
+   */
   text(): string {
-    return "HYLL" + createHash("sha1").update([...this.seen].sort().join("\n")).digest("hex");
+    return "HYLL" + createHash("sha1").update(JSON.stringify([...this.seen].sort())).digest("hex");
   }
 }
 

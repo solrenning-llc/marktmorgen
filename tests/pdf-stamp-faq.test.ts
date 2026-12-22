@@ -8,6 +8,10 @@
  * Questions block, no question asked twice.
  */
 import { readFileSync } from "node:fs";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
+import type { Product } from "@/lib/store";
+import { PdfStampToggle } from "@/components/pdf-stamp-toggle";
 import { STAMP_WORDS, stampBeginnerQuestions } from "@/lib/pdf-stamp-faq";
 import { tryBeforePaying, uploadsWait } from "@/lib/beginner-faq";
 import { MAX_STAMP_BYTES, readableSize } from "@/lib/product-file";
@@ -29,6 +33,15 @@ is("the stamp line holds the email, the order's date, the order and personal use
 is("the box covers PDFs on price options too", box.includes("const files = [product.file, ...product.options.map((o) => o.file)]"), true);
 is("no upload before a paid plan, setup or trial", [AUTOMATIC_UPLOAD_CAPS.setup.opens, AUTOMATIC_UPLOAD_CAPS.trial.opens], [0, 0]);
 const page = JSON.stringify(findPage("platform", "pdf-stamping"));
+// The box as the studio draws it, for a product with a PDF and for one with only an EPUB (review of #5876, N4): the
+// words the answer cites are the rendered label, not only a constant beside it.
+const fileOf = (name: string, contentType: string) => ({ pathname: `stores/f/p/${name}`, name, bytes: 10, contentType, addedAt: "2026-11-11T00:00:00Z" });
+const labelOf = (file: ReturnType<typeof fileOf>) => {
+  const html = renderToStaticMarkup(createElement(PdfStampToggle, { product: { id: "p1", file, options: [], stamp: false } as unknown as Product }));
+  return (html.match(/<label[^>]*>([\s\S]*?)<\/label>/)?.[1] ?? "").replace(/<[^>]+>/g, "").replace(/&#x27;|&apos;/g, "'").replace(/\s+/g, " ").trim();
+};
+const pdfLabel = labelOf(fileOf("book.pdf", "application/pdf"));
+const epubLabel = labelOf(fileOf("book.epub", "application/epub+zip"));
 is("the page's note: it discourages sharing, it does not stop it", page.includes("It does not stop anyone from sharing the file, and someone determined can remove the line."), true);
 
 part("The answers");
@@ -42,6 +55,7 @@ const notYet = "Not before a plan is paid: stamping works only on a PDF or an EP
 is("try before paying: no while a PDF cannot be uploaded before a plan is paid, else the shared answer said of a product with stamping said apart", [answer(now, "Can I try PDF stamping before paying?"), answer(later, "Can I try PDF stamping before paying?")], waits ? [`${notYet} Paid plans are not on sale yet.`, notYet] : [tryBeforePaying("A product", "a product", false) + apart, tryBeforePaying("A product", "a product", true, TRIAL_DAYS) + apart]);
 is("sharing: said plainly that it does not stop it, in the page's own note", [answer(now, "Does stamping stop people sharing?").startsWith("No."), page.includes(answer(now, "Does stamping stop people sharing?").slice(answer(now, "Does stamping stop people sharing?").indexOf("It does not stop")))], [true, true]);
 is("no answer promises stamping before a PDF can be uploaded", [waits ? answer(now, "Can I try PDF stamping before paying?").startsWith("Not before") : answer(now, "Can I try PDF stamping before paying?").includes(uploadsWait("setup")), /stamp(ing)? (can|will) be (set up|switched on|tried)/i.test([...now, ...later].map((x) => x.a).join(" "))], [true, false]);
+is("the answer cites the label the box shows for a product with a PDF, and the one it shows for a product with only an EPUB", [pdfLabel.length > 0, epubLabel.length > 0, pdfLabel !== epubLabel, answer(now, "How do I switch on PDF stamping?").includes(`“${pdfLabel}”`), answer(now, "How do I switch on PDF stamping?").includes(`“${epubLabel}” on a product with only an EPUB`)], [true, true, true, true, true]);
 is("one space between sentences, never two", /\s{2}/.test([...now, ...later].map((x) => x.a).join(" ")), false);
 const all = [...now, ...later].map((x) => x.a).join(" ");
 is("no number of copies or sales, no percent, no result promised", /\b\d+\s+(copies|sales|buyers|creators)|\d+%|guarantee|proven|results?\b/i.test(all), false);

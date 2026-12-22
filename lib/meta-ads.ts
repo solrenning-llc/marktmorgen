@@ -618,11 +618,13 @@ export async function chooseAccount(statsId: string, id: unknown): Promise<boole
   if (!read) return false;
   const { c, seen } = read;
   if (!c.accounts.some((a) => a.id === id)) return false;
-  if (c.account === id) return true;
   // Only onto the connection read: one forgotten in between is not written back with the account chosen. A reply in
   // another shape throws (writeIfConnected), never "chosen" unseen.
-  if (!(await writeIfConnected(statsId, seen, connKey(statsId), JSON.stringify({ ...c, account: id }), 0, [readKey(statsId), linesKey(statsId)]))) return false;
-  // Due now: the daily pass's mark no longer holds (readMetaDue). Its reply confirmed too (CX-123 rule 24).
+  if (c.account !== id && !(await writeIfConnected(statsId, seen, connKey(statsId), JSON.stringify({ ...c, account: id }), 0, [readKey(statsId), linesKey(statsId)]))) return false;
+  // Due now: the daily pass's mark no longer holds (readMetaDue). Its reply confirmed too (CX-123 rule 24). Moved on
+  // also when the account is already the one chosen: a call before this one may have written it and failed before the
+  // generation moved, and its retry lands here (#5874); that costs the daily pass one walk over the stores, as choosing
+  // another account does.
   const bumped = repliesFor(await redisPipeline([["INCR", GEN_KEY]]), 1);
   if (!bumped || countOf(bumped[0]) === null) throw new UnknownReplyError("a Meta ad account chosen");
   return true;

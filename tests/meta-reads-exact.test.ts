@@ -208,6 +208,21 @@ test('chooseAccount: a choice written but not answered in its shape is never "ch
   assert.ok(seen.error instanceof UnknownReplyError, `it throws instead of answering ${JSON.stringify(seen.value)}`);
 });
 
+test("chooseAccount: a choice written whose generation did not move is moved on by its retry (#5874)", async () => {
+  const { statsId } = await fresh();
+  const gen = async () => Number((await real([["GET", "nl:metaads:gen"]]))[0] ?? 0);
+  const before = await gen();
+  // The account is written, and the INCR that follows is lost: no reply, nothing moved.
+  answerNth((commands) => commands.length === 1 && commands[0][0] === "INCR" && commands[0][1] === "nl:metaads:gen", 1, []);
+  const first = await settle(() => chooseAccount(statsId, "act_444"));
+  assert.ok(first.error instanceof UnknownReplyError, `it throws instead of answering ${JSON.stringify(first.value)}`);
+  assert.equal((await conn(statsId)).account, "act_444");
+  assert.equal(await gen(), before);
+  // The retry finds that account already chosen and still moves the generation on, so the daily pass's mark no longer holds.
+  assert.equal(await chooseAccount(statsId, "act_444"), true);
+  assert.equal(await gen(), before + 1);
+});
+
 test("the Meta route answers 503 when the connection cannot be read, never 400 \"account\"", async () => {
   const { statsId } = await fresh();
   const cookie = `${SESSION_COOKIE}=${await openSession(OWNER)}`;

@@ -1406,27 +1406,27 @@ export default function PrivacyPage() {
           deleted when the creator disconnects the server.
         </p>
         <p id="stamping">
-          <strong className="text-black">Stamped PDFs and EPUBs.</strong> When a
-          creator switches on stamping for a product, a PDF or EPUB the
-          creator uploaded at up to {readableSize(MAX_STAMP_BYTES)} that a
-          buyer downloads from an order, including an order a discount made
-          free, can carry the buyer&apos;s email address, the date and the end
-          of the order number: along the bottom of each page of a PDF, and
-          hidden inside an EPUB&apos;s files, where reading apps do not show it
-          but a copy keeps it. A file uploaded larger than that never carries
-          it, nor
-          does a file handed over with no order, as a product the creator
-          gives away is. A download from an order can carry it even if the
-          product is free now. Our code may also hand a file over as uploaded,
-          with no line, when it cannot add the line without breaking the file,
-          for example a PDF locked with a password, an EPUB with a digital
-          signature or a damaged file; a file with only some parts protected
-          or damaged may still carry the line. The stamped copy is made by our
-          own code, is
-          kept privately beside the creator&apos;s file so a later download
-          gets the same copy, and is deleted with that file; a note of which
-          copy belongs to which sale is kept for about 400 days. Anyone the
-          buyer passes the file to can read that line.
+          <strong className="text-black">Stamped PDFs and EPUBs.</strong> A
+          creator can switch on stamping for a product. Then, when someone
+          downloads a PDF or EPUB of that product as a buyer, we may add a
+          short line to it. The line has their email address, the date and the
+          end of the order number. This can happen even if they paid nothing,
+          or if the creator gave them the product or brought them over from
+          another platform. In a PDF, the line is at the bottom of each page.
+          In an EPUB, it is hidden inside the book&apos;s files. Reading apps do
+          not show it, but a copy keeps it. We only add the line to a file the
+          creator uploaded at up to {readableSize(MAX_STAMP_BYTES)}. We never
+          add it to a larger file. We also never add it to a file someone gets
+          from a store&apos;s free download page. We may leave a file as it was
+          uploaded if the line would break it. This can happen with a PDF
+          locked with a password, an EPUB with a digital signature, or a
+          damaged file. A file with only some parts locked or damaged may still
+          get the line. When we leave a file as it was uploaded, you get
+          exactly the file the creator uploaded. We make the stamped copy with
+          our own code. We keep it privately beside the creator&apos;s file, so
+          a later download gets the same copy, and we delete it with that
+          file. We keep a note of which copy belongs to which sale for about
+          400 days. Anyone the buyer passes the file to can read the line.
         </p>
         <p id="teams">
           <strong className="text-black">A store&apos;s team.</strong> A

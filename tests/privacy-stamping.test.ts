@@ -1,17 +1,22 @@
 /**
- * The privacy policy's paragraph on stamping (issue #5849) says which
- * downloads can carry the buyer's email, and never says a file is unstamped
- * when the code can stamp it. It said every page of the PDF a buyer downloads
- * carries it. Only two cases never carry it: a file the creator uploaded
- * larger than the stamp limit (the limit is on the uploaded file, so the
- * stamped copy may be a little larger), and a file handed over with no order,
- * as the free download route does (lib/pdf-stamp.ts stampedDelivery,
- * app/api/store/free/download/route.ts); a download from an earlier order of
- * a product now free can carry it (review of #5862, N3, N6 and N7).
- * Review of #5862 (GPT-6.1 Terra): an order a 100% discount made free goes
- * through the paid download and is stamped (A1), and an EPUB with only a
- * picture under DRM, or with a damaged picture, is stamped too (A2); both are
- * shown below on the real code, so the policy cannot promise them unstamped.
+ * The privacy policy's paragraph on stamping (issue #5849) says, in short
+ * sentences, only what the code does, and never that a file has no line when
+ * the code can put one in it. It said every page of the PDF a buyer downloads
+ * carries the buyer's email.
+ *
+ * What it says now, each proved below on the real code:
+ *   - a buyer's download may get the line, also when they paid nothing (a $0
+ *     order), when the creator gave them the product through the API, and when
+ *     the creator imported them from another platform (review of #5871, Gemini
+ *     4 Neon), and also from an earlier order of a product now free (#5862 N3);
+ *   - we only add it to a file uploaded at up to the stamp limit (the limit is
+ *     on the uploaded file, #5862 N7), and never to a file from a store's free
+ *     download page (app/api/store/free/download/route.ts stamps nothing);
+ *   - we "never add" it there: we do not say the file has no line, since a
+ *     creator can upload a file that already holds one (review of #5871, GPT-6.1
+ *     Terra), and a file left as uploaded is exactly what the creator uploaded;
+ *   - a file only partly locked or damaged may still get it (#5862 A2);
+ *   - the paragraph reads at grade 9 or below (AX274, 3.1.5; lib/reading-level.ts).
  */
 import { readFileSync } from "node:fs";
 import { crc32, inflateRawSync } from "node:zlib";
@@ -19,7 +24,14 @@ import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStre
 import { NextRequest } from "next/server";
 import { GET } from "@/app/api/store/download/route";
 import { readOrder } from "@/lib/store-checkout";
-import { addProduct, claimHandle, editProduct, ensureStatsId, setProductFile, setProductStamp, setStripeAccount, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, editProduct, ensureListId, ensureStatsId, setPastBuyers, setProductFile, setProductStamp, setStripeAccount, setSubscription, storeFolder, storeForEmail, storeRef } from "@/lib/store";
+import { giveAccess } from "@/lib/api-write";
+import { ordersLinkWithToken } from "@/lib/buyer-orders";
+import { grantImported, importedReference } from "@/lib/imported-purchases";
+import { plainText, readingLevel } from "@/lib/reading-level";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
+import PrivacyPage from "@/app/privacy/page";
 import { MAX_STAMP_BYTES } from "@/lib/product-file";
 import { stampedDelivery } from "@/lib/pdf-stamp";
 import { MAX_EPUB_BYTES, stampEpub } from "@/lib/epub-stamp";
@@ -110,15 +122,21 @@ function epubPart(bytes: Uint8Array, name: string): string {
 }
 
 async function main(): Promise<void> {
-  part("The privacy policy says which downloads can carry the stamp");
+  part("The privacy policy says, in short sentences, only what the code does");
   is("the paragraph is there once", [start >= 0, page.indexOf('<p id="stamping">', start + 1)], [true, -1]);
-  is("the limit comes from the stamp's own constant, imported, and is on the file the creator uploaded", [paragraph.includes("a PDF or EPUB the creator uploaded at up to {readableSize(MAX_STAMP_BYTES)}"), /import \{[^}]*\bMAX_STAMP_BYTES\b[^}]*\breadableSize\b[^}]*\} from "@\/lib\/product-file";/.test(page)], [true, true]);
+  is("a buyer's download may get the line, with their address, the date and the end of the order number", [paragraph.includes("when someone downloads a PDF or EPUB of that product as a buyer, we may add a short line to it."), paragraph.includes("The line has their email address, the date and the end of the order number.")], [true, true]);
+  is("the limit comes from the stamp's own constant, imported, and is on the file the creator uploaded", [paragraph.includes("We only add the line to a file the creator uploaded at up to {readableSize(MAX_STAMP_BYTES)}."), /import \{[^}]*\bMAX_STAMP_BYTES\b[^}]*\breadableSize\b[^}]*\} from "@\/lib\/product-file";/.test(page)], [true, true]);
   is("one limit for both: an EPUB is stamped up to the same size as a PDF", MAX_EPUB_BYTES === MAX_STAMP_BYTES, true);
-  is("what never carries it: a file uploaded larger than the limit and a file handed over with no order (the free route stamps nothing)", [paragraph.includes("A file uploaded larger than that never carries it, nor does a file handed over with no order, as a product the creator gives away is."), /stampedDelivery|stampedCopy|wantsStamp|pdf-stamp|epub-stamp/.test(readFileSync("app/api/store/free/download/route.ts", "utf8"))], [true, false]);
+  is("where we never add it: a larger file and a store's free download page, which stamps nothing", [paragraph.includes("We never add it to a larger file."), paragraph.includes("We also never add it to a file someone gets from a store's free download page."), /stampedDelivery|stampedCopy|wantsStamp|pdf-stamp|epub-stamp/.test(readFileSync("app/api/store/free/download/route.ts", "utf8"))], [true, true, false]);
+  is("it never says a file has no line (a creator can upload one that already holds one); a file left as uploaded is the creator's own", [/never (carries|carry) it|with no line/.test(paragraph), paragraph.includes("When we leave a file as it was uploaded, you get exactly the file the creator uploaded.")], [false, true]);
   is("it no longer promises every page of every PDF", /every page of the PDF a buyer downloads/.test(paragraph), false);
+  const html = renderToStaticMarkup(createElement(PrivacyPage));
+  const shown = html.slice(html.indexOf('<p id="stamping">'), html.indexOf("</p>", html.indexOf('<p id="stamping">')) + 4);
+  const level = readingLevel(plainText(shown));
+  is("the paragraph, as the page shows it, reads at grade 9 or below (AX274, 3.1.5)", [shown.includes("50.0 MB"), level.grade <= 9], [true, true]);
 
-  part("An order a discount made free can carry it (review of #5862, A1)");
-  is("the policy names that order, and never says every free download goes out as uploaded", [paragraph.includes("including an order a discount made free, can carry"), /every free download/i.test(paragraph)], [true, false]);
+  part("A buyer who paid nothing may get it: a $0 order (review of #5862, A1)");
+  is("the policy says so", paragraph.includes("This can happen even if they paid nothing, or if the creator gave them the product or brought them over from another platform."), true);
   process.env.STRIPE_SECRET_KEY = "sk_test_standin";
   const owner = "privacy-stamp@example.test";
   const handle = "privacystamp";
@@ -156,18 +174,16 @@ async function main(): Promise<void> {
   const over = await stampedDelivery({ pathname, name: "book.pdf", bytes: MAX_STAMP_BYTES + 1, contentType: "application/pdf", addedAt: "2026-11-11T00:00:00Z" }, sale, shop, meter);
   const at = await stampedDelivery({ pathname, name: "book.pdf", bytes: bytes.length, contentType: "application/pdf", addedAt: "2026-11-11T00:00:00Z" }, sale, shop, meter);
   is("a file uploaded one byte over the limit is handed over as uploaded; one under it is stamped", [over.kind, at.kind === "kept" || at.kind === "fly"], ["original", true]);
-  const none = await stampedDelivery({ pathname, name: "book.pdf", bytes: bytes.length, contentType: "application/pdf", addedAt: "2026-11-11T00:00:00Z" }, { reference: "", email: "", paidAt: Date.now() }, shop, meter);
-  is("a file handed over with no order is never stamped", none.kind, "original");
 
-  part("A download from an order can carry it even if the product is free now (review of #5862, N3)");
-  is("the policy says so, and never promises that a product given away free is never stamped", [paragraph.includes("A download from an order can carry it even if the product is free now."), /download of a product the creator gives away free, never/.test(paragraph)], [true, false]);
+  part("An earlier order of a product now free may still get it (review of #5862, N3)");
+  is("the policy never promises that a product given away free has no line", /gives away[^.]*never|free[^.]*never (carries|carry)/.test(paragraph), false);
   const free = await editProduct(owner, made.product.id, "Book", "", "0", null);
   is("the creator gives the product away now", free.ok && free.product.priceCents === 0, true);
   const again = await GET(new NextRequest(`https://marktmorgen.com/api/store/download?handle=${handle}&session_id=${sid}`, { headers: { host: "marktmorgen.com", "x-forwarded-for": "203.0.113.8" } }));
   is("the earlier order's download still carries the buyer's line", [again.status, pdfText(await PDFDocument.load(new Uint8Array(await again.arrayBuffer()))).includes("Sold to buyer@example.test")], [200, true]);
 
-  part("A file only partly protected or damaged can carry it (review of #5862, A2)");
-  is("the policy says the code may hand such files over as uploaded, never that they always are", [paragraph.includes("Our code may also hand a file over as uploaded"), paragraph.includes("may still carry the line"), /(DRM|damaged file)[^.]*\bare handed over as uploaded/.test(paragraph)], [true, true, false]);
+  part("A file only partly locked or damaged may still get it (review of #5862, A2)");
+  is("the policy says we may leave such files as uploaded, never that we always do", [paragraph.includes("We may leave a file as it was uploaded if the line would break it."), paragraph.includes("A file with only some parts locked or damaged may still get the line."), /(DRM|signature|damaged file)[^.]*\b(are|is) (handed over|left) as uploaded/.test(paragraph)], [true, true, false]);
   const book: [string, string][] = [
     ["mimetype", "application/epub+zip"],
     ["META-INF/container.xml", '<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>'],
@@ -181,6 +197,23 @@ async function main(): Promise<void> {
   damaged[damaged.indexOf(Buffer.from("synthetic-image"))] ^= 1;
   const broken = stampEpub(damaged, line);
   is("an EPUB with only its picture under DRM, and one with a damaged picture, both carry the buyer's line", [drm.ok && epubPart(drm.bytes, "OEBPS/book.opf").includes(line), broken.ok && epubPart(broken.bytes, "OEBPS/book.opf").includes(line), drm.ok && epubPart(drm.bytes, "OEBPS/ch.xhtml").includes(line)], [true, true, true]);
+
+  part("Someone the creator gave the product to, or imported, may get it (review of #5871, Gemini 4 Neon)");
+  await ensureListId(owner);
+  let store = (await storeForEmail(owner))!;
+  const given = await giveAccess(store, "key_test1", { email: "api-given@example.test", product: made.product.id, notify: false });
+  is("the creator gives the product through the API, with no order", given.ok, true);
+  await grantImported(store.statsId!, "imp_job_1", [{ email: "imported@example.test", productId: made.product.id, items: null }], Math.floor(Date.now() / 1000), store.sid);
+  await setPastBuyers(storeRef(store));
+  store = (await storeForEmail(owner))!;
+  const read = async (email: string, token: string, ip: string) => {
+    await ordersLinkWithToken(store, email, "https://marktmorgen.com", token);
+    const ref = importedReference(store.statsId!, email, made.product.id);
+    const got = await GET(new NextRequest(`https://marktmorgen.com/api/store/download?handle=${handle}&token=${token}&ref=${ref}`, { headers: { host: "marktmorgen.com", "x-forwarded-for": ip } }));
+    return [got.status, pdfText(await PDFDocument.load(new Uint8Array(await got.arrayBuffer()))).includes(`Sold to ${email}`)];
+  };
+  is("the download of someone given the product through the API carries their line", await read("api-given@example.test", "a".repeat(64), "203.0.113.10"), [200, true]);
+  is("the download of someone imported from another platform carries their line", await read("imported@example.test", "c".repeat(64), "203.0.113.12"), [200, true]);
   done();
 }
 

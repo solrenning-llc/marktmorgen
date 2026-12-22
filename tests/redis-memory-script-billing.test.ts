@@ -6,6 +6,12 @@
  * KEEP_RECEIPT, KEEP_LINK_IF_LIVE, KEEP_OPEN_IF_LIVE, STOCK_BIND); and it refused a key of another kind before billing
  * the read of it that Redis runs, bills and refuses (INVITE_UNLESS_ERASED and the four studio-demo scripts). The
  * scripts are the product's own, read from their files.
+ *
+ * Issue #5918, items 11 to 13: the studio-demo scripts wrote their counts straight into the hash, so a count of "01",
+ * which their own digits check lets through, was taken where Redis's HINCRBY refuses it; HSET answered 1 for a field
+ * already there, where Redis answers how many fields are new (so KEEP_OPEN_IF_LIVE answered [1,0] for a batch already
+ * kept, where Redis answers [0,0]); and GRANT_UNLESS_ERASED refused erased prints of another kind before billing the
+ * HMGET that Redis runs, bills and refuses.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -32,6 +38,8 @@ const DOOR = script("lib/studio-demo.ts", "STUDIO_DEMO_DOOR_SCRIPT");
 const REFUSE = script("lib/studio-demo.ts", "STUDIO_DEMO_REFUSE_SCRIPT");
 const SESSION_REFUSE = script("lib/studio-demo.ts", "STUDIO_DEMO_SESSION_REFUSE_SCRIPT");
 const TAKE = script("lib/studio-demo.ts", "STUDIO_DEMO_TAKE_SCRIPT");
+const GRANT = script("lib/imported-purchases.ts", "GRANT_UNLESS_ERASED");
+const NOT_HASH_INTEGER = "ERR hash value is not an integer";
 
 /** Each script run as it is called: the keys set before, the EVAL, the calls Redis makes inside it, and its reply or error. */
 type Run = { name: string; setup: string[][]; eval: string[]; calls: number; reply: unknown; error?: string };
@@ -46,6 +54,7 @@ const door = ["EVAL", DOOR, "2", "day", "addr", "5", "1000", "10", "1", "60", "5
 const refuse = ["EVAL", REFUSE, "1", "k", "f", "5", "5", "9999999999"];
 const sessionRefuse = ["EVAL", SESSION_REFUSE, "1", "k", "5"];
 const take = ["EVAL", TAKE, "1", "k", "1", "5", "10", "100"];
+const grant = ["EVAL", GRANT, "3", "erased", "who", "t1", "brought", "p", "addr", "f", "v"];
 const RUNS: Run[] = [
   { name: "ERASED_WITHIN, no print", setup: [], eval: within, calls: 1, reply: 0 },
   { name: "ERASED_WITHIN, prints of another kind", setup: [["SET", "list", "x"]], eval: within, calls: 1, reply: null, error: WRONGTYPE },
@@ -73,7 +82,34 @@ const RUNS: Run[] = [
   { name: "studio-demo session refuse, counted", setup: [["HSET", "k", "expiresAt", "9999999999"]], eval: sessionRefuse, calls: 2, reply: 1 },
   { name: "studio-demo take, a key of another kind", setup: [["SET", "k", "x"]], eval: take, calls: 1, reply: null, error: WRONGTYPE },
   { name: "studio-demo take, taken", setup: [["HSET", "k", "actions", "0", "bytes", "0", "expiresAt", "9999999999"]], eval: take, calls: 3, reply: [1, 1, 5] },
+  // Issue #5918, item 11: a count of "01" passes the scripts' digits check and is refused by the HINCRBY.
+  { name: "studio-demo take, actions of 01", setup: [["HSET", "k", "actions", "01", "bytes", "0", "expiresAt", "9999999999"]], eval: take, calls: 2, reply: null, error: NOT_HASH_INTEGER },
+  { name: "studio-demo take, bytes of 01", setup: [["HSET", "k", "actions", "0", "bytes", "01", "expiresAt", "9999999999"]], eval: take, calls: 3, reply: null, error: NOT_HASH_INTEGER },
+  { name: "studio-demo door, sessions of 01", setup: [["HSET", "day", "sessions", "01"]], eval: door, calls: 3, reply: null, error: NOT_HASH_INTEGER },
+  { name: "studio-demo door, refusals of 01 at the address's cap", setup: [["HSET", "addr", "af", "5", "refused", "01"]], eval: door, calls: 3, reply: null, error: NOT_HASH_INTEGER },
+  { name: "studio-demo refuse, refusals of 01", setup: [["HSET", "k", "refused", "01"]], eval: refuse, calls: 2, reply: null, error: NOT_HASH_INTEGER },
+  { name: "studio-demo session refuse, refusals of 01", setup: [["HSET", "k", "refused", "01", "expiresAt", "9999999999"]], eval: sessionRefuse, calls: 2, reply: null, error: NOT_HASH_INTEGER },
+  // Item 12: HSET answers how many fields are new, so a batch already kept answers 0.
+  { name: "KEEP_OPEN_IF_LIVE, the batch already kept", setup: [["SET", "live", "ref"], ["HSET", "open", "b", "old"], ["SADD", "stores", "sid"]], eval: open, calls: 4, reply: [0, 0] },
+  // Item 13: erased prints of another kind refuse the HMGET, which is billed.
+  { name: "GRANT_UNLESS_ERASED, erased prints of another kind", setup: [["SET", "erased", "x"]], eval: grant, calls: 1, reply: null, error: WRONGTYPE },
+  { name: "GRANT_UNLESS_ERASED, granted", setup: [], eval: grant, calls: 3, reply: [1] },
 ];
+
+/** HSET's reply, as Redis gives it: how many fields are new (issue #5918, item 12). */
+const HSETS: [string[][], string[], number][] = [
+  [[], ["HSET", "h", "f", "v"], 1],
+  [[["HSET", "h", "f", "old"]], ["HSET", "h", "f", "new"], 0],
+  [[["HSET", "h", "f", "old"]], ["HSET", "h", "f", "new", "g", "v", "i", "w"], 2],
+];
+
+test("stand-in: HSET answers how many fields are new", () => {
+  for (const [setup, command, reply] of HSETS) {
+    const store = new MemoryRedis();
+    for (const one of setup) store.run(one);
+    assert.equal(store.run(command), reply, command.join(" "));
+  }
+});
 
 for (const one of RUNS) {
   test(`stand-in: ${one.name} bills ${one.calls} call(s) besides the EVAL`, () => {
@@ -162,6 +198,11 @@ test("Redis 7 makes the calls written here inside each script", { skip: !process
       const stats = await send(["INFO", "commandstats"]);
       const calls = [...stats.matchAll(/cmdstat_(\w+):calls=(\d+)/g)].filter(([, name]) => !["eval", "config", "info"].includes(name)).reduce((sum, [, , n]) => sum + Number(n), 0);
       assert.equal(calls, one.calls, `${one.name}: calls inside the script`);
+    }
+    for (const [setup, command, reply] of HSETS) {
+      await send(["FLUSHALL"]);
+      for (const one of setup) await send(one);
+      assert.equal(await send(command), `:${reply}\r\n`, command.join(" "));
     }
   } finally {
     child.kill("SIGTERM");

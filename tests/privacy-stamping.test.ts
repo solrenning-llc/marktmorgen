@@ -34,7 +34,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import PrivacyPage from "@/app/privacy/page";
 import { MAX_STAMP_BYTES } from "@/lib/product-file";
-import { copyFolder, dropStamped, noRoomKey, stampedDelivery } from "@/lib/pdf-stamp";
+import { copyFolder, copyKey, dropStamped, noRoomKey, stampedDelivery } from "@/lib/pdf-stamp";
 import { store as redis } from "./redis-stub";
 import { MAX_EPUB_BYTES, stampEpub } from "@/lib/epub-stamp";
 import { paidPeriod } from "./billing-period-fixture";
@@ -234,7 +234,7 @@ async function main(): Promise<void> {
     paragraph.includes("If there is no such copy, and the store has no room or we cannot confirm a copy was saved, we make a new one for that download."),
     paragraph.includes("A copy whose saving we could not confirm may still be kept."),
     paragraph.includes("We delete every kept copy with that file."),
-    paragraph.includes("We may keep a note of which copy belongs to which sale for up to about 400 days."),
+    paragraph.includes("We may keep a note of which copy belongs to which sale for up to about 400 days after that sale's last download."),
     /keep nothing|nothing is kept/.test(paragraph),
     // A new copy is promised only where no earlier copy can be used (review of #5882, A1, round 2).
     /(?:^|\. )(?:When|If) the store has no room[^.]*we make a new one/.test(paragraph),
@@ -246,6 +246,15 @@ async function main(): Promise<void> {
   is("a store with no room: a new sale's copy is sent, not kept", [tight.kind, tight.kind === "fly" && pdfText(await PDFDocument.load(tight.bytes)).includes("Sold to tight@example.test")], ["fly", true]);
   const reused = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
   is("a copy kept before the store filled up is still used (review of #5882, A1)", [earlier.kind, reused.kind, reused.kind === "kept" && earlier.kind === "kept" && reused.copy.pathname === earlier.copy.pathname], ["kept", "kept", true]);
+  // Issue #5888: the note is written again by a download that finds the copy after the note expired, for another 400
+  // days, so its time runs from the sale's last download, not from the first.
+  const earlierNote = copyKey("cs_test_PrivacyEarlier000000000001", fileNow);
+  const [firstTtl] = (await redis.pipeline([["TTL", earlierNote]])) as number[];
+  await redis.pipeline([["DEL", earlierNote]]);
+  const afterExpiry = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
+  const [againTtl] = (await redis.pipeline([["TTL", earlierNote]])) as number[];
+  const days = 24 * 60 * 60;
+  is("the note lasts about 400 days, and a download after it expired writes it again for about 400 more (issue #5888)", [firstTtl > 399 * days && firstTtl <= 400 * days, afterExpiry.kind, againTtl > 399 * days && againTtl <= 400 * days], [true, "kept", true]);
   await redis.pipeline([["DEL", noRoomKey(folder)]]);
   const lostSale = "cs_test_PrivacyLost00000000000001";
   const lostKey = `${copyFolder(fileNow)}${createHash("sha256").update(`${lostSale}|${fileNow.addedAt}`).digest("hex").slice(0, 24)}/book.pdf`;

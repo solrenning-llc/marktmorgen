@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { done, is, part } from "./check";
 
-part("the process that publishes and the one that reviews never hold each other's key");
+part("the program that publishes asks for no key but its own");
 const program = readFileSync("tooling/api-review/publish.py", "utf8");
 is(
   "publish.py reads one environment variable, GITHUB_TOKEN",
@@ -20,6 +20,6 @@ const r = spawnSync("python3", ["tooling/api-review/test_publish.py"], { encodin
 const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
 is("test_publish.py passes", r.status === 0 && Boolean(total), true);
 if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
-is("and runs at least 35 checks", Number(total ?? 0) >= 35, true);
+is("and runs at least 45 checks", Number(total ?? 0) >= 45, true);
 
 done();

@@ -20,7 +20,8 @@
  * report a failure (output_end and fail_lines); and the copy a test runs in, with the files the model writes and
  * copies (make_test_copy and put_files); and the limits of a test's run (RunGroup, folder_bytes and
  * run_limited); and the isolated command of one step, as a user with no privileges and nothing to write but its
- * own folder (isolated, launch and own_copy). The program's tests run them on throwaway git repositories and folders,
+ * own folder (isolated, launch and own_copy); and the run_test tool, with what the model is given and each run's record
+ * (TestRuns). The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
 import { createHash } from "node:crypto";
@@ -46,6 +47,6 @@ part("the program's own tests, share 1 of 4");
 const files = readdirSync("tests").filter((f) => f.endsWith(".test.ts")).sort();
 const first = files.indexOf("api-review-tool-2.test.ts");
 is("the four shares' files sort next to each other", files.slice(first, first + SHARES), ["api-review-tool-2.test.ts", "api-review-tool-3.test.ts", "api-review-tool-4.test.ts", "api-review-tool.test.ts"]);
-runShare(1, 936);
+runShare(1, 952);
 
 done();

@@ -141,9 +141,12 @@ export class MemoryRedis {
     return [...this.data.keys()].sort();
   }
 
+  // A key of another kind is refused, as Redis refuses it, and left as it is: before, the collection commands put a new
+  // one in its place, which a pipeline that goes on after an error made visible (review of #5907, A1).
   private list(key: string): string[] {
     const held = this.data.get(key);
     if (Array.isArray(held) && (held.length === 0 || typeof held[0] === "string")) return held as string[];
+    if (held !== undefined) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
     const made: string[] = [];
     this.data.set(key, made);
     this.made.add(key);
@@ -153,6 +156,7 @@ export class MemoryRedis {
   private hash(key: string): Map<string, string> {
     const held = this.data.get(key);
     if (held instanceof Map) return held;
+    if (held !== undefined) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
     const made = new Map<string, string>();
     this.data.set(key, made);
     this.made.add(key);
@@ -162,6 +166,7 @@ export class MemoryRedis {
   private set(key: string): Set<string> {
     const held = this.data.get(key);
     if (held instanceof Set) return held;
+    if (held !== undefined) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
     const made = new Set<string>();
     this.data.set(key, made);
     this.made.add(key);
@@ -171,7 +176,9 @@ export class MemoryRedis {
   /** A sorted set read without making it: a missing key stays missing (EXISTS 0), as a read leaves it in Redis. */
   private zsetSeen(key: string): { score: number; member: string }[] {
     const held = this.data.get(key);
-    return Array.isArray(held) && (held.length === 0 || typeof held[0] === "object") ? (held as { score: number; member: string }[]) : [];
+    if (held === undefined) return [];
+    if (Array.isArray(held) && (held.length === 0 || typeof held[0] === "object")) return held as { score: number; member: string }[];
+    throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
   }
 
   private zset(key: string): { score: number; member: string }[] {
@@ -179,6 +186,7 @@ export class MemoryRedis {
     if (Array.isArray(held) && (held.length === 0 || typeof held[0] === "object")) {
       return held as { score: number; member: string }[];
     }
+    if (held !== undefined) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
     const made: { score: number; member: string }[] = [];
     this.data.set(key, made);
     this.made.add(key);

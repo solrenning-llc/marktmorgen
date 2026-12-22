@@ -11523,6 +11523,45 @@ check("LineStart says of a line what FAIL_AT_START and PASS_LINE say of the whol
       [(data, got, want) for data, pieces in (start_sample() for _ in range(4000))
        for got, want in [start_reads(data, pieces)] if got != want][:3],
       [])
+rng_lines = random.Random(5917)
+LINE_TOKENS = ["\n", "\n\n", " ", "\t", "\u3000", "\x0b", "\r", "ok", "ok ", "1", "12", "not ok ", "FAIL", "failing",
+               "FAILED", "Error", "xError", "AssertionError", "Traceback (most recent call last)", "\u00e9", "\u0301",
+               "x", "-", ":", "  ok    ", b"\xff", b"\xe2\x82", b"\xf0\x9f\x98"]
+def lines_sample():
+    """An output of a few lines made of LINE_TOKENS, as bytes."""
+    return b"".join(tok if isinstance(tok, bytes) else tok.encode()
+                    for tok in rng_lines.choices(LINE_TOKENS, k=rng_lines.randint(0, 30)))
+def fails_whole(data):
+    """What fail_lines says of data, from FAIL_ANYWHERE, FAIL_AT_START and PASS_LINE on each whole line."""
+    lines = data.split(b"\n")[:-1] if data.endswith(b"\n") else data.split(b"\n") if data else []
+    texts = [line.decode("utf-8", "surrogateescape") for line in lines]
+    texts = [s for s in texts if (review.FAIL_ANYWHERE.search(s) or review.FAIL_AT_START.match(s))
+             and not review.PASS_LINE.match(s)]
+    return [s[:review.FAIL_LINE_CHARS].translate(review.ESCAPED_BYTES) for s in texts[:review.FAIL_LINES_MOST]], len(texts)
+check("the lines whole in a piece, read all at once, and the lines a piece's end cuts, read as they come, say what the"
+      " three patterns say of each whole line: on 3,000 outputs drawn, read in pieces of 1 MiB and of 3 bytes (#5917"
+      " achado 1 of GPT-6.1 Terra)",
+      [(data, got, want) for data in (lines_sample() for _ in range(3000))
+       for want in [fails_whole(data)] for got in (fails_of(data), review.fail_lines(Short(data))) if got != want][:3],
+      [])
+def blank_lines_time():
+    """The seconds fail_lines takes on 8 MiB of empty lines, and what it finds there."""
+    data = io.BytesIO(b"\n" * (8 * PIECE)); began = time.monotonic(); got = review.fail_lines(data)
+    return got, time.monotonic() - began < 2.5
+check("many short lines cost no Python work each: 8 MiB of empty lines are read in less than 2.5 s (25 s one line at a"
+      " time, #5917 achado 1 of GPT-6.1 Terra; 0.2 s here when the machine is idle)",
+      blank_lines_time(), (([], 0), True))
+check("a byte that is not UTF-8 in a failure line is one character, shown as one U+FFFD, as the end of the output shows"
+      " it, in a line whole in a piece and in one a piece's end cuts (#5917 achado 2 of GPT-6.1 Terra and achado of"
+      " Gemini 4 Neon)",
+      [fails_of(b"FAIL \xe2\x82A\n")[0], fails_of(b"FAIL \xf0\x9f\x98\n")[0],
+       fails_of(b"\n" * (PIECE - 3) + b"FAIL \xf0\x9f\x98\n")[0],
+       fails_of(b"FAIL " + b"\xf0\x9f\x98" * 200 + b"\n")[0]],
+      [["FAIL \ufffd\ufffdA"], ["FAIL \ufffd\ufffd\ufffd"], ["FAIL \ufffd\ufffd\ufffd"], ["FAIL " + "\ufffd" * 295]])
+check("the end of an output is read whole when a read gives fewer bytes than asked, as a pipe may (#5917 achado 3 of"
+      " GPT-6.1 Terra)",
+      [review.output_end(Short(b"abcdefghijklmnopqrstuvwxyz"), 5), review.output_end(Short(b"ab\xe2\x82\xacc"), 10)],
+      ["[the first 21 bytes of this output are not shown]\nvwxyz", "ab\u20acc"])
 check("a word ending in Error at the start of a line is read with the character after it, wherever a piece's end cuts"
       " the line: one that goes on after Error, or whose next character a piece's end cuts, is not one (#5914 A1 and"
       " A4, at a line's start)",

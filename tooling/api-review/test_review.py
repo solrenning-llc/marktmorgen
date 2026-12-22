@@ -44,11 +44,13 @@ def share_of(spec):
     return int(index), int(total)
 
 
-# The checks that take a second or more are marked share(): with TEST_REVIEW_SHARE set, they go to the shares in turn,
-# and every other check runs in each share, so CI runs the suite as two test files in two jobs (#5817: one file passed
-# its 600 seconds there). Unset, a run makes every check. A check is marked only when the work that takes its time is
-# inside its block, so the share that skips it skips that work too; work that later checks also read, and the check of
-# what every call leaves open, run in each share (#5870).
+# Checks marked share(): with TEST_REVIEW_SHARE set, they go to the shares in turn, and every other check runs in each
+# share, so CI runs the suite as two test files in two jobs (#5817: one file passed its 600 seconds there). Unset, a run
+# makes every check. A check is marked only when the work that takes its time is inside its block, so the share that
+# skips it skips that work too. Most checks of a second or more are marked; three kinds run in each share although some
+# take that long (#5870): a check whose work later checks also read (that work runs in each share, so the check does
+# too), nothing_left() below (about two seconds; it checks the calls of its own block, so it has no other share's work
+# to split), and the checks of under a second.
 SHARE = share_of(os.environ.get("TEST_REVIEW_SHARE"))
 heavy = [0, 0, 0]  # the checks marked share() met, those made in this run, and the sum of their numbers (from 1)
 
@@ -3189,10 +3191,13 @@ def fds(before=None):
     while count() > before and time_.monotonic() < stop: time_.sleep(0.01)
     return count() - before
 def nothing_left():
+    """Files counted just before and after the four calls below, so a file another call left open earlier is not seen
+    here (GPT-6.1 Terra on #5870); the children are those of every call this run made so far."""
     before = fds()
     opened_whole(b"{}"); timed(b"HTTP/1.1 200 OK\r\nX-Slow: "); opened_refused_status(); opened_no_server()
     return fds(before), [c.returncode is None for c in children].count(True)
-check("no call leaves a file open or a child running", nothing_left(), (0, 0))
+check("the four calls here (a whole reply, a slow one, a refused status, no server) leave no file open, and no call made"
+      " so far leaves a child running", nothing_left(), (0, 0))
 
 # The request to the API (open_reply): its headers, its body as JSON, and the status of its reply. The children are
 # still counted (Kept), so each check sees the child its own call started (#5595 A1 and A5).
@@ -6290,18 +6295,19 @@ LEAVING = (("test.py", "../copy2/code.py"), ("dirout", "../copy2"), ("lib/deep/x
            ("gone-out", "../nowhere"), ("above", ".."), ("root", "/"), ("lib/deep/node_modules", "../../../pk"), ("node_modules", "../pk"),
            ("sub/node_modules", "@/pk"), ("whole", "@/copy/lib/real.py"), ("back", "../copy/lib/real.py"), ("after", "none/../../copy2/code.py"),
            ("dot", "./../copy2/code.py"), ("slashes", "lib//../../copy2/code.py"), ("lib/below", "real.py/../../../copy2/code.py"))
-RAN_LEAVING = []
-for n, (path, to) in enumerate(LEAVING):
+if share():
+  RAN_LEAVING = []
+  for n, (path, to) in enumerate(LEAVING):
     top, copy = link_copy(f"leave{n}", {**STAYING, path: to}, ("lib/deep", "sub"))
     RAN_LEAVING.append(links_checked(copy, None if path == "node_modules" else os.path.join(top, "pk")))
-check("a link that leads out of the copy ends the check with 1 and an error that names it, and no link that stays: a link"
-      " to a file of a tree beside the copy whose name starts with the copy's (GPT-6.1 Terra's probe, #5672 A3), to a"
-      " folder, from any depth, by a whole path, to a name that is not there, to the folder above the copy, to /, and"
-      " to the packages' directory from a node_modules below the copy's top, with the packages named; the copy's"
-      " node_modules, at its top, with no packages named; a link back into the copy by the copy's own whole path, or"
-      " out of the copy and in again by its name (where they lead depends on where the copy is); and a way out after"
-      " a name that is not there, after a ., after an empty part and after a name below a file",
-      RAN_LEAVING, [led_out(path) for path, _ in LEAVING])
+  check("a link that leads out of the copy ends the check with 1 and an error that names it, and no link that stays: a link"
+        " to a file of a tree beside the copy whose name starts with the copy's (GPT-6.1 Terra's probe, #5672 A3), to a"
+        " folder, from any depth, by a whole path, to a name that is not there, to the folder above the copy, to /, and"
+        " to the packages' directory from a node_modules below the copy's top, with the packages named; the copy's"
+        " node_modules, at its top, with no packages named; a link back into the copy by the copy's own whole path, or"
+        " out of the copy and in again by its name (where they lead depends on where the copy is); and a way out after"
+        " a name that is not there, after a ., after an empty part and after a name below a file",
+        RAN_LEAVING, [led_out(path) for path, _ in LEAVING])
 TOP, COPY = link_copy("through", {**STAYING, "a": "b/code.py", "b": "../copy2", "node_modules": "@/pk", "via": "node_modules", "bin": "node_modules/.bin"})
 os.symlink("pk", os.path.join(TOP, "pk-link"))
 check("the copy's node_modules, at its top, may lead to the packages' directory when it is written in the link as the"

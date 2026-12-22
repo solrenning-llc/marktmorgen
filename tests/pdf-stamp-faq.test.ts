@@ -2,7 +2,8 @@
  * The questions someone starting out asks about PDF stamping (534 [FQ1],
  * unit 14, lib/pdf-stamp-faq.ts; added 2 November 2026). Checked: the box's
  * own words, read from its file, and that it shows only once the product has
- * a PDF or an EPUB; the largest PDF or EPUB stamped; the upload policy beside it; the trial
+ * a PDF or an EPUB, or while stamping is on, so it can be switched off after the
+ * last such file is removed; the largest PDF or EPUB stamped; the upload policy beside it; the trial
  * question answered no while a PDF or an EPUB cannot be uploaded before a plan is paid; what stamping is
  * and is not, as the box and the page's note say; first in the page's own
  * Questions block, no question asked twice.
@@ -103,6 +104,12 @@ is("the introduction and the first answer leave out a damaged PDF", [intro.inclu
 // Issue #5865: the box shows for an EPUB too (components/pdf-stamp-toggle.tsx), and an EPUB is stamped (lib/epub-stamp.ts).
 const pdfOnly = /(has|on|over) a PDF(?! or an EPUB)\b|works only on a PDF(?! or an EPUB)/;
 is("no answer says the box or the stamp is for a PDF only", [...now, ...later].filter((x) => pdfOnly.test(x.a)).map((x) => x.q), []);
+// Issue #5885: the page's limits said a damaged file always goes out as uploaded and that the studio always says so;
+// a PDF damaged only in part may still be stamped (#5862 A2), and the studio's note is not sure to be shown (#5881 A1).
+// The item is pinned word for word, so any change to it goes back to review (lesson of #5881).
+const limits = ((findPage("platform", "pdf-stamping")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined)?.items ?? [];
+is("the stamping page's limit on size and on files the line cannot go into, word for word", limits.filter((t) => /damag|password|bigger/i.test(t)), ["PDFs and EPUBs up to 50 MB. A bigger one, or one locked with a password, is handed over as you uploaded it, and a damaged one can be too."]);
+is("the limit's 50 MB is the stamp's own limit", readableSize(MAX_STAMP_BYTES).startsWith("50"), true);
 const mission = flat(read("app/mission/page.tsx"));
 is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();

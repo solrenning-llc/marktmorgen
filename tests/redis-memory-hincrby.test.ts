@@ -124,12 +124,15 @@ test("stand-in: a refused count in a pipeline does not stop the command after it
 });
 
 /**
- * The calls FLOW_QUEUED and FLY_SHARE_HOLD bill besides the EVAL, held to the calls a real Redis makes inside them (read
- * from its command statistics below), in the cases listed in RUNS: on success, when the script stops before its
- * HINCRBY, and when the HINCRBY is refused. Upstash bills a call that fails, and a call after a refused HINCRBY never
- * runs. Before (review of #5919, A1), FLOW_QUEUED billed its HINCRBY after it ran, so a refused one went unbilled;
- * FLY_SHARE_HOLD billed its HINCRBY and its EXPIRE together before them, so a refused HINCRBY billed an EXPIRE that
- * never runs. The scripts are the product's own, read from their files.
+ * The calls FLOW_QUEUED, FLY_SHARE_HOLD, PATH_LEAD_COUNT and STOCK_SELL bill besides the EVAL, held to the calls a real
+ * Redis makes inside them (read from its command statistics below), in the cases listed in RUNS: on success, when the
+ * script stops early, when a key is of another kind, and when the HINCRBY is refused. Upstash bills a call that fails,
+ * and a call after the one that stops the script never runs. Before (review of #5919, A1), FLOW_QUEUED billed its
+ * HINCRBY after it ran, so a refused one went unbilled; FLY_SHARE_HOLD billed its HINCRBY and its EXPIRE together before
+ * them, so a refused HINCRBY billed an EXPIRE that never runs. Before (issue #5918, items 8 and 9), PATH_LEAD_COUNT
+ * billed its two TYPEs together, so a record of another kind billed a TYPE that never ran; STOCK_SELL refused a record
+ * of another kind before billing the HDEL that Redis runs and refuses. The scripts are the product's own, read from
+ * their files.
  */
 const script = (file: string, name: string) => {
   const found = readFileSync(file, "utf8").match(new RegExp(`const ${name} = \`([^\`]*)\``));
@@ -138,6 +141,9 @@ const script = (file: string, name: string) => {
 };
 const FLOW_QUEUED = script("lib/flows.ts", "FLOW_QUEUED");
 const FLY_SHARE_HOLD = script("lib/traffic.ts", "FLY_SHARE_HOLD");
+const PATH_LEAD_COUNT = script("lib/path-lead.ts", "PATH_LEAD_COUNT");
+// STOCK_SELL's checkouts limit is MAX_CHECKS in lib/stock.ts, read from the same file.
+const STOCK_SELL = script("lib/stock.ts", "STOCK_SELL").replace("${MAX_CHECKS}", readFileSync("lib/stock.ts", "utf8").match(/const MAX_CHECKS = (\d+);/)![1]);
 /** Each script run as it is called: its commands, the calls Redis makes inside it, and its reply or error. */
 type Run = { name: string; setup: string[][]; eval: string[]; calls: number; reply: number | { error: string } };
 const RUNS: Run[] = [
@@ -150,10 +156,24 @@ const RUNS: Run[] = [
   { name: "fly-share-hold, a count Redis refuses", setup: [["HSET", "share", "count", "01"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 2, reply: { error: NOT_HASH_INTEGER } },
   { name: "fly-share-hold, an overflow", setup: [["HSET", "share", "count", MAX]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 2, reply: { error: OVERFLOW } },
   { name: "fly-share-hold, a token already there", setup: [["HSET", "share", "token", "3"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 1, reply: -1 },
+  // PATH_LEAD_COUNT: HEXISTS, TYPE, TYPE, ZADD, ZREMRANGEBYSCORE, EXPIRE, SET, then the HINCRBY; each stop ends it.
+  ...((lead: string[]): Run[] => [
+    { name: "path-lead-count, counted", setup: [], eval: lead, calls: 8, reply: 1 },
+    { name: "path-lead-count, a count Redis refuses", setup: [["HSET", "life", "leads", "01"]], eval: lead, calls: 8, reply: { error: NOT_HASH_INTEGER } },
+    { name: "path-lead-count, an address deleted", setup: [["HSET", "erased", "print", "1"]], eval: lead, calls: 1, reply: -2 },
+    { name: "path-lead-count, a record of another kind", setup: [["SET", "life", "x"]], eval: lead, calls: 2, reply: -1 },
+    { name: "path-lead-count, notes of another kind", setup: [["SET", "notes", "x"]], eval: lead, calls: 3, reply: -1 },
+    { name: "path-lead-count, already counted", setup: [["SET", "mark", "1"]], eval: lead, calls: 7, reply: 0 },
+  ])(["EVAL", PATH_LEAD_COUNT, "4", "notes", "mark", "life", "erased", "100", "0", "60", "60", "leads", "print"]),
+  // STOCK_SELL: HDEL, then the HINCRBY of the sales when something was taken.
+  { name: "stock-sell, counted", setup: [["HSET", "stock", "cs_1", "1"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 2, reply: 1 },
+  { name: "stock-sell, a count Redis refuses", setup: [["HSET", "stock", "cs_1", "1", "#sold", "01"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 2, reply: { error: NOT_HASH_INTEGER } },
+  { name: "stock-sell, nothing to count", setup: [["HSET", "stock", "cs_2", "1"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 1, reply: 0 },
+  { name: "stock-sell, a record of another kind", setup: [["SET", "stock", "x"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 1, reply: { error: WRONGTYPE } },
 ];
 
 for (const one of RUNS) {
-  test(`stand-in: ${one.name} bills ${one.calls} call(s) besides the EVAL (review of #5919, A1)`, () => {
+  test(`stand-in: ${one.name} bills ${one.calls} call(s) besides the EVAL`, () => {
     const store = new MemoryRedis();
     for (const command of one.setup) store.run(command);
     const before = store.scriptCalls;

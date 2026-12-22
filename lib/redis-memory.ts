@@ -2574,16 +2574,22 @@ export class MemoryRedis {
         // note, then the mark, and the count only with the mark; -1 when the record or the notes are of another type.
         if (key.startsWith("-- marktmorgen:path-lead-count:v2\n") && args[0] === "4" && args.length === 11) {
           const [, notes, mark, life, erased, score, cutoff, noteSeconds, seconds, field, print] = args;
+          // Each call billed right before it runs, as Upstash bills a call that fails and Redis runs none after the script
+          // stops (issue #5918, item 8: two and three were billed at once, so a record of another kind billed a TYPE that
+          // never ran).
           this.scriptCalls += 1;
           if (this.run(["HEXISTS", erased, print]) === 1) return -2;
-          this.scriptCalls += 2;
+          this.scriptCalls += 1;
           const held = this.run(["TYPE", life]);
           if (held !== "none" && held !== "hash") return -1;
+          this.scriptCalls += 1;
           const kind = this.run(["TYPE", notes]);
           if (kind !== "none" && kind !== "zset") return -1;
-          this.scriptCalls += 3;
+          this.scriptCalls += 1;
           this.run(["ZADD", notes, score, mark]);
+          this.scriptCalls += 1;
           this.run(["ZREMRANGEBYSCORE", notes, "-inf", cutoff]);
+          this.scriptCalls += 1;
           this.run(["EXPIRE", notes, noteSeconds]);
           this.scriptCalls += 1;
           if (this.run(["SET", mark, "1", "NX", "EX", seconds]) === null) return 0;
@@ -4027,10 +4033,9 @@ export class MemoryRedis {
           const count = Number(args[0]);
           const keys = args.slice(1, 1 + count), argv = args.slice(1 + count);
           if (count !== 1 || argv.length < 1 || argv.length > 5) return -1;
-          this.live(keys[0]);
-          const record = this.data.get(keys[0]);
-          if (record !== undefined && !(record instanceof Map)) throw new Error("WRONGTYPE");
-          // Its calls are billed beside the EVAL, as Upstash bills them (Claude 7's MÉDIO on #4472; tests/stock-sell-cost.test.ts).
+          // Its calls are billed beside the EVAL, as Upstash bills them (Claude 7's MÉDIO on #4472; tests/stock-sell-cost.test.ts),
+          // each right before it runs: a record of another kind is refused by the HDEL itself, which is billed, as on
+          // Redis (issue #5918, item 9: the refusal came before the HDEL was billed).
           this.scriptCalls += 1;
           const sold = this.run(["HDEL", keys[0], ...argv]) as number;
           if (sold === 0) return 0;

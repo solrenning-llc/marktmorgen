@@ -7446,7 +7446,8 @@ check("the record of a complete review that ended on its own holds the PR, head,
         "request_sha256": sha_of("the request"), "program_sha256": PROGRAM_SHA, "answer_sha256": sha_of(FULL_DONE),
         "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False, "past_cap_sure": False,
         "over_bound": [], "cost_overran": [], "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
-        "cuts": 0, "conference": False, "form": "ok", "verdict": "READY", "not_counted": [], "tests": None}, True, fractions.Fraction(2, 1000)))
+        "answer": FULL_DONE, "cuts": 0, "conference": False, "form": "ok", "verdict": "READY", "numbers": {"ACHADOS": 0, "PREEXISTENTES": 0},
+        "not_counted": [], "tests": None}, True, fractions.Fraction(2, 1000)))
 HALF_R = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"
 records = {
     "cut by the turn cap, out of form": (loop([said(calls=[READ_A]), said("answer with no form")], max_turns=2), {}),
@@ -7482,6 +7483,19 @@ check("the record says why a run does not count, read from the run alone: cut by
        "with no items": ("natural", "items", "CHANGES", ["fora do formato (items)"]),
        "a conference in form": ("natural", "ok", "READY", []),
        "a conference incoherent": ("natural", "incoherent", "READY", ["fora do formato (incoherent)"])})
+CONF_OPEN_R = CONF_DONE_R.replace("VEREDITO: READY", "VEREDITO: CHANGES")
+for closing in ("ABERTOS: 1", "INDEFINIDOS: 2", "NOVOS: 3", "FORA: 4"):
+    CONF_OPEN_R = CONF_OPEN_R.replace(closing[:-1] + "0", closing)
+check("the record holds the answer as the reviewer wrote it, or None when there is none, and the numbers it closes"
+      " with, by their names, also when it is out of form for something else",
+      [(r["answer"], r["numbers"]) for r in (record_of(loop([said(CONF_OPEN_R)], conference=True, first_line=CONF_FIRST_R), conference=True),
+       got_records["a conference incoherent"], got_records["stopped before any call"], got_records["CONFERIR"],
+       record_of(loop([said("no form")] * 3, conference=True, first_line=CONF_FIRST_R), conference=True), got_records["cut by the turn cap, out of form"],
+       record_of(loop([said("Revisão.\n" + IR + "VEREDITO: CHANGES\nACHADOS: 12\nPREEXISTENTES: 3")])))],
+      [(CONF_OPEN_R, {"ABERTOS": 1, "INDEFINIDOS": 2, "NOVOS": 3, "FORA": 4}),
+       (CONF_DONE_R.replace("NOVOS: 0", "NOVOS: 1"), {"ABERTOS": 0, "INDEFINIDOS": 0, "NOVOS": 1, "FORA": 0}), (None, None),
+       ("Revisão.\n" + IR + "VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 1", {"ACHADOS": 0, "PREEXISTENTES": 1}), ("no form", None),
+       ("answer with no form", None), ("Revisão.\n" + IR + "VEREDITO: CHANGES\nACHADOS: 12\nPREEXISTENTES: 3", {"ACHADOS": 12, "PREEXISTENTES": 3})])
 stopped_after = got_records["stopped after a reply asked for again"]
 none_sent = got_records["stopped before any call"]
 check("a run stopped after a reply asked for again has that text as its answer, with its SHA-256, and each reply asked"

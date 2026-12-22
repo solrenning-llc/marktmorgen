@@ -4453,7 +4453,9 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, te
     many replies with tool calls ended for length (cuts, as run_turns counts them, #5713 A1 and A6);
     whether it is a conference (True or False), the form of the answer (conf_check, with the first line DC (g) asks of a
     conference of this PR and head, first_line(pr, head), or full_check, by conference; #5728 A8 and A9 of Gemini 4
-    Neon) and its verdict; and the
+    Neon) and its verdict; the answer itself, as the reviewer wrote it (answer, None when the run brought none), which a
+    later conference is given, and the numbers its closing lines give, by their names (numbers: the four of a conference,
+    or the two of a complete review, and None in an answer without its closing lines); and the
     reasons, read from the run alone, why the run does not count as a review or a conference (not_counted, in RA (c)'s
     words): cut by a cap (the limit notice went, the answer ended for length, a reply with tool calls ended for length,
     so its calls were not run, #5713 A1, or the cost cap stopped the next call, #5729 achado 2 of GPT-6.1 Terra), stopped, out of form, or, in a complete
@@ -4505,8 +4507,14 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, te
     need(len(attempts) in (given, given - 1), f"{len(attempts)} attempts and {given} bounds")
     done = list(attempts) + [{"cost": None}] * (given - len(attempts))
     spending = spent_exactly(done, run.bounds)
-    if conference: form, verdict = conf_check(answer, first_line(pr, head))[0], None
-    else: form, verdict = full_check(answer)[:2]
+    numbers = None
+    if conference:
+        (form, counted), verdict = conf_check(answer, first_line(pr, head)), None
+        if counted is not None: numbers = dict(zip(("ABERTOS", "INDEFINIDOS", "NOVOS", "FORA"), counted))
+    else:
+        form, verdict, counted = full_check(answer)
+        if counted is not None:   # its closing lines are as asked, and the last one is PREEXISTENTES
+            numbers = {"ACHADOS": counted, "PREEXISTENTES": int(lines_of(answer)[-1][len("PREEXISTENTES: "):])}
     if conference and form != "bad": verdict = lines_of(answer)[-5][len("VEREDITO: "):]
     over = []   # each attempt whose cost passed its call's bound: the known cost, or else the one the reply said (#5729 achado 1 of Gemini 4 Neon)
     for n, (a, b) in enumerate(zip(attempts, run.bounds), 1):
@@ -4556,7 +4564,8 @@ def run_record(result, messages, attempts, pr, head, base, model, conference, te
             "ended": result["ended"], "why": result["why"], "notice": result["notice"], "nudges": result["nudges"],
             "asked": [{"text": t, "sha256": sha(t)} for t in result["asked"]],
             "said": [{"text": t, "sha256": sha(t)} for t in result["said"]], "cuts": result["cuts"],
-            "conference": conference, "form": form, "verdict": verdict, "not_counted": reasons,
+            "answer": answer if answer.strip() else None,
+            "conference": conference, "form": form, "verdict": verdict, "numbers": numbers, "not_counted": reasons,
             "tests": None if tests is None else list(tests)}
 
 

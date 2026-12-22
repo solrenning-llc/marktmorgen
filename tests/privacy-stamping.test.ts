@@ -255,14 +255,20 @@ async function main(): Promise<void> {
   const ttl = async () => ((await redis.pipeline([["TTL", earlierNote]])) as number[])[0];
   const days = 24 * 60 * 60;
   const firstTtl = await ttl();
+  // A live note with 100 seconds left; 10 seconds pass (the stand-in's clock, held still from there); a download then
+  // must leave it exactly as it was, 90 seconds from its end: not renewed (100, or 400 days), not made permanent (-1),
+  // not deleted (-2) (review of #5899, N10 of GPT-6.1 Terra = N1 of Gemini 4 Neon).
   await redis.pipeline([["EXPIRE", earlierNote, 100]]);
+  redis.advance(10_000);
   const whileLive = await stampedDelivery(fileNow, earlierSale, (await storeForEmail(owner))!, meter);
   const liveTtl = await ttl();
+  redis.now = () => Date.now();
   await redis.pipeline([["DEL", earlierNote]]);
   // stampedDelivery alone, with nothing then handed over: a try to download whose download never reaches the buyer.
   const afterExpiry = await stampedDelivery(fileNow, earlierSale, (await storeForEmail(owner))!, meter);
   const againTtl = await ttl();
   is("the note lasts about 400 days; a download while it lives does not renew it; a try after it expired, even one never handed over, writes it again for about 400 more (issue #5888; review of #5899, A1 and A2)", [firstTtl > 399 * days && firstTtl <= 400 * days, whileLive.kind, liveTtl <= 100, afterExpiry.kind, againTtl > 399 * days && againTtl <= 400 * days], [true, "kept", true, "kept", true]);
+  is("the live note keeps its own end: 90 seconds left, as before the download (review of #5899, N10 = N1)", liveTtl, 90);
   await redis.pipeline([["DEL", noRoomKey(folder)]]);
   const lostSale = "cs_test_PrivacyLost00000000000001";
   const lostKey = `${copyFolder(fileNow)}${createHash("sha256").update(`${lostSale}|${fileNow.addedAt}`).digest("hex").slice(0, 24)}/book.pdf`;

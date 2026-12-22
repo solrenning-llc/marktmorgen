@@ -49,12 +49,15 @@ test("valid minimum and variadic commands retain their existing replies",()=>{
  assert.equal(store.run(["DEL","","left","right"]),3);
 });
 
-test("pipeline rejects an invalid command without applying it or later commands",async()=>{
+// A pipeline is not a transaction: Redis refuses the invalid command alone and still runs the ones after it, and
+// lib/redis.ts then throws the first error (review of #5900, A1; tests/redis-memory-incr.test.ts holds a pipeline
+// to a real Redis 7).
+test("pipeline rejects an invalid command without applying it, and still runs the later commands",async()=>{
  const store=new MemoryRedis();
- await assert.rejects(store.pipeline([["SET","before","kept"],["HSET","bad"],["SET","after","absent"]]),{message:arity("HSET")});
+ await assert.rejects(store.pipeline([["SET","before","kept"],["HSET","bad"],["SET","after","applied"]]),{message:arity("HSET")});
  assert.equal(store.run(["GET","before"]),"kept");
  assert.equal(store.run(["EXISTS","bad"]),0);
- assert.equal(store.run(["GET","after"]),null);
+ assert.equal(store.run(["GET","after"]),"applied");
 });
 
 test("error wording is independent of command casing",()=>{

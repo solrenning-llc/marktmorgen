@@ -94,6 +94,16 @@ function evalShape(args: string[]): { keys: string[]; argv: string[] } {
   return { keys: args.slice(1, 1 + count), argv: args.slice(1 + count) };
 }
 
+const REDIS_MAX = BigInt("9223372036854775807");
+const REDIS_MIN = -REDIS_MAX - BigInt(1);
+
+/** A whole number as Redis reads one for INCR and INCRBY: plain digits, no sign but "-", no "-0", no leading zero, in signed 64 bits; anything else is null. */
+function redisInteger(text: string | undefined): bigint | null {
+  if (text === undefined || !/^(0|-?[1-9][0-9]*)$/.test(text)) return null;
+  const value = BigInt(text);
+  return value > REDIS_MAX || value < REDIS_MIN ? null : value;
+}
+
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */
   private until = new Map<string, number>();
@@ -252,7 +262,9 @@ export class MemoryRedis {
     const minimum = name === "HSET" || name === "ZADD" ? 4
       : name === "DEL" || name === "MGET" ? 2
       : ["HDEL", "SADD", "SREM", "ZREM", "LPUSH", "RPUSH", "HMGET", "ZMSCORE"].includes(name) ? 3 : 0;
-    if (command.length < minimum || (name === "HSET" && command.length % 2 !== 0)) {
+    // INCR and DECR take exactly a key, INCRBY and DECRBY a key and an amount (review of #5900, held to Redis 7).
+    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : 0;
+    if (command.length < minimum || (name === "HSET" && command.length % 2 !== 0) || (exact > 0 && command.length !== exact)) {
       throw new Error(`ERR wrong number of arguments for '${name.toLowerCase()}' command`);
     }
     if (name === "ZADD") {
@@ -1325,9 +1337,10 @@ export class MemoryRedis {
           this.run(["HSET", list, field, value]);
           this.scriptCalls += 1;
           if (lift) { this.run(["HDEL", marks, print]); this.run(["DEL", companyMark]); this.scriptCalls += 2; }
-          if (agreed === "1") { this.run(["INCR", agreedCount]); this.scriptCalls += 1; }
-          if (leftBy === "1") { this.run(["INCR", leftCount]); this.scriptCalls += 1; }
-          else if (leftBy === "-1") { this.run(["DECR", leftCount]); this.scriptCalls += 1; }
+          // Counted before it runs, as Upstash bills a call that fails (review of #5900, A2).
+          if (agreed === "1") { this.scriptCalls += 1; this.run(["INCR", agreedCount]); }
+          if (leftBy === "1") { this.scriptCalls += 1; this.run(["INCR", leftCount]); }
+          else if (leftBy === "-1") { this.scriptCalls += 1; this.run(["DECR", leftCount]); }
           if (withIndex) { this.run(["SADD", args[7], member]); this.run(["EXPIREAT", args[7], day]); this.scriptCalls += 2; }
           return 1;
         }
@@ -4322,21 +4335,29 @@ export class MemoryRedis {
         return Math.max(0, ends - this.now());
       }
       case "INCRBY":
-      case "DECRBY": {
-        // Returns the new total, which is how lib/delivery.ts knows the
-        // exact delivery that took a store past its allowance.
-        const held = this.data.get(key);
-        const by = (Number(args[0]) || 0) * (name === "DECRBY" ? -1 : 1);
-        const next = (typeof held === "string" ? Number(held) || 0 : 0) + by;
-        this.data.set(key, String(next));
-        return next;
-      }
+      case "DECRBY":
       case "INCR":
       case "DECR": {
+        // Returns the new total, which is how lib/delivery.ts knows the
+        // exact delivery that took a store past its allowance. Counted as Redis
+        // counts (issue #5895, held to a real Redis in
+        // tests/redis-memory-incr.test.ts): exactly, in signed 64 bits; a value
+        // or an amount that is not a plain whole number in that range is refused,
+        // and so is a total that would leave it, with the key as it was. The
+        // reply is the total as a JavaScript number, as a client reads it.
+        // In Redis's order: the amount first (DECRBY of the smallest amount overflows before anything else is read),
+        // then the key's kind, then the value it holds (review of #5900, A3).
+        const by = name === "INCR" ? BigInt(1) : name === "DECR" ? BigInt(-1) : redisInteger(args[0]);
+        if (by === null) throw new Error("ERR value is not an integer or out of range");
+        if (name === "DECRBY" && by === REDIS_MIN) throw new Error("ERR decrement would overflow");
         const held = this.data.get(key);
-        const next = (typeof held === "string" ? Number(held) || 0 : 0) + (name === "DECR" ? -1 : 1);
-        this.data.set(key, String(next));
-        return next;
+        if (held !== undefined && typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+        const from = held === undefined ? BigInt(0) : redisInteger(held);
+        if (from === null) throw new Error("ERR value is not an integer or out of range");
+        const next = from + (name === "DECRBY" ? -by : by);
+        if (next > REDIS_MAX || next < REDIS_MIN) throw new Error("ERR increment or decrement would overflow");
+        this.data.set(key, next.toString());
+        return Number(next);
       }
       case "GET": {
         const held = this.data.get(key);
@@ -5510,8 +5531,24 @@ export class MemoryRedis {
     return [1, 0];
   }
 
-  /** The shape lib/redis.ts exports: one reply per command, in order. */
-  pipeline = async (commands: (string | number)[][]): Promise<unknown[]> => commands.map((one) => this.run(one));
+  /**
+   * The shape lib/redis.ts exports: one reply per command, in order. As Redis runs a pipeline, a command that fails
+   * does not stop the ones after it; lib/redis.ts then throws the first error, so this does too, after running them
+   * all (review of #5900, A1).
+   */
+  pipeline = async (commands: (string | number)[][]): Promise<unknown[]> => {
+    let failed: { error: unknown } | null = null;
+    const replies = commands.map((one) => {
+      try {
+        return this.run(one);
+      } catch (error) {
+        failed ??= { error };
+        return undefined;
+      }
+    });
+    if (failed) throw (failed as { error: unknown }).error;
+    return replies;
+  };
 }
 
 /** A ZREMRANGEBYSCORE bound read as Redis reads it: "-inf", "+inf" or "inf", or a float, each optionally after "(". */

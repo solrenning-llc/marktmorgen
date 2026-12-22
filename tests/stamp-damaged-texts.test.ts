@@ -19,11 +19,11 @@ const size = readableSize(MAX_STAMP_BYTES);
 
 /** The approved words, one per place. */
 const APPROVED = {
-  "the delivery page's card": `Switch on stamping and every page of a PDF up to ${size} that a buyer downloads carries their email, the date and their order. A bigger one, or one locked with a password, goes out as you uploaded it, and so can a damaged one.`,
+  "the delivery page's card": `Switch on stamping and every page of a PDF up to ${size} that a buyer downloads from their purchases carries their email, a date and a short reference. A bigger one, or one locked with a password, goes out as you uploaded it, and so can a damaged one. So does a copy from a free download page.`,
   "the delivery page's question": `The download is tied to their order and to a short window, and the file is fetched through a link that expires in minutes. A leaked link does not become a free copy for everyone. With stamping on, a PDF up to ${size} that is not locked with a password also carries the buyer's email on every page; a damaged one can go out as uploaded.`,
   "the creators' card": `The buyer's email on every page of a guide or a color book up to ${size}, so anyone thinking of sharing it thinks twice. A bigger or password-locked PDF goes out as uploaded, and so can a damaged one.`,
   "the help answer": "Yes. Switch on stamping for a product, and every page of the PDF a buyer downloads carries one line along the bottom with their email, the date and their order. It discourages sharing; it does not stop it, and it is not copy protection. PDFs up to 50 MB are stamped; a bigger one, or one locked with a password, is handed over as uploaded, and a damaged one can be too. An EPUB gets the same line hidden inside the book's files, where reading apps do not show it; one with a digital signature or encryption (DRM) is handed over as uploaded. Say on the product that the buyer's email is in the file.",
-  "the mission page's list": "`PDF stamping: the buyer's email, the date and the order on every page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads; a bigger or password-locked one goes out as uploaded, and so can a damaged one`",
+  "the mission page's list": "`PDF stamping: the buyer's email, a date and a short reference on every page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads from their purchases; a bigger or password-locked one goes out as uploaded, and so can a damaged one, and a free download page never stamps`",
   "the studio's note under the box": "{readableSize(MAX_STAMP_BYTES)}; a bigger one, or one locked with a password, is handed over as you uploaded it, and a damaged one can be too.",
 };
 

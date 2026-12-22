@@ -757,7 +757,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
           { icon: "chat", title: "A note from you after paying", body: "Tell buyers what to do first, on the thank-you page under what they bought and in their confirmation email: your words, a welcome video from YouTube, Vimeo or Loom, and one button to your group, a booking or a next step." },
           { icon: "refresh", title: "Sent again from your studio", body: "A buyer who cannot find it? Send the purchase email again from your list of sales. It goes only to the address they paid with." },
           { icon: "key", title: "A license key with each sale", body: "One key per buyer, never given twice, on the thank-you page, in the email and in their list of purchases.", href: "/platform/license-keys" },
-          { icon: "file", title: "The buyer's email on their PDF", body: `Switch on stamping and every page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads carries their email, the date and their order. A bigger one, or one locked with a password, goes out as you uploaded it, and so can a damaged one.`, href: "/platform/pdf-stamping" },
+          { icon: "file", title: "The buyer's email on their PDF", body: `Switch on stamping and every page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads from their purchases carries their email, a date and a short reference. A bigger one, or one locked with a password, goes out as you uploaded it, and so can a damaged one. So does a copy from a free download page.`, href: "/platform/pdf-stamping" },
           { icon: "file", title: "The first pages, free to read", body: "Let anyone read the first 1 to 10 pages of a PDF before buying. They get a separate PDF holding only those pages; the rest of the file never leaves your store." },
         ],
       },
@@ -1783,7 +1783,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
     title: "Every page says",
     highlight: "whose copy it is",
     intro:
-      `Switch it on for an ebook or a workbook, and each page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads carries their email, the date and their order along the bottom. One locked with a password goes out as uploaded, and so can a damaged one.`,
+      `Switch it on for an ebook or a workbook, and each page of a PDF up to ${readableSize(MAX_STAMP_BYTES)} that a buyer downloads from their purchases carries their email, a date and a short reference along the bottom. One locked with a password goes out as uploaded, and so can a damaged one. A copy from a free download page is never stamped.`,
     visual: "stamp",
     badge: WORKING,
     accent: "from-pink-brand to-amber-brand",
@@ -1814,7 +1814,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
           "An EPUB with a digital signature or encryption (DRM) is handed over as you uploaded it, since the line would break it. Your studio tells you.",
           "PDFs and EPUBs only. Images, ZIP files and everything else are handed over as uploaded.",
           "A product sold as a link is not stamped: the file is wherever you keep it.",
-          "A free download is handed over as you uploaded it: only a paid one is stamped.",
+          "A copy from a free download page is handed over as you uploaded it. A download from the buyer's purchases is stamped, even when the order cost nothing or you gave them the product.",
         ],
       },
       {

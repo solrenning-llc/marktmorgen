@@ -60,6 +60,8 @@ const RUNS: Run[] = [
   { name: "KEEP_OPEN_IF_LIVE, being erased", setup: [["HSET", "erasing", "f", "1"]], eval: open, calls: 1, reply: -1 },
   { name: "KEEP_OPEN_IF_LIVE, open batches of another kind", setup: [["SET", "live", "ref"], ["SET", "open", "x"]], eval: open, calls: 3, reply: null, error: WRONGTYPE },
   { name: "KEEP_OPEN_IF_LIVE, live", setup: [["SET", "live", "ref"]], eval: open, calls: 4, reply: [1, 1] },
+  // Issue #5918, item 12: HSET answers how many fields are new, so a batch already kept answers [0,0], as on Redis.
+  { name: "KEEP_OPEN_IF_LIVE, the batch already kept", setup: [["SET", "live", "ref"], ["HSET", "open", "b", "old"], ["SADD", "stores", "sid"]], eval: open, calls: 4, reply: [0, 0] },
   { name: "INVITE_UNLESS_ERASED, erased prints of another kind", setup: [["SET", "erased", "x"]], eval: invite, calls: 1, reply: null, error: WRONGTYPE },
   { name: "INVITE_UNLESS_ERASED, invited", setup: [], eval: invite, calls: 4, reply: [1] },
   { name: "STOCK_BIND, a record of another kind", setup: [["SET", "live", "ref"], ["SET", "k1", "x"]], eval: bind, calls: 3, reply: null, error: WRONGTYPE },

@@ -4651,9 +4651,15 @@ export class MemoryRedis {
       }
 
       case "HSET": {
+        // How many fields are new, as Redis answers: 0 when every field was already there (issue #5918, item 12; before,
+        // always 1).
         const hash = this.hash(key);
-        for (let i = 0; i + 1 < args.length; i += 2) hash.set(args[i], args[i + 1]);
-        return 1;
+        let added = 0;
+        for (let i = 0; i + 1 < args.length; i += 2) {
+          if (!hash.has(args[i])) added += 1;
+          hash.set(args[i], args[i + 1]);
+        }
+        return added;
       }
       case "HSETNX": {
         const hash = this.hash(key);

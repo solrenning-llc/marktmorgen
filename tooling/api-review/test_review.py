@@ -11545,14 +11545,26 @@ check("the lines whole in a piece, read all at once, and the lines a piece's end
        for want in [fails_whole(data)] for got in (fails_of(data), review.fail_lines(Short(data))) if got != want][:3],
       [])
 def loads_without_patterns():
-    """What a fresh Python that loads review.py has made of WORD and the patterns on it, before and after one use."""
-    code = (f"import sys; sys.path.insert(0, {os.path.dirname(os.path.abspath(review.__file__))!r}); import io, review; "
-            "a = sorted(review._patterns); review.fail_lines(io.BytesIO(b'x FAIL\\n')); "
-            "print(a, sorted(review._patterns) == sorted(review.PATTERN_NAMES), review.WORD == review.word_class())")
+    """What a fresh Python that loads review.py does to build WORD and the patterns on it: how many code points it
+    reads (unicodedata.category, which word_class calls for each one) and how many long patterns it compiles (a
+    pattern holding WORD is longer than 1,000 characters), when it loads review.py and at the first use; and whether
+    that use made the five names (PATTERN_NAMES), WORD the same as word_class() makes it (#5920 N13 of GPT-6.1 Terra:
+    the names alone would not show WORD built again when the file loads)."""
+    code = (f"import sys; sys.path.insert(0, {os.path.dirname(os.path.abspath(review.__file__))!r}); "
+            "import io, re, unicodedata; seen = [0, 0]; category, compile = unicodedata.category, re.compile\n"
+            "def counted(c):\n    seen[0] += 1; return category(c)\n"
+            "def compiled(pattern, flags=0):\n"
+            "    seen[1] += isinstance(pattern, str) and len(pattern) > 1000; return compile(pattern, flags)\n"
+            "unicodedata.category, re.compile = counted, compiled\n"
+            "import review; loaded = list(seen); review.fail_lines(io.BytesIO(b'x FAIL\\n')); "
+            "used = [seen[0] > 0, seen[1]]; unicodedata.category, re.compile = category, compile; "
+            "print(loaded, used, sorted(review._patterns) == sorted(review.PATTERN_NAMES), "
+            "review.WORD == review.word_class())")
     return subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60).stdout.strip()
-check("loading review.py builds neither WORD nor a pattern on it: each child (fetch) loads it for every request, and"
-      " building WORD reads every code point (#5920 A1 of Gemini 4 Neon); the first use builds them all, the same",
-      loads_without_patterns(), "[] True True")
+check("loading review.py builds neither WORD nor a pattern on it: it reads no code point and compiles no long pattern,"
+      " for each child (fetch) loads it for every request and building WORD reads every code point (#5920 A1 of Gemini 4"
+      " Neon, N13 of GPT-6.1 Terra); the first use reads them and compiles the 4 patterns on WORD, the same",
+      loads_without_patterns(), "[0, 0] [True, 4] True True")
 def blank_lines_time():
     """Whether fail_lines takes less than 2.5 s of this thread's processor time on 8 MiB of empty lines, and what it
     finds there: processor time, and not the time on a clock, so a machine busy with other work does not make it

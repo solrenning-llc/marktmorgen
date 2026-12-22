@@ -3,7 +3,7 @@ sends one call, on throwaway git repositories and folders, fake replies and loca
 is touched and no network outside this machine is used.
 Run: python3 tooling/api-review/test_review.py; CI runs it in two shares (TEST_REVIEW_SHARE, share() below), in
 tests/api-review-tool.test.ts and tests/api-review-tool-2.test.ts."""
-import io, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time
+import io, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time, warnings
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -11607,6 +11607,266 @@ long_peak = tracemalloc.get_traced_memory()[1]
 tracemalloc.stop()
 check("a line of any length costs a few pieces of memory: one of 24 MiB is read whole, once, with less than 6 MiB at"
       " the most (RA (e))", (long_fails[1], LONG_LINE.read_bytes, long_peak < 6 * PIECE), (1, 24 * PIECE + 5, True))
+
+# The copy a test runs in: made from the commit's objects, with the files the model writes and copies (RA (e)).
+TC = new_repo("testcopy")
+TC_VICTIM = os.path.join(TMP, "tc-victim"); os.makedirs(TC_VICTIM)
+open(os.path.join(TMP, "tc-secret.txt"), "w").write("SECRET\n")
+os.makedirs(os.path.join(TC, "lib"))
+os.symlink(TC_VICTIM, os.path.join(TC, "lib/out-dir"))
+os.symlink(os.path.join(TMP, "tc-secret.txt"), os.path.join(TC, "lib/out-file"))
+TC_BASE = commit(TC, {"lib/a.ts": "export const a = 1;\n", "tests/a.test.ts": "old test\n"})
+open(os.path.join(TC, "run.sh"), "w").write("#!/bin/sh\n"); os.chmod(os.path.join(TC, "run.sh"), 0o755)
+TC_HEAD = commit(TC, {"lib/a.ts": "export const a = 2;\n", "tests/a.test.ts": "new test\n", "tests/b.test.ts": "b\n",
+                      "big.bin": b"x" * 64})
+def test_copy(name, commit_id=None):
+    dest = os.path.join(TMP, "tc-" + name)
+    review.make_test_copy(TC, commit_id or TC_BASE, dest)
+    return dest
+def files_of(dest):
+    """{path: (kind, content or link target, mode)} of every file and link under dest."""
+    out = {}
+    for folder, dirs, names in os.walk(dest):
+        for n in names + [d for d in dirs if os.path.islink(os.path.join(folder, d))]:
+            full = os.path.join(folder, n); rel = os.path.relpath(full, dest)
+            if os.path.islink(full): out[rel] = ("link", os.readlink(full), None)
+            else: out[rel] = ("file", open(full, "rb").read(), os.stat(full).st_mode & 0o777)
+    return out
+review.make_trees(TC, TC_HEAD, TC_BASE, os.path.join(TMP, "tc-trees"))
+check("a test's copy holds exactly the files make_trees copies of its commit, links kept as links (RA (e))",
+      (files_of(test_copy("same", TC_HEAD)) == files_of(os.path.join(TMP, "tc-trees/head")),
+       files_of(test_copy("base"))["lib/out-file"][0], files_of(test_copy("exe", TC_HEAD))["run.sh"][2]),
+      (True, "link", 0o755))
+def failed_copy():
+    """A commit whose file a is written before its link l, too long, stops the copy."""
+    dest = os.path.join(TMP, "tc-failed")
+    half = tree_commit(TC, [f"100644 blob {blob(TC, b'first')}\ta", f"120000 blob {blob(TC, b'x' * 5_000)}\tl"])
+    return refused(lambda: review.make_test_copy(TC, half, dest)), os.listdir(dest) if os.path.isdir(dest) else None
+def caught(call):
+    """The exception call raises, as "Kind: text"; "done" if none."""
+    try: call(); return "done"
+    except (Exception, SystemExit) as e: return f"{type(e).__name__}: {e}"
+check("a copy that fails half written raises its own error and leaves what it wrote for the caller to remove, and an"
+      " existing folder is never taken as one",
+      (failed_copy(), caught(lambda: review.make_test_copy(TC, TC_BASE, os.path.join(TMP, "tc-same"))).split(":")[0]),
+      ((f"a link's target longer than {review.MAX_LINK_BYTES} bytes", ["a"]), "FileExistsError"))
+old_umask = os.umask(0o077)
+try:
+    tc = test_copy("put")
+    rec = review.put_files(TC, tc, TC_HEAD, [{"path": "lib/a.ts", "content": "mine\n"},
+                                             {"path": "probe/new.test.ts", "content": "é\n"}],
+                           ["tests/a.test.ts", "run.sh", "tests/b.test.ts"])
+finally: os.umask(old_umask)
+check("put_files copies first, then writes, each from the other copy's objects or the content's UTF-8, and records what"
+      " each did, whatever the umask (RA (e))",
+      ([(r["path"], r["how"], r["replaced"], r["bytes"]) for r in rec], [r["sha256"] for r in rec],
+       {k: v for k, v in files_of(tc).items() if not k.startswith("lib/out")}),
+      ([("tests/a.test.ts", "copied", True, 9), ("run.sh", "copied", False, 10),
+        ("tests/b.test.ts", "copied", False, 2), ("lib/a.ts", "written", True, 5),
+        ("probe/new.test.ts", "written", False, 3)],
+       [hashlib.sha256(d).hexdigest() for d in (b"new test\n", b"#!/bin/sh\n", b"b\n", b"mine\n", "é\n".encode())],
+       {"lib/a.ts": ("file", b"mine\n", 0o644), "tests/a.test.ts": ("file", b"new test\n", 0o644),
+        "run.sh": ("file", b"#!/bin/sh\n", 0o755), "tests/b.test.ts": ("file", b"b\n", 0o644),
+        "probe/new.test.ts": ("file", "é\n".encode(), 0o644)}))
+check("and the copy, and a folder put_files makes, are readable by everyone, whatever the umask",
+      (os.stat(tc).st_mode & 0o777, os.stat(os.path.join(tc, "probe")).st_mode & 0o777), (0o755, 0o755))
+tc_tree = sh("git", "rev-parse", TC_HEAD + "^{tree}", cwd=TC)
+check("a test's copy is made only of a commit, given as its full ID, and never from a partial clone, before git reads"
+      " any object; put_files copies from neither, and nothing is made",
+      (refused(lambda: review.make_test_copy(TC, tc_tree, os.path.join(TMP, "tc-tree"))),
+       os.path.exists(os.path.join(TMP, "tc-tree")),
+       refused(lambda: review.make_test_copy(TC, "HEAD", os.path.join(TMP, "tc-named"))),
+       refused(lambda: review.make_test_copy(part, plater, os.path.join(TMP, "tc-part"))),
+       os.path.exists(os.path.join(TMP, "tc-part")),
+       refused(lambda: review.put_files(part, tc, plater, copies=["p.txt"])),
+       refused(lambda: review.put_files(TC, tc, tc_tree, copies=["lib/a.ts"])), packs()),
+      (f"git rev-parse --verify --end-of-options {tc_tree}^{{commit}} failed", False, "not a full commit ID",
+       "the repository is a partial clone (remote.origin.promisor)", False,
+       "the repository is a partial clone (remote.origin.promisor)",
+       f"git rev-parse --verify --end-of-options {tc_tree}^{{commit}} failed", packs_before))
+def tc_put(writes=(), copies=(), name="refuse"):
+    dest = os.path.join(TMP, "tc-" + name)
+    if os.path.exists(dest): review.remove_copy(dest)
+    review.make_test_copy(TC, TC_BASE, dest)
+    return caught(lambda: review.put_files(TC, dest, TC_HEAD, writes, copies))
+w = lambda path, content="x": {"path": path, "content": content}
+check("nothing is ever written through a link of the copy, to a folder or a file outside it, nor over a link or a"
+      " folder",
+      ([tc_put([w("lib/out-dir/x")]), tc_put([w("lib/out-file")]), tc_put([w("lib")]), tc_put([w("lib/a.ts/x")])],
+       os.listdir(TC_VICTIM), open(os.path.join(TMP, "tc-secret.txt")).read()),
+      (["ValueError: lib/out-dir/x cannot be written: lib/out-dir is not a folder in the copy",
+        "ValueError: lib/out-file cannot be written: it is not a plain file in the copy",
+        "ValueError: lib cannot be written: it is not a plain file in the copy",
+        "ValueError: lib/a.ts/x cannot be written: lib/a.ts is not a folder in the copy"], [], "SECRET\n"))
+check("a copy is only of a plain file of the other copy, read from its objects: never a link (so nothing outside is"
+      " read), a folder or a missing path",
+      [tc_put(copies=["lib/out-file"]), tc_put(copies=["lib"]), tc_put(copies=["lib/none.ts"])],
+      ["ValueError: lib/out-file is not a file in the other copy (it is a link, a folder or a submodule)",
+       "ValueError: lib is not a file in the other copy (it is a link, a folder or a submodule)",
+       "ValueError: lib/none.ts is not a file in the other copy"])
+def put_bounded(bound):
+    saved = review.COPY_FILE_BYTES
+    review.COPY_FILE_BYTES = bound
+    try: return tc_put(copies=["big.bin"])
+    finally: review.COPY_FILE_BYTES = saved
+check("a copied file of COPY_FILE_BYTES is copied, and one byte more is refused", (put_bounded(64), put_bounded(63)),
+      ("done", "ValueError: big.bin is larger than 63 bytes, the most a run copies"))
+many = [w(f"p/{i}") for i in range(review.PUT_FILES_MOST)]
+check("at most PUT_FILES_MOST files, a path once, written content of WRITE_CHARS characters at most, as UTF-8 can hold"
+      " it, each file {path, content} and each path a checked_path",
+      [tc_put(many), tc_put(many[:-1], ["tests/a.test.ts"]), tc_put(many, ["tests/a.test.ts"]),
+       tc_put([w("lib/a.ts")], ["lib/a.ts"]), tc_put([w("x", "y" * review.WRITE_CHARS)]),
+       tc_put([w("x", "y" * (review.WRITE_CHARS + 1))]), tc_put([w("x", "\ud800")]), tc_put([{"path": "x"}]),
+       tc_put([{"path": "x", "content": "y", "mode": 1}]), tc_put([{"path": "x", "content": 1}]), tc_put(["x"]),
+       tc_put([w("../x")]), tc_put([w("node_modules/x")]), tc_put(copies=["/etc/passwd"]), tc_put(None),
+       tc_put([], None)],
+      ["done", "done", f"ValueError: a run writes and copies {review.PUT_FILES_MOST} files at most",
+       "ValueError: a path is given twice", "done",
+       f"ValueError: a written file is {review.WRITE_CHARS} characters at most",
+       "ValueError: the content of x is not text that UTF-8 can hold"]
+      + ["ValueError: each file of write_files is {path, content}, the content a string"] * 4
+      + [caught(lambda: review.checked_path(p)) for p in ("../x", "node_modules/x", "/etc/passwd")]
+      + ["ValueError: write_files is a list of {path, content} and copy_from_other_tree a list of paths"] * 2)
+# Root's entry "a/f" next to an empty folder "a" (#5564 A1): checked_tree refuses it before anything is made.
+tc_obj = lambda kind, data: sh("git", "hash-object", "-t", kind, "--literally", "-w", "--stdin", cwd=TC, data=data)
+tc_fake = sh("git", "commit-tree", tc_obj("tree", b"40000 a\0" + bytes.fromhex(tc_obj("tree", b""))
+                                         + b"100644 a/f\0" + bytes.fromhex(blob(TC, b"1"))), "-m", "f", cwd=TC)
+check("a test's copy checks the commit's trees as make_trees does, before anything is made",
+      (refused(lambda: review.make_test_copy(TC, tc_fake, os.path.join(TMP, "tc-fake"))),
+       os.path.exists(os.path.join(TMP, "tc-fake"))),
+      (f"the tree of {tc_fake} is not what git lists at 'a/'", False))
+def lying_git(data):
+    """put_files copying tests/b.test.ts (2 bytes) while git cat-file gives data: what it says, and what it read."""
+    real, seen = review.git_output, []
+    def fake(repo, args, read):
+        if args[:2] != ["cat-file", "blob"]: return real(repo, args, read)
+        stream = io.BytesIO(data); got = read(stream); seen.append(stream.tell()); return got
+    review.git_output = fake
+    try:
+        return refused(lambda: review.put_files(TC, test_copy("lying" + str(len(data)), TC_BASE), TC_HEAD,
+                                                copies=["tests/b.test.ts"])), seen
+    finally: review.git_output = real
+check("a copied file is read from git one byte past its size at most, and refused when git gives another size",
+      [lying_git(b"y" * 5000), lying_git(b"y")],
+      [(f"git cat-file gave 3 bytes for tests/b.test.ts of {TC_HEAD}, not 2", [3]),
+       (f"git cat-file gave 1 bytes for tests/b.test.ts of {TC_HEAD}, not 2", [1])])
+def stopped_copy(name, call):
+    """make_test_copy into a folder of the run's own, where call (a name of os) raises, once it did its work, the error
+    a signal's handler would: whether that very error is raised, and what is in the run's folder."""
+    folder = os.path.join(TMP, name); os.mkdir(folder); dest = os.path.join(folder, "copy")
+    real, said = getattr(os, call), []
+    for stop in (KeyboardInterrupt(), OSError("late"), FileExistsError(17, "late", "x")):
+        def fake(path, *args, **kwargs):
+            real(path, *args, **kwargs)
+            if path == dest: raise stop
+        setattr(os, call, fake)
+        try: review.make_test_copy(TC, TC_BASE, dest)
+        except BaseException as e: said.append((e is stop, os.listdir(folder)))
+        finally: setattr(os, call, real); shutil.rmtree(dest, ignore_errors=True)
+    return said
+check("a copy stopped just after its folder is made raises the stop itself, whatever error it is (an OSError, a"
+      " FileExistsError), and removes nothing: what it leaves is in the run's folder, for the caller to remove"
+      " (#5928 A1, N24 and N25 of GPT-6.1 Terra)",
+      stopped_copy("tc-stopped", "mkdir") + stopped_copy("tc-stopped-later", "chmod"), [(True, ["copy"])] * 6)
+def made_nothing(name, there=None):
+    """What make_test_copy raises for a name mkdir cannot make, and what is at the name after it."""
+    dest = os.path.join(TMP, name)
+    if there == "folder": os.mkdir(dest); open(os.path.join(dest, "kept"), "w").close()
+    if there == "link": os.symlink("nowhere", dest)
+    try: review.make_test_copy(TC, TC_BASE, dest)
+    except OSError as e: said = type(e).__name__, str(e) == f"[Errno {e.errno}] {os.strerror(e.errno)}: {dest!r}"
+    except SystemExit as e: said = "SystemExit", str(e)
+    else: said = "done", None
+    return *said, os.readlink(dest) if os.path.islink(dest) else os.listdir(dest) if os.path.isdir(dest) else None
+check("a copy whose name is taken, by a folder or by a link to nothing, or whose parent is not there, raises the"
+      " system's own error, and what is there is kept",
+      [made_nothing("tc-there", "folder"), made_nothing("tc-link", "link"), made_nothing("tc-no-parent/copy")],
+      [("FileExistsError", True, ["kept"]), ("FileExistsError", True, "nowhere"), ("FileNotFoundError", True, None)])
+LONG_PARENT = os.path.join(TMP, *(["d" * 200] * 16))
+os.makedirs(LONG_PARENT)
+def long_put(path):
+    dest = os.path.join(LONG_PARENT, "c")
+    if os.path.exists(dest): review.remove_copy(dest)
+    review.make_test_copy(TC, TC_BASE, dest)
+    return caught(lambda: review.put_files(TC, dest, TC_HEAD, [w(path)]))
+long_path = "/".join(["p" * 199] * 5)
+check("a name longer than the system holds, in one part or in all, is refused as a request (ValueError), never as the"
+      " system's error, before anything is put (#5928 A2 of GPT-6.1 Terra, A1 of Gemini 4 Neon)",
+      [tc_put([w("a" * 255)]), tc_put([w("a" * 256)]), tc_put([w("a" * 256 + "/x")]), tc_put(copies=["a" * 256]),
+       tc_put([w("x"), w("b/" + "a" * 256)]), os.path.exists(os.path.join(TMP, "tc-refuse", "x")),
+       long_put("short"), long_put(long_path)],
+      ["done"] + [f"ValueError: {p[:200]} has a part longer than 255 characters, the most a name may have"
+                  for p in ("a" * 256, "a" * 256 + "/x", "a" * 256, "b/" + "a" * 256)]
+      + [False, "done",
+         f"ValueError: {long_path[:200]} is too long for the copy: its whole path would pass 4095 bytes"])
+def refused_or_raised(call):
+    """What refused says of a SystemExit, or "Kind: text" of any other exception; "done" if none."""
+    try: return refused(call)
+    except Exception as e: return f"{type(e).__name__}: {e}"
+tc_dup = sh("git", "commit-tree", tc_obj("tree", b"100644 dup\0" + bytes.fromhex(blob(TC, b"1"))
+                                         + b"120000 dup\0" + bytes.fromhex(blob(TC, b"x"))), "-m", "d", cwd=TC)
+tc_mode = sh("git", "commit-tree", tc_obj("tree", b"100664 f\0" + bytes.fromhex(blob(TC, b"1"))), "-m", "m", cwd=TC)
+check("put_files copies from the other copy only once its tree is checked as make_test_copy checks it: never from a"
+      " tree that is not what git lists, with two entries of one path or a mode git does not store (#5928 A2 of"
+      " Gemini 4 Neon)",
+      [refused_or_raised(lambda: review.put_files(TC, test_copy("from-" + name), commit_id, copies=[path]))
+       for name, commit_id, path in (("fake", tc_fake, "a/f"), ("dup", tc_dup, "dup"), ("mode", tc_mode, "f"))],
+      [f"the tree of {tc_fake} is not what git lists at 'a/'", "two entries of one path",
+       f"the tree of {tc_mode} is not what git lists at '/'"])
+def slash_put(path):
+    dest = os.path.join(TMP, "tc-slash") + "/"
+    if os.path.exists(dest): review.remove_copy(dest)
+    review.make_test_copy(TC, TC_BASE, dest)
+    return caught(lambda: review.put_files(TC, dest, TC_HEAD, [w(path)]))
+check("the part that is not a folder is named whole, whatever the copy's folder ends with (#5928 A3 of Gemini 4 Neon)",
+      [slash_put("lib/out-dir/x"), slash_put("lib/a.ts/x"), slash_put("tests/a.test.ts/y/z")],
+      ["ValueError: lib/out-dir/x cannot be written: lib/out-dir is not a folder in the copy",
+       "ValueError: lib/a.ts/x cannot be written: lib/a.ts is not a folder in the copy",
+       "ValueError: tests/a.test.ts/y/z cannot be written: tests/a.test.ts is not a folder in the copy"])
+def cut_puts():
+    """put_file interrupted before each instruction of its own, one call for each, until one call ends: how many files
+    each cut call left open, and whether there was a cut once the file existed. A call whose tracer was told of no
+    instruction says nothing, as CPython 3.12.3 does with the first one (interrupted_runs), and is made again."""
+    dest, left, made, deaf = test_copy("cut"), [], False, 0
+    target = os.path.join(dest, "new.txt")
+    opened = lambda: len(os.listdir("/proc/self/fd"))
+    while deaf < 3:
+        steps = [len(left) + 1]
+        def trace(frame, event, arg):
+            if frame.f_code is not review.put_file.__code__: return None
+            frame.f_trace_opcodes = True
+            if event == "opcode":
+                steps[0] -= 1
+                if not steps[0]: raise KeyboardInterrupt
+            return trace
+        if os.path.exists(target): os.unlink(target)
+        before, cut = opened(), False
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)   # a file closed by what let go of it is what is asked here
+            sys.settrace(trace)
+            try: review.put_file(dest, "new.txt", b"x", 0o644)
+            except KeyboardInterrupt: cut = True
+            finally: sys.settrace(None)
+        if not cut and steps[0] <= len(left): return max(left), made
+        if not cut: deaf += 1; continue
+        left.append(opened() - before); made = made or os.path.exists(target)
+    return "the tracer was told of no instruction"
+check("put_file leaves no file open wherever an interruption cuts it (#5936 LEVE of GPT-6.1 Terra)", cut_puts(), (0, True))
+def made_open():
+    """Under a umask of 0, the modes that let another user write to what the copies hold, each read as it is given its
+    own mode; and how many were read, in make_trees and in a test's copy with its files."""
+    real, seen, old_umask = (os.chmod, os.fchmod), [], os.umask(0)
+    def spy(call):
+        def spied(at, mode): seen.append((stat.S_IMODE(os.stat(at).st_mode), at)); call(at, mode)
+        return spied
+    os.chmod, os.fchmod = map(spy, real)
+    try:
+        review.make_trees(TC, TC_HEAD, TC_BASE, os.path.join(TMP, "tc-trees/above/copies")); trees = len(seen)
+        review.put_files(TC, test_copy("open"), TC_HEAD, [w("a/new/folder.txt")], ["tests/b.test.ts"])
+    finally: os.umask(old_umask); os.chmod, os.fchmod = real
+    return [oct(mode) for mode, _ in seen if mode & 0o022], trees > 8, len(seen) - trees > 8
+check("nothing of a copy is ever another user's to write, even while it is made and under a umask of 0"
+      " (#5936 N11 of GPT-6.1 Terra)", made_open(), ([], True, True))
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)
 print(f"{heavy[1]} of the {heavy[0]} checks marked share() made in this run; their numbers add up to {heavy[2]}.")

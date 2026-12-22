@@ -1426,9 +1426,9 @@ export default function PrivacyPage() {
           exactly the file the creator uploaded. We make the stamped copy with
           our own code. When the store has room, we keep it privately beside
           the creator&apos;s file, so a later download gets the same copy. A
-          copy kept before the store filled up is still used. When the store
-          has no room, or we cannot confirm a copy was saved, we make a new one
-          for that download. A copy whose saving we could not confirm may
+          copy kept before the store filled up is still used. If there is no
+          such copy, and the store has no room or we cannot confirm a copy was
+          saved, we make a new one for that download. A copy whose saving we could not confirm may
           still be kept. We delete every kept copy with that file. We may keep
           a note of which copy belongs to which sale for
           up to about 400 days. Anyone the buyer passes the file to can read the line.

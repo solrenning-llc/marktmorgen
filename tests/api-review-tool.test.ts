@@ -19,10 +19,10 @@
  * stdout as one JSON text (main and run_json). The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { done, is, part } from "./check";
+import { runShare } from "./api-review-share";
 
 const program = readFileSync("tooling/api-review/review.py");
 const hash = createHash("sha256").update(program).digest("hex");
@@ -36,14 +36,11 @@ part("the program never reads a key");
 // such as PATH.)
 is("review.py's own code names no environment variable", /os\.environ|getenv/.test(program.toString()), false);
 
-part("the program's own tests");
-// The limit ends a hung run, and a busy runner does not reach it: 300 seconds did, on a run whose checks all passed (#5695),
-// and 540 seconds did in a merge group (#5817). It stays under the runner's 600 seconds for the whole file
-// (TEST_FILE_TIMEOUT_MS), so this file still says what stopped.
-const r = spawnSync("python3", ["tooling/api-review/test_review.py"], { encoding: "utf8", timeout: 580_000 });
-const total = /(\d+) checks, all passing\./.exec(r.stdout ?? "")?.[1];
-is("test_review.py passes", r.status === 0 && Boolean(total), true);
-if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
-is("and runs at least 881 checks", Number(total ?? 0) >= 881, true);
+part("the program's own tests, share 1 of 2");
+// Share 2 runs in tests/api-review-tool-2.test.ts (#5817). The two files sort next to each other, so CI's
+// TEST_SHARD, which deals the sorted files out in turn, puts them in two different jobs.
+const files = readdirSync("tests").filter((f) => f.endsWith(".test.ts")).sort();
+is("the two shares' files sort next to each other", files.indexOf("api-review-tool.test.ts") - files.indexOf("api-review-tool-2.test.ts"), 1);
+runShare(1, 858);
 
 done();

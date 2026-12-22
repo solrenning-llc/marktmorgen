@@ -914,7 +914,7 @@ export const HELP_SECTIONS: HelpSection[] = [
       {
         q: "Can I put the buyer's email on a PDF?",
         a: [
-          "Yes. Switch on stamping for a product, and every page of the PDF a buyer downloads carries one line along the bottom with their email, the date and their order. It discourages sharing; it does not stop it, and it is not copy protection. PDFs up to 50 MB are stamped; a bigger one, or one locked with a password, is handed over as uploaded, and a damaged one can be too. An EPUB gets the same line hidden inside the book's files, where reading apps do not show it; one with a digital signature or encryption (DRM) is handed over as uploaded. Say on the product that the buyer's email is in the file.",
+          "Yes. Switch on stamping for a product, and every page of the PDF a buyer downloads carries one line along the bottom with their email, the date and their order. It discourages sharing; it does not stop it, and it is not copy protection. PDFs up to 50 MB are stamped; a bigger one, or one locked with a password, is handed over as uploaded, and a damaged one can be too. An EPUB gets the same line hidden inside the book's files, where reading apps do not show it; one with a digital signature is handed over as uploaded, and so can one under DRM or one that cannot be read. Say on the product that the buyer's email is in the file.",
         ],
       },
       {

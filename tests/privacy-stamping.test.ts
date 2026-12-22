@@ -18,6 +18,7 @@
  *   - a file only partly locked or damaged may still get it (#5862 A2);
  *   - the paragraph reads at grade 9 or below (AX274, 3.1.5; lib/reading-level.ts).
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { crc32, inflateRawSync } from "node:zlib";
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib";
@@ -33,7 +34,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import PrivacyPage from "@/app/privacy/page";
 import { MAX_STAMP_BYTES } from "@/lib/product-file";
-import { stampedDelivery } from "@/lib/pdf-stamp";
+import { copyFolder, dropStamped, noRoomKey, stampedDelivery } from "@/lib/pdf-stamp";
+import { store as redis } from "./redis-stub";
 import { MAX_EPUB_BYTES, stampEpub } from "@/lib/epub-stamp";
 import { paidPeriod } from "./billing-period-fixture";
 import * as blob from "./stamped-drop-retry-world";
@@ -215,6 +217,42 @@ async function main(): Promise<void> {
   };
   is("the download of someone given the product through the API carries their line, ending in the internal reference (there is no order)", await read("api-given@example.test", "a".repeat(64), "203.0.113.10"), [200, true, true]);
   is("the download of someone imported from another platform carries their line, ending in the internal reference (there is no order)", await read("imported@example.test", "c".repeat(64), "203.0.113.12"), [200, true, true]);
+
+  part("A copy is kept only when the store has room, and every kept copy goes with the file (issue #5866; review of #5882)");
+  is("the policy says so, never that nothing is kept, and keeps the note only 'up to' its time", [
+    paragraph.includes("When the store has room, we keep it privately beside the creator's file, so a later download gets the same copy."),
+    paragraph.includes("A copy kept before the store filled up is still used."),
+    paragraph.includes("If there is no such copy, and the store has no room or we cannot confirm a copy was saved, we make a new one for that download."),
+    paragraph.includes("A copy whose saving we could not confirm may still be kept."),
+    paragraph.includes("We delete every kept copy with that file."),
+    paragraph.includes("We may keep a note of which copy belongs to which sale for up to about 400 days."),
+    /keep nothing|nothing is kept/.test(paragraph),
+    // A new copy is promised only where no earlier copy can be used (review of #5882, A1, round 2).
+    /(?:^|\. )(?:When|If) the store has no room[^.]*we make a new one/.test(paragraph),
+  ], [true, true, true, true, true, true, false, false]);
+  const fileNow = { pathname, name: "book.pdf", bytes: bytes.length, contentType: "application/pdf", addedAt: "2026-11-11T00:00:00Z" };
+  const earlier = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
+  await redis.pipeline([["SET", noRoomKey(folder), "1", "EX", 3600]]);
+  const tight = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyNoRoom0000000001", email: "tight@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
+  is("a store with no room: a new sale's copy is sent, not kept", [tight.kind, tight.kind === "fly" && pdfText(await PDFDocument.load(tight.bytes)).includes("Sold to tight@example.test")], ["fly", true]);
+  const reused = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
+  is("a copy kept before the store filled up is still used (review of #5882, A1)", [earlier.kind, reused.kind, reused.kind === "kept" && earlier.kind === "kept" && reused.copy.pathname === earlier.copy.pathname], ["kept", "kept", true]);
+  await redis.pipeline([["DEL", noRoomKey(folder)]]);
+  const lostSale = "cs_test_PrivacyLost00000000000001";
+  const lostKey = `${copyFolder(fileNow)}${createHash("sha256").update(`${lostSale}|${fileNow.addedAt}`).digest("hex").slice(0, 24)}/book.pdf`;
+  const before = new Set([...blob.files.keys()].filter((key) => key.includes("/stamped/")));
+  const set = blob.files.set.bind(blob.files);
+  blob.files.set = (key: string, value: Uint8Array) => {
+    set(key, value);
+    if (key.includes("/stamped/")) throw new Error("the answer was lost after the write (timeout)");
+    return blob.files;
+  };
+  const lost = await stampedDelivery(fileNow, { reference: lostSale, email: "lost@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
+  blob.files.set = set;
+  const added = [...blob.files.keys()].filter((key) => key.includes("/stamped/") && !before.has(key));
+  is("a write whose answer was lost: the copy is sent, and exactly that sale's copy is still kept (review of #5882, A2; N12/N1)", [lost.kind, before.has(lostKey), added], ["fly", false, [lostKey]]);
+  await dropStamped(fileNow);
+  is("every kept copy, the lost write's too, goes with the file (review of #5882, N12/N1)", [blob.files.has(lostKey), [...blob.files.keys()].filter((key) => key.includes("/stamped/")).length], [false, 0]);
   done();
 }
 

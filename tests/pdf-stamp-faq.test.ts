@@ -8,6 +8,10 @@
  * Questions block, no question asked twice.
  */
 import { readFileSync } from "node:fs";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
+import type { Product } from "@/lib/store";
+import { PdfStampToggle } from "@/components/pdf-stamp-toggle";
 import { STAMP_WORDS, stampBeginnerQuestions } from "@/lib/pdf-stamp-faq";
 import { tryBeforePaying, uploadsWait } from "@/lib/beginner-faq";
 import { MAX_STAMP_BYTES, readableSize } from "@/lib/product-file";
@@ -23,25 +27,36 @@ const answer = (list: { q: string; a: string }[], q: string) => list.find((x) =>
 
 part("The studio's own words");
 const box = flat(read("components/pdf-stamp-toggle.tsx")).replace(/&apos;/g, "'");
-is("the box's own label", box.includes(STAMP_WORDS.box), true);
+is("the box's own labels: for a product with a PDF, and for one with only an EPUB", [box.includes(STAMP_WORDS.box), box.includes(STAMP_WORDS.epubBox)], [true, true]);
 is("the box shows only once the product has a PDF, or an EPUB (630 [HN6] item 30)", /if \(pdfs\.length === 0 && epubs\.length === 0 && !on\) return null;/.test(box), true);
 is("the stamp line holds the email, the order's date, the order and personal use; the paid download stamps it, the free one does not", [read("lib/buyer-words/stamp.ts").includes("en: (email, day, order) => `Sold to ${email} on ${day} · order …${order} · for personal use`,") && read("lib/pdf-stamp-line.ts").includes("return stampWords(code)(email, day, order);"), read("app/api/store/download/route.ts").includes("import { stampedDelivery, wantsStamp }"), /stampedDelivery|stampedCopy|wantsStamp/.test(read("app/api/store/free/download/route.ts"))], [true, true, false]);
 is("the box covers PDFs on price options too", box.includes("const files = [product.file, ...product.options.map((o) => o.file)]"), true);
 is("no upload before a paid plan, setup or trial", [AUTOMATIC_UPLOAD_CAPS.setup.opens, AUTOMATIC_UPLOAD_CAPS.trial.opens], [0, 0]);
 const page = JSON.stringify(findPage("platform", "pdf-stamping"));
+// The box as the studio draws it, for a product with a PDF and for one with only an EPUB (review of #5876, N4): the
+// words the answer cites are the rendered label, not only a constant beside it.
+const fileOf = (name: string, contentType: string) => ({ pathname: `stores/f/p/${name}`, name, bytes: 10, contentType, addedAt: "2026-11-11T00:00:00Z" });
+const labelOf = (file: ReturnType<typeof fileOf>) => {
+  const html = renderToStaticMarkup(createElement(PdfStampToggle, { product: { id: "p1", file, options: [], stamp: false } as unknown as Product }));
+  // The words are the text run right before </label>, after the box's <input/>: read as they are, with no tag stripping.
+  return (html.match(/<label\b[^>]*>(?:<input\b[^>]*\/>)?([^<>]+)<\/label>/)?.[1] ?? "").replace(/&#x27;/g, "'").trim();
+};
+const pdfLabel = labelOf(fileOf("book.pdf", "application/pdf"));
+const epubLabel = labelOf(fileOf("book.epub", "application/epub+zip"));
 is("the page's note: it discourages sharing, it does not stop it", page.includes("It does not stop anyone from sharing the file, and someone determined can remove the line."), true);
 
 part("The answers");
 const now = stampBeginnerQuestions(false);
 const later = stampBeginnerQuestions(true, TRIAL_DAYS);
 is("four questions", now.map((x) => x.q), ["What is PDF stamping here?", "How do I switch on PDF stamping?", "Can I try PDF stamping before paying?", "Does stamping stop people sharing?"]);
-is("switch it on: the box's words, when it shows, the upload wait from the policy, the largest PDF, damaged files and free downloads", [answer(now, "How do I switch on PDF stamping?").includes(`check “${STAMP_WORDS.box}”`), answer(now, "How do I switch on PDF stamping?").includes(`The box shows once the product has a PDF${AUTOMATIC_UPLOAD_CAPS.setup.opens === 0 && AUTOMATIC_UPLOAD_CAPS.trial.opens === 0 ? ", and a PDF can be uploaded once a paid plan starts" : ""}.`), answer(now, "How do I switch on PDF stamping?").includes(`PDFs up to ${readableSize(MAX_STAMP_BYTES)} are stamped`), answer(now, "How do I switch on PDF stamping?").includes("locked with a password or damaged"), answer(now, "How do I switch on PDF stamping?").includes("A free download is handed over as you uploaded it.")], [true, true, true, true, true]);
-const apart = " Stamping itself works only on a PDF uploaded to the product.";
+is("switch it on: the box's words, when it shows, the upload wait from the policy, the largest file, the files the line cannot go into and free downloads", [answer(now, "How do I switch on PDF stamping?").includes(`check “${STAMP_WORDS.box}”, or “${STAMP_WORDS.epubBox}” on a product with only an EPUB.`), answer(now, "How do I switch on PDF stamping?").includes(`The box shows once the product has a PDF or an EPUB${AUTOMATIC_UPLOAD_CAPS.setup.opens === 0 && AUTOMATIC_UPLOAD_CAPS.trial.opens === 0 ? ", and a file can be uploaded once a paid plan starts" : ""}.`), answer(now, "How do I switch on PDF stamping?").includes(`PDFs and EPUBs up to ${readableSize(MAX_STAMP_BYTES)} are stamped`), answer(now, "How do I switch on PDF stamping?").includes("a PDF locked with a password, an EPUB with a digital signature or under DRM, or a damaged file"), answer(now, "How do I switch on PDF stamping?").includes("A free download is handed over as you uploaded it.")], [true, true, true, true, true]);
+const apart = " Stamping itself works only on a PDF or an EPUB uploaded to the product.";
 const waits = AUTOMATIC_UPLOAD_CAPS.setup.opens === 0 && AUTOMATIC_UPLOAD_CAPS.trial.opens === 0;
-const notYet = "Not before a plan is paid: stamping works only on a PDF uploaded to the product, and a PDF can be uploaded once a paid plan starts.";
+const notYet = "Not before a plan is paid: stamping works only on a PDF or an EPUB uploaded to the product, and a file can be uploaded once a paid plan starts.";
 is("try before paying: no while a PDF cannot be uploaded before a plan is paid, else the shared answer said of a product with stamping said apart", [answer(now, "Can I try PDF stamping before paying?"), answer(later, "Can I try PDF stamping before paying?")], waits ? [`${notYet} Paid plans are not on sale yet.`, notYet] : [tryBeforePaying("A product", "a product", false) + apart, tryBeforePaying("A product", "a product", true, TRIAL_DAYS) + apart]);
 is("sharing: said plainly that it does not stop it, in the page's own note", [answer(now, "Does stamping stop people sharing?").startsWith("No."), page.includes(answer(now, "Does stamping stop people sharing?").slice(answer(now, "Does stamping stop people sharing?").indexOf("It does not stop")))], [true, true]);
 is("no answer promises stamping before a PDF can be uploaded", [waits ? answer(now, "Can I try PDF stamping before paying?").startsWith("Not before") : answer(now, "Can I try PDF stamping before paying?").includes(uploadsWait("setup")), /stamp(ing)? (can|will) be (set up|switched on|tried)/i.test([...now, ...later].map((x) => x.a).join(" "))], [true, false]);
+is("the answer cites the label the box shows for a product with a PDF, and the one it shows for a product with only an EPUB", [pdfLabel.length > 0, epubLabel.length > 0, pdfLabel !== epubLabel, answer(now, "How do I switch on PDF stamping?").includes(`“${pdfLabel}”`), answer(now, "How do I switch on PDF stamping?").includes(`“${epubLabel}” on a product with only an EPUB`)], [true, true, true, true, true]);
 is("one space between sentences, never two", /\s{2}/.test([...now, ...later].map((x) => x.a).join(" ")), false);
 const all = [...now, ...later].map((x) => x.a).join(" ");
 is("no number of copies or sales, no percent, no result promised", /\b\d+\s+(copies|sales|buyers|creators)|\d+%|guarantee|proven|results?\b/i.test(all), false);
@@ -82,6 +97,12 @@ is("the PDF stamping page's introduction: a paid PDF, the limit and the password
 const designers = (CREATOR_PAGES.find((p) => p.slug === "designers")?.blocks ?? []).find((b) => (b as { kind?: string }).kind === "limits") as { items: string[] } | undefined;
 const stampLimit = designers?.items.filter((t) => /^Stamping works on/.test(t)) ?? [];
 is("the designers' page names PDFs and EPUBs as what is stamped", [stampLimit.length, stampLimit.every((t) => t.includes("PDFs and EPUBs"))], [1, true]);
+// Issue #5864: a small PDF that cannot be read goes out unstamped, so the introduction and the first answer say so.
+const firstAnswer = answer(now, "What is PDF stamping here?");
+is("the introduction and the first answer leave out a damaged PDF", [intro.includes("not locked with a password or damaged"), firstAnswer.includes("not locked with a password or damaged")], [true, true]);
+// Issue #5865: the box shows for an EPUB too (components/pdf-stamp-toggle.tsx), and an EPUB is stamped (lib/epub-stamp.ts).
+const pdfOnly = /(has|on|over) a PDF(?! or an EPUB)\b|works only on a PDF(?! or an EPUB)/;
+is("no answer says the box or the stamp is for a PDF only", [...now, ...later].filter((x) => pdfOnly.test(x.a)).map((x) => x.q), []);
 const mission = flat(read("app/mission/page.tsx"));
 is("the mission page's list says the same", [mission.includes("on every page of the PDF they download\""), mission.includes("on every page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}; a bigger or password-locked one goes out as uploaded")], [false, true]);
 done();

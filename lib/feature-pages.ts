@@ -1783,7 +1783,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
     title: "Every page says",
     highlight: "whose copy it is",
     intro:
-      `Switch it on for an ebook or a workbook, and each page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}, not locked with a password, carries the buyer's email, the date and their order along the bottom.`,
+      `Switch it on for an ebook or a workbook, and each page of a paid PDF up to ${readableSize(MAX_STAMP_BYTES)}, not locked with a password or damaged, carries the buyer's email, the date and their order along the bottom.`,
     visual: "stamp",
     badge: WORKING,
     accent: "from-pink-brand to-amber-brand",

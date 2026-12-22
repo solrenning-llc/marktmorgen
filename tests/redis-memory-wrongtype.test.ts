@@ -19,10 +19,13 @@ const WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of v
 /** A key of each kind, and the commands of the other kinds that must refuse it. */
 const KINDS: { make: string[]; read: string[]; refused: string[][] }[] = [
   { make: ["SET", "k", "important"], read: ["GET", "k"], refused: [["HGETALL", "k"], ["HGET", "k", "f"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["RPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
-  { make: ["HSET", "k", "f", "v"], read: ["HGETALL", "k"], refused: [["GET", "k"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
-  { make: ["RPUSH", "k", "a"], read: ["LRANGE", "k", "0", "-1"], refused: [["GET", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
-  { make: ["SADD", "k", "a"], read: ["SMEMBERS", "k"], refused: [["GET", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
-  { make: ["ZADD", "k", "1", "a"], read: ["ZRANGE", "k", "0", "-1"], refused: [["GET", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"]] },
+  { make: ["HSET", "k", "f", "v"], read: ["HGETALL", "k"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
+  { make: ["RPUSH", "k", "a"], read: ["LRANGE", "k", "0", "-1"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["SADD", "k", "a"], ["SMEMBERS", "k"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
+  { make: ["SADD", "k", "a"], read: ["SMEMBERS", "k"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
+  { make: ["ZADD", "k", "1", "a"], read: ["ZRANGE", "k", "0", "-1"], refused: [["PFADD", "k", "x"], ["PFCOUNT", "k"], ["GET", "k"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["SADD", "k", "a"], ["SMEMBERS", "k"]] },
+  // A HyperLogLog is its own kind: Redis keeps it as a string, so every set, hash, list and sorted-set command refuses it
+  // (review of #5916, A1; before, it was a Set here, and SMEMBERS, SADD, SUNION and the rest read and changed it).
+  { make: ["PFADD", "k", "a", "b"], read: ["PFCOUNT", "k"], refused: [["SADD", "k", "c"], ["SMEMBERS", "k"], ["SREM", "k", "a"], ["SCARD", "k"], ["SISMEMBER", "k", "a"], ["SMISMEMBER", "k", "a"], ["SUNION", "k"], ["SSCAN", "k", "0"], ["SPOP", "k"], ["SRANDMEMBER", "k", "1"], ["HGETALL", "k"], ["HSET", "k", "f", "v"], ["LPUSH", "k", "a"], ["LRANGE", "k", "0", "-1"], ["ZADD", "k", "1", "a"], ["ZRANGE", "k", "0", "-1"]] },
 ];
 
 for (const kind of KINDS) {
@@ -41,7 +44,8 @@ for (const kind of KINDS) {
 
 /** The reviewer's case: a pipeline whose first read fails on a key of another kind goes on, and a later read of a key of
  * another kind fails too, without deleting it. */
-const PIPELINE = [["GET", "stages"], ["HGETALL", "deal"], ["GET", "deal"]];
+// The last command marks that the pipeline went on past both errors (review of #5916, A5: before, nothing showed it).
+const PIPELINE = [["GET", "stages"], ["HGETALL", "deal"], ["GET", "deal"], ["SET", "after", "applied"]];
 
 test("stand-in: a pipeline whose reads fail on keys of another kind leaves both keys, and throws the first error", async () => {
   const store = new MemoryRedis();
@@ -50,6 +54,7 @@ test("stand-in: a pipeline whose reads fail on keys of another kind leaves both 
   await assert.rejects(store.pipeline(PIPELINE), { message: /^WRONGTYPE/ });
   assert.equal(store.run(["GET", "deal"]), "important");
   assert.deepEqual(store.run(["HGETALL", "stages"]), ["a", "1"]);
+  assert.equal(store.run(["GET", "after"]), "applied");
 });
 
 /** A plain set is a source ZUNIONSTORE and ZINTERSTORE take, each member scored 1; a hash is not (review of #5907, N4). */
@@ -73,8 +78,12 @@ test("stand-in: a key whose time is up is gone before its kind is read, also whe
   store.run(["PFADD", "hll", "a"]);
   store.run(["SET", "gone", "1", "EX", "1"]);
   store.run(["SET", "gone-list", "1", "EX", "1"]);
+  // A HyperLogLog whose time is up, as the second key: its members are gone with it (review of #5916, A5).
+  store.run(["PFADD", "gone-hll", "x", "y"]);
+  store.run(["EXPIRE", "gone-hll", "1"]);
   store.advance(2_000);
   assert.equal(store.run(["PFCOUNT", "hll", "gone"]), 1);
+  assert.equal(store.run(["PFCOUNT", "hll", "gone-hll"]), 1);
   assert.equal(store.run(["LPUSH", "gone-list", "a"]), 1);
 });
 
@@ -99,6 +108,75 @@ test("stand-in: one instant per command, so a key live when the command starts d
   store.now = () => at + 500;
   assert.deepEqual(store.run(["HGETALL", "k"]), ["f", "v", "g", "w"]);
   assert.equal(store.run(["TTL", "k"]), 1);
+});
+
+test("stand-in: one instant for a whole script, so a key read live is still there when the script writes it (review of #5916, A5)", () => {
+  // lib/contacts.ts's fenced write reads the field (HGET) and then writes it (HSET) on the same hash. With the clock read
+  // once per command, the HSET found the hash gone and made a new one with only the written field.
+  const store = new MemoryRedis();
+  const at = Date.now();
+  store.now = () => at;
+  store.run(["SET", "fence", "1"]);
+  store.run(["HSET", "list", "f", "v"]);
+  store.run(["EXPIRE", "list", "1"]);
+  let reads = 0;
+  store.now = () => (reads++ === 0 ? at + 500 : at + 2_000);
+  const script = "-- marktmorgen:contact-fenced-write-if:v4\n";
+  assert.equal(store.run(["EVAL", script, "6", "list", "marks", "agreed", "left", "fence", "company", "g", "", "w", "", "", "0", "0", "0", "0"]), 1);
+  store.now = () => at + 500;
+  assert.deepEqual(store.run(["HGETALL", "list"]), ["f", "v", "g", "w"]);
+});
+
+test("stand-in: EXPIREAT, PTTL and TTL read the command's one instant, not the clock again (review of #5916, A2)", () => {
+  const store = new MemoryRedis();
+  const at = 1_800_000_000_000;
+  store.now = () => at;
+  store.run(["SET", "k", "v"]);
+  store.run(["SET", "t", "v", "EX", "1"]);
+  // 0.5 s at the first read, 2 s at every one after: a second read inside the command would see the key's time up.
+  let reads = 0;
+  const twoReads = () => (reads++ === 0 ? at + 500 : at + 2_000);
+  store.now = twoReads;
+  assert.equal(store.run(["EXPIREAT", "k", String((at + 1_000) / 1000)]), 1);
+  reads = 0;
+  assert.equal(store.run(["PTTL", "t"]), 500);
+  reads = 0;
+  assert.equal(store.run(["TTL", "t"]), 1);
+  store.now = () => at + 500;
+  assert.equal(store.run(["EXISTS", "k"]), 1);
+  assert.equal(store.run(["PTTL", "k"]), 500);
+});
+
+test("stand-in: a HyperLogLog is a string to Redis: TYPE, GET, INCR, PFADD on a string, and an empty PFADD (review of #5916, A1)", () => {
+  const store = new MemoryRedis();
+  assert.equal(store.run(["PFADD", "h", "a", "b"]), 1);
+  assert.equal(store.run(["TYPE", "h"]), "string");
+  assert.match(String(store.run(["GET", "h"])), /^HYLL/);
+  assert.throws(() => store.run(["INCR", "h"]), { message: "ERR value is not an integer or out of range" });
+  assert.equal(store.run(["PFCOUNT", "h"]), 2);
+  store.run(["SET", "s", "hello"]);
+  assert.throws(() => store.run(["PFADD", "s", "a"]), { message: "WRONGTYPE Key is not a valid HyperLogLog string value." });
+  assert.throws(() => store.run(["PFCOUNT", "s"]), { message: "WRONGTYPE Key is not a valid HyperLogLog string value." });
+  assert.equal(store.run(["GET", "s"]), "hello");
+  // A new key answers 1 with nothing added, and is kept; a second empty PFADD answers 0.
+  assert.equal(store.run(["PFADD", "e"]), 1);
+  assert.equal(store.run(["EXISTS", "e"]), 1);
+  assert.equal(store.run(["PFADD", "e"]), 0);
+  assert.equal(store.run(["PFCOUNT", "missing"]), 0);
+  assert.equal(store.run(["EXISTS", "missing"]), 0);
+});
+
+test("stand-in: DUMP and RESTORE keep a HyperLogLog one, so the copy is refused where the original is (review of #5916, A1)", () => {
+  const store = new MemoryRedis();
+  store.run(["ZADD", "z", "2", "a"]);
+  store.run(["PFADD", "h", "v1"]);
+  const dumped = store.run(["DUMP", "h"]);
+  store.run(["RESTORE", "copy", "0", String(dumped)]);
+  assert.equal(store.run(["TYPE", "copy"]), "string");
+  assert.equal(store.run(["PFCOUNT", "copy"]), 1);
+  assert.throws(() => store.run(["ZUNIONSTORE", "x", "2", "z", "copy"]), { message: /^WRONGTYPE/ });
+  assert.throws(() => store.run(["SMEMBERS", "copy"]), { message: /^WRONGTYPE/ });
+  assert.equal(store.run(["EXISTS", "x"]), 0);
 });
 
 /** Where the reply that starts at `at` ends, or null while it is not all there (as tests/redis-memory-incr.test.ts reads). */
@@ -201,12 +279,38 @@ test("Redis 7 refuses every case the same way, keeps the key, and runs the whole
     await exchange([["DEL", "hll", "gone"]]);
     await exchange([["PFADD", "hll", "a"]]);
     await exchange([["SET", "gone", "1", "PX", "50"]]);
+    await exchange([["DEL", "gone-hll"]]);
+    await exchange([["PFADD", "gone-hll", "x", "y"]]);
+    await exchange([["PEXPIRE", "gone-hll", "50"]]);
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(await exchange([["PFCOUNT", "hll", "gone"]]), ":1\r\n");
+    assert.equal(await exchange([["PFCOUNT", "hll", "gone-hll"]]), ":1\r\n");
+    // A HyperLogLog is a string: TYPE, GET, INCR; PFADD and PFCOUNT on another string; an empty PFADD.
+    await exchange([["DEL", "h", "s", "e", "missing"]]);
+    assert.equal(await exchange([["PFADD", "h", "a", "b"]]), ":1\r\n");
+    assert.equal(await exchange([["TYPE", "h"]]), "+string\r\n");
+    assert.match(await exchange([["GET", "h"]]), /^\$\d+\r\nHYLL/);
+    assert.equal(await exchange([["INCR", "h"]]), "-ERR value is not an integer or out of range\r\n");
+    await exchange([["SET", "s", "hello"]]);
+    assert.equal(await exchange([["PFADD", "s", "a"]]), "-WRONGTYPE Key is not a valid HyperLogLog string value.\r\n");
+    assert.equal(await exchange([["PFCOUNT", "s"]]), "-WRONGTYPE Key is not a valid HyperLogLog string value.\r\n");
+    assert.equal(await exchange([["PFADD", "e"]]), ":1\r\n");
+    assert.equal(await exchange([["EXISTS", "e"]]), ":1\r\n");
+    assert.equal(await exchange([["PFADD", "e"]]), ":0\r\n");
+    assert.equal(await exchange([["PFCOUNT", "missing"]]), ":0\r\n");
+    assert.equal(await exchange([["EXISTS", "missing"]]), ":0\r\n");
+    // A restored copy of a HyperLogLog is still one: refused as a ZUNIONSTORE source and by SMEMBERS.
+    await exchange([["DEL", "copy", "x"]]);
+    // DUMP's bytes are binary, so the copy is made inside Redis, by a script, rather than read back as text here.
+    assert.equal(await exchange([["EVAL", "return redis.call('RESTORE', KEYS[2], 0, redis.call('DUMP', KEYS[1]))", "2", "h", "copy"]]), "+OK\r\n");
+    assert.equal(await exchange([["TYPE", "copy"]]), "+string\r\n");
+    assert.equal(await exchange([["ZUNIONSTORE", "x", "2", "z", "copy"]]), `-${WRONGTYPE}\r\n`);
+    assert.equal(await exchange([["SMEMBERS", "copy"]]), `-${WRONGTYPE}\r\n`);
     await exchange([["DEL", "stages", "deal"]]);
     await exchange([["HSET", "stages", "a", "1"]]);
     await exchange([["SET", "deal", "important"]]);
-    assert.equal(await exchange(PIPELINE), `-${WRONGTYPE}\r\n-${WRONGTYPE}\r\n$9\r\nimportant\r\n`);
+    await exchange([["DEL", "after"]]);
+    assert.equal(await exchange(PIPELINE), `-${WRONGTYPE}\r\n-${WRONGTYPE}\r\n$9\r\nimportant\r\n+OK\r\n`);
   } finally {
     child.kill("SIGTERM");
     await closed;

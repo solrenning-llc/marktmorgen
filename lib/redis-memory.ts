@@ -27,7 +27,7 @@ const NOTES_TOTAL_FIELD = "ln#";
  * that a command added to one is noticed as missing in the other.
  */
 
-type Entry = string | string[] | Map<string, string> | Set<string> | { score: number; member: string }[];
+type Entry = string | string[] | Map<string, string> | Set<string> | HyperLogLog | { score: number; member: string }[];
 
 /**
  * The keys, whose removal also takes their expiry away, as on Redis: a key deleted (DEL, GETDEL, an emptied hash, a
@@ -104,8 +104,21 @@ function redisInteger(text: string | undefined): bigint | null {
   return value > REDIS_MAX || value < REDIS_MIN ? null : value;
 }
 
-/** A HyperLogLog, kept as the set of what was added; Redis stores it as a string, so no set or sorted-set command reads it. */
-class HyperLogLog extends Set<string> {}
+/**
+ * A HyperLogLog, kept as the set of what was added, so its count is exact. It is its own kind, not a Set: Redis keeps it
+ * as a string, so TYPE says "string", every set and sorted-set command refuses it, PFADD and PFCOUNT refuse any other
+ * kind, and the string reads see an opaque value that starts with "HYLL", as Redis's own bytes do (review of #5916, A1).
+ */
+class HyperLogLog {
+  constructor(readonly seen: Set<string> = new Set<string>()) {}
+  /** What GET, STRLEN and the other string reads see: "HYLL" and a digest, never the members, which Redis's bytes do not hold either. */
+  text(): string {
+    return "HYLL" + createHash("sha1").update([...this.seen].sort().join("\n")).digest("hex");
+  }
+}
+
+/** A value as the string commands read it: a HyperLogLog is a string in Redis. */
+const asText = (held: Entry | undefined): Entry | undefined => (held instanceof HyperLogLog ? held.text() : held);
 
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */
@@ -136,10 +149,15 @@ export class MemoryRedis {
    */
   private instant: number | null = null;
 
+  /** The command's instant, read once when it started; every expiry and every script reads it, not the clock (review of #5916, A2). */
+  private clock(): number {
+    return this.instant ?? this.now();
+  }
+
   /** Drops a key whose time is up, before anything reads it. */
   private live(key: string): void {
     const ends = this.until.get(key);
-    if (ends !== undefined && (this.instant ?? this.now()) >= ends) {
+    if (ends !== undefined && this.clock() >= ends) {
       this.data.delete(key);
       this.until.delete(key);
     }
@@ -193,11 +211,25 @@ export class MemoryRedis {
     const held = this.data.get(key);
     if (held === undefined) return [];
     // A plain set is a source ZUNIONSTORE and ZINTERSTORE take, each member with score 1, as Redis does (review of
-    // #5907, N4); a key of any other kind is refused, a HyperLogLog included (review of #5907, N8).
-    if (held instanceof HyperLogLog) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+    // #5907, N4); a key of any other kind is refused, a HyperLogLog included (review of #5907, N8), which is not a Set.
     if (held instanceof Set) return [...held].map((member) => ({ score: 1, member }));
     if (Array.isArray(held) && (held.length === 0 || typeof held[0] === "object")) return held as { score: number; member: string }[];
     throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+  }
+
+  /**
+   * A HyperLogLog for PFADD and PFCOUNT. Missing: made for PFADD (`make`), an empty one read without making a key for
+   * PFCOUNT. A string that is not one is refused with Redis's own words, any other kind with WRONGTYPE (review of #5916, A1).
+   */
+  private hll(key: string, make: boolean): HyperLogLog {
+    this.live(key);
+    const held = this.data.get(key);
+    if (held instanceof HyperLogLog) return held;
+    if (typeof held === "string") throw new Error("WRONGTYPE Key is not a valid HyperLogLog string value.");
+    if (held !== undefined) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+    const made = new HyperLogLog();
+    if (make) this.data.set(key, made);
+    return made;
   }
 
   private zset(key: string): { score: number; member: string }[] {
@@ -238,7 +270,7 @@ export class MemoryRedis {
     if (flags.includes("XX") && current === undefined) return 0;
     if (flags.includes("GT") && (current === undefined || ends <= current)) return 0;
     if (flags.includes("LT") && current !== undefined && ends >= current) return 0;
-    if (ends <= this.now()) {
+    if (ends <= this.clock()) {
       this.data.delete(key);
       this.until.delete(key);
       return 1;
@@ -308,7 +340,7 @@ export class MemoryRedis {
     switch (name) {
       case "GETRANGE": {
         if (args.length !== 2 || !args.every(value => /^-?\d+$/.test(value) && Number.isSafeInteger(Number(value)))) throw new Error("invalid GETRANGE range");
-        const held = this.data.get(key);
+        const held = asText(this.data.get(key));
         if (held === undefined) return "";
         if (typeof held !== "string") throw new Error("WRONGTYPE");
         const bytes = new TextEncoder().encode(held);
@@ -1355,15 +1387,16 @@ export class MemoryRedis {
           if (sha1(this.run(["HGET", list, field])) !== was) return 0;
           let held: unknown = null;
           if (print !== "") {
-            held = this.run(["HGET", marks, print]);
+            // Counted before it runs, as Upstash bills a call that fails (review of #5916, A3).
             this.scriptCalls += 1;
+            held = this.run(["HGET", marks, print]);
             if (sha1(held) !== markWas) return 0;
           }
           const lift = liftAsked === "1" && typeof held === "string";
           if (lift) {
             if (left < 0 || !/^-?\d+(\.\d+)?$/.test(held as string)) return 2;
             this.scriptCalls += 1;
-            if ((Number(held) + 1) * 1000 > this.now() - (Number(lifetime) - left)) return 2;
+            if ((Number(held) + 1) * 1000 > this.clock() - (Number(lifetime) - left)) return 2;
           }
           this.run(["HSET", list, field, value]);
           this.scriptCalls += 1;
@@ -1372,7 +1405,7 @@ export class MemoryRedis {
           if (agreed === "1") { this.scriptCalls += 1; this.run(["INCR", agreedCount]); }
           if (leftBy === "1") { this.scriptCalls += 1; this.run(["INCR", leftCount]); }
           else if (leftBy === "-1") { this.scriptCalls += 1; this.run(["DECR", leftCount]); }
-          if (withIndex) { this.run(["SADD", args[7], member]); this.run(["EXPIREAT", args[7], day]); this.scriptCalls += 2; }
+          if (withIndex) { this.scriptCalls += 1; this.run(["SADD", args[7], member]); this.scriptCalls += 1; this.run(["EXPIREAT", args[7], day]); }
           return 1;
         }
         // lib/waitlist.ts WAIT_CONFIRM: a waitlist entry written back only while its confirmation link exists and the entry still holds what was read.
@@ -2261,7 +2294,7 @@ export class MemoryRedis {
           const cents = integer(rawCents), square = integer(rawSquare);
           const invalid = () => {
             this.hash(target).set("invalid", "1");
-            this.until.set(target, this.now() + 34560000 * 1000);
+            this.until.set(target, this.clock() + 34560000 * 1000);
             return -1;
           };
           if (!cents || !square) return invalid();
@@ -2275,9 +2308,9 @@ export class MemoryRedis {
             values.push(value + additions[i]);
           }
           fields.forEach((field, i) => this.hash(target).set(field, String(values[i])));
-          this.until.set(target, this.now() + 34560000 * 1000);
+          this.until.set(target, this.clock() + 34560000 * 1000);
           this.data.set(marker, "1");
-          this.until.set(marker, this.now() + 3456000 * 1000);
+          this.until.set(marker, this.clock() + 3456000 * 1000);
           return 1;
         }
         // lib/page-funnel-store.ts SAVE_STORE_PAGE_FUNNEL: the store-live guard (v3: a store with an id's id key must hold its ref, -5 when it holds another, the store moved; -4 when gone or being erased), then funnel-save:v1's body.
@@ -2392,7 +2425,7 @@ export class MemoryRedis {
           record.set("rec", rec);
           record.set("sum", sum);
           record.set("bundle", bundle);
-          this.until.set(lookup, this.now() + Number(ttl) * 1000);
+          this.until.set(lookup, this.clock() + Number(ttl) * 1000);
           return 1;
         }
         if (key.startsWith("-- marktmorgen:funnel-share:v1\n") && args[0] === "2" && args.length === 10) {
@@ -2408,7 +2441,7 @@ export class MemoryRedis {
           record.set("rec", rec);
           record.set("sum", sum);
           record.set("bundle", bundle);
-          this.until.set(lookup, this.now() + Number(ttl) * 1000);
+          this.until.set(lookup, this.clock() + Number(ttl) * 1000);
           return 1;
         }
         if (key.startsWith("-- marktmorgen:order-admission:v3\n") && args[0] === "4" && args.length === 12) {
@@ -2439,8 +2472,8 @@ export class MemoryRedis {
           const hours = this.hash(openKey), held = this.hash(heldKey);
           hours.set(String(hour), String((Number(hours.get(String(hour))) || 0) + n));
           held.set(String(hour), String((Number(held.get(String(hour))) || 0) + bytes));
-          this.until.set(openKey, this.now() + Number(keep) * 1000);
-          this.until.set(heldKey, this.now() + Number(keep) * 1000);
+          this.until.set(openKey, this.clock() + Number(keep) * 1000);
+          this.until.set(heldKey, this.clock() + Number(keep) * 1000);
           return 1;
         }
         // lib/order-admission.ts MOVE_HELD_ORDERS: the orders held for an unknown window moved into its count in
@@ -2524,7 +2557,7 @@ export class MemoryRedis {
           const at = this.run(["HGET", args[1], args[2]]);
           if (at === null || at === undefined) return 0;
           if (!/^\d+$/.test(String(at))) return -1;
-          return Number(at) >= Math.floor(this.now() / 1000) - Number(args[3]) ? 1 : 0;
+          return Number(at) >= Math.floor(this.clock() / 1000) - Number(args[3]) ? 1 : 0;
         }
         // lib/path-lead.ts PATH_LEAD_COUNT: nothing for an address deleted from the store (-2); otherwise the erasure
         // note, then the mark, and the count only with the mark; -1 when the record or the notes are of another type.
@@ -2599,7 +2632,7 @@ export class MemoryRedis {
         // lib/suppression.ts ERASED_PRINT: a deleted person's print, at the second on Redis's clock (this stand-in's).
         if (key.startsWith("-- marktmorgen:erased-print:v1\n") && args[0] === "1" && args.length === 3) {
           this.scriptCalls += 2;
-          return this.run(["HSET", args[1], args[2], String(Math.floor(this.now() / 1000))]);
+          return this.run(["HSET", args[1], args[2], String(Math.floor(this.clock() / 1000))]);
         }
         // lib/store-readings.ts, READING_COPY: a reading kept only when nobody it names was deleted from the store;
         // the places of those who were answered, and the copy gone.
@@ -3122,7 +3155,7 @@ export class MemoryRedis {
           if (held !== undefined && typeof held !== "string") throw new Error("WRONGTYPE");
           if ((held ?? "") !== args[2]) return held === undefined ? [-1] : [-1, new TextEncoder().encode(held).length];
           this.data.set(target, args[3]);
-          if (!this.until.has(target)) this.until.set(target, this.now() + Number(args[4]) * 1000);
+          if (!this.until.has(target)) this.until.set(target, this.clock() + Number(args[4]) * 1000);
           return 1;
         }
         // lib/webhooks.ts SKIP_COUNT: the day's count of messages not kept, taken once a message: a message already
@@ -3586,7 +3619,7 @@ export class MemoryRedis {
             value = n >= most ? "*" : value === "" ? tag : `${value} ${tag}`;
           }
           this.data.set(list, value);
-          this.until.set(list, this.now() + seconds * 1000);
+          this.until.set(list, this.clock() + seconds * 1000);
           return value === "*" ? 0 : 1;
         }
         if (key.startsWith("-- marktmorgen:list-blank:v1\n")) {
@@ -3692,7 +3725,7 @@ export class MemoryRedis {
           if (![oldB, newB, most, mine, share, tally, since].every(Number.isFinite) || since < 0 || field === "#" || field === "") return [-1, 0];
           if (print !== "") {
             const erased = this.run(["HGET", prints, print]);
-            const start = Math.floor(this.now() / 1000) - since;
+            const start = Math.floor(this.clock() / 1000) - since;
             if (typeof erased === "string" && !(Number(erased) < start - 1)) return [2, 0];
           }
           const held = this.run(["HGET", notes, field]);
@@ -4210,8 +4243,8 @@ export class MemoryRedis {
             return this.run(command);
           };
           if (call(["GET", keys[0]]) !== argv[0]) return 0;
-          // Counted exactly, as the script does on its digits: the stand-in's own INCR counts in JavaScript numbers,
-          // exact only to 2^53 (GPT-6.1 Terra on #5877).
+          // Counted exactly, as the script does on its digits (GPT-6.1 Terra on #5877); the stand-in's own INCR also
+          // counts exactly now, in signed 64 bits (issue #5895), but this script does its own sum, as the real one does.
           let gen: unknown;
           try {
             gen = call(["GET", keys[1]]);
@@ -4270,8 +4303,8 @@ export class MemoryRedis {
           }
           const gone = call(["GET", goneMark]);
           if (typeof gone === "string" && (!/^[0-9]{1,16}$/.test(gone) || Number(gone) >= Number(cutoff))) return 0;
-          // Both sets checked before anything is written, as the script does: this stand-in's SADD would replace a key
-          // of another kind, where Redis refuses it.
+          // Both sets checked before anything is written, as the script does, so a key of another kind refuses the
+          // whole script before any write; SADD alone would refuse only when it is reached.
           for (const set of [stores, user]) {
             const kind = call(["TYPE", set]);
             if (kind !== "set" && kind !== "none") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
@@ -4366,7 +4399,7 @@ export class MemoryRedis {
         // EXAT: the unix second the key ends at (lib/paypal-sales.ts, an order kept until thirty days from opening).
         const exat = flags.indexOf("EXAT");
         const endsAt = exat >= 0 ? Number(flags[exat + 1]) : NaN;
-        if (Number.isFinite(seconds)) this.until.set(key, this.now() + seconds * 1000);
+        if (Number.isFinite(seconds)) this.until.set(key, this.clock() + seconds * 1000);
         else if (Number.isFinite(endsAt)) this.until.set(key, endsAt * 1000);
         else this.until.delete(key);
         return "OK";
@@ -4375,15 +4408,15 @@ export class MemoryRedis {
       // one (a key with none counts as never expiring); expireAt applies them (before, they were ignored, which turned a
       // fixed window (EXPIRE … NX, lib/window-count.ts) into a sliding one in tests: C7 TTL hunt).
       case "EXPIRE":
-        return this.expireAt(key, this.now() + Number(args[0]) * 1000, args.slice(1));
+        return this.expireAt(key, this.clock() + Number(args[0]) * 1000, args.slice(1));
       case "TTL": {
         if (!this.data.has(key)) return -2;
         const ends = this.until.get(key);
         if (ends === undefined) return -1;
-        return Math.max(0, Math.ceil((ends - this.now()) / 1000));
+        return Math.max(0, Math.ceil((ends - this.clock()) / 1000));
       }
       case "PEXPIRE":
-        return this.expireAt(key, this.now() + Number(args[0]), args.slice(1));
+        return this.expireAt(key, this.clock() + Number(args[0]), args.slice(1));
       case "EXPIREAT":
         return this.expireAt(key, Number(args[0]) * 1000, args.slice(1));
       case "PEXPIRETIME": {
@@ -4395,7 +4428,7 @@ export class MemoryRedis {
         if (!this.data.has(key)) return -2;
         const ends = this.until.get(key);
         if (ends === undefined) return -1;
-        return Math.max(0, ends - this.now());
+        return Math.max(0, ends - this.clock());
       }
       case "INCRBY":
       case "DECRBY":
@@ -4413,7 +4446,8 @@ export class MemoryRedis {
         const by = name === "INCR" ? BigInt(1) : name === "DECR" ? BigInt(-1) : redisInteger(args[0]);
         if (by === null) throw new Error("ERR value is not an integer or out of range");
         if (name === "DECRBY" && by === REDIS_MIN) throw new Error("ERR decrement would overflow");
-        const held = this.data.get(key);
+        // A HyperLogLog is a string whose bytes are no number: "not an integer", as Redis answers.
+        const held = asText(this.data.get(key));
         if (held !== undefined && typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
         const from = held === undefined ? BigInt(0) : redisInteger(held);
         if (from === null) throw new Error("ERR value is not an integer or out of range");
@@ -4423,7 +4457,7 @@ export class MemoryRedis {
         return Number(next);
       }
       case "GET": {
-        const held = this.data.get(key);
+        const held = asText(this.data.get(key));
         if (held === undefined) return null;
         if (typeof held !== "string") throw new Error("WRONGTYPE");
         return held;
@@ -4435,13 +4469,13 @@ export class MemoryRedis {
         // Several keys read at once, each as GET would answer it.
         return rest.map(String).map((name) => {
           this.live(name);
-          const held = this.data.get(name);
+          const held = asText(this.data.get(name));
           return typeof held === "string" ? held : null;
         });
       }
       case "GETDEL": {
         // Read once and gone: what a consent's state is taken with.
-        const held = this.data.get(key);
+        const held = asText(this.data.get(key));
         if (typeof held !== "string") return null;
         this.data.delete(key);
         this.until.delete(key);
@@ -4466,8 +4500,9 @@ export class MemoryRedis {
         // name or its time to live, as DUMP's is; RESTORE below is the only reader of it. Null for a missing key.
         const held = this.data.get(key);
         if (held === undefined) return null;
-        const t = typeof held === "string" ? "string" : held instanceof Map ? "hash" : held instanceof Set ? "set" : held.length && typeof held[0] === "object" ? "zset" : "list";
-        const v = held instanceof Map || held instanceof Set ? [...held] : held;
+        // A HyperLogLog keeps its kind, so a restored copy is refused where the original is (review of #5916, A1).
+        const t = typeof held === "string" ? "string" : held instanceof HyperLogLog ? "hll" : held instanceof Map ? "hash" : held instanceof Set ? "set" : held.length && typeof held[0] === "object" ? "zset" : "list";
+        const v = held instanceof HyperLogLog ? [...held.seen] : held instanceof Map || held instanceof Set ? [...held] : held;
         return `\u0000MMDUMP1${JSON.stringify({ t, v })}`;
       }
       case "RESTORE": {
@@ -4482,17 +4517,18 @@ export class MemoryRedis {
           t === "string" ? (v as string)
           : t === "hash" ? new Map(v as [string, string][])
           : t === "set" ? new Set(v as string[])
+          : t === "hll" ? new HyperLogLog(new Set(v as string[]))
           : (v as Entry);
         this.data.set(key, entry);
         this.until.delete(key);
-        if (ttl > 0) this.until.set(key, options.includes("ABSTTL") ? ttl : this.now() + ttl);
+        if (ttl > 0) this.until.set(key, options.includes("ABSTTL") ? ttl : this.clock() + ttl);
         return "OK";
       }
       case "TYPE": {
         // As Redis names them, for a test that walks every key (tests/erasure-world.ts).
         const held = this.data.get(key);
         if (held === undefined || MemoryRedis.empty(held)) return "none";
-        if (typeof held === "string") return "string";
+        if (typeof held === "string" || held instanceof HyperLogLog) return "string";
         if (held instanceof Map) return "hash";
         if (held instanceof Set) return "set";
         if (Array.isArray(held) && held.length && typeof held[0] === "object") return "zset";
@@ -4552,7 +4588,7 @@ export class MemoryRedis {
         return gone;
       }
       case "STRLEN": {
-        const held = this.data.get(key);
+        const held = asText(this.data.get(key));
         return typeof held === "string" ? Buffer.byteLength(held, "utf8") : 0;
       }
       case "ZSCAN": {
@@ -4649,22 +4685,19 @@ export class MemoryRedis {
         return added;
       }
       // A count of distinct things, kept by the real one as an estimate in a
-      // few kilobytes. Here it is a plain set, so it is exact: what matters
-      // to the code that uses it is that something new answers 1.
+      // few kilobytes. Here it is the set of what was added, so it is exact:
+      // what matters to the code that uses it is that something new answers 1.
       case "PFADD": {
-        this.live(key);
-        if (!this.data.has(key)) {
-          this.data.set(key, new HyperLogLog());
-          this.made.add(key);
-        }
-        const set = this.set(key);
-        let changed = 0;
-        for (const one of args) if (!set.has(one)) { set.add(one); changed = 1; }
+        // A new key answers 1 even with nothing added, and is kept empty, as Redis keeps it.
+        const made = !this.data.has(key);
+        const seen = this.hll(key, true).seen;
+        let changed = made ? 1 : 0;
+        for (const one of args) if (!seen.has(one)) { seen.add(one); changed = 1; }
         return changed;
       }
       case "PFCOUNT": {
-        const seen = new Set<string>(this.set(key));
-        for (const other of args) for (const one of this.set(other)) seen.add(one);
+        const seen = new Set<string>(this.hll(key, false).seen);
+        for (const other of args) for (const one of this.hll(other, false).seen) seen.add(one);
         return seen.size;
       }
       case "SREM": {
@@ -4974,7 +5007,7 @@ export class MemoryRedis {
     this.live(key);
     const held = this.data.get(key);
     if (held === undefined) return false;
-    if (typeof held === "string") return true;
+    if (typeof held === "string" || held instanceof HyperLogLog) return true;
     return held instanceof Map || held instanceof Set ? held.size > 0 : held.length > 0;
   }
 
@@ -5041,7 +5074,7 @@ export class MemoryRedis {
     for (const { name, key, args: rest } of plan) {
       if (!existed.has(key)) existed.set(key, this.present(key));
       const t = this.typeOf(key);
-      const strlen = () => (this.typeOf(key) === "string" ? bytes(String(this.data.get(key))) : 0);
+      const strlen = () => (this.typeOf(key) === "string" ? bytes(String(asText(this.data.get(key)))) : 0);
       const field = (f: string) => (this.typeOf(key) === "hash" && (this.data.get(key) as Map<string, string>).has(f) ? bytes((this.data.get(key) as Map<string, string>).get(f)!) : null);
       const member = (m: string) => {
         const held = this.typeOf(key);
@@ -5339,7 +5372,7 @@ export class MemoryRedis {
       day.set("sessions", String(s + 1));
       day.set("commands", String(c + worst));
       day.set("sent", String(u + start));
-      this.until.set(keys[0], this.now() + keep * 1000);
+      this.until.set(keys[0], this.clock() + keep * 1000);
       this.hash(keys[1]).set(addressField, String(a + 1));
       this.until.set(keys[1], addressEnd * 1000);
       this.scriptCalls += 6;
@@ -5403,7 +5436,7 @@ export class MemoryRedis {
       const hash = this.hash(key);
       hash.set("held", String(held + hold));
       hash.set("cap", String(cap));
-      if (!this.until.has(key)) this.until.set(key, this.now() + ttl * 1000);
+      if (!this.until.has(key)) this.until.set(key, this.clock() + ttl * 1000);
       return 1;
     }
     if (op === "settle" || op === "release") {
@@ -5593,8 +5626,8 @@ export class MemoryRedis {
       for (const field of drops[i]) hash.delete(field);
       hash.set(claim, `${s}|${e}|${paid[i] ? 0 : hold}|${ref}`);
       const ends = this.until.get(k);
-      const left = ends === undefined ? -1 : ends - this.now();
-      if (left < keep) this.until.set(k, this.now() + keep);
+      const left = ends === undefined ? -1 : ends - this.clock();
+      if (left < keep) this.until.set(k, this.clock() + keep);
     });
     return [1, 0];
   }

@@ -175,6 +175,25 @@ test("stand-in: a script's count that is refused is still billed as a call (revi
   assert.equal(store.scriptCalls - before, 4);
 });
 
+test("stand-in: the fenced write's HGET of the marks and its SADD to the index are counted before they run, so a refused one is billed (review of #5916, A3)", () => {
+  const store = stillStore();
+  store.run(["SET", "fence", "1"]);
+  // The marks are a string: HGET is refused after PTTL and the first HGET.
+  store.run(["SET", "marks", "not a hash"]);
+  const keys = ["list", "marks", "agreed", "left", "fence", "company"];
+  let before = store.scriptCalls;
+  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "6", ...keys, "row", "", "{}", "print", "", "0", "0", "0", "100"]), { message: /^WRONGTYPE/ });
+  // PTTL, HGET of the row, and the HGET of the marks that failed.
+  assert.equal(store.scriptCalls - before, 3);
+  // The stores index is a string: SADD is refused after PTTL, HGET and HSET.
+  store.run(["DEL", "marks"]);
+  store.run(["SET", "index", "not a set"]);
+  before = store.scriptCalls;
+  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), { message: /^WRONGTYPE/ });
+  // PTTL, HGET, HSET and the SADD that failed; the EXPIREAT after it never runs.
+  assert.equal(store.scriptCalls - before, 4);
+});
+
 test("stand-in: a count keeps the key's expiry, as Redis does", () => {
   const store = stillStore();
   store.run(["SET", "k", "5", "EX", 100]);

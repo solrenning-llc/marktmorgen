@@ -283,25 +283,28 @@ async function main(): Promise<void> {
     const kind = redis.run(["TYPE", k]);
     return kind === "hash" ? redis.run(["HGETALL", k]) : kind === "string" ? redis.run(["GET", k]) : kind === "list" ? redis.run(["LRANGE", k, "0", "-1"]) : kind === "set" ? redis.run(["SMEMBERS", k]) : kind === "zset" ? redis.run(["ZRANGE", k, "0", "-1"]) : null;
   };
-  // Every key is read, the creator's own account records too (the store by handle, by id and by owner). In those
-  // records only a value that is exactly the creator's own address is left out, as it is there by design: never a part
-  // of another value, so "buyerowner@example.com" is still caught (review of #5907, N5 and A4).
+  // Every key is read, the creator's own account records too. In those records only the identity field each one
+  // holds by design is left out, and only when it is exactly the creator's own address: the whole value of the store's
+  // handle and id lookups (nl:store:handle:, nl:store:id:), and the "email" field of the account (nl:store:owner:).
+  // Never by the value alone, so the same address under another field, a "buyerEmail" for one, is still caught; and
+  // never a part of another value, so "buyerowner@example.com" is caught too (review of #5907, N5 and A4; review of
+  // #5916, A4).
   const own = /^nl:store:(?:handle|id|owner):/;
   const buyerDetail = /owner|example|cs_test_heard0000001"?\W*,\W*"?friend/;
-  const notTheOwner = (value: unknown): unknown => {
-    if (value === OWNER) return null;
-    if (Array.isArray(value)) return value.map(notTheOwner);
-    if (typeof value === "string" && value.startsWith("{")) {
+  const notTheOwner = (k: string, value: unknown): unknown => {
+    if (/^nl:store:(?:handle|id):/.test(k)) return value === OWNER ? null : value;
+    if (/^nl:store:owner:/.test(k) && typeof value === "string" && value.startsWith("{")) {
       try {
         const record = JSON.parse(value) as Record<string, unknown>;
-        return JSON.stringify(Object.fromEntries(Object.entries(record).filter(([, field]) => field !== OWNER)));
+        if (record.email === OWNER) delete record.email;
+        return JSON.stringify(record);
       } catch {
         return value;
       }
     }
     return value;
   };
-  const seen = (keys: string[]) => JSON.stringify(keys.map((k) => (own.test(k) ? notTheOwner(readAny(k)) : readAny(k))));
+  const seen = (keys: string[]) => JSON.stringify(keys.map((k) => (own.test(k) ? notTheOwner(k, readAny(k)) : readAny(k))));
   is("nothing about the buyer is kept", buyerDetail.test(seen(redis.keys())), false);
   // A control: a buyer's detail written into one of the creator's own records is caught.
   const ownKey = redis.keys().find((k) => k.startsWith("nl:store:handle:"))!;
@@ -313,6 +316,14 @@ async function main(): Promise<void> {
   redis.run(["HSET", "nl:store:id:probe", "f", `buyer${OWNER}`]);
   is("control: an address that only contains the creator's is caught (review of #5907, A4)", buyerDetail.test(seen(redis.keys())), true);
   redis.run(["DEL", "nl:store:id:probe"]);
+  // The review of #5916's case: the creator's own address under another field of the account record is a buyer's
+  // detail, and is caught; only its "email" field is left out.
+  const accountKey = redis.keys().find((k) => k.startsWith("nl:store:owner:"))!;
+  const account = String(redis.run(["GET", accountKey]));
+  redis.run(["SET", accountKey, JSON.stringify({ ...(JSON.parse(account) as Record<string, unknown>), buyerEmail: OWNER })]);
+  is("control: the creator's address as a buyerEmail in the account record is caught (review of #5916, A4)", buyerDetail.test(seen(redis.keys())), true);
+  redis.run(["SET", accountKey, account]);
+  is("and with it back, nothing is caught", buyerDetail.test(seen(redis.keys())), false);
 
   part("When sales stop");
   const pace = (n: number, everyDays: number, lastDaysAgo: number) => Array.from({ length: n }, (_, i) => NOW - (lastDaysAgo + i * everyDays) * DAY);

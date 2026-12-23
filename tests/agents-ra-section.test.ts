@@ -161,9 +161,9 @@ is("the full request asks for the touched tests on head/, the PR's test on base/
    fullTests.includes("rode também esse teste em base/ (copiando-o com copy_from_other_tree) e diga se ele falha ali, com a asserção que falhou"),
    fullTests.includes("mostre-o com um teste curto escrito com write_files")], [true, true, true]);
 is("the full request: a touched test that could not run is CONFERIR, and a test failing in head/ because of the PR is a defect",
-  [fullTests.includes("Um teste dos arquivos que o diff toca que você não conseguiu rodar em head/"), fullTests.includes("Um teste que falha em head/ por causa do PR é defeito deste PR.")], [true, true]);
+  [fullTests.includes("Um teste dos arquivos que o diff toca, fora o de tests/e2e/ dito acima, que você não conseguiu rodar em head/"), fullTests.includes("Um teste que falha em head/ por causa do PR é defeito deste PR.")], [true, true]);
 is("the conference request: a test the correction touches that could not run leaves Parte B unfinished",
-  conferenceTests.includes("Um teste dos arquivos que a correção tocou que você não conseguiu rodar em head/ deixa a Parte B sem terminar."), true);
+  conferenceTests.includes("Um teste dos arquivos que a correção tocou, fora o de tests/e2e/ dito acima, que você não conseguiu rodar em head/ deixa a Parte B sem terminar."), true);
 is("neither request still says not to run tests",
   [fullTests.includes("Esta revisão é estática"), conferenceTests.includes("Não os rode")], [false, false]);
 is("RA: how a test is run",
@@ -203,7 +203,7 @@ is("second round of #5518: a failing test is counted with no claim about CI (A1,
   [conferenceTests.includes("e, quando ela já falhava ali com o mesmo resultado, em FORA DA CORREÇÃO, como CRIADO, ou como ANTERIOR, se também falha com o mesmo resultado em base/, rodada como acima. Na dúvida, Parte B."),
    conferenceTests.includes("Em todo outro caso, conta como defeito da Parte B:"),
    conferenceTests.includes("deixa o CI vermelho"),
-   ra.includes("- um teste dos arquivos tocados que o revisor não conseguiu rodar, ou a prova de RED que ficou sem fazer, deixa a revisão em CONFERIR (ou em CHANGES, quando ele também achou defeito, com o teste ou a prova que faltou nomeado)")], [false, false, false, true]);
+   ra.includes("- um teste dos arquivos tocados que o revisor não conseguiu rodar, fora o de navegador do item seguinte, ou a prova de RED que ficou sem fazer, deixa a revisão em CONFERIR (ou em CHANGES, quando ele também achou defeito, com o teste ou a prova que faltou nomeado)")], [false, false, false, true]);
 is("third round of #5518: the conference has revisado/ for the comparison (A1), the reviewer gets the failure lines of the whole output (N6 of both), the 2 GiB is the copy's (N5), the record hashes the output received, and the state lists what changed (N7)",
   [conferenceTests.includes("A pasta de trabalho tem três cópias do repositório, sem histórico do git: head/ é o repositório inteiro no head atual, revisado/ é o repositório inteiro no head revisado, de antes da correção, e base/ é o código de antes do PR"),
    conferenceTests.includes("Todo caminho começa por head/, revisado/ ou base/."),
@@ -242,7 +242,7 @@ is("fourth to seventh rounds of #5518: a failing test is the reviewer's finding,
    ra.includes("vira issue e não segura o PR, DC (d)")],
   [true, true, true, true, true, true, true, true, true, false, false, false, true, true, true, false, true, true, true, true, false, true, true, true, true, false]);
 is("the full request: a test that could not run is also left unchecked in a CHANGES",
-  fullTests.includes("um teste dos arquivos que o diff toca que você não conseguiu rodar em head/, ou o limite de leitura), o veredito também é CHANGES"), true);
+  fullTests.includes("um teste dos arquivos que o diff toca, fora o de tests/e2e/ dito acima, que você não conseguiu rodar em head/, ou o limite de leitura), o veredito também é CHANGES"), true);
 is("RA: where it counts, and for whom",
   [/a revisão completa e a conferência com testes do GPT-6\.1 Terra e do Gemini 4 Neon contam também nos PRs de ferramentas e do correio, como revisão feita por quem roda os testes\. É ordem posterior à DC, "Revisão só em leitura: os testes", e prevalece só nesse ponto/.test(ra),
    ra.includes("- nesses PRs, as duas revisões exigidas (RV (a)) são as desses dois revisores;")], [true, true]);
@@ -308,6 +308,19 @@ is("RA (f), Redis scripts: what was measured, that it is a floor, and that the c
    ra.includes("Custo: US$ 1,54. É um piso, não uma estatística, e a conferência não foi medida nesses PRs."),
    // The state says it of the two requests' texts, as RA asks whenever one changes.
    /\n\*\*Estado \(regra VR\), nos PRs que mexem num script do Redis:\*\* a revisão completa com testes nos PRs que mexem num script do Redis foi medida em 23\/12\/2026, como \(f\) diz; a conferência nesses PRs, a frase dos `scripts\/test_\*_redis\.py` nos dois pedidos de \(e\) e a retirada de "como um Redis real", o exemplo de serviço de fora do pedido da revisão completa com testes, não foram medidas\./.test(ra)], [true, true, true, true]);
+is("RA (e), a browser test that the diff touches: the reviewer reads it and says that it was not run, the CI's job at the head proves it, and without that job the PR is not ready; the proof of RED stays",
+  [ra.includes("fora o de navegador do item seguinte, ou a prova de RED que ficou sem fazer, deixa a revisão em CONFERIR"),
+   ra.includes("- **Teste de navegador, provado pelo CI** (23/12/2026,"),
+   ra.includes("O revisor o lê inteiro, confere pelo código o que ele verifica e se consegue falhar, e diz que não o rodou; isso, sozinho, não deixa a revisão em CONFERIR nem a Parte B sem terminar."),
+   ra.includes("quem pede a fila lê, no head exato, o job que o roda, terminado com `success`, e não `skipped`, e escreve num comentário no PR o arquivo e o job; quem enfileira confere."),
+   ra.includes("Se nenhum job o roda, ou se o job não rodou nesse head, inclusive quando ficou para o grupo da fila, o teste não está provado, e o PR não está pronto."),
+   ra.includes("Isto não vale para `tests/e2e/store-copy-parts.mjs` (item 4 dali) nem para a prova de RED, que continua pedida em (e) por um teste que rode ou por uma sonda."),
+   fullTests.includes("Um arquivo .mjs de tests/e2e/ que o diff toca e que precisa do app construído ou de um navegador não roda em run_test, que não tem nenhum dos dois, e não é motivo de CONFERIR: o CI o roda, e quem pede a fila confere. Leia-o inteiro, confira pelo código o que ele verifica e se ele consegue falhar, e diga no item 4 que não o rodou."),
+   fullTests.split("um teste dos arquivos que o diff toca, fora o de tests/e2e/ dito acima, que você não conseguiu rodar em head/").length === 2,
+   fullTests.includes("Um teste dos arquivos que o diff toca, fora o de tests/e2e/ dito acima, que você não conseguiu rodar em head/ (por precisar de rede"),
+   conferenceTests.includes("Um arquivo .mjs de tests/e2e/ que a correção tocou e que precisa do app construído ou de um navegador não roda em run_test, que não tem nenhum dos dois, e isso, sozinho, não deixa a Parte B sem terminar: o CI o roda, e quem pede a fila confere. Leia-o inteiro, confira pelo código o que ele verifica e se ele consegue falhar, e diga no item 4 que não o rodou."),
+   /\n\*\*Estado \(regra VR\), no teste de navegador provado pelo CI:\*\* a frase dele nos dois pedidos de \(e\) não foi medida\./.test(ra)],
+  [true, true, true, true, true, true, true, true, true, true, true]);
 is("RA (f): workflows, the CI-deciding PRs, large PRs and the focal review stay, and cost PRs no longer do",
   [!ra.includes("- **Continuam:** os PRs de custo"), ra.includes("o SIM do dono nos PRs de workflow; o item 4 de \"Revisão só em leitura: os testes\"; o item 3 da RV (b): o PR com mais de 400 linhas fora dos testes"),
    ra.includes("o item 4 da RV (b), salvo como diz o item \"PRs que mexem num script do Redis\"; e a revisão focal, que não foi medida."),
@@ -333,8 +346,8 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [FULL, full, "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b"],
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
-  [FULL_TESTS, fullTests, "5c05a17a4e9e663491124517f8288f03748ba7e7fd6b35f1c06d0b01acdd8739"],
-  [CONFERENCE_TESTS, conferenceTests, "bac4f7814965943da192382d740bc9d2e7f27b67f8a652835d27018d6715558e"],
+  [FULL_TESTS, fullTests, "98c13725e116f1f917f921da12bf8e8d9ffc3d2b9bd53edeaf9ea1e39d122cd4"],
+  [CONFERENCE_TESTS, conferenceTests, "04086ffdc4f0c8c8fb6d1c3494cb779d01040b97140af90a0930403431ad8f23"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";

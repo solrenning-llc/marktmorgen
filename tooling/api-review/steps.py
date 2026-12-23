@@ -15,8 +15,8 @@ to run them. In a PR that changes such a script of Redis both have to, in every 
 run said to count that did not is for a person at once, whatever its verdict and whatever came after it.
 "done" says that no other run is owed, never that the PR is ready. Whoever queues it reads the reviews first (DC (j)), for
 what these facts do not say: that each finding has its situation, written by its reviewer; which tests each one ran, and
-the proof of RED (RA (e)); and what RA (f), DC and FQ (1) ask of some PRs (a workflow, what decides which tests the CI
-runs, the cost PRs' four jobs).
+the proof of RED (RA (e)); the CI job that ran a browser test that the diff touches (RA (e)); and what RA (f), DC and FQ
+(1) ask of some PRs (a workflow, what decides which tests the CI runs, the cost PRs' four jobs).
 """
 import re
 

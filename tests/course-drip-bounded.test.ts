@@ -10,6 +10,7 @@
  *
  * Synthetic stores and people, the stand-in Redis and SES; time moves only when an email is asked for.
  */
+import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { GET as cron, maxDuration } from "@/app/api/cron/courses/route";
 import { KIND } from "@/lib/catalog";
@@ -25,7 +26,7 @@ import { installSesMailFixture } from "./ses-mail-fixture";
 const real = Date.now;
 let ahead = 0;
 Date.now = () => real() + ahead;
-const mail = installSesMailFixture({ onSes: async () => { ahead += 1_000; return undefined; } });
+const mail = installSesMailFixture({ onSes: () => { ahead += 1_000; return undefined; } });
 console.warn = () => {};
 const NOW = Math.floor(real() / 1000);
 const lesson = { id: "lesson000001", title: "First", preview: false, video: null, files: [], link: null, hasBody: false, quiz: null };
@@ -101,6 +102,14 @@ async function main(): Promise<void> {
     is("and the long one ends", got(a), Array(9).fill(1));
   }
 
+  part("Stopped further on, the next run starts at that very course");
+  {
+    fresh();
+    const c = [await shop("a", 1), await shop("b", 1), await shop("c", 3)][2];
+    is("two courses done, the third begun", await run(3), { sent: 3, courses: 3, failed: 0, pending: 1 });
+    is("its place is kept", redis.run(["GET", CURSOR]), c.member);
+  }
+
   part("Time already over: nothing is started");
   {
     fresh();
@@ -145,6 +154,20 @@ async function main(): Promise<void> {
     const b = await shop("b", 1);
     await run(100, async (id) => (id === b.course.id ? null : loadCourse(id)));
     is("the one that is gone", listed(), "a");
+    const c = await shop("c", 1);
+    const items = c.store.catalog as unknown as { inline: unknown; id: string; head: unknown[] };
+    items.inline = null;
+    items.id = "catalogc";
+    items.head = [];
+    const log = console.error;
+    console.error = () => {};
+    redis.run(["SET", `nl:catalog:catalogc:${c.store.catalog.items[0].id}`, "{not json"]);
+    redis.pipeline = (async (commands: (string | number)[][]) => (commands.length === 1 && commands[0][0] === "GET" && String(commands[0][1]).includes("catalogc") ? ["{not json"] : original(commands))) as typeof redis.pipeline;
+    is("a product that does not read is failed, and stays", [(await run()).failed, listed()], [1, "ac"]);
+    redis.pipeline = (async (commands: (string | number)[][]) => (commands.length === 1 && commands[0][0] === "GET" && String(commands[0][1]).includes("catalogc") ? [null] : original(commands))) as typeof redis.pipeline;
+    is("a product that is gone comes off", [(await run()).failed, listed()], [0, "a"]);
+    redis.pipeline = original;
+    console.error = log;
   }
 
   part("Every student of a long course, the least active too");
@@ -197,9 +220,26 @@ async function main(): Promise<void> {
     is("an email that goes starts the count again: every other one is tried", got(a).reduce((sum, n) => sum + n, 0), DRIP_REFUSALS_IN_A_ROW + 10 - 5 - (DRIP_REFUSALS_IN_A_ROW - 1));
   }
 
+  part("Two courses of one store share its count");
+  {
+    fresh();
+    const [a, b] = [await shop("a", DRIP_REFUSALS_IN_A_ROW), await shop("b", 5)];
+    // The second course is the first store's too.
+    redis.run(["SREM", LIST, b.member]);
+    const member = b.member.replace(b.store.handle, a.store.handle);
+    redis.run(["SADD", LIST, member]);
+    (a.store.catalog as unknown as { items: unknown[]; inline: unknown[] }).items.push(...b.store.catalog.items);
+    (a.store.catalog as unknown as { items: unknown[]; inline: unknown[] }).inline.push(...(b.store.catalog as unknown as { inline: unknown[] }).inline);
+    for (const email of b.students) await recordEnrollment(a.store, email, b.store.catalog.items[0].id, NOW - 36 * 3600);
+    mail.setSesOutcome("refused");
+    await run();
+    is("no try in the second once the first reached it", mail.sesAttempts.length, DRIP_REFUSALS_IN_A_ROW);
+  }
+
   part("The job: what comes after the emails has its turn");
   {
     fresh();
+    const source = readFileSync("app/api/cron/courses/route.ts", "utf8");
     const errors = console.error;
     console.error = () => {};
     const ask = async () => (await cron(new NextRequest("https://local.example/api/cron/courses"))).json() as Promise<Record<string, unknown>>;
@@ -212,6 +252,7 @@ async function main(): Promise<void> {
     redis.pipeline = original;
     is("a list that does not read is said, never 0 sent", [failed.ok, failed.sent, failed.dripsFailed], [true, null, true]);
     is("and the sweeps ran", [failed.unusedUploads, failed.unusedPictures, failed.expiredSubmissions !== null], [0, 0, true]);
+    is("the emails end well before the function", /sendDripEmails\([^\n]*, Date\.now\(\) \+ DRIP_MS\)/.test(source) && Number(/const DRIP_MS = ([\d_]+);/.exec(source)?.[1].replaceAll("_", "")) <= (maxDuration * 1000 * 3) / 4, true);
     is("its lock outlasts the function", held > maxDuration, true);
     const healthy = await ask();
     is("healthy: the counts, and no failure said", [healthy.sent, healthy.failed, healthy.pending, "dripsFailed" in healthy], [0, 0, 0, false]);

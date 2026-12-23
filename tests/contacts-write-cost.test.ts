@@ -61,21 +61,23 @@ async function main() {
   {
     const calls = (script: string) => (script.match(/redis\.p?call\(/g) ?? []).length;
     // The counts line holds INCR and DECR as alternatives, of which one runs. The store is taken out again only when its
-    // set may not be given its day, and the script ends there (#5911): never with the row nor anything after it.
-    is("each script takes the store out in one place, and ends right after it", [CONTACT_WRITE_IF, CONTACT_FENCED_WRITE_IF].map((script) => [script.match(/"SREM"/g)?.length, /redis\.pcall\("SREM"[^\n]*\n {4}return 3\n/.test(script)]), [[1, true], [1, true]]);
-    is("CONTACT_WRITE_CALLS is the most calls a run of CONTACT_WRITE_IF makes (the INCR/DECR pair counted once, the store not taken out)", CONTACT_WRITE_CALLS, calls(CONTACT_WRITE_IF) - 2);
+    // set may not be given its day or the row is refused, and the script ends there (#5911): never with what comes after.
+    const undone = (script: string) => (script.match(/if put == 1 then redis\.pcall\("SREM", KEYS\[\d\], ARGV\[\d+\]\) end\n *return 3\n/g) ?? []).length;
+    is("each script asks first whether a store may be taken out, and takes this one out in two places, ending right after each", [CONTACT_WRITE_IF, CONTACT_FENCED_WRITE_IF].map((script) => [script.match(/"SREM"/g)?.length, undone(script)]), [[3, 2], [3, 2]]);
+    is("CONTACT_WRITE_CALLS is the most calls a run of CONTACT_WRITE_IF makes (the INCR/DECR pair counted once, the store not taken out)", CONTACT_WRITE_CALLS, calls(CONTACT_WRITE_IF) - 3);
     // Nine since #4026 (Claude 7, 15 November 2026): the companies' deletion mark is lifted in the same step as the
-    // suppression, one DEL more, raising every figure built on it; none is lowered.
-    is("and it is the nine it was reviewed at: two reads, the row, the lifted mark, the companies' lifted mark, both counts, the stores joined (2)", CONTACT_WRITE_CALLS, 9);
-    is("CONTACT_FENCED_WRITE_CALLS is the most calls a run of CONTACT_FENCED_WRITE_IF makes (the INCR/DECR pair counted once, the store not taken out)", CONTACT_FENCED_WRITE_CALLS, calls(CONTACT_FENCED_WRITE_IF) - 2);
+    // suppression, one DEL more, raising every figure built on it; none is lowered. Ten since #5977: whether a store may
+    // be taken out of the stores joined is asked before one is put there.
+    is("and it is the ten it was reviewed at: two reads, the row, the lifted mark, the companies' lifted mark, both counts, the stores joined (3)", CONTACT_WRITE_CALLS, 10);
+    is("CONTACT_FENCED_WRITE_CALLS is the most calls a run of CONTACT_FENCED_WRITE_IF makes (the INCR/DECR pair counted once, the store not taken out)", CONTACT_FENCED_WRITE_CALLS, calls(CONTACT_FENCED_WRITE_IF) - 3);
     // Merge of main into #4026 (16 November 2026): the fenced script lifts the companies' mark with the print too.
-    is("and it is CONTACT_WRITE_CALLS with the fence's PTTL and TIME (#4268): eleven, the companies' lifted mark included (#4026)", CONTACT_FENCED_WRITE_CALLS, 11);
+    is("and it is CONTACT_WRITE_CALLS with the fence's PTTL and TIME (#4268): twelve, the companies' lifted mark included (#4026)", CONTACT_FENCED_WRITE_CALLS, 12);
   }
 
   part("the worst case of each path, scripts counted by what they run");
   {
     const t = CONTACT_COMMANDS_MOST;
-    is("a sign-up's round: its 3 reads, the mark's time, the script and its calls, at the dearer (fenced) script", t.upsertRound, 3 + 1 + 1 + CONTACT_FENCED_WRITE_CALLS);
+    is("a sign-up's round: its 3 reads, the script and its calls, at the dearer (fenced) script", t.upsertRound, 3 + 1 + CONTACT_FENCED_WRITE_CALLS);
     is("the fenced script costs at least the unfenced one", CONTACT_FENCED_WRITE_CALLS >= CONTACT_WRITE_CALLS, true);
     is("a sign-up at the most: 3 rounds lost, and the 2 reads that read an unknown answer back", t.upsert, t.tries * t.upsertRound + 2);
     is("an unsubscribe round: the link, the row, the script and its 3 calls (row, row written, left)", t.unsubscribeRound, 1 + 1 + 1 + 3);

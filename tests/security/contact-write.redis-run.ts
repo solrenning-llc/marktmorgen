@@ -29,7 +29,7 @@ const fence: Command[] = [["SET", FENCE, "1", "EX", LIFETIME]];
 /** The set of a quarter has one day only (lib/joined-stores.ts): the store in it before, or another one. */
 const joined: Command[] = [["SADD", JOINED, STORE], ["EXPIREAT", JOINED, day]];
 const other: Command[] = [["SADD", JOINED, OTHER], ["EXPIREAT", JOINED, day]];
-/** As the very first of them, had its own end been refused where a store may not be taken out again either. */
+/** A set with no end, which no script here makes: the day given with the next store ends it. */
 const never: Command[] = [["SADD", JOINED, OTHER]];
 const old: Command[] = [["HSET", LIST, ROW, "old"]];
 
@@ -64,9 +64,12 @@ const CASES: Case[] = [
   { what: "the stores joined may not be given their day", there: old, row: "old", denied: ["expireat"], plain: 3, fenced: 3, leaves: ["old", null] },
   { what: "nor when the store was there", there: joined, denied: ["expireat"], plain: 3, fenced: 3, leaves: [null, until(STORE)] },
   { what: "nor when another one was, in a set that never ends", there: never, denied: ["expireat"], plain: 3, fenced: 3, leaves: [null, [[OTHER], -1]] },
-  { what: "nor may one be taken out again", denied: ["expireat", "srem"], plain: 3, fenced: 3, leaves: [null, [[STORE], -1]] },
-  { what: "the row may not be written", there: old, row: "old", denied: ["hset"], plain: 3, fenced: 3, leaves: ["old", until(STORE)] },
-  { what: "the row may not be written, another store joined before", there: other, denied: ["hset"], plain: 3, fenced: 3, leaves: [null, until(STORE, OTHER)] },
+  { what: "nor may one be taken out again", denied: ["expireat", "srem"], plain: 3, fenced: 3, leaves: [null, null] },
+  { what: "a store may not be taken out again", there: old, row: "old", denied: ["srem"], plain: 3, fenced: 3, leaves: ["old", null] },
+  { what: "nor the row written", denied: ["hset", "srem"], plain: 3, fenced: 3, leaves: [null, null] },
+  { what: "the row may not be written", there: old, row: "old", denied: ["hset"], plain: 3, fenced: 3, leaves: ["old", null] },
+  { what: "the row may not be written, the store joined before", there: joined, denied: ["hset"], plain: 3, fenced: 3, leaves: [null, until(STORE)] },
+  { what: "the row may not be written, another store joined before", there: other, denied: ["hset"], plain: 3, fenced: 3, leaves: [null, until(OTHER)] },
   { what: "the list is a key of another kind, and there is no row to read", there: [["SADD", LIST, "x"]], plain: -1, fenced: -1, leaves: [null, null] },
   { what: "the fence is gone", there: [["DEL", FENCE]], plain: null, fenced: 2, leaves: [null, null] },
   // The mark is before any time at all, so only the check that the fence ends refuses it.
@@ -138,7 +141,9 @@ async function main(): Promise<void> {
       if (seen[0] === "hash") looks.push(["HGETALL", LIST]);
       if (seen[6] === "set") looks.push(["SMEMBERS", JOINED], ["PEXPIRETIME", JOINED]);
       const left = await redisPipeline(looks);
-      check(`${name}: ${what}: both leave the same`, looks.map((command) => direct(command)), left);
+      // A set has no order (SMEMBERS): the members are compared sorted.
+      const sorted = (answers: unknown[]) => answers.map((answer, i) => (looks[i][0] === "SMEMBERS" ? [...(answer as string[])].sort() : answer));
+      check(`${name}: ${what}: both leave the same`, sorted(looks.map((command) => direct(command))), sorted(left));
       const kept = seen[0] === "hash" ? await one(["HGET", LIST, ROW]) : null;
       const named = seen[6] === "set" ? [((await one(["SMEMBERS", JOINED])) as string[]).sort(), await one(["PEXPIRETIME", JOINED])] : null;
       check(`${name}: ${what}: the row and the stores joined it leaves`, [kept, named], leaves);

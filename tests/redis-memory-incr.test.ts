@@ -185,12 +185,12 @@ test("stand-in: the fenced write's HGET of the marks and its calls to the index 
   assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "6", ...keys, "row", "", "{}", "print", "", "0", "0", "0", "100"]), { message: /^WRONGTYPE/ });
   // PTTL, HGET of the row, and the HGET of the marks that failed.
   assert.equal(store.scriptCalls - before, 3);
-  // The stores index is a string: SADD, before the row, is refused after PTTL and HGET.
+  // The stores index is a string: the SREM that asks, before the row, is refused after PTTL and HGET.
   store.run(["DEL", "marks"]);
   store.run(["SET", "index", "not a set"]);
   before = store.scriptCalls;
   assert.equal(store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
-  // PTTL, HGET and the SADD that failed; nothing after it runs, so the row is not written (#5911).
+  // PTTL, HGET and the SREM that failed; nothing after it runs, so the row is not written (#5911).
   assert.equal(store.scriptCalls - before, 3);
   assert.equal(store.run(["HGET", "list", "row2"]), null);
 });

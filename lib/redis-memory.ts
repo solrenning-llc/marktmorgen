@@ -5109,20 +5109,24 @@ export class MemoryRedis {
   }
 
   /**
-   * lib/contacts.ts writeRowJoined: the store put among those the address joined (`joined`: its set, the store, its
-   * day), the set given its day, then the row. False when Redis refused one, with nothing after it.
+   * lib/contacts.ts writeRowJoined: that a store can be taken out of those the address joined (`joined`: its set, the
+   * store, its day) asked first, then the store put there, the set given its day, and the row. False when Redis refused
+   * one, with the store taken out again when this added it.
    */
   private writeRowJoined(list: string, field: string, value: string, joined: [string, string, string] | null): boolean {
+    let put: unknown = 0;
+    const undo = (): false => {
+      if (joined && put === 1) this.askedInScript(["SREM", joined[0], joined[1]]);
+      return false;
+    };
     if (joined) {
       const [set, store, day] = joined;
-      const put = this.askedInScript(["SADD", set, store]);
+      if (this.askedInScript(["SREM", set, ""]) === null) return false;
+      put = this.askedInScript(["SADD", set, store]);
       if (put === null) return false;
-      if (this.askedInScript(["EXPIREAT", set, day]) === null) {
-        if (put === 1) this.askedInScript(["SREM", set, store]);
-        return false;
-      }
+      if (this.askedInScript(["EXPIREAT", set, day]) === null) return undo();
     }
-    return this.askedInScript(["HSET", list, field, value]) !== null;
+    return this.askedInScript(["HSET", list, field, value]) !== null || undo();
   }
 
   /**

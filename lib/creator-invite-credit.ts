@@ -492,17 +492,21 @@ export async function settleInvites(deadline: number, now = Date.now()): Promise
   return counts;
 }
 
-/** The credit on a store's account at Stripe right now, in cents; null when unknown. */
-export async function creditOnPlan(store: Store): Promise<{ cents: number; currency: string } | null> {
-  if (!isBillingConfigured()) return null;
+/** The credit on a store's account at Stripe right now, in cents; "none" when it has no account there; null when unknown. */
+export async function creditOnPlan(store: Store): Promise<{ cents: number; currency: string } | "none" | null> {
+  if (!isBillingConfigured()) return "none";
   const customer = await customerFor(store);
-  if (!customer) return null;
+  if (!customer) return "none";
   const found = await onPlatformAt(INVITE_STRIPE_VERSION, "GET", `/customers/${customer}`);
-  if (found.deleted === true) return null;
-  // Read exactly, like the invoices above: a balance that is not a whole number, or a currency that is neither three
-  // lowercase letters nor Stripe's null (a customer with no currency yet), is unknown, so nothing is shown.
+  // Another customer's balance is never shown as this one's (#4720).
+  if (found.object !== "customer" || found.id !== customer) return null;
+  if (found.deleted === true) return "none";
+  // Read exactly, like the invoices above: a balance that is not a whole number, or a currency that is not three
+  // lowercase letters, is unknown. Stripe's null currency is a customer with none yet: only a balance of 0 says the same
+  // in every currency, so any other amount beside it is unknown too, never taken for dollars.
   const { balance, currency } = found as { balance?: unknown; currency?: unknown };
   if (!whole(balance, Number.MIN_SAFE_INTEGER)) return null;
-  if (currency !== null && (typeof currency !== "string" || !CURRENCY_PATTERN.test(currency))) return null;
-  return { cents: balance < 0 ? -balance : 0, currency: currency ?? "usd" };
+  if (currency === null) return balance === 0 ? { cents: 0, currency: "usd" } : null;
+  if (typeof currency !== "string" || !CURRENCY_PATTERN.test(currency)) return null;
+  return { cents: balance < 0 ? -balance : 0, currency };
 }

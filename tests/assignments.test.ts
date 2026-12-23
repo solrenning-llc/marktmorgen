@@ -37,7 +37,7 @@ import {
 } from "@/lib/assignment";
 import { tellCreatorOfWork, tellStudentOfReview } from "@/lib/assignment-notify";
 import { heldBack, passedQuizzes } from "@/lib/quiz";
-import { doneLessons } from "@/lib/learn";
+import { doneLessons, emailKey, touchStudent } from "@/lib/learn";
 import { writeFeedback } from "@/lib/ai";
 import { claimHandle, storeForEmail, type Listing } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -177,7 +177,8 @@ async function main(): Promise<void> {
   is("not again within the hour", await tellCreatorOfWork({ store, product, courseId: course.id, lessonTitle: "One", origin: "https://marktmorgen.com" }), false);
   is("at the store's address", sent[0]?.to, "creator@example.com");
   const answered = { text: "", file: null, at: 1, state: "again" as const, feedback: "Diga para quem é.", reviewedAt: 2, tries: 1 };
-  await tellStudentOfReview({ store, product, lessonId: first, lessonTitle: "Abertura", to: "student@example.com", submission: answered, origin: "https://marktmorgen.com" });
+  await touchStudent(course.id, "student@example.com", 1_000, ROOM);
+  await tellStudentOfReview({ store, product, courseId: course.id, who: emailKey("student@example.com"), lessonId: first, lessonTitle: "Abertura", to: "student@example.com", submission: answered, origin: "https://marktmorgen.com" });
   const mail = sent[sent.length - 1];
   is("the student's email is in the store's language", mail?.subject, "O seu trabalho em «Abertura»");
   is("with what the creator wrote, and the way back", mail?.text.includes("Diga para quem é.") && mail.text.includes("/@teacher/course/p1/"), true);

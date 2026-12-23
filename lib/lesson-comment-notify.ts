@@ -17,6 +17,7 @@ import { courseSender, studentEmail } from "@/lib/learn";
 import { CREATOR_AUTHOR, type LessonComment } from "@/lib/lesson-comments-rules";
 import type { Listing, Store } from "@/lib/store";
 import { coursesWords } from "@/lib/buyer-words/courses";
+import { studentMayBeEmailed } from "@/lib/student-mail";
 
 const MAIL_GAP_SECONDS = 3_600;
 
@@ -56,6 +57,8 @@ export async function tellStudent(input: {
   if (!to) return false;
   // One email a gap: ours only on OK or our own value read back (CX-123 rule 24, L9); anything else sends nothing.
   if ((await claimMark(`nl:lc:${courseId}:mail:${parent.by}:${parent.lesson}`, MAIL_GAP_SECONDS)) !== "ours") return false;
+  // Their deletion may have begun while the mark was taken, after their address was read (#5173).
+  if (!(await studentMayBeEmailed(store, courseId, parent.by, to))) return false;
   const link = `${origin}/@${store.handle}/course/${product.id}/${parent.lesson}#c-${reply.id}`;
   // To the student, in the store's language (lib/buyer-words/courses.ts).
   const w = coursesWords(store.language);

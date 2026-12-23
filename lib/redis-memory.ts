@@ -5259,10 +5259,12 @@ export class MemoryRedis {
     }
     const charged = Math.ceil((grown * 5) / 4 / 16) * 16;
     if (charged > 0) {
-      this.scriptCalls += 3; // HGET twice, then HSET
+      this.scriptCalls += 1; // HGET of "o": a room of another kind ends the script here
       const room = this.hash(keys[0]);
       const old = Number(room.get("o") ?? "0") || 0;
+      this.scriptCalls += 1; // HGET of "#"
       const total = Number(room.get("#") ?? "0") || 0;
+      this.scriptCalls += 1; // HSET of both
       room.set("o", String(Math.max(old, 0) + charged));
       room.set("#", String(Math.max(total, 0) + charged + (old <= 0 ? 64 : 0)));
     }

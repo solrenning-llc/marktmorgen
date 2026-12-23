@@ -131,6 +131,7 @@ const ORDER_RUNS: (Run & { made: string })[] = [
   { name: "ORDER_WRITE, ZINCRBY makes the key", setup: [], eval: order(ORDER_WRITE, [["ZINCRBY", "k", "1", "a"]]), made: "exists type zincrby zscore exists hget hget hset", calls: 8, reply: [304, "1"] },
   { name: "ORDER_WRITE, a list, its time and its end", setup: [], eval: order(ORDER_WRITE, [["RPUSH", "k", "a", "b"], ["EXPIRE", "k", "60"], ["DEL", "k"]]), made: "exists type rpush type expire type del exists hget hget hset", calls: 11, reply: [176, 2, 1, 1] },
   { name: "ORDER_WRITE, a key of another kind", setup: [["SET", "k", "x"]], eval: order(ORDER_WRITE, [["HSET", "k", "f", "v"]]), made: "exists type hset", calls: 3, reply: [0, refused(WRONGTYPE)] },
+  { name: "ORDER_WRITE, a room of another kind", setup: [["SET", "room", "x"]], eval: order(ORDER_WRITE, [setnx]), made: "exists type hsetnx hexists hstrlen exists hget", calls: 7, reply: null, error: WRONGTYPE },
   { name: "ORDER_WRITE, a command it does not run", setup: [], eval: order(ORDER_WRITE, [["GET", "k"]]), made: "", calls: 0, reply: [-1] },
   { name: "ORDER_WRITE_IF_NEW, the field there", setup: [["HSET", "k", "f", "old"]], eval: order(ORDER_WRITE_IF_NEW, [setnx, ["HSET", "l", "a", "1"]]), made: "type type type hexists", calls: 4, reply: [-2] },
   { name: "ORDER_WRITE_IF_NEW, a second key of another kind", setup: [["SET", "l", "x"]], eval: order(ORDER_WRITE_IF_NEW, [setnx, ["HSET", "l", "a", "1"]]), made: "type type type", calls: 3, reply: [-1] },
@@ -147,6 +148,7 @@ const ORDER_RUNS: (Run & { made: string })[] = [
   { name: "LIKE_PRESS, the like changed", setup: [locked, ["SADD", "likes", "who"]], eval: press("tok", "0", "1"), made: "get sismember", calls: 2, reply: [2] },
   { name: "LIKE_PRESS, liked with no point", setup: [locked], eval: press("tok", "0", "0"), made: "get sismember sadd sadd", calls: 4, reply: [1, 1, 1, 0] },
   { name: "LIKE_PRESS, liked with a point", setup: [locked, author], eval: press("tok", "0", "1"), made: "get sismember hget, the eight of a ZINCRBY that makes its key, sadd sadd", calls: 13, reply: [1, 1, 1, 304] },
+  { name: "LIKE_PRESS, liked with a point, a room of another kind", setup: [locked, author, ["SET", "room", "x"]], eval: press("tok", "0", "1"), made: "get sismember hget exists type zincrby zscore exists hget", calls: 9, reply: null, error: WRONGTYPE },
   { name: "LIKE_PRESS, taken back, one board to lower and one to repair", setup: [locked, ["SADD", "likes", "who"], ["ZADD", "k", "2", "au"], ["ZADD", "l", "-1", "au"]], eval: press("tok", "1", "1"), made: "get sismember zscore zscore zincrby zadd srem srem", calls: 8, reply: [1, 0, 0, 0] },
 ];
 for (const { made, name, calls } of ORDER_RUNS) {

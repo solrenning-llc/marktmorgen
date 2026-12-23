@@ -695,9 +695,10 @@ export async function takeUpsell(input: {
  * the order came through is credited, the buyer gets its confirmation, it is
  * one of the month's orders, and the creator's phone hears of the sale
  * (lib/sale-events.ts). None can undo the payment, so none failing is passed
- * on. Answers what counting it answered (lib/orders.ts, countOrder).
+ * on. Answers what counting it answered (lib/orders.ts, countOrder). `target` is null when the creator removed the
+ * product since: with no listing there is no email and no notice, and the paid offer is still counted.
  */
-async function afterPaid(store: Store, session: string, slot: string, target: Listing, pi: Record<string, unknown>, email: string): Promise<boolean | "unknown"> {
+async function afterPaid(store: Store, session: string, slot: string, target: Listing | null, pi: Record<string, unknown>, email: string): Promise<boolean | "unknown"> {
   await creditCharge(store, session, slot, pi);
   const reference = typeof pi.id === "string" ? pi.id : "";
   // What Stripe charged, read exactly (CX-123 rule 24; audit R48): a whole number of cents, never below zero, in a
@@ -710,16 +711,16 @@ async function afterPaid(store: Store, session: string, slot: string, target: Li
   const listed = bundleFromMeta(pi.metadata as Record<string, string> | null, "bundle");
   const items = listed.length ? (await contentsOf(store, listed).catch(() => null))?.items : undefined;
   const metadata = (pi.metadata as Record<string, string> | null) ?? null;
-  const sent = await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata }).catch((error) => {
-    console.error("sending an offer's confirmation failed", error);
-    return "failed" as const;
-  });
-  // One of the month's orders, by its own payment, whether or not its email went: it was paid. Only an offer this
-  // store does not confirm by email ("skip") is left as before.
+  if (target) {
+    await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata }).catch((error) =>
+      console.error("sending an offer's confirmation failed", error),
+    );
+  }
+  // One of the month's orders, by its own payment, whether or not it has an email to go to: it was paid (#4738).
   // An amount not read exactly is counted as an order no share covered (this branch, audit R48): while COMMISSION_LIVE
   // is false no store's sales pay a share, so every order is counted whatever it paid (lib/orders.ts coveredByShare).
-  const counted = sent === "skip" ? false : await countOrder(store, `offer:${reference}`, amountCents ?? 0);
-  await noteOfferSale(store, target, pi).catch((error) => console.error("telling about an offer's sale failed", error));
+  const counted = await countOrder(store, `offer:${reference}`, amountCents ?? 0);
+  if (target) await noteOfferSale(store, target, pi).catch((error) => console.error("telling about an offer's sale failed", error));
   return counted;
 }
 
@@ -864,8 +865,8 @@ async function settleOne(
       await unwatchPending(store, session, slot);
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
-      if (target) await afterPaid(store, session, slot, target, pi, email);
-      else await creditCharge(store, session, slot, pi);
+      // Under the id it was asked for by, so an answer that leaves its own out is still counted once.
+      await afterPaid(store, session, slot, target, { ...pi, id }, email);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       if (await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "failed" })) await unwatchPending(store, session, slot);
     } else {

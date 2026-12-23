@@ -25,7 +25,7 @@ import { allowanceWindow } from "@/lib/allowance-window";
 import { ADMITTED_FIELD, admitOrders } from "@/lib/order-admission";
 import { ordersIn } from "@/lib/orders";
 import { confirmPurchase } from "@/lib/purchase-email";
-import { addProduct, claimHandle, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, removeProduct, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
 import { newUpsellKey, readUpsell, settleUpsells, takeUpsell } from "@/lib/upsell";
 import { shownRef } from "./upsell-ref-fixture";
 import { store as redis } from "./redis-stub";
@@ -196,7 +196,7 @@ async function main(): Promise<void> {
   }
 
   const browser = newUpsellKey();
-  const offerCheckout = () => {
+  const offerCheckout = (email: string | null = BUYER) => {
     const id = sessionId();
     sessions[id] = {
       id,
@@ -206,7 +206,7 @@ async function main(): Promise<void> {
       customer: "cus_TestBuyer01",
       currency: "usd",
       metadata: { store: store.handle, product: front, upsell_key: browser.fingerprint },
-      customer_details: { email: BUYER, address: { country: "US" } },
+      customer_details: { email, address: { country: "US" } },
       payment_intent: { id: `pi_test_front${String(serial).padStart(5, "0")}`, payment_method: { id: "pm_test_card0001", type: "card", customer: "cus_TestBuyer01", card: { country: "US" } } },
     };
     return id;
@@ -278,6 +278,48 @@ async function main(): Promise<void> {
     is(`counted once (email ${refused ? "refused" : "accepted"})`, (await counted()) - before, 1);
     await settleUpsells(store, session);
     is(`settled again: not counted twice (email ${refused ? "refused" : "accepted"})`, (await counted()) - before, 1);
+  }
+
+  part("A paid offer with no address to confirm it to is still one of the month's orders (#4738)");
+  {
+    const before = [await counted(), await held(), emailsAccepted];
+    is("taken: it was paid", (await take(offerCheckout(null))).kind, "done");
+    is("no email went", emailsAccepted - before[2], 0);
+    is("counted once, and only then its place given back", [(await counted()) - before[0], (await held()) - before[1]], [1, 0]);
+  }
+
+  part("Settled later, from an answer that leaves its own id out (#4738)");
+  for (const nth of ["one offer", "another"]) {
+    const before = await counted();
+    const session = offerCheckout(null);
+    nextCharge = "requires_action";
+    await take(session);
+    nextCharge = "succeeded";
+    const last = made[made.length - 1];
+    last.status = "succeeded";
+    Object.defineProperty(last, "toJSON", { value: () => ({ ...last, id: undefined }) });
+    await settleUpsells(store, session);
+    is(`${nth}: counted once`, (await counted()) - before, 1);
+    await settleUpsells(store, session);
+    is(`${nth}, settled again: not counted twice`, (await counted()) - before, 1);
+  }
+
+  part("Settled later, with no address, or with its product no longer in the store (#4738)");
+  for (const gone of [false, true]) {
+    const says = gone ? "the product removed" : "no address";
+    const before = [await counted(), emailsAccepted];
+    const session = offerCheckout(gone ? BUYER : null);
+    nextCharge = "requires_action";
+    is(`sent to the bank (${says})`, (await take(session)).kind, "confirm");
+    nextCharge = "succeeded";
+    made[made.length - 1].status = "succeeded";
+    if (gone) is("the product is removed", (await removeProduct(OWNER, offer)).ok, true);
+    const now = (await storeForEmail(OWNER))!;
+    await settleUpsells(now, session);
+    is(`settled as paid (${says})`, (await readUpsell(session))?.state, "paid");
+    is(`counted once, with no email (${says})`, [(await counted()) - before[0], emailsAccepted - before[1]], [1, 0]);
+    await settleUpsells(now, session);
+    is(`settled again: not counted twice (${says})`, (await counted()) - before[0], 1);
   }
 
   console.error = realError;

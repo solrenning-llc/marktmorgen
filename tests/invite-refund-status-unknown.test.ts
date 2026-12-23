@@ -50,6 +50,7 @@ function invoice(id: string, customer: string, payment: string): void {
     id,
     object: "invoice",
     status: "paid",
+    customer,
     amount_paid: 10_000,
     post_payment_credit_notes_amount: 0,
     currency: "usd",
@@ -84,7 +85,7 @@ async function main() {
     redis.run(["SET", byKey(made.store.sid), JSON.stringify({ r: inviter.store.sid, at: NOW - 60 * DAY, terms: { version: 1, sharePercent: 50, bonusCents: 0 } })]);
     redis.run(["ZADD", ALL_KEY, NOW - 60 * DAY, made.store.sid]);
     invoice(`in_${c.key}001`, `cus_${c.key}001`, `pi_${c.key.toLowerCase()}`);
-    refundAnswerByPayment.set(`pi_${c.key.toLowerCase()}`, { object: "list", data: [{ amount: 10_000, status: c.status }], has_more: false });
+    refundAnswerByPayment.set(`pi_${c.key.toLowerCase()}`, { object: "list", data: [{ id: `re_${c.key}001`, payment_intent: `pi_${c.key.toLowerCase()}`, currency: "usd", amount: 10_000, status: c.status }], has_more: false });
   }
 
   const run = await settleInvites(Date.now() + 60_000, NOW_MS);

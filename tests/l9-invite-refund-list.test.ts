@@ -50,6 +50,7 @@ function invoice(id: string, customer: string, payment: string): Record<string, 
     id,
     object: "invoice",
     status: "paid",
+    customer,
     amount_paid: 2_900,
     post_payment_credit_notes_amount: 0,
     currency: "usd",
@@ -71,7 +72,7 @@ async function main() {
 
   const cases = [
     { handle: "unknown-refund", customer: "cus_Unknown001", invoice: "in_Unknown001", payment: "pi_unknown", refunds: { object: "list", has_more: false } },
-    { handle: "known-refund", customer: "cus_Refunded01", invoice: "in_Refunded01", payment: "pi_refunded", refunds: { object: "list", data: [{ amount: 2_900, status: "succeeded" }], has_more: false } },
+    { handle: "known-refund", customer: "cus_Refunded01", invoice: "in_Refunded01", payment: "pi_refunded", refunds: { object: "list", data: [{ id: "re_Refunded01", payment_intent: "pi_refunded", currency: "usd", amount: 2_900, status: "succeeded" }], has_more: false } },
     { handle: "clean-payment", customer: "cus_Clean0001", invoice: "in_Clean0001", payment: "pi_clean", refunds: { object: "list", data: [], has_more: false } },
     // Revisor 1 and Codex C2 on #2722: the invoice's own list of payments must be read whole too.
     { handle: "no-payments", customer: "cus_NoPay0001", invoice: "in_NoPay0001", payment: "pi_nopay", refunds: { object: "list", data: [], has_more: false }, payments: null },

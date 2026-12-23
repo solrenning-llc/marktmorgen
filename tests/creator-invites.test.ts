@@ -65,12 +65,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (method === "GET" && path === "/invoices") {
     const customer = url.searchParams.get("customer") ?? "";
     const expanded = url.searchParams.getAll("expand[]").includes("data.payments");
-    const rows = (invoices.get(customer) ?? []).map((inv) => (expanded ? inv : { ...inv, payments: undefined }));
+    const rows = (invoices.get(customer) ?? []).map((inv) => ({ customer, ...inv, ...(expanded ? {} : { payments: undefined }) }));
     return answer({ object: "list", data: rows, has_more: false });
   }
   if (method === "GET" && path === "/refunds") {
     const pi = url.searchParams.get("payment_intent") ?? url.searchParams.get("charge") ?? "";
-    return answer({ object: "list", data: refunds.get(pi) ?? [], has_more: false });
+    return answer({ object: "list", data: (refunds.get(pi) ?? []).map((refund, n) => ({ id: `re_${pi}_${n}`, payment_intent: pi, currency: "usd", ...refund })), has_more: false });
   }
   const txns = path.match(/^\/customers\/(cus_[A-Za-z0-9]+)\/balance_transactions$/);
   if (txns && method === "GET") {

@@ -59,6 +59,7 @@ const CURRENCY_PATTERN = /^[a-z]{3}$/;
 
 type Invoice = {
   id?: unknown;
+  customer?: unknown;
   status?: unknown;
   amount_paid?: unknown;
   post_payment_credit_notes_amount?: unknown;
@@ -86,13 +87,17 @@ type PaidInvoice = Invoice & {
 /** A whole number Stripe can send for an amount or a time, at least `min`. */
 const whole = (v: unknown, min: number): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= min;
 
-/** Whether one row of a paid-invoice list reads exactly; anything else is unknown, never 0, "usd" or "no plan". */
-function isPaidInvoice(row: unknown): row is PaidInvoice {
+/**
+ * Whether one row of `customer`'s paid-invoice list reads exactly; anything else is unknown, never 0, "usd" or "no
+ * plan". An invoice of another customer is not one of these: it would credit the wrong referral, or mark the invited
+ * creator as one who paid before (#4716).
+ */
+function isPaidInvoice(row: unknown, customer: string): row is PaidInvoice {
   if (!row || typeof row !== "object" || Array.isArray(row)) return false;
   const inv = row as Invoice;
   const transitions = inv.status_transitions as unknown;
   const parent = inv.parent as unknown;
-  return typeof inv.id === "string" && INVOICE_PATTERN.test(inv.id) && inv.status === "paid"
+  return typeof inv.id === "string" && INVOICE_PATTERN.test(inv.id) && inv.customer === customer && inv.status === "paid"
     && whole(inv.amount_paid, 0) && whole(inv.post_payment_credit_notes_amount, 0) && whole(inv.created, 1)
     && !!transitions && typeof transitions === "object" && !Array.isArray(transitions)
     && whole((transitions as { paid_at?: unknown }).paid_at, 1)
@@ -110,9 +115,14 @@ async function customerFor(store: Store): Promise<string | null> {
   return first?.stripeCustomerId && CUSTOMER_PATTERN.test(first.stripeCustomerId) ? first.stripeCustomerId : null;
 }
 
-/** What was given back on one invoice's payments: refunds made or on their way. */
+/**
+ * What was given back on one invoice's payments: refunds made or on their way, each counted once. A refund of another
+ * payment, in another currency, or listed twice with two amounts or states says nothing sure about this invoice, so
+ * the store fails this run and no credit is written (#4718).
+ */
 async function refundedOn(invoice: Invoice): Promise<number> {
   let total = 0;
+  const counted = new Map<string, string>();
   // The invoice's own payments read whole first (Revisor 1 and Codex C2 on #2722): Stripe's list with every row, each
   // a payment of a known shape. Missing, cut short or odd is not "no payment": the store fails this run.
   const payments = invoice.payments as unknown;
@@ -138,10 +148,15 @@ async function refundedOn(invoice: Invoice): Promise<number> {
     if (!rows) throw new UnknownReplyError("invite credits: the refunds of a payment");
     for (const refund of rows as unknown[]) {
       if (!refund || typeof refund !== "object") throw new UnknownReplyError("invite credits: a refund");
-      const { amount, status } = refund as { amount?: unknown; status?: unknown };
+      const { id, amount, status, currency, [type as string]: of } = refund as Record<string, unknown>;
+      if (typeof id !== "string" || !id || of !== ref || currency !== invoice.currency) throw new UnknownReplyError("invite credits: a refund of this payment");
       if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0 || typeof status !== "string") {
         throw new UnknownReplyError("invite credits: a refund");
       }
+      const before = counted.get(id);
+      if (before === `${amount} ${status}`) continue;
+      if (before !== undefined) throw new UnknownReplyError("invite credits: a refund listed twice, not the same");
+      counted.set(id, `${amount} ${status}`);
       // Only Stripe's known refund states are read (issue #4424): succeeded, pending and requires_action took or are
       // taking the money back; failed and canceled did not. Any other status does not tell whether the money went
       // back, so it is unknown, not "no refund": the store fails this run and no credit is written.
@@ -220,8 +235,8 @@ const INVOICE_PAGES = 10;
 
 /**
  * Every paid invoice of a customer, newest first, read exactly (CX-123 rule 24; Claude 6's audit, B1): each page
- * Stripe's list, `has_more` true or false, at most the hundred asked for, each row an invoice with its own id and
- * paid, and every field that sets the money in its exact shape (`isPaidInvoice`, Claude 2 on #3221): the amount paid
+ * Stripe's list, `has_more` true or false, at most the hundred asked for, each row an invoice of this customer, with
+ * its own id and paid, and every field that sets the money in its exact shape (`isPaidInvoice`, Claude 2 on #3221): the amount paid
  * and the credit notes after it whole and not negative, the creation and payment times whole and positive, the
  * currency three lowercase letters, `parent` an object or null. The older pages are read to the end, since they hold
  * the payment that shows a store paid us before it was invited. Anything else, a page that says there is more but has
@@ -243,7 +258,7 @@ async function paidInvoices(customer: string): Promise<PaidInvoice[]> {
       : null;
     if (!rows) throw new UnknownReplyError("invite credits: a customer's paid invoices");
     for (const row of rows) {
-      if (!isPaidInvoice(row)) throw new UnknownReplyError("invite credits: a paid invoice");
+      if (!isPaidInvoice(row, customer)) throw new UnknownReplyError("invite credits: a paid invoice");
       invoices.push(row);
     }
     if (list.has_more === false) return invoices;
@@ -335,15 +350,29 @@ async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
 /** The most pages of a customer's balance history read; a history longer than that is not known whole. */
 const HISTORY_PAGES = 10;
 
+/** What a row of a customer's balance history says it is, beside the credit it is marked with. */
+type Adjustment = { id: string; object?: unknown; customer?: unknown; amount?: unknown; currency?: unknown; metadata?: unknown };
+
 /**
- * The credits already on a customer's balance, by the credit id each carries. Read exactly (Claude 5 on #2722): each
+ * Whether a balance adjustment is this very credit on this customer's balance: its id, its mark, and the exact amount
+ * and currency. Its mark alone is no proof: a debit, or an amount in another currency, may carry it (#4717).
+ */
+function isThisCredit(made: Record<string, unknown> | Adjustment, credit: Credit, customer: string): made is Adjustment {
+  return typeof made.id === "string" && made.id.startsWith("cbtxn_") && made.id.length > "cbtxn_".length
+    && made.object === "customer_balance_transaction" && made.customer === customer
+    && made.amount === -credit.cents && made.currency === credit.cur
+    && (made.metadata as Record<string, unknown> | null | undefined)?.nimbus_invite_credit === credit.id;
+}
+
+/**
+ * The adjustments already on a customer's balance that carry a credit's mark, by that credit's id. Read exactly (Claude 5 on #2722): each
  * page Stripe's list, `has_more` true or false, at most the hundred asked for, each row with a string id and its
  * metadata an object (or null) whose credit mark, when there, is text. Anything else, a page that says there is more
  * but has no rows, or a history still going on after the last page read, is not "not sent": it throws
  * UnknownReplyError before any credit is sent, the credit stays owed, and the next run reads again.
  */
-async function creditedAt(customer: string): Promise<Map<string, string>> {
-  const found = new Map<string, string>();
+async function creditedAt(customer: string): Promise<Map<string, Adjustment[]>> {
+  const found = new Map<string, Adjustment[]>();
   let after = "";
   for (let page = 0; page < HISTORY_PAGES; page += 1) {
     const query = new URLSearchParams({ limit: "100" });
@@ -361,7 +390,7 @@ async function creditedAt(customer: string): Promise<Map<string, string>> {
       if (metadata !== null && (typeof metadata !== "object" || Array.isArray(metadata))) throw new UnknownReplyError("invite credits: a balance history row");
       const credit = metadata ? (metadata as Record<string, unknown>).nimbus_invite_credit : undefined;
       if (credit !== undefined && typeof credit !== "string") throw new UnknownReplyError("invite credits: a balance history row");
-      if (credit) found.set(credit, id);
+      if (credit) found.set(credit, [...(found.get(credit) ?? []), row as Adjustment]);
       last = id;
     }
     if (list.has_more === false) return found;
@@ -372,7 +401,7 @@ async function creditedAt(customer: string): Promise<Map<string, string>> {
 }
 
 /** Step 2 for one credit. True when it is now on the plan. */
-async function putOnPlan(id: string, history: Map<string, Map<string, string>>, nowSeconds: number): Promise<boolean> {
+async function putOnPlan(id: string, history: Map<string, Map<string, Adjustment[]>>, nowSeconds: number): Promise<boolean> {
   // Read exactly (CX-123 rule 24, audit round 7): only a record confirmed absent (an exact null) or read back and no
   // longer owed leaves the owed list here. Anything else throws: the credit stays listed and the next run tries again.
   const read = repliesFor(await redisPipeline([["GET", creditKey(id)]]), 1);
@@ -401,7 +430,11 @@ async function putOnPlan(id: string, history: Map<string, Map<string, string>>, 
     known = await creditedAt(customer);
     history.set(customer, known);
   }
-  let txn = known.get(id) ?? "";
+  const marked = known.get(id) ?? [];
+  // Something else carries this credit's mark: whether the credit was given is not known. It stays owed, nothing is
+  // sent, and each run says so until someone looks at the customer's balance.
+  if (marked.some((row) => !isThisCredit(row, credit, customer))) throw new UnknownReplyError(`invite credits: the adjustment marked ${id}`);
+  let txn = marked[0]?.id ?? "";
   if (!txn) {
     const body = new URLSearchParams({
       amount: String(-credit.cents),
@@ -414,16 +447,8 @@ async function putOnPlan(id: string, history: Map<string, Map<string, string>>, 
     // without one does not show the credit landed, so it throws: the credit stays owed and on the owed list, and the
     // next run reads the history again and, if it is still not there, sends with the same idempotency key.
     // An id alone is not proof of this credit: bind the receipt to the exact requested adjustment.
-    const metadata = made.metadata;
-    if (typeof made.id !== "string" || !made.id.startsWith("cbtxn_") || made.id.length <= "cbtxn_".length ||
-        made.object !== "customer_balance_transaction" || made.customer !== customer ||
-        made.amount !== -credit.cents || made.currency !== credit.cur ||
-        !metadata || typeof metadata !== "object" || Array.isArray(metadata) ||
-        (metadata as Record<string, unknown>).nimbus_invite_credit !== id) {
-      throw new UnknownReplyError(`invite credits: the receipt for ${id}`);
-    }
+    if (!isThisCredit(made, credit, customer)) throw new UnknownReplyError(`invite credits: the receipt for ${id}`);
     txn = made.id;
-    known.set(id, txn);
   }
   await redisPipeline([
     ["SET", creditKey(id), JSON.stringify({ ...credit, state: "done", txn, doneAt: nowSeconds })],
@@ -469,7 +494,7 @@ export async function settleInvites(deadline: number, now = Date.now()): Promise
   }
 
   const ids = stringList(repliesFor(await redisPipeline([["SMEMBERS", OWED_KEY]]), 1)?.[0]);
-  const history = new Map<string, Map<string, string>>();
+  const history = new Map<string, Map<string, Adjustment[]>>();
   let pushedAll = ids !== null;
   if (!ids) {
     counts.failed += 1;

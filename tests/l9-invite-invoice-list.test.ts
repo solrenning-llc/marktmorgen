@@ -39,7 +39,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (url.hostname !== "api.stripe.com") return answer({}, 404);
   if (method === "GET" && path === "/invoices") {
     invoiceReads.push(url.search);
-    return answer(invoiceReply(url.searchParams.get("starting_after"), invoiceReads.length));
+    const reply = invoiceReply(url.searchParams.get("starting_after"), invoiceReads.length) as { data?: unknown } | null;
+    // Each invoice is of the customer asked about, as Stripe answers.
+    const rows = Array.isArray(reply?.data) ? reply.data.map((row: unknown) => (row && typeof row === "object" ? { customer: url.searchParams.get("customer"), ...row } : row)) : null;
+    return answer(rows ? { ...reply, data: rows } : reply);
   }
   if (method === "GET" && path === "/refunds") return answer({ object: "list", data: [], has_more: false });
   if (method === "GET" && /^\/customers\/cus_[A-Za-z0-9]+\/balance_transactions$/.test(path)) {

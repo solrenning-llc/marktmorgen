@@ -57,6 +57,8 @@ export type ImportedPurchase = {
    * is handed over. Null otherwise.
    */
   option: string | null;
+  /** Given through the API with an email asked for (lib/api-write.ts): written with the gift, so it is owed only when the gift was made. */
+  mail: boolean;
 };
 
 /** How imported purchases are named on the list of purchases: never a Stripe id. */
@@ -119,16 +121,16 @@ export type GrantAnswer = "new" | "already" | "erased";
 export async function grantUnlessErased(
   statsId: string,
   job: string,
-  grants: { email: string; productId: string; items: string[] | null }[],
+  grants: { email: string; productId: string; items: string[] | null; mail?: boolean }[],
   erased: { key: string; print: (email: string) => string },
   room: DataStore,
   atSeconds = Math.floor(Date.now() / 1000),
 ): Promise<GrantAnswer[]> {
   if (!grants.length || !isRedisConfigured()) return grants.map(() => "already");
-  // Each grant at the most it weighs, as grantImported takes it.
+  // Each grant at the most it weighs, as grantImported takes it (`mail` is lighter than the `option` never written here).
   await needData(room, [{ slot: "imp", bytes: grants.reduce((sum, g) => sum + dataBytes([g.productId, JSON.stringify({ at: atSeconds, job, items: g.items, option: null }), g.email], 3), 0) }]);
   const keys = grants.map((g) => importedKey(statsId, g.email));
-  const args = grants.flatMap((g) => [erased.print(g.email), normaliseEmail(g.email), g.productId, JSON.stringify({ at: atSeconds, job, items: g.items })]);
+  const args = grants.flatMap((g) => [erased.print(g.email), normaliseEmail(g.email), g.productId, JSON.stringify({ at: atSeconds, job, items: g.items, ...(g.mail ? { mail: true } : {}) })]);
   const brought = IMPORT_JOB.test(job) ? String(atSeconds) : "";
   const replies = await redisPipeline([["EVAL", GRANT_UNLESS_ERASED, keys.length + 2, erased.key, importedWhoKey(statsId), ...keys, brought, ...args]]);
   const reply: unknown = Array.isArray(replies) && replies.length === 1 ? replies[0] : null;
@@ -189,6 +191,7 @@ function parse(productId: string, raw: unknown): ImportedPurchase | null {
       job: value.job,
       items: items.length ? items : null,
       option: typeof value.option === "string" ? value.option : null,
+      mail: value.mail === true,
     };
   } catch {
     return null;

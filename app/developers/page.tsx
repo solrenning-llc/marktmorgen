@@ -572,6 +572,11 @@ export default function DevelopersPage() {
 200  {"data": {"email": "dana@example.com", "labels": ["vip"]}}
 404  {"error": "not_on_list", "message": "Nobody with this address is on your list."}`}</Code>
         <p>{`A store may add ${ADDS_PER_DAY.toLocaleString("en-US")} new people a day through the API; past that, 429 daily_limit until the next day.`}</p>
+        <p>
+          If either answers 502 or 503 <code className="font-mono">unavailable</code>, the contact or label may already be
+          on your list with its sequences not started yet. Send the same request again within a day: it starts what is
+          missing, and never starts a sequence twice for the same person.
+        </p>
       </LegalSection>
 
       <LegalSection title="Discount codes">
@@ -609,12 +614,16 @@ export default function DevelopersPage() {
           that address, where it shows as given by your store, not as a sale; it is not counted in your numbers, sent to
           webhooks or credited to an affiliate. Send <code className="font-mono">notify: true</code> and they get one email
           from your store&apos;s name saying so, in your store&apos;s language, while your plan is running. Somebody
-          deleted from your store is never given anything again or emailed.
+          deleted from your store is never given anything again or emailed. If the answer is 502 or 503{" "}
+          <code className="font-mono">unavailable</code>, the product may already be given: send the same request again
+          within a day, and it says <code className="font-mono">already</code> and sends the email if it is still missing,
+          never twice.
         </Endpoint>
         <Code>{`{"email": "dana@example.com", "product": "k3j9x2p1ab", "notify": true}
 
 200  {"data": {"email": "dana@example.com", "product": "k3j9x2p1ab", "status": "given", "emailed": true}}
 200  {"data": {"email": "dana@example.com", "product": "k3j9x2p1ab", "status": "already", "emailed": false}}
+503  {"error": "unavailable", "message": "The store could not make this change just now. Try again in a moment."}
 409  {"error": "cannot_give", "message": "Memberships, calls and products with several prices cannot be given this way."}
 409  {"error": "deleted", "message": "This person was deleted from your store, so nothing is given to them and they are not emailed."}`}</Code>
         <Endpoint method="DELETE" path="/api/v1/access">

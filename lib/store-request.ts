@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { SESSION_COOKIE, emailForSession } from "@/lib/auth";
 import { isRedisConfigured } from "@/lib/redis";
 import { fromAnotherSite, limited } from "@/lib/request-guard";
-import type { Store } from "@/lib/store";
+import { StoreBusyError, type Store } from "@/lib/store";
 import { type Role, isPermission } from "@/lib/team-roles";
 import { type Need, refusedJson, studioAccess } from "@/lib/studio-route";
 
@@ -92,4 +92,22 @@ export async function guardStoreWrite(
 /** A field read as text, or an empty string when it is anything else. */
 export function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+/**
+ * What a studio write that held the store's lock past its wait is told (lib/store.ts withStore, StoreBusyError):
+ * another change to the same store was being saved, this one was not, and trying again in a moment saves it. Issue
+ * #5954: answered as a fault (500, "server_error") before, which a creator read as something broken.
+ */
+export const STORE_BUSY_MESSAGE = "Another change to this store was being saved, so this one was not. Try again in a moment.";
+
+/**
+ * The answer of a studio write that failed: "busy" (409, with STORE_BUSY_MESSAGE) when the store's lock was held past
+ * the wait, as the studio answers its other locks; otherwise the failure goes to the log under `what` and the answer is
+ * the usual "server_error" (500).
+ */
+export function storeWriteFailed(error: unknown, what: string): Response {
+  if (error instanceof StoreBusyError) return Response.json({ ok: false, error: "busy", message: STORE_BUSY_MESSAGE }, { status: 409 });
+  console.error(`${what} failed`, error);
+  return Response.json({ ok: false, error: "server_error" }, { status: 500 });
 }

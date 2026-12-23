@@ -209,6 +209,8 @@ const MESSAGES: Record<string, string> = {
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "Something went wrong on our side. Try again in a moment.",
+  // lib/store-request.ts STORE_BUSY_MESSAGE, the words the route sends with "busy" (issue #5954).
+  busy: "Another change to this store was being saved, so this one was not. Try again in a moment.",
 };
 
 type Draft = {

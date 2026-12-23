@@ -10,6 +10,7 @@
  *   nl:ppsell:own:<stats>:<address hash>:<product>  the paid orders behind one address's product
  *   nl:ppsell:sales:<stats>     every paid order, scored by when it was paid (400 days): the store's numbers read it
  *   nl:ppsell:refunded:<stats>  paid orders PayPal says were refunded in full, scored by when that was seen
+ *                               ("part:<order>": refunded in part, PARTIAL_MARK)
  *   nl:ppsell:back:<stats>      the same refunds by payment, kept for good, for the affiliate book's lines
  *   nl:ppsell:reversed:<stats>  of those, the ones taken back by another way than a refund (reversed, failed, declined)
  *   nl:ppsell:tell:<order>    when telling the store's webhooks of an order's refund first failed (REFUND_TELL_MARK_SECONDS)
@@ -260,7 +261,8 @@ async function refundObservedFirst(statsId: string, paid: Pick<Paid, "capture" |
 
 /**
  * A member of refundedKey that is a partial refund's mark rather than an order refunded in full: "part:" and the
- * order (the partial refund's unit builds on this). Readers of refunds in full pass over it, never as a cut.
+ * order. The watch writes it when PayPal says a payment was refunded in part (#4706). PayPal's answer about the payment
+ * does not say how much, so a reading of refunds that meets one is not complete, until the order is refunded in full.
  */
 export const PARTIAL_MARK = /^part:[A-Z0-9]{10,36}$/;
 
@@ -1743,6 +1745,22 @@ export async function watchPayPal(
       // Not known here: nothing taken back, and never let go on it either. Past PayPal's 180 days it is still looked at
       // once a day, until the paid record ends (PAID_KEPT_SECONDS), when the watch lets it go above.
       if (!known) console.error("a paid PayPal capture is in a status not known here; nothing taken back, still watched", order, status);
+      // Refunded in part: the purchase stays, and the numbers are told that some of it went back (PARTIAL_MARK). NX, as
+      // the full refund's mark below, so its day stays the first it was seen. Not written: looked at again in an hour.
+      if (status === "PARTIALLY_REFUNDED") {
+        const part = repliesFor(
+          await redisPipeline([
+            ["ZADD", refundedKey(statsId), "NX", String(now), `part:${order}`],
+            ["EXPIRE", refundedKey(statsId), SALES_KEPT_SECONDS],
+          ]),
+          2,
+        );
+        if (!markWritten(part)) {
+          console.error("a PayPal partial refund could not be marked; looked at again in an hour", order);
+          await watchAt(now + 3600, order);
+          continue;
+        }
+      }
       const next = nextLook(paid.at, now) ?? (known ? null : now + UNKNOWN_STATUS_LOOK_SECONDS);
       await (next === null ? redisPipeline([["ZREM", watchKey(statsId), order]]) : watchAt(next, order));
       continue;
@@ -2106,7 +2124,8 @@ export async function paypalKept(statsId: string | null, refunds: boolean): Prom
  * their records read in one MGET; `partial` when that did not cover every
  * one (more listed, one listed that is no order's, or one whose record is
  * gone). A member PARTIAL_MARK names (a partial refund's, "part:<order>")
- * is neither a refund in full nor a cut: it is left to its own reader.
+ * is no refund in full, and how much of it went back is not known: the
+ * reading is partial, unless the same order is listed in full too (#4706).
  * The affiliate book does not read this: it asks the set about its own
  * orders and reads backKey (lib/affiliates.ts, readBook).
  */
@@ -2122,12 +2141,15 @@ export async function readPayPalRefundsWithCoverage(statsId: string | null, sinc
   for (let i = 1; i < flat.length; i += 2) {
     if (!REDIS_SCORE.test(flat[i]) || Number(flat[i]) < from) throw new UnknownReplyError("a PayPal refund's date");
   }
-  // A partial refund's mark (PARTIAL_MARK) is neither a refund in full nor a cut: passed over, left to its own reader.
+  // A partial refund's mark (PARTIAL_MARK) is no refund in full: kept apart, and the reading said not complete below.
+  const inPart: string[] = [];
   for (let i = 0; i + 1 < Math.min(flat.length, 2 * PAYPAL_REFUNDS_READ); i += 2) {
-    if (!PARTIAL_MARK.test(flat[i])) listed.push({ order: flat[i], at: Number(flat[i + 1]) });
+    if (PARTIAL_MARK.test(flat[i])) inPart.push(flat[i].slice("part:".length));
+    else listed.push({ order: flat[i], at: Number(flat[i + 1]) });
   }
   const out: { order: string; capture: string; cents: number; currency: string; at: number }[] = [];
-  let missing = listed.some((entry) => !ORDER_ID.test(entry.order));
+  const inFull = new Set(listed.map((entry) => entry.order));
+  let missing = listed.some((entry) => !ORDER_ID.test(entry.order)) || inPart.some((order) => !inFull.has(order));
   const readable = listed.filter((entry) => ORDER_ID.test(entry.order));
   // The records, read exactly (Codex Z on #2964; CX-123 rule 24): one reply to the one MGET, holding exactly one
   // record per order asked. A record Redis answered as missing (null) leaves the reading partial; one in any other

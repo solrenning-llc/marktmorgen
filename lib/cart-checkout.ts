@@ -39,7 +39,7 @@ import { applyShare, leastPaid, linesTotal, shareBps } from "@/lib/platform-shar
 import { codesMayTakeOff, livePromotionId } from "@/lib/discount";
 import { CONSENT_META, type DigitalConsent, consentMetaValue, deliversDigitally, keepConsentOn, requireDigitalConsent } from "@/lib/digital-consent";
 import { applyCartShipping, cartItemOf, cartShipping, shippedFirst, shipsWithOnline } from "@/lib/cart-shipping";
-import { applyEuCollectCart } from "@/lib/eu-vat-collect";
+import { applyEuCollectCart, vatHoldsUntilClosed } from "@/lib/eu-vat-collect";
 import type { EuVatRate } from "@/lib/eu-vat-amount";
 import { BUYER_CURRENCY_LIVE } from "@/lib/buyer-currency";
 
@@ -252,14 +252,22 @@ export async function createCartCheckout(
   askBillingAddress(body);
   onlyInstantMethods(body);
   inTheCurrencyShown(body);
-  // 789 [IV1] step 3, unit 3: the VAT on top, after the creator's own tax settings and the currency are set, so it is
-  // worked out on what the buyer pays and the creator's automatic tax is off for this sale (lib/eu-vat-collect.ts).
-  if (extras.euVat) applyEuCollectCart(body, { ...extras.euVat, buyerCurrencyLive: BUYER_CURRENCY_LIVE });
   // A store with reminders on (lib/checkout-recovery.ts): Stripe asks for
   // consent where it offers to, and the way back leads to a page that offers
   // one reminder of the whole cart, which the buyer asks for themselves.
   const recovering = recoveryOn(store);
   if (recovering && store.recovery.asks) applyRecovery(body);
+  // When it closes: a held unit's shorter time wins over a reminder's hour, as on one product's checkout
+  // (lib/store-checkout.ts). The unit's is set again just before each request, and a reminder's hour only while the body
+  // has no closing time. With VAT it is also set before the VAT, since its rate must hold until the buyer can no longer pay.
+  const closing = () => {
+    if (extras.held) body.set("expires_at", String(checkoutClosesAt()));
+    else if (extras.remind && !body.has("expires_at")) body.set("expires_at", String(Math.floor(Date.now() / 1000) + RECOVERY_OPEN_SECONDS));
+  };
+  if (extras.euVat) closing();
+  // 789 [IV1] step 3, unit 3: the VAT on top, after the creator's own tax settings and the currency are set, so it is
+  // worked out on what the buyer pays and the creator's automatic tax is off for this sale (lib/eu-vat-collect.ts).
+  if (extras.euVat) applyEuCollectCart(body, { ...extras.euVat, buyerCurrencyLive: BUYER_CURRENCY_LIVE });
   if (recovering) body.set("cancel_url", `${origin}/@${store.handle}/left?cart=${asPut.map((p) => encodeURIComponent(p.id)).join(",")}`);
   let asking = recovering && store.recovery.asks;
   let named = isHouseStore(store);
@@ -273,9 +281,8 @@ export async function createCartCheckout(
 
   for (;;) {
     try {
-      // A held unit's shorter time wins over a reminder's hour, as on one product's checkout (lib/store-checkout.ts).
-      if (extras.held) body.set("expires_at", String(checkoutClosesAt()));
-      else if (extras.remind && !body.has("expires_at")) body.set("expires_at", String(Math.floor(Date.now() / 1000) + RECOVERY_OPEN_SECONDS));
+      closing();
+      if (extras.euVat) vatHoldsUntilClosed(body, extras.euVat);
       const session = await onAccount("POST", store.stripeAccountId, "/checkout/sessions", body);
       if (typeof session.url !== "string" || !session.url || typeof session.id !== "string") throw new Error("Stripe did not return a checkout URL");
       // Our record that this cart's checkout holds its place, so the sweep can give it back if it closes unpaid (#3970).
@@ -300,7 +307,10 @@ export async function createCartCheckout(
       if (asking && refusedRecovery(error)) {
         // Stripe decides which accounts it asks for consent for: refused, the cart still sells.
         console.error("cart checkout refused the reminder fields; opened without them", error);
+        // With VAT, the closing time its rate was held to stays, as on one product's checkout (lib/store-checkout.ts).
+        const closesAt = extras.euVat ? body.get("expires_at") : null;
         withoutRecovery(body);
+        if (closesAt) body.set("expires_at", closesAt);
         asking = false;
         continue;
       }

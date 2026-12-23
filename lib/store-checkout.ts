@@ -57,7 +57,7 @@ import { LANGUAGES } from "@/lib/store-language";
 import { type CameFrom, hasSource } from "@/lib/came-from";
 import { applyTax, applyTaxDocuments, refusedTaxDocuments, withoutTaxDocuments } from "@/lib/tax";
 import { inTheCurrencyShown, isSettled, onlyInstantMethods, reusableMethod, saveCardForOffers } from "@/lib/instant-pay";
-import { applyEuCollect } from "@/lib/eu-vat-collect";
+import { applyEuCollect, vatHoldsUntilClosed } from "@/lib/eu-vat-collect";
 import type { EuVatRate } from "@/lib/eu-vat-amount";
 import { BUYER_CURRENCY_LIVE, DEFAULT_BUYER_CURRENCY_MODE, accountSettlementCurrency, applyBuyerCurrency, buyerCurrencyPlan, hasApplicationFee, hasTaxRates, settlesIn } from "@/lib/buyer-currency";
 import { activePwyw, pwywPriceId } from "@/lib/pay-what-you-want";
@@ -823,6 +823,14 @@ export async function createCheckout(
   // The share of the sale, when the store's plan has one. A choose-your-price
   // line is still at its floor here, which is the least it can be.
   applyShare(body, store, { recurring, least: leastPaid(linesTotal(body).cents, mayComeOff) });
+  // When it closes: a held unit's shorter time, set again just before each request, because Stripe counts its minimum
+  // from then; or the reminder's hour, set only while the body has no closing time, so one already there is kept.
+  const closing = () => {
+    if (extras.held) body.set("expires_at", String(checkoutClosesAt()));
+    else if (extras.remind && !body.has("expires_at")) body.set("expires_at", String(Math.floor(Date.now() / 1000) + RECOVERY_OPEN_SECONDS));
+  };
+  // The VAT's rate must hold until the buyer can no longer pay, so with VAT the closing time is there before it.
+  if (extras.euVat) closing();
   // EU VAT on top, when the route's EU gate said to collect it (lib/eu-vat-collect.ts): worked out on this line's real
   // amount, added as its own line and through the platform's fee, after the share so the share never carries it. A
   // sale that cannot carry it exactly is refused here, before Stripe is asked. Never set while nothing collects.
@@ -935,9 +943,8 @@ export async function createCheckout(
       body.set("line_items[0][price]", await pwywPriceId(store, product, pwyw, fresh, (key, id, seconds) => setWhileStoreLive(store, key, id, seconds)));
       body.set("metadata[pwyw]", "yes");
     }
-    // Set just before the request, because Stripe counts its minimum from then.
-    if (extras.held) body.set("expires_at", String(checkoutClosesAt()));
-    else if (extras.remind && !body.has("expires_at")) body.set("expires_at", String(Math.floor(Date.now() / 1000) + RECOVERY_OPEN_SECONDS));
+    closing();
+    if (extras.euVat) vatHoldsUntilClosed(body, extras.euVat);
     return onAccount("POST", store.stripeAccountId as string, "/checkout/sessions", body, recurring ? SUBSCRIPTION_CHECKOUT_VERSION : undefined);
   };
 
@@ -984,7 +991,10 @@ export async function createCheckout(
         // One it refuses still sells: the checkout is opened again without
         // asking, and that buyer is simply never reminded.
         console.error("checkout refused the reminder fields; opened without them", error);
+        // With VAT, the closing time its rate was held to stays: without one, Stripe would keep it open for a day.
+        const closesAt = extras.euVat ? body.get("expires_at") : null;
         withoutRecovery(body);
+        if (closesAt) body.set("expires_at", closesAt);
         asking = false;
         continue;
       }

@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VAULT_STEPS, type DoorSteps, openSubmissionDoor } from "@/lib/submission-store";
+import { VAULT_STEPS, type DoorSteps, closeSubmissionDoor, openSubmissionDoor } from "@/lib/submission-store";
 import { ERASERS } from "@/lib/person-erasure";
 import { storeFolder, storeRef } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
@@ -21,6 +21,7 @@ import { takeDataCommands } from "@/lib/store-data";
 import { MAX_SUBMISSIONS_PER_PERSON, MAX_SUBMISSION_BYTES } from "@/lib/submission-rules";
 import { MAX_EMAIL_LENGTH } from "@/lib/auth";
 import { openReservedVault } from "@/lib/vault-storage";
+import { pieceCount } from "@/lib/vault-rules";
 import { GIVE_BACK_TRIES, giveStorageBack } from "@/lib/storage-reservations";
 import { ERASE_SUBMISSIONS } from "@/lib/erasure-rules";
 import { R2_CLASS_B_MICRO_USD_PER_MILLION, UPSTASH_MICRO_USD_PER_MILLION_COMMANDS } from "@/lib/spend-cost-table";
@@ -52,9 +53,12 @@ Object.assign(process.env, { R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", 
 /** The longest session id of R2 that an upload's record is read with (lib/vault.ts UPLOAD_ID). */
 const LONGEST_SESSION = 1_024;
 let sessions = 0;
-/** The cancels asked of R2, and which of them it refuses (0: none). Nothing else is ever asked of it here. */
+/** The cancels asked of R2 (a session's, or the deletion of a file), and which of them it refuses (0: none). */
 let asked = 0, refuses = 0;
-/** The sessions R2 has no more, canceled or finished: it answers 404 for them. */
+/** The files R2 has, by path, with their bytes: a finished upload's. And how many bytes it finds in the next one finished. */
+const stored = new Map<string, number>();
+let arrives = 0;
+/** The sessions R2 has no more, canceled or finished: it answers 404 for them; and null, for any file, when it has no such bucket. */
 const over = new Set<string | null>();
 const NO_SESSION = '<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchUpload</Code><Message>The specified multipart upload does not exist.</Message></Error>';
 let missing = NO_SESSION;
@@ -66,13 +70,20 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     sessions += 1;
     return new Response(`<InitiateMultipartUploadResult><UploadId>${String(sessions).padStart(LONGEST_SESSION, "s")}</UploadId></InitiateMultipartUploadResult>`, { status: 200 });
   }
+  const path = decodeURIComponent(url.pathname).replace(/^\/sold-files\//, "");
+  if (init?.method === "POST") {
+    over.add(url.searchParams.get("uploadId"));
+    stored.set(path, arrives);
+    return new Response("<CompleteMultipartUploadResult/>", { status: 200 });
+  }
+  if (init?.method === "HEAD") return stored.has(path) ? new Response(null, { headers: { "content-length": String(stored.get(path)), "content-type": TYPE } }) : new Response(null, { status: 404 });
   if (init?.method === "DELETE") {
     asked += 1;
     await atDelete();
     if (asked === refuses) return new Response(null, { status: 503 });
     const session = url.searchParams.get("uploadId");
     if (over.has(session)) return new Response(missing, { status: 404 });
-    over.add(session);
+    if (session === null) stored.delete(path); else over.add(session);
     return new Response(null, { status: 204 });
   }
   throw new Error(`unexpected request ${init?.method} ${url.pathname}`);
@@ -121,7 +132,7 @@ async function main(): Promise<void> {
   /** Whether a pipeline writes down that R2 confirmed a cancel. */
   const writesDown = (list: (string | number)[][]) => list.some((command) => command[0] === "SET" && /^nl:vault:ctl:.*:abort$/.test(String(command[1])) && String(command[2]).includes('"answered"'));
   const givesBack = (list: (string | number)[][]) => list.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:storage-give-back:"));
-  let sent = 0, inside = 0, given = 0, moved = 0, retry = 0, finishes = 0;
+  let sent = 0, inside = 0, given = 0, moved = 0, retry = 0;
   asked = 0;
   // R2 has none of their sessions any more: each was canceled by a press before this one that Redis wrote nothing of.
   for (let n = 1; n <= sessions; n += 1) over.add(String(n).padStart(LONGEST_SESSION, "s"));
@@ -136,7 +147,6 @@ async function main(): Promise<void> {
       inside += priced[1];
     }
     if (givesBack(list)) { given += 1; retry = size(list) + size([-1]); }
-    finishes += list.filter((command) => command[0] === "GET" && /^nl:vault:ctl:.*:done$/.test(String(command[1]))).length;
     return reply;
   }) as typeof redis.pipeline;
   const files: string[] = [];
@@ -144,13 +154,13 @@ async function main(): Promise<void> {
   // Each try before it did what it was asked, or found nothing left to do, and its answer was lost: its EVAL, and the
   // EXISTS and the GET in it. More than one that finds the list's lock taken (its EVAL and the EXISTS).
   // And R2's answer to each cancel, that it has no such session, which it may bill as a read: counted as one command more,
-  // since the erasure pays in commands, and pressed again it may ask for each once more (review of #5972).
+  // as the deletion of the file after it is, since the erasure pays in commands, and pressed again it may ask for each once
+  // more (review of #5972).
   const billed = sent + inside + 3 * (GIVE_BACK_TRIES - 1) + asked;
-  is("control: R2 was asked to cancel each of them, once for this press", asked, MAX_SUBMISSIONS_PER_PERSON);
+  is("control: R2 was asked to cancel each of them, and to delete the file a finish of it may have left, once for this press", asked, 2 * MAX_SUBMISSIONS_PER_PERSON);
   is("and a read billed by R2 costs no more than a command", R2_CLASS_B_MICRO_USD_PER_MILLION <= UPSTASH_MICRO_USD_PER_MILLION_COMMANDS, true);
   const all = moved + retry * (GIVE_BACK_TRIES - 1);
   if (process.env.SHOW) console.error({ sent, inside, billed, moved, all });
-  is("control: for each of them it was asked too whether a finish took the session", finishes, MAX_SUBMISSIONS_PER_PERSON);
   const records = () => redis.keys().filter((name) => name.startsWith("nl:vault:up:")).length;
   is("no record of an upload of theirs is left at the vault", records(), MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON);
   is("every file of theirs is handed to the erasure", files.length, MAX_SUBMISSIONS_PER_PERSON);
@@ -200,7 +210,7 @@ async function main(): Promise<void> {
   const presses: unknown[] = [];
   for (let press = 0; press < 5; press += 1) presses.push(await without(writesDown));
   is("nor what they held given back, however many times it is pressed: the erasure is not finished", [presses, (await theirs()).length], [Array(5).fill(UNDONE), 3]);
-  is("the provider was asked again each time, as it has to be", asked, 15);
+  is("the provider was asked again each time, as it has to be: the first, to cancel each; the others, to delete what a finish may have left too", asked, 3 + 4 * 6);
   await send([["DEL", `${PENDING}:lock`]]);
   is("pressed again, it finishes, though Redis still writes none of them down", [await without(writesDown), await theirs(), records()], ["done", [], kept]);
   for (let i = 0; i < 3; i += 1) await open(i);
@@ -239,22 +249,60 @@ async function main(): Promise<void> {
   }
 
   part("A session that R2 has no more");
-  await open(0);
-  const [mine] = redis.keys().filter((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"));
-  over.add((JSON.parse(String(redis.run(["GET", mine]))) as { uploadId: string }).uploadId);
-  const finish = mine.replace("nl:vault:up:", "nl:vault:ctl:") + ":done";
-  for (const [what, control] of [["being finished", { state: "pending", at: Date.now() }], ["finished", { state: "answered", answer: { ok: false, reason: "unavailable" } }]] as const) {
-    await send([["SET", finish, JSON.stringify(control)]]);
-    is(`${what}: that is no cancel, and its bytes stay held`, [await outcome(), (await theirs()).length], ["a submission upload could not be given up", 1]);
+  /** The record and the path of the one upload of theirs that is open. */
+  const theOpen = () => {
+    const [record] = redis.keys().filter((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"));
+    return { record, ...(JSON.parse(String(redis.run(["GET", record]))) as { pathname: string; uploadId: string }) };
+  };
+  const GIVEN_UP = "a submission upload could not be given up";
+  for (const [what, control] of [["being finished", { state: "pending", at: Date.now() }], ["finished, and the answer lost", { state: "answered", answer: { ok: false, reason: "unavailable" } }]] as const) {
+    await open(0);
+    const { record, pathname, uploadId } = theOpen();
+    over.add(uploadId);
+    stored.set(pathname, bytes);
+    await send([["SET", record.replace("nl:vault:up:", "nl:vault:ctl:") + ":done", JSON.stringify(control)]]);
+    // The cancel of the session, and then the deletion, which R2 refuses.
+    refuses = asked + 2;
+    is(`${what}: while the file it left is not deleted, the erasure is not finished, and its bytes stay held`, [await outcome(), stored.has(pathname), (await theirs()).length], [GIVEN_UP, true, 1]);
+    refuses = 0;
+    is("pressed again, the file is deleted, and it finishes", [await outcome(), stored.has(pathname), await theirs()], ["done", false, []]);
   }
-  await send([["DEL", finish]]);
+
+  part("An upload whose record is gone, and its door there (#5979)");
+  const doorsLeft = () => redis.keys().filter((name) => name.startsWith("nl:sub:door:")).length;
+  await open(0);
+  const wrong = theOpen().pathname;
+  arrives = 5;
+  const tags = Array(pieceCount(bytes)).fill("0".repeat(32));
+  is("control: a file of another size is refused, and what is left of it is the door", [
+    await closeSubmissionDoor({ store: SHOP, data: SHOP, folder: FOLDER, courseId: COURSE, lessonId: "lesson0000ab", who: WHO, note: "" } as Parameters<typeof closeSubmissionDoor>[0], wrong, tags, Math.floor(Date.now() / 1000), steps),
+    stored.has(wrong), records(), doorsLeft(),
+  ], [{ ok: false, reason: "invalid" }, false, kept, 1]);
+  is("the person's erasure finishes", [await outcome(), doorsLeft(), await theirs()], ["done", 0, []]);
+  await open(0);
+  const lapsed = theOpen();
+  await send([["DEL", lapsed.record]]);
+  stored.set(lapsed.pathname, bytes);
+  refuses = asked + 1;
+  is("while a file is there that R2 does not delete, the erasure is not finished", [await outcome(), doorsLeft()], [GIVEN_UP, 1]);
+  refuses = 0;
+  over.add(null);
+  is("nor when R2 has no such bucket", [await outcome(), doorsLeft()], [GIVEN_UP, 1]);
+  over.delete(null);
+  is("once it is deleted, it finishes", [await outcome(), stored.size, doorsLeft()], ["done", 0, 0]);
+  // Its bytes stay held for the sweep of expired uploads: its record was what said which reservation was its own (#5986).
+  await send([["SET", PENDING, JSON.stringify((await pending()).filter((row) => row.pathname !== lapsed.pathname))]]);
+
+  part("A 404 of something else");
+  await open(0);
+  over.add(theOpen().uploadId);
   // A 404 of something else, as of a bucket that is not there once the settings name another, says nothing of the session.
   for (const body of ["<Error><Code>NoSuchBucket</Code><Message>NoSuchUpload</Message></Error>", ""]) {
     missing = body;
     is(`a 404 that does not name the session (${body ? "another bucket" : "no body"}) is no cancel, and its bytes stay held`, [await outcome(), (await theirs()).length], ["a submission upload could not be given up", 1]);
   }
   missing = NO_SESSION;
-  is("with no finish of it ever begun, it was canceled", [await outcome(), await theirs()], ["done", []]);
+  is("one that names it is", [await outcome(), await theirs()], ["done", []]);
   // A file sent whole has no session: canceling it deletes its object, which R2 answers 204 to even when there is none.
   await open(0);
   const [sentWhole] = redis.keys().filter((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"));
@@ -314,7 +362,6 @@ async function main(): Promise<void> {
 
   part("A cancel the provider does not confirm, however many times it is asked");
   await open(0);
-  const GIVEN_UP = "a submission upload could not be given up";
   const said: unknown[] = [];
   for (let press = 0; press < 4; press += 1) { refuses = asked + 1; said.push(await outcome()); }
   is("it is not taken for confirmed: the erasure is not finished, and the bytes are still held", [said, (await theirs()).length], [Array(4).fill(GIVEN_UP), 1]);

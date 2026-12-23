@@ -557,9 +557,11 @@ export const vaultUploadRecordKey = (pathname: string): string => uploadKey(path
  * (lib/submission-store.ts).
  *
  * R2 has no session left once it is canceled, and also once it is finished, and says so by name (404 NoSuchUpload:
- * docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html, read 23 December 2026). A finish is claimed
- * before R2 is asked (closeVaultUpload), so with no claim of one, read after R2's answer, the session was canceled. Any
- * other 404 (a bucket that is not there, after a change of settings) says nothing of the session, and confirms nothing.
+ * docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html, read 23 December 2026). Any other 404 (a bucket
+ * that is not there, after a change of settings) says nothing of the session, and confirms nothing. And a finish leaves
+ * no record of the upload when the file was not of the size declared (joinAndMeasure). With no session, or no record,
+ * what a finish may have left is the file itself, which nothing names once the person's erasure has begun, so it is
+ * deleted (#5979): R2 says yes to that too when there is none.
  */
 export async function eraseVaultUpload(pathname: string): Promise<{ reservation?: string } | false> {
   const config = vaultConfig();
@@ -568,17 +570,17 @@ export async function eraseVaultUpload(pathname: string): Promise<{ reservation?
   const before = await readControl(pathname, "abort");
   const upload = await readUpload(pathname);
   if (before?.state === "answered" && before.answer === true) return { reservation: upload?.reservation };
-  if (!upload) return false;
-  const { status, text } = await askToCancel(config, upload);
-  const noSession = upload.uploadId !== "" && status === 404 && tag(text, "Code") === "NoSuchUpload";
-  const canceled = [200, 204].includes(status) || (noSession && (await readControl(pathname, "done")) === null);
+  const answer = upload && (await askToCancel(config, upload));
+  const noSession = !answer || (answer.status === 404 && tag(answer.text, "Code") === "NoSuchUpload");
+  const { status } = noSession ? await askToCancel(config, { pathname, uploadId: "" }) : answer;
+  const canceled = [200, 204].includes(status);
   // Not written down: the record is still there, and pressing again asks R2 again.
   if (canceled) await answerControl(pathname, "abort", true).catch((error) => console.error("a vault upload's cancel was not written down", error));
-  return canceled && { reservation: upload.reservation };
+  return canceled && { reservation: upload?.reservation };
 }
 
-/** Asks R2 to cancel an upload: its session, or the object of a file sent whole. */
-function askToCancel(config: Config, upload: Upload) {
+/** Asks R2 to cancel an upload: its session, or the object of a file sent whole (uploadId ""). */
+function askToCancel(config: Config, upload: Pick<Upload, "pathname" | "uploadId">) {
   const url = objectUrl(config, upload.pathname);
   return ask(config, "DELETE", upload.uploadId ? `${url}?uploadId=${encodeURIComponent(upload.uploadId)}` : url);
 }

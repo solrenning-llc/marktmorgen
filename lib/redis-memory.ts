@@ -4837,16 +4837,34 @@ export class MemoryRedis {
       case "ZADD": {
         // Flags before the first score, in any order, as Redis reads them. "NX": a member already there keeps the
         // score it has. "XX": only a member already there is moved. "GT" / "LT": a member already there is moved only to
-        // a greater / lesser score (a new member is still added). "CH": count the members changed too.
+        // a greater / lesser score (a new member is still added). "CH": count the members changed too. "INCR": add the
+        // one score given to the member's, and answer the new score, or nil when NX, XX, GT or LT kept it from being
+        // done (issue #5985: "INCR" was read as a score and its number as a member).
         let flags = 0;
-        while (flags < args.length && ["NX", "XX", "GT", "LT", "CH"].includes(String(args[flags]).toUpperCase())) flags += 1;
+        while (flags < args.length && ["NX", "XX", "GT", "LT", "CH", "INCR"].includes(String(args[flags]).toUpperCase())) flags += 1;
         const set = new Set(args.slice(0, flags).map((flag) => String(flag).toUpperCase()));
         const onlyNew = set.has("NX");
         const onlyOld = set.has("XX");
-        // Redis refuses GT or LT with NX, and GT with LT, before it looks at the key (issue #5918, item 23: the key's
-        // kind was read first, so a string key answered WRONGTYPE).
+        // Redis refuses its options in this order, all before it looks at the key (issue #5918, item 23: the key's kind
+        // was read first, so a string key answered WRONGTYPE): NX with XX, then GT or LT with NX and GT with LT, then INCR
+        // with more than one pair, then an INCR amount that is not a float.
+        if (onlyNew && onlyOld) throw new Error("ERR XX and NX options at the same time are not compatible");
         if ((onlyNew && (set.has("GT") || set.has("LT"))) || (set.has("GT") && set.has("LT"))) throw new Error("ERR GT, LT, and/or NX options at the same time are not compatible");
+        if (set.has("INCR") && args.length - flags > 2) throw new Error("ERR INCR option supports a single increment-element pair");
+        const by = set.has("INCR") ? redisFloat(args[flags]) : 0;
         const z = this.zset(key);
+        if (set.has("INCR")) {
+          const member = args[flags + 1];
+          const at = z.findIndex((e) => e.member === member);
+          if (at >= 0 ? onlyNew : onlyOld) return null;
+          const score = (at >= 0 ? z[at].score : 0) + by;
+          if (at >= 0 && (set.has("GT") || set.has("LT")) && !(set.has("GT") ? score > z[at].score : score < z[at].score)) return null;
+          if (at >= 0) z[at].score = score;
+          else z.push({ score, member });
+          z.sort((a, b) => zsetOrder(a, b));
+          this.data.set(key, z);
+          return String(score);
+        }
         const moves = (from: number, to: number) => (set.has("GT") ? to > from : set.has("LT") ? to < from : to !== from);
         const pairs = args.slice(flags);
         // Redis's answer: the members added, or with CH the members added or whose score changed.

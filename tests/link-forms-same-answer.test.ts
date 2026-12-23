@@ -22,6 +22,7 @@ import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { afterEnded } from "./erasure-timing-after-world";
 import { done, is, part } from "./check";
+import { COMMAND, PER_EMAIL, UNIT_COST } from "./plan-cost-registry";
 
 const sent: { to: string; text: string }[] = [];
 let fails = false;
@@ -171,7 +172,7 @@ async function main(): Promise<void> {
   is("and with no store left open, that is no failure for the log", logged.slice(from), []);
   await rememberAffiliate(open.sid, "many-closed@example.com");
   is("99 closed stores and an open one cost what the open one costs", await commandsOf("many-closed@example.com"), await commandsOf("one-store@example.com"));
-  is("99 closed ones alone send one command after the list's, and no email", [closed.slice(closed.indexOf("SUNION")), sent.filter((m) => m.to === "many-closed@example.com").length], [["SUNION", "MGET"], 1]);
+  is("99 closed ones alone send two commands after the list's, and no email", [closed.slice(closed.indexOf("SUNION")), sent.filter((m) => m.to === "many-closed@example.com").length], [["SUNION", "MGET", "EXISTS"], 1]);
   // An id left with no store's record behind it, as a closing that stopped halfway would leave it.
   for (let n = 0; n < 12; n += 1) {
     const sid = n.toString(16).padStart(32, "e");
@@ -180,12 +181,43 @@ async function main(): Promise<void> {
   }
   from = logged.length;
   const half = await commandsOf("half-closed@example.com");
-  is("of 12 ids with no store behind them, five are read, nothing is sent, and the log says it",
-    [half.slice(half.indexOf("MGET")), logged.slice(from).filter((line) => line.includes("none of its stores could be read")).length], [["MGET", "GET", "GET", "GET", "GET", "GET"], 1]);
+  is("of 12 ids with no store behind them, two are read, nothing is sent, and the log says it",
+    [half.slice(half.indexOf("MGET")), logged.slice(from).filter((line) => line.includes("none of its stores could be read")).length], [["MGET", "GET", "GET"], 1]);
+  const freed = async () => {
+    for (const key of redis.keys().filter((k) => k.startsWith("nl:rl:"))) await asIs([["DEL", key]]);
+  };
+  await rememberAffiliate((await paidStore("one-of-two")).sid, "one-of-two@example.com");
+  await rememberAffiliate("e".repeat(31) + "0", "one-of-two@example.com");
+  await redis.pipeline([["SET", `nl:store:id:${"e".repeat(31)}0`, "gone-two@example.com"]]);
+  from = sent.length;
+  for (let n = 0; n < 12; n += 1) {
+    await freed();
+    await commandsOf("one-of-two@example.com");
+  }
+  is("with one of those and an open store, every ask sends the link, wherever it starts", sent.length - from, 12);
+  // The open one is noted last. Each ask starts anywhere in the 13, so 400 in a row that never reach it are not chance.
+  await rememberAffiliate(open.sid, "half-closed@example.com");
+  let asks = 0;
+  let dearest = 0;
+  for (from = sent.length; asks < 400 && sent.length === from; asks += 1) {
+    await freed();
+    const inner = redis.scriptCalls;
+    dearest = Math.max(dearest, (await commandsOf("half-closed@example.com")).length + redis.scriptCalls - inner);
+  }
+  is("an open store behind 12 of those is reached by asking again", sent.slice(from).map((m) => m.to), ["half-closed@example.com"]);
+  // The dearest ask that sends: the forms' limits, the list, the ids, two stores read, the link and the email's own count.
+  const priced = Math.round((UNIT_COST.transactional - PER_EMAIL) / COMMAND);
+  is(`an ask that sends the link is inside the commands priced with its email (${dearest} of ${priced})`, [dearest > 0, dearest <= priced], [true, true]);
+  await rememberAffiliate("d".repeat(32), "other-kind@example.com");
+  await redis.pipeline([["SADD", `nl:store:id:${"d".repeat(32)}`, "x"]]);
+  [from, asks] = [logged.length, sent.length];
+  await commandsOf("other-kind@example.com");
+  is("an id whose key is of another kind is not taken for a store that closed: no email, and the log says it", [sent.length - asks, logged.slice(from).filter((line) => line.includes("the stores behind an affiliate's ids")).length], [0, 1]);
   for (const [what, reply] of [["no reply", [null]], ["a short list", [["x"]]], ["a pipeline cut short", []]] as const) {
     redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "MGET" ? reply : asIs(commands))) as typeof redis.pipeline;
     from = logged.length;
-    const [answer, mails] = [await ask(affiliateRoute, "affiliate", "many-closed@example.com"), sent.length];
+    const mails = sent.length;
+    const answer = await ask(affiliateRoute, "affiliate", "many-closed@example.com");
     redis.pipeline = asIs as typeof redis.pipeline;
     is(`the ids answered ${what}: no email, and the log says it`, [answer.status, sent.length - mails, logged.slice(from).filter((line) => line.includes("the stores behind an affiliate's ids")).length], [303, 0, 1]);
   }

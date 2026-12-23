@@ -37,7 +37,7 @@
  */
 import { afterAnswer } from "@/lib/after-answer";
 import { type Store, storeForIdRef, storeIdCommand } from "@/lib/store";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { repliesFor, UnknownReplyError } from "@/lib/redis-reply";
@@ -50,8 +50,12 @@ export const HUB_TOKEN = /^[0-9a-f]{64}$/;
 /** The most stores one page lists. */
 export const MAX_HUB_STORES = 100;
 const STORE_ID = /^[0-9a-f]{32}$/;
-/** The most store records one ask for a link reads, to find one still open. */
-const MAX_HUB_READS = 5;
+/**
+ * The most store records one ask for a link reads, to find one still open. An ask that finds none takes no store's
+ * email, so nothing pays for it: with the MGET of the ids that is three commands, what it spent when it read the first
+ * store alone and had already written the link. One that finds a store is inside the commands priced with its email.
+ */
+export const MAX_HUB_READS = 2;
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const HUB = "nl:affhub:";
@@ -101,14 +105,22 @@ export async function requestHubLink(input: { email: string; ip: string; origin:
 async function emailHubLink(email: string, origin: string): Promise<void> {
   const stores = await storesPromoted(email);
   if (!stores.length) return;
-  // One of the access emails of the first store in the list still open (lib/store-allowance-rules.ts). A store that
+  // One of the access emails of a store in the list still open (lib/store-allowance-rules.ts). A store that
   // closed leaves nothing under its id, so one command, however many stores there are, tells which to read.
   const refs = repliesFor(await redisPipeline([["MGET", ...stores.map((sid) => storeIdCommand(sid)[1])]]), 1)?.[0];
   if (!Array.isArray(refs) || refs.length !== stores.length) throw new UnknownReplyError("the stores behind an affiliate's ids");
   const there = stores.map((sid, i) => ({ sid, ref: refs[i] as unknown })).filter(({ ref }) => ref !== null);
-  if (!there.length) return;
+  if (!there.length) {
+    // MGET answers null for a key of another kind too, which is not a store that closed: said in the log.
+    const kept = repliesFor(await redisPipeline([["EXISTS", ...stores.map((sid) => storeIdCommand(sid)[1])]]), 1)?.[0];
+    if (kept !== 0) throw new UnknownReplyError("the stores behind an affiliate's ids");
+    return;
+  }
+  // From anywhere in the list, so an id left with no store behind it never keeps the ones after it from being reached:
+  // asking again looks elsewhere.
+  const from = randomInt(there.length);
   let charged: Store | null = null;
-  for (const { sid, ref } of there.slice(0, MAX_HUB_READS)) if ((charged = await storeForIdRef(sid, ref).catch(() => null))) break;
+  for (const { sid, ref } of [...there.slice(from), ...there.slice(0, from)].slice(0, MAX_HUB_READS)) if ((charged = await storeForIdRef(sid, ref).catch(() => null))) break;
   if (!charged) throw new Error("none of its stores could be read");
   const token = randomBytes(32).toString("hex");
   // The grant is the link: only a SET answered exactly "OK" is one (CX-123 rule 24), as in lib/buyer-library.ts. Any

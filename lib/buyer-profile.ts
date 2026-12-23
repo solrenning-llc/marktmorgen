@@ -36,6 +36,7 @@
  *   nl:person:find:<token>             JSON { s: store id, e: address }, an hour
  */
 import { personKey } from "@/lib/person-key";
+import { CrmPersonGone, erasedKey } from "@/lib/crm";
 import { readPaid } from "@/lib/paypal-sales";
 import { randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
@@ -182,9 +183,25 @@ export async function readPersonNotes(statsId: string | null, person: string): P
 }
 
 /**
+ * One note, in one step with the check that the person is not deleted from the store (#4385): 2, and nothing written,
+ * while the mark of their deletion is there (KEYS[3], lib/crm.ts erasedKey: the deletion writes it before it takes the
+ * notes, and it goes when they come back on their own, as for the store's fields about them); otherwise what the four
+ * writes answered. KEYS: the notes, the people; ARGV: the note's id, the note, how long they are kept, the person.
+ * Billed 1 + 5; modelled by lib/redis-memory.ts.
+ */
+export const ADD_PERSON_NOTE = `-- marktmorgen:person-note:v1
+if redis.call("EXISTS", KEYS[3]) == 1 then return 2 end
+local set = redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
+local kept = redis.call("EXPIRE", KEYS[1], ARGV[3])
+local listed = redis.call("SADD", KEYS[2], ARGV[4])
+return {set, kept, listed, redis.call("EXPIRE", KEYS[2], ARGV[3])}`;
+
+/**
  * Adds a note about one person, written by `by` (the signed-in address).
  * Each note is a field of its own, so two people writing at once both keep
  * theirs. Over MAX_PERSON_NOTES, the oldest go. Null when the words are empty.
+ * Throws CrmPersonGone, with nothing written and the room given back, about
+ * somebody deleted from the store who has not come back.
  */
 export async function addPersonNote(statsId: string, person: string, by: string, textRaw: unknown, room: DataStore, now = Date.now()): Promise<PersonNote[] | null> {
   const text = personNoteText(textRaw);
@@ -193,18 +210,18 @@ export async function addPersonNote(statsId: string, person: string, by: string,
   const json = JSON.stringify({ at: Math.floor(now / 1000), by: normaliseEmail(by), text });
   // Its room in the store's data room first (DataRoomError when it does not fit), its person's place with it.
   await needData(room, [{ slot: NOTES_SLOT, bytes: noteTaken(person, id, json) }]);
+  const [answer] = repliesFor(
+    await redisPipeline([["EVAL", ADD_PERSON_NOTE, 3, notesKey(statsId, person), whoKey(statsId), erasedKey(statsId, person), id, json, NOTES_SECONDS, person]]),
+    1,
+  ) ?? [null];
+  if (answer === 2) {
+    await giveData(room, [{ slot: NOTES_SLOT, bytes: noteTaken(person, id, json) }]);
+    throw new CrmPersonGone();
+  }
   // Each reply read exactly (rule 24; Codex X5 on #3159): HSET answers 1 for a new field, the two EXPIREs 1, SADD 0 or 1.
   // Anything else is unknown: the note may or may not be kept, so its room stays taken and the save is not answered
   // as done.
-  const wrote = repliesFor(
-    await redisPipeline([
-      ["HSET", notesKey(statsId, person), id, json],
-      ["EXPIRE", notesKey(statsId, person), NOTES_SECONDS],
-      ["SADD", whoKey(statsId), person],
-      ["EXPIRE", whoKey(statsId), NOTES_SECONDS],
-    ]),
-    4,
-  );
+  const wrote = repliesFor(answer, 4);
   const [set, kept, listed, keptList] = (wrote ?? []).map(countOf);
   if (!wrote || set !== 1 || kept !== 1 || (listed !== 0 && listed !== 1) || keptList !== 1) throw new UnknownReplyError("saving a buyer's note");
   let notes: PersonNote[];

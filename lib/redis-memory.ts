@@ -684,6 +684,12 @@ export class MemoryRedis {
           if (this.run(["GET", lock]) !== token) return [2, 0];
           return this.storeData([room, limit, "2", month, "s", "paths", size]);
         }
+        // lib/buyer-profile.ts ADD_PERSON_NOTE: a note about somebody, only while they are not deleted from the store.
+        if (key.startsWith("-- marktmorgen:person-note:v1\n") && args[0] === "3" && args.length === 8) {
+          const [, notes, who, mark, id, json, seconds, person] = args;
+          if (this.run(["EXISTS", mark]) === 1) return 2;
+          return [this.run(["HSET", notes, id, json]), this.run(["EXPIRE", notes, seconds]), this.run(["SADD", who, person]), this.run(["EXPIRE", who, seconds])];
+        }
         // lib/buyer-profile.ts ADD_RUN_NOTE: a run's note, only while the run holds its take at its exact score.
         if (key.startsWith("-- marktmorgen:person-run-note:v1\n") && args[0] === "3" && args.length === 10) {
           const [, notes, who, lease, id, json, seconds, member, score, person] = args;

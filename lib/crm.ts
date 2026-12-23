@@ -169,7 +169,7 @@ const PERSON = /^[0-9a-f]{32}$/;
  * through the emailed link (personReturned). A request's own word never
  * does (C3-125), nor an address typed into a form, which anybody can type.
  */
-const erasedKey = (statsId: string, person: string) => `nl:crm:erased:${statsId}:${person}`;
+export const erasedKey = (statsId: string, person: string) => `nl:crm:erased:${statsId}:${person}`;
 /**
  * The person's generation: 0 until they are first deleted, then the time of
  * their last deletion in milliseconds, so it never comes back to a value it

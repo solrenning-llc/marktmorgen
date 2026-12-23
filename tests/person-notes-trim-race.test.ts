@@ -7,7 +7,7 @@
  * came off the store's data room, so the room counted less than the notes kept and the store could keep more than
  * its plan's data allows (Claude 7, Redis race hunt). Now only the notes the HDEL really removed give back their room.
  */
-import { MAX_PERSON_NOTES, addPersonNote, readPersonNotes } from "@/lib/buyer-profile";
+import { MAX_PERSON_NOTES, ADD_PERSON_NOTE, addPersonNote, readPersonNotes } from "@/lib/buyer-profile";
 import { dataUsed } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
 import { done, is } from "./check";
@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (commands[0]?.[0] === "HGETALL" && String(commands[0][1]).startsWith("nl:person:")) await bothWritten;
     const answer = await pipeline(commands);
-    if (commands[0]?.[0] === "HSET" && String(commands[0][1]).startsWith("nl:person:")) {
+    if (commands[0]?.[1] === ADD_PERSON_NOTE) {
       written += 1;
       if (written === 2) release();
     }

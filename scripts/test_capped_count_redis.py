@@ -80,6 +80,9 @@ def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
     root = Path(__file__).resolve().parents[1]
+    # CI runs this file; the script that writes a creator's note about a buyer is run with it.
+    from test_person_note_redis import main as person_note_main
+    person_note_main()
     count = script(root / "lib/capped-count.ts", "CAPPED_COUNT")
     prefix = "marktmorgen:integration:capped:" + uuid.uuid4().hex + ":"
     day, life = prefix + "day", prefix + "life"

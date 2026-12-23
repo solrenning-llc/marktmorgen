@@ -33,6 +33,7 @@ async function main(): Promise<void> {
   part("Refused before anything was written: it did not save");
   is("invalid", says({ ok: false, error: "invalid" }), { notSaved: true, unknown: false });
   is("the store's data room is full", says({ ok: false, error: "store_full" }), { notSaved: true, unknown: false });
+  is("the person was deleted from the store", says({ ok: false, error: "person_deleted" }), { notSaved: true, unknown: false });
 
   done();
 }

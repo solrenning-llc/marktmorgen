@@ -6,6 +6,7 @@ import { ensureStatsId } from "@/lib/store";
 import { studioPath } from "@/lib/studio-route";
 import { addPersonNote, addressForToken, findToken, forgetFindToken, readAddress, removePersonNote } from "@/lib/buyer-profile";
 import { erasePerson } from "@/lib/person-erasure";
+import { CrmPersonGone } from "@/lib/crm";
 import { UnknownReplyError } from "@/lib/redis-reply";
 
 /** How many addresses one store may look up in an hour: each look reads Stripe. */
@@ -79,6 +80,8 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     // What does not fit in the store's data room is not written (lib/store-data.ts).
     if (error instanceof StoreFullError) return Response.json({ ok: false, error: "store_full" }, { status: 409 });
+    // Deleted from the store, and not come back: nothing about them is written (lib/buyer-profile.ts).
+    if (error instanceof CrmPersonGone) return Response.json({ ok: false, error: "person_deleted" }, { status: 404 });
     // The notes could not be read exactly (rule 24): a note may have been written before it, so never "did not save".
     if (error instanceof UnknownReplyError) return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
     console.error("a buyer's page could not do that", error);

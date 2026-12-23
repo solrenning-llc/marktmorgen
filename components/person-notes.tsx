@@ -24,6 +24,8 @@ const REFUSED_BEFORE_WRITING = new Set(["invalid", "store_full"]);
 export function personNoteFailureWords(answer: unknown): string {
   const error = answer && typeof answer === "object" && !Array.isArray(answer) ? (answer as { error?: unknown }).error : undefined;
   if (typeof error === "string" && REFUSED_BEFORE_WRITING.has(error)) return "That did not save. Try again in a moment.";
+  // Proved too: nothing is written about somebody the store deleted (app/api/store/person/route.ts).
+  if (error === "person_deleted") return "That did not save. This person was deleted from your store, so no notes are kept about them.";
   if (error === "unavailable") return "Your notes could not be loaded just now. Open this page again in a moment to see whether that saved.";
   return "We could not confirm whether that saved. Open this page again to see whether it did before you try again.";
 }

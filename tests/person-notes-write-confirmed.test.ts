@@ -10,7 +10,7 @@
  * Now a write whose reply is not exactly its own is unknown (UnknownReplyError, its room kept, never given back on
  * a guess), and a pruned note gives its room back only when its own HDEL answered 1. Synthetic data only.
  */
-import { addPersonNote, MAX_PERSON_NOTES, readPersonNotes } from "@/lib/buyer-profile";
+import { ADD_PERSON_NOTE, addPersonNote, MAX_PERSON_NOTES, readPersonNotes } from "@/lib/buyer-profile";
 import { dataUsed } from "@/lib/store-data";
 import { personKey } from "@/lib/person-key";
 import { store as redis } from "./redis-stub";
@@ -22,11 +22,11 @@ const person = personKey(STATS, "buyer@example.com");
 const used = async () => (await dataUsed(ROOM))?.used ?? -1;
 
 /** The next pipeline holding this command answers `reply` instead, without running. */
-function answerOnce(command: string, reply: unknown[]): () => void {
+function answerOnce(command: string, reply: unknown[], script?: string): () => void {
   const real = redis.pipeline.bind(redis);
   let once = true;
   redis.pipeline = async (commands) => {
-    if (once && commands.some((c) => c[0] === command)) {
+    if (once && commands.some((c) => c[0] === command && (script === undefined || c[1] === script))) {
       once = false;
       return reply as never;
     }
@@ -40,7 +40,7 @@ function answerOnce(command: string, reply: unknown[]): () => void {
 async function main(): Promise<void> {
   part("A save whose write Redis did not confirm is not answered as saved");
   redis.clear();
-  let restore = answerOnce("HSET", ["?", 1, 1, 1]);
+  let restore = answerOnce("EVAL", [["?", 1, 1, 1]], ADD_PERSON_NOTE);
   const saved = await addPersonNote(STATS, person, "team@example.com", "Asked about a refund", ROOM).then(
     () => "answered as saved",
     (error: unknown) => (error instanceof Error ? error.name : String(error)),

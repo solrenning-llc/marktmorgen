@@ -11,10 +11,11 @@ import https from "node:https";
 import net from "node:net";
 import { addFeed, calendarKeys, removeFeed } from "@/lib/calendar-sync";
 import type { Store } from "@/lib/store";
+import { markLive } from "./live-store";
 import { store as redis } from "./redis-stub";
 
 const statsId = "calendar-add-feed-fence";
-const store = { statsId, handle: "add-feed-fence", callsId: null, catalog: { items: [] } } as unknown as Store;
+const store = { email: "add-feed-fence@example.com", sid: "ad".repeat(16), extra: false, statsId, handle: "add-feed-fence", callsId: null, catalog: { items: [] } } as unknown as Store;
 const cfgKey = `nl:cal:cfg:${statsId}`;
 const now = Date.UTC(2026, 10, 20, 12);
 const ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VEVENT\r\nUID:private\r\nDTSTART:20261120T120100Z\r\nDTEND:20261120T120200Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
@@ -26,6 +27,7 @@ class LocalAgent extends https.Agent {
 for (const action of ["unchanged", "remove", "erased"] as const) {
   test(`a new feed's first reading after the settings changed: ${action}`, async () => {
     redis.clear();
+    await markLive(store);
     const server = http.createServer((_q, r) => { r.writeHead(200, { "content-type": "text/calendar" }); r.end(ics); });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const agent = new LocalAgent((server.address() as net.AddressInfo).port);

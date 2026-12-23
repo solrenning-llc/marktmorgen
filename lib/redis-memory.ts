@@ -2234,12 +2234,14 @@ export class MemoryRedis {
           return 1;
         }
         // lib/payment-request-store.ts SAVE: a request's record written only while its write lock is the writer's,
-        // "new" only when absent, "edit" only over the record still there, with its open entry and reminder in step.
-        if (key.startsWith("-- marktmorgen:payreq-save:v1\n") && args[0] === "4" && args.length === 13) {
-          const [, lock, target, open, due, token, mode, value, seconds, id, openScore, member, dueScore] = args;
+        // "new" only when absent and its store is live, "edit" only over the record still there, with its open entry and reminder in step.
+        if (key.startsWith("-- marktmorgen:payreq-save:v2\n") && ((args[0] === "4" && args.length === 13) || (args[0] === "6" && args.length === 18))) {
+          const [lock, target, open, due, live, erasing] = args.slice(1, 1 + Number(args[0]));
+          const [token, mode, value, seconds, id, openScore, member, dueScore, field, statsId, ref] = args.slice(1 + Number(args[0]));
           if (this.run(["GET", lock]) !== token) return 0;
           const there = Number(this.run(["EXISTS", target]));
           if ((mode === "new" && there !== 0) || (mode !== "new" && there !== 1)) return 2;
+          if (mode === "new" && this.storeLive(live, erasing, field, statsId, ref) !== 1) return 3;
           this.run(["SET", target, value, "EX", seconds]);
           if (mode === "edit") {
             this.run(openScore === "" ? ["ZREM", open, id] : ["ZADD", open, openScore, id]);
@@ -2645,12 +2647,18 @@ export class MemoryRedis {
           return out;
         }
         // lib/calendar-sync.ts CALENDAR_CONFIG_SWAP: a store's calendar settings written only over the exact text they
-        // were read as ("1"), or only while still absent ("0"); 0 when changed since (issue #3984).
-        if (key.startsWith("-- marktmorgen:calendar-config-swap:v1\n") && args[0] === "1" && args.length === 5) {
-          const [, settings, present, expected, value] = args;
+        // were read as ("1"), or only while still absent and their store is live ("0"); 0 when changed since (issue #3984).
+        if (key.startsWith("-- marktmorgen:calendar-config-swap:v2\n") && ((args[0] === "1" && args.length === 5) || (args[0] === "3" && args.length === 10))) {
+          const [settings, live, erasing] = args.slice(1, 1 + Number(args[0]));
+          const [present, expected, value, field, statsId, ref] = args.slice(1 + Number(args[0]));
           this.scriptCalls += 1;
           const now = this.run(["GET", settings]);
           if (present === "1" ? now !== expected : now !== null) return 0;
+          if (present !== "1") {
+            if (erasing === undefined) return -1;
+            this.scriptCalls += 2;
+            if (this.storeLive(live, erasing, field, statsId, ref) !== 1) return -1;
+          }
           this.scriptCalls += 1;
           this.run(["SET", settings, value]);
           return 1;
@@ -3767,13 +3775,14 @@ export class MemoryRedis {
           return out;
         }
         // lib/receipt-number.ts RECEIPT_NUMBER: a sale's number read, or its room taken and the next number given, in one step.
-        if (key.startsWith("-- marktmorgen:receipt-number:v1\n") && args[0] === "3" && args.length === 9) {
-          const [, room, numbers, counter, limit, month, reference, entry, keys] = args;
+        if (key.startsWith("-- marktmorgen:receipt-number:v2\n") && args[0] === "5" && args.length === 14) {
+          const [, room, numbers, counter, live, erasing, limit, month, reference, entry, keys, field, statsId, ref] = args;
           const held = this.run(["HGET", numbers, reference]);
           if (typeof held === "string") {
             const n = Number(held);
             return Number.isSafeInteger(n) && n >= 1 ? [2, n] : [-1, 0];
           }
+          if (this.storeLive(live, erasing, field, statsId, ref) !== 1) return [-1, 0];
           if (!Number.isFinite(Number(entry)) || !Number.isFinite(Number(keys))) return [-1, 0];
           // The count read before any room is taken (GET refuses another type, as Redis does); one INCR cannot add to, or
           // that would pass RECEIPT_NUMBER_MAX (999,999,999,999), takes nothing.
@@ -5472,6 +5481,22 @@ export class MemoryRedis {
     total = Math.max(0, total + delta);
     keep();
     return [1, total];
+  }
+
+  /** lib/live-fence.ts STORE_LIVE_LUA: 1 live, 0 gone, erasing or another store's, -1 an owner's record that does not parse. */
+  private storeLive(live: string, erasing: string, field: string, statsId: string, ref: string): 1 | 0 | -1 {
+    if (this.run(["HGET", erasing, field]) !== null) return 0;
+    const raw = this.run(["GET", live]);
+    if (statsId === "") return raw === ref ? 1 : 0;
+    if (raw === null) return 0;
+    let record: unknown;
+    try {
+      record = JSON.parse(String(raw));
+    } catch {
+      return -1;
+    }
+    if (!record || typeof record !== "object") return -1;
+    return (record as { statsId?: unknown }).statsId === statsId ? 1 : 0;
   }
 
   /**

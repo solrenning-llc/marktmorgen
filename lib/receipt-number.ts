@@ -30,6 +30,9 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { DATA_EXPIRED_COMMANDS, type DataStore, TAKE_DATA, dataKey, dataTakenOf, monthOf } from "@/lib/store-data";
 import { contentRoomFor, dataBytes } from "@/lib/store-data-rules";
 import { RECEIPT_REFERENCE } from "@/lib/receipt-pdf";
+import { STORE_LIVE_LUA } from "@/lib/live-fence";
+import type { Store } from "@/lib/store";
+import { storeLiveFence } from "@/lib/store-live-cache";
 
 /** The slot of the store's data room the numbers are counted in. */
 export const RECEIPT_SLOT = "rcpt";
@@ -52,12 +55,12 @@ export const RECEIPT_KEYS_BYTES = dataBytes([`nl:rcpt:n:${"x".repeat(32)}`, `nl:
  * sale's field, the count's GET, the room's steps (its total, its list of
  * expiring months, DATA_EXPIRED_COMMANDS for the months over it takes off
  * however long the store sat idle, the list written back, the slot read and
- * written, the total written), the INCR and the HSET, with one to spare: 10
- * with no month over and 13 with any number of them, measured with INFO
- * commandstats on a real Redis (review of #3001). Held inside
+ * written, the total written), the INCR and the HSET, and the store's fence (its
+ * HGET and GET), with one to spare: 12 with no month over and 15 with any
+ * number of them, measured with INFO commandstats on a real Redis. Held inside
  * RECEIPT_PDF_UNITS studio requests by tests/kb22-receipt-number.test.ts.
  */
-export const RECEIPT_NUMBER_COMMANDS = 12 + DATA_EXPIRED_COMMANDS;
+export const RECEIPT_NUMBER_COMMANDS = 14 + DATA_EXPIRED_COMMANDS;
 
 const STORE_ID = /^[A-Za-z0-9_-]{6,80}$/;
 
@@ -80,14 +83,18 @@ const UNKNOWN: ReceiptNumbered = { ok: false, reason: "unknown" };
  * KEYS[1] the store's room, KEYS[2] its numbers, KEYS[3] its count. ARGV[1]
  * how far the room may grow, ARGV[2] this month, ARGV[3] the sale's
  * reference, ARGV[4] what a number takes, ARGV[5] what the keys take with
- * the first. Answers {2, n} for a number already given, {3, n} for one given
+ * the first. KEYS[4], KEYS[5] and ARGV[6] to ARGV[8] are the store's fence
+ * (lib/live-fence.ts): a sale not numbered yet is given a number only while the
+ * store is live, so a receipt drawn while the store was erased puts none of
+ * its keys back (#5186). Answers {2, n} for a number already given, {3, n} for one given
  * now, and the room's own {0, total} (full: nothing written) or {-1, total}
- * (unreadable). A count that is not a whole number below RECEIPT_NUMBER_MAX
+ * (unreadable, or a store erased or being erased). A count that is not a whole number below RECEIPT_NUMBER_MAX
  * (or of another type, which Redis refuses) is unreadable before any room is
  * taken, so no try spends room without a number (review of #3001, L1).
  * Modelled by lib/redis-memory.ts.
  */
-export const RECEIPT_NUMBER = `-- marktmorgen:receipt-number:v1
+export const RECEIPT_NUMBER = `-- marktmorgen:receipt-number:v2
+${STORE_LIVE_LUA}
 local function receiptRoom(limit, month, size)
   local KEYS = {KEYS[1]}
   local ARGV = {limit, '0', month, 'a', '${RECEIPT_SLOT}', size}
@@ -99,6 +106,7 @@ if held then
   if not n or n < 1 or n ~= math.floor(n) then return {-1, 0} end
   return {2, n}
 end
+if storeLive(KEYS[4], KEYS[5], ARGV[6], ARGV[7], ARGV[8]) ~= 1 then return {-1, 0} end
 local size = tonumber(ARGV[4])
 local keys = tonumber(ARGV[5])
 if not size or not keys then return {-1, 0} end
@@ -131,14 +139,16 @@ export function receiptNumberFrom(store: DataStore, reply: unknown, nowSeconds =
 }
 
 /** The sale's number: read when it has one, given when not. Never throws. */
-export async function assignReceiptNumber(store: DataStore & { sid: string }, reference: string, now = Date.now()): Promise<ReceiptNumbered> {
+export async function assignReceiptNumber(store: DataStore & Pick<Store, "email" | "sid" | "extra" | "statsId">, reference: string, now = Date.now()): Promise<ReceiptNumbered> {
   if (!STORE_ID.test(store.sid) || !RECEIPT_REFERENCE.test(reference) || !isRedisConfigured()) return UNKNOWN;
   const room = dataKey(store);
   if (!room) return UNKNOWN;
   try {
+    const fence = await storeLiveFence(store);
     const replies: unknown = await redisPipeline([[
-      "EVAL", RECEIPT_NUMBER, 3, room, receiptNumbersKey(store.sid), receiptCounterKey(store.sid),
+      "EVAL", RECEIPT_NUMBER, 5, room, receiptNumbersKey(store.sid), receiptCounterKey(store.sid), fence.live, fence.erasing,
       contentRoomFor(store, now / 1000), monthOf(now), reference, dataBytes([reference, LONGEST_NUMBER], 1), RECEIPT_KEYS_BYTES,
+      fence.field, fence.statsId ?? "", fence.ref,
     ]]);
     if (!Array.isArray(replies) || replies.length !== 1) return UNKNOWN;
     return receiptNumberFrom(store, replies[0], now / 1000);

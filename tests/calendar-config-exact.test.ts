@@ -12,13 +12,14 @@
  */
 import type { Store } from "@/lib/store";
 import { addFeed, calendarView, ensureFeedToken, newFeedToken, removeFeed } from "@/lib/calendar-sync";
+import { markLive } from "./live-store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
 process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
 
 const STATS = "0123456789abcdef0123";
-const STORE = { statsId: STATS, handle: "rhea-studio", callsId: null } as unknown as Store;
+const STORE = { email: "rhea@example.com", sid: "ce".repeat(16), extra: false, statsId: STATS, handle: "rhea-studio", callsId: null } as unknown as Store;
 const cfgKey = `nl:cal:cfg:${STATS}`;
 const TOKEN = "a".repeat(48);
 const FEEDS = [
@@ -80,10 +81,12 @@ async function each(label: string, reply: unknown[] | null): Promise<void> {
 async function main(): Promise<void> {
   console.error = () => {};
   redis.clear();
+  await markLive(STORE);
 
   for (const [label, reply] of MALFORMED) {
     part(`The calendar settings answer ${label}`);
     redis.clear();
+    await markLive(STORE);
     await real([["SET", cfgKey, KEPT]]);
     await each(label, reply);
   }
@@ -91,12 +94,14 @@ async function main(): Promise<void> {
   for (const text of ODD_TEXT) {
     part(`The calendar settings are kept as ${JSON.stringify(text).slice(0, 40)}`);
     redis.clear();
+    await markLive(STORE);
     await real([["SET", cfgKey, text]]);
     await each(JSON.stringify(text).slice(0, 40), null);
   }
 
   part("Controls");
   redis.clear();
+  await markLive(STORE);
   await real([["SET", cfgKey, KEPT]]);
   is("kept settings: the calendars are shown", (await calendarView(STORE)).feeds.map((f) => f.id), FEEDS.map((f) => f.id));
   await ensureFeedToken(STORE);
@@ -108,6 +113,7 @@ async function main(): Promise<void> {
   is("removing one keeps the other", removed.feeds.map((f) => f.id), [FEEDS[1].id]);
 
   redis.clear();
+  await markLive(STORE);
   is("no settings yet: none, not an error", await calendarView(STORE), { feeds: [], subscribeUrl: null, stoppedAt: null });
   await ensureFeedToken(STORE);
   const made = JSON.parse(String(await keptNow())) as { feeds: unknown; token: string };

@@ -22,6 +22,21 @@ import { repliesFor } from "@/lib/redis-reply";
  * ref the fence was built under. */
 export type StoreLiveFence = { live: string; erasing: string; field: string; statsId: string | null; ref: string };
 
+/**
+ * The same rule as a Lua function, for a script that writes several keys in its own way and must first know its store
+ * is live: 1 live; 0 gone, erasing or another store's; -1 the owner's record could not be read. Put in after the
+ * script's name line: lib/receipt-number.ts, lib/payment-request-store.ts and lib/calendar-sync.ts.
+ */
+export const STORE_LIVE_LUA = `local function storeLive(live, erasing, field, statsId, ref)
+  if redis.call("HGET", erasing, field) then return 0 end
+  local raw = redis.call("GET", live)
+  if statsId == "" then return raw == ref and 1 or 0 end
+  if not raw then return 0 end
+  local ok, record = pcall(cjson.decode, raw)
+  if not ok or type(record) ~= "table" then return -1 end
+  return record["statsId"] == statsId and 1 or 0
+end`;
+
 // ARGV[4] is "" for a store with an id (its id key must hold ARGV[5], the store's ref); for one from before ids it is
 // the store's statsId, compared with the record's own. A record that does not parse is unknown (-1), never this store.
 export const SET_IF_STORE_LIVE = `-- marktmorgen:store-cache-live:v3

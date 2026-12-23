@@ -38,6 +38,8 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { type Held, LockBusyError, releaseLock, takeLock, withLock } from "@/lib/redis-lock";
 import { type Store } from "@/lib/store";
+import { STORE_LIVE_LUA } from "@/lib/live-fence";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { dataBytes } from "@/lib/store-data-rules";
 import { takeData } from "@/lib/store-data";
 import { sendEmail } from "@/lib/email";
@@ -95,14 +97,19 @@ const unavailable = (): Created => ({ ok: false, reason: "unavailable", message:
  * there yet, "edit" only over the record still there, with its open entry
  * and its reminder kept in step (an empty score takes the entry off). 1
  * written; 0 the lock is no longer the writer's; 2 the record is not as the
- * mode needs (already made, or gone: erased or deleted). The first line names
- * it for the local stand-in (lib/redis-memory.ts).
+ * mode needs (already made, or gone: erased or deleted). A "new" one is also
+ * written only while its store is live (KEYS[5], KEYS[6] and ARGV[9] to
+ * ARGV[11], its fence in lib/live-fence.ts): 3 a store erased or being erased,
+ * or not known to be live, nothing written (#5184). The first line names it
+ * for the local stand-in (lib/redis-memory.ts).
  */
 const SAVE =
-  '-- marktmorgen:payreq-save:v1\n' +
+  '-- marktmorgen:payreq-save:v2\n' +
+  `${STORE_LIVE_LUA}\n` +
   'if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end\n' +
   'local there = redis.call("EXISTS", KEYS[2])\n' +
   'if (ARGV[2] == "new" and there ~= 0) or (ARGV[2] ~= "new" and there ~= 1) then return 2 end\n' +
+  'if ARGV[2] == "new" and storeLive(KEYS[5], KEYS[6], ARGV[9], ARGV[10], ARGV[11]) ~= 1 then return 3 end\n' +
   'redis.call("SET", KEYS[2], ARGV[3], "EX", ARGV[4])\n' +
   'if ARGV[2] == "edit" then\n' +
   '  if ARGV[6] == "" then redis.call("ZREM", KEYS[3], ARGV[5]) else redis.call("ZADD", KEYS[3], ARGV[6], ARGV[5]) end\n' +
@@ -113,24 +120,27 @@ const SAVE =
 /**
  * Writes a request's record under its write lock (SAVE): "saved"; "lost" when
  * the lock ran out and may be another hand's, so nothing was written; "gone"
- * when the record is not as `mode` needs, so nothing was written either. A
- * reply of another shape throws UnknownReplyError (rule 24): never "saved".
+ * when the record is not as `mode` needs, or a new one's store is erased or
+ * being erased, so nothing was written either. `store` is a new one's. A reply of
+ * another shape throws UnknownReplyError (rule 24): never "saved".
  */
-async function writeRecord(held: fencedLock.Held, request: PaymentRequest, mode: "new" | "edit", now: number): Promise<"saved" | "lost" | "gone"> {
+async function writeRecord(held: fencedLock.Held, request: PaymentRequest, mode: "new" | "edit", now: number, store?: Store): Promise<"saved" | "lost" | "gone"> {
+  const fence = store ? await storeLiveFence(store) : null;
   const member = `${request.sid}|${request.id}`;
   const open = mode === "edit" && statusOf(request, now) === "open" ? String(request.expiresAt) : "";
   const next = mode === "edit" ? nextReminderAt(request, now) : null;
   const reply = exactReply.repliesFor(
     await redisPipeline([[
-      "EVAL", SAVE, 4, held.key, recordKey(request.id), openKey(request.sid), DUE,
+      "EVAL", SAVE, fence ? 6 : 4, held.key, recordKey(request.id), openKey(request.sid), DUE, ...(fence ? [fence.live, fence.erasing] : []),
       held.token, mode, JSON.stringify(request), keepSeconds(request, now), request.id, open, member, next === null ? "" : String(next),
+      ...(fence ? [fence.field, fence.statsId ?? "", fence.ref] : []),
     ]]),
     1,
   );
   const answer = reply?.[0];
   if (answer === 1) return "saved";
   if (answer === 0) return "lost";
-  if (answer === 2) return "gone";
+  if (answer === 2 || answer === 3) return "gone";
   throw new exactReply.UnknownReplyError("writing a payment request");
 }
 
@@ -217,7 +227,7 @@ export async function createRequest(store: Store, draft: RequestDraft, now = Dat
       await undo();
       return room.reason === "full" ? { ok: false, reason: "full", message: room.message } : unavailable();
     }
-    if ((await writeRecord(held, request, "new", now)) !== "saved") {
+    if ((await writeRecord(held, request, "new", now, store)) !== "saved") {
       await undo();
       return unavailable();
     }

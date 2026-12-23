@@ -47,6 +47,8 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { claimMark, claimValue } from "@/lib/claim-mark";
+import { STORE_LIVE_LUA } from "@/lib/live-fence";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { UnknownReplyError, countOf, listSlots, repliesFor } from "@/lib/redis-reply";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { type Busy, isTimeZone, roomFor, seatsAt } from "@/lib/call-setup";
@@ -532,15 +534,22 @@ export type AddFeedResult =
 /**
  * A store's calendar settings written only over the exact text they were read as (ARGV[1] "1", ARGV[2] that text),
  * or only while still absent when they were read absent (ARGV[1] "0"); ARGV[3] is what is written. 1: written; 0:
- * changed by someone else since, nothing written (issue #3984). Billed as the script plus its GET and its SET: 3
- * commands written, 2 not.
+ * changed by someone else since, nothing written (issue #3984). Settings read absent are written only while the store
+ * is live too (KEYS[2], KEYS[3] and ARGV[4] to ARGV[6], its fence in lib/live-fence.ts): one erased since they were
+ * read has none, exactly as one that never had any, and gets no calendar's private address back (#5201). -1: gone or
+ * being erased, or not known to be live, nothing written. Settings read as a text need no fence: an erased store's are
+ * no longer that text. Billed as the script plus its GET and its SET: 3 commands written, 2 not, and the fence's HGET
+ * and GET with the first settings.
  */
-export const CALENDAR_CONFIG_SWAP = `-- marktmorgen:calendar-config-swap:v1
+export const CALENDAR_CONFIG_SWAP = `-- marktmorgen:calendar-config-swap:v2
+${STORE_LIVE_LUA}
 local now = redis.call('GET', KEYS[1])
 if ARGV[1] == '1' then
   if now ~= ARGV[2] then return 0 end
 elseif now then
   return 0
+elseif not KEYS[3] or storeLive(KEYS[2], KEYS[3], ARGV[4], ARGV[5], ARGV[6]) ~= 1 then
+  return -1
 end
 redis.call('SET', KEYS[1], ARGV[3])
 return 1`;
@@ -556,6 +565,12 @@ export class CalendarChangeBusyError extends Error {
     this.name = "CalendarChangeBusyError";
   }
 }
+/** Thrown when a store's first settings were not written because it is erased, being erased or not known to be live (#5201). */
+class CalendarStoreGoneError extends UnknownReplyError {
+  constructor() {
+    super("a live store for its first calendar settings");
+  }
+}
 
 /**
  * Changes a store's calendar settings without losing a change made at the same moment (issue #3984): reads them
@@ -563,7 +578,8 @@ export class CalendarChangeBusyError extends Error {
  * writes it only over that exact text, or only while still absent (CALENDAR_CONFIG_SWAP). On a lost race the
  * settings are read and the change made again, CONFIG_TRIES times in all, then "busy" with nothing written.
  * `change` answers a null config to write nothing; its result comes back with "written" or "unchanged". Given a
- * store, what is written names its handle and calls; given only its id (the feed's stop), exactly what `change` gave.
+ * store, what is written names its handle and calls, and the first settings of one erased or being erased throw, as
+ * any unknown answer does; given only its id (the feed's stop), exactly what `change` gave.
  * `tries` is CONFIG_TRIES unless a writer that runs again on its own next time takes one (ensureFeedToken, stopFeedToken).
  */
 async function changeConfig<T>(
@@ -589,8 +605,13 @@ async function changeConfig<T>(
     if (!next.config) return { state: "unchanged", result: next.result };
     const text = JSON.stringify("handle" in store ? { ...next.config, handle: store.handle, callsId: store.callsId ?? null } : next.config);
     const read = typeof raw === "string" ? ["1", raw] : ["0", ""];
-    const swapped = repliesFor(await redisPipeline([["EVAL", CALENDAR_CONFIG_SWAP, 1, cfgKey(store.statsId), ...read, text]]), 1);
+    // The feed's stop names a store by its id alone and only ever changes settings already there.
+    const fence = "handle" in store && read[0] === "0" ? await storeLiveFence(store) : null;
+    const keys = fence && fence.statsId !== null ? [3, cfgKey(store.statsId), fence.live, fence.erasing] : [1, cfgKey(store.statsId)];
+    const named = fence && fence.statsId !== null ? [fence.field, fence.statsId, fence.ref] : [];
+    const swapped = repliesFor(await redisPipeline([["EVAL", CALENDAR_CONFIG_SWAP, ...keys, ...read, text, ...named]]), 1);
     if (swapped?.[0] === 1) return { state: "written", result: next.result };
+    if (swapped?.[0] === -1) throw new CalendarStoreGoneError();
     if (swapped?.[0] !== 0) throw new UnknownReplyError("a store's calendar settings written over what was read");
   }
   return { state: "busy" };
@@ -665,7 +686,8 @@ export async function removeFeed(store: Store, id: string): Promise<CalendarView
  * address's key is written (it answers only once the settings name it:
  * storeIdForToken), then the settings only over what was read (issue #3984),
  * and the replaced address's key deleted after; CalendarChangeBusyError when
- * other changes kept winning, the new key deleted again.
+ * other changes kept winning, or a throw when the store was erased meanwhile,
+ * the new key deleted again.
  */
 export async function newFeedToken(store: Store, keepStopped = false): Promise<CalendarView> {
   const statsId = store.statsId;
@@ -680,6 +702,9 @@ export async function newFeedToken(store: Store, keepStopped = false): Promise<C
     }
     const { stoppedAt, ...rest } = read ?? { handle: store.handle, feeds: [], token: null, tokenAt: "" };
     return { config: { ...rest, ...(keepStopped && stoppedAt ? { stoppedAt } : {}), token, tokenAt: new Date().toISOString() }, result: read?.token ?? null };
+  }).catch(async (error: unknown) => {
+    if (error instanceof CalendarStoreGoneError) await redisPipeline([["DEL", tokenKey(token)]]);
+    throw error;
   });
   if (changed.state === "busy") {
     await redisPipeline([["DEL", tokenKey(token)]]);

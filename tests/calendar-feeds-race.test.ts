@@ -135,7 +135,7 @@ async function main(): Promise<void> {
   // Before each of the settings' swaps, another request writes them: the swap always loses.
   const racing = (async (c: Commands) => {
     for (const one of c) if (one[0] === "SET" && String(one[1]).startsWith("nl:cal:tok:")) set.push(String(one[1]));
-    if (c.length === 1 && c[0][0] === "EVAL" && String(c[0][1]).startsWith("-- marktmorgen:calendar-config-swap:v1\n")) {
+    if (c.length === 1 && c[0][0] === "EVAL" && String(c[0][1]).startsWith("-- marktmorgen:calendar-config-swap:v2\n")) {
       swaps += 1;
       rival += 1;
       const [raw] = await real([["GET", cfgKey]]);

@@ -181,7 +181,7 @@ async function main(): Promise<void> {
   is("a new sale downloaded: the next number", [fresh.status, fresh.headers.get("content-disposition")], [200, 'attachment; filename="receipt-R-000006.pdf"']);
   const LATER = "cs_test_later0000000000001";
   answer(LATER, paidSession(LATER));
-  redis.pipeline = async (commands) => (commands.some((c) => String(c[0]) === "EVAL" && String(c[1]).startsWith("-- marktmorgen:receipt-number:v1")) ? [[7]] : pipeline(commands));
+  redis.pipeline = async (commands) => (commands.some((c) => String(c[0]) === "EVAL" && String(c[1]).startsWith("-- marktmorgen:receipt-number:v2")) ? [[7]] : pipeline(commands));
   const odd = await get(LATER);
   is("the number's reply not understood: 503, no PDF", [odd.status, odd.headers.get("content-type")?.startsWith("application/pdf") ?? false], [503, false]);
   redis.pipeline = pipeline;
@@ -225,11 +225,11 @@ async function main(): Promise<void> {
   is("the data room names how many expired months a call clears at the most", cleared, 512);
   is("and its script clears no more than that", TAKE_DATA.includes(`#over < ${String(cleared)}`), true);
   is("reading them with one HMGET and removing them with one HDEL, never a command a month", [TAKE_DATA.includes("'HMGET'"), TAKE_DATA.includes("HGET', KEYS[1], '~' .. m")], [true, false]);
-  // Measured with INFO commandstats on a real Redis (review of #3001): 10 commands with no expired month, 13 with any number
-  // (their read, their removal and the list written back). scripts/test_store_data_redis.py measures the script itself
+  // Measured with INFO commandstats on a real Redis: 12 commands with no expired month, 15 with any number, the fence's two in
+  // (the months' read, their removal and the list written back). scripts/test_store_data_redis.py measures the script itself
   // against RECEIPT_NUMBER_COMMANDS in CI (first number, again, next, full; 0 to 520 expired months), so the ceiling is
   // held by a count and not only by this figure.
-  is("RECEIPT_NUMBER_COMMANDS covers the most the script can bill", RECEIPT_NUMBER_COMMANDS >= 13, true);
+  is("RECEIPT_NUMBER_COMMANDS covers the most the script can bill", RECEIPT_NUMBER_COMMANDS >= 15, true);
 
   part("A count that is not a whole number takes no room and gives no number");
   // Review of #3001 (Claude 2, L1, comment 6704251804): the room was taken before the INCR, so a count Redis cannot

@@ -33,13 +33,14 @@ def script(path, name):
 
 
 def receipt_script(root, take_data):
-    """RECEIPT_NUMBER as lib/receipt-number.ts builds it: TAKE_DATA and the slot's name put in, nothing else."""
+    """RECEIPT_NUMBER as lib/receipt-number.ts builds it: TAKE_DATA, the store's fence and the slot's name put in, nothing else."""
+    from test_store_late_scripts_redis import fence_lua
     source = (root / "lib/receipt-number.ts").read_text(encoding="utf-8")
     match = re.search(r"export const RECEIPT_NUMBER = `([^`]+)`;", source)
     slot = re.search(r'export const RECEIPT_SLOT = "([a-z]+)";', source)
     if not match or not slot or "\\" in match.group(1):
         raise RuntimeError("Expected application script RECEIPT_NUMBER")
-    body = match.group(1).replace("${TAKE_DATA}", take_data).replace("${RECEIPT_SLOT}", slot.group(1))
+    body = match.group(1).replace("${TAKE_DATA}", take_data).replace("${RECEIPT_SLOT}", slot.group(1)).replace("${STORE_LIVE_LUA}", fence_lua(root))
     if "${" in body:
         raise RuntimeError("RECEIPT_NUMBER puts in something this test does not")
     return body
@@ -57,11 +58,16 @@ def receipt_ceiling(root):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_store_late_scripts_redis import main as store_late_scripts_main
+    store_late_scripts_main()
     root = Path(__file__).resolve().parents[1]
     take_data = script(root / "lib/store-data.ts", "TAKE_DATA")
     room = "marktmorgen:integration:data:" + uuid.uuid4().hex
     numbers = "marktmorgen:integration:rcpt:n:" + uuid.uuid4().hex
     counter = "marktmorgen:integration:rcpt:seq:" + uuid.uuid4().hex
+    live = "marktmorgen:integration:rcpt:live:" + uuid.uuid4().hex
+    erasing = "marktmorgen:integration:rcpt:erasing:" + uuid.uuid4().hex
     redis = Redis()
 
     def take_command(limit, *triples, always=False, give=False, month="2026-10"):
@@ -289,7 +295,7 @@ def main():
         ceiling = receipt_ceiling(root)
 
         def number_command(reference, limit=10**9):
-            return ("EVAL", receipt_number, 3, room, numbers, counter, limit, "2026-11", reference, 352, 368)
+            return ("EVAL", receipt_number, 5, room, numbers, counter, live, erasing, limit, "2026-11", reference, 352, 368, "field", *store)
 
         def number(reference, limit=10**9):
             return redis.command(*number_command(reference, limit))
@@ -297,6 +303,9 @@ def main():
         def billed(reference, limit=10**9):
             return measured(*number_command(reference, limit))
 
+        # The dearer of the store's two kinds: the owner's record read and its stats id compared (#5186).
+        store = ("stats-1", "ref-1")
+        redis.command("SET", live, '{"statsId":"stats-1"}')
         most = 0
         for idle in (0, 1, 13, 40, 520):
             redis.command("DEL", room, numbers, counter)
@@ -310,7 +319,7 @@ def main():
             redis.command("HSET", room, "#", "999999999999", "~", ",".join(months) or "2026-12")
             reply, used = billed("cs_test_full", 10)
             assert reply == [0, 999999999999] and used <= ceiling, (idle, reply, used, ceiling)
-        assert most == 13, most
+        assert most == 15, most
         print("PASS: one receipt number bills at most RECEIPT_NUMBER_COMMANDS (%d; %d measured), however long the store sat idle" % (ceiling, most))
 
         # A count Redis cannot add to takes no room and gives no number (review of #3001, L1, comment 6704251804).
@@ -332,9 +341,30 @@ def main():
         redis.command("SET", counter, "7")
         assert number("cs_test_bad") == [3, 8]
         print("PASS: a receipt count that is not a whole number takes no room and gives no number")
+
+        # A store erased, being erased or another's gets no number and none of its keys back; a sale numbered before
+        # still reads its own (#5186).
+        redis.command("DEL", room, numbers, counter)
+        by_id, by_record = ("", "ref-1"), ("stats-1", "ref-1")
+        for store, record, begun in ((by_id, None, False), (by_id, "ref-2", False), (by_id, "ref-1", True), (by_record, None, False),
+                                     (by_record, '{"statsId":"stats-2"}', False), (by_record, "{not json", False), (by_record, '{"statsId":"stats-1"}', True)):
+            redis.command("DEL", live, erasing)
+            if record is not None:
+                redis.command("SET", live, record)
+            if begun:
+                redis.command("HSET", erasing, "field", "1")
+            assert number("cs_test_late") == [-1, 0], (store, record, begun)
+            assert redis.command("EXISTS", room, numbers, counter) == 0, (store, record, begun)
+        redis.command("HSET", numbers, "cs_test_numbered", "4")
+        assert number("cs_test_numbered") == [2, 4]
+        store = by_id
+        redis.command("DEL", erasing, numbers)
+        redis.command("SET", live, "ref-1")
+        assert number("cs_test_late") == [3, 1]
+        print("PASS: an erased store gets no receipt number and none of its keys back")
     finally:
         try:
-            redis.command("DEL", room, numbers, counter)
+            redis.command("DEL", room, numbers, counter, live, erasing)
         finally:
             redis.close()
 

@@ -165,6 +165,9 @@ async function main(): Promise<void> {
     is("the 2nd host's is not answered: only its own is sent again", asked.join(), `KEEP ${claimsKey(HOST2)}`);
   }
 
+  const day = 86_400_000;
+  const book = (days: number) => confirmClaim([HOST], newClaimId(), Date.now() + days * day, Date.now() + days * day + 3_600_000, "callsA:p1");
+
   part("what they cost, in commands: the script and every command inside it");
   {
     const sent = async (run: () => Promise<unknown>) => {
@@ -177,8 +180,9 @@ async function main(): Promise<void> {
     };
     const inside = (script: string) => script.split("redis.call(").length - 1;
     redis.clear();
-    is("a claim that begins its list", await sent(() => confirmClaim([HOST], newClaimId(), start, end, "callsA:p1")), CONFIRM_HOST_COMMANDS);
-    is("one on a list that lasts", await sent(() => confirmClaim([HOST], newClaimId(), start, end, "callsA:p1")), CONFIRM_HOST_COMMANDS - 1);
+    is("a claim that begins its list", await sent(() => book(30)), CONFIRM_HOST_COMMANDS);
+    // For a nearer call: with the same lifetime, the second would write it again whenever a millisecond passed between them.
+    is("one on a list that lasts", await sent(() => book(1)), CONFIRM_HOST_COMMANDS - 1);
     is("the most that each script calls for a host, which is every call written in it", [1 + inside(CLAIM_HOST_TIMES), 1 + inside(CONFIRM_HOST_CLAIM)], [CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS]);
     is("with every answer lost: the step twice, and the two reads", CONFIRM_HOST_COMMANDS_MOST, 2 * CONFIRM_HOST_COMMANDS + 2);
     // The registry's own-call-host-claims: the hold, the confirmation and its diary entry, and every move, answers lost.
@@ -186,9 +190,7 @@ async function main(): Promise<void> {
     is("a whole booking of the owner's time is under a quarter of what its order is priced at", (hold + confirmed + MAX_MOVES * move) * COMMAND < (CALL_ORDER_UNITS * ORDER_COMPUTE) / 4, true);
   }
 
-  const day = 86_400_000;
   const old = ["HSET", claimsKey(HOST), "old", "1|2|0|callsB:p9"];
-  const book = (days: number) => confirmClaim([HOST], newClaimId(), Date.now() + days * day, Date.now() + days * day + 3_600_000, "callsA:p1");
   const holdFor = (days: number) => {
     const at = Date.now() + days * day;
     return claimHosts({ hosts: [{ ...host, day: [at - 1, at + day] }], start: at, end: at + 3_600_000, claim: newClaimId(), until: 0, ref: "callsA:p1" });

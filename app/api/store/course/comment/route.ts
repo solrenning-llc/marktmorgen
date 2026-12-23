@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { DataRoomError } from "@/lib/store-data";
 import { lockedFor } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
+import { membersFence } from "@/lib/erasure-fence";
 import { originFrom } from "@/lib/request-origin";
 import { fromAnotherSite } from "@/lib/studio-route";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
@@ -23,6 +24,8 @@ import { restingAway, takeBuyerAction } from "@/lib/buyer-actions";
  * lesson, with `?c=` saying what happened.
  */
 export async function POST(request: NextRequest) {
+  // When this request began: a student's comment is not kept once they are deleted from the store since (#4406).
+  const startedAt = Date.now();
   const origin = originFrom(request);
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });
 
@@ -106,12 +109,16 @@ export async function POST(request: NextRequest) {
       name: form.get("name"),
       parent: COMMENT_ID_PATTERN.test(parent) ? parent : null,
       room: store,
+      // The creator has no print. A store with no list to ask throws here, before anything is written.
+      fence: await membersFence(store, [owner ? "" : access.learner.email], startedAt),
     });
   } catch (error) {
     // No room in the store's data room: nothing was written (lib/store-data.ts).
     if (error instanceof DataRoomError) return back("noroom");
     throw error;
   }
+  // Deleted while this request ran: what anyone the course is not open to is told, and nothing was written.
+  if (!result.ok && result.reason === "erased") return new Response(null, { status: 303, headers: { Location: base } });
   if (!result.ok) return back(result.reason);
 
   await tellCreator(store, product, found.lesson.title, result.comment);

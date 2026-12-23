@@ -3563,8 +3563,14 @@ export class MemoryRedis {
           this.data.set(args[1], String(n - 1));
           return n - 1;
         }
-        if (key.startsWith("-- marktmorgen:lesson-comments-add:v2\n") && args[0] === "4" && args.length === 13) {
-          const [, comments, lesson, all, replies, parentId, lessonId, id, raw, score, rawMost, rawRecent, rawLessonMost] = args;
+        if (key.startsWith("-- marktmorgen:lesson-comments-add:v3\n") && ((args[0] === "4" && args.length === 13) || (args[0] === "5" && args.length === 16))) {
+          const prints = args[0] === "5" ? args[5] : null;
+          const [comments, lesson, all, replies] = args.slice(1, 5);
+          const [parentId, lessonId, id, raw, score, rawMost, rawRecent, rawLessonMost, print, seconds] = args.slice(prints === null ? 5 : 6);
+          if (prints !== null) {
+            const erased = this.erasedWithin(prints, print, seconds);
+            if (erased) return [erased === "unread" ? 3 : 5, 0, 0, 0, 0];
+          }
           let count = 0;
           if (parentId !== "") {
             const parentRaw = this.run(["HGET", comments, parentId]);
@@ -3588,6 +3594,14 @@ export class MemoryRedis {
           const trimmed = this.run(["ZREMRANGEBYRANK", all, 0, -Number(rawRecent) - 1]);
           const answers = parentId === "" ? 0 : this.run(["HINCRBY", replies, parentId, 1]);
           return [kept, underLesson, newest, trimmed, answers];
+        }
+        // lib/lesson-comments.ts, CLAIM_LESSON_NAME: a student's first name, only while they were not just deleted.
+        if (key.startsWith("-- marktmorgen:lesson-name-claim:v1\n") && args[0] === "2" && args.length === 7) {
+          const [, names, prints, by, name, print, seconds] = args;
+          const erased = this.erasedWithin(prints, print, seconds);
+          if (erased) return erased === "unread" ? -2 : -1;
+          this.scriptCalls += 1;
+          return this.run(["HSETNX", names, by, name]);
         }
         if (key.startsWith("-- marktmorgen:lesson-comment-thread-delete:v1\n") && args[0] === "4" && args.length === 10) {
           const [, comments, lesson, all, replies, target, lessonId, rawMost, rawEntry, rawStep] = args;
@@ -5200,6 +5214,19 @@ export class MemoryRedis {
   private typeOf(key: string): string {
     if (!this.present(key)) return "none";
     return String(this.run(["TYPE", key]));
+  }
+
+  /**
+   * Whether a print of a deleted person says they were deleted in the last `seconds`, as the scripts that write what a
+   * person says ask it in their own step: HGET, then TIME only when there is one. "unread" when it is not whole seconds.
+   */
+  private erasedWithin(prints: string, print: string, seconds: string): boolean | "unread" {
+    this.scriptCalls += 1;
+    const at = this.run(["HGET", prints, print]);
+    if (at === null) return false;
+    if (!/^\d+$/.test(String(at))) return "unread";
+    this.scriptCalls += 1;
+    return Number(at) >= Math.floor(this.now() / 1000) - Number(seconds);
   }
 
   /**

@@ -15,6 +15,7 @@ import { type DataStore, giveData, needData } from "@/lib/store-data";
 import { DATA_STEP_BYTES, ENTRY_BYTES, dataBytes } from "@/lib/store-data-rules";
 import { UnknownReply, exactReplies, plainList, replyCount } from "@/lib/redis-exact";
 import { newItemId } from "@/lib/course";
+import { DELETION_RUN_SECONDS, type MembersFence, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { cleanLine, cleanText } from "@/lib/community-text";
 import {
   COMMENT_ID_PATTERN,
@@ -94,13 +95,13 @@ function confirmedCommentWrite(reply: unknown, hasParent: boolean): boolean {
     && (hasParent ? values[4] >= 1 : values[4] === 0);
 }
 
-function confirmedCommentRefusal(reply: unknown): "parent" | "replies" | "full" | null {
+function confirmedCommentRefusal(reply: unknown): "parent" | "replies" | "full" | "erased" | null {
   if (!Array.isArray(reply) || reply.length !== 5) return null;
   try {
     const code = dataSlot(reply, 0);
-    if (![1, 2, 4].includes(typeof code === "number" ? code : 0)) return null;
+    if (![1, 2, 4, 5].includes(typeof code === "number" ? code : 0)) return null;
     for (let index = 1; index < 5; index += 1) if (dataSlot(reply, index) !== 0) return null;
-    return code === 1 ? "parent" : code === 2 ? "replies" : "full";
+    return code === 1 ? "parent" : code === 2 ? "replies" : code === 4 ? "full" : "erased";
   } catch {
     return null;
   }
@@ -111,9 +112,22 @@ function confirmedCommentRefusal(reply: unknown): "parent" | "replies" | "full" 
  * canonical root parent is still under this lesson and below its answer cap;
  * a root is admitted only while the lesson is below its own cap. Exact
  * positive refusal codes mean that nothing was written: 1 parent gone, 2
- * replies full, 4 lesson full. Every other non-write receipt is unknown.
+ * replies full, 4 lesson full, 5 its student deleted from the store in the
+ * last ARGV[10] seconds (#4406: the deletion's first step is the student's
+ * print, on Redis's clock, and it takes their comments after it). KEYS[5] the
+ * store's prints and ARGV[9] the student's, only for a student's comment.
+ * Every other non-write receipt is unknown, a print that is not whole seconds
+ * among them. The print is billed 1 more (HGET), and 1 more (TIME) for a
+ * student who has one; lib/redis-memory.ts runs it the same way.
  */
-export const ADD_LESSON_COMMENT = `-- marktmorgen:lesson-comments-add:v2
+export const ADD_LESSON_COMMENT = `-- marktmorgen:lesson-comments-add:v3
+if KEYS[5] then
+  local at = redis.call("HGET", KEYS[5], ARGV[9])
+  if at then
+    if not string.match(at, "^%d+$") then return {3, 0, 0, 0, 0} end
+    if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[10]) then return {5, 0, 0, 0, 0} end
+  end
+end
 local parentId = ARGV[1]
 local lessonId = ARGV[2]
 local replies = 0
@@ -298,6 +312,30 @@ export async function readComment(courseId: string, id: string): Promise<LessonC
 }
 
 /**
+ * A student's first name (HSETNX: 1 kept, 0 one was there), only while they
+ * were not deleted from the store in the last ARGV[4] seconds, in one step
+ * with the write (#4406): KEYS[1] the names, KEYS[2] the store's prints;
+ * ARGV[1] the student, ARGV[2] the name, ARGV[3] their print. Answers -1 for a
+ * deletion that recent and -2 for a print that is not whole seconds: nothing
+ * written. Billed 1 + 2, and 1 more (TIME) for a student who has a print;
+ * lib/redis-memory.ts runs it the same way.
+ */
+export const CLAIM_LESSON_NAME = `-- marktmorgen:lesson-name-claim:v1
+local at = redis.call("HGET", KEYS[2], ARGV[3])
+if at then
+  if not string.match(at, "^%d+$") then return -2 end
+  if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[4]) then return -1 end
+end
+return redis.call("HSETNX", KEYS[1], ARGV[1], ARGV[2])`;
+
+/** The one student a comment is written against (lib/erasure-fence.ts): their print, and for how long a deletion of theirs still counts. */
+const fencedBy = (fence: MembersFence) => ({
+  key: suppressedKey(fence.listId),
+  print: suppressionPrint(fence.listId, fence.emails[0]),
+  seconds: DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds)),
+});
+
+/**
  * Claims a student's first name, once, even when two of their first posts
  * race: HSETNX writes it only while none is kept. The name is charged before
  * the claim; a claim that lost (0) gives that charge back and every post uses
@@ -305,23 +343,31 @@ export async function readComment(courseId: string, id: string): Promise<LessonC
  * charged twice. A claim whose reply is not exact is settled by reading the
  * name again: only a confirmed absence gives the charge back; a name kept by
  * then may be this claim's own, so the charge stays (never less than kept,
- * rule 24). Either way the post is not written: null, "unknown".
+ * rule 24). Either way the post is not written: null, "unknown". A student
+ * deleted meanwhile keeps no name, and the charge goes back: "erased".
  */
-async function claimName(courseId: string, by: string, given: string, room: DataStore): Promise<string | null> {
+async function claimName(courseId: string, by: string, given: string, room: DataStore, fence: MembersFence | null): Promise<{ name: string } | "erased" | null> {
   const charged = [{ slot: COMMENTS_SLOT(courseId), bytes: dataBytes([by, given], 1) }];
   await needData(room, charged);
   let reply: unknown;
   try {
-    reply = oneReply(await redisPipeline([["HSETNX", namesKey(courseId), by, given]]));
+    const gate = fence && fencedBy(fence);
+    reply = oneReply(await redisPipeline([gate
+      ? ["EVAL", CLAIM_LESSON_NAME, 2, namesKey(courseId), gate.key, by, given, gate.print, gate.seconds]
+      : ["HSETNX", namesKey(courseId), by, given]]));
   } catch {
     reply = undefined;
   }
-  if (reply === 1) return given;
+  if (reply === 1) return { name: given };
+  if (reply === -1 || reply === -2) {
+    await giveData(room, charged);
+    return reply === -1 ? "erased" : null;
+  }
   if (reply === 0) {
     await giveData(room, charged);
     // The name that won; one taken away since (an erasure) leaves this post unknown.
     const winner = await commenterName(courseId, by);
-    return winner || null;
+    return winner ? { name: winner } : null;
   }
   if ((await commenterName(courseId, by)) === "") await giveData(room, charged);
   return null;
@@ -329,11 +375,13 @@ async function claimName(courseId: string, by: string, given: string, room: Data
 
 export type AddResult =
   | { ok: true; comment: LessonComment; parent: LessonComment | null }
-  | { ok: false; reason: "empty" | "name" | "parent" | "replies" | "full" | "unknown" };
+  | { ok: false; reason: "empty" | "name" | "parent" | "replies" | "full" | "erased" | "unknown" };
 
 /**
  * Writes a comment. A student's name is the one they give now, or the one
  * they gave before; without either, nothing is written and "name" says why.
+ * "erased" says they were deleted from the store meanwhile (`fence`): neither
+ * their name nor their comment is kept.
  */
 export async function addComment(input: {
   courseId: string;
@@ -345,6 +393,8 @@ export async function addComment(input: {
   now?: number;
   /** The store whose data room it takes from (DataRoomError when it does not fit). */
   room: DataStore;
+  /** What a student's comment is written against (lib/erasure-fence.ts); none for the creator's. */
+  fence?: MembersFence | null;
 }): Promise<AddResult> {
   const text = cleanText(input.text, MAX_LESSON_COMMENT);
   if (!text) return { ok: false, reason: "empty" };
@@ -359,9 +409,9 @@ export async function addComment(input: {
     name = kept || given;
     if (!name) return { ok: false, reason: "name" };
     if (!kept) {
-      const claimed = await claimName(input.courseId, input.by, given, input.room);
-      if (claimed === null) return { ok: false, reason: "unknown" };
-      name = claimed;
+      const claimed = await claimName(input.courseId, input.by, given, input.room, input.fence ?? null);
+      if (claimed === null || claimed === "erased") return { ok: false, reason: claimed ?? "unknown" };
+      name = claimed.name;
     }
   }
 
@@ -389,14 +439,16 @@ export async function addComment(input: {
   };
   const charged = [{ slot: COMMENTS_SLOT(input.courseId), bytes: commentBytes(comment) }];
   await needData(input.room, charged);
+  const gate = input.fence && fencedBy(input.fence);
   const written = oneReply(await redisPipeline([[
     "EVAL",
     ADD_LESSON_COMMENT,
-    4,
+    gate ? 5 : 4,
     commentsKey(input.courseId),
     lessonKey(input.courseId, input.lessonId),
     allKey(input.courseId),
     repliesKey(input.courseId),
+    ...(gate ? [gate.key] : []),
     parent?.id ?? "",
     input.lessonId,
     comment.id,
@@ -405,6 +457,7 @@ export async function addComment(input: {
     MAX_REPLIES,
     RECENT_KEPT,
     LESSON_KEPT,
+    ...(gate ? [gate.print, gate.seconds] : []),
   ]]));
   const refusal = confirmedCommentRefusal(written);
   if (refusal) {

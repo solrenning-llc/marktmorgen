@@ -135,6 +135,9 @@ def check_return_step(redis, write, forget, suffix):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Use dedicated disposable loopback CI Redis only")
+    # CI runs this file; the scripts of a lesson's comments are run with it.
+    from test_lesson_comments_redis import main as lesson_comments_main
+    lesson_comments_main()
     write, forget = scripts(Path(__file__).resolve().parents[1])
     suffix = uuid.uuid4().hex
     room, record = "marktmorgen:integration:path:room:" + suffix, "marktmorgen:integration:path:record:" + suffix

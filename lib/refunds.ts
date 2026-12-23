@@ -360,6 +360,9 @@ export async function confirmLostRead(read: LostRead, seenKey: string): Promise<
   return true;
 }
 
+/** An event's id, as Stripe gives it: what a kept place must be, and what a page that promises more must end on. */
+const EVENT_ID = /^evt_[A-Za-z0-9]{6,255}$/;
+
 /** The cursor of this window, and the newest closing the sweep has seen so far (0 when there is none). */
 async function readCursor(key: string | undefined, since: number): Promise<{ after: string; newest: number }> {
   if (!key) return { after: "", newest: 0 };
@@ -367,7 +370,7 @@ async function readCursor(key: string | undefined, since: number): Promise<{ aft
   if (typeof value !== "string") return { after: "", newest: 0 };
   const [at, id, top] = value.split("|");
   const newest = Number(top);
-  return at === String(since) && /^evt_[A-Za-z0-9]{6,255}$/.test(id ?? "") && Number.isSafeInteger(newest) && newest >= 0
+  return at === String(since) && EVENT_ID.test(id ?? "") && Number.isSafeInteger(newest) && newest >= 0
     ? { after: id as string, newest }
     : { after: "", newest: 0 };
 }
@@ -432,9 +435,13 @@ export async function lostDisputesSince(
         charge: { object: "charge", id: chargeId, disputed: true, dispute: disputeMoneyFields(dispute) },
       });
     }
-    const last = events[events.length - 1];
-    if (listed.has_more !== true || !last || typeof last.id !== "string") return leave(true);
-    after = last.id;
+    if (listed.has_more !== true) return leave(true);
+    // More is promised: it is read on from this page's last event. An empty page, one with no usable id, or one that
+    // ends where it began gives no place to go on from, so the end was not reached (#4740): the place kept stays, and
+    // the caller keeps its anchor, instead of a lost dispute behind it being passed over.
+    const last = events[events.length - 1]?.id;
+    if (typeof last !== "string" || !EVENT_ID.test(last) || last === after) return leave(false);
+    after = last;
   }
   return leave(false);
 }

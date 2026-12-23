@@ -38,6 +38,8 @@ const lookedUp = new Set<string>();
 let refundsList: Record<string, unknown>[] = [];
 let eventsOn = true;
 let eventsDown = false;
+/** A page given as it is, in place of the events. */
+let pageAs: { data: unknown[]; has_more: boolean } | null = null;
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
   if (url.pathname === "/v1/checkout/sessions" && url.searchParams.get("payment_intent")) lookedUp.add(String(url.searchParams.get("payment_intent")));
@@ -54,6 +56,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   if (url.pathname === "/v1/events" && eventsDown) return new Response(JSON.stringify({ error: { message: "down" } }), { status: 500 });
   if (!eventsOn || url.searchParams.get("type") !== "charge.dispute.closed") return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
   reads += 1;
+  if (pageAs) return new Response(JSON.stringify({ object: "list", ...pageAs }));
   const after = url.searchParams.get("starting_after");
   const from = after ? events.findIndex((e) => e.id === after) + 1 : 0;
   const limit = Number(url.searchParams.get("limit") ?? 10);
@@ -231,6 +234,35 @@ async function main(): Promise<void> {
   is("every refund's payment is looked up, across the runs", refundsList.every((r) => lookedUp.has(String(r.payment_intent))), true);
   refundsList = [];
   eventsOn = true;
+
+  part("Was RED: a page that promises more and gives no place to go on from is not the end (#4740)");
+  const odd = lostCursorKey("keys", "u".repeat(32));
+  const readOdd = async () => {
+    const read = await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, 1, odd);
+    await read.commit();
+    return [read.complete, read.resumed, (await redis.pipeline([["GET", odd]]))[0]];
+  };
+  await redis.pipeline([["DEL", odd]]);
+  pageAs = { data: [], has_more: true };
+  is("an empty first page: not complete, no place kept", await readOdd(), [false, false, null]);
+  pageAs = null;
+  await readOdd();
+  const [saved] = await redis.pipeline([["GET", odd]]);
+  for (const [name, data] of [
+    ["empty", []],
+    ["that ends on the very event it began after", [events[99]]],
+    ["whose last id is not an event's", [{ ...events[100], id: "du_NotAnEvent01" }]],
+    ["whose last id is too short to go on from", [{ ...events[100], id: "evt_1" }]],
+  ] as const) {
+    pageAs = { data: [...data], has_more: true };
+    is(`a page ${name}: not complete, and the place kept stays`, await readOdd(), [false, true, saved]);
+  }
+  pageAs = null;
+  const onward = await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, 1, odd);
+  is("the next whole page goes on from where the sweep left off", onward.rows[0].id, events[100].id);
+  pageAs = { data: [], has_more: false };
+  is("an empty page with no more is the end: complete, and the place is let go", await readOdd(), [true, true, null]);
+  pageAs = null;
 
   part("A place of another window is never followed");
   await (await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, LOST_DISPUTE_PAGES, key)).commit();

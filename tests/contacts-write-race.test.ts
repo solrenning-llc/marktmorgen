@@ -350,6 +350,16 @@ async function main() {
       is(`${what} written once they may: its set names the store until its day (${no.join(" and ")}, ${there ? "" : "not "}joined before)`,
         [then, row(list, late) !== null, redis.run(["SISMEMBER", set, sid]), redis.run(["PEXPIRETIME", set])], ["written", true, 1, Number(end) * 1000]);
     }
+    const dayless = `dayless.${n}@example.com`, [, set, end] = joinedCommands(sid, dayless)[1].map(String), theirs = "f".repeat(32);
+    redis.run(["SADD", set, theirs]);
+    redis.run = ((command: (string | number)[]) => {
+      if (command[0] === "HSET" && String(command[1]) === leadsKey(list)) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
+      return run(command);
+    }) as typeof redis.run;
+    const refused = await again(dayless);
+    redis.run = run;
+    is(`${what} whose row is refused leaves the stores of a set that had no day as they were, and gives it its day`,
+      [refused, row(list, dayless), redis.run(["SMEMBERS", set]), redis.run(["PEXPIRETIME", set])], ["unknown", null, [theirs], Number(end) * 1000]);
   }
   {
     const list = "pre_p10", email = "leaver@example.com";

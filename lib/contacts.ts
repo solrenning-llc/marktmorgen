@@ -526,13 +526,13 @@ function afterDeletion(mark: string | null, at: string | undefined): boolean {
  * (KEYS[`index`]; ARGV[`member`] the store's id, and the next one the day that quarter's set ends), when they are given.
  * Before the row (#5911), because Redis undoes nothing when it refuses a later call: a row that no index names is one
  * that "delete me from every store" would not find. Each is a pcall, so a refusal is known: the script answers 3 there,
- * and leaves everything as it was. A store named with no row would take one of the places that the deletion looks in
+ * with no row written and the stores of that quarter as they were. A store named with no row would take one of the places that the deletion looks in
  * (lib/buyer-library.ts storesKnownFor), and a set with no end would outlive the quarters it looks for, so the store
  * is taken out again when its set cannot be given its day or the row is refused. That this can be done is asked first,
  * before anything is written, by taking out a store that no set has (""): what Redis may refuse of a command, a user
  * who may not run it or a key of another kind, does not change inside a script, and taking out needs no memory. A store that was
  * there before stays, and a quarter's set has one day only (lib/joined-stores.ts personWrite), so giving it again
- * changes nothing.
+ * changes nothing; a set that had none, which nothing here leaves, is given its day even when the row is then refused.
  */
 const writeRowJoined = (index: number, member: number): string[] => [
   "local put = 0",

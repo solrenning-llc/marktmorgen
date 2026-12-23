@@ -210,3 +210,13 @@ export async function suppressedAmong(listId: string | null | undefined, emails:
   });
   return out;
 }
+
+/**
+ * How long a deletion of a person may still be running after its first step, its print: what a member of the community
+ * wrote that close to one is not written (lib/community-chat.ts, lib/community-dm.ts). The same figure as a waitlist
+ * sign-up's (lib/waitlist.ts ERASURE_SECONDS), longer than any function may run (800 s at most on Vercel).
+ */
+export const DELETION_RUN_SECONDS = 15 * 60;
+
+/** Whose deletion a message is written against: the store's list, its members' addresses and how long the request has run (lib/erasure-fence.ts). */
+export type MembersFence = { listId: string; emails: string[]; ranSeconds: number };

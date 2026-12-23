@@ -6,6 +6,7 @@ import { limited } from "@/lib/request-guard";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { CREATOR, readMembers, within } from "@/lib/community";
 import { communityViewer } from "@/lib/community-access";
+import { membersFence } from "@/lib/erasure-fence";
 import { MAX_CHAT_TEXT, clearRoom, lastSaid, room, say, unsay } from "@/lib/community-chat";
 import { wholeUnits } from "@/lib/community-chat-rules";
 import { grantRoom } from "@/lib/chat-grant";
@@ -81,6 +82,8 @@ export async function POST(request: NextRequest) {
 }
 
 async function act(request: NextRequest): Promise<Response> {
+  // When this request began: a member's message is not written for someone deleted since (lib/community-chat.ts, #4670).
+  const startedAt = Date.now();
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });
   // Read only as far as 8_000 bytes, whether or not a length was declared (docs/security-audit-2026-10-18.md, MM-SA-10).
   const body = (await limited(request, 8_000).then((r) => r.json()).catch(() => null)) as Record<string, unknown> | null;
@@ -120,7 +123,12 @@ async function act(request: NextRequest): Promise<Response> {
       return Response.json({ ok: false, error: "hourly" }, { status: 429 });
     }
     const name = wholeUnits(owner ? store.name : viewer.member?.n || "A member");
-    const said = await say(id, config.chat, key, owner, text(body.text, MAX_CHAT_TEXT), name);
+    // A member's message is written only while they were not just deleted from the store (CHAT_SAY_UNLESS_ERASED); the
+    // creator has no print. A store with no list to ask throws here, before anything is written (lib/erasure-fence.ts).
+    const fence = await membersFence(store, [owner ? "" : viewer.email], startedAt);
+    const said = await say(id, config.chat, key, owner, text(body.text, MAX_CHAT_TEXT), name, fence);
+    // Deleted while this request ran: what anyone not in the community is told, and nothing was written.
+    if (!said.ok && said.reason === "erased") return Response.json({ ok: false, error: "out" }, { status: 403 });
     if (!said.ok) {
       return Response.json({ ok: false, error: said.reason, wait: said.wait }, { status: said.reason === "slow" ? 429 : said.reason === "unknown" ? 503 : 400 });
     }

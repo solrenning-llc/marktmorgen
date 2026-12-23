@@ -502,6 +502,20 @@ export class MemoryRedis {
           }
           return this.run(["SET", keys[2], argv[1]]);
         }
+        // lib/community-chat.ts CHAT_SAY_UNLESS_ERASED: a member's room message, written only while their print is not that
+        // recent on Redis's clock (this stand-in's); {-1} too recent, {-2} a print not in whole seconds, nothing written.
+        if (key.startsWith("-- marktmorgen:chat-say-unless-erased:v1\n") && args[0] === "2" && args.length === 8) {
+          const [, room, prints, print, seconds, score, message, keep] = args;
+          this.scriptCalls += 1;
+          const at = this.run(["HGET", prints, print]);
+          if (at !== null && at !== undefined) {
+            if (!/^\d+$/.test(String(at))) return [-2];
+            this.scriptCalls += 1;
+            if (Number(at) >= Math.floor(this.now() / 1000) - Number(seconds)) return [-1];
+          }
+          this.scriptCalls += 2;
+          return [this.run(["ZADD", room, score, message]), this.run(["ZREMRANGEBYRANK", room, 0, -(Number(keep) + 1)])];
+        }
         // lib/stats-notes.ts ADD_NOTE_IF_LIVE: a chart note and its list's expiry, only while the store is live and not
         // being erased (Codex L-20261119-1516, #5010 row 128); each inner call counted as Upstash bills it.
         if (key.startsWith("-- marktmorgen:stats-note-add-live:v1\n") && args[0] === "3" && args.length === 10) {
@@ -580,6 +594,30 @@ export class MemoryRedis {
           }
           call(["SET", target, value]);
           return 1;
+        }
+        // lib/community-dm.ts DM_SEND_UNLESS_ERASED: a private message's five writes, made only while neither member's print
+        // is that recent on Redis's clock (this stand-in's); {-1, n} the nth too recent, {-2} a print not in whole seconds, nothing written.
+        if (key.startsWith("-- marktmorgen:dm-send-unless-erased:v1\n") && args[0] === "5" && args.length >= 13) {
+          const [, chat, fromInbox, toList, read, prints, seconds, message, keep, at, pair, mode, from, ...marks] = args;
+          let now: number | null = null;
+          for (const [i, mark] of marks.entries()) {
+            const erased = this.run(["HGET", prints, mark]);
+            this.scriptCalls += 1;
+            if (erased === null || erased === undefined) continue;
+            if (!/^\d+$/.test(String(erased))) return [-2];
+            if (now === null) {
+              now = Math.floor(this.now() / 1000);
+              this.scriptCalls += 1;
+            }
+            if (Number(erased) >= now - Number(seconds)) return [-1, i + 1];
+          }
+          this.scriptCalls += 5;
+          this.run(["RPUSH", chat, message]);
+          this.run(["LTRIM", chat, -Number(keep), -1]);
+          this.run(["ZADD", fromInbox, at, pair]);
+          this.run(mode === "ask" ? ["ZADD", toList, "NX", at, pair] : ["ZADD", toList, at, pair]);
+          this.run(["HSET", read, from, at]);
+          return [1];
         }
         // lib/closed-store-data.ts CLOSING_UNHELD: what the walk deletes of what an id a live store may hold names,
         // only while no live store holds it, read in the same step.

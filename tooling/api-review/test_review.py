@@ -7447,7 +7447,8 @@ check("the record of a complete review that ended on its own holds the PR, head,
         "request_sha256": sha_of("the request"), "program_sha256": PROGRAM_SHA, "answer_sha256": sha_of(FULL_DONE),
         "no_answer": None, "gens": ["gen-1", "gen-2"], "attempts": 2, "cost_known": True, "past_cap": False, "past_cap_sure": False,
         "over_bound": [], "cost_overran": [], "budget": 20.0, "max_turns": 45, "ended": "natural", "why": None, "notice": None, "nudges": 0, "asked": [], "said": [],
-        "cuts": 0, "conference": False, "form": "ok", "verdict": "READY", "not_counted": []}, True, fractions.Fraction(2, 1000)))
+        "answer": FULL_DONE, "cuts": 0, "conference": False, "form": "ok", "verdict": "READY", "numbers": {"ACHADOS": 0, "PREEXISTENTES": 0},
+        "not_counted": [], "tests": None}, True, fractions.Fraction(2, 1000)))
 HALF_R = "1. Veredito: CHANGES\n2. A1: a defect.\nVEREDITO: CHANGES"
 records = {
     "cut by the turn cap, out of form": (loop([said(calls=[READ_A]), said("answer with no form")], max_turns=2), {}),
@@ -7483,6 +7484,19 @@ check("the record says why a run does not count, read from the run alone: cut by
        "with no items": ("natural", "items", "CHANGES", ["fora do formato (items)"]),
        "a conference in form": ("natural", "ok", "READY", []),
        "a conference incoherent": ("natural", "incoherent", "READY", ["fora do formato (incoherent)"])})
+CONF_OPEN_R = CONF_DONE_R.replace("VEREDITO: READY", "VEREDITO: CHANGES")
+for closing in ("ABERTOS: 1", "INDEFINIDOS: 2", "NOVOS: 3", "FORA: 4"):
+    CONF_OPEN_R = CONF_OPEN_R.replace(closing[:-1] + "0", closing)
+check("the record holds the answer as the reviewer wrote it, or None when there is none, and the numbers it closes"
+      " with, by their names, also when it is out of form for something else",
+      [(r["answer"], r["numbers"]) for r in (record_of(loop([said(CONF_OPEN_R)], conference=True, first_line=CONF_FIRST_R), conference=True),
+       got_records["a conference incoherent"], got_records["stopped before any call"], got_records["CONFERIR"],
+       record_of(loop([said("no form")] * 3, conference=True, first_line=CONF_FIRST_R), conference=True), got_records["cut by the turn cap, out of form"],
+       record_of(loop([said("\nRevisão.\n" + IR + "VEREDITO: CHANGES\nACHADOS: 12\nPREEXISTENTES: 3\n")])))],
+      [(CONF_OPEN_R, {"ABERTOS": 1, "INDEFINIDOS": 2, "NOVOS": 3, "FORA": 4}),
+       (CONF_DONE_R.replace("NOVOS: 0", "NOVOS: 1"), {"ABERTOS": 0, "INDEFINIDOS": 0, "NOVOS": 1, "FORA": 0}), (None, None),
+       ("Revisão.\n" + IR + "VEREDITO: CONFERIR\nACHADOS: 0\nPREEXISTENTES: 1", {"ACHADOS": 0, "PREEXISTENTES": 1}), ("no form", None),
+       ("answer with no form", None), ("\nRevisão.\n" + IR + "VEREDITO: CHANGES\nACHADOS: 12\nPREEXISTENTES: 3\n", {"ACHADOS": 12, "PREEXISTENTES": 3})])
 stopped_after = got_records["stopped after a reply asked for again"]
 none_sent = got_records["stopped before any call"]
 check("a run stopped after a reply asked for again has that text as its answer, with its SHA-256, and each reply asked"
@@ -7731,7 +7745,7 @@ def long_cut_comments():
     """The comments of the record of long_cut, or [] when anything refuses, so a check fails instead of stopping the suite."""
     try: return review.record_comments(review.run_record(review.error_result(long_cut[6], LONG_ERR), long_cut[4], long_cut[5][1],
                                                          5697, H40, B40, "m", False), "Cortada sem chamada.", "GPT-6.1 Terra (OpenAI)",
-                                       "Claude 2", "docs/outside-review-api-full-request-tests.md")
+                                       "Claude 2", "docs/outside-review-api-full-request.md")
     except Exception: return []
 long_comments = long_cut_comments()
 check("a reply cut for length is said before the error's text, so a long error, which a cell cuts, never leaves it out of"
@@ -8016,7 +8030,7 @@ check("run_turns refuses, before any call, a request that is not a plain text an
           ("r", Elsewhere(), []), ("r", [], Elsewhere()), ("r", Pretending(list), []), ("r", [], Pretending(list)))],
       [("first is the request, a text", 0)] * 3 + [("messages and attempts are lists", 0)] * 6)
 # 10. The comments of a run (RA (c), DC (g)): the reviewer's text under the publisher's line, the record, the annexes.
-WHO, BY, DOC = "GPT-6.1 Terra (OpenAI)", 'Claude 2, sessão "revisores", autora deste PR', "docs/outside-review-api-full-request-tests.md"
+WHO, BY, DOC = "GPT-6.1 Terra (OpenAI)", 'Claude 2, sessão "revisores", autora deste PR', "docs/outside-review-api-full-request.md"
 FULL_ANSWER = rec_full and FULL_DONE
 full_comments = review.record_comments(rec_full, FULL_DONE, WHO, BY, DOC)
 check("a complete review that counts is published in two comments: its text, whole, under one line with the verdict,"
@@ -8066,7 +8080,7 @@ check("the record of a run counts in how it ended the replies with tool calls cu
        "cortada: 2 respostas com chamada de ferramenta terminaram por tamanho" in cut_comments[1]),
       (2, 0, True, True, True))
 conf_rec = got_records["a conference in form"]
-conf_comments = review.record_comments(conf_rec, CONF_DONE_R, "Gemini 4 Neon (Google)", BY, "docs/outside-review-api-conference-request-tests.md", reviewed=F40)
+conf_comments = review.record_comments(conf_rec, CONF_DONE_R, "Gemini 4 Neon (Google)", BY, "docs/outside-review-api-conference-request.md", reviewed=F40)
 check("a conference is published as a conference, with its own first line, and its record names the head reviewed;"
       " a conference with no head reviewed, or a review with one, is refused",
       (conf_comments[0].split("\n")[0], f"| Head revisado | `{F40}` |" in conf_comments[1],
@@ -8177,7 +8191,8 @@ check("the answer must be a text and the one the record holds, who and by are on
       + [refused_any(lambda: review.record_comments(rec_full, FULL_DONE, WHO, BY, d)) for d in (review.FULL_REQUEST, review.FULL_REQUEST_READ)],
       ["the answer is the one the record holds", "the answer is a text", "who is one line of plain text", "who is one line of plain text",
        "by is one line of plain text", "by is one line of plain text"] + ["request_doc is the request text of this kind of run"] * 5
-      + ["the record says whether it is a conference", None, None])
+      + ["the record says whether it is a conference", "a run made from a request text with tests, and only one, has the"
+         " record of its tests", None])
 dear_record = next(c for c in review.record_comments(rec_dear, dear_run[0]["answer"], WHO, BY, DOC) if c.startswith("Registro"))
 def annex_values(comments):
     """The values of the annex comments, their code blocks joined in order and read one JSON text a line."""
@@ -8244,7 +8259,7 @@ check("a blank answer, which the record reads as no answer, is published only wi
        refused_any(lambda: review.record_comments(rec_blank, "a text", WHO, BY, DOC)),
        len(comments_or_none(rec_blank, "", WHO, BY, DOC))),
       (1, True, True, "the answer is the one the record holds", 1))
-CONF_DOC = "docs/outside-review-api-conference-request-tests.md"
+CONF_DOC = "docs/outside-review-api-conference-request.md"
 conf_other_text = {"another PR": CONF_DONE, "a blank first line": "\n" + CONF_DONE_R.split("\n", 1)[1]}
 check("a conference whose first line names another PR, or is blank, is published with NÃO CONTA and the reason in the"
       " first line, never with a verdict (#5731 LEVE of Gemini 4 Neon)",
@@ -8264,6 +8279,94 @@ check("a head reviewed that is not a full commit ID is refused, and so is a run 
       (refused_any(lambda: review.record_comments(conf_rec, CONF_DONE_R, WHO, BY, CONF_DOC, reviewed="abc")),
        refused_any(lambda: review.record_comments(dict(rec_full, not_counted=["r" * 300] * 400), FULL_DONE, WHO, BY, DOC))),
       ("a commit is its full ID, not 'abc'", f"a comment of this run passes {review.GITHUB_COMMENT} characters"))
+# The tests a run ran (RA (e)), as TestRuns records them: in the record, in its table and, whole, in the annexes.
+import collections
+def test_of(n, tree="head", path="tests/a.test.ts", files=(), output="1 check, all passing.\n", steps=((0, None), (0, None)), args=()):
+    """A record as TestRuns makes it, of the run n, whose file put is (path, how, replaced, content)."""
+    put = [{"path": p, "how": how, "replaced": replaced, "size": len(text.encode()), "sha256": sha_of(text),
+            **({"content": text} if how == "written" else {})} for p, how, replaced, text in files]
+    return {"tree": tree, "commit": H40, "path": path, "args": list(args), "files": put, "seconds": n,
+            "steps": [{"step": f"step {k}", "code": c, "limit": l} for k, (c, l) in enumerate(steps)],
+            "output_sha256": sha_of(output), "output": output}
+TESTS_DOC, CONF_TESTS_DOC = review.FULL_REQUEST, review.CONFERENCE_REQUEST
+def with_tests(tests): return dict(rec_full, tests=tests)
+def tests_comments(tests):
+    """The comments of a complete review that ran tests, from its record's on, three at the least, or what it raised."""
+    try: made = review.record_comments(with_tests(tests), FULL_DONE, WHO, BY, TESTS_DOC)[1:]
+    except Exception as e: made = [str(e)]
+    return made + [""] * (3 - len(made))
+PROBE = "// a probe\nconst fence = `````;\n"
+TWO = [test_of(1), test_of(2, "base", "tests/p.test.ts", output="boom\n", steps=((0, None), (137, "memory")), args=["x"], files=[
+    ("tests/a.test.ts", "copied", True, "new"), ("lib/b.ts", "copied", False, "b"), ("tests/p.test.ts", "written", False, PROBE),
+    ("lib/a.ts", "written", True, "mine")])]
+two = tests_comments(TWO)
+SHA = {k: sha_of(v) for k, v in (("ok", TWO[0]["output"]), ("boom", "boom\n"), ("probe", PROBE), ("mine", "mine"))}
+check("the record of a run that ran tests says how many, and that the program that reviews runs them, and its table has a"
+      " row for each: the copy, the file, the copy's files replaced, the new ones written and those copied from the other"
+      " copy, or nenhum, the SHA-256 of each written, each step's code and limit, and the SHA-256 of the output (RA (e))",
+      ([line for line in two[0].split("\n") if "testes" in line.lower()], two[1].split("\n")[4:6], [c[:5] for c in two]),
+      ([f"| SHA-256 do programa, que também roda os testes | `{PROGRAM_SHA}` |",
+        "| Testes rodados | 2, na tabela logo abaixo, que é parte deste registro |"],
+       [f"| 1 | head/ | `tests/a.test.ts` | nenhum | nenhum | nenhum | 0, 0 | `{SHA['ok']}` |",
+        f"| 2 | base/ | `tests/p.test.ts` | `tests/a.test.ts`<br>`lib/a.ts` (SHA-256 `{SHA['mine']}`) | `tests/p.test.ts`"
+        f" (SHA-256 `{SHA['probe']}`) | `tests/a.test.ts`<br>`lib/b.ts` | 0, 137 (limite: `memory`) | `{SHA['boom']}` |"], ["Regis", "Teste", "Anexo"]))
+def annexed(comments):
+    """{(run, what): [text of each part, in order]} of the annexes of tests in comments, each text out of its code block."""
+    out = collections.defaultdict(list)
+    for c in comments:
+        if not c.startswith("Anexo dos testes"): continue
+        for run, what, fence, text in re.findall(r"\*\*Execução (\d+), ([^*]*)\*\*[^\n]*:\n\n(`{4,})text\n(.*?)\n\3(?=\n)", c, flags=re.S):
+            out[int(run), what].append(text)
+    return out
+whole = annexed(two)
+check("the annexes of the tests have, for each run in order, its record with its args and with no content left in it,"
+      " then each file the reviewer wrote and the output it was given, whole and with no word changed, even with a run of"
+      " backticks in it, each with its SHA-256",
+      ([*whole], json.loads("".join(whole[2, "registro"]) or "0"), whole[2, "arquivo escrito pelo revisor, 1 de 2"],
+       whole[2, "arquivo escrito pelo revisor, 2 de 2"], whole[2, "saída que o revisor recebeu"], [two[2].count(s) for s in SHA.values()]),
+      ([(1, "registro"), (1, "saída que o revisor recebeu"), (2, "registro"), (2, "arquivo escrito pelo revisor, 1 de 2"),
+        (2, "arquivo escrito pelo revisor, 2 de 2"), (2, "saída que o revisor recebeu")],
+       {**{k: v for k, v in TWO[1].items() if k != "output"}, "files": [{k: v for k, v in f.items() if k != "content"} for f in TWO[1]["files"]]},
+       [PROBE], ["mine"], ["boom\n"], [2, 2, 2, 2]))
+LONG_NAME, ODD = "d/" * 150 + "x.ts", "a`|b.ts"
+many = [test_of(n, output=f"{n}\n" + "é" * 70_000 if n == 3 else "`" * 50_000 if n == 4 else f"{n}\n" + "z" * 9_000,
+                files=[(f"{LONG_NAME}{k}", "copied", False, "c") for k in range(20)] if n == 5 else
+                      [(ODD, "written", True, "o")] if n == 6 else [("k" * 80 + str(k), "written", False, "w") for k in range(20)])
+        for n in range(1, 41)]
+many_out = tests_comments(many)
+tables = [c for c in many_out if c.startswith("Testes desta execução")]
+rows = [line for c in tables for line in c.split("\n") if re.match(r"\| \d+ \|", line)]
+many_whole = annexed(many_out)
+check("many tests, with long outputs, go in as many comments as they need, each one GitHub takes, never cut: every row is"
+      " in a table with its head, in order, and every text, joined from its parts, is the text; a list too long for its"
+      " cell, or with a name a cell would change, is counted there and whole in the run's record",
+      (max(map(len, many_out)) <= review.GITHUB_COMMENT, len(tables) > 1, [c.split("\n")[0] for c in tables] ==
+       [f"Testes desta execução, parte do registro acima (regra RA (e)), {k} de {len(tables)}." for k in range(1, len(tables) + 1)],
+       re.findall(r"\*\*Execução 3, saída que o revisor recebeu\*\*([^(]*) \(", "".join(many_out)), [review.TESTS_HEAD in c for c in tables] == [True] * len(tables),
+       [int(r.split(" ")[1]) for r in rows], [n for n, t in enumerate(many, 1) if "".join(many_whole[n, "saída que o revisor recebeu"]) != t["output"]],
+       [int(n) for n in re.findall(r"\((\d+) de \d+\)", "".join(c.split("\n")[0] for c in many_out if c.startswith("Anexo dos")))]
+       == list(range(1, 1 + sum(c.startswith("Anexo dos") for c in many_out))),
+       [rows[k].split(" | ")[c] for k, c in ((4, 5), (5, 3)) if len(rows) > k], [f["path"] for f in json.loads("".join(many_whole[6, "registro"]) or "{}").get("files", [])],
+       [f["path"] for f in json.loads("".join(many_whole[5, "registro"]) or "{}").get("files", [])] == [LONG_NAME + str(k) for k in range(20)]),
+      (True, True, True, [f", parte {k} de 5" for k in range(1, 6)], True, list(range(1, 41)), [], True, ["20, inteiros no anexo abaixo", "1, inteiros no anexo abaixo"], [ODD], True))
+check("a run that could run tests and ran none says so, one that only reads the code says that, and a request text with"
+      " tests goes with a record of tests, and only with one, in a conference too",
+      ([line for c in (tests_comments([]), review.record_comments(rec_full, FULL_DONE, WHO, BY, DOC)[1:]) for line in "\n".join(c).split("\n")
+        if line.startswith(("| Testes rodados", "| SHA-256 do programa"))], tests_comments([])[1:],
+       [refused_any(lambda: review.record_comments(rec, text, WHO, BY, d, reviewed=r)) for rec, text, d, r in (
+           (with_tests([]), FULL_DONE, DOC, None), (rec_full, FULL_DONE, TESTS_DOC, None), (conf_rec, CONF_DONE_R, CONF_TESTS_DOC, F40),
+           (dict(conf_rec, tests=TWO), CONF_DONE_R, CONF_TESTS_DOC, F40))]),
+      ([f"| SHA-256 do programa, que também roda os testes | `{PROGRAM_SHA}` |", "| Testes rodados | nenhum |",
+        f"| SHA-256 do programa | `{PROGRAM_SHA}` |", "| Testes rodados | nenhum: a execução só lê o código |"], ["", ""],
+       ["a run made from a request text with tests, and only one, has the record of its tests"] * 3 + [None]))
+def recorded_tests(tests):
+    """What run_record keeps of tests, or what it raised."""
+    run, attempts = rec_run[5]
+    return got_or_raised(lambda: review.run_record({**rec_run[0], "run": run}, rec_run[4], attempts, 5697, H40, B40, "m", False, tests)["tests"])
+rec_run = loop([said(FULL_DONE)])
+check("the record keeps the tests it is given, in a list of its own, and refuses what is not a list of them",
+      (recorded_tests(TWO), recorded_tests(TWO) is TWO, recorded_tests([]), recorded_tests(None), recorded_tests(tuple(TWO))),
+      (TWO, False, [], None, "raised RequestError: tests is the list of the tests the run ran, or None"))
 # 11. review_full and its command line (main): one complete review by API from the commits to its record and comments
 # and to their JSON on stdout, against a local listing server and a local API server, publishing nothing.
 CLI_REPO = new_repo("clirepo")

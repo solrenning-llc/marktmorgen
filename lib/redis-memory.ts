@@ -357,8 +357,9 @@ export class MemoryRedis {
       : name === "DEL" || name === "MGET" ? 2
       : ["HDEL", "SADD", "SREM", "ZREM", "LPUSH", "RPUSH", "HMGET", "ZMSCORE"].includes(name) ? 3 : 0;
     // INCR and DECR take exactly a key, INCRBY and DECRBY a key and an amount (review of #5900, held to Redis 7).
-    // HINCRBY takes exactly a key, a field and an amount (issue #5903, held to Redis 7).
-    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : name === "HINCRBY" ? 4 : 0;
+    // HINCRBY takes exactly a key, a field and an amount (issue #5903, held to Redis 7), and HSETNX a key, a field and a
+    // value (issue #5918, item 6: without one, it kept the field undefined).
+    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : name === "HINCRBY" || name === "HSETNX" ? 4 : 0;
     if (command.length < minimum || (name === "HSET" && command.length % 2 !== 0) || (exact > 0 && command.length !== exact)) {
       throw new Error(`ERR wrong number of arguments for '${name.toLowerCase()}' command`);
     }
@@ -4539,9 +4540,11 @@ export class MemoryRedis {
         });
       }
       case "GETDEL": {
-        // Read once and gone: what a consent's state is taken with.
+        // Read once and gone: what a consent's state is taken with. A key of another kind is refused and kept, as Redis does
+        // (issue #5918, item 1; before, it answered null).
         const held = asText(this.data.get(key));
-        if (typeof held !== "string") return null;
+        if (held === undefined) return null;
+        if (typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
         this.data.delete(key);
         this.until.delete(key);
         return held;
@@ -4653,8 +4656,11 @@ export class MemoryRedis {
         return gone;
       }
       case "STRLEN": {
+        // A key of another kind is refused, as Redis does (issue #5918, item 1; before, it answered 0).
         const held = asText(this.data.get(key));
-        return typeof held === "string" ? Buffer.byteLength(held, "utf8") : 0;
+        if (held === undefined) return 0;
+        if (typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+        return Buffer.byteLength(held, "utf8");
       }
       case "ZSCAN": {
         // ZSCAN key cursor [COUNT n]: everything at once, member and score, the cursor back at "0", as HSCAN does.
@@ -5181,10 +5187,17 @@ export class MemoryRedis {
         }
         before = new Map(members.map((m) => [m, member(m)]));
       }
+      // Called from a script, Redis checks the command table's arity first and words that refusal its own way; what the
+      // command refuses past it (HSET's orphan value, for one) keeps the command's own words (review of #5943, A2).
+      const arity = ORDER_WRITE_ARITY[name];
+      if (arity > 0 ? 2 + rest.length !== arity : 2 + rest.length < -arity) {
+        replies.push("\u0000order-write-error:ERR Wrong number of args calling Redis command from script");
+        continue;
+      }
       let reply: unknown;
       try {
-        if ((name === "HSET" || name === "HSETNX" || name === "HINCRBY") && t !== "hash" && t !== "none") throw new Error("WRONGTYPE");
-        if (name === "SADD" && t !== "set" && t !== "none") throw new Error("WRONGTYPE");
+        // The command itself refuses a key of another kind, after its arity and its values, as Redis does (issue #5918,
+        // item 6: a WRONGTYPE of the mirror's own came first, with a bare message).
         reply = this.run([name, key, ...rest]);
         if (name === "HSET") reply = (before as Map<string, number | null>).size === 0 ? 0 : [...(before as Map<string, number | null>).values()].filter((v) => v === null).length;
       } catch (error) {
@@ -5739,6 +5752,17 @@ export class MemoryRedis {
     return replies;
   };
 }
+
+/**
+ * The arity of each command ORDER_WRITE (lib/order-data.ts) may run, as Redis 7's command table writes it (COMMAND INFO,
+ * the name counted): exactly that many words when positive, at least that many when negative. A script's call that
+ * does not fit is refused before the command runs, in the script's own words (tests/redis-memory-order-write-refusals.test.ts
+ * holds each against a real Redis 7).
+ */
+const ORDER_WRITE_ARITY: Record<string, number> = {
+  DECR: 2, DECRBY: 3, DEL: -2, EXPIRE: -3, EXPIREAT: -3, HDEL: -3, HINCRBY: 4, HSET: -4, HSETNX: 4, INCR: 2, INCRBY: 3,
+  LPUSH: -3, PEXPIRE: -3, PEXPIREAT: -3, RPUSH: -3, SADD: -3, SET: -3, SREM: -3, ZADD: -4, ZINCRBY: 4, ZREM: -3,
+};
 
 /** A ZREMRANGEBYSCORE bound read as Redis reads it: "-inf", "+inf" or "inf", or a float, each optionally after "(". */
 function scoreBound(raw: unknown): { value: number; open: boolean } {

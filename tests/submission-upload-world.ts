@@ -76,13 +76,16 @@ export const courseAccess = async () => {
 };
 export const emailKey = (email: string) => (email.startsWith("ana") ? "a" : "b").repeat(32);
 // lib/upload-budget.ts
+export const uploadBudgetCouldOpen = async () => (state.events.push("budget:read"), state.budget);
 export const reserveStoreUpload = async () => (state.events.push("budget"), state.budget);
 export const reserveUploadControl = async () => (state.events.push("control"), state.control);
 // lib/vault-storage.ts and lib/vault.ts
 let opened = 0;
 /** The vault's name for the record of an open upload (lib/vault.ts), which the erasure deletes with its door. */
 export const vaultUploadRecordKey = (pathname: string): string => `nl:vault:up:${pathname}`;
-export const openReservedVault = async (input: { folder: string; ownerId: string; name: string; fence?: unknown }) => {
+// As lib/vault-storage.ts: the admission (the budget taken) runs after storage, before the session (issue #5004).
+export const openReservedVault = async (input: { folder: string; ownerId: string; name: string; fence?: unknown }, _limit?: number, _measure?: unknown, admit?: () => Promise<boolean>) => {
+  if (admit && !(await admit())) return { ok: false as const, reason: "budget" as const };
   state.events.push("vault:open");
   state.vaultFence = input.fence;
   opened += 1;

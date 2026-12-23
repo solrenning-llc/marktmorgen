@@ -205,6 +205,21 @@ export function vaultRefusedPassMicroUsd(): number {
     + ceilDiv(BigInt(UPLOAD_BUDGET_COMMANDS_PER_OPEN + UPLOAD_OPEN_FENCE_EXTRA_COMMANDS) * BigInt(UPSTASH_MICRO_USD_PER_MILLION_COMMANDS), million));
 }
 
+/** A student's hand-in refused for storage (lib/submission-store.ts openSubmissionDoor: storage_limit, storage_pending
+ * or storage_busy), which since #5004 spends none of the store's monthly upload budget, so its pass is priced on the
+ * buyer action it took (tests/plan-cost-registry.ts, SUBMISSION_REFUSED_PASS): the same measurement and ledger as a
+ * refused vault pass (vaultRefusedPassMicroUsd: the vault listing's Class A pages and Class B requests, the Stream
+ * read, and UPLOAD_BUDGET_COMMANDS_PER_OPEN + UPLOAD_OPEN_FENCE_EXTRA_COMMANDS commands, the reviewed bound, taken as
+ * the dearer reading), except the host file store's listing: the store's Blob folder is listed at most once a UTC day
+ * (lib/blob-tally.ts, blobHeldToday), and the blob-list line already prices those listings at their monthly most. */
+export function submissionRefusedPassMicroUsd(): number {
+  const million = BigInt(1_000_000);
+  return Number(ceilDiv(BigInt(VAULT_LIST_PAGES) * BigInt(R2_CLASS_A_MICRO_USD_PER_MILLION), million)
+    + ceilDiv(BigInt(VAULT_MEASURE_REQUESTS) * BigInt(R2_CLASS_B_MICRO_USD_PER_MILLION), million)
+    + ceilDiv(BigInt(STREAM_HELD_REQUESTS) * BigInt(STREAM_API_ALLOWANCE_MICRO_USD_PER_MILLION), million)
+    + ceilDiv(BigInt(UPLOAD_BUDGET_COMMANDS_PER_OPEN + UPLOAD_OPEN_FENCE_EXTRA_COMMANDS) * BigInt(UPSTASH_MICRO_USD_PER_MILLION_COMMANDS), million));
+}
+
 export type AiRequestShape = { inputBytes: number; blocks: number; media: 'image' | 'document' | null; maxTokens: number };
 
 /** The most one request can cost, in whole micro-USD, rounded up at every

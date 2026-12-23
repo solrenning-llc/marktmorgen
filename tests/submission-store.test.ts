@@ -60,8 +60,11 @@ function world(overrides: Partial<DoorSteps> = {}) {
   const calls: string[] = [];
   let n = 0;
   const steps: DoorSteps = {
+    uploadBudgetCouldOpen: async () => (calls.push("budget:read"), true),
     reserveStoreUpload: async () => (calls.push("budget"), true),
-    openReservedVault: async (input) => {
+    // As lib/vault-storage.ts: storage first, then the admission (the budget taken), then the session (issue #5004).
+    openReservedVault: async (input, _limit, _measure, admit) => {
+      if (!(await admit())) return { ok: false, reason: "budget" };
       calls.push("vault:open");
       n += 1;
       const pathname = `vault/${input.folder}/${input.ownerId}/${String(n).padStart(16, "0")}-${input.name}`;
@@ -190,7 +193,7 @@ async function main(): Promise<void> {
     const counted = await commandsOf(async () => [await liveCount(FOLDER, COURSE, LESSON, ANA, NOW), await openSubmissionDoor(ask(), steps)] as const);
     const opened = counted.value[1];
     is("it opens", opened.ok, true);
-    is("the allowance before the vault", calls, ["budget", "vault:open"]);
+    is("the allowance read, then taken once storage has room, then the vault", calls, ["budget:read", "budget", "vault:open"]);
     const path = opened.ok ? opened.upload.pathname : "";
     const parts = readVaultPath(path);
     is("in the store's own vault folder", parts?.folder, FOLDER);
@@ -213,11 +216,20 @@ async function main(): Promise<void> {
   {
     const refused = world({ reserveStoreUpload: async () => false });
     is("no allowance left", await openSubmissionDoor(ask(BOB), refused.steps), { ok: false, reason: "budget" });
-    is("the vault is never asked", refused.calls, []);
+    is("the vault is never asked: the allowance read, then refused at the admission (issue #5004)", refused.calls, ["budget:read"]);
     is("the place comes back", await liveCount(FOLDER, COURSE, LESSON, BOB, NOW), 0);
     const full = world({ openReservedVault: async () => { throw new Error("storage_limit"); } });
     is("the plan's storage is full", await openSubmissionDoor(ask(BOB), full.steps), { ok: false, reason: "room" });
     is("its place comes back too", await liveCount(FOLDER, COURSE, LESSON, BOB, NOW), 0);
+    // Issue #5004: a hand-in refused for storage spends none of the store's monthly upload allowance (as #4019 for
+    // the vault door): the allowance is only read before storage is measured, and taken inside the admission.
+    is("and spends no allowance: it was only read", full.calls, ["budget:read"]);
+    const pendingRoom = world({ openReservedVault: async () => { throw new Error("storage_busy"); } });
+    is("room busy: refused", await openSubmissionDoor(ask(BOB), pendingRoom.steps), { ok: false, reason: "pending" });
+    is("and spends no allowance either", pendingRoom.calls, ["budget:read"]);
+    const spent = world({ uploadBudgetCouldOpen: async () => false });
+    is("an allowance read as spent refuses before anything is taken", await openSubmissionDoor(ask(BOB), spent.steps), { ok: false, reason: "budget" });
+    is("nothing taken, the vault not asked", [spent.calls, await liveCount(FOLDER, COURSE, LESSON, BOB, NOW)], [[], 0]);
     const pending = world({ openReservedVault: async () => { throw new Error("storage_pending"); } });
     is("room held by uploads still open", await openSubmissionDoor(ask(BOB), pending.steps), { ok: false, reason: "pending" });
     const down = world({ openReservedVault: async () => ({ ok: false, reason: "unavailable" }) });
@@ -226,7 +238,7 @@ async function main(): Promise<void> {
   await takeData(SHOP, [{ slot: "p:filler-open", bytes: Math.max(0, contentRoomFor(SHOP, NOW) - roomUsed - 64), set: true }]);
   const noRoom = world();
   is("a full data room takes no place", await openSubmissionDoor(ask(BOB), noRoom.steps), { ok: false, reason: "full" });
-  is("and spends nothing", noRoom.calls, []);
+  is("and spends nothing: the allowance only read (issue #5004)", noRoom.calls, ["budget:read"]);
   await takeData(SHOP, [{ slot: "p:filler-open", bytes: 0, set: true }]);
   const unknown = world({ openReservedVault: async () => { throw new Error("storage_unknown"); } });
     is("storage that could not be measured is unknown, never room", await threw(() => openSubmissionDoor(ask(BOB), unknown.steps)), "Error: storage_unknown");
@@ -234,7 +246,7 @@ async function main(): Promise<void> {
     const lost = world();
     breakNext(OPEN_WRITE);
     is("a door that could not be written is unknown", await threw(() => openSubmissionDoor(ask(BOB), lost.steps)), "unknown");
-    is("its upload is given up before the browser hears of it", lost.calls, ["budget", "vault:open", "vault:abort"]);
+    is("its upload is given up before the browser hears of it", lost.calls, ["budget:read", "budget", "vault:open", "vault:abort"]);
     is("and its place comes back", await liveCount(FOLDER, COURSE, LESSON, BOB, NOW), 0);
   }
   {
@@ -244,7 +256,7 @@ async function main(): Promise<void> {
     is("three places held", await liveCount(FOLDER, COURSE, LESSON, ANA, NOW), MAX_WAITING_PER_BUYER);
     calls.length = 0;
     is("a fourth is refused", await openSubmissionDoor(ask(), steps), { ok: false, reason: "busy" });
-    is("before anything is spent", calls, []);
+    is("before anything is spent: the allowance only read (issue #5004)", calls, ["budget:read"]);
     is("and holds nothing", await liveCount(FOLDER, COURSE, LESSON, ANA, NOW), MAX_WAITING_PER_BUYER);
     const both = await Promise.all([openSubmissionDoor(ask(BOB), world().steps), openSubmissionDoor(ask(BOB), world().steps), openSubmissionDoor(ask(BOB), world().steps), openSubmissionDoor(ask(BOB), world().steps)]);
     is("four at once never pass three", both.filter((o) => o.ok).length <= MAX_WAITING_PER_BUYER, true);

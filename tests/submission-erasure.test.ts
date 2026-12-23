@@ -65,6 +65,7 @@ function world(overrides: Partial<DoorSteps> = {}) {
   const calls: string[] = [];
   let n = 0;
   const steps: DoorSteps = {
+    uploadBudgetCouldOpen: async () => true,
     reserveStoreUpload: async () => true,
     openReservedVault: async (input) => {
       n += 1;

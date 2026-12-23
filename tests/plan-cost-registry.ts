@@ -164,7 +164,7 @@ import { EMAIL_KEY_HOLDS_MS, SUMMARY_TRIES, SUMMARY_TRY_COMMANDS_MOST, SUMMARY_T
 import { MARK, cappedByteMonths, closingBytes, followedBytes, reserveBytes, reservePeakBytes } from "./store-data-registry";
 import {
   PROVIDER_CHARGES_BPS, R2_CLASS_A_MICRO_USD_PER_MILLION, R2_CLASS_B_MICRO_USD_PER_MILLION, UPSTASH_MICRO_USD_PER_GB_MONTH, UPSTASH_MICRO_USD_PER_GB_TRANSFER, UPSTASH_MICRO_USD_PER_MILLION_COMMANDS, VERCEL_CALL_MICRO_USD_PER_MILLION,
-  VERCEL_CPU_MICRO_USD_PER_HOUR, VERCEL_FUNCTION_GB, VERCEL_MEMORY_MICRO_USD_PER_GB_HOUR, vaultRefusedPassMicroUsd,
+  VERCEL_CPU_MICRO_USD_PER_HOUR, VERCEL_FUNCTION_GB, VERCEL_MEMORY_MICRO_USD_PER_GB_HOUR, submissionRefusedPassMicroUsd, vaultRefusedPassMicroUsd,
 } from "@/lib/spend-cost-table";
 import { CDN_PER_REQUEST, PAGES_PER_VISIT, laterPageCost, readBeaconCost, readCeilingMarksCost, visitCost } from "./traffic-cost";
 import { SHORT_LINK_COUNT_COMMANDS, SHORT_LINK_KNOWN_UNPAID_PER_HOUR, SHORT_LINK_MISSES_PER_ADDRESS, SHORT_LINK_MISS_WINDOW_MS, SHORT_LINK_OFF_AFTER_MS, SHORT_LINK_READ_COMMANDS, SHORT_LINK_REFUND_COMMANDS, SHORT_LINK_REST_COMMANDS, SHORT_LINK_REST_UNPAID_PER_HOUR, SHORT_LINK_RESTING_OWNER_MS, SHORT_LINK_PAID_BURST_COMMANDS, SHORT_LINK_PAID_FLIGHT_PER_STORE, SHORT_LINK_PAID_REFUSALS_PER_HOUR, SHORT_LINK_STORE_COUNT_COMMANDS, SHORT_LINK_STORE_READS_PER_HOUR, SHORT_LINK_STORE_REFUND_COMMANDS, SHORT_LINK_TIRED_MAX_MS, SHORT_LINK_TIRED_MS, SHORT_LINK_UNKNOWN_PAUSE_MS, SHORT_LINK_UNPAID_PER_HOUR, SHORT_LINK_UNPAID_READ_UNITS, SHORT_LINK_USED_UP_PAUSE_MS } from "@/lib/short-link-open-rules";
@@ -1509,6 +1509,16 @@ export function paypalReadingCost(commands: number, bytes: number): number {
  * the integrations line at PAYPAL_PRESS.
  */
 export const PAYPAL_PRESSES_UNTAKEN = 1;
+/**
+ * A student's hand-in refused for storage spends no monthly upload budget since #5004 (lib/submission-store.ts,
+ * openSubmissionDoor: the budget is taken in openReservedVault's admission, once storage has room), so its vault
+ * listing, its Stream read and its ledger commands are paid by the buyer action it took ("submission-open"): every
+ * unit of the buyer figure is priced as if it were one, on top of its own cost (lib/spend-cost-table.ts,
+ * submissionRefusedPassMicroUsd; tests/submission-refused-pass-cost.test.ts). Its measure also sends the daily total's
+ * store commands (BLOB_TALLY_OPEN_COMMANDS), priced per paid open only by the blob-list line, so the pass carries them;
+ * the Blob listing itself, at most once a UTC day a store, is the blob-list line's, already at its monthly most.
+ */
+export const SUBMISSION_REFUSED_PASS = micro(submissionRefusedPassMicroUsd()) + BLOB_TALLY_OPEN_COMMANDS * COMMAND;
 /**
  * A vault open refused for storage spends no monthly upload budget since #4019 (lib/vault-storage.ts, admit), so its
  * listings, the expired session it retired and its ledger commands are paid by the integration unit it took
@@ -3371,7 +3381,8 @@ export const COST_LINES: CostLine[] = [
   {
     id: "buyer-actions",
     feature: "What buyers do inside what they bought: community posts, comments, likes, votes, reports, messages, live-room messages, RSVPs, picture doors and phones signed up; lesson comments, hand-ins and their doors, lessons marked done, certificates (18 October 2026)",
-    monthlyUsd: (tier) => figureCost(STORE_ALLOWANCES[tier], "buyer"),
+    // Each buyer action may be a hand-in refused for storage, priced on top of its own cost (SUBMISSION_REFUSED_PASS, #5004).
+    monthlyUsd: (tier) => figureCost(STORE_ALLOWANCES[tier], "buyer") + STORE_ALLOWANCES[tier].buyer * SUBMISSION_REFUSED_PASS,
     sources: [
       { file: "lib/store-allowance-rules.ts", names: ["STORE_ALLOWANCES", "buyer"] },
       { file: "lib/buyer-actions.ts", names: ["takeBuyerAction", "restingAway"] },
@@ -3396,7 +3407,8 @@ export const COST_LINES: CostLine[] = [
       // A buyer's file for review (750 [CD1] unit 2): every step takes one public request first (takeBuyerRead), opening
       // and closing one buyer action each; this route's own commands are SUBMISSION_STEP_COMMANDS, inside the hundred.
       { file: "app/api/store/course/submission/route.ts", names: ["takeBuyerRead(store)", "takeBuyerAction(store)"] },
-      { file: "lib/submission-store.ts", names: ["SUBMISSION_STEP_COMMANDS"] },
+      { file: "lib/submission-store.ts", names: ["SUBMISSION_STEP_COMMANDS", "steps.uploadBudgetCouldOpen(ask.store, ask.file.bytes, \"r2\")", "() => steps.reserveStoreUpload(ask.store, ask.file.bytes, \"r2\")"] },
+      { file: "lib/spend-cost-table.ts", names: ["submissionRefusedPassMicroUsd"] },
       { file: "app/api/store/course/progress/route.ts", names: ["takeBuyerAction"] },
       { file: "app/api/store/course/certificate/route.ts", names: ["takeBuyerAction(store)"] },
       // The download takes one buyer read, then, before any note is read, the rest of what its most costs to read
@@ -3413,7 +3425,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/lesson-comments-rules.ts", names: ["COMMENTS_PER_DAY", "COMMENTS_PER_MINUTE"] },
       { file: "lib/community-text.ts", names: ["RATE_LIMITS", "EVENT_WRITES_PER_HOUR", "CHALLENGE_WRITES_PER_HOUR"] },
     ],
-    basis: "Every action of the window at the heaviest one's cost; the creator's own acts there are studio requests (line studio), a deletion follows an action already counted, and the per-person limits only spread them. The reads beside them (pictures, calendar files, lesson downloads, sign-in links, podcast episodes) are public requests on the buyers' side (line public-requests), a picture as PICTURE_REQUEST_UNITS of them.",
+    basis: "Every action of the window at the heaviest one's cost; the creator's own acts there are studio requests (line studio), a deletion follows an action already counted, and the per-person limits only spread them. The reads beside them (pictures, calendar files, lesson downloads, sign-in links, podcast episodes) are public requests on the buyers' side (line public-requests), a picture as PICTURE_REQUEST_UNITS of them. Since #5004 a student's hand-in refused for storage spends no upload budget, so every action is also priced as such a pass (SUBMISSION_REFUSED_PASS): its vault listing, Stream read and ledger commands at the reviewed bound.",
   },
   {
     id: "webhooks",
@@ -3880,6 +3892,8 @@ export function nonPayingWorst(): number {
     + (Object.keys(allowances) as AllowanceKind[]).reduce((sum, kind) => sum + figureCost(allowances, kind), 0)
     // Each integration unit may be a vault open refused for storage, priced on top of its call (VAULT_REFUSED_PASS).
     + allowances.integration * VAULT_REFUSED_PASS
+    // Each buyer action may be a hand-in refused for storage, priced on top of its own cost (SUBMISSION_REFUSED_PASS, #5004).
+    + allowances.buyer * SUBMISSION_REFUSED_PASS
     // Each API request may be one of the three API writes that send more than their unit (line api-hook-access-writes).
     + allowances.api * API_HOOK_ACCESS_EXTRA_COMMANDS * COMMAND
     + campaignLandingFenceCost(allowances)

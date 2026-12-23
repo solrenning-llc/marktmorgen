@@ -36,7 +36,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { type DataStore, dataKey, giveData, needData, noteData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { UPLOAD_SECONDS, readVaultPath } from "@/lib/vault-rules";
-import { reserveStoreUpload, reserveUploadControl, type UploadStore } from "@/lib/upload-budget";
+import { reserveStoreUpload, reserveUploadControl, type UploadStore, uploadBudgetCouldOpen } from "@/lib/upload-budget";
 import { abortReservedVault, closeReservedVault, openReservedVault } from "@/lib/vault-storage";
 import { giveStorageBack } from "@/lib/storage-reservations";
 import type { StoreLiveFence } from "@/lib/live-fence";
@@ -499,6 +499,8 @@ async function readDoorById(folder: string, id: string, pathname?: string): Prom
 
 /** The provider and budget steps, given so the tests can stand in for them. */
 export type DoorSteps = {
+  /** The month's upload allowance read, with no write (lib/upload-budget.ts): a spent one refuses before anything is taken. */
+  uploadBudgetCouldOpen: (store: UploadStore, bytes: number, backend: "r2") => Promise<boolean>;
   reserveStoreUpload: (store: UploadStore, bytes: number, backend: "r2") => Promise<boolean>;
   openReservedVault: typeof openReservedVault;
   reserveUploadControl: (store: UploadStore) => Promise<boolean>;
@@ -507,7 +509,7 @@ export type DoorSteps = {
   abortReservedVault: typeof abortReservedVault;
   deleteVault: typeof deleteVault;
 };
-export const VAULT_STEPS: DoorSteps = { reserveStoreUpload, openReservedVault, reserveUploadControl, signPieces, closeReservedVault, abortReservedVault, deleteVault };
+export const VAULT_STEPS: DoorSteps = { uploadBudgetCouldOpen, reserveStoreUpload, openReservedVault, reserveUploadControl, signPieces, closeReservedVault, abortReservedVault, deleteVault };
 
 /** Who is opening, and on what: all of it already decided by the route (maySubmit, checkSubmissionFile). */
 export type DoorAsk = {
@@ -533,20 +535,28 @@ export type DoorOpened =
   | { ok: false; reason: "busy" | "full" | "budget" | "room" | "pending" | "off" | "invalid" | "unavailable" };
 
 /**
- * Opens the upload: the place's and the entry's bytes taken in the store's
- * data room, a place among the buyer's three on the lesson and one of their
- * entries in the store, the month's upload allowance, then the plan's
- * storage reserved and the provider's session opened (openReservedVault,
- * which measures under the reservation's lock). Each step refused gives back
- * the ones before it that can be given back; the allowance is spent once
- * asked, as every upload's is (lib/upload-budget-policy.ts, reservation
- * "before-provider-authorization-no-refund").
+ * Opens the upload: the month's upload allowance read (no write), the
+ * place's and the entry's bytes taken in the store's data room, a place among
+ * the buyer's three on the lesson and one of their entries in the store, then
+ * the plan's storage reserved (openReservedVault, which measures under the
+ * reservation's lock), the allowance taken, and the provider's session
+ * opened. Each step refused gives back the ones before it that can be given
+ * back. The allowance is never given back once taken
+ * (lib/upload-budget-policy.ts, "before-provider-authorization-no-refund"),
+ * so it is taken only once storage has room for the file, inside
+ * openReservedVault's admission: a hand-in refused for storage spends none
+ * of it (issue #5004, as #4019 did for the vault door). What such a pass
+ * costs is priced on the buyer action it took (tests/plan-cost-registry.ts,
+ * SUBMISSION_REFUSED_PASS).
  */
 export async function openSubmissionDoor(ask: DoorAsk, steps: DoorSteps = VAULT_STEPS): Promise<DoorOpened> {
   const place: Place = { folder: ask.folder, courseId: ask.courseId, lessonId: ask.lessonId, who: ask.who, id: randomBytes(16).toString("hex") };
   const until = ask.nowSeconds + UPLOAD_SECONDS;
   const slot = buyerSlotFor(place.folder, place.courseId, place.lessonId, place.who);
   if (!slot) throw new UnknownReplyError("the store's data room (no key to name a buyer's slot)");
+  // A spent allowance is read first, with no write, so it refuses before any place, room or storage is touched; it is
+  // taken only inside openReservedVault's admission, once storage has room (issue #5004).
+  if (!(await steps.uploadBudgetCouldOpen(ask.store, ask.file.bytes, "r2"))) return { ok: false, reason: "budget" };
   // A person deleted from the store opens nothing (Codex L-20261120-2049, MEDIUM): their erasure writes their print on
   // the store's list of the deleted before it reads what is theirs (lib/person-erasure.ts), so an open that starts after
   // the print is refused here, and one that read "not deleted" before the print is caught by the second ask below, once
@@ -594,18 +604,15 @@ export async function openSubmissionDoor(ask: DoorAsk, steps: DoorSteps = VAULT_
   }
   let opened: Awaited<ReturnType<typeof openReservedVault>> | null = null;
   try {
-    if (!(await steps.reserveStoreUpload(ask.store, ask.file.bytes, "r2"))) {
-      await givePlace(place);
-      await giveBack();
-      return { ok: false, reason: "budget" };
-    }
     try {
       opened = await steps.openReservedVault(
         { folder: ask.folder, ownerId: submissionOwnerId(place.id), name: ask.file.name, bytes: ask.file.bytes, type: ask.file.type, multipart: true, fence: ask.fence },
         ask.file.limitBytes,
         undefined,
-        // The upload budget is already taken above, before storage is measured: nothing more to pay for here.
-        async () => true,
+        // The month's upload allowance, taken only once storage has room for the file (issue #5004): a refusal for
+        // storage spends none of it. Refused, openReservedVault releases the storage and answers "budget", and the
+        // place and the room are given back below.
+        () => steps.reserveStoreUpload(ask.store, ask.file.bytes, "r2"),
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : "";

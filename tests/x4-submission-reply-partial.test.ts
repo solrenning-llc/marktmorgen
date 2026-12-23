@@ -44,6 +44,7 @@ async function post(body: Record<string, unknown>): Promise<{ status: number; bo
 
 let opened = 0;
 const steps: DoorSteps = {
+  uploadBudgetCouldOpen: async () => true,
   reserveStoreUpload: async () => true,
   openReservedVault: async (input) => {
     opened += 1;

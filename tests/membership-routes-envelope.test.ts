@@ -216,7 +216,8 @@ async function main(): Promise<void> {
     // buyer's library on every view (lib/buyer-library.ts, an order-write charged to the data room); that note was
     // there before row 115 and is priced by the room, so it stays out of the request, as the room's charges do above.
     is("(control) opened again, no contact is written again", run.sent.some((c) => c[0] === "EVAL" && /^-- marktmorgen:(crm-erased-returned|contact-)/.test(String(c[1]))), false);
-    // At the envelope exactly (18; 15 before the fence, coordinator 5090): any command more on this page fails here.
+    // One of 18 to spare: the order's money reads, as Stripe sends it, and its offers' answers are read once.
+    is("the offers' answers are read once", run.sent.filter((c) => String(c[1]) === `nl:upsell-slots:${SESSION}`).length, 1);
     inside("thanks page", run);
   }
 

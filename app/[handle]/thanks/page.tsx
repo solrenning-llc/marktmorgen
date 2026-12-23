@@ -573,13 +573,14 @@ export default async function ThanksPage({ params, searchParams }: Params) {
   // lost — then the one the buyer is at is shown only to the browser that
   // paid, within the hour, and only after an order paid in one go with a
   // card it can be charged to.
-  if (order.state === "paid" && sessionId) await settleUpsells(store, sessionId);
+  const answers = order.state === "paid" && sessionId ? await settleUpsells(store, sessionId) : null;
   const upsellSecret = (await cookies()).get(UPSELL_COOKIE)?.value;
   const funnel =
     order.state === "paid" && sessionId
       ? await funnelView({
           store,
           session: sessionId,
+          answers,
           product: order.product,
           // What a bundle held is owned too: it is never offered again.
           alsoOwned: [...order.bumps.map((added) => added.product.id), ...bundled.map((p) => p.id)],

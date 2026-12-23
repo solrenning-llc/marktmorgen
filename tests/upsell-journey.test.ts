@@ -185,8 +185,9 @@ async function main(): Promise<void> {
   const confirm = await take("cs_test_order0000000008", "kit001", "yes");
   is("sent to confirm with the bank, nothing delivered yet", [confirm.kind, confirm.kind === "confirm" ? confirm.url : "", (await readUpsell("cs_test_order0000000008"))?.state], ["confirm", "https://hooks.stripe.com/3ds/confirm", "pending"]);
   made[made.length - 1].status = "succeeded";
-  await settleUpsells(store, "cs_test_order0000000008");
+  is("what was read before settling is not handed on", await settleUpsells(store, "cs_test_order0000000008"), null);
   is("once Stripe says it is paid, it is paid", (await readUpsell("cs_test_order0000000008"))?.state, "paid");
+  is("with nothing waiting, what was read is handed on", [...((await settleUpsells(store, "cs_test_order0000000008")) ?? [])].map(([slot, record]) => [slot, record.state]), [["", "paid"]]);
 
   part("Stripe's answer lost on the way back");
   nextCharge = "lost";

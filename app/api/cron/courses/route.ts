@@ -46,21 +46,26 @@ async function runJob(request: NextRequest) {
   const got = await claimMark("nl:courses:lock", 300, lock);
   if (got === "taken") return Response.json({ ok: true, busy: true });
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
+  // Every pass that threw is named, and the run answers ok only when none did, as the import job does (#4091).
+  const failedPasses: string[] = [];
   try {
     const counts = await sendDripEmails(storeForHandle, readCourse, SITE_URL);
     // Not swept (the list could not be read, or a reply was in an unknown shape): said in the log and the answer,
     // never "0 swept", as the pictures below (#4279); the uploads stay on the list and the next run sweeps them.
     const stale = await sweepTaskUploads((paths) => deleteFile(paths, "site_cleanup")).catch((error: unknown) => {
+      failedPasses.push("sweepTaskUploads");
       console.error("could not sweep unused assignment uploads", error);
       return null;
     });
     // Not swept (the list could not be read exactly): said in the log and the answer, never "0 swept"; the next run sweeps.
     const pictures = await sweepCommunityUploads().catch((error: unknown) => {
+      failedPasses.push("sweepCommunityUploads");
       console.error("could not sweep unused community pictures", error);
       return null;
     });
     // Not swept (the list could not be read exactly): said, never "0 deleted"; the next run sweeps.
     const submissions = await sweepSubmissions(Math.floor(Date.now() / 1000)).catch((error: unknown) => {
+      failedPasses.push("sweepSubmissions");
       console.error("could not sweep submissions past their keeping time", error);
       return null;
     });
@@ -68,17 +73,20 @@ async function runJob(request: NextRequest) {
     const slots = await settleSubmissionSlots(Math.floor(Date.now() / 1000)).then(
       (done) => done.settled,
       (error: unknown) => {
+        failedPasses.push("settleSubmissionSlots");
         console.error("could not set back the room of buyer uploads left open", error);
         return null;
       },
     );
     const held = await noticeHeldStores({ until: Date.now() + 20_000 }).catch((error) => {
+      failedPasses.push("noticeHeldStores");
       console.error("telling creators about held community items failed", error);
       return null;
     });
+    const ok = failedPasses.length === 0;
     return Response.json(
       {
-        ok: true,
+        ok,
         ...counts,
         unusedUploads: stale === null ? null : stale.length,
         ...(stale === null ? { uploadsFailed: true } : {}),
@@ -89,8 +97,9 @@ async function runJob(request: NextRequest) {
         submissionSlots: slots,
         ...(slots === null ? { submissionSlotsFailed: true } : {}),
         heldNotices: held,
+        failedPasses,
       },
-      { headers: { "Cache-Control": "no-store" } },
+      { status: ok ? 200 : 500, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
     console.error("sending course emails failed", error);

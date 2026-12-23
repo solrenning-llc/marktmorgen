@@ -169,9 +169,9 @@ async function main(): Promise<void> {
   const retry = await resume();
   release();
   await late;
-  is("the first press is unknown, never declined or resumed", lost, { ok: false, reason: "error" });
+  is("the first press is unknown, never declined or resumed", lost, { ok: false, reason: "unconfirmed" });
   is("the retry carries the same key, so Stripe never carries it out twice", [keys().length, sameKey()], [2, true]);
-  is("Stripe answers the retry 409 (still working on the first): 'try again', never resumed", retry, { ok: false, reason: "error" });
+  is("Stripe answers the retry 409 (still working on the first): not confirmed, never resumed", retry, { ok: false, reason: "unconfirmed" });
   is("the member is charged once", charged, 1);
   const after = await resume();
   is("a press once the first landed finds nothing to resume and sends nothing", [after.ok, requests.length, charged], [false, 2, 1]);
@@ -188,7 +188,7 @@ async function main(): Promise<void> {
   const first = await firstPending;
   is("the second press sends the same key as the first", [keys().length, sameKey()], [2, true]);
   is("the member is charged once, never twice", charged, 1);
-  is("the first press resumes it; the second is 'try again'", [first, second], [{ ok: true }, { ok: false, reason: "error" }]);
+  is("the first press resumes it; the second is not confirmed", [first, second], [{ ok: true }, { ok: false, reason: "unconfirmed" }]);
 
   part("A declined card, then the member fixes it and presses again");
   reset();
@@ -231,8 +231,8 @@ async function main(): Promise<void> {
   const conflict = await resume();
   const server = await resume();
   const then = await resume();
-  is("a 409 is 'try again', never resumed or declined", conflict, { ok: false, reason: "error" });
-  is("Stripe's own failure is 'try again'", server, { ok: false, reason: "error" });
+  is("a 409 is not confirmed, never resumed or declined", conflict, { ok: false, reason: "unconfirmed" });
+  is("Stripe's own failure is not confirmed", server, { ok: false, reason: "unconfirmed" });
   is("neither moves the key on: all three tries carry the same one", [keys().length, sameKey()], [3, true]);
   is("and the try after them resumes, charged once", [then, charged], [{ ok: true }, 1]);
 

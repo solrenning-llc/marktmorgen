@@ -1,5 +1,5 @@
 /**
- * The stand-in reads the time of EXPIRE, PEXPIRE and EXPIREAT as Redis 7 does: a plain whole number in signed 64 bits,
+ * The stand-in reads the time of EXPIRE, PEXPIRE, EXPIREAT and PEXPIREAT as Redis 7 does: a plain whole number in signed 64 bits,
  * and anything else ("060", "09999999999", "", " 60", "60.0", "+60", "1e3") is refused with the key left as it was
  * (issue #5930). Before, it read the time with Number(), took them all, and deleted the key on "".
  *
@@ -42,7 +42,7 @@ type End = "none" | "gone" | { in: number } | { at: number };
  */
 type Case = { name: string; set: boolean; command: string[]; reply: string; endKey: string; end: End; read?: [command: string[], reply: string] };
 const CASES: Case[] = [];
-for (const name of ["EXPIRE", "PEXPIRE", "EXPIREAT"]) {
+for (const name of ["EXPIRE", "PEXPIRE", "EXPIREAT", "PEXPIREAT"]) {
   for (const time of ["060", "09999999999", "", " 60", "60.0", "+60", "1e3", "9223372036854775808"]) {
     CASES.push({ name: `${name} k ${JSON.stringify(time)}`, set: true, command: [name, "k", time], reply: REFUSED, endKey: "k", end: "none" });
   }
@@ -53,6 +53,11 @@ CASES.push({ name: "EXPIREAT k 9999999999", set: true, command: ["EXPIREAT", "k"
 CASES.push({ name: "EXPIRE k -1", set: true, command: ["EXPIRE", "k", "-1"], reply: ":1", endKey: "k", end: "gone" });
 CASES.push({ name: "PEXPIRE k 0", set: true, command: ["PEXPIRE", "k", "0"], reply: ":1", endKey: "k", end: "gone" });
 CASES.push({ name: "EXPIREAT k 1", set: true, command: ["EXPIREAT", "k", "1"], reply: ":1", endKey: "k", end: "gone" });
+// Issue #5918, item 25: PEXPIREAT, the end in ms since the epoch, which the stand-in did not run.
+CASES.push({ name: "PEXPIREAT k 9999999999000", set: true, command: ["PEXPIREAT", "k", "9999999999000"], reply: ":1", endKey: "k", end: { at: 9_999_999_999_000 } });
+CASES.push({ name: "PEXPIREAT k 1", set: true, command: ["PEXPIREAT", "k", "1"], reply: ":1", endKey: "k", end: "gone" });
+CASES.push({ name: "PEXPIREAT k 9999999999000 XX", set: true, command: ["PEXPIREAT", "k", "9999999999000", "XX"], reply: ":0", endKey: "k", end: "none" });
+CASES.push({ name: "PEXPIREAT k 9999999999000, no key", set: false, command: ["PEXPIREAT", "k", "9999999999000"], reply: ":0", endKey: "k", end: "gone" });
 // A1: an option Redis refuses is refused before the time is read, on a key there and on one that is not.
 for (const set of [true, false]) {
   const where = set ? "" : ", no key";

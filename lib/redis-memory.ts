@@ -280,7 +280,7 @@ export class MemoryRedis {
   }
 
   /**
-   * EXPIRE, PEXPIRE and EXPIREAT as Redis 7 answers them (redis.io/docs/latest/commands/expire): NX sets an expiry only
+   * EXPIRE, PEXPIRE, EXPIREAT and PEXPIREAT as Redis 7 answers them (redis.io/docs/latest/commands/expire): NX sets an expiry only
    * on a key that has none, XX only on one that has one, GT only when the new one is later (no expiry counts as never,
    * so never later) and LT only when it is earlier (so always, on a key with none); 0 and nothing changed otherwise. A
    * time already past deletes the key and answers 1. Before, every option was ignored and the expiry always moved, so a
@@ -4485,6 +4485,9 @@ export class MemoryRedis {
         return this.expireAt(key, args[0], (ms) => this.clock() + ms, args.slice(1));
       case "EXPIREAT":
         return this.expireAt(key, args[0], (seconds) => seconds * 1000, args.slice(1));
+      // The end in ms since the epoch (issue #5918, item 25: ORDER_WRITE allows it and the stand-in did not run it).
+      case "PEXPIREAT":
+        return this.expireAt(key, args[0], (ms) => ms, args.slice(1));
       case "PEXPIRETIME": {
         // When the key ends, in ms since the epoch: -1 for none, -2 for a key that is not there (lib/backup-export.ts).
         if (!this.data.has(key)) return -2;

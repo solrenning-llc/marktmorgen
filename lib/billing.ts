@@ -2045,6 +2045,8 @@ export async function addToNextInvoice(input: {
  * versions from 2025 moved elsewhere. Pinned so a refund always finds it.
  */
 const CHARGE_VERSION = "2024-06-20";
+/** A payment's id as Stripe writes one. */
+const PAYMENT_INTENT_PATTERN = /^pi_[A-Za-z0-9]{8,64}$/;
 
 export type ChargeResult =
   | { ok: true; invoiceId: string; paymentIntent: string }
@@ -2111,8 +2113,13 @@ export async function chargeNow(input: {
     );
     await onPlatform("POST", `/invoices/${encodeURIComponent(invoiceId)}/finalize`, new URLSearchParams(), { ...at, idempotencyKey: `${input.idempotencyKey}:finalize` });
     const paid = await onPlatform("POST", `/invoices/${encodeURIComponent(invoiceId)}/pay`, new URLSearchParams(), { ...at, idempotencyKey: `${input.idempotencyKey}:pay` });
+    // Only this invoice's own answer says anything about it (#4746): one for another invoice, or naming none, or a
+    // payment whose id is not one, is unknown, neither paid nor declined. The caller asks Stripe what became of it
+    // (lib/auto-captions.ts orderCharge) before anything is asked of the supplier.
+    if (paid.id !== invoiceId) throw new Error("Stripe answered for another invoice");
     const intent = typeof paid.payment_intent === "string" ? paid.payment_intent : "";
     if (paid.status !== "paid" || !intent) throw new BillingError(402, "not_paid", "The invoice was not paid.");
+    if (!PAYMENT_INTENT_PATTERN.test(intent)) throw new Error("the payment of a paid invoice did not read");
     return { ok: true, invoiceId, paymentIntent: intent };
   } catch (error) {
     const declined = error instanceof BillingError && (error.status === 402 || error.code === "card_declined" || error.code === "not_paid");
@@ -2128,7 +2135,7 @@ export async function chargeNow(input: {
  * A false result must never cause a caller to mint a new idempotency key.
  */
 export async function refundCharge(paymentIntent: string, cents: number | null, idempotencyKey: string): Promise<boolean> {
-  if (!/^pi_[A-Za-z0-9]{8,64}$/.test(paymentIntent)) return false;
+  if (!PAYMENT_INTENT_PATTERN.test(paymentIntent)) return false;
   if (cents !== null && (!Number.isSafeInteger(cents) || cents <= 0)) return false;
   try {
     const body = new URLSearchParams({ payment_intent: paymentIntent, reason: "requested_by_customer" });
@@ -2161,7 +2168,7 @@ export async function refundCharge(paymentIntent: string, cents: number | null, 
  * never takes "unread" for "none".
  */
 export async function refundsOnIntent(paymentIntent: string): Promise<{ returned: number; inFlight: number; failed: number; paid: number } | null> {
-  if (!/^pi_[A-Za-z0-9]{8,64}$/.test(paymentIntent)) return null;
+  if (!PAYMENT_INTENT_PATTERN.test(paymentIntent)) return null;
   try {
     // What the card actually paid (an invoice can take part of a price from the customer's credit balance).
     const intent = await onPlatform("GET", `/payment_intents/${encodeURIComponent(paymentIntent)}`, undefined, { version: CHARGE_VERSION });

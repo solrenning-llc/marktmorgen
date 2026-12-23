@@ -207,7 +207,14 @@ async function main(): Promise<void> {
       { status: "paid" }, { status: "paid", payment_intent: null },
       { status: "paid", payment_intent: "" }, { status: "paid", payment_intent: false },
       { status: "paid", payment_intent: 1 }, { status: "paid", payment_intent: {} },
+      // Another invoice's answer, one that names none, and a payment whose id is not one (#4746).
+      { id: "in_OtherCaption001", status: "paid", payment_intent: "pi_OtherCaption001" },
+      { id: "in_OtherCaption001", status: "open", payment_intent: null },
+      { status: "paid", payment_intent: "pi_Captions000001" },
+      { id: "in_Captions00001", status: "paid", payment_intent: "not_an_intent" },
+      { id: "in_Captions00001", status: "paid", payment_intent: "" },
     ]) {
+      redis.run(["DEL", pending]);
       stripe = [];
       bunny.length = 0;
       paidReceipt = receipt;

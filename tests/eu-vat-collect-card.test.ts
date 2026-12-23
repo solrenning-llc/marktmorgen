@@ -181,7 +181,25 @@ async function main(): Promise<void> {
   is("no sourced rate for the country refuses", tryCollect(plainBody(), { country: "FR" }), "refused");
   // The official table (lib/eu-vat-amount.ts EU_VAT_RATES) is valid until its review date; past it, nothing collects.
   is("the official rate table past its review date refuses", tryCollect(plainBody(), { rates: EU_VAT_RATES, now: new Date(`${Number(EU_VAT_RATES_VALID_UNTIL.slice(0, 4)) + 1}-01-02T00:00:00Z`) }), "refused");
-  is("and within it, Germany's official rate collects", tryCollect(plainBody(), { rates: EU_VAT_RATES, now: new Date(`${EU_VAT_RATES_VALID_UNTIL}T00:00:00Z`) }), "ok");
+  // The day that counts is the one the buyer pays in, so the rate must hold until the checkout can be paid no more
+  // (#5835): 24 hours when it says nothing, and an hour more for the moment before Stripe gets it. The country's day may
+  // begin three hours before UTC's.
+  const lastDay = Date.parse(`${EU_VAT_RATES_VALID_UNTIL}T00:00:00Z`);
+  const HOUR = 3_600_000;
+  const official = (hours: number, closes?: number | string, change: Partial<Parameters<typeof applyEuCollect>[1]> = {}) => {
+    const b = plainBody();
+    if (closes !== undefined) b.set("expires_at", typeof closes === "string" ? closes : String((lastDay + closes * HOUR) / 1000));
+    const was = b.toString();
+    const said = tryCollect(b, { rates: EU_VAT_RATES, now: new Date(lastDay + hours * HOUR), ...change });
+    return said === "refused" && b.toString() !== was ? "refused, body changed" : said;
+  };
+  is("and within it, Germany's official rate collects while the whole time to pay is", official(-5), "ok");
+  is("RED → GREEN: opened within it, and payable the day after it: refused, body untouched", [official(0), official(23)], ["refused", "refused"]);
+  is("payable 24 hours, and the hour more: the last moment it is collected", [official(-4 - 1 / 3600), official(-4)], ["ok", "refused"]);
+  is("a checkout that closes sooner is collected on the last day", official(12, 13), "ok");
+  is("until the day after begins in the Member State furthest east", [official(12, 21 - 1 / 3600), official(12, 21)], ["ok", "refused"]);
+  is("a table of the test's own has no review date", tryCollect(plainBody(), { now: new Date(lastDay + 23 * HOUR) }), "ok");
+  is("an end that cannot be read, or that has passed, refuses", [official(-48, "soon"), official(-48, "0"), official(-48, -49)], ["refused", "refused", "refused"]);
   is("a country that is not two letters refuses", tryCollect(plainBody(), { country: "de" }), "refused");
   const variants: [string, (b: URLSearchParams) => void][] = [
     ["a second line (a box ticked)", (b) => b.set("line_items[1][price_data][unit_amount]", "500")],

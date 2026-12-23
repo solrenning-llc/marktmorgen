@@ -45,7 +45,7 @@ import { EU_UK_REFUSED, consumerGate } from "@/lib/eu-vat-gate";
 import { type EuSupplyFields, euSupplyOf } from "@/lib/eu-vat-supply";
 import { checkoutEvidence } from "@/lib/eu-vat-evidence";
 import { euCheckout } from "@/lib/eu-vat-checkout";
-import { EU_VAT_RATES, type EuVatRate, type VatOnTop, vatOnTop } from "@/lib/eu-vat-amount";
+import { EU_VAT_RATES, type EuVatRate, type VatOnTop, euVatRatesExpired, vatOnTop } from "@/lib/eu-vat-amount";
 import { applyEuVatLines } from "@/lib/eu-vat-lines";
 import { euVatCollectionCostCents } from "@/lib/eu-vat-collection-cost";
 import { recordedTreatment } from "@/lib/deemed-supplier";
@@ -223,6 +223,24 @@ export function applyEuCollectCart(
   collectOn(body, { ...input, chooseYourPrice: false }, true);
 }
 
+/**
+ * How long a Checkout Session with no `expires_at` of its own may be paid: Stripe closes it 24 hours after it gets the
+ * request, which leaves a moment after this. The hour more is for that moment.
+ */
+const OPEN_AT_MOST_MS = 25 * 3_600_000;
+
+/** No Member State's clock is more than three hours ahead of UTC: Finland's and Greece's are, in summer time. */
+const EU_AHEAD_MS = 3 * 3_600_000;
+
+/**
+ * The last moment the checkout can be paid, or null when its `expires_at` cannot be read. The VAT is owed at the rate of
+ * the day the buyer pays, so a rate is used only while it holds until then (#5835).
+ */
+function lastPayable(expiresAt: string | null, now: Date): number | null {
+  const at = expiresAt === null ? now.getTime() + OPEN_AT_MOST_MS : /^[1-9]\d{0,11}$/.test(expiresAt) ? Number(expiresAt) * 1000 : Number.NaN;
+  return Number.isFinite(at) && at >= now.getTime() ? at : null;
+}
+
 /** Both bodies: every check before anything is written, then applyEuVatLines writes the VAT line and the fee. */
 function collectOn(
   body: URLSearchParams,
@@ -274,8 +292,12 @@ function collectOn(
   }
   if (!Number.isSafeInteger(total)) refuse("the lines' total");
   const now = input.now ?? new Date();
-  const uk = input.country === "GB" ? ukVat(total, currency, now, input.sterlingRates ?? HMRC_PERIOD_RATES, body.get("expires_at")) : null;
-  const vat = input.country === "GB" ? uk?.vat ?? null : vatOnTop(total, input.country, input.rates ?? EU_VAT_RATES, now);
+  const closes = lastPayable(body.get("expires_at"), now);
+  if (closes === null) return refuse("when the checkout closes");
+  const rates = input.rates ?? EU_VAT_RATES;
+  if (input.country !== "GB" && euVatRatesExpired(rates, new Date(closes + EU_AHEAD_MS))) refuse("it can be paid after the rate table's review date");
+  const uk = input.country === "GB" ? ukVat(total, currency, now, input.sterlingRates ?? HMRC_PERIOD_RATES, closes) : null;
+  const vat = input.country === "GB" ? uk?.vat ?? null : vatOnTop(total, input.country, rates, now);
   if (!vat || vat.country !== input.country) refuse("no sourced rate, or no sterling rate");
   // A UK sale is declared to HMRC in pounds whatever it was charged in, so its exchange-rate allowance is the pound's
   // (unit 7); an EU sale keeps its own currency's, as before.
@@ -291,30 +313,27 @@ function collectOn(
 }
 
 /**
- * The UK VAT on a line, at the rate read on gov.uk while it is not past UK_VAT_RATE_VALID_UNTIL; null otherwise. A sale
- * in pounds is itself in sterling. A sale in another store currency written in hundredths is charged at 20% in its own
- * currency, and its VAT stated in sterling at HMRC's period rate for the supply's month (VAT Notice 700, 7.6;
- * lib/hmrc-period-rates.ts): no row for that month and currency, or a currency not in hundredths, is null (unit 7).
+ * The UK VAT on a line, at the rate read on gov.uk while the checkout, which can be paid until `closes`, cannot be paid
+ * after UK_VAT_RATE_VALID_UNTIL; null otherwise. A sale in pounds is itself in sterling. A sale in another store
+ * currency written in hundredths is charged at 20% in its own currency, and its VAT stated in sterling at HMRC's period
+ * rate for the supply's month (VAT Notice 700, 7.6; lib/hmrc-period-rates.ts): no row for that month and currency, or a
+ * currency not in hundredths, is null (unit 7).
  */
-function ukVat(amountCents: number, currency: string, now: Date, table: readonly HmrcPeriodRate[], expiresAt: string | null): { vat: VatOnTop; sterling: { pence: number; perPound: string; month: string } | null } | null {
+function ukVat(amountCents: number, currency: string, now: Date, table: readonly HmrcPeriodRate[], closes: number): { vat: VatOnTop; sterling: { pence: number; perPound: string; month: string } | null } | null {
   if (!Number.isFinite(now.getTime())) return null;
   const today = now.toISOString().slice(0, 10);
-  if (today > UK_VAT_RATE_VALID_UNTIL) return null;
+  const opened = ukDay(now.getTime());
+  const shut = ukDay(closes);
+  if (!opened || !shut || shut > UK_VAT_RATE_VALID_UNTIL) return null;
   const vat = ukVatOnTop(amountCents);
   if (!vat) return null;
   const code = currency.toLowerCase();
   if (code === "gbp") return { vat: { ...vat, country: "GB" }, sterling: null };
   if (!isCurrency(code) || decimalsOf(code) !== 2) return null;
   // The rate is the one of the month the buyer pays in (Notice 700, 7.6: "current at the time of the supply"), and
-  // the checkout is opened now: it is collected only while it cannot be paid in another month. Without its own
-  // `expires_at`, a Stripe Checkout Session stays open 24 hours (Claude 1's LOW on #5032).
-  const closes = expiresAt === null ? now.getTime() + 86_400_000 : /^[1-9]\d{0,11}$/.test(expiresAt) ? Number(expiresAt) * 1000 : Number.NaN;
-  if (!Number.isFinite(closes) || closes < now.getTime()) return null;
+  // the checkout is opened now: it is collected only while it cannot be paid in another month (Claude 1's LOW on #5032).
   // The month is the UK's (Claude 2's LOW on #5032): in summer time the last hour of a UTC month is already the next
   // month in London. Both ends must fall in one month in London and in UTC alike, so the rate never depends on which.
-  const opened = ukDay(now.getTime());
-  const shut = ukDay(closes);
-  if (!opened || !shut) return null;
   const month = opened.slice(0, 7);
   if (shut.slice(0, 7) !== month || today.slice(0, 7) !== month || new Date(closes).toISOString().slice(0, 7) !== month) return null;
   const rate = hmrcPeriodRate(code, opened, table);

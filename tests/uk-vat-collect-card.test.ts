@@ -130,6 +130,17 @@ async function main(): Promise<void> {
   is("the fee is the VAT and its cost, so it never comes out of the share or the revenue", body.get("payment_intent_data[application_fee_amount]"), String(580 + 12));
   is("marked uk_vat, never eu_vat", [body.get("payment_intent_data[metadata][uk_vat]"), body.has("payment_intent_data[metadata][eu_vat]")], ["GB:2000:580", false]);
   is("and the creator's own automatic tax off for this sale", body.has("automatic_tax[enabled]"), false);
+  // RED → GREEN (#5835): the rate read on gov.uk holds until the checkout can be paid no more, in pounds too.
+  const lastDay = Date.parse(`${UK_VAT_RATE_VALID_UNTIL}T00:00:00Z`);
+  const inPounds = (hours: number, closes?: number) => {
+    const b = plainBody();
+    if (closes !== undefined) b.set("expires_at", String((lastDay + closes * 3_600_000) / 1000));
+    const was = b.toString();
+    const said = tryCollect(b, { now: new Date(lastDay + hours * 3_600_000) });
+    return said === "refused" && b.toString() !== was ? "refused, body changed" : said;
+  };
+  is("opened before the rate's review date and payable after it: refused, the body untouched", [inPounds(0), inPounds(12, 24)], ["refused", "refused"]);
+  is("payable until that date and no later: collected", [inPounds(-1 - 1 / 3600), inPounds(12, 24 - 1 / 3600)], ["ok", "ok"]);
   // RED → GREEN: a sale in another currency with no sterling rate for its month refuses with the body untouched. Since
   // unit 7 HMRC's period rates are read (lib/hmrc-period-rates.ts, tests/uk-vat-other-currency.test.ts), so the month
   // with no rate is given here as an empty table.

@@ -690,6 +690,41 @@ export async function renewDevice(store: Store, who: string, oldEndpoint: string
   return renewed ? "renewed" : "missing";
 }
 
+/**
+ * The studio requests a renewal takes from the store it was asked on, besides its own, before it reads the person's
+ * stores (app/api/store/phone, issue #4490): their own (lib/store.ts accountStores) and the ones they help run
+ * (lib/team.ts memberStoresExact, up to MEMBER_STORES_READ of them), at the twenty commands a studio request is priced
+ * at. tests/phone-renew-route.test.ts holds it to the most those two reads take (SERVED_COMMANDS of the cost registry).
+ */
+export const PHONE_RENEW_LIST_UNITS = 11;
+
+/**
+ * A replaced subscription taken to every store this person can open whose settings hold the old endpoint as one of
+ * their devices (issue #4490, Codex X4): the subscription belongs to the one service worker of /studio, so the same
+ * endpoint can be on several stores of one person, and renewing only the store the cookie or the page named left the
+ * others on a dead endpoint, silent. Each store keeps its own device, events and name (renewDevice); a store without
+ * a statsId holds no device and is passed over. A store whose write is not known (renewDevice threw) makes the whole
+ * renewal "unknown", never "renewed", so the route answers 503 and the browser or the studio asks again; the stores it
+ * could write stay renewed. `stores` is the person's own and their teams' (app/api/store/phone), each once.
+ */
+export async function renewDeviceEverywhere(stores: readonly Store[], who: string, oldEndpoint: string, raw: unknown): Promise<{ result: "renewed" | "missing" | "invalid" | "unknown"; renewed: number }> {
+  if (!readSubscription(raw)) return { result: "invalid", renewed: 0 };
+  let renewed = 0;
+  let unknown = false;
+  const seen = new Set<string>();
+  for (const store of stores) {
+    if (!store.statsId || seen.has(store.statsId)) continue;
+    seen.add(store.statsId);
+    try {
+      if ((await renewDevice(store, who, oldEndpoint, raw)) === "renewed") renewed += 1;
+    } catch (error) {
+      console.error("phone alerts: a store's devices could not be renewed; asked again", error);
+      unknown = true;
+    }
+  }
+  return { result: unknown ? "unknown" : renewed > 0 ? "renewed" : "missing", renewed };
+}
+
 /** Which device, if any, a subscription belongs to: how the studio knows "this device". */
 export async function findDevice(store: Store, who: string, endpoint: string): Promise<string | null> {
   if (!store.statsId || typeof endpoint !== "string" || !endpoint) return null;

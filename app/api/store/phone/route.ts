@@ -1,8 +1,10 @@
 import { type NextRequest, after } from "next/server";
 import { noticeCreator } from "@/lib/account-notice";
-import { ensureStatsId } from "@/lib/store";
+import { accountStores, ensureStatsId } from "@/lib/store";
+import { memberStores, memberStoresExact } from "@/lib/team";
 import { guardStoreWrite, text } from "@/lib/store-request";
-import { addDevice, findDevice, removeDevice, renewDevice, sendTest, setDeviceEvents } from "@/lib/phone-alerts";
+import { PHONE_RENEW_LIST_UNITS, addDevice, findDevice, removeDevice, renewDeviceEverywhere, sendTest, setDeviceEvents } from "@/lib/phone-alerts";
+import { countStudio } from "@/lib/studio-route";
 
 /** A subscription and a few words: well under this. */
 const MAX_BODY_BYTES = 8_000;
@@ -60,8 +62,30 @@ export async function POST(request: NextRequest) {
       return Response.json({ ok: true, view: await removeDevice(store, who, role, id) });
     }
     if (action === "renew") {
-      const result = await renewDevice(store, who, text(body.old, 1000), body.subscription);
-      return Response.json({ ok: result === "renewed", error: result === "renewed" ? undefined : result }, { status: result === "renewed" ? 200 : 400 });
+      // Every store this person can open, not only the one asked about (issue #4490): their own and their teams'. A
+      // list that could not be read in full leaves the renewal unknown (503), so it is asked again, never said done.
+      // The lists are paid for before they are read, and each other store's devices, as a studio request of its own,
+      // before any of them is walked.
+      const refused = async (units: number) => {
+        const counted = units > 0 ? await countStudio(store, null, units) : { ok: true as const };
+        return counted.ok ? null : Response.json({ ok: false, error: counted.reason }, { status: counted.reason === "unknown" ? 503 : 429 });
+      };
+      const unpaid = await refused(PHONE_RENEW_LIST_UNITS);
+      if (unpaid) return unpaid;
+      const owned = await accountStores(who).catch(() => null);
+      const exact = await memberStoresExact(who).catch(() => null);
+      // One team store that does not read leaves the exact list unknown: the ones that do read are still renewed.
+      const again = exact ? null : await refused(PHONE_RENEW_LIST_UNITS);
+      if (again) return again;
+      const teams = exact ?? (await memberStores(who).catch(() => []));
+      const stores = [store, ...(owned ?? []), ...teams.map((m) => m.store)];
+      const others = new Set(stores.flatMap((s) => (s.statsId && s.statsId !== store.statsId ? [s.statsId] : []))).size;
+      const short = await refused(others);
+      if (short) return short;
+      const done = await renewDeviceEverywhere(stores, who, text(body.old, 1000), body.subscription);
+      const result = done.result !== "invalid" && (owned === null || exact === null) ? "unknown" : done.result;
+      const status = result === "renewed" ? 200 : result === "unknown" ? 503 : 400;
+      return Response.json({ ok: result === "renewed", renewed: done.renewed, error: result === "renewed" ? undefined : result }, { status });
     }
     return Response.json({ ok: false, error: "invalid" }, { status: 400 });
   } catch (error) {

@@ -23,6 +23,7 @@
  */
 import type { CampaignResults } from "@/lib/campaign-results";
 import { CAMPAIGN_TAG_MAX } from "@/lib/came-from";
+import { emailDocument } from "@/lib/email-document";
 import { formatMoney } from "@/lib/money";
 
 /** Refunds and disputes made in the week on the sales of one campaign: how many, and their amount. */
@@ -139,7 +140,7 @@ const sum = (values: (number | null)[]): number | null => values.reduce<number |
 
 function render(subject: string, before: string[], table: { caption: string; rows: string[][] } | null, after: string[]): { html: string; text: string } {
   const p = (s: string) => `<p>${escape(s)}</p>`;
-  let html = `<section lang="en-US"><h2>${escape(subject)}</h2>${before.map(p).join("")}`;
+  let html = `<h1>${escape(subject)}</h1>${before.map(p).join("")}`;
   const text: string[] = [subject, ...before.map(wrap)];
   if (table) {
     html += `<table><caption>${escape(table.caption)}</caption><thead><tr>${WEEKLY_AD_COLUMNS.map((c) => `<th scope="col">${escape(c)}</th>`).join("")}</tr></thead><tbody>`;
@@ -147,9 +148,9 @@ function render(subject: string, before: string[], table: { caption: string; row
     html += "</tbody></table>";
     text.push(wrap(table.caption), ...table.rows.map(([name, ...cells]) => [`Campaign: ${name}`, ...cells.map((c, i) => `  ${WEEKLY_AD_COLUMNS[i + 1]}: ${c}`)].join("\n")));
   }
-  html += `${after.map(p).join("")}</section>`;
+  html += `${after.map(p).join("")}`;
   text.push(...after.map(wrap));
-  return { html, text: `${text.join("\n\n")}\n` };
+  return { html: emailDocument({ lang: "en-US", title: subject, body: html }), text: `${text.join("\n\n")}\n` };
 }
 
 const NOT_PROFIT = "These are measured figures only, before payment fees, tax and your own costs. They are not profit and not a forecast. A sale with a campaign tag does not prove that the ad caused it.";

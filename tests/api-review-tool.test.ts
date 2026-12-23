@@ -48,6 +48,6 @@ part("the program's own tests, share 1 of 4");
 const files = readdirSync("tests").filter((f) => f.endsWith(".test.ts")).sort();
 const first = files.indexOf("api-review-tool-2.test.ts");
 is("the four shares' files sort next to each other", files.slice(first, first + SHARES), ["api-review-tool-2.test.ts", "api-review-tool-3.test.ts", "api-review-tool-4.test.ts", "api-review-tool.test.ts"]);
-runShare(1, 972);
+runShare(1, 980);
 
 done();

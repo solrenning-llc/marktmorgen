@@ -37,7 +37,6 @@ def well_made(r):
             and (r["reviewed"] is None or a_commit(r["reviewed"])) and r["verdict"] in ("READY", "CHANGES", "CONFERIR", None)
             and type(r["round"]) is int and 0 <= r["round"] <= ROUNDS and (r["round"] == 0) == (r["reviewed"] is None)
             and all(type(r[k]) is bool for k in ("tests", "ran", "redis", "refused", "found")) and (r["tests"] or not r["ran"])
-            and (r["ran"] or not r["redis"])
             and (r["counts"] is None or type(r["counts"]) is bool)
             and (not r["counts"] or not r["refused"] and r["verdict"] in ("READY", "CHANGES"))
             and (r["found"] or not r["counts"] or r["verdict"] == "READY"))
@@ -66,7 +65,7 @@ def next_step(pr, runs, answers):
     run made for it, in order, each with its reviewer (who), its round (0 for a complete review, 1 or 2 for the conference
     of the author's first or second answer), its head, the head reviewed (None in a complete review), whether it could run
     tests, whether it ran any, whether it ran every scripts/test_*_redis.py that RA (f) asks of a PR with redis True, each as
-    it asks (redis: False when one is missing, or that is not known; in another PR it is not looked at), whether it counts
+    it asks (redis: False when one is missing, or that is not known; in another PR either will do, and neither is looked at), whether it counts
     (RA (c), and (f); None when a person has to say), its verdict, whether the
     provider refused it, and whether its text has a finding, one that already was in the base included.
     answers: each answer of the author (DC (h)), in order: the head it answers (reviewed), the head it leaves (head), and
@@ -107,7 +106,7 @@ def next_step(pr, runs, answers):
     before = lambda i: [r for r in runs[:i] if (r["who"], r["round"]) == (runs[i]["who"], runs[i]["round"])]
     twice = [r for i, r in enumerate(runs) if any(e["counts"] for e in before(i))]
     if twice: return "person", f"made again though it counted: {named(twice)}"
-    blind = [r for r in runs if pr["redis"] and r["counts"] and not r["redis"]]
+    blind = [r for r in runs if pr["redis"] and r["counts"] and not (r["ran"] and r["redis"])]
     if blind:
         return "person", (f"in a PR that changes {READ}, one that did not run each of those tests, or of which it is not known,"
                           f" does not count (RA (f)): {named(blind)}")

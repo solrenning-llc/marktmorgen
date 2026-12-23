@@ -97,8 +97,10 @@ check("there, a review said to count that ran no test, or not every one of those
       " also when the author answered it; in another PR those are not looked at",
       [step(pr(redis=True), [refused(T), run(T, tests=False, verdict=CH), run(G)]), step(pr(redis=True), [run(T), run(G, ran=False)]),
        step(pr(B, redis=True), [run(T, verdict=CH), run(G, ran=False)], [answer(A, B)]), step(pr(redis=True), [run(T), run(G, redis=False)]),
-       step(pr(), [run(T), run(G, redis=False)])],
-      [("person", LESS + f"complete review of {w} at {A}") for w in (T, G, G, G)] + [("done", A)])
+       step(pr(redis=True), [run(T), run(G, ran=False, redis=True)]), step(pr(), [run(T), run(G, redis=False)])],
+      [("person", LESS + f"complete review of {w} at {A}") for w in (T, G, G, G, G)] + [("done", A)])
+check("so there a run with no test may say either of them",
+      [step(pr(), [run(T, ran=False, redis=said), run(G, ran=False, redis=said)])[0] for said in (True, False)], ["person"] * 2)
 check("and one that does not count for that is asked for again with tests, once",
       [step(pr(redis=True), [run(T), run(G, redis=False, counts=False)] + more) for more in ([], [run(G)], [run(G, redis=False, counts=False)])],
       [("run", [ask(G, more=True)]), ("done", A),
@@ -199,10 +201,10 @@ def shape(r):
     except ValueError as e: return str(e).split(":")[0]
 check("a run of another shape, or with something that contradicts the rest, is an error, never read as a run",
       [shape(r) for r in ({"who": T}, {**run(T), "x": 1}, set(run(T)), {**run(T, B, A), "round": 3}, {**run(T, B, A), "round": -1}, {**run(T, B, A), "round": True},
-       {**run(T), "round": False}, {**run(T), "round": 1}, {**run(T), "reviewed": A}, *({**run(T), k: 1} for k in ("tests", "ran", "redis", "refused", "found")), {k: v for k, v in run(T).items() if k != "redis"}, run(T, ran=False, redis=True),
+       {**run(T), "round": False}, {**run(T), "round": 1}, {**run(T), "reviewed": A}, *({**run(T), k: 1} for k in ("tests", "ran", "redis", "refused", "found")), {k: v for k, v in run(T).items() if k != "redis"},
        run(T, counts="false"), run(T, counts=1), run(T, tests=False, ran=True), run(T, refused=True), run(T, verdict="CONFERIR", found=True), run(T, verdict=None, found=True),
        run(T, verdict=CH, found=False), lost(T, refused=1))],
-      ["a run of another shape"] * 24)
+      ["a run of another shape"] * 23)
 check("a run cut with nothing found, whose verdict is CHANGES for that, is asked for again, or read by a person",
       [step(pr(), [run(T), lost(G, verdict=CH)]), step(pr(), [run(T), lost(G, verdict=CH, counts=None)])],
       [("run", [ask(G, more=True)]), ("person", f"whether it counts is read in its text: complete review of {G} at {A}")])

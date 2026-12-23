@@ -1,7 +1,7 @@
 import { storeForHandle } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
 import { paidCalls } from "@/lib/calls";
-import { FeedGone, bookedCalendar, bookedCalendarFeed, ensureFeedToken, slotRooms, storeIdForToken, withoutErasedBookers } from "@/lib/calendar-sync";
+import { FeedGone, bookedCalendar, bookedCalendarFeed, cameBackIn, ensureFeedToken, slotRooms, storeIdForToken, withoutErasedBookers } from "@/lib/calendar-sync";
 import { readKind } from "@/lib/catalog";
 
 /**
@@ -51,7 +51,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
       const listings = await readKind(store, "call");
       const ics = bookedCalendar(store, calls, Date.now(), listings, await slotRooms(store, calls, listings));
       // Who the file may name, checked again where its copy is kept: a deletion meanwhile is not undone by it.
-      return { ics, listId: store.listId, named: calls.map((c) => c.email).filter((e): e is string => Boolean(e)) };
+      return { ics, listId: store.listId, named: calls.map((c) => c.email).filter((e): e is string => Boolean(e)), cameBack: cameBackIn(calls) };
     });
     // The store was deleted or closed: its copy, which names its buyers, is never answered again.
     if (answer.state === "gone") return missing();

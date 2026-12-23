@@ -158,6 +158,32 @@ export function wholeErasedReply(reply: unknown, addresses: number): (string | n
 }
 
 /**
+ * When each of these addresses was deleted from this store, for those that were: the print's own text, in one command.
+ * Throws when the reply is not whole (wholeErasedReply), so an unknown answer is never "not deleted".
+ */
+export async function deletedAt(listId: string | null | undefined, emails: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!listId || !emails.length || !isRedisConfigured()) return out;
+  const replies = repliesFor(await redisPipeline([suppressedAmongCommand(listId, emails)]), 1);
+  if (!replies) throw new UnknownReplyError("the store's deleted people");
+  wholeErasedReply(replies[0], emails.length).forEach((print, i) => {
+    if (print !== null) out.set(emails[i], String(print));
+  });
+  return out;
+}
+
+/**
+ * Whether something a person did at `second` came after their deletion, so it may name them: the print stays for good,
+ * and somebody deleted long ago may come back and buy again (issue #6018). More than a second after, as the webhooks
+ * ask (lib/webhooks.ts, namesErased), since the print is on Redis's clock and a purchase on its provider's. A print or
+ * a second that does not read answers false: they stay unnamed.
+ */
+export function cameBackSince(print: string, second: number | null | undefined): boolean {
+  if (!/^\d{1,15}$/.test(print) || !Number.isSafeInteger(second)) return false;
+  return Number(print) < (second as number) - 1;
+}
+
+/**
  * A copy kept only when nobody it names was deleted from the store, in one
  * step with the write (review of #2111): KEYS[1] the copy, KEYS[2] the
  * store's prints; ARGV[1] the copy, ARGV[2] its seconds, ARGV[3..] the prints

@@ -32,7 +32,7 @@ import { onAccount } from "@/lib/stripe-account";
 import { STRIPE_LIST_VERSION, StripeListUnreadable, ownField, plainObject, readStripePage } from "@/lib/stripe-list";
 import { countOf, repliesFor, stringList, UnknownReplyError } from "@/lib/redis-reply";
 import { type Store, ensureListId, saleHandles } from "@/lib/store";
-import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { cameBackSince, deletedAt, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { readListings } from "@/lib/catalog";
 import { productOfSub } from "@/lib/tier-rules";
 import { type PauseSub, pausedNow } from "@/lib/membership-pause-rules";
@@ -310,6 +310,8 @@ export type DueView =
       state: "ok";
       benefits: Benefit[];
       rows: DueRow[];
+      /** By address: the print of who was deleted from the store before the membership here, as it was read (BENEFIT_MARK). */
+      cameBack: Map<string, string>;
       /** By benefit: members on its membership not owed it yet, and why. */
       waiting: Record<string, Waiting>;
       /** Every running membership was read to the end. */
@@ -335,9 +337,14 @@ export async function benefitsDue(store: Store, now = Date.now(), charge: Benefi
   // known: unknown, never listed.
   const listId = store.listId ?? (await ensureListId(store.email).catch(() => null))?.listId ?? null;
   if (!listId) return { state: "unknown", why: "erased" };
-  const gone = await suppressedAmong(listId, [...new Set(read.members.map((m) => m.email))]).catch(() => null);
-  if (gone === null) return { state: "unknown", why: "erased" };
-  const members = read.members.filter((m) => !gone.has(m.email));
+  // A membership started after the deletion is a new one, by somebody who came back: they pay for it, so what they are
+  // owed is listed (issue #6018).
+  const deleted = await deletedAt(listId, [...new Set(read.members.map((m) => m.email))]).catch(() => null);
+  if (deleted === null) return { state: "unknown", why: "erased" };
+  const members = read.members.filter((m) => {
+    const print = deleted.get(m.email);
+    return print === undefined || cameBackSince(print, m.start);
+  });
   const waiting: Record<string, Waiting> = {};
   const owed: Omit<DueRow, "given">[] = [];
   for (const benefit of benefits) {
@@ -356,7 +363,7 @@ export async function benefitsDue(store: Store, now = Date.now(), charge: Benefi
     return { ...r, given: held === undefined || held === "unknown" ? "unknown" : (held.get(field(r.benefit, r.sub, r.period)) ?? null) };
   });
   rows.sort((a, b) => (a.until ?? Number.MAX_SAFE_INTEGER) - (b.until ?? Number.MAX_SAFE_INTEGER) || a.from - b.from || a.sub.localeCompare(b.sub));
-  return { state: "ok", benefits, rows, waiting, complete: read.complete, unreadable: read.unreadable };
+  return { state: "ok", benefits, rows, cameBack: deleted, waiting, complete: read.complete, unreadable: read.unreadable };
 }
 
 // ------------------------------------------------------------------ the marks
@@ -427,6 +434,7 @@ export async function giveBenefit(store: Store, by: string, benefit: unknown, it
     whoKey(statsId),
     suppressedKey(listId),
     suppressionPrint(listId, own[0].row.email),
+    due.cameBack.get(own[0].row.email) ?? "",
     person,
     ...own.flatMap((w) => [w.field, givenJson(mark)]),
   ]);
@@ -458,18 +466,19 @@ export async function giveBenefit(store: Store, by: string, benefit: unknown, it
 }
 
 /**
- * One person's marks written only while they are not on the store's list of the deleted (Codex G on #3014): a person's
+ * One person's marks written only while their print is the one the page read, or none (Codex G on #3014): a person's
  * erasure writes their print (lib/suppression.ts) before it deletes their marks, so a mark written in the same step as
  * this look is either deleted by that erasure or refused here, never left behind it. KEYS[1] their marks, KEYS[2] the
- * list of people with marks, KEYS[3] the store's prints; ARGV[1] their print, ARGV[2] the person, ARGV[3..] field and
- * mark pairs. -1 when they were deleted (nothing written); otherwise each HSETNX's reply, then the SADD's.
+ * list of people with marks, KEYS[3] the store's prints; ARGV[1] their print, ARGV[2] its value as it was read ("" for
+ * none), ARGV[3] the person, ARGV[4..] field and mark pairs. -1 when they were deleted since (nothing written); otherwise each HSETNX's reply, then the SADD's.
  * lib/redis-memory.ts runs it the same way.
  */
-export const BENEFIT_MARK = `-- marktmorgen:benefit-mark:v1
-if redis.call("HEXISTS", KEYS[3], ARGV[1]) == 1 then return -1 end
+export const BENEFIT_MARK = `-- marktmorgen:benefit-mark:v2
+local print = redis.call("HGET", KEYS[3], ARGV[1])
+if print and print ~= ARGV[2] then return -1 end
 local out = {}
-for i = 3, #ARGV, 2 do out[#out + 1] = redis.call("HSETNX", KEYS[1], ARGV[i], ARGV[i + 1]) end
-out[#out + 1] = redis.call("SADD", KEYS[2], ARGV[2])
+for i = 4, #ARGV, 2 do out[#out + 1] = redis.call("HSETNX", KEYS[1], ARGV[i], ARGV[i + 1]) end
+out[#out + 1] = redis.call("SADD", KEYS[2], ARGV[3])
 return out`;
 
 /** Takes one mark back, for a row owed right now; says whether there was one. */

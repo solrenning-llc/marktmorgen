@@ -334,6 +334,8 @@ export async function paidCalls(store: Store): Promise<
     /** The affiliate a lead is credited to once the call has taken place (lib/affiliate-leads.ts), and the payment; empty otherwise. */
     lead: string;
     pi: string;
+    /** The second its checkout was made, on Stripe's clock (lib/suppression.ts, cameBackSince); null when it does not read. */
+    bought: number | null;
     /** The package the session came from (metadata[package], packageOf; lib/call-packages.ts); empty otherwise. */
     pkg: string;
     /** What is left to pay in person, and a code taken off the whole price, as the sale keeps them (lib/call-deposit.ts). */
@@ -424,6 +426,7 @@ function callFromRow(row: SessionRow, handles: Set<string>): CallRow | "refunded
     // The package a session came from (lib/call-packages.ts), whose confirmation writes it down there.
     pkg: packageOf(meta),
     pi: paymentOf(row.payment_intent),
+    bought: Number.isSafeInteger(row.created) && (row.created as number) > 0 ? (row.created as number) : null,
     due: readDue(meta),
     cancel: readCancelPromise(meta),
   };

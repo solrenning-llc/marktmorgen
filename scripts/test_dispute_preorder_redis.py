@@ -9,6 +9,9 @@ from test_crm_pipelines_redis import Redis
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Requires dedicated disposable CI Redis on loopback port16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_bought_after_erasure_redis import main as bought_after_erasure_main
+    bought_after_erasure_main()
     source = (Path(__file__).resolve().parents[1] / "lib/dispute-preorder-review.ts").read_text(encoding="utf-8")
     match = re.search(r"export const PREORDER_REVIEW_READ = '([^']+)';", source)
     if not match:

@@ -2579,15 +2579,17 @@ export class MemoryRedis {
         }
         // lib/calendar-sync.ts, KEEP_COPY: the feed's copy written only while the store's calendar settings exist, and
         // only when nobody it names was deleted from the store (their prints in KEYS[3]); one was: the copy goes, 2.
-        if (key.startsWith("-- marktmorgen:calendar-copy:v2\n") && args[0] === "3" && args.length >= 6) {
-          const [, settings, copy, erased, value, seconds, ...prints] = args;
+        if (key.startsWith("-- marktmorgen:calendar-copy:v3\n") && args[0] === "3" && args.length >= 6 && args.length % 2 === 0) {
+          const [, settings, copy, erased, value, seconds, ...rest] = args;
+          const prints = rest.slice(0, rest.length / 2);
+          const read = rest.slice(rest.length / 2);
           this.live(settings);
           this.scriptCalls += 1;
           if (!this.data.has(settings)) return 0;
           if (prints.length) {
             this.scriptCalls += 1;
             const found = this.run(["HMGET", erased, ...prints]) as unknown[];
-            if (found.some((one) => one !== null)) {
+            if (found.some((one, i) => one !== null && one !== read[i])) {
               this.scriptCalls += 1;
               this.run(["DEL", copy]);
               return 2;
@@ -2633,12 +2635,13 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           return this.run(["HINCRBY", life, field, "1"]);
         }
-        // lib/tier-benefits.ts BENEFIT_MARK: one person's benefit marks written only while they are not on the store's
-        // list of the deleted; -1 when they are, otherwise each HSETNX's reply and the SADD's.
-        if (key.startsWith("-- marktmorgen:benefit-mark:v1\n") && args[0] === "3" && args.length >= 8 && (args.length - 6) % 2 === 0) {
-          const [, marks, who, erased, print, person, ...pairs] = args;
+        // lib/tier-benefits.ts BENEFIT_MARK: one person's benefit marks written only while their deletion print is none or
+        // the one that was read; -1 when it is another, otherwise each HSETNX's reply and the SADD's.
+        if (key.startsWith("-- marktmorgen:benefit-mark:v2\n") && args[0] === "3" && args.length >= 9 && (args.length - 7) % 2 === 0) {
+          const [, marks, who, erased, print, read, person, ...pairs] = args;
           this.scriptCalls += 1;
-          if (this.run(["HEXISTS", erased, print]) === 1) return -1;
+          const found = this.run(["HGET", erased, print]);
+          if (found !== null && found !== read) return -1;
           const out: unknown[] = [];
           for (let i = 0; i < pairs.length; i += 2) out.push(this.run(["HSETNX", marks, pairs[i], pairs[i + 1]]));
           out.push(this.run(["SADD", who, person]));

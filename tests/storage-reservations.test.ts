@@ -11,6 +11,7 @@ store.run = ((command: (string | number)[]) => {
   if (String(command[0]).toUpperCase() !== "EVAL") return original(command);
   if (unavailable) throw new Error("EVAL unavailable");
   const source = String(command[1]);
+  if (source.startsWith("-- marktmorgen:storage-give-back:")) return original(command);
   const count = Number(command[2]);
   const keys = command.slice(3, 3 + count);
   const args = command.slice(3 + count);

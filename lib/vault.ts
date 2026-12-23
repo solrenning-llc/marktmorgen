@@ -47,7 +47,7 @@ import { VAULT_TIMEOUT_MS, VAULT_WRITE_TIMEOUT_MS, timed } from "@/lib/fetch-tim
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { setIfStoreLive, type StoreLiveFence } from "@/lib/live-fence";
-import { storageHeldBy } from "@/lib/storage-reservations";
+import { type HeldUpload, storageHeldBy } from "@/lib/storage-reservations";
 import {
   PIECE_BYTES,
   PIECE_SECONDS,
@@ -550,13 +550,13 @@ export async function abortVaultUpload(pathname: string): Promise<boolean | "tri
 export const vaultUploadRecordKey = (pathname: string): string => uploadKey(pathname);
 
 /**
- * Gives an upload up for a person's erasure, which may be pressed again after any step of it failed. True only once R2
- * confirmed it. So R2 is asked every time, whatever other cancel is under way, was never answered or was written down:
- * a cancel written down does not say of which session it was, and the reservation answered here is given back as the one
- * of the session asked about now. These are not counted among the requests one upload may make: a cancel is free at R2,
- * and each press of the erasure pays for its own commands. The upload's record is what R2 is asked again by, and what says which reservation
- * is its own (the answer here), so it stays there: the erasure deletes it with the door that leads to it
- * (lib/submission-store.ts).
+ * Gives an upload up for a person's erasure, which may be pressed again after any step of it failed. True, or what it held
+ * of its store's storage when it reserved any, only once R2 confirmed it. So R2 is asked every time, whatever other cancel
+ * is under way, was never answered or was written down: a cancel written down does not say of which session it was, and
+ * what is answered here is given back as the reservation of the session asked about now. These are not counted among the
+ * requests one upload may make: a cancel is free at R2, and each press of the erasure pays for its own commands. The
+ * upload's record is what R2 is asked again by, and what says which reservation and session are its own, so it stays
+ * there: the erasure deletes it with the door that leads to it (lib/submission-store.ts).
  *
  * R2 has no session left once it is canceled, and also once it is finished, and says so by name (404 NoSuchUpload:
  * docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html, read 23 December 2026). Any other 404 (a bucket
@@ -569,14 +569,13 @@ export const vaultUploadRecordKey = (pathname: string): string => uploadKey(path
  * the store's list of uploads under way (lib/storage-reservations.ts), which holds each until its session is over; only
  * one that is not on it either has no session. A list that does not read confirms nothing (it throws).
  */
-export async function eraseVaultUpload(pathname: string): Promise<{ reservation?: string } | false> {
+export async function eraseVaultUpload(pathname: string): Promise<HeldUpload | boolean> {
   const config = vaultConfig();
   if (!config || !isRedisConfigured()) return false;
   const parts = readVaultPath(pathname);
-  if (!parts) return {};
+  if (!parts) return true;
   const upload = await readUpload(pathname);
   const row = upload ? null : await storageHeldBy(parts.folder, pathname);
-  const reservation = upload?.reservation ?? row?.id;
   const uploadId = upload?.uploadId ?? row?.uploadId;
   const answer = uploadId !== undefined && (await askToCancel(config, { pathname, uploadId }));
   const noSession = !answer || saysNoSession(answer);
@@ -584,7 +583,8 @@ export async function eraseVaultUpload(pathname: string): Promise<{ reservation?
   const canceled = [200, 204].includes(status);
   // Written down for the upload's own cancel, which reads it before it asks R2.
   if (canceled) await answerControl(pathname, "abort", true).catch((error) => console.error("a vault upload's cancel was not written down", error));
-  return canceled && { reservation };
+  const id = upload ? upload.reservation : row?.id;
+  return canceled && (id === undefined || uploadId === undefined || { pathname, id, uploadId });
 }
 
 /** Whether R2 says that it has no such session, by name: any other 404, as of a bucket that is not there, says nothing of it. */
@@ -784,8 +784,10 @@ export async function vaultHeld(folder: string): Promise<number | null> {
   return null;
 }
 
-export async function vaultReservationId(pathname: string): Promise<string | undefined> {
-  return (await readUpload(pathname))?.reservation;
+/** What an open upload holds of its store's storage, as its record says; undefined when there is no record of one, or nothing reserved. */
+export async function vaultHeldBy(pathname: string): Promise<HeldUpload | undefined> {
+  const upload = await readUpload(pathname);
+  return upload?.reservation ? { pathname, id: upload.reservation, uploadId: upload.uploadId } : undefined;
 }
 
 /** Cancels a known multipart session even after the short-lived upload record expires. */

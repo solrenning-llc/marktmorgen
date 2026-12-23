@@ -21,9 +21,9 @@ import { takeDataCommands } from "@/lib/store-data";
 import { MAX_SUBMISSIONS_PER_PERSON, MAX_SUBMISSION_BYTES } from "@/lib/submission-rules";
 import { MAX_EMAIL_LENGTH } from "@/lib/auth";
 import { eraseVaultUpload, retireExpiredVaultSession } from "@/lib/vault";
-import { openReservedVault } from "@/lib/vault-storage";
+import { abortReservedVault, openReservedVault } from "@/lib/vault-storage";
 import { pieceCount } from "@/lib/vault-rules";
-import { GIVE_BACK_TRIES, giveStorageBack, retireStorage, storageHeldBy } from "@/lib/storage-reservations";
+import { GIVE_BACK_TRIES, giveStorageBack, type HeldUpload, retireStorage, storageHeldBy } from "@/lib/storage-reservations";
 import { ERASE_SUBMISSIONS } from "@/lib/erasure-rules";
 import { R2_CLASS_B_MICRO_USD_PER_MILLION, UPSTASH_MICRO_USD_PER_MILLION_COMMANDS } from "@/lib/spend-cost-table";
 import { REDIS_TIMEOUT_MS, timed } from "@/lib/fetch-timeout";
@@ -35,7 +35,7 @@ const GiB = 1024 * 1024 * 1024;
 const MOST_PENDING = 64;
 /** What each script sent runs inside itself, which Upstash bills too: read here from its name, the most it can be. */
 const INSIDE: [string, number][] = [
-  ["-- marktmorgen:storage-give-back:v2", 3], // EXISTS, GET, SET
+  ["-- marktmorgen:storage-give-back:v3", 3], // EXISTS, GET, SET
   ["-- marktmorgen:storage-held-by:v1", 1], // GET
   ["-- marktmorgen:store-data", takeDataCommands(MAX_SUBMISSIONS_PER_PERSON) - 1],
 ];
@@ -338,7 +338,7 @@ async function main(): Promise<void> {
   is("a cancel written down, and a session of the file that R2 does not cancel: not finished, and its bytes stay held", [await outcome(), over.has(other.uploadId), doorsLeft(), await theirs()], [GIVEN_UP, false, 1, [other.pathname]]);
   refuses = 0;
   is("once that session is canceled, it finishes, and its bytes are given back", [await outcome(), over.has(other.uploadId), doorsLeft(), await theirs()], ["done", true, 0, []]);
-  is("what is no file of the vault's has nothing to give up", await eraseVaultUpload(`vault/${FOLDER}/stamped/abc/file.pdf`), {});
+  is("what is no file of the vault's has nothing to give up", await eraseVaultUpload(`vault/${FOLDER}/stamped/abc/file.pdf`), true);
 
   part("A 404 of something else");
   await open(0);
@@ -376,7 +376,9 @@ async function main(): Promise<void> {
   over.add(null);
   is("of a file sent whole, a 404 is no cancel", [await outcome(), (await theirs()).length], ["a submission upload could not be given up", 1]);
   over.delete(null);
-  is("and its object deleted is one", [await outcome(), await theirs()], ["done", []]);
+  const listedThen = await pending();
+  is("and its object deleted is one; the row that says a session its record does not say stays", [await outcome(), (await theirs()).length], ["done", 1]);
+  await send([["SET", PENDING, JSON.stringify(listedThen.filter((row) => !row.pathname?.includes("/sub_")))]]);
 
   part("Redis answers late, or not at all");
   /** A request of the real client (lib/redis.ts): given up at its own limit, or at the end of the work it is part of. */
@@ -398,6 +400,50 @@ async function main(): Promise<void> {
   await send([["SET", PENDING, JSON.stringify(listed)]]);
   is("the erasure finishes, and gives back only what its own upload reserved", [await outcome(), (await theirs()).length], ["done", 1]);
   await send([["SET", PENDING, JSON.stringify(listed.filter((row) => row.id !== "e".repeat(32)))]]);
+
+  part("Whose a reservation is (#5986)");
+  /** Gives an open upload up as its buyer does, while Redis cannot give its bytes back. */
+  const notGivenBack = async (pathname: string) => {
+    redis.pipeline = (async (list: (string | number)[][]) => (givesBack(list) ? [-2] : send(list))) as typeof redis.pipeline;
+    try { return await abortReservedVault(pathname); } finally { redis.pipeline = send; }
+  };
+  await open(0);
+  const again = theOpen().pathname;
+  is("an ordinary cancel is confirmed, and its bytes are not given back", [await notGivenBack(again), await theirs()], [true, [again]]);
+  is("the person's erasure gives them back, though the upload's record is gone", [await outcome(), await theirs()], ["done", []]);
+  /** Changes on the list the row of the one upload of theirs, and tells what is left of it after `act`; then takes it off. */
+  const damaged = async (change: object, act: () => Promise<unknown>) => {
+    const { pathname } = theOpen();
+    await send([["SET", PENDING, JSON.stringify((await pending()).map((row) => (row.pathname === pathname ? { ...row, ...change } : row)))]]);
+    const said = await act();
+    const rows = await pending();
+    await send([["SET", PENDING, JSON.stringify(rows.slice(0, left))]]);
+    return [said, rows.length - left];
+  };
+  const another = { pathname: `vault/${FOLDER}/${"p".repeat(40)}/${"9".repeat(16)}-another.mp4`, uploadId: "another" };
+  for (const [what, change] of [["another file's row, with their id", another], ["their file's row, of another session", { uploadId: "another" }], ["their file's row, under another id", { id: "e".repeat(32) }]] as const) {
+    await open(0);
+    is(`${what}, stays when the person is erased`, await damaged(change, outcome), ["done", 1]);
+    await open(0);
+    const { pathname } = theOpen();
+    is(`${what}, stays when the upload is canceled`, await damaged(change, () => abortReservedVault(pathname)), [true, 1]);
+    // Written down as canceled, with its record still there, as an erasure that stopped then leaves it.
+    await open(0);
+    const { record } = theOpen();
+    await send([["SET", record.replace("nl:vault:up:", "nl:vault:ctl:") + ":abort", JSON.stringify({ state: "answered", answer: true })]]);
+    is(`${what}, stays when the cancel was already written down`, await damaged(change, outcome), ["done", 1]);
+    is("control: nothing else of theirs is left", await outcome(), "done");
+  }
+
+  // An upload whose record says no reservation holds nothing on the list: the list is not asked for it.
+  await open(0);
+  const unreserved = theOpen();
+  const { reservation: _, ...withNone } = JSON.parse(String((await send([["GET", unreserved.record]]))[0]));
+  await send([["SET", unreserved.record, JSON.stringify(withNone)], ["SET", PENDING, JSON.stringify((await pending()).slice(0, left))]]);
+  let asks = 0;
+  redis.pipeline = (async (list: (string | number)[][]) => { asks += Number(givesBack(list)); return send(list); }) as typeof redis.pipeline;
+  try { is("an upload that reserved nothing is canceled, and nothing is given back for it", [await abortReservedVault(unreserved.pathname), asks], [true, 0]); } finally { redis.pipeline = send; }
+  is("control: and nothing of theirs is left", await outcome(), "done");
 
   part("Somebody else is changing the list");
   for (let i = 0; i < 3; i += 1) await open(i);
@@ -510,18 +556,29 @@ async function realRedis(binary: string) {
 async function sameOnRedis(): Promise<void> {
   part("The scripts on a real Redis");
   let script = "";
+  const path = (n: number, { folder = FOLDER, owner = "sub_-9Z", name = "x-_.mp4" } = {}) => `vault/${folder}/${owner}/${String(n).padStart(16, "0")}-${name}`;
   const send = redis.pipeline.bind(redis);
   redis.pipeline = (async (list: (string | number)[][]) => { if (list[0][0] === "EVAL") script = String(list[0][1]); return send(list); }) as typeof redis.pipeline;
   let heldBy = "";
   try {
     is("no list, nothing on it", await storageHeldBy(FOLDER, "x"), null);
     heldBy = script;
-    is("no list, nothing to give back", await giveStorageBack(FOLDER, ["a".repeat(32)]), true);
+    is("no list, nothing to give back", await giveStorageBack(FOLDER, [{ pathname: path(1), id: "a".repeat(32), uploadId: "s" }]), true);
   } finally { redis.pipeline = send; }
+  const session = (n: number) => `${"~+/=-._A".repeat(20)}${n}`;
   const row = (n: number, more: object = {}) => ({ id: String(n).padStart(32, "0"), bytes: 5_497_558_138_880, at: 1_798_000_000_000 + n, ...more });
-  const path = (n: number, { folder = FOLDER, owner = "sub_-9Z", name = "x-_.mp4" } = {}) => `vault/${folder}/${owner}/${String(n).padStart(16, "0")}-${name}`;
-  const file = (n: number, more: object = {}) => ({ ...row(n), pathname: path(n), uploadId: `s/\u1ebf "${n}"`, ...more });
-  const ids = (...numbers: number[]) => numbers.map((n) => row(n).id);
+  const file = (n: number, more: object = {}) => ({ ...row(n), pathname: path(n), uploadId: session(n), ...more });
+  /** What the script is told of these uploads, by the real giveStorageBack. */
+  const named = new Map<string, HeldUpload>();
+  const told = async (given: HeldUpload[]) => {
+    let words: string[] = [];
+    redis.pipeline = (async (list: (string | number)[][]) => { words = list[0].slice(5).map(String); return [0]; }) as typeof redis.pipeline;
+    try { await giveStorageBack(FOLDER, given); } finally { redis.pipeline = send; }
+    given.forEach((one, i) => named.set(words[i], one));
+    return words;
+  };
+  const read = (n: number, more: object = {}): HeldUpload => ({ pathname: path(n), id: row(n).id, uploadId: session(n), ...more });
+  const uploads = async (...numbers: number[]) => told(numbers.map((n) => read(n)));
   /** What a row of the list must not say, or must: a list with one such row does not read, for either script. */
   const unread: [string, object][] = [
     ["no id", { id: undefined }], ["an id of another length", { id: "1" }], ["an id with another letter", { id: "g".repeat(32) }], ["an id that is no text", { id: 1 }],
@@ -532,29 +589,34 @@ async function sameOnRedis(): Promise<void> {
     ["a file under a name of no letters", { pathname: path(1, { name: "" }) }], ["a file's name past the longest", { pathname: path(1, { name: "n".repeat(121) }) }], ["a file's name with a space", { pathname: path(1, { name: "a b.mp4" }) }],
     ["a file under nothing", { pathname: path(1, { owner: "" }) }], ["a file under an id past the longest", { pathname: path(1, { owner: "o".repeat(41) }) }], ["a file under an id with a dot", { pathname: path(1, { owner: ".." }) }],
   ];
+  const LONGEST = { pathname: path(1, { owner: "o".repeat(40), name: "n".repeat(120) }) };
+  const [first, second] = [await uploads(1), await uploads(2)];
   const cases: [string, string | null, boolean, string[], number][] = [
-    ["theirs go, and a row with no file yet stays", JSON.stringify([file(1), row(2), file(3), file(4)]), false, ids(1, 4), 2],
-    ["all of them", JSON.stringify([file(1), file(2)]), false, ids(2, 1), 2],
-    ["one with no file yet, by its id", JSON.stringify([file(1), row(2)]), false, ids(2), 1],
-    ["a file's path names no row", JSON.stringify([file(1), row(2)]), false, [path(1), ""], 0],
-    ["a row of the same file under another id stays: another session's", JSON.stringify([file(1, { id: row(7).id, uploadId: "another" })]), false, ids(1), 0],
-    ["a path at its longest", JSON.stringify([file(1, { pathname: path(1, { owner: "o".repeat(40), name: "n".repeat(120) }) }), file(2)]), false, ids(1), 1],
-    ["none of them there", JSON.stringify([file(1), row(2)]), false, ids(3), 0],
-    ["an empty list", "[]", false, ids(3), 0],
-    ["no list", null, false, ids(3), 0],
-    ["the lock is held", JSON.stringify([file(1)]), true, ids(1), -1],
-    ["not a list", "not a list", false, ids(1), -2],
-    ["not a list, but an object", "{}", false, ids(1), -2],
-    ["a row that is none", "[null]", false, ids(1), -2],
-    ["the most rows", JSON.stringify(Array.from({ length: 64 }, (_, n) => file(n))), false, ids(1), 1],
-    ["more rows than the most", JSON.stringify(Array.from({ length: 65 }, (_, n) => file(n))), false, ids(1), -2],
-    ["the largest numbers kept as they are", JSON.stringify([file(1), row(2, { bytes: 99_999_999_999_999, at: 0 })]), false, ids(1), 1],
+    ["theirs go, and a row with no file yet stays", JSON.stringify([file(1), row(2), file(3), file(4)]), false, await uploads(1, 4), 2],
+    ["all of them", JSON.stringify([file(1), file(2)]), false, await uploads(2, 1), 2],
+    ["a row with no file yet stays, though its id is theirs", JSON.stringify([file(1), row(2)]), false, await uploads(2), 0],
+    ["a row of another file stays, though its id and its session are theirs", JSON.stringify([file(1, { pathname: path(5) })]), false, await uploads(1), 0],
+    ["a row of the file under another id stays", JSON.stringify([file(1, { id: row(7).id })]), false, await uploads(1), 0],
+    ["a row of the file under another session stays", JSON.stringify([file(1, { uploadId: session(2) })]), false, await uploads(1), 0],
+    ["a session of few letters", JSON.stringify([file(1, { uploadId: "s" })]), false, await told([read(1, { uploadId: "s" })]), 1],
+    ["what is no file of the vault's names no row", JSON.stringify([file(1), row(2)]), false, await told([read(1, { pathname: "x" }), read(1, { pathname: "" })]), 0],
+    ["a path at its longest", JSON.stringify([file(1, LONGEST), file(2)]), false, await told([read(1, LONGEST)]), 1],
+    ["none of them there", JSON.stringify([file(1), row(2)]), false, await uploads(3), 0],
+    ["an empty list", "[]", false, await uploads(3), 0],
+    ["no list", null, false, await uploads(3), 0],
+    ["the lock is held", JSON.stringify([file(1)]), true, await uploads(1), -1],
+    ["not a list", "not a list", false, await uploads(1), -2],
+    ["not a list, but an object", "{}", false, await uploads(1), -2],
+    ["a row that is none", "[null]", false, await uploads(1), -2],
+    ["the most rows", JSON.stringify(Array.from({ length: 64 }, (_, n) => file(n))), false, await uploads(1), 1],
+    ["more rows than the most", JSON.stringify(Array.from({ length: 65 }, (_, n) => file(n))), false, await uploads(1), -2],
+    ["the largest numbers kept as they are", JSON.stringify([file(1), row(2, { bytes: 99_999_999_999_999, at: 0 })]), false, await uploads(1), 1],
     ...unread.flatMap(([what, more]): [string, string, boolean, string[], number][] => [
-      [`a row of theirs with ${what}`, JSON.stringify([file(1, more), file(2)]), false, ids(1), -2],
-      [`another's row with ${what}, after theirs`, JSON.stringify([file(2), file(1, more)]), false, ids(2), -2],
+      [`a row of theirs with ${what}`, JSON.stringify([file(1, more), file(2)]), false, first, -2],
+      [`another's row with ${what}, after theirs`, JSON.stringify([file(2), file(1, more)]), false, second, -2],
     ]),
-    ["two rows of one id", JSON.stringify([file(1), file(2, { id: file(1).id })]), false, ids(1), -2],
-    ["one file on two rows, of two sessions", JSON.stringify([file(1), file(2, { pathname: path(1) })]), false, ids(1), -2],
+    ["two rows of one id", JSON.stringify([file(1), file(2, { id: file(1).id })]), false, await uploads(1), -2],
+    ["one file on two rows, of two sessions", JSON.stringify([file(1), file(2, { pathname: path(1) })]), false, await uploads(1), -2],
   ];
   /** What is on the list for the file of row 2: the list, and the answer. */
   const lists: [string, string | null, unknown][] = [
@@ -606,7 +668,8 @@ async function sameOnRedis(): Promise<void> {
         const [answer, ran] = await counted(run, ["EVAL", script, 2, give, "give:lock", ...theirs]);
         is(`${name}: ${what}: every call in the script is counted`, ran, locked ? 1 : said > 0 ? 3 : 2);
         const after = await run(["GET", give]);
-        const kept = said > 0 ? (JSON.parse(before!) as { id: string }[]).filter((one) => !theirs.includes(one.id)) : null;
+        const goes = (one: HeldUpload) => theirs.some((word) => ["id", "pathname", "uploadId"].every((what) => named.get(word)?.[what as keyof HeldUpload] === one[what as keyof HeldUpload]));
+        const kept = said > 0 ? (JSON.parse(before!) as HeldUpload[]).filter((one) => !goes(one)) : null;
         // Lua writes a row's fields in an order of its own.
         const fields = (rows: object[]) => rows.map((one) => Object.entries(one).sort());
         is(`${name}: ${what}`, [answer, kept ? fields(JSON.parse(String(after))) : after], [said, kept ? fields(kept) : before]);

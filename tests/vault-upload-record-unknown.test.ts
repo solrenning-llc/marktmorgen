@@ -15,7 +15,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { store } from "./redis-stub";
-import { abortVaultUpload, closeVaultUpload, signPieces, vaultReservationId } from "@/lib/vault";
+import { abortVaultUpload, closeVaultUpload, signPieces, vaultHeldBy } from "@/lib/vault";
 import { abortReservedVault, closeReservedVault, openReservedVault } from "@/lib/vault-storage";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import type { StorageUse } from "@/lib/storage-quota";
@@ -25,6 +25,7 @@ const original = store.run.bind(store);
 store.run = ((command: (string | number)[]) => {
   if (String(command[0]).toUpperCase() !== "EVAL") return original(command);
   const source = String(command[1]);
+  if (source.startsWith("-- marktmorgen:storage-give-back:")) return original(command);
   const count = Number(command[2]);
   const keys = command.slice(3, 3 + count);
   const args = command.slice(3 + count);
@@ -153,7 +154,7 @@ test("a cancellation never reports done, nor frees reserved bytes, on an upload 
   if (!opened.ok) throw new Error("open failed");
   const pathname = opened.upload.pathname;
   asked.length = 0;
-  // vaultReservationId reads the record healthily; abortVaultUpload's own read is unknown.
+  // vaultHeldBy reads the record healthily; abortVaultUpload's own read is unknown.
   recordReads = [undefined, () => []];
   const outcome = await abortReservedVault(pathname).then(r => r, e => e);
   recordReads = [];
@@ -200,7 +201,7 @@ test("every reader of the upload record refuses each unknown shape and does noth
       ["signPieces", () => signPieces(pathname, [1])],
       ["closeVaultUpload", () => closeVaultUpload(pathname, ["a".repeat(32)])],
       ["abortVaultUpload", () => abortVaultUpload(pathname)],
-      ["vaultReservationId", () => vaultReservationId(pathname)],
+      ["vaultHeldBy", () => vaultHeldBy(pathname)],
       ["closeReservedVault", () => closeReservedVault(pathname, ["a".repeat(32)])],
       ["abortReservedVault", () => abortReservedVault(pathname)],
     ] as [string, () => Promise<unknown>][]) {
@@ -237,13 +238,13 @@ test("confirmed absence and healthy records are read as before", async () => {
   const opened = await openReservedVault(input(300), 10, measure(300), async () => true);
   if (!opened.ok) throw new Error("open failed");
   const pathname = opened.upload.pathname;
-  const id = await vaultReservationId(pathname);
-  assert.match(String(id), /^[a-f0-9]{32}$/);
+  const held = await vaultHeldBy(pathname);
+  assert.match(String(held?.id), /^[a-f0-9]{32}$/);
   assert.equal((await signPieces(pathname, [1]))?.length, 1);
   assert.equal(await finish(pathname), true);
   assert.equal(kept(300), 10);
   // The record is gone after the join: a confirmed absence.
-  assert.equal(await vaultReservationId(pathname), undefined);
+  assert.equal(await vaultHeldBy(pathname), undefined);
   assert.equal(await signPieces(pathname, [1]), null);
   // A repeat of the finish is given the first one's answer (lib/vault.ts), the provider not asked.
   asked.length = 0;

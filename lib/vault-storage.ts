@@ -1,6 +1,6 @@
-import { reserveStorage, bindStorage, releaseStorage, retireStorage } from "@/lib/storage-reservations";
+import { giveStorageBack, reserveStorage, bindStorage, releaseStorage, retireStorage, type HeldUpload } from "@/lib/storage-reservations";
 import { storageUsedToday, type StorageUse } from "@/lib/storage-quota";
-import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
+import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultHeldBy, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
 import { readVaultPath, UPLOAD_SECONDS } from "@/lib/vault-rules";
 
 /**
@@ -50,42 +50,47 @@ export async function openReservedVault(input: Parameters<typeof openVaultUpload
 function gone(error: unknown): void {
   if (!(error instanceof Error && error.message === "storage_store_gone")) throw error;
 }
-async function release(pathname: string, id: string | undefined) {
+/**
+ * Gives back what an upload that is over reserved: the row of its file, its own id and its own session (#5986). One not
+ * given back is only logged: the erasure of the person whose upload it was gives it back, and so does the cleanup of
+ * expired uploads.
+ */
+async function release(pathname: string, held: HeldUpload | undefined) {
   const folder = readVaultPath(pathname)?.folder;
-  if (id && folder) await releaseStorage(folder, id).catch(error => console.error("storage reservation retained", error));
+  if (held && folder && !(await giveStorageBack(folder, [held]))) console.error("storage reservation retained");
 }
 /**
  * Whether an upload is provably over with nothing kept: its record read back as gone (an exact null) and its object
  * as absent (a 404). Anything else, a read that cannot be told or a store that does not answer, is false.
  */
 async function deadUpload(pathname: string): Promise<boolean> {
-  const record = await vaultReservationId(pathname).then((id) => id === undefined, () => false);
+  const record = await vaultHeldBy(pathname).then((held) => held === undefined, () => false);
   return record && (await headVault(pathname).catch(() => "unreachable" as const)) === null;
 }
 export async function closeReservedVault(pathname: string, etags: string[]) {
-  const id = await vaultReservationId(pathname);
+  const held = await vaultHeldBy(pathname);
   const result = await closeVaultUpload(pathname, etags);
-  if (result.ok) await release(pathname, id);
+  if (result.ok) await release(pathname, held);
   // A file joined at the wrong size is deleted with its upload record (closeVaultUpload): nothing can close, cancel
   // or retire it after that, so its reservation is given back here (#4283). Only when both are confirmed: the record
   // read back as gone and the object as absent. A refusal with the record still there (a wrong part count, a
   // provider's refusal) keeps the upload open and its bytes held, and an answer that cannot be read gives nothing back.
-  else if (id && result.reason === "invalid" && (await deadUpload(pathname))) await release(pathname, id);
+  else if (held && result.reason === "invalid" && (await deadUpload(pathname))) await release(pathname, held);
   return result;
 }
 /**
  * Gives an upload up, and gives back what it reserved. With `owed`, for a person's erasure (eraseVaultUpload), that is
- * left to the caller: the id of what an upload whose cancel is confirmed reserved is added to it, for all of them to be
- * given back at once (giveStorageBack).
+ * left to the caller: an upload whose cancel is confirmed is added to it, for what all of them hold to be given back at
+ * once (giveStorageBack).
  */
-export async function abortReservedVault(pathname: string, owed?: string[]) {
+export async function abortReservedVault(pathname: string, owed?: HeldUpload[]) {
   if (owed) {
     const canceled = await eraseVaultUpload(pathname);
-    if (canceled && canceled.reservation) owed.push(canceled.reservation);
+    if (typeof canceled === "object") owed.push(canceled);
     return canceled !== false;
   }
-  const id = await vaultReservationId(pathname);
+  const held = await vaultHeldBy(pathname);
   const result = await abortVaultUpload(pathname);
-  if (result === true) await release(pathname, id);
+  if (result === true) await release(pathname, held);
   return result;
 }

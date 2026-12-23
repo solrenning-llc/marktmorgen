@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readVaultPath } from "@/lib/vault-rules";
 import { redisPipeline } from "@/lib/redis";
 import { withCutoff } from "@/lib/fetch-timeout";
@@ -120,6 +121,9 @@ export async function releaseStorage(folder: string, id: string, fence?: StoreLi
   }, fence);
 }
 
+/** An upload whose bytes are given back: its file, and the reservation and the session that were its own. */
+export type HeldUpload = { pathname: string; id: string; uploadId: string };
+
 /**
  * Reads the store's list (KEYS[1], as Redis keeps it in raw) whole into rows, or answers -2: every row is held to what
  * decode and change hold it to (its id, its own; its bytes and its time, here below 10^14 too, the most digits that cjson
@@ -170,12 +174,19 @@ export async function storageHeldBy(folder: string, pathname: string): Promise<{
 }
 
 /**
- * The reservations of these ids (ARGV) taken off the store's list, in one step and with no lock of its own: while
- * somebody holds the list's lock (KEYS[2]) it is theirs to write, so -1 and nothing is read. How many went (0 when they
- * were already gone, or the list is: a store erased meanwhile is never given a list again); -2, and nothing written, for
- * a list that does not read whole (WHOLE_LIST).
+ * What GIVE_BACK is told of an upload: one short word of its reservation's id, its file and its session, for each of
+ * which it would send some 300 letters more. Neither an id nor a file of the vault's has a line's end in it.
  */
-const GIVE_BACK = `-- marktmorgen:storage-give-back:v2
+const heldAs = ({ pathname, id, uploadId }: HeldUpload) => createHash("sha1").update(`${id}\n${pathname}\n${uploadId}`).digest("hex");
+
+/**
+ * The reservations of these uploads (ARGV, heldAs) taken off the store's list, in one step and with no lock of its own:
+ * a row goes when it is for the upload's file, under its id and its session. One that says another file or another
+ * session is not the upload's, whatever its id, and stays (#5986). While somebody holds the list's lock (KEYS[2]) it is
+ * theirs to write, so -1 and nothing is read. How many went (0 when they were already gone, or the list is: a store erased
+ * meanwhile is never given a list again); -2, and nothing written, for a list that does not read whole (WHOLE_LIST).
+ */
+const GIVE_BACK = `-- marktmorgen:storage-give-back:v3
 if redis.call("EXISTS", KEYS[2]) == 1 then return -1 end
 local raw = redis.call("GET", KEYS[1])
 if not raw then return 0 end
@@ -183,7 +194,8 @@ ${WHOLE_LIST}
 local theirs, kept, gone = {}, {}, 0
 for i = 1, #ARGV do theirs[ARGV[i]] = true end
 for i = 1, #rows do
-  if theirs[rows[i]["id"]] then gone = gone + 1 else kept[#kept + 1] = rows[i] end
+  local row = rows[i]
+  if row["pathname"] and theirs[redis.sha1hex(row["id"] .. "\\n" .. row["pathname"] .. "\\n" .. row["uploadId"])] then gone = gone + 1 else kept[#kept + 1] = row end
 end
 if gone > 0 then redis.call("SET", KEYS[1], gone < #rows and cjson.encode(kept) or "[]") end
 return gone`;
@@ -194,20 +206,20 @@ const GIVE_BACK_MOST_MS = 5_000;
 export const GIVE_BACK_TRIES = 1 + Math.floor(Math.log2(GIVE_BACK_MOST_MS / GIVE_BACK_FIRST_MS));
 
 /**
- * Gives back at once what several uploads of a store reserved, by the ids of their reservations, as releaseStorage does
- * for one: whatever else is on the list, of another session too, stays. Call only after the provider
- * confirmed each cancel. True when Redis says that none of them is on the list any more, with how many it took off it, so
- * no more than these are; false when it did not say so in time (the lock stayed taken, or no answer could be read). The step is the same however often it is made, so a try
+ * Gives back at once what uploads of a store reserved: whatever else is on the list, of another file or session too,
+ * stays. Call only after the provider confirmed each cancel, or each file is kept or gone. True when Redis says that none
+ * of them is on the list any more, with how many it took off it, so no more than these are; false when it did not say so
+ * in time (the lock stayed taken, or no answer could be read). The step is the same however often it is made, so a try
  * whose answer was lost is made again. The time is one end for all of it: a request still out by then is given up
  * (lib/fetch-timeout.ts withCutoff), and no try begins after it.
  */
-export async function giveStorageBack(folder: string, ids: readonly string[]): Promise<boolean> {
+export async function giveStorageBack(folder: string, uploads: readonly HeldUpload[]): Promise<boolean> {
   const record = key(folder);
   const end = Date.now() + GIVE_BACK_MOST_MS;
-  const ask = () => withCutoff(end, () => redisPipeline([["EVAL", GIVE_BACK, 2, record, record + ":lock", ...ids]]));
+  const ask = () => withCutoff(end, () => redisPipeline([["EVAL", GIVE_BACK, 2, record, record + ":lock", ...uploads.map(heldAs)]]));
   for (let tried = 1, wait = GIVE_BACK_FIRST_MS; ; tried += 1, wait *= 2) {
     const said = await ask().then((replies) => replies[0], () => null);
-    if (Number.isSafeInteger(said) && (said as number) >= 0 && (said as number) <= ids.length) return true;
+    if (Number.isSafeInteger(said) && (said as number) >= 0 && (said as number) <= uploads.length) return true;
     if (said === -2 || tried === GIVE_BACK_TRIES || Date.now() + wait >= end) return false;
     await new Promise((resolve) => setTimeout(resolve, wait));
   }

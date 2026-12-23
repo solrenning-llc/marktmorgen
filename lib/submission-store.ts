@@ -38,7 +38,7 @@ import { dataBytes } from "@/lib/store-data-rules";
 import { UPLOAD_SECONDS, readVaultPath } from "@/lib/vault-rules";
 import { reserveStoreUpload, reserveUploadControl, type UploadStore } from "@/lib/upload-budget";
 import { abortReservedVault, closeReservedVault, openReservedVault } from "@/lib/vault-storage";
-import { giveStorageBack } from "@/lib/storage-reservations";
+import { giveStorageBack, type HeldUpload } from "@/lib/storage-reservations";
 import type { StoreLiveFence } from "@/lib/live-fence";
 import { deleteVault, signPieces, vaultUploadRecordKey, type OpenedUpload } from "@/lib/vault";
 import { withLock } from "@/lib/redis-lock";
@@ -1018,7 +1018,7 @@ export async function forgetSubmissionsPerson(
   // Every upload still open is given up first. One that is not stops there: those before it are finished below, and the
   // erasure is not, so pressing again goes on from it.
   const given: { entry: (typeof entries)[number]; pathname: string | null; open: string | null }[] = [];
-  const owed: string[] = [];
+  const owed: HeldUpload[] = [];
   let stopped: { error: unknown } | null = null;
   for (const entry of entries) {
     try {

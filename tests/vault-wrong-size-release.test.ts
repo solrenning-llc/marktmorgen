@@ -23,7 +23,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { store } from "./redis-stub";
-import { signPieces, vaultReservationId } from "@/lib/vault";
+import { signPieces, vaultHeldBy } from "@/lib/vault";
 import { closeReservedVault, openReservedVault } from "@/lib/vault-storage";
 import { UPLOAD_SECONDS } from "@/lib/vault-rules";
 import type { StorageUse } from "@/lib/storage-quota";
@@ -32,6 +32,7 @@ const original = store.run.bind(store);
 store.run = ((command: (string | number)[]) => {
   if (String(command[0]).toUpperCase() !== "EVAL") return original(command);
   const source = String(command[1]);
+  if (source.startsWith("-- marktmorgen:storage-give-back:")) return original(command);
   const count = Number(command[2]);
   const keys = command.slice(3, 3 + count);
   const args = command.slice(3 + count);
@@ -139,7 +140,7 @@ test("a file joined at the wrong size is deleted and refused, and its reserved b
   const closed = await closeReservedVault(pathname, ["a".repeat(32)]);
   assert.deepEqual(closed, { ok: false, reason: "invalid" });
   assert.equal(kept(900), 0, "the wrong-size file was deleted");
-  assert.equal(await vaultReservationId(pathname), undefined, "the upload record is gone, so nothing can close it again");
+  assert.equal(await vaultHeldBy(pathname), undefined, "the upload record is gone, so nothing can close it again");
   assert.equal(await openAgain(900), "opened", "nothing is stored or open, so a new upload of the same size fits at once");
 });
 
@@ -148,7 +149,7 @@ test("control: a close refused with the record still there keeps its reservation
   // Two parts named for a one-piece upload: refused before anything is joined, and the upload stays open.
   const closed = await closeReservedVault(pathname, ["a".repeat(32), "b".repeat(32)]);
   assert.deepEqual(closed, { ok: false, reason: "invalid" });
-  assert.notEqual(await vaultReservationId(pathname), undefined, "the upload is still open");
+  assert.notEqual(await vaultHeldBy(pathname), undefined, "the upload is still open");
   assert.notEqual(await openAgain(901), "opened", "its bytes are still held while it is open");
 });
 

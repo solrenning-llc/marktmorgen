@@ -4236,9 +4236,9 @@ export class MemoryRedis {
           const one = rows.find((row) => row.pathname === args[2]);
           return one ? [one.id, one.uploadId] : [];
         }
-        // lib/storage-reservations.ts GIVE_BACK: the reservations of these ids off the store's list, unless its lock is held, or
+        // lib/storage-reservations.ts GIVE_BACK: the reservations of these uploads off the store's list, unless its lock is held, or
         // a row of it does not read whole. Each call is counted before it runs, as Upstash bills one that fails.
-        if (key.startsWith("-- marktmorgen:storage-give-back:v2\n") && args[0] === "2" && args.length >= 3) {
+        if (key.startsWith("-- marktmorgen:storage-give-back:v3\n") && args[0] === "2" && args.length >= 3) {
           const [, record, lock, ...theirs] = args;
           this.scriptCalls += 1;
           if (this.run(["EXISTS", lock]) === 1) return -1;
@@ -4247,7 +4247,7 @@ export class MemoryRedis {
           if (raw === null) return 0;
           const rows = this.wholeStorageList(record, raw);
           if (rows === null) return -2;
-          const kept = rows.filter((row) => !theirs.includes(String(row.id)));
+          const kept = rows.filter(({ id, pathname, uploadId }) => !theirs.includes(createHash("sha1").update(`${id}\n${pathname}\n${uploadId}`).digest("hex")));
           if (kept.length < rows.length) {
             this.scriptCalls += 1;
             this.run(["SET", record, JSON.stringify(kept)]);

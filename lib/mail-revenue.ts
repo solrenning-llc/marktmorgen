@@ -20,6 +20,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { STATS_DAYS, campaignViews, readPaidSales } from "@/lib/stats";
 import { MAIL_SOURCE, broadcastCampaigns, flowCampaignPrefix } from "@/lib/mail-links";
 import type { Store } from "@/lib/store";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 
 /** Sales and their money in the store's currency; `elsewhere` counts the sales in another currency than the store's, never added (22 [E5], unit 2d). */
 export type MailMoney = { sales: number; cents: number; elsewhere?: number };
@@ -176,7 +177,9 @@ export async function readMailRevenuePaid(
     const text = JSON.stringify(out);
     sized?.({ kept: Buffer.byteLength(text) });
     if (isRedisConfigured()) {
-      await redisPipeline([["SET", cacheKey(store.statsId), text, "EX", CACHE_SECONDS]]).catch(() => {});
+      // Only while the store is live: one erased while Stripe was read gets no copy of its sales back, nor the figure
+      // (#5227). A copy that could not be kept loses nothing: the figure was read.
+      if ((await setWhileStoreLive(store, cacheKey(store.statsId), text, CACHE_SECONDS).catch(() => "unknown")) === "gone") return null;
     }
     return out;
   } catch (error) {
@@ -198,7 +201,7 @@ const visitsKey = (statsId: string) => `nl:stats:${statsId}:mailvisits`;
  * an email, or altogether, when it could not be read: the studio then says
  * nothing rather than "no visits".
  */
-export async function readMailVisits(store: Pick<Store, "statsId">, broadcastIds: string[]): Promise<Record<string, number> | null> {
+export async function readMailVisits(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, broadcastIds: string[]): Promise<Record<string, number> | null> {
   if (!store.statsId || !isRedisConfigured() || !broadcastIds.length) return null;
   try {
     const cached = oneCacheReply(await redisPipeline([["GET", visitsKey(store.statsId)]]));
@@ -215,7 +218,7 @@ export async function readMailVisits(store: Pick<Store, "statsId">, broadcastIds
       const views = await campaignViews(store.statsId, broadcastIds.flatMap(broadcastCampaigns));
       if (!views) return null;
       by = Object.fromEntries(broadcastIds.map((id) => [id, broadcastCampaigns(id).reduce((sum, campaign) => sum + (Object.hasOwn(views, campaign) ? views[campaign] : 0), 0)]));
-      await redisPipeline([["SET", visitsKey(store.statsId), JSON.stringify(by), "EX", CACHE_SECONDS]]).catch(() => {});
+      if ((await setWhileStoreLive(store, visitsKey(store.statsId), JSON.stringify(by), CACHE_SECONDS).catch(() => "unknown")) === "gone") return null;
     }
     return by;
   } catch (error) {

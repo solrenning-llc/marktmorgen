@@ -39,6 +39,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { onAccount } from "@/lib/stripe-account";
 import type { Listing, Store } from "@/lib/store";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { listingFinder, productIds, recordListings } from "@/lib/catalog";
 import { plainAmount } from "@/lib/money";
 import { csvCell as platformCsvCell } from "@/lib/csv";
@@ -468,7 +469,8 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
         return { sales: own.length, cents: own.reduce((n, sale) => n + sale.cents, 0) };
       })
       .catch(() => null);
-    if (sales) await redisPipeline([["SET", todaySalesKey(statsId, date), JSON.stringify(sales), "EX", TODAY_SALES_SECONDS]]);
+    // Only while the store is live: one erased while its sales were read gets no copy of them back (#5262).
+    if (sales && (await setWhileStoreLive(store, todaySalesKey(statsId, date), JSON.stringify(sales), TODAY_SALES_SECONDS)) === "gone") sales = null;
   }
   return {
     date,

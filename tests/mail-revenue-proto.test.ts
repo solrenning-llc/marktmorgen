@@ -4,12 +4,12 @@ import { isDeepStrictEqual } from "node:util";
 import { cameFrom } from "@/lib/came-from";
 import { broadcastCampaign, stepCampaign } from "@/lib/mail-links";
 import { broadcastMoney, flowMoney, moneyByCampaign, readMailRevenuePaid, readMailVisits, type MailMoney } from "@/lib/mail-revenue";
-import type { Store } from "@/lib/store";
+import { storeIdCommand, storeRef, type Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 
 const ID = "0123456789abcdef01234567";
 const STATS = "a".repeat(32);
-const store = { stripeAccountId: "acct_1harborxxxxxxxx", statsId: STATS, currency: "usd" } as Store;
+const store = { email: "proto@example.com", sid: "b".repeat(32), extra: false, stripeAccountId: "acct_1harborxxxxxxxx", statsId: STATS, currency: "usd" } as Store;
 
 const snapshot = (target: object) => new Map(Reflect.ownKeys(target).map(key => [key, Object.getOwnPropertyDescriptor(target, key)]));
 
@@ -85,6 +85,8 @@ test("a JSON revenue cache keeps own special names, normal totals and currencies
 
 test("visits rebuilt from real campaign counts keep a special id as an own JSON field", async () => {
   redis.clear();
+  // The copy is kept only for a live store: its id key holds its own ref.
+  redis.run(["SET", storeIdCommand(store.sid)[1], storeRef(store)]);
   const result = await readMailVisits(store, ["__proto__", "constructor"]);
   assert.ok(result);
   assert.equal(Object.hasOwn(result, "__proto__"), true);
@@ -97,6 +99,7 @@ test("visits rebuilt from real campaign counts keep a special id as an own JSON 
 
 test("an inherited visit count is not a cached reading and its getter is never used", async () => {
   redis.clear();
+  redis.run(["SET", storeIdCommand(store.sid)[1], storeRef(store)]);
   redis.run(["SET", `nl:stats:${STATS}:mailvisits`, "{}", "EX", 600]);
   const before = new Map([[ID, Object.getOwnPropertyDescriptor(Object.prototype, ID)]]);
   let calls = 0;

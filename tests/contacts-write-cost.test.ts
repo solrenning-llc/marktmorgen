@@ -28,8 +28,8 @@ function billed(commands: Commands, scriptCalls: number): number {
     const head = String(c[1] ?? "");
     if (c[0] !== "EVAL") total += 1;
     else if (head.startsWith("-- marktmorgen:store-data:")) continue;
-    else if (head.startsWith("-- marktmorgen:contact-write-if:v2")) total += 1 + scriptCalls;
-    else if (head.startsWith("-- marktmorgen:contact-fenced-write-if:v4")) total += 1 + CONTACT_FENCED_WRITE_CALLS;
+    else if (head.startsWith("-- marktmorgen:contact-write-if:v3")) total += 1 + scriptCalls;
+    else if (head.startsWith("-- marktmorgen:contact-fenced-write-if:v5")) total += 1 + CONTACT_FENCED_WRITE_CALLS;
     else if (head.startsWith("-- marktmorgen:contact-cas-hset:v1")) total += 1 + 2 * ((c.length - 4) / 3);
     // lib/contacts.ts TOKEN_CAS_HSET: for each address (its keys after the list's and the prints'), its row, its print,
     // the record and the row written.
@@ -127,7 +127,7 @@ async function main() {
       let sum = 0;
       redis.pipeline = async (commands: Commands) => {
         // Another writer changes the row just before each of the first two checked writes: theirs is not counted here.
-        if (losses > 0 && commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v2"))) {
+        if (losses > 0 && commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v3"))) {
           losses -= 1;
           const [row] = await real([["HGET", leadsKey(list), email]]);
           await real([["HSET", leadsKey(list), email, String(row).replace(/"lastAt":"[^"]*"/, `"lastAt":"2026-01-0${losses + 1}T00:00:00.000Z"`)]]);

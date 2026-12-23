@@ -13,7 +13,7 @@
  * (tokensFor, so sendTo): a row that exists for an address the store deleted is never written to, and a mark
  * that cannot be read stops the send for a retry, never "nobody deleted".
  */
-import { forgetContactPerson, leadsKey, noteProduct, orderRoom, readUnsubToken, stopWriting, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
+import { CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_IF, forgetContactPerson, leadsKey, noteProduct, orderRoom, readUnsubToken, stopWriting, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
 import { stopCounting } from "@/lib/mail-clicks";
 import { sendTo } from "@/lib/mail";
 import { suppressCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
@@ -299,7 +299,7 @@ async function main() {
     const list = "pre_p6", email = "joiner@example.com", sid = "0123456789abcdef0123456789abcdef";
     let wrote = false;
     redis.pipeline = async (commands: Commands) => {
-      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v2"))) {
+      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v3"))) {
         wrote = true;
         return real(commands);
       }
@@ -311,6 +311,38 @@ async function main() {
     const listed = joinedKeys(email).some((k) => redis.run(["SISMEMBER", k, sid]) === 1);
     is("P6: control: the row was written", row(list, email) !== null, true);
     is("P6: a row written is always findable by \"delete me from every store\"", listed, true);
+  }
+  // P8 (#5911): Redis undoes nothing when it refuses a script's later call, and the row read back was taken for the whole
+  // write. So the stores joined come before the row, in both scripts, and the counts after it.
+  for (const [n, what, fence] of [[8, "a sign-up"], [9, "a sign-up behind a link", { key: "nl:test:p8-fence", seconds: 3600 }]] as const) {
+    const list = `pre_p${n}`, email = `joiner.${n}@example.com`, sid = `${n}123456789abcdef0123456789abcdef`;
+    const said = { agreed: true, explicit: true, source: "free", sid, at: new Date().toISOString(), ...(fence ? { fence } : {}) } as const;
+    if (fence) redis.run(["SET", fence.key, "1", "EX", fence.seconds]);
+    redis.run(["SET", `nl:store:leads:${list}:agreed`, "bad"]);
+    const result = await upsertContact(list, email, said, ROOM);
+    const listed = () => joinedKeys(email).some((k) => redis.run(["TYPE", k]) === "set" && redis.run(["SISMEMBER", k, sid]) === 1);
+    is(`${what} whose count is refused is kept`, [result.joined, row(list, email) !== null], [true, true]);
+    is(`${what} whose count is refused: "delete me from every store" finds it`, listed(), true);
+    const other = `other.${n}@example.com`;
+    for (const k of joinedKeys(other)) redis.run(["SET", k, "not a set"]);
+    const refused = await upsertContact(list, other, said, ROOM).then(() => "written", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+    is(`${what} that cannot be put among the stores joined is not written, nor said to be`, [refused, row(list, other)], ["unknown", null]);
+  }
+  {
+    const list = "pre_p10", email = "leaver@example.com";
+    const token = await setup(list, email);
+    redis.run(["SET", `nl:store:leads:${list}:unsub`, "bad"]);
+    // Said to be unknown, as before (its write is never read back), so the page asks them to try again: they are off already.
+    const said = await unsubscribe(token).then(() => "written", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+    is("an unsubscribe whose count is refused is kept", [said, JSON.parse(String(row(list, email))).unsub], ["unknown", true]);
+  }
+  {
+    // The stand-in does not run the Lua: the order is read in the text of each script.
+    const order = (script: string) => ["SADD", "EXPIREAT", "HSET", "INCR", "DECR"].map((name) => script.indexOf(`redis.call("${name}"`));
+    for (const [name, script] of [["CONTACT_WRITE_IF", CONTACT_WRITE_IF], ["CONTACT_FENCED_WRITE_IF", CONTACT_FENCED_WRITE_IF]] as const) {
+      const at = order(script);
+      is(`${name} puts the stores joined before the row, and the counts after it`, [at.every((i) => i > 0), at.every((i, n) => n === 0 || i > at[n - 1])], [true, true]);
+    }
   }
   {
     // The counts go with the row, in the same step: a round trip lost after it never leaves them behind.

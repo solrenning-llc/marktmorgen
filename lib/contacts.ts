@@ -537,7 +537,7 @@ function afterDeletion(mark: string | null, at: string | undefined): boolean {
  */
 export const CONTACT_WRITE_IF = [
   // Its first line names it, so the tests' Redis (lib/redis-memory.ts) runs the same check in one step.
-  "-- marktmorgen:contact-write-if:v2",
+  "-- marktmorgen:contact-write-if:v3",
   'local cur = redis.call("HGET", KEYS[1], ARGV[1])',
   'local seen = ""',
   "if cur then seen = redis.sha1hex(cur) end",
@@ -548,6 +548,13 @@ export const CONTACT_WRITE_IF = [
   "  if held then markSeen = redis.sha1hex(held) end",
   "  if markSeen ~= ARGV[5] then return 0 end",
   "end",
+  // The stores the address joined, with the row and only after the checks held: a deletion that won leaves no index.
+  // Before the row (#5911): Redis undoes nothing when it refuses a later call, and a row no index names is one that
+  // "delete me from every store" would not find.
+  "if #ARGV >= 10 then",
+  '  redis.call("SADD", KEYS[6], ARGV[9])',
+  '  redis.call("EXPIREAT", KEYS[6], ARGV[10])',
+  "end",
   'redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])',
   'if ARGV[6] == "1" and ARGV[4] ~= "" then',
   '  redis.call("HDEL", KEYS[2], ARGV[4])',
@@ -555,11 +562,6 @@ export const CONTACT_WRITE_IF = [
   "end",
   'if ARGV[7] == "1" then redis.call("INCR", KEYS[3]) end',
   'if ARGV[8] == "1" then redis.call("INCR", KEYS[4]) elseif ARGV[8] == "-1" then redis.call("DECR", KEYS[4]) end',
-  // The stores the address joined, with the row and only after the checks held: a deletion that won leaves no index.
-  "if #ARGV >= 10 then",
-  '  redis.call("SADD", KEYS[6], ARGV[9])',
-  '  redis.call("EXPIREAT", KEYS[6], ARGV[10])',
-  "end",
   "return 1",
 ].join("\n");
 
@@ -579,7 +581,7 @@ export const CONTACT_WRITE_IF = [
  * Billed as one EVAL and its calls, at most CONTACT_FENCED_WRITE_CALLS; lib/redis-memory.ts runs the same steps.
  */
 export const CONTACT_FENCED_WRITE_IF = [
-  "-- marktmorgen:contact-fenced-write-if:v4",
+  "-- marktmorgen:contact-fenced-write-if:v5",
   'local left = redis.call("PTTL", KEYS[5])',
   "if left == -2 then return 2 end",
   'local cur = redis.call("HGET", KEYS[1], ARGV[1])',
@@ -601,6 +603,10 @@ export const CONTACT_FENCED_WRITE_IF = [
   "  local issued = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) - (tonumber(ARGV[9]) - left)",
   "  if (at + 1) * 1000 > issued then return 2 end",
   "end",
+  "if #ARGV >= 11 then",
+  '  redis.call("SADD", KEYS[7], ARGV[10])',
+  '  redis.call("EXPIREAT", KEYS[7], ARGV[11])',
+  "end",
   'redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])',
   "if lift then",
   '  redis.call("HDEL", KEYS[2], ARGV[4])',
@@ -608,10 +614,6 @@ export const CONTACT_FENCED_WRITE_IF = [
   "end",
   'if ARGV[7] == "1" then redis.call("INCR", KEYS[3]) end',
   'if ARGV[8] == "1" then redis.call("INCR", KEYS[4]) elseif ARGV[8] == "-1" then redis.call("DECR", KEYS[4]) end',
-  "if #ARGV >= 11 then",
-  '  redis.call("SADD", KEYS[7], ARGV[10])',
-  '  redis.call("EXPIREAT", KEYS[7], ARGV[11])',
-  "end",
   "return 1",
 ].join("\n");
 
@@ -624,8 +626,10 @@ export const CONTACT_FENCED_WRITE_IF = [
  * An order's are written by lib/order-data.ts and charged there at what they add, all in one script
  * (ORDER_WRITE_IF_SAME); anybody else's in CONTACT_WRITE_IF, the counts with the row. True when
  * written, false when the row or the mark changed meanwhile (nothing written). A reply in another shape is read
- * back: the row holding exactly what was to be written (and the mark gone, when lifted) means the script ran,
- * counts and all; anything else throws UnknownReplyError, never "not written" nor "written".
+ * back: the row holding exactly what was to be written (and the mark gone, when lifted) means the script wrote it, and
+ * the stores joined before it (#5911); anything else throws UnknownReplyError, never "not written" nor "written". The
+ * counts come last and are not read back: one that Redis refuses to add to is not a number, and somebody's yes or
+ * unsubscribe is kept all the same.
  */
 async function writeContactIf(
   listId: string,

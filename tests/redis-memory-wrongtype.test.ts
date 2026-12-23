@@ -121,7 +121,7 @@ test("stand-in: one instant for a whole script, so a key read live is still ther
   store.run(["EXPIRE", "list", "1"]);
   let reads = 0;
   store.now = () => (reads++ === 0 ? at + 500 : at + 2_000);
-  const script = "-- marktmorgen:contact-fenced-write-if:v4\n";
+  const script = "-- marktmorgen:contact-fenced-write-if:v5\n";
   assert.equal(store.run(["EVAL", script, "6", "list", "marks", "agreed", "left", "fence", "company", "g", "", "w", "", "", "0", "0", "0", "0"]), 1);
   store.now = () => at + 500;
   assert.deepEqual(store.run(["HGETALL", "list"]), ["f", "v", "g", "w"]);

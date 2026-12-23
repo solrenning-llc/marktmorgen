@@ -258,8 +258,8 @@ export async function createCartCheckout(
   const recovering = recoveryOn(store);
   if (recovering && store.recovery.asks) applyRecovery(body);
   // When it closes: a held unit's shorter time wins over a reminder's hour, as on one product's checkout
-  // (lib/store-checkout.ts). Set again just before each request; with VAT, also before it, since its rate must hold until
-  // the buyer can no longer pay.
+  // (lib/store-checkout.ts). The unit's is set again just before each request, and a reminder's hour only while the body
+  // has no closing time. With VAT it is also set before the VAT, since its rate must hold until the buyer can no longer pay.
   const closing = () => {
     if (extras.held) body.set("expires_at", String(checkoutClosesAt()));
     else if (extras.remind && !body.has("expires_at")) body.set("expires_at", String(Math.floor(Date.now() / 1000) + RECOVERY_OPEN_SECONDS));

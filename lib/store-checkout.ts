@@ -823,8 +823,8 @@ export async function createCheckout(
   // The share of the sale, when the store's plan has one. A choose-your-price
   // line is still at its floor here, which is the least it can be.
   applyShare(body, store, { recurring, least: leastPaid(linesTotal(body).cents, mayComeOff) });
-  // When it closes: a held unit's shorter time, or the reminder's hour. Set again just before each request, because
-  // Stripe counts its minimum from then.
+  // When it closes: a held unit's shorter time, set again just before each request, because Stripe counts its minimum
+  // from then; or the reminder's hour, set only while the body has no closing time, so one already there is kept.
   const closing = () => {
     if (extras.held) body.set("expires_at", String(checkoutClosesAt()));
     else if (extras.remind && !body.has("expires_at")) body.set("expires_at", String(Math.floor(Date.now() / 1000) + RECOVERY_OPEN_SECONDS));

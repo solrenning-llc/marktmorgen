@@ -225,6 +225,7 @@ async function main(): Promise<void> {
     ["a number, not text", { value: 30, currency: "USD" }],
     ["a thousands separator", { value: "3,0.00", currency: "USD" }],
     ["a sign", { value: "-30.00", currency: "USD" }],
+    ["two decimal points", { value: "30.00.00", currency: "USD" }],
     ["no amount at all", undefined],
     ["a null amount", null],
   ];

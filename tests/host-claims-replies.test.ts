@@ -6,7 +6,6 @@
  *   confirmed throws, so lib/calls.ts logs it. A paid booking's claim is never left a hold that lapses (and lets another
  *   store book the same host at the same hour) on a lost reply alone. And it never cuts short how long the list lasts,
  *   whichever of two bookings confirmed at once writes last (#5974), nor is it taken for kept on a list that ended.
- *   Sent again, or late, it never takes back a move of the same booking made since.
  * - claimHosts: only the script's exact {1, 0} takes the time; any other shape is a refusal ("invalid").
  * - readClaims: a list that is not exactly a list of strings throws, so no time is shown as free.
  * - releaseClaim: an HDEL reply that is not a count throws.
@@ -18,9 +17,10 @@ import { CALL_ORDER_UNITS } from "@/lib/order-rules";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { ORDER_COMPUTE } from "./plan-cost-registry";
+import { BOOK_CATCH_UP_COMMANDS, ORDER_COMPUTE } from "./plan-cost-registry";
 import { COMMAND } from "./traffic-cost";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { readFileSync } from "node:fs";
 
 const HOST = "0123456789abcdef01234567";
 const HOST2 = "fedcba9876543210fedcba98";
@@ -134,8 +134,7 @@ async function main(): Promise<void> {
     ["a lifetime half a minute short", (r: unknown[]) => [Number(r[0]) - 30_000, r[1]], false],
     ["no claim", (r: unknown[]) => [r[0], null], true],
     ["the claim as a hold", (r: unknown[]) => [r[0], String(r[1]).replace("|0|", "|5|")], true],
-    ["the claim paid for at the start it was moved to", (r: unknown[]) => [r[0], `${start + 7_200_000}|${end + 7_200_000}|0|callsA:p1`], false],
-    ["the claim held at another start", (r: unknown[]) => [r[0], `${start + 7_200_000}|${end + 7_200_000}|5|callsA:p1`], true],
+    ["the claim paid for at another start", (r: unknown[]) => [r[0], `${start + 7_200_000}|${end + 7_200_000}|0|callsA:p1`], true],
     ["the claim at the same start and another end", (r: unknown[]) => [r[0], `${start}|${end + 1}|0|callsA:p1`], true],
   ] as [string, (r: unknown[]) => unknown[], boolean][]) {
     redis.clear();
@@ -187,7 +186,13 @@ async function main(): Promise<void> {
     is("with every answer lost: the step twice, and the two reads", CONFIRM_HOST_COMMANDS_MOST, 2 * CONFIRM_HOST_COMMANDS + 2);
     // The registry's own-call-host-claims: the hold, the confirmation and its diary entry, and every move, answers lost.
     const hold = 1 + CLAIM_HOST_COMMANDS, confirmed = 1 + CONFIRM_HOST_COMMANDS_MOST, move = hold + CONFIRM_HOST_COMMANDS_MOST + 1;
-    is("a whole booking of the owner's time is under a quarter of what its order is priced at", (hold + confirmed + MAX_MOVES * move) * COMMAND < (CALL_ORDER_UNITS * ORDER_COMPUTE) / 4, true);
+    is("a whole booking of the owner's time, with the moves it may make, is under a quarter of what its order is priced at", (hold + confirmed + MAX_MOVES * move) * COMMAND < (CALL_ORDER_UNITS * ORDER_COMPUTE) / 4, true);
+    // A move that is refused is not counted among those it may make, so it may be tried again: each try pays for a whole
+    // reading of the times first (app/api/store/book/move), whose catch-up of other bookings a move does not make.
+    is("a move tried and refused sends no more than the catch-up it paid for and does not make", move <= BOOK_CATCH_UP_COMMANDS, true);
+    const calls = readFileSync("lib/calls.ts", "utf8");
+    const moving = calls.slice(calls.indexOf("export async function moveBooking("), calls.indexOf("\n}\n", calls.indexOf("export async function moveBooking(")));
+    is("which it does not", [moving.includes("await readBusy("), moving.includes("catchUpBookings")], [true, false]);
   }
 
   const old = ["HSET", claimsKey(HOST), "old", "1|2|0|callsB:p9"];
@@ -307,39 +312,6 @@ async function main(): Promise<void> {
       return replies;
     }) as typeof redis.pipeline;
     is("it throws", (await logged(() => confirmClaim([HOST], claim, start, end, "callsA:p1"))).threw, true);
-  }
-
-  part("confirmClaim: late, or sent again, it never takes back the time that the booking was moved to since");
-  {
-    const dest = start + 7_200_000;
-    const moveTo = (claim: string, at: number, until = 0) => claimHosts({ hosts: [host], start: at, end: at + 3_600_000, claim, until, ref: "callsA:p1", now });
-    const rival = async (at: number) => (await claimHosts({ hosts: [host], start: at, end: at + 3_600_000, claim: newClaimId(), until: 0, ref: "callsB:p9", now })).ok;
-    // The move lands before the step numbered `at` (1, 2) or before what is read back (3), with every answer lost.
-    for (const at of [1, 2, 3]) {
-      redis.clear();
-      const claim = newClaimId();
-      await moveTo(claim, start, now + 40 * 60_000);
-      let sent = 0;
-      redis.pipeline = (async (commands: (string | number)[][]) => {
-        if (commands[0][1] === CLAIM_HOST_TIMES) return real(commands);
-        if (++sent === at && !(await moveTo(claim, dest)).ok) throw new Error("the move is refused");
-        const replies = await real(commands);
-        return named(commands[0]) === "KEEP" ? [] : replies;
-      }) as typeof redis.pipeline;
-      const ended = await logged(() => confirmClaim([HOST], claim, start, end, "callsA:p1"));
-      is(`moved before its request ${at}: confirmed`, [ended.threw, sent], [false, 3]);
-      is(`moved before its request ${at}: the claim is at the new time, once`, (await readClaims([HOST], now)).get(HOST)?.map((c) => [c.claim, c.start, c.until]), [[claim, dest, 0]]);
-      is(`moved before its request ${at}: another store is refused the new time, and has the old one`, [await rival(dest), await rival(start)], [false, true]);
-    }
-    redis.clear();
-    const claim = newClaimId();
-    for (const at of [start, dest, start]) await moveTo(claim, at);
-    await confirmClaim([HOST], claim, start, end, "callsA:p1");
-    is("moved there and back: at the first time", (await readClaims([HOST], now)).get(HOST)?.map((c) => [c.start, c.until]), [[start, 0]]);
-    await moveTo(claim, dest);
-    await real([["PEXPIRE", claimsKey(HOST), 60_000]]);
-    await confirmClaim([HOST], claim, start, end, "callsA:p1");
-    is("moved, on a list about to end: it is made to last", Number((await real([["PTTL", claimsKey(HOST)]]))[0]) > 3_000_000, true);
   }
 
   part("a group booking: the 1st host's step and its retry fail; the 2nd host is still confirmed, then the call throws");

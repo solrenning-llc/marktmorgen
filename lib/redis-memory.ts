@@ -967,6 +967,18 @@ export class MemoryRedis {
           this.run(["ZADD", line, due, id]);
           return 1;
         }
+        // lib/host-claims.ts CONFIRM_HOST_CLAIM: the paid claim, and its list made to last, each call counted before it runs.
+        if (key.startsWith("-- marktmorgen:host-confirm:v1\n") && args[0] === "1" && args.length === 5) {
+          const [, list, claim, value, keep] = args;
+          this.scriptCalls += 1;
+          this.run(["HSET", list, claim, value]);
+          this.scriptCalls += 1;
+          if (Number(this.run(["PTTL", list])) < Number(keep)) {
+            this.scriptCalls += 1;
+            this.run(["PEXPIRE", list, keep]);
+          }
+          return 1;
+        }
         // lib/host-calendar.ts: compare the exact config and keep the reading in the same operation.
         if (key.startsWith("-- marktmorgen:host-reading-current:v1\n") && args[0] === "3" && args.length === 8) {
           const [, config, target, failure, expected, value, seconds, kind] = args;
@@ -3422,23 +3434,6 @@ export class MemoryRedis {
           return this.run(["DEL", target]);
         }
         if (key.startsWith("-- marktmorgen:host-claim:v2\n")) return this.hostClaim(args);
-        // lib/host-claims.ts CONFIRM_HOST_CLAIM: the paid claim, but over one paid for at another start, and its list made
-        // to last, each call counted before it runs.
-        if (key.startsWith("-- marktmorgen:host-confirm:v1\n") && args[0] === "1" && args.length === 5) {
-          const [, list, claim, value, keep] = args;
-          this.scriptCalls += 1;
-          const paid = /^(\d+)\|\d+\|0\|/.exec(String(this.run(["HGET", list, claim]) ?? ""));
-          if (!paid || paid[1] === /^\d+/.exec(value)?.[0]) {
-            this.scriptCalls += 1;
-            this.run(["HSET", list, claim, value]);
-          }
-          this.scriptCalls += 1;
-          if (Number(this.run(["PTTL", list])) < Number(keep)) {
-            this.scriptCalls += 1;
-            this.run(["PEXPIRE", list, keep]);
-          }
-          return 1;
-        }
         // lib/api-keys.ts RECORD_SWAP: each record written only over exactly the text read; nothing for one gone.
         if (key.startsWith("-- marktmorgen:api-key-record-swap:v1\n") && args[0] === "1" && (args.length - 2) % 3 === 0) {
           const [, list, ...triples] = args;

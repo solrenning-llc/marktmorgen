@@ -94,14 +94,10 @@ return {1, 0}`;
  * Keeps a paid claim for good, in one step. KEYS: the host's claims hash. ARGV: claim id, its value, and how long the
  * list has to last from now, in ms. The list is given that long if it would end sooner, or has no end; it is never cut
  * short. One step, so neither another booking of the same host kept at the same moment (#5974) nor the end of the list
- * can come between the claim and its lifetime. A claim already paid for at another start is one that its booking was moved
- * to since (moveTeamClaim, lib/team-booking.ts), and stays: this step may come late, or a second time when its first
- * answer was lost, and would free the time the booking has now. Always 1.
+ * can come between the claim and its lifetime. Always 1.
  */
 export const CONFIRM_HOST_CLAIM = `-- marktmorgen:host-confirm:v1
-local held = redis.call("HGET", KEYS[1], ARGV[1])
-local paid = held and string.match(held, "^(%d+)|%d+|0|")
-if not paid or paid == string.match(ARGV[2], "^%d+") then redis.call("HSET", KEYS[1], ARGV[1], ARGV[2]) end
+redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
 if redis.call("PTTL", KEYS[1]) < tonumber(ARGV[3]) then redis.call("PEXPIRE", KEYS[1], ARGV[3]) end
 return 1`;
 
@@ -111,7 +107,7 @@ return 1`;
  * cost registry (own-call-host-claims) and held by tests/host-claims-replies.test.ts.
  */
 export const CLAIM_HOST_COMMANDS = 7;
-export const CONFIRM_HOST_COMMANDS = 5;
+export const CONFIRM_HOST_COMMANDS = 4;
 export const CONFIRM_HOST_COMMANDS_MOST = 2 * CONFIRM_HOST_COMMANDS + 2;
 
 /** How long a held claim outlasts the checkout it was made for: the checkout's own half hour is counted by the caller. */
@@ -216,24 +212,21 @@ async function exactly(commands: (string | number)[][]): Promise<unknown[] | nul
 }
 
 /**
- * Whether a paid claim is there, as `value` or at the start it was moved to since (CONFIRM_HOST_CLAIM), on a list that
- * lasts at least `keep`, less a minute for the time it took to ask. The lifetime is read first: a list that lasts cannot end before the claim is then found on it. The other way round, the
- * list could end in between, and the lifetime read be of one that another store began.
+ * Whether a paid claim is there as `value`, on a list that lasts at least `keep`, less a minute for the time it took to
+ * ask. The lifetime is read first: a list that lasts cannot end before the claim is then found on it. The other way
+ * round, the list could end in between, and the lifetime read be of one that another store began.
  */
 async function isKept(key: string, claim: string, value: string, keep: number): Promise<boolean> {
   const replies = await exactly([["PTTL", key], ["HGET", key, claim]]);
   if (!replies) return false;
   const [ttl, held] = replies;
-  const paid = parseClaim(claim, held);
-  const there = held === value || (paid?.until === 0 && paid.start !== parseClaim(claim, value)?.start);
-  return typeof ttl === "number" && Number.isSafeInteger(ttl) && ttl >= keep - 60_000 && there;
+  return typeof ttl === "number" && Number.isSafeInteger(ttl) && ttl >= keep - 60_000 && held === value;
 }
 
 /**
  * A paid booking: its claim stays for good (until its time is past). Written
  * whatever is there, because the buyer has paid for this time: a claim that
- * ran out before they came back is written again rather than lost. Only the
- * time that the same booking was moved to since stays as it is.
+ * ran out before they came back is written again rather than lost.
  *
  * Only the script's exact 1 says that it is done. Any other answer is unknown:
  * the same step is sent once more, which changes nothing if the first one

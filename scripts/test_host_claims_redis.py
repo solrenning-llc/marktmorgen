@@ -127,24 +127,6 @@ def main():
         assert redis.command("HLEN", keys[0]) == 34
         print("PASS: kept again, a paid claim is written over, once")
 
-        own, there = "k" + "e" * 24, start + 3 * DAY
-        kept = f"{start}|{start + HOUR}|0|calls1:prod1"
-        moved = f"{there}|{there + HOUR}|0|calls1:prod1"
-        for before, after in [
-            (moved, moved),
-            (f"{start}|{start + HOUR // 2}|0|calls1:prod1", kept),
-            (f"{there}|{there + HOUR}|{start}|calls1:prod1", kept),
-            (f"{there}|{there + HOUR}|05|calls1:prod1", kept),
-            ("not a claim", kept),
-        ]:
-            redis.command("DEL", keys[5])
-            redis.command("HSET", keys[5], own, before)
-            assert confirm(redis, keys[5], own, kept, DAY) == 1
-            assert redis.command("HGET", keys[5], own) == after, before
-            assert DAY - 60_000 < redis.command("PTTL", keys[5]) <= DAY, before
-        redis.command("DEL", keys[5])
-        print("PASS: a claim paid for at the time its booking was moved to stays; a hold, or the same time, is written over")
-
         for i in range(200):
             redis.command("HSET", keys[4], "old", "x")
             redis.command("PEXPIRE", keys[4], 1)

@@ -136,6 +136,20 @@ CASES.push({ name: `PEXPIREAT k ${MAX} GT, after ${BELOW}`, set: true, before: [
 CASES.push({ name: `PEXPIREAT k ${MAX} LT, after ${BELOW}`, set: true, before: ["PEXPIREAT", "k", BELOW], command: ["PEXPIREAT", "k", MAX, "LT"], reply: ":0", endKey: "k", end: { at: BigInt(BELOW) } });
 CASES.push({ name: `SET k w XX PXAT ${BELOW}`, set: true, command: ["SET", "k", "w", "XX", "PXAT", BELOW], reply: "+OK", endKey: "k", end: { at: BigInt(BELOW) } });
 
+// Issue #5998: SET's GET answers the value the key held, or nil, read after the time and before NX and XX; a key of
+// another kind is WRONGTYPE, and nothing is written.
+const V = "$1\r\nv";
+const WRONGTYPE = "-WRONGTYPE Operation against a key holding the wrong kind of value";
+CASES.push({ name: "SET k w GET", set: true, command: ["SET", "k", "w", "GET"], reply: V, endKey: "k", end: "none", read: [["GET", "k"], "$1\r\nw\r\n"] });
+CASES.push({ name: "SET k w GET, no key", set: false, command: ["SET", "k", "w", "GET"], reply: "$-1", endKey: "k", end: "none", read: [["GET", "k"], "$1\r\nw\r\n"] });
+CASES.push({ name: "SET k w NX GET: not written, the value held", set: true, command: ["SET", "k", "w", "NX", "GET"], reply: V, endKey: "k", end: "none", read: [["GET", "k"], "$1\r\nv\r\n"] });
+CASES.push({ name: "SET k w XX GET, no key: nil, not written", set: false, command: ["SET", "k", "w", "XX", "GET"], reply: "$-1", endKey: "k", end: "gone" });
+CASES.push({ name: "SET k w GET EX 86400", set: true, command: ["SET", "k", "w", "GET", "EX", "86400"], reply: V, endKey: "k", end: { in: DAY } });
+CASES.push({ name: "SET k w GET PXAT 1: the value held, k gone", set: true, command: ["SET", "k", "w", "GET", "PXAT", "1"], reply: V, endKey: "other", end: "gone", read: [["DEL", "other", "k"], ":0\r\n"] });
+CASES.push({ name: "SET k w GET EX 0: the time first", set: true, command: ["SET", "k", "w", "GET", "EX", "0"], reply: SET_INVALID, endKey: "k", end: "none", read: [["GET", "k"], "$1\r\nv\r\n"] });
+CASES.push({ name: "SET h w GET on a hash: WRONGTYPE, the hash kept", set: false, before: ["HSET", "h", "f", "v"], command: ["SET", "h", "w", "GET"], reply: WRONGTYPE, endKey: "h", end: "none", read: [["HGET", "h", "f"], "$1\r\nv\r\n"] });
+CASES.push({ name: "SET h w GET EX 0 on a hash: the time first", set: false, before: ["HSET", "h", "f", "v"], command: ["SET", "h", "w", "GET", "EX", "0"], reply: SET_INVALID, endKey: "h", end: "none" });
+
 // N2 of Gemini: an option given twice is taken, as given once.
 CASES.push({ name: "EXPIRE k 86400 NX NX", set: true, command: ["EXPIRE", "k", "86400", "NX", "NX"], reply: ":1", endKey: "k", end: { in: DAY } });
 CASES.push({ name: "EXPIRE k 86400 XX XX", set: true, command: ["EXPIRE", "k", "86400", "XX", "XX"], reply: ":0", endKey: "k", end: "none" });
@@ -242,6 +256,16 @@ test(`stand-in: CONTACT_FENCED_WRITE_IF lifts a mark under a fence that ends at 
   assert.equal(store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "6", ...keys, ...argv]), 1);
   assert.equal(store.run(["HGET", "list", "field"]), "row");
   assert.equal(store.run(["HGET", "marks", "print"]), null);
+});
+
+// Issue #5998: DEL drops each key past its end before counting it, not only its first one.
+test("stand-in: DEL a k counts only a when k has run out", () => {
+  const { store } = stillStore();
+  store.run(["SET", "a", "1"]);
+  store.run(["SET", "k", "v", "PX", "30"]);
+  store.advance(60);
+  assert.equal(store.run(["DEL", "a", "k"]), 1);
+  assert.equal(store.run(["EXISTS", "k"]), 0);
 });
 
 // On the stand-in's still clock only: a short time ends exactly where it should.
@@ -360,6 +384,12 @@ test("Redis 7 answers every compared case as written here", { skip: !process.env
       assert.ok(end >= low && end <= high, `${one.name}, then PEXPIRETIME ${one.endKey}: ${end}, not in [${low}, ${high}]`);
       if (one.read) assert.equal(await send(one.read[0]), one.read[1], `${one.name}, then ${one.read[0].join(" ")}`);
     }
+    // Issue #5998: the same DEL on Redis, whose key k runs out in real time.
+    await send(["FLUSHALL"]);
+    await send(["SET", "a", "1"]);
+    await send(["SET", "k", "v", "PX", "30"]);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(await send(["DEL", "a", "k"]), ":1\r\n", "DEL a k after k ran out");
   } finally {
     child.kill("SIGTERM");
     await closed;

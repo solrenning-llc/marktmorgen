@@ -4596,8 +4596,8 @@ export class MemoryRedis {
         // #5993, item 1): EX, PX, EXAT and PXAT take the word after them, and the same one given again keeps its last
         // time, the only one checked; two different ones, one with KEEPTTL, NX with XX, a time missing or an option Redis
         // does not know are "ERR syntax error". All of it before the time is checked and before anything is written.
-        // GET is read and, as before, not answered with the old value (issue #5998).
         let nx = false;
+        let get = false;
         let xx = false;
         let keep = false;
         let unit: string | undefined;
@@ -4606,7 +4606,7 @@ export class MemoryRedis {
           const option = String(args[at]).toUpperCase();
           if (option === "NX" && !xx) nx = true;
           else if (option === "XX" && !nx) xx = true;
-          else if (option === "GET") continue;
+          else if (option === "GET") get = true;
           else if (option === "KEEPTTL" && unit === undefined) keep = true;
           else if (["EX", "PX", "EXAT", "PXAT"].includes(option) && !keep && (unit === undefined || unit === option) && at + 1 < args.length) {
             unit = option;
@@ -4617,17 +4617,25 @@ export class MemoryRedis {
         // The end, checked before NX and XX as Redis checks it (issue #5934): EX and PX from now, EXAT a second and PXAT
         // a millisecond (lib/paypal-sales.ts keeps an order until thirty days from opening with EXAT).
         const ends = unit === undefined ? undefined : this.setEnd(unit, time);
+        // GET answers the value the key held, or nil, after the time and before NX and XX, as setGenericCommand reads it;
+        // a key of another kind is WRONGTYPE and nothing is written (issue #5998: it answered OK).
+        let old: string | null = null;
+        if (get) {
+          const held = asText(this.data.get(key));
+          if (held !== undefined && typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+          old = held ?? null;
+        }
         // NX is the whole point of a cooldown: it either takes the key or
-        // tells the caller somebody already holds it.
-        if (nx && this.data.has(key)) return null;
-        if (xx && !this.data.has(key)) return null;
+        // tells the caller somebody already holds it. With GET, the answer is still the value it held.
+        if (nx && this.data.has(key)) return get ? old : null;
+        if (xx && !this.data.has(key)) return get ? old : null;
         this.data.set(key, args[0]);
-        // An EXAT or PXAT already past: the key is written and gone at once, and the answer is still OK (review of #5993,
-        // item 2). KEEPTTL leaves the key's end as it was (it was taken away before, issue #5998).
+        // An EXAT or PXAT already past: the key is written and gone at once, and the answer is still OK, or with GET the
+        // value it held (review of #5993, item 2). KEEPTTL leaves the key's end as it was (it was taken away before, issue #5998).
         if (ends !== undefined && Number(ends) <= this.clock()) this.data.delete(key);
         else if (ends !== undefined) this.until.setExact(key, ends);
         else if (!keep) this.until.delete(key);
-        return "OK";
+        return get ? old : "OK";
       }
       // Redis 7's options: NX only when the key has no expiry, XX only when it has one, GT/LT only a later/earlier
       // one (a key with none counts as never expiring); expireAt applies them (before, they were ignored, which turned a
@@ -4720,8 +4728,11 @@ export class MemoryRedis {
         // DEL takes several keys. An empty list, set, sorted set or hash does not exist in Redis (it goes with its last
         // member), so one this stand-in left behind on a read is removed here without being counted, as Redis answers.
         let gone = 0;
-        // Its expiry goes with it, as in Redis: a key made again under the same name starts with none (C7 TTL hunt).
+        // Its expiry goes with it, as in Redis: a key made again under the same name starts with none (C7 TTL hunt). Each key
+        // past its end is dropped before it is counted, as Redis looks each one up (issue #5998: only the first was, so an
+        // expired second key was counted).
         for (const one of [key, ...args]) {
+          this.live(String(one));
           const there = this.data.has(one) && !MemoryRedis.empty(this.data.get(one));
           if (this.data.delete(one) && there) gone += 1;
           this.until.delete(one);

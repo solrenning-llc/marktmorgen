@@ -52,7 +52,8 @@ globalThis.fetch = (async (input: string | URL | Request) => {
 async function erase(email: string): Promise<void> {
   const current = await ensureListId(owner);
   if (!current?.listId) throw new Error("no list");
-  await redis.pipeline([suppressCommand(current.listId, email)]);
+  // At this file's own time: a membership started after its person's deletion is a new one (issue #6018).
+  await redis.pipeline([suppressCommand(current.listId, email, NOW)]);
   await forgetBenefitPerson(current, personKey(current.statsId!, email));
 }
 

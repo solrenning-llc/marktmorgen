@@ -220,6 +220,7 @@ import { BUYER_RESERVE_BPS, SETUP_VISITS, TRIAL_VISITS, countWords, publicVisitL
 import { AI_MONTHLY } from "@/lib/ai-rules";
 import { COMMISSION_LIVE, canUse, hasPro, PLAN_PRICES, PLAN_TITLES, PRO_MONTHLY_EMAILS, PRO_ON_SALE, REFUND_DAYS, SCALE_MONTHLY_EMAILS, priceWords, yearSaving } from "@/lib/plan";
 import { ASSISTANT_ON_SALE, PLANS_ON_SALE } from "@/lib/opening";
+import { saidHere } from "@/lib/said-here";
 import { studioPath, studioView } from "@/lib/studio-route";
 import { unusedSummary } from "@/lib/closing-refunds";
 import { EXIT_NOTICE_DAYS } from "@/lib/exit-redirect-rules";
@@ -511,8 +512,8 @@ const BILLING_NOTICES: Record<string, { title: string; body: string }> = {
     body: "The subscription exists but is not in good standing yet. Reload this page in a moment; nothing here was lost.",
   },
   canceled: {
-    title: "Nothing was started",
-    body: "You closed the payment page. No card was charged and your store is exactly as you left it.",
+    title: "You left the payment page",
+    body: "If you did not pay there, no card was charged and nothing changed. Your plan as it stands now is below.",
   },
   unfinished: {
     title: "That did not finish",
@@ -992,18 +993,23 @@ export default async function StudioPage({
   const pin = store?.sid ? `?store=${store.sid}` : "";
   // The writing help, and what is left of it this month: read once for the whole studio page.
   const ai = store && aiAvailableFor(store) ? aiOnValue(true, firstReads.aiLeft ? await firstReads.aiLeft : null) : aiOnValue(false, null);
+  // What happened to money or to an account that takes it is said only when one of our routes just said it
+  // (lib/said-here.ts), never by the address alone (#4399).
+  const said = saidHere(params, store?.sid ?? "");
+  // Stripe itself sends the creator here when they leave its payment page: words that hold whatever happened there.
+  const leftStripe = BILLING_ALIASES[String(params.billing)] ?? params.billing;
   // A notice that asks for something to be done is drawn on its own (movedNotice); it stands in for any other.
   const actionNotice = movedNotice(typeof params.address === "string" ? params.address : "");
   const notice =
     actionNotice ??
     ADDRESS_NOTICES[typeof params.address === "string" ? params.address : ""] ??
-    STRIPE_NOTICES[typeof params.stripe === "string" ? params.stripe : ""] ??
+    STRIPE_NOTICES[said.stripe ?? ""] ??
     // A call to PayPal or Meta refused for the store's calls to connected services (lib/metered-limits.ts).
-    (store && typeof params.paypal === "string" && serviceAllowanceWords(store, params.paypal) ? { title: "PayPal can't be connected just now", body: serviceAllowanceWords(store, params.paypal) ?? "" } : undefined) ??
+    (store && said.paypal && serviceAllowanceWords(store, said.paypal) ? { title: "PayPal can't be connected just now", body: serviceAllowanceWords(store, said.paypal) ?? "" } : undefined) ??
     (store && typeof params.metaads === "string" && serviceAllowanceWords(store, params.metaads) ? { title: "Meta can't be connected just now", body: serviceAllowanceWords(store, params.metaads) ?? "" } : undefined) ??
-    PAYPAL_NOTICES[typeof params.paypal === "string" ? params.paypal : ""] ??
+    PAYPAL_NOTICES[said.paypal ?? ""] ??
     META_NOTICES[typeof params.metaads === "string" ? params.metaads : ""] ??
-    BILLING_NOTICES[BILLING_ALIASES[String(params.billing)] ?? (typeof params.billing === "string" ? params.billing : "")] ??
+    BILLING_NOTICES[BILLING_ALIASES[String(said.billing)] ?? said.billing ?? (leftStripe === "canceled" ? "canceled" : "")] ??
     TEAM_NOTICES[typeof params.team === "string" ? params.team : ""] ??
     STORES_NOTICES[typeof params.stores === "string" ? params.stores : ""] ??
     (found.ok && found.fellBack ? TEAM_NOTICES.gone : undefined);
@@ -2284,7 +2290,7 @@ export default async function StudioPage({
                             refusal={assistantRefusal(own)}
                             usage={await assistantLeft(own).catch(() => null)}
                             missed={await missed}
-                            notice={typeof params.assistant === "string" ? params.assistant : ""}
+                            notice={said.assistant ?? (params.assistant === "canceled" ? "canceled" : "")}
                             pin={pin}
                           />
                         );

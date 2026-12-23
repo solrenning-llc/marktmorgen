@@ -35,7 +35,7 @@ const NOTICES: Record<string, string> = {
   stopping: "It stops at the end of the month already paid. Nothing more is charged.",
   resumed: "It renews again each month.",
   unavailable: "Billing is not set up on this deployment.",
-  canceled: "Nothing was started, and nothing was charged.",
+  canceled: "You left the payment page. If you did not pay there, nothing was started and nothing was charged.",
   error: "Something went wrong. Nothing was changed.",
 };
 

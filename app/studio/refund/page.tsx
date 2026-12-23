@@ -6,6 +6,7 @@ import { StudioHeader } from "@/components/studio-header";
 import { StudioTrail } from "@/components/breadcrumb";
 import { StudioStorePin } from "@/components/studio-store-pin";
 import { EmailField } from "@/components/email-field";
+import { saidHere } from "@/lib/said-here";
 import { studioPath, studioView } from "@/lib/studio-route";
 import { STORE_ID_PATTERN } from "@/lib/store";
 import { answerId } from "@/lib/help-content";
@@ -23,8 +24,10 @@ type Params = { searchParams: Promise<{ [key: string]: string | string[] | undef
 /** The tab's title says the outcome, so it is heard when the page opens after a confirmation (WCAG 2.4.2, 4.1.3). */
 export async function generateMetadata({ searchParams }: Params): Promise<Metadata> {
   const query = await searchParams;
-  const done = refundDoneOf(query.done);
-  const withdrew = withdrawNoticeOf(query.withdraw);
+  // Only what one of our routes just said (lib/said-here.ts), as the page below: never the address alone (#4399).
+  const said = saidHere(query, typeof query.store === "string" ? query.store : "");
+  const done = refundDoneOf(said.done);
+  const withdrew = withdrawNoticeOf(said.withdraw);
   return { title: `${done ? done.title : withdrew ? withdrew.title : "Refund your payment"} — Marktmorgen`, robots: { index: false, follow: false } };
 }
 
@@ -75,8 +78,11 @@ export default async function StudioRefundPage({ searchParams }: Params) {
   const name = store.name || store.handle;
   const back = `${studioPath(store)}#billing`;
   const owner = view.role === "owner";
-  const done = !owner ? REFUND_DONE.owner : refundDoneOf(query.done);
-  const finished = query.done === "refunded" || query.done === "ending";
+  // What the refund and withdrawal routes just answered, never the address alone (#4399): without their signature the
+  // page says nothing happened and reads what is owed, as on any visit.
+  const said = saidHere(query, store.sid);
+  const done = !owner ? REFUND_DONE.owner : refundDoneOf(said.done);
+  const finished = said.done === "refunded" || said.done === "ending";
   // A refund still being settled: no new confirmation until it is decided.
   const underway = owner && !finished ? await refundUnderway(store.sid).catch(() => true) : false;
   const settling = underway && !done ? REFUND_DONE.busy : null;
@@ -86,7 +92,7 @@ export default async function StudioRefundPage({ searchParams }: Params) {
   const subscription = store.subscriptionId ?? "";
   const kept = owner && subscription ? await planWithdrawal(store).catch(() => null) : null;
   const withdrawn = kept && kept.at !== null ? { ...kept, at: kept.at } : null;
-  const withdrawNotice = withdrawNoticeOf(query.withdraw);
+  const withdrawNotice = withdrawNoticeOf(said.withdraw);
   const shown = owner && !finished && !underway && !withdrawn ? await withinLimit("plan-refund-review", store.sid || store.handle, SHOWN_PER_DAY, 86_400) : false;
   const reading = shown ? await readPlanRefund(store) : null;
   const owed = reading && (reading.refund.kind === "guarantee" || reading.refund.kind === "unstarted_months") && "currency" in reading ? reading : null;
@@ -136,7 +142,7 @@ export default async function StudioRefundPage({ searchParams }: Params) {
               <p className="mt-4"><a href="#withdraw" className="btn btn-secondary inline-flex min-h-[44px] items-center justify-center" data-withdraw-link="">{W.link}</a></p>
             ) : null}
             {notice ? (
-              <div className={`mt-5 notice ${notice.tone === "success" ? "notice-success" : "notice-warn"}`} role="status" data-refund-done={done ? (owner ? query.done : "owner") : "busy"}>
+              <div className={`mt-5 notice ${notice.tone === "success" ? "notice-success" : "notice-warn"}`} role="status" data-refund-done={done ? (owner ? said.done : "owner") : "busy"}>
                 <p className="font-semibold">{notice.title}</p>
                 <p className="mt-1">{notice.body}</p>
               </div>
@@ -182,7 +188,7 @@ export default async function StudioRefundPage({ searchParams }: Params) {
               <section id="withdraw" aria-labelledby="withdraw-title" className="mt-10 border-t border-line pt-6">
                 <h2 id="withdraw-title" className="text-lg font-semibold text-ink">{W.title}</h2>
                 {withdrawNotice ? (
-                  <div className={`mt-4 notice ${withdrawNotice.tone === "success" ? "notice-success" : "notice-warn"}`} role="status" data-withdraw-done={String(query.withdraw)}>
+                  <div className={`mt-4 notice ${withdrawNotice.tone === "success" ? "notice-success" : "notice-warn"}`} role="status" data-withdraw-done={said.withdraw}>
                     <p className="font-semibold">{withdrawNotice.title}</p>
                     <p className="mt-1">{withdrawNotice.body}</p>
                   </div>

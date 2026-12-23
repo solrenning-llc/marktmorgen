@@ -63,7 +63,7 @@ async function main(){
   part("Indeterminate500 with a side effect, still-paused GET, then a permitted key prune");
   reset();plan=["partial500"];
   const first=await resume();
-  is("first outcome is unknown with the declared partial side effect",[first,effects,Boolean(sub.pause_collection)],[{ok:false,reason:"error"},1,true]);
+  is("first outcome is unknown with the declared partial side effect",[first,effects,Boolean(sub.pause_collection)],[{ok:false,reason:"unconfirmed"},1,true]);
   futureRecord=true;
   clock+=23*HOUR;const within=await resume();
   is("a future send time is unknown and never authorizes a replay inside the retention window",[within,effects,keys.length],[{ok:false,reason:"error"},1,1]);

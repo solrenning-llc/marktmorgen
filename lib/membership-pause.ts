@@ -228,8 +228,9 @@ async function nextResumeTry(subscription: string, pause: PauseSpan, pauseId: st
 const refusedForCertain = (error: unknown) =>
   error instanceof StripeError && error.status >= 400 && error.status < 500 && error.status !== 409 && error.code !== "idempotency_error";
 
-export type PauseResult = { ok: true; from: number; until: number } | { ok: false; reason: "expired" | "cannot" | "error" };
-export type ResumeResult = { ok: true } | { ok: false; reason: "expired" | "cannot" | "declined" | "error" };
+/** "error" when nothing was changed; "unconfirmed" when Stripe was asked and its answer does not say whether it was. */
+export type PauseResult = { ok: true; from: number; until: number } | { ok: false; reason: "expired" | "cannot" | "error" | "unconfirmed" };
+export type ResumeResult = { ok: true } | { ok: false; reason: "expired" | "cannot" | "declined" | "error" | "unconfirmed" };
 
 async function memberSub(store: Store, token: string, subscription: string): Promise<{ sub: SubRow & PauseSub; account: string; customer: string } | "expired" | null> {
   if (!SUB_PATTERN.test(subscription)) return null;
@@ -243,6 +244,19 @@ async function memberSub(store: Store, token: string, subscription: string): Pro
 /** The date a member reads, in the store's language. */
 function day(store: Store, seconds: number): string {
   return speech(store).date(seconds * 1000);
+}
+
+/**
+ * Whether Stripe's answer to a change is this very membership, carrying what was asked (#4708): the pause with these two
+ * dates, or none at all. Anything else is not known to have been done, so nobody is told it was: the member's page
+ * reads the membership again and shows what it really is.
+ */
+function answersFor(reply: unknown, subscription: string, pause: { from: number; until: number } | null): boolean {
+  if (!reply || typeof reply !== "object" || (reply as { id?: unknown }).id !== subscription) return false;
+  const sub = reply as PauseSub;
+  if (pause === null) return sub.pause_collection === null;
+  const made = pauseOf(sub);
+  return sub.pause_collection?.behavior === "void" && made?.from === pause.from && made.until === pause.until;
 }
 
 /** Pauses one membership for `months`, from the end of the period already paid for. */
@@ -261,7 +275,7 @@ export async function pauseMembership(store: Store, token: string, subscription:
     const from = periodEndOf(found.sub);
     const until = addMonths(from, months);
     try {
-      await onAccount(
+      const reply = await onAccount(
         "POST",
         found.account,
         `/subscriptions/${encodeURIComponent(subscription)}`,
@@ -274,9 +288,10 @@ export async function pauseMembership(store: Store, token: string, subscription:
         undefined,
         `nimbus-pause:${subscription}:${from}`,
       );
+      if (!answersFor(reply, subscription, { from, until })) throw new Error(`Stripe's answer does not show the pause that was asked (${subscription})`);
     } catch (error) {
       console.error("pausing a membership failed", error);
-      return { ok: false as const, reason: "error" as const };
+      return { ok: false as const, reason: refusedForCertain(error) ? ("error" as const) : ("unconfirmed" as const) };
     }
     return { ok: true as const, found, from, until };
   });
@@ -350,12 +365,14 @@ export async function resumeMembership(store: Store, token: string, subscription
       if (!(await markSent(subscription, pause, record, sent === null, now))) return { ok: false, reason: "error" };
     }
     try {
-      await onAccount("POST", found.account, `/subscriptions/${encodeURIComponent(subscription)}`, body, undefined, idempotencyKey);
+      const reply = await onAccount("POST", found.account, `/subscriptions/${encodeURIComponent(subscription)}`, body, undefined, idempotencyKey);
+      if (!answersFor(reply, subscription, null)) throw new Error(`Stripe's answer does not show the membership resumed (${subscription})`);
     } catch (error) {
-      if (refusedForCertain(error)) await nextResumeTry(subscription, pause, pauseId);
+      const refused = refusedForCertain(error);
+      if (refused) await nextResumeTry(subscription, pause, pauseId);
       if (error instanceof StripeError && error.status === 402) return { ok: false, reason: "declined" };
       console.error("resuming a membership failed", error);
-      return { ok: false, reason: "error" };
+      return { ok: false, reason: refused ? "error" : "unconfirmed" };
     }
     return { ok: true, account: found.account, customer: found.customer };
   });

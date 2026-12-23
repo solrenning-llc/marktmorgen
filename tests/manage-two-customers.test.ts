@@ -98,7 +98,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const at = Number(body.get("subscription_details[proration_date]"));
     return json({ total: 500, currency: "usd", starting_balance: 0, lines: { object: "list", has_more: false, data: [{ amount: 500, parent: { subscription_item_details: { proration: true } }, period: { start: at } }] } });
   }
-  if (method === "POST" && path.startsWith("/subscriptions/")) return json({ id: path.split("/")[2] });
+  // A change is answered with the subscription as it is after it, as Stripe does (#4708).
+  if (method === "POST" && path.startsWith("/subscriptions/")) {
+    const until = body.get("pause_collection[resumes_at]");
+    return json({ id: path.split("/")[2], pause_collection: until ? { behavior: body.get("pause_collection[behavior]"), resumes_at: Number(until) } : null, metadata: { pause_from: body.get("metadata[pause_from]") } });
+  }
   return json({ error: { message: `no stand-in for ${method} ${path}` } }, 404);
 }) as typeof fetch;
 

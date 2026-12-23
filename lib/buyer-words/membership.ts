@@ -150,6 +150,10 @@ const en = {
       title: "The card was not charged, so the membership is still paused",
       body: "Update your card with the button below, then press Resume now again.",
     },
+    unconfirmed: {
+      title: "We could not confirm the change",
+      body: "Stripe's answer did not say whether it went through. Look at your membership below before you try again: it shows how it is now.",
+    },
   } as Record<string, Notice>,
   cancelNote:
     "If you cancel, the membership stays on until the end of the period you have already paid for, and nothing more is charged.",
@@ -539,6 +543,10 @@ const es: MembershipWords = {
       title: "No se cobró la tarjeta, así que la membresía sigue en pausa",
       body: "Actualiza tu tarjeta con el botón de abajo y vuelve a pulsar Reanudar ahora.",
     },
+    unconfirmed: {
+      title: "No pudimos confirmar el cambio",
+      body: "La respuesta de Stripe no dijo si se hizo. Mira tu membresía abajo antes de intentarlo de nuevo: muestra cómo está ahora.",
+    },
   } as Record<string, Notice>,
   cancelNote: "Si cancelas, la membresía sigue activa hasta el final del periodo que ya pagaste, y no se cobra nada más.",
   fixedCancelNote: (date) =>
@@ -910,6 +918,10 @@ const fr: MembershipWords = {
     declined: {
       title: "La carte n'a pas été débitée, l'abonnement reste donc en pause",
       body: "Mettez à jour votre carte avec le bouton ci-dessous, puis appuyez de nouveau sur Reprendre maintenant.",
+    },
+    unconfirmed: {
+      title: "Nous n'avons pas pu confirmer le changement",
+      body: `La réponse de Stripe ne disait pas s'il a été fait. Regardez votre abonnement ci-dessous avant de réessayer${S}: il montre où il en est maintenant.`,
     },
   } as Record<string, Notice>,
   cancelNote: "Si vous annulez, l'abonnement reste actif jusqu'à la fin de la période déjà payée, et plus rien n'est débité.",
@@ -1283,6 +1295,10 @@ const de: MembershipWords = {
     declined: {
       title: "Die Karte wurde nicht belastet, daher bleibt die Mitgliedschaft pausiert",
       body: "Aktualisieren Sie Ihre Karte über die Schaltfläche unten und drücken Sie dann erneut auf Jetzt fortsetzen.",
+    },
+    unconfirmed: {
+      title: "Wir konnten die Änderung nicht bestätigen",
+      body: "Die Antwort von Stripe sagte nicht, ob sie durchging. Sehen Sie sich Ihre Mitgliedschaft unten an, bevor Sie es noch einmal versuchen: Dort steht, wie sie jetzt ist.",
     },
   } as Record<string, Notice>,
   cancelNote:
@@ -1672,6 +1688,10 @@ const it: MembershipWords = {
       title: "La carta non è stata addebitata, quindi l'abbonamento resta in pausa",
       body: "Aggiorna la carta con il pulsante qui sotto, poi premi di nuovo Riprendi ora.",
     },
+    unconfirmed: {
+      title: "Non abbiamo potuto confermare il cambio",
+      body: "La risposta di Stripe non diceva se è andato a buon fine. Guarda il tuo abbonamento qui sotto prima di riprovare: mostra com'è adesso.",
+    },
   } as Record<string, Notice>,
   cancelNote: "Se annulli, l'abbonamento resta attivo fino alla fine del periodo che hai già pagato, e non ti viene addebitato altro.",
   fixedCancelNote: (date) =>
@@ -2044,6 +2064,10 @@ const nl: MembershipWords = {
       title: "De kaart is niet belast, dus het lidmaatschap blijft gepauzeerd",
       body: "Werk je kaart bij met de knop hieronder en druk dan opnieuw op Nu hervatten.",
     },
+    unconfirmed: {
+      title: "We konden de wijziging niet bevestigen",
+      body: "Het antwoord van Stripe zei niet of die gelukt is. Kijk hieronder naar je lidmaatschap voordat je het opnieuw probeert: daar staat hoe het nu is.",
+    },
   } as Record<string, Notice>,
   cancelNote: "Als je opzegt, loopt het lidmaatschap door tot het einde van de periode die je al hebt betaald, en wordt er niets meer afgeschreven.",
   fixedCancelNote: (date) =>
@@ -2413,6 +2437,10 @@ const pt: MembershipWords = {
     declined: {
       title: "O cartão não foi cobrado, por isso a subscrição continua em pausa",
       body: "Atualize o seu cartão com o botão abaixo e carregue novamente em Retomar agora.",
+    },
+    unconfirmed: {
+      title: "Não conseguimos confirmar a mudança",
+      body: "A resposta do Stripe não disse se ela foi feita. Veja a sua subscrição abaixo antes de tentar de novo: mostra como está agora.",
     },
   } as Record<string, Notice>,
   cancelNote: "Se cancelar, a subscrição mantém-se ativa até ao fim do período que já pagou, e não é cobrado mais nada.",

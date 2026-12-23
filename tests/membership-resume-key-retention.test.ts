@@ -52,9 +52,9 @@ async function main(){
   part("Indeterminate500 with a side effect, still-paused GET, then a permitted key prune");
   reset();plan=["partial500"];
   const first=await resume();
-  is("first outcome is unknown with the declared partial side effect",[first,effects,Boolean(sub.pause_collection)],[{ok:false,reason:"error"},1,true]);
+  is("first outcome is unknown with the declared partial side effect",[first,effects,Boolean(sub.pause_collection)],[{ok:false,reason:"unconfirmed"},1,true]);
   clock+=23*HOUR;const within=await resume();
-  is("inside24h the same key replays500 and never repeats the effect",[within,effects,keys[0]===keys[1]],[{ok:false,reason:"error"},1,true]);
+  is("inside24h the same key replays500 and never repeats the effect",[within,effects,keys[0]===keys[1]],[{ok:false,reason:"unconfirmed"},1,true]);
   clock+=2*HOUR;const after=await resume();
   console.log("G3090_RETENTION",JSON.stringify({after,effects,keys,paused:!!sub.pause_collection}));
   is("unresolved resume after the retry window never starts a fresh operation",after.ok,false);

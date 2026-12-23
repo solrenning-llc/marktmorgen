@@ -11933,9 +11933,10 @@ check("with no control groups that bound memory, swap and processes, or none tha
          " 'ROOT/cgroup.controllers')"])
 OOM_N = itertools_.count()
 def half_made(kind, name, stop, at):
-    """RunGroup whose at-th call of os.mkdir or of write raises stop, os.mkdir after making the group: how it ends and
-    the groups left under its root."""
+    """RunGroup whose at-th call of os.mkdir or of write raises stop, os.mkdir after making the group when stop is an
+    interruption: how it ends and the groups left under its root."""
     root, calls, real = cg_root(name, "v1"), [], (os.mkdir, review.RunGroup.write)
+    makes = not isinstance(stop, OSError)   # a system that refuses a group does not make it
     def counted(call, after):
         def fake(*a, **k):
             calls.append(1)
@@ -11943,7 +11944,7 @@ def half_made(kind, name, stop, at):
             call(*a, **k)
             if len(calls) == at: raise stop
         return fake
-    if kind == "mkdir": os.mkdir = counted(real[0], True)
+    if kind == "mkdir": os.mkdir = counted(real[0], makes)
     else: review.RunGroup.write = staticmethod(counted(real[1], False))
     try: said = removing(lambda: stopped_text(lambda: review.RunGroup(root)))
     finally: os.mkdir = real[0]; review.RunGroup.write = staticmethod(real[1])
@@ -11998,6 +11999,37 @@ def read_only():
     finally: os.rmdir, time.sleep = real
 check("groups that are not there are removed already, also where the system only reads, with no wait", read_only(),
       ("done", 0))
+def shut(part, calls, call):
+    """call, with a run's groups under part ("memory" or "pids") refused to each of calls, functions of os, as in a folder
+    this process may not enter: what it says, and how many times it waited."""
+    real, waits = {name: getattr(os, name) for name in calls}, []
+    def refusing(name):
+        def fake(path, *a, **k):
+            if f"/{part}/api-" in path: raise PermissionError(13, "Permission denied")
+            return real[name](path, *a, **k)
+        return fake
+    sleep, time.sleep = time.sleep, waits.append
+    for name in calls: setattr(os, name, refusing(name))
+    try: return stopped_text(call), len(waits)
+    finally:
+        time.sleep = sleep
+        for name in calls: setattr(os, name, real[name])
+def shut_groups(root):
+    """The run's groups under root, in memory/ and in pids/."""
+    return [[f for f in os.listdir(os.path.join(root, c)) if f[:3] == "api"] for c in ("memory", "pids")]
+def shut_made():
+    """RunGroup where pids/ cannot be entered: how it ends, and the groups left."""
+    root = cg_root("shutmade", "v1")
+    return removing(lambda: shut("pids", ("mkdir", "rmdir", "lstat"), lambda: review.RunGroup(root))), shut_groups(root)
+def shut_removed():
+    """remove() where memory/ cannot be entered any more: what it says, without the root's name, and the groups left."""
+    root = cg_root("shutremoved", "v1"); group = review.RunGroup(root)
+    said, waits = few_rounds(lambda: removing(lambda: shut("memory", ("rmdir", "lstat"), group.remove)))
+    return said.replace(root, "ROOT").replace(os.path.basename(group.groups[0]), "ID"), waits, [len(x) for x in shut_groups(root)]
+check("a group that the system does not let this process make is not one to remove: no test runs, with no wait, and the"
+      " group made is removed", shut_made(), ((NOT_SET, 0), [[], []]))
+check("a group that can neither be removed nor looked at is tried again and named, and the others are removed",
+      shut_removed(), (f"{LEFT}ROOT/memory/ID", 2, [1, 0]))
 def ended(group, how="signal", rounds=None):
     """group.end() on fake groups that list a real sleeping process. With how "signal", its SIGKILL also takes it out of
     the list, as the kernel does; with "stuck", nothing does; with "kill file", writing 1 to cgroup.kill does both.
@@ -12107,6 +12139,33 @@ def scanned(change):
     try: total = review.folder_bytes(top, 1 << 20)
     finally: os.open = real
     return "more" if total == (1 << 20) + 1 else total / review.ENTRY_BYTES, open_files() - before
+def cut_count(at):
+    """folder_bytes of FB with an interruption as line at of enter or leave is about to run: whether it came, how the
+    count ended, and how many files it left open."""
+    lines, before = [], open_files()
+    def line(frame, event, arg):
+        if event == "line":
+            lines.append(1)
+            if len(lines) == at: raise KeyboardInterrupt
+        return line
+    def trace(frame, event, arg):
+        return line if frame.f_code.co_filename == review.__file__ and frame.f_code.co_name in ("enter", "leave") else None
+    sys.settrace(trace)
+    try: said = stopped_text(lambda: review.folder_bytes(FB, 10 << 20))
+    finally: sys.settrace(None)
+    return len(lines) >= at, said, open_files() - before
+def cut_close():
+    """How folder_bytes ends when an interruption comes just after it closed a folder, and the files it left open."""
+    real, before = os.close, open_files()
+    def fake(fd): os.close = real; real(fd); raise KeyboardInterrupt
+    os.close = fake
+    try: said = stopped_text(lambda: review.folder_bytes(FB, 10 << 20))
+    finally: os.close = real
+    return said, open_files() - before
+cuts = list(itertools_.takewhile(lambda cut: cut[0], map(cut_count, itertools_.count(1))))
+check("an interruption at any line that opens or closes a folder, or just after one is closed, leaves nothing open and is"
+      " raised as it is", (len(cuts) >= 32, set(cuts), cut_close()),
+      (True, {(True, "KeyboardInterrupt", 0)}, ("KeyboardInterrupt", 0)))
 def goes(p, d): shutil.rmtree(d)
 def now_a_file(p, d): shutil.rmtree(d); open(d, "w").close()
 def now_a_link(p, d): shutil.rmtree(d); os.symlink(HUGE, d)

@@ -5340,7 +5340,7 @@ class RunGroup:
             for group in groups:
                 self.groups.append(group)   # before it is made, so one made as an interruption comes is removed too
                 try: os.mkdir(group, 0o755)
-                except FileExistsError: self.groups.pop(); raise   # another's, whatever made it: never removed here
+                except OSError: self.groups.pop(); raise   # not made here: another's, if it is there, is never removed
             for group, limit, value in limits: self.write(group, limit, value)
         except BaseException as e:
             left = None   # no process is in a group yet (join comes after), so they are only removed
@@ -5422,6 +5422,7 @@ class RunGroup:
                     # A system that only reads refuses the removal before it looks whether the group is there.
                     try: os.lstat(group)
                     except FileNotFoundError: break
+                    except OSError: pass   # it cannot be looked at either: it is tried again, then named as left
                     time.sleep(END_PAUSE)
             else: left.append(group)
         if left: raise SystemExit(f"a test run's control group could not be removed: {', '.join(left)}")
@@ -5436,14 +5437,22 @@ def folder_bytes(path, most):
     for no space. While processes still write under path, one that moves things from what is still to be counted to what
     already was can keep them out of a count: only the count made once they have ended is whole (run_limited makes it).
     A file removed while a process still has it open is not counted: only the run's time bounds it."""
-    total, walk = 0, []   # walk: each folder being counted, open, and what is left to read of it, the deepest last
+    total, walk = 0, []   # walk: [each folder being counted, open; what is left to read of it], the deepest last
+    # A folder is in walk before it is opened and until it is closed, so one that an interruption comes to in between is
+    # closed by the last lines below.
     def enter(name, within=None):
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=within)
-        try: walk.append((fd, os.scandir(fd)))
-        except BaseException: os.close(fd); raise
+        walk.append([None, None])
+        try:
+            walk[-1][0] = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=within)
+            walk[-1][1] = os.scandir(walk[-1][0])
+        except OSError: leave(); raise
     def leave():
-        fd, entries = walk.pop()
-        entries.close(); os.close(fd)
+        fd, entries = walk[-1]
+        if entries is not None: entries.close()
+        try:
+            if fd is not None: os.close(fd)
+        except OSError: pass   # closed already, when an interruption came just after
+        walk.pop()
     try:
         try: enter(path)
         except (FileNotFoundError, NotADirectoryError): return 0

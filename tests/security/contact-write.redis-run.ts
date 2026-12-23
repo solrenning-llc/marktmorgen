@@ -87,11 +87,14 @@ const CASES: Case[] = [
 /** Everything the scripts may touch, as commands that read it. */
 const LOOKS: Command[] = [["TYPE", LIST], ["HGET", MARKS, PRINT], ["GET", AGREED], ["GET", LEFT], ["GET", COMPANY], ["EXISTS", FENCE], ["TYPE", JOINED]];
 
-/** The calls Redis has run so far, inside scripts or not, those it refused included. */
+/**
+ * The calls Redis has run so far, inside scripts or not, those it refused included. Not a PING, which no script here
+ * sends: the check that CI's Redis is up sends one every five seconds, from outside this journey.
+ */
 async function calls(): Promise<number> {
   const stats = String(await one(["INFO", "commandstats"]));
   return [...stats.matchAll(/^cmdstat_([^:]+):calls=(\d+),.*?rejected_calls=(\d+)/gm)]
-    .filter(([, name]) => name !== "info" && name !== "eval")
+    .filter(([, name]) => !["info", "eval", "ping"].includes(name))
     .reduce((sum, [, , ran, refused]) => sum + Number(ran) + Number(refused), 0);
 }
 

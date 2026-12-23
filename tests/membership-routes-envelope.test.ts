@@ -56,7 +56,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
     // The worst path: the subscription comes back as its id, not expanded, so readOrder asks for its state.
     return new Response(JSON.stringify({
       id: SESSION, object: "checkout.session", mode: "subscription", status: "complete", payment_status: "paid",
-      created: Math.floor(Date.now() / 1000) - 60, subscription: SUB, payment_intent: null,
+      created: Math.floor(Date.now() / 1000) - 60, amount_total: 1900, currency: "usd", subscription: SUB, payment_intent: null,
       customer_details: { email: "buyer@example.test" }, metadata: { store: HANDLE, product: productId },
     }));
   }

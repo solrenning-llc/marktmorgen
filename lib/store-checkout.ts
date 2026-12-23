@@ -1140,6 +1140,9 @@ export type Order =
   /** Refunded in full: what it bought is closed, on every page (lib/refunds.ts). */
   | { state: "processing" | "expired" | "invalid" | "unavailable" | "error" | "refunded" };
 
+/** How far ahead of this server's clock Stripe's creation time of an order may be: the two clocks' drift, five minutes. */
+export const CREATED_SLACK_SECONDS = 300;
+
 /**
  * Decides whether this buyer may have the file.
  *
@@ -1250,8 +1253,18 @@ export async function readOrder(
 
   // A download link lasts three days; a booked call is shown, with its
   // calendar file, until it is over, because the reminder emails link here.
-  const created = typeof session.created === "number" ? session.created : 0;
-  const age = Date.now() / 1000 - created;
+  // When it was created decides that window only when it reads (#4801): a safe whole second from 1970, and
+  // never more than CREATED_SLACK_SECONDS ahead of this server's clock (the two clocks' drift). Anything else
+  // (Infinity, text, a fraction, missing, an hour ahead) is an error, never a window that does not close. Within the
+  // slack it counts from now, so the window is never longer than three days.
+  const nowSeconds = Date.now() / 1000;
+  const stamped = session.created;
+  if (typeof stamped !== "number" || !Number.isSafeInteger(stamped) || stamped < 0 || stamped > nowSeconds + CREATED_SLACK_SECONDS) {
+    console.error("a paid checkout's creation time does not read", { session: sessionId });
+    return { state: "error" };
+  }
+  const created = Math.min(stamped, Math.floor(nowSeconds));
+  const age = nowSeconds - Math.min(stamped, nowSeconds);
   if (age > DOWNLOAD_WINDOW_SECONDS && !(call && call.end > Date.now())) return { state: "expired" };
 
   const details = session.customer_details as { email?: unknown } | null;
@@ -1274,6 +1287,21 @@ export async function readOrder(
       console.error("reading a membership failed", error);
       return { state: "error" };
     }
+  }
+
+  // What the buyer paid, read exactly (#4802): whole minor units from 0 and an explicit three-letter currency,
+  // or the order is an error. Never 0 for an amount that does not read, nor the store's currency for one not named:
+  // the thanks page, the purchase event, the booking and the offers all read these. A free checkout keeps Stripe's
+  // explicit amount_total of 0.
+  const paidAmount = session.amount_total;
+  const paidCurrency = session.currency;
+  const amountReads = typeof paidAmount === "number" && Number.isSafeInteger(paidAmount) && paidAmount >= 0;
+  const currencyReads = typeof paidCurrency === "string" && /^[a-z]{3}$/.test(paidCurrency);
+  if (!amountReads || !currencyReads) {
+    // Logged with the session and the field, never the buyer: Stripe sent a paid order this page cannot read.
+    const fields = [...(amountReads ? [] : ["amount_total"]), ...(currencyReads ? [] : ["currency"])];
+    console.error("a paid checkout's money does not read", { session: sessionId, fields });
+    return { state: "error" };
   }
 
   return {
@@ -1304,8 +1332,8 @@ export async function readOrder(
     option,
     file: option ? option.file : product.options.length > 0 ? null : product.file,
     link: option ? option.link : product.options.length > 0 ? null : product.link,
-    amount: typeof session.amount_total === "number" ? session.amount_total : 0,
-    currency: typeof session.currency === "string" && session.currency ? session.currency : store.currency,
+    amount: paidAmount,
+    currency: paidCurrency,
     reusable: reusableMethod(session),
     email,
     secondsLeft: Math.max(0, Math.floor(DOWNLOAD_WINDOW_SECONDS - age)),

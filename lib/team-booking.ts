@@ -42,7 +42,7 @@ import { type ClaimHost, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, read
 import { type HostPrefetch, type HostSync, hostSync, prefetchHosts } from "@/lib/host-calendar";
 import { readTeam } from "@/lib/team";
 import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeIdCommand, storeRef, type Listing, type Store } from "@/lib/store";
-import { repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 
 const teamKey = (callsId: string) => `nl:callteam:${callsId}`;
 const rrKey = (callsId: string, product: string) => `nl:callteam:rr:${callsId}:${product}`;
@@ -287,7 +287,10 @@ export async function holdTeam(input: {
   return { ok: false, reason: "taken" };
 }
 
-/** Moves a team booking's claim to its new time, on the same hosts, in one step. */
+/**
+ * Moves a team booking's claim to its new time, on the same hosts, in one step. False when a host is not free then, and
+ * the claim is where it was; throws when Redis did not say, and the claim may be at either time (returnTeamClaim).
+ */
 export async function moveTeamClaim(input: {
   store: Store;
   product: CallListing;
@@ -304,7 +307,19 @@ export async function moveTeamClaim(input: {
   if (emails.length !== hosts.length || !emails.length) return false;
   if (!emails.every((e) => hostFree(setup, ctx.team.hosts.find((h) => h.email === e) as TeamSetup["hosts"][number], ctx.states.get(e), now, start))) return false;
   const taken = await claimHosts({ hosts: emails.map((e) => claimFor(setup, ctx, e, start)), start, end, claim: input.claim, until: 0, ref: `${input.store.callsId}:${product.id}`, now });
+  if (!taken.ok && taken.reason === "invalid") throw new UnknownReplyError("a team booking's move of its hosts' time");
   return taken.ok;
+}
+
+/**
+ * A team booking whose move was not written: its hosts' claim is put back at the time that was paid for (#5990), in one
+ * step, whether the move had taken it or not. The booking was there already, so its hosts' gaps, days and caps are not
+ * asked again; only a booking made at that very time since is, and one is said in the log, never written over.
+ */
+export async function returnTeamClaim(input: { store: Store; productId: string; hosts: string[]; claim: string; start: number; end: number; now: number }): Promise<void> {
+  const { hosts, claim, start, end, now } = input;
+  const back = await claimHosts({ hosts: hosts.map((id) => ({ id, gapMs: 0, day: [0, 0], cap: 1 })), start, end, claim, until: 0, ref: `${input.store.callsId}:${input.productId}`, now });
+  if (!back.ok) throw new Error(`a team booking's hosts were not put back at its time: ${back.reason}`);
 }
 
 /** A team booking paid for: its claim stays, and it counts for round robin. */

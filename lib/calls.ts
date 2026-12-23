@@ -115,6 +115,7 @@ import {
   moveTeamClaim,
   readTeams,
   releaseClaim,
+  returnTeamClaim,
   teamContext,
   teamDays,
   teamMoveDays,
@@ -1730,6 +1731,8 @@ export async function moveBooking(input: {
   if (!lock) return { ok: false, reason: "taken" };
   let from: { start: number; end: number; moves: number };
   let teamOwn: { hosts: string[]; claim: string } | null = null;
+  /** Puts the hosts of a team booking back at its time, when its move is not written (returnTeamClaim). */
+  let putTeamBack = async () => {};
   // A team booking whose call is no longer a team event: its hosts' old claim is let go after the move.
   let letGo: { hosts: string[]; claim: string } | null = null;
   // An ordinary weekly booking's claim on the store owner at its new time, and its old one when that is let go after.
@@ -1785,6 +1788,11 @@ export async function moveBooking(input: {
     if (team && own && own.hosts && own.claim) {
       // The booking keeps its hosts, and their claim moves to the new time in one step.
       teamOwn = { hosts: own.hosts, claim: own.claim };
+      const { hosts, claim } = teamOwn;
+      const { start: paidStart, end: paidEnd } = from;
+      // Not when this same move was written by an earlier try, which this one finishes: its time is the new one.
+      if (recorded?.s !== start) putTeamBack = () =>
+        returnTeamClaim({ store, productId: product.id, hosts, claim, start: paidStart, end: paidEnd, now }).catch((error) => console.error("putting a team booking's hosts back at its time failed", error));
       try {
         // The hosts are checked at the length paid for (`at`), the length the booking is written at, never the call's
         // length now: a paid hour never runs past a host's working hours or into their next event.
@@ -1792,6 +1800,8 @@ export async function moveBooking(input: {
         const ctx = await teamContext(store, paid, team, [...busy, ...sessions, ...blocked], now, { refresh: false, except: { session, claim: own.claim } });
         if (!(await moveTeamClaim({ store, product: paid, ctx, hosts: own.hosts, claim: own.claim, start, end, now }))) return { ok: false, reason: "taken" };
       } catch {
+        // The claim may have moved, its answer lost.
+        await putTeamBack();
         return { ok: false, reason: "error" };
       }
     } else {
@@ -1831,6 +1841,7 @@ export async function moveBooking(input: {
       // Surely not written: the new time's own claim goes back (a group claim other seats hold stays), the old one stays.
       if (error instanceof MoveNotWritten) {
         if (ownMoved && ownFresh) await releaseClaim([ownerOf(store)], ownMoved).catch(() => {});
+        await putTeamBack();
         throw error;
       }
       // Not known: the move may be written. Its destination is already permanent and its old time stays protected

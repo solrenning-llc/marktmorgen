@@ -31,7 +31,7 @@ import type { CallSetup } from "@/lib/call-setup";
 import { REMINDER_QUEUE, markBookingsChanged, movedKey, planCheck, planReminders, readMoves } from "@/lib/call-records";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { writeTeam } from "@/lib/team-booking";
-import { hostId, readClaims } from "@/lib/host-claims";
+import { CLAIM_HOST_TIMES, claimHosts, claimsKey, hostId, newClaimId, readClaims } from "@/lib/host-claims";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { weekdayAt } from "./weekday";
@@ -64,7 +64,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
  * While set, the reply put in place of the real one for a command: `moved` for the SET of a booking's move (which is
  * then not run at all, so the move is really not written), `zadd` for a ZADD to the reminder queue, `changed` for the
  * SET, INCRBY or EXPIRE of a store's calendar mark (named by its command). `landed` answers the move's SET in another
- * shape after running it (the move is written), and `get` answers the GET that reads a move back.
+ * shape after running it (the move is written), and `get` answers the GET that reads a move back. `claim` is what
+ * becomes of the next steps that take hosts' time, one each: run, run with its answer lost, or never run.
  */
 const swap: {
   moved?: { value: unknown };
@@ -72,9 +73,17 @@ const swap: {
   get?: { value: unknown };
   zadd?: { value: unknown };
   changed?: { command: string; value: unknown };
+  claim?: ("runs" | "lost" | "never")[];
+  beforeMove?: () => Promise<void>;
 } = {};
 const run = redis.pipeline.bind(redis);
 redis.pipeline = (async (commands: (string | number)[][]) => {
+  if (commands[0]?.[1] === CLAIM_HOST_TIMES && swap.claim) {
+    const fate = swap.claim.shift() ?? "runs";
+    const replies = fate === "never" ? [] : await run(commands);
+    return fate === "runs" ? replies : [];
+  }
+  if (swap.beforeMove && commands.some((c) => c[0] === "SET" && String(c[1]).startsWith("nl:call:moved:"))) await swap.beforeMove();
   const skipped = commands.map((c) => swap.moved !== undefined && c[0] === "SET" && String(c[1]).startsWith("nl:call:moved:"));
   const kept = commands.filter((_, i) => !skipped[i]);
   const real = kept.length ? await run(kept) : [];
@@ -96,6 +105,8 @@ function unswap(): void {
   delete swap.get;
   delete swap.zadd;
   delete swap.changed;
+  delete swap.claim;
+  delete swap.beforeMove;
 }
 
 const WEEKDAYS: [number, number][][] = [[], [[540, 1020]], [[540, 1020]], [[540, 1020]], [[540, 1020]], [[540, 1020]], []];
@@ -313,9 +324,56 @@ async function main(): Promise<void> {
   is("the hold claims its host at the time bought", await hostClaims(), [M]);
   const teamMove = () =>
     moveBooking({ store: team.store, product: teamCall, session: teamSession, booked: { start: M, end: M + HOUR, email: "buyer@example.com", buyerTz: NY }, start: M + 2 * HOUR, origin: "https://marktmorgen.com" });
+  const HOSTED = hostId("movewriteteam@example.com");
+  // Another store that has the same person asks for an hour of theirs.
+  const elsewhere = async (at: number, claim = newClaimId()) =>
+    (await claimHosts({ hosts: [{ id: HOSTED, gapMs: 0, day: [0, 0], cap: 1 }], start: at, end: at + HOUR, claim, until: 0, ref: "callsB:p9" })).ok;
+  const kept = async () => ((await readClaims([HOSTED])).get(HOSTED) ?? []).map((c) => c.until);
+  // One ends just as the paid hour begins: the host goes back beside it.
+  const before = newClaimId();
+  is("control: another store has the hour before", await elsewhere(M - HOUR, before), true);
+  for (const [what, set] of [
+    // First, while the booking is still its checkout's hold: put back, it is kept for good.
+    ["not written, its hosts' step never run", () => (swap.claim = ["never"])],
+    ["not written", () => (swap.moved = { value: undefined })],
+    ["not written, its hosts' step answered and lost", () => (swap.claim = ["lost"])],
+  ] as [string, () => void][]) {
+    set();
+    is(`${what}: refused`, await teamMove(), { ok: false, reason: "error" });
+    unswap();
+    await run([["DEL", lockOf(team)]]);
+    is(`${what}: the booking is where it was, and so is its host, for good (#5990)`, [(await diaryOfSession(team, teamSession)).map((e) => e.s), await hostClaims(), await kept()], [[M], [M - HOUR, M], [0, 0]]);
+    is(`${what}: another store is refused the hour that was paid for`, await elsewhere(M), false);
+  }
+  await run([["HDEL", claimsKey(HOSTED), before]]);
+  {
+    // Another store takes the hour while the move is being written: its booking is not written over, and the log says it.
+    const other = newClaimId();
+    const lines: string[] = [];
+    const log = console.error;
+    console.error = (...said: unknown[]) => void lines.push(said.map(String).join(" "));
+    swap.moved = { value: undefined };
+    swap.beforeMove = async () => is("control: the hour is free while the move is being written", await elsewhere(M, other), true);
+    const refused = await teamMove();
+    console.error = log;
+    unswap();
+    await run([["DEL", lockOf(team)]]);
+    is("taken in between: refused, and said in the log", [refused, lines.some((l) => l.includes("were not put back at its time: taken"))], [{ ok: false, reason: "error" }, true]);
+    is("taken in between: the other store's booking stays", (await readClaims([HOSTED])).get(HOSTED)?.find((c) => c.claim === other)?.start, M);
+    await run([["HDEL", claimsKey(HOSTED), other]]);
+    swap.moved = { value: undefined };
+    await teamMove();
+    unswap();
+    await run([["DEL", lockOf(team)]]);
+    is("once it goes, the next refusal puts the host back", await hostClaims(), [M]);
+  }
   swap.landed = { value: undefined };
   swap.get = { value: ["x"] };
   is("half-written: the first try is refused", await teamMove(), { ok: false, reason: "error" });
+  unswap();
+  await run([["DEL", lockOf(team)]]);
+  swap.claim = ["lost"];
+  is("half-written, and the retry's own hosts' step is lost: refused, and the host stays at the new time, which is written", [await teamMove(), await hostClaims()], [{ ok: false, reason: "error" }, [M + 2 * HOUR]]);
   unswap();
   await run([["DEL", lockOf(team)]]);
   sent = mails;

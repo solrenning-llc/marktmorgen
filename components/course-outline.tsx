@@ -55,8 +55,11 @@ export function CourseOutline({
         const open = start !== null && isOpen(course, unit, start);
         return (
           <li key={unit.id}>
-            <p className="st-label">{w.module(mi + 1)}</p>
-            <p className="font-semibold" style={{ color: "var(--st-text)" }}>{unit.title}</p>
+            {/* A heading under the outline's own (both pages put an h2 above it), so modules are found by heading (#4595). */}
+            <h3>
+              <span className="st-label">{w.module(mi + 1)}</span>{" "}
+              <span className="block font-semibold" style={{ color: "var(--st-text)" }}>{unit.title}</span>
+            </h3>
             {/*
               When this module opens, and said to somebody who has not bought
               it yet as well.

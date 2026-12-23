@@ -240,6 +240,38 @@ export const MEET_ACCESS_UNCONFIRMED: Record<MeetProvider, { company: string; le
   },
 };
 
+/**
+ * What a creator is told when a connection was disconnected here and its
+ * access was kept at the provider on purpose (lib/meet-connect.ts,
+ * `grantKept`, issue #4011): the provider's own removal ends the access for
+ * every store and team calendar on that account. `shared`: another one uses
+ * it. `unchecked`: whether one does could not be read, so the way to remove
+ * it is given with what that would do. Never whose the other one is: only
+ * that it is there is known.
+ */
+export const MEET_ACCESS_KEPT: Record<MeetProvider, { shared: { lead: string; rest: string }; unchecked: { lead: string; rest: string } }> = {
+  google: {
+    shared: {
+      lead: "We disconnected your Google account here and left our access on at Google.",
+      rest: "Another store or a team calendar on Marktmorgen uses the same Google account, and removing the access would disconnect that one too. We remove it when the last one disconnects.",
+    },
+    unchecked: {
+      lead: "We disconnected your Google account here and left our access on at Google.",
+      rest: "We could not check whether another store or a team calendar on Marktmorgen uses the same Google account. Removing the access disconnects it from all of them.",
+    },
+  },
+  zoom: {
+    shared: {
+      lead: "We disconnected your Zoom account here and left our access on at Zoom.",
+      rest: "Another store on Marktmorgen uses the same Zoom account, and removing the access would disconnect that one too. We remove it when the last one disconnects.",
+    },
+    unchecked: {
+      lead: "We disconnected your Zoom account here and left our access on at Zoom.",
+      rest: "We could not check whether another store on Marktmorgen uses the same Zoom account. Removing the access disconnects it from all of them.",
+    },
+  },
+};
+
 /** How to remove the access at the provider, as plain text. */
 export function meetAccessRemoveWords(provider: MeetProvider): string {
   const w = MEET_ACCESS_UNCONFIRMED[provider];

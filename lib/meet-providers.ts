@@ -369,12 +369,17 @@ export function googleAccount(idToken: unknown): Account | null {
 /**
  * Trades the code from the consent page for tokens, and says whose account
  * it is. Refuses when the creator unticked calendar access on Google's page.
+ *
+ * A refusal hands back the grant it was given, and whose it is when that is
+ * known (`unkept`), and never gives it back itself: the provider's revoke ends
+ * the account's whole grant to us, which another store may be using, and only
+ * lib/meet-connect.ts can tell (giveUnkeptBack, issue #4011).
  */
 export async function exchangeCode(
   provider: MeetProvider,
   code: string,
   verifier: string,
-): Promise<{ tokens: Tokens; account: Account } | { error: "scope" | "refused" | "account" }> {
+): Promise<{ tokens: Tokens; account: Account } | { error: "scope" | "refused" | "account"; unkept?: { tokens: Tokens; account: Account | null } }> {
   if (provider === "google") {
     const answer = await call(GOOGLE.token(), {
       method: "POST",
@@ -390,15 +395,9 @@ export async function exchangeCode(
     });
     const tokens = answer.status === 200 ? readTokens(answer.json) : null;
     if (!tokens || !tokens.refresh) return { error: "refused" };
-    if (!tokens.scope.split(/\s+/).includes(CALENDAR_SCOPE)) {
-      await revoke("google", tokens.refresh).catch(() => {});
-      return { error: "scope" };
-    }
     const account = googleAccount(answer.json.id_token);
-    if (!account) {
-      await revoke("google", tokens.refresh).catch(() => {});
-      return { error: "account" };
-    }
+    if (!tokens.scope.split(/\s+/).includes(CALENDAR_SCOPE)) return { error: "scope", unkept: { tokens, account } };
+    if (!account) return { error: "account", unkept: { tokens, account } };
     return { tokens, account };
   }
   const answer = await call(ZOOM.token(), {
@@ -409,16 +408,13 @@ export async function exchangeCode(
   const tokens = answer.status === 200 ? readTokens(answer.json) : null;
   if (!tokens || !tokens.refresh) return { error: "refused" };
   // Granular scopes ("meeting:write:meeting") or the classic one ("meeting:write").
-  if (tokens.scope && !/(^|\s)meeting:write(:|\s|$)/.test(tokens.scope)) {
-    await revoke("zoom", tokens.access).catch(() => {});
-    return { error: "scope" };
-  }
-  const me = await call(`${ZOOM.api()}/users/me`, { method: "GET", headers: { Authorization: `Bearer ${tokens.access}` } });
-  const id = typeof me.json.id === "string" ? me.json.id : "";
-  if (me.status !== 200 || !id) {
-    await revoke("zoom", tokens.access).catch(() => {});
-    return { error: "account" };
-  }
+  const scoped = !tokens.scope || /(^|\s)meeting:write(:|\s|$)/.test(tokens.scope);
+  const asked = call(`${ZOOM.api()}/users/me`, { method: "GET", headers: { Authorization: `Bearer ${tokens.access}` } });
+  // Refused for its scope, whose it is only decides whether it may go back: a question that fails leaves it unknown.
+  const me = await (scoped ? asked : asked.catch(() => ({ status: 0, json: {} as Record<string, unknown> })));
+  const id = me.status === 200 && typeof me.json.id === "string" ? me.json.id : "";
+  if (!scoped) return { error: "scope", unkept: { tokens, account: id ? { id: id.slice(0, 200), email: "", name: "" } : null } };
+  if (!id) return { error: "account", unkept: { tokens, account: null } };
   const name = [me.json.first_name, me.json.last_name].filter((x) => typeof x === "string" && x).join(" ") || String(me.json.display_name ?? "");
   return {
     tokens,

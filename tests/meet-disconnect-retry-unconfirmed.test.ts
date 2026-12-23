@@ -131,7 +131,7 @@ async function main() {
   is("the store route reads the outcome", /disconnectFor\(store\.statsId, provider\)/.test(meetRoute), true);
   is("the store route's email says not confirmed from the same outcome", /const unconfirmed = providerAccessRemoved === false;/.test(meetRoute), true);
   const host = readFileSync("lib/host-calendar.ts", "utf8");
-  is("the host wrapper answers the outcome", /return providerAccessRemoved;/.test(host), true);
+  is("the host wrapper answers the outcome", /return \{ providerAccessRemoved, /.test(host), true);
   done();
 }
 void main();

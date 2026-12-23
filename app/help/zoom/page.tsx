@@ -99,7 +99,8 @@ export default function ZoomGuidePage() {
             <strong className="text-black">Disconnect</strong> under Zoom. We ask Zoom to cancel our token. When Zoom confirms it,
             our access ends. We also disconnect the account here and delete what we kept about the connection. If Zoom does not
             confirm it, we tell you on the screen and in the email to the store&apos;s owner, and you can remove the app yourself
-            in Zoom, as the next step shows.
+            in Zoom, as the next step shows. If another store on Marktmorgen uses the same Zoom account, we leave our access on for
+            it, tell you so, and cancel it when the last one disconnects.
           </li>
           <li>
             <strong className="text-black">From Zoom.</strong> Sign in at{" "}

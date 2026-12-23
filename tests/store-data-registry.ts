@@ -843,7 +843,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:meet:state:@lib/meet-connect.ts": short("A consent in progress, ten minutes", "integration", 1, 512),
   "nl:teams:state:@lib/microsoft-teams-pending-state.ts": short("Teams consent pending: sealed at most2048bytes plus key/Redis overhead, TTL600seconds; one reserved integration unit before each write; inactive until real budget wiring", "integration", 1, 4096),
   "nl:meet:test:@lib/meet-connect.ts": short("A connection tested", "integration", 1),
-  "nl:meet:user:@lib/meet-connect.ts": company("The stores a Zoom user connected", "Per Zoom user, for Zoom's uninstall notice."),
+  "nl:meet:user:@lib/meet-connect.ts": company("The stores and team hosts connected to one Google or Zoom account", "Per account, for Zoom's uninstall notice and to know whether the account's access is still used before giving it back."),
   "nl:meet:lock:@lib/meet-links.ts": short("A meeting being made", "integration", 1, 128),
   "nl:meet:stores@lib/meet-links.ts": company("Stores with meetings to tidy", "One sorted set for every store."),
   // Pre-review of claude5/call-refund-stores-cursor: the meetings' refund job's rotation, the list's members again.

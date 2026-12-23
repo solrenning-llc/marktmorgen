@@ -75,8 +75,8 @@ export async function POST(request: NextRequest) {
         return Response.json({ ok: true, view: await view() });
       case "disconnect": {
         // False when Google did not confirm it took the access back: the page says so, and how to remove it there.
-        const removed = await disconnectHostGoogle(store, email);
-        return Response.json({ ok: true, view: await view(), ...(removed === false ? { providerAccessRemoved: false } : {}) });
+        const { providerAccessRemoved, grantKept } = await disconnectHostGoogle(store, email);
+        return Response.json({ ok: true, view: await view(), ...(providerAccessRemoved === false ? { providerAccessRemoved: false } : {}), ...(grantKept ? { grantKept } : {}) });
       }
       case "check":
         if (!(await checkHostCalendar(store, email, tz))) return Response.json({ ok: false, error: "unavailable" }, { status: 503 });

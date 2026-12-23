@@ -6,6 +6,7 @@ import { HOST_ICS_CHECK } from "@/lib/fetch-url-check";
 import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
 import type { HostCalendarView, HostSource, SyncState } from "@/lib/host-calendar";
+import type { GrantKept } from "@/lib/meet-connect";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { ProviderAccessNotice } from "@/components/meeting-connections";
 import { HOST_STALE_MINUTES, HOST_SYNC_MINUTES } from "@/lib/team-scheduling-rules";
@@ -49,6 +50,8 @@ export function HostCalendar({ view: first, pin, tz, hosting }: { view: HostCale
   const [error, setError] = useState<string | null>(null);
   /** The last disconnect was done here, but Google did not confirm it took our access back. */
   const [unconfirmed, setUnconfirmed] = useState(false);
+  /** Why that last disconnect left the access on at Google, when it did so on purpose. */
+  const [kept, setKept] = useState<GrantKept | null>(null);
   const [url, setUrl] = useState("");
   const [read, setRead] = useState<string[]>(first.read);
   const [write, setWrite] = useState(first.write);
@@ -57,19 +60,21 @@ export function HostCalendar({ view: first, pin, tz, hosting }: { view: HostCale
     setBusy(action);
     setError(null);
     setUnconfirmed(false);
+    setKept(null);
     try {
       const response = await fetch("/api/store/host-calendar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, tz, ...extra }),
       });
-      const data = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string; message?: string; view?: HostCalendarView; providerAccessRemoved?: boolean };
+      const data = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string; message?: string; view?: HostCalendarView; providerAccessRemoved?: boolean; grantKept?: GrantKept };
       if (data.ok && data.view) {
         setView(data.view);
         setRead(data.view.read);
         setWrite(data.view.write);
         toast(done);
         if (action === "disconnect" && data.providerAccessRemoved === false) setUnconfirmed(true);
+        if (action === "disconnect") setKept(data.grantKept ?? null);
         if (action === "ics-add") setUrl("");
         return;
       }
@@ -288,7 +293,7 @@ export function HostCalendar({ view: first, pin, tz, hosting }: { view: HostCale
           )}
         </section>
 
-        <ProviderAccessNotice provider={unconfirmed ? "google" : null} />
+        <ProviderAccessNotice provider={unconfirmed ? "google" : null} kept={kept} />
         {error ? (
           <p className="notice notice-error" role="alert">
             {error}

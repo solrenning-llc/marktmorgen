@@ -35,8 +35,11 @@
  * private room, the studio says so, and the owner is emailed once.
  *
  * Disconnecting gives the refresh token back to the provider (revoke), so
- * access ends on their side too, and deletes everything kept here. Meetings
- * already made stay in the creator's calendar and keep working.
+ * access ends on their side too, and deletes everything kept here. Google's
+ * and Zoom's revoke end the account's whole grant to us, so it is sent only
+ * when no other store, and no team host's own calendar, is connected to that
+ * account (grantUse, issue #4011). Meetings already made stay in the
+ * creator's calendar and keep working.
  *
  *   nl:meet:conn:<statsId>:<provider>   the connection
  *   nl:meet:conn:hosts:google:h:<host id>   one team host's own Google
@@ -48,7 +51,9 @@
  *                                       store they host on uses the one connection,
  *                                       whatever `statsId` the caller passes.
  *   nl:meet:state:<hash>                one consent in progress, ten minutes
- *   nl:meet:user:<provider>:<hash>      the stores a Zoom user connected, for Zoom's uninstall notice
+ *   nl:meet:user:<provider>:<hash>      who is connected to a Google or Zoom account: each store's stats id, and
+ *                                       `h:<host id>` for a team host's own calendar. For Zoom's uninstall
+ *                                       notice, and to know whether an account's grant is still used
  *   nl:meet:gone:<provider>:<hash>      when Zoom last told us a user removed the app, a day: a consent
  *                                       flow begun before it keeps nothing (KEEP_UNLESS_GONE)
  *   nl:meet:log:<statsId>               the store's last problems, newest first
@@ -229,15 +234,22 @@ export type ConnectionView = {
 export type DisconnectedView = ConnectionView & { providerAccessRemoved?: false };
 
 /**
+ * Why a grant was kept at the provider on purpose, never asked back (issue #4011): "shared", another store or a team
+ * host's own calendar is connected to the same account; "unchecked", whether one is could not be read.
+ */
+export type GrantKept = "shared" | "unchecked";
+
+/**
  * What a disconnect request found, for the routes: the view (null when none
  * read as one), and `providerAccessRemoved`, true only when the provider
  * confirmed the give-back in this very request. False when it did not, when a
  * damaged record held no access to give back, and when nothing was there: an
  * earlier try may have stopped after forgetting it here with its answer lost,
  * so whether the provider took it back can no longer be known, and is never
- * said (G review 5815599962).
+ * said (G review 5815599962). `grantKept` only when the provider was not
+ * asked at all, and why.
  */
-export type DisconnectOutcome = { view: DisconnectedView | null; providerAccessRemoved: boolean };
+export type DisconnectOutcome = { view: DisconnectedView | null; providerAccessRemoved: boolean; grantKept?: GrantKept };
 
 export type MeetProblem = { at: number; provider: MeetProvider; what: string; error: string };
 
@@ -413,7 +425,10 @@ export async function finishConsent(
   if (!canSeal()) return { ok: false, error: "seal" };
   if (!flowFresh(input.startedAt)) return { ok: false, error: "expired" };
   const traded = await exchangeCode(provider, input.code, input.verifier);
-  if ("error" in traded) return { ok: false, error: traded.error };
+  if ("error" in traded) {
+    if (traded.unkept) await giveUnkeptBack(provider, traded.unkept);
+    return { ok: false, error: traded.error };
+  }
   // Written under the renewal lock, so a renewal of the connection this
   // replaces cannot land over it a moment later.
   try {
@@ -425,7 +440,7 @@ export async function finishConsent(
     // not kept either. An unknown acknowledgement after the keep may already
     // have stored the new grant: leave it live, rather than revoke what Redis may hold.
     if (error instanceof LockBusyError || error instanceof PriorConnectionUnreadError) {
-      await revoke(provider, provider === "zoom" ? traded.tokens.access : traded.tokens.refresh).catch(() => {});
+      await giveUnkeptBack(provider, traded);
     }
     throw error;
   }
@@ -481,6 +496,15 @@ redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
 return 1`;
 
 /**
+ * Lists a team host's own calendar in its account's index (grantUse), once it is kept and again at each renewal, about
+ * hourly while it is used: one whose listing did not land, or connected before hosts were listed, is there by then.
+ */
+async function listHost(provider: MeetProvider, accountId: string, host: string): Promise<void> {
+  const replies = repliesFor(await redisPipeline([["SADD", userKey(provider, accountId), hostMember(host)]]).catch(() => []), 1);
+  if (!replies || countOf(replies[0]) === null) console.error("a host's calendar could not be listed under its account", provider);
+}
+
+/**
  * Writes a connection only while the lock is ours and its store is there, in one step (lib/storage-reservations.ts,
  * WRITE_LIVE): a renewal answered after the store's erasure never puts its sealed tokens back (#5229). "lost" when the
  * lock is no longer ours or the answer is not known, as setIfHeld says; "gone" for a store erased or being erased.
@@ -523,27 +547,29 @@ async function keepConnection(
     broken: "",
     brokenAt: 0,
   };
-  const access = provider === "zoom" ? traded.tokens.access : traded.tokens.refresh;
   const fence = await storeLiveFence(input.store);
   // A store from before ids with no statsId cannot be told from its owner's next one: nothing is kept (lib/live-fence.ts).
   if (fence.statsId === null) throw new LockBusyError("the store of the connection is not known");
   if (host) {
     const kept = await setConnection(held, fence, connKey(input.statsId, provider, host), connection);
     if (kept === "gone") {
-      await revoke(provider, access).catch(() => {});
+      await giveUnkeptBack(provider, traded);
       return { ok: false, error: "expired" };
     }
     if (kept !== "kept") throw new LockBusyError("the connection changed while it was saved");
-    // A host's own: nothing else here is keyed by it. A different account
-    // connected in its place has its access given back.
-    if (before && before.account.id !== traded.account.id) await giveBack(input.statsId, before, host).catch(() => {});
+    await listHost(provider, traded.account.id, host);
+    // A different account connected in its place has its access given back.
+    if (before && before.account.id !== traded.account.id) {
+      await redisPipeline([["SREM", userKey(provider, before.account.id), hostMember(host)]]).catch(() => {});
+      await giveBackUnlessUsed(input.statsId, before, host).catch(() => {});
+    }
     return { ok: true, view: viewOf(connection), replaced: Boolean(before) };
   }
   // A store's own: kept and indexed in one step, and only while no deletion of that account was confirmed since the
   // flow began (KEEP_UNLESS_GONE). Before, the connection and its index were two writes and forgetUser read the index
   // between them, or before both, so a deletion confirmed to Zoom was undone by the write that followed.
   if (!flowFresh(input.startedAt)) {
-    await revoke(provider, access).catch(() => {});
+    await giveUnkeptBack(provider, traded);
     return { ok: false, error: "expired" };
   }
   const keys = [held.key, connKey(input.statsId, provider), userKey(provider, traded.account.id), goneKey(provider, traded.account.id), fence.live, fence.erasing];
@@ -555,12 +581,12 @@ async function keepConnection(
   if (keptAs === 0) throw new LockBusyError("the connection changed while it was saved");
   if (keptAs === 2) {
     // Deleted since the flow began: nothing is kept, and the access this flow was holding goes back.
-    await revoke(provider, access).catch(() => {});
+    await giveUnkeptBack(provider, traded);
     return { ok: false, error: "removed" };
   }
   if (keptAs === 3) {
     // The store was erased, or its erasure began, while the person was at the provider: the same.
-    await revoke(provider, access).catch(() => {});
+    await giveUnkeptBack(provider, traded);
     return { ok: false, error: "expired" };
   }
   // The store's record could not be read, and nothing was written: the grant is given back (finishConsent).
@@ -568,11 +594,11 @@ async function keepConnection(
   if (keptAs !== 1) throw new UnknownReplyError("keeping a meeting connection only while its account was not deleted since");
   // A different account connected in its place: the old one's access is given back.
   if (before && before.account.id !== traded.account.id) {
-    await giveBack(input.statsId, before).catch(() => {});
     await redisPipeline([
       ["SREM", userKey(provider, before.account.id), input.statsId],
       ["DEL", testKey(input.statsId, provider)],
     ]).catch(() => {});
+    await giveBackUnlessUsed(input.statsId, before).catch(() => {});
   }
   return { ok: true, view: viewOf(connection), replaced: Boolean(before) };
 }
@@ -597,6 +623,64 @@ function grantToken(statsId: string, provider: MeetProvider, sealed: { refresh: 
 async function giveBack(statsId: string, c: Connection, host = ""): Promise<boolean> {
   const token = grantToken(statsId, c.provider, c, host);
   return token ? await revoke(c.provider, token) : false;
+}
+
+/** How a team host's own calendar is listed in its account's index (userKey), beside the stores' stats ids. */
+const HOST_MEMBER = "h:";
+const hostMember = (host: string) => `${HOST_MEMBER}${host}`;
+
+/**
+ * Whether anything here is still connected to a provider account (issue #4011): Google's and Zoom's revoke end the
+ * account's whole grant to us, for every store and every team host's own calendar connected to it, not one token.
+ *
+ * "used" when a listed store or host has a working connection to that account; "free" when exact replies show none
+ * does; "unknown" when the index, or a connection in it, does not read (rule 24), or the account is not known. Only
+ * "free" gives a grant back: one kept costs nothing, and one ended breaks somebody else's meetings. A broken
+ * connection is not a use: it only works again through a new consent. Whoever is leaving is taken out first, so of
+ * two that leave at once the later one sees neither and gives the grant back.
+ *
+ * Read FORGET_PASS at a time, stopping at the first use, so an account many stores share is one or two reads.
+ */
+async function grantUse(provider: MeetProvider, accountId: string): Promise<"used" | "free" | "unknown"> {
+  if (!accountId) return "unknown";
+  try {
+    const listed = stringList(repliesFor(await redisPipeline([["SMEMBERS", userKey(provider, accountId)]]), 1)?.[0]);
+    if (!listed) return "unknown";
+    let unknown = false;
+    for (let at = 0; at < listed.length; at += FORGET_PASS) {
+      const some = listed.slice(at, at + FORGET_PASS);
+      const keys = some.map((m) => (m.startsWith(HOST_MEMBER) ? connKey("", provider, m.slice(HOST_MEMBER.length)) : connKey(m, provider)));
+      const read = repliesFor(await redisPipeline(keys.map((key) => ["GET", key])), keys.length);
+      if (!read) return "unknown";
+      for (const raw of read) {
+        if (raw === null) continue;
+        const c = parseConnection(raw, provider);
+        if (!c) unknown = true;
+        else if (c.account.id === accountId && !c.broken) return "used";
+      }
+    }
+    return unknown ? "unknown" : "free";
+  } catch (error) {
+    console.error("whether a meeting account is still used could not be read", error);
+    return "unknown";
+  }
+}
+
+const keptFor = (use: "used" | "unknown"): GrantKept => (use === "used" ? "shared" : "unchecked");
+
+/** Gives a connection's grant back unless its account is still used here: whether the provider confirmed it, or why it was kept. */
+async function giveBackUnlessUsed(statsId: string, c: Connection, host = ""): Promise<boolean | GrantKept> {
+  const use = await grantUse(c.provider, c.account.id);
+  return use === "free" ? await giveBack(statsId, c, host) : keptFor(use);
+}
+
+/**
+ * Gives back a grant a consent flow was just handed and does not keep, unless its account is still used here, or is
+ * not known: nothing of it is stored either way.
+ */
+async function giveUnkeptBack(provider: MeetProvider, traded: { tokens: Tokens; account: Account | null }): Promise<void> {
+  if ((await grantUse(provider, traded.account?.id ?? "")) !== "free") return;
+  await revoke(provider, provider === "zoom" ? traded.tokens.access : traded.tokens.refresh).catch(() => {});
 }
 
 /**
@@ -640,6 +724,10 @@ function confirmCounts(replies: unknown, commands: number, what: string): void {
  * creator asked to end it and nothing in it can be given back. Every deletion
  * is confirmed by its own count, or this throws.
  *
+ * The provider is asked only when nothing else here uses the account
+ * (grantUse, issue #4011); otherwise the grant is kept and the answer says
+ * why (`grantKept`).
+ *
  * A connection that reads as one is forgotten here whatever the provider
  * answers, since the creator asked to end it; when the provider did not
  * confirm the give-back, the view says so (`providerAccessRemoved: false`),
@@ -661,7 +749,15 @@ export async function disconnectFor(statsId: string, provider: MeetProvider, hos
     const c = parseConnection(read[0], provider);
     if (!c) {
       const left = salvage(read[0], statsId, provider, host);
-      if (left.token) {
+      const unlist = left.accountId ? [["SREM", userKey(provider, left.accountId), host ? hostMember(host) : statsId]] : [];
+      // Out of the account's index before asking who else uses it; the text stays until that is decided.
+      if (unlist.length) confirmCounts(await redisPipeline(unlist), 1, "a meeting connection leaving its account's index");
+      // A text that no longer names its account cannot be looked up, and nothing here would know of its access once it
+      // is deleted: that access goes back.
+      const use = left.token && left.accountId ? await grantUse(provider, left.accountId) : "free";
+      if (use !== "free") {
+        console.error("a damaged meeting connection was deleted and its access kept at the provider", provider, use);
+      } else if (left.token) {
         // Not forgotten until the provider confirmed the access is back: a
         // failed or unconfirmed revoke throws (ProviderError included) and
         // keeps the text, so a retry can still give it back.
@@ -674,33 +770,27 @@ export async function disconnectFor(statsId: string, provider: MeetProvider, hos
         : [
             ["DEL", connKey(statsId, provider)],
             ["DEL", testKey(statsId, provider)],
-            ...(left.accountId ? [["SREM", userKey(provider, left.accountId), statsId]] : []),
           ];
       confirmCounts(await redisPipeline(gone), gone.length, "a meeting connection's deletion");
+      if (use !== "free") return { view: null, providerAccessRemoved: false, grantKept: keptFor(use) };
       return { view: null, providerAccessRemoved: Boolean(left.token) };
     }
+    // Out of the account's index first, so that who else uses the account is read without this one in it, and of two
+    // leaving at once the later one gives the grant back.
+    confirmCounts(await redisPipeline([["SREM", userKey(provider, c.account.id), host ? hostMember(host) : statsId]]), 1, "a meeting connection leaving its account's index");
     // Forgotten here whatever the provider says: a revoke that fails must not
     // leave a connection the creator asked to end. One the provider did not
     // confirm is said in the answer, never taken as given back.
-    const removed = await giveBack(statsId, c, host).catch((error) => {
+    const answer = await giveBackUnlessUsed(statsId, c, host).catch((error) => {
       console.error("giving a meeting connection back failed", error);
       return false;
     });
-    if (!removed) console.error("a meeting connection was disconnected here without the provider confirming its access was given back", provider, host ? "host" : "store");
+    const removed = answer === true;
+    if (answer === false) console.error("a meeting connection was disconnected here without the provider confirming its access was given back", provider, host ? "host" : "store");
     const view: DisconnectedView = removed ? viewOf(c) : { ...viewOf(c), providerAccessRemoved: false };
-    if (host) {
-      confirmCounts(await redisPipeline([["DEL", connKey(statsId, provider, host)]]), 1, "a meeting connection's deletion");
-      return { view, providerAccessRemoved: removed };
-    }
-    confirmCounts(
-      await redisPipeline([
-        ["DEL", connKey(statsId, provider)],
-        ["DEL", testKey(statsId, provider)],
-        ["SREM", userKey(provider, c.account.id), statsId],
-      ]),
-      3,
-      "a meeting connection's deletion",
-    );
+    const gone = host ? [["DEL", connKey(statsId, provider, host)]] : [["DEL", connKey(statsId, provider)], ["DEL", testKey(statsId, provider)]];
+    confirmCounts(await redisPipeline(gone), gone.length, "a meeting connection's deletion");
+    if (typeof answer === "string") return { view, providerAccessRemoved: false, grantKept: answer };
     return { view, providerAccessRemoved: removed };
   });
 }
@@ -752,8 +842,10 @@ export async function forgetUser(
     2,
   );
   if (!read || (read[0] !== 1 && read[0] !== 2)) throw new UnknownReplyError("the mark of a meeting account's deletion");
-  const stores = stringList(read[1]);
-  if (!stores) throw new UnknownReplyError("the stores a meeting account connected");
+  const listed = stringList(read[1]);
+  if (!listed) throw new UnknownReplyError("the stores a meeting account connected");
+  // A team host's own calendar is no store: it stays, and stops at its next renewal when the provider refuses it.
+  const stores = listed.filter((m) => !m.startsWith(HOST_MEMBER));
   const forgot: { statsId: string; owner: { email: string; handle: string }; account: string }[] = [];
   const pass = stores.slice(0, FORGET_PASS);
   // Stores connected again after the removal (a notice sent again by the provider after a first try failed, while
@@ -961,6 +1053,7 @@ export async function accessFor(statsId: string, provider: MeetProvider, onBroke
       const kept = await setConnection(held, fence, connKey(statsId, provider, host), next);
       if (kept === "gone") throw new NotConnected(`${ACCOUNT_NAMES[provider]} is not connected`);
       if (kept !== "kept") throw new ProviderError("server", 0, "the connection changed while it was renewed");
+      if (host) await listHost(provider, now.account.id, host);
       return { token: tokens.access, account: now.account.id };
     });
   } catch (error) {

@@ -1,10 +1,11 @@
 /**
  * Rule 24 (CX-123): lib/host-claims.ts reads every Redis reply in its exact shape.
  *
- * - confirmClaim (a paid team booking): an HSET, PTTL or PEXPIRE reply that is not exactly what was asked for is
+ * - confirmClaim (a paid team booking): an HSET or PEXPIRE reply that is not exactly what was asked for is
  *   read back exactly (HGET, PTTL) and, when the write did not land, sent once more, the same write, and read back
  *   again; only what is still not confirmed throws, so lib/calls.ts logs it. A paid booking's claim is never left
- *   a hold that lapses (and lets another store book the same host at the same hour) on a lost reply alone.
+ *   a hold that lapses (and lets another store book the same host at the same hour) on a lost reply alone. And it
+ *   never cuts short how long the list lasts, whichever of two bookings confirmed at once writes last (#5974).
  * - claimHosts: only the script's exact {1, 0} takes the time; any other shape is a refusal ("invalid").
  * - readClaims: a list that is not exactly a list of strings throws, so no time is shown as free.
  * - releaseClaim: an HDEL reply that is not a count throws.
@@ -78,7 +79,7 @@ const storeB2 = (at: number) => claimHosts({ hosts: [{ ...host, id: HOST2 }], st
 
 async function main(): Promise<void> {
   part("confirmClaim: an HSET never answered as asked, on the write and on its one retry, throws");
-  for (const shape of [[], [undefined, undefined], ["QUEUED", "QUEUED"], [null, 3_600_000], [-1, 3_600_000], [1, 3_600_000, 1]] as unknown[][]) {
+  for (const shape of [[], [undefined, undefined, undefined], ["QUEUED", "QUEUED", "QUEUED"], [null, 1, 0], [-1, 1, 0], [1, 1], [1, 1, 0, 1]] as unknown[][]) {
     redis.clear();
     const claim = newClaimId();
     await claimHosts({ hosts: [host], start, end, claim, until: now + 40 * 60_000, ref: "callsA:p1", now });
@@ -127,31 +128,102 @@ async function main(): Promise<void> {
     is("the unknown reply is logged", logs.lines.some((l) => l.includes("host claim")), true);
   }
 
-  part("confirmClaim: a PTTL reply lost once is read again exactly; never answered as asked, it throws");
-  for (const pttl of [undefined, null, "QUEUED", "3600000", 1.5]) {
+  part("confirmClaim: a lifetime's reply lost once is read back with PTTL; never answered as asked, it throws");
+  for (const [at, odd] of [1, 2].flatMap((n) => [undefined, null, "QUEUED", "1", 2, -1, 0.5].map((v) => [n, v] as const))) {
+    const name = `the ${at === 1 ? "NX" : "GT"} PEXPIRE answered ${JSON.stringify(odd)}`;
     redis.clear();
-    const claim = newClaimId();
-    answer("HSET", (_, replies) => [replies[0], pttl]);
-    is(`PTTL answered ${JSON.stringify(pttl)} once: confirmClaim resolves`, await rejects(() => confirmClaim([HOST], claim, start, end, "callsA:p1")), false);
-    const [ttl] = await real([["PTTL", claimsKey(HOST)]]);
-    is(`PTTL answered ${JSON.stringify(pttl)} once: the list has a lifetime`, typeof ttl === "number" && ttl > 0, true);
+    const lost = scripted(async (commands, run) => (await run()).map((v, i) => (commands[0]?.[0] === "HSET" && i === at ? odd : v)));
+    is(`${name}: confirmClaim resolves`, (await logged(() => confirmClaim([HOST], newClaimId(), start, end, "callsA:p1"))).threw, false);
+    is(`${name}: the lifetime is read back, not written again`, lost.join(" "), "HSET PEXPIRE PEXPIRE PTTL");
+  }
+  for (const pttl of [undefined, null, "QUEUED", "3600000", 1e15 + 0.5]) {
     redis.clear();
     scripted(async (commands, run) => {
       const replies = await run();
-      if (commands[0]?.[0] === "HSET" && commands.length === 2) return [replies[0], pttl];
-      return commands[0]?.[0] === "PTTL" ? commands.map(() => pttl) : replies;
+      if (commands[0]?.[0] === "HSET") return [replies[0], undefined, undefined];
+      return commands[0]?.[0] === "PTTL" ? [pttl] : replies;
     });
-    is(`PTTL answered ${JSON.stringify(pttl)} on every read: confirmClaim throws`, await rejects(() => confirmClaim([HOST], newClaimId(), start, end, "callsA:p1")), true);
+    is(`and PTTL answered ${JSON.stringify(pttl)} on every read: confirmClaim throws`, await rejects(() => confirmClaim([HOST], newClaimId(), start, end, "callsA:p1")), true);
   }
 
-  part("confirmClaim: a PEXPIRE reply lost but landed is read back with PTTL; never landed, it throws");
-  for (const shape of [[], [undefined], ["QUEUED"], [1, 1]] as unknown[][]) {
+  part("confirmClaim: a lifetime that did not land is written once more; lost again but landed, it is read back; never landed, it throws");
+  for (const shape of [[], [undefined, undefined], ["QUEUED", "QUEUED"], [1, 0, 1]] as unknown[][]) {
+    for (const landed of [true, false]) {
+      redis.clear();
+      const sent = scripted(async (commands, run) => {
+        // The paid value is written, its lifetime is not.
+        if (commands[0]?.[0] === "HSET") return [...(await real([commands[0]])), undefined, undefined];
+        if (commands[0]?.[0] !== "PEXPIRE") return run();
+        if (landed) await run();
+        return shape;
+      });
+      const name = `written again and answered ${JSON.stringify(shape)}`;
+      is(`${name}, ${landed ? "but landed: confirmClaim resolves" : "and never ran: confirmClaim throws"}`, (await logged(() => confirmClaim([HOST], newClaimId(), start, end, "callsA:p1"))).threw, !landed);
+      is(`${name}: written once more, never twice`, sent.join(" "), "HSET PEXPIRE PEXPIRE PTTL PEXPIRE PEXPIRE PTTL");
+    }
+  }
+
+  part("confirmClaim: three commands for each host when every reply is as asked, and each host's replies are its own");
+  {
     redis.clear();
-    answer("PEXPIRE", () => shape);
-    is(`PEXPIRE answered ${JSON.stringify(shape)} but landed: confirmClaim resolves`, await rejects(() => confirmClaim([HOST], newClaimId(), start, end, "callsA:p1")), false);
+    const healthy = scripted(async (_, run) => run());
+    await confirmClaim([HOST, HOST2], newClaimId(), start, end, "callsA:p1");
+    await confirmClaim([HOST, HOST2], newClaimId(), start, end, "callsA:p1");
+    redis.pipeline = real;
+    is("a new list, and one that already lasts: nothing is read back", healthy.join(" "), "HSET PEXPIRE PEXPIRE HSET PEXPIRE PEXPIRE ".repeat(2).trim());
     redis.clear();
-    instead("PEXPIRE", shape);
-    is(`PEXPIRE answered ${JSON.stringify(shape)} and never ran: confirmClaim throws`, await rejects(() => confirmClaim([HOST], newClaimId(), start, end, "callsA:p1")), true);
+    const asked: unknown[] = [];
+    scripted(async (commands, run) => {
+      if (commands[0]?.[0] !== "HSET") asked.push(...commands.map((c) => c.slice(0, 2).join(" ")));
+      return (await run()).map((v, i) => (commands[0]?.[0] === "HSET" && i === 4 ? undefined : v));
+    });
+    await logged(() => confirmClaim([HOST, HOST2], newClaimId(), start, end, "callsA:p1"));
+    is("the 2nd host's lifetime is not answered: only its own is read back", asked.join(), `PTTL ${claimsKey(HOST2)}`);
+  }
+
+  part("confirmClaim: the list lasts as long as its latest booking needs, whichever of two confirmed at once writes last (#5974)");
+  {
+    const day = 86_400_000;
+    const book = (days: number) => confirmClaim([HOST], newClaimId(), Date.now() + days * day, Date.now() + days * day + 3_600_000, "callsA:p1");
+    const left = async () => Number((await real([["PTTL", claimsKey(HOST)]]))[0]) / day;
+    // What was there before: nothing, a list about to end, one that never ends, and one that lasts longer than both need.
+    const before: [string, () => Promise<unknown>, number][] = [
+      ["no list", async () => undefined, 32],
+      ["a list about to end", () => real([["HSET", claimsKey(HOST), "old", "1|2|0|callsB:p9"], ["PEXPIRE", claimsKey(HOST), 1_000]]), 32],
+      ["a list with no lifetime", () => real([["HSET", claimsKey(HOST), "old", "1|2|0|callsB:p9"]]), 32],
+      ["a list that lasts longer", () => real([["HSET", claimsKey(HOST), "old", "1|2|0|callsB:p9"], ["PEXPIRE", claimsKey(HOST), 60 * day]]), 60],
+    ];
+    for (const [name, make, days] of before) {
+      for (const [first, last] of [[30, 1], [1, 30]]) {
+        redis.clear();
+        await make();
+        // Both read and write their claim before either goes on; then the one named last writes last.
+        redis.pipeline = (async (commands: (string | number)[][]) => {
+          const near = commands.some((c) => c[0] === "PEXPIRE" && Number(c[2]) < 10 * day);
+          if (commands[0]?.[0] === "PEXPIRE") await new Promise((next) => setTimeout(next, near === (last === 1) ? 20 : 1));
+          return real(commands);
+        }) as typeof redis.pipeline;
+        await Promise.all([book(first), book(last)]);
+        redis.pipeline = real;
+        is(`${name}, a call in ${first} days and then one in ${last}: the list lasts`, Math.round(await left()), days);
+        is(`${name}, a call in ${first} days and then one in ${last}: both are kept`, (await readClaims([HOST])).get(HOST)?.filter((c) => c.ref === "callsA:p1").length, 2);
+      }
+    }
+    // A hold for a later call, taken on another store while this one is being confirmed.
+    redis.clear();
+    let held = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await real(commands);
+      if (commands[0]?.[0] === "HSET" && !held) {
+        held = true;
+        const at = Date.now() + 30 * day;
+        await claimHosts({ hosts: [{ ...host, day: [at - 1, at + day] }], start: at, end: at + 3_600_000, claim: newClaimId(), until: 0, ref: "callsB:p9" });
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    await book(1);
+    redis.pipeline = real;
+    is("a later call claimed on another store in the middle: the list lasts", `${held}/${Math.round(await left())}`, "true/32");
   }
 
   part("(d) a group booking: the 1st host's write and its retry fail; the 2nd host is still confirmed, then the call throws");
@@ -186,9 +258,13 @@ async function main(): Promise<void> {
   part("(e) a group booking: the 1st host's PEXPIRE and its retry fail; the 2nd host still gets its lifetime, then the call throws");
   {
     redis.clear();
-    scripted(async (commands, run) =>
-      commands[0]?.[0] === "PEXPIRE" && (commands.length > 1 || commands[0][1] === claimsKey(HOST)) ? [] : run(),
-    );
+    scripted(async (commands, run) => {
+      const lost = (c: (string | number)[]) => c[0] === "PEXPIRE" && c[1] === claimsKey(HOST);
+      if (commands.every(lost)) return [];
+      if (!commands.some(lost)) return run();
+      await real(commands.filter((c) => !lost(c)));
+      return [];
+    });
     const logs = await logged(() => confirmClaim([HOST, HOST2], newClaimId(), start, end, "callsA:p1"));
     is("confirmClaim throws UnknownReplyError", logs.error instanceof UnknownReplyError, true);
     const [ttl] = await real([["PTTL", claimsKey(HOST2)]]);

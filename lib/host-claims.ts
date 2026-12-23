@@ -194,6 +194,13 @@ async function exactly(commands: (string | number)[][]): Promise<unknown[] | nul
 /** A PTTL reply: a whole number from -2 (no key) and -1 (no lifetime) up, or null. */
 const ttlOf = (reply: unknown): number | null => (typeof reply === "number" && Number.isSafeInteger(reply) && reply >= -2 ? reply : null);
 
+/**
+ * Makes a list last at least `keep`, and never shorter than it does: NX gives a lifetime to a list that has none, and
+ * GT moves one only to a later moment, both decided by Redis as it writes. A lifetime read here first and written
+ * after would let the nearer of two confirmations at once cut the list down under the later one's (#5974).
+ */
+const lengthen = (key: string, keep: number): (string | number)[][] => [["PEXPIRE", key, keep, "NX"], ["PEXPIRE", key, keep, "GT"]];
+
 /** Whether the field holds exactly this paid value, read with an exact HGET (unknown is not). */
 async function holds(key: string, claim: string, value: string): Promise<boolean> {
   const replies = await exactly([["HGET", key, claim]]);
@@ -225,14 +232,14 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
   if (!ids.length || !isClaimId(claim) || !isRedisConfigured()) return;
   const keep = Math.max(3600_000, end - Date.now() + 172_800_000);
   const value = `${start}|${end}|0|${ref}`;
-  const commands = ids.flatMap((id) => [["HSET", claimsKey(id), claim, value], ["PTTL", claimsKey(id)]]);
+  const commands = ids.flatMap((id) => [["HSET", claimsKey(id), claim, value], ...lengthen(claimsKey(id), keep)]);
   const replies = await exactly(commands);
-  const short: string[] = [];
   // What is still not confirmed, host by host; thrown only once every host has been tried.
   const failed: string[] = [];
   for (const [i, id] of ids.entries()) {
     const key = claimsKey(id);
-    const written = replies !== null && countOf(replies[i * 2]) !== null;
+    const own = replies?.slice(i * 3, i * 3 + 3) ?? [];
+    const written = countOf(own[0]) !== null;
     if (!written) {
       console.error("a paid booking's host claim was not answered as asked; reading it back");
       if (!(await holds(key, claim, value))) {
@@ -243,26 +250,11 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
         }
       }
     }
-    // The PTTL read with the write counts only when the write was answered; otherwise it is read again.
-    let ttl = written ? ttlOf(replies[i * 2 + 1]) : null;
-    if (ttl === null) {
-      const again = await exactly([["PTTL", key]]);
-      ttl = again ? ttlOf(again[0]) : null;
-      if (ttl === null) {
-        failed.push("a paid booking's host claims' lifetime");
-        continue;
-      }
-    }
-    // Never shortened: a later booking on the same list may need it longer.
-    if (ttl < keep) short.push(id);
-  }
-  const set = short.length ? await exactly(short.map((id) => ["PEXPIRE", claimsKey(id), keep])) : [];
-  for (const [i, id] of short.entries()) {
-    if (set !== null && set[i] === 1) continue;
-    const key = claimsKey(id);
+    // Both set (1) or left as it was (0), on a list that was there: it lasts long enough, whatever ran beside it.
+    if (written && own.slice(1).every((n) => n === 0 || n === 1)) continue;
     console.error("a paid booking's host claim's lifetime was not answered as set; reading it back");
     if (await lasts(key, keep)) continue;
-    await exactly([["PEXPIRE", key, keep]]);
+    await exactly(lengthen(key, keep));
     if (!(await lasts(key, keep))) failed.push("a paid booking's host claims' lifetime");
   }
   if (failed.length) throw new UnknownReplyError(failed[0]);

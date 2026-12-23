@@ -71,6 +71,7 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
 /** The course's front door: its outline, and for a student, where they are. */
 export default async function CoursePage({ params, searchParams }: Params) {
   // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  // oxlint-disable-next-line react/purity -- async server component: the request time is read once on the server per request
   const startedAt = Date.now();
   const { handle: raw, product: productId } = await params;
   const decoded = decodeURIComponent(raw);

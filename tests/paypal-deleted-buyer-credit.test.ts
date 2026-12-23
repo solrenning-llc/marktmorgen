@@ -54,7 +54,7 @@ async function main(): Promise<void> {
   if (!added.ok) throw new Error("no product");
   await ensureListId(OWNER);
   const saved = (await storeForEmail(OWNER))!;
-  const store: Store = { ...saved, affiliates: { ...NO_AFFILIATES, enabled: true, percent: 20 } };
+  const store: Store = { ...saved, affiliates: { ...NO_AFFILIATES, enabled: true, percent: 20, lifetime: true } };
   const stats = store.statsId!;
   const product = added.product.id;
   await pipeline([
@@ -85,6 +85,15 @@ async function main(): Promise<void> {
   is("the partner's share for the sale is there after the first sweep", typeof (await hget(`nl:aff:${stats}:shares`, `paypal:${order}:${PARTNER}`)), "string");
   await sweepPayPal(store, Date.now() + 20_000);
   is("after a second sweep the sales and the shares are the same, count and content", await tally(), once);
+
+  part("The credit works at once: the sale is credited, and nothing ties the buyer to the affiliate");
+  const next = "5O190127TN3647106";
+  const second: Paid = { ...paid, order: next, capture: "3C679366HH908706", email: "gone-second@example.com" };
+  await pipeline([["SET", `nl:ppsell:paid:${next}`, JSON.stringify(second)], ownErasureCommand(listId, second.email, NOW + 1)]);
+  await handOverPayPal(store, second);
+  is("the affiliate's referral is there", typeof (await hget(`nl:aff:${stats}:sales`, `paypal:${next}`)), "string");
+  is("with no bond naming the person", (await pipeline([["HLEN", `nl:aff:${stats}:bond`]]))[0], 0);
+  is("and nothing is owed", (await pipeline([["ZSCORE", handOverKey(stats), `credit:${next}`]]))[0], null);
   done();
 }
 

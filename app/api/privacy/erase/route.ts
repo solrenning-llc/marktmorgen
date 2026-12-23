@@ -25,12 +25,13 @@ export async function POST(request: NextRequest) {
   }
   const action = String(form.get("action") ?? "");
   const handle = String(form.get("store") ?? "").trim().toLowerCase().slice(0, 60);
-  const back = handle && !handleProblem(handle) ? `&store=${encodeURIComponent(handle)}` : "";
+  const scope = String(form.get("scope") ?? "");
+  // Back to that store's form, with the choice that was made there, so asking again asks for the same.
+  const back = handle && !handleProblem(handle) ? `&store=${encodeURIComponent(handle)}${scope === "all" ? "&scope=all" : ""}` : "";
   try {
     if (action === "ask") {
       // A field no person can see: whatever filled it in is told it worked, and nothing is sent.
       if (String(form.get("website") ?? "").trim()) return away(`status=sent${back}`);
-      const scope = String(form.get("scope") ?? "");
       const asked = await askErasureLink({
         email: String(form.get("email") ?? "").slice(0, 300),
         ip: clientAddress(request),

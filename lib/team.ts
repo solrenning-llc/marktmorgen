@@ -455,7 +455,7 @@ async function dropOffTeam(address: string, teams: ReadOffTeam[]): Promise<void>
 
 /**
  * memberStores read exactly, for a caller that deletes what a person keeps across the stores they serve when they
- * serve no other (lib/closed-store-data.ts, prepareStore: a host's own calendar; Claude 6 on #3156). Nothing is left
+ * serve no other (lib/closed-store-data.ts, decideCalendars: a host's own calendar; Claude 6 on #3156). Nothing is left
  * out: a store whose team or record does not read, or an index of more than MEMBER_STORES_READ stores, throws
  * UnknownReplyError instead of being skipped, since a store skipped may be the live one they still serve. Only a team
  * read exactly without them, an id with no store (nil) or a store they own is not one. Its one caller takes a throw as

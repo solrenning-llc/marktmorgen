@@ -26,8 +26,8 @@ def cannot_run(what, why, into=not_run):
 
 def report(checks, failures, not_run):
     """What the suite prints at its end and its exit status: each failure and each check not run, then the count. A
-    check not run fails nothing, and the count says it was left out, so a run is never read as having made it; the
-    count of checks drops by it, which the floor of tests/api-review-tool.test.ts refuses in CI."""
+    check not run fails nothing, and the count says it was left out, so a run is never read as having made it: the CI
+    refuses one that says so (madeAll, in tests/api-review-share.ts)."""
     if failures: return "\n".join(failures + not_run + [f"{len(failures)} of {checks} checks failing."]), 1
     left = f" {len(not_run)} not run here, said above." if not_run else ""
     return "\n".join(not_run + [f"{checks} checks, all passing.{left}"]), 0

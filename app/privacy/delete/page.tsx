@@ -60,8 +60,6 @@ export default async function DeletePage({ searchParams }: Params) {
   const opensAt = typeof query.opens === "string" && /^\d{4}-\d{2}-\d{2}$/.test(query.opens) ? new Date(`${query.opens}T00:00:00Z`) : null;
   const opensOn = opensAt && !Number.isNaN(opensAt.getTime()) ? opensAt.toLocaleDateString("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" }) : "";
   const handle = typeof query.store === "string" ? query.store.slice(0, 60).toLowerCase() : "";
-  // What the person chose when they asked from that store's form (app/api/privacy/erase/route.ts).
-  const everywhere = query.scope === "all";
   // A store that could not be read just now, or answered in an unknown shape, is said so: the choice of that store
   // alone is never dropped without a word (rule 24).
   let storeUnread = false;
@@ -218,11 +216,11 @@ export default async function DeletePage({ searchParams }: Params) {
                   <fieldset className="mt-5">
                     <legend className="field-label">Delete it from</legend>
                     <label className="mt-2 flex items-start gap-2 text-sm">
-                      <input type="radio" name="scope" value="store" defaultChecked={!everywhere} className="mt-1" />
+                      <input type="radio" name="scope" value="store" defaultChecked className="mt-1" />
                       <span>{`${store.name} only`}</span>
                     </label>
                     <label className="mt-2 flex items-start gap-2 text-sm">
-                      <input type="radio" name="scope" value="all" defaultChecked={everywhere} className="mt-1" />
+                      <input type="radio" name="scope" value="all" className="mt-1" />
                       <span>Every store on Marktmorgen I bought from or joined</span>
                     </label>
                   </fieldset>

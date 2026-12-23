@@ -17,7 +17,7 @@ import LibraryPage from "@/app/library/page";
 import DeletePage from "@/app/privacy/delete/page";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
-import { afterEnded } from "./erasure-timing-after-world";
+import { afterEnded, holdAfter } from "./erasure-timing-after-world";
 import { done, is, part } from "./check";
 
 const sent: { to: string; text: string }[] = [];
@@ -111,6 +111,27 @@ async function form(route: Route, path: string, what: string, remember: (store: 
   await answer;
   await afterEnded();
   is("which then went", sent.length - from, 1);
+
+  part(`${what}: nothing is asked about the address before the answer`);
+  // What after() is handed is kept back, as it is until the answer is sent, so whatever ran by then ran before it.
+  const before: string[][] = [];
+  const pipeline = redis.pipeline.bind(redis);
+  for (const email of [KNOWN, STRANGER]) {
+    const asked: string[] = [];
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      asked.push(...commands.map((command) => command.map(String).find((part) => part.startsWith("nl:")) ?? String(command[0])));
+      return pipeline(commands);
+    }) as typeof redis.pipeline;
+    from = sent.length;
+    const release = holdAfter();
+    is("the answer is the same", await answerOf(route, path, email), known);
+    redis.pipeline = pipeline as typeof redis.pipeline;
+    before.push(asked);
+    is("and the rest was left for after it", [sent.length - from, release()], [0, 1]);
+    await afterEnded();
+    is("where the link goes to the known address alone", sent.length - from, email === KNOWN ? 1 : 0);
+  }
+  is("Redis was asked for the limits alone, as often for both", [before.every((keys) => keys.length > 0 && keys.every((key) => key.startsWith("nl:rl:"))), before[0].length === before[1].length], [true, true]);
 
   part(`${what}: the email provider fails`);
   fails = true;

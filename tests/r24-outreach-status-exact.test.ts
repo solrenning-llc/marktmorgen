@@ -101,6 +101,8 @@ test("controls: a healthy stop is kept and stops the domain; edits and drops lan
   assert.equal(kept(store.statsId!).status, "stopped");
   assert.equal(redis.run(["SISMEMBER", stopKey(store.statsId!), "copperoak.com"]), 1);
   assert.equal((await setPitchStatus(store, ID, "replied"))?.status, "stopped", "a business that asked to stop is not opened again");
+  redis.run(["HSET", pitchesKey(store.statsId!), ID, JSON.stringify({ ...kept(store.statsId!), stoppedAt: NOW })]);
+  assert.equal((await setPitchStatus(store, ID, "replied"))?.status, "stopped", "nor one that pressed its stop link");
   assert.equal(kept(store.statsId!).status, "stopped");
   const again = await fresh();
   assert.equal(await dropPitch(again, ID), true);

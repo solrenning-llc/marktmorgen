@@ -20,7 +20,7 @@
  * In-memory Redis; nothing real is sent.
  */
 import { createHash } from "node:crypto";
-import { BATCH_KEY, DUE_KEY, WALK_GAP_MS, WALK_KEY, eraseClosed, markDue } from "@/lib/closed-store-data";
+import { BATCH_KEY, DUE_KEY, HOST_CALENDAR_LAST, WALK_GAP_MS, WALK_KEY, eraseClosed, markDue } from "@/lib/closed-store-data";
 import { claimHandle, createStore, ensureStoreId, storeForEmail } from "@/lib/store";
 import { putMember } from "@/lib/team";
 import { hostCalendarKeys } from "@/lib/host-calendar";
@@ -50,7 +50,7 @@ const teamKey = (sid: string) => `nl:team:${sid}`;
 let replaced: { word: string; key: string; reply: unknown }[] = [];
 /** One write refused before the database runs it (Codex U on #3660): the next command `word` on `key` throws. */
 let rejectBefore: { word: string; key: string } | null = null;
-/** One answer given instead of the database's, the command not run (Codex U, U-20261119-0633): the next lone `word` on `key`. */
+/** One answer given instead of the database's, the command not run (Codex U, U-20261119-0633): the next lone `word` whose first argument is `key`. */
 let answerBefore: { word: string; key: string; reply: unknown } | null = null;
 redis.pipeline = (async (commands: Command[]) => {
   if (rejectBefore && commands.some((command) => command[0] === rejectBefore?.word && String(command[1]) === rejectBefore?.key)) {
@@ -244,7 +244,7 @@ async function main(): Promise<void> {
     replaced = [{ word: "SMEMBERS", key: teamIndexKey(OWNER), reply: "ERR synthetic transient" }];
     await walkAt(walkTime(at, 0));
     replaced = [];
-    answerBefore = { word: "DEL", key: calendarOf(OWNER)[0], reply: calendarOf(OWNER).length + 1 };
+    answerBefore = { word: "EVAL", key: HOST_CALENDAR_LAST, reply: calendarOf(OWNER).length + 1 };
     await walkAt(walkTime(at, 1));
     is("an impossible DEL count does not certify the host calendar erased or finish the store", [calendarKept(OWNER), batchLeft()], [[1, 1, 1, 1], 1]);
     await walkAt(walkTime(at, 2));

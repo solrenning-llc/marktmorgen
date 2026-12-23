@@ -967,6 +967,20 @@ export class MemoryRedis {
           this.run(["ZADD", line, due, id]);
           return 1;
         }
+        // lib/closed-store-data.ts HOST_CALENDAR_LAST: a host's calendar deleted only while nothing read of their stores changed.
+        if (key.startsWith("-- marktmorgen:host-calendar-last:v1\n")) {
+          const count = Number(args[0]), keys = args.slice(1, 1 + count), [sets, was, ...read] = args.slice(1 + count);
+          const first = 4 + Number(sets);
+          this.scriptCalls += 1;
+          const held = this.run(["MGET", ...keys.slice(first)]) as (string | null)[];
+          if (held.some((value, i) => (value ?? "") !== read[i])) return -1;
+          for (const [i, known] of (JSON.parse(was) as string[][]).entries()) {
+            this.scriptCalls += 1;
+            if ((this.run(["SMEMBERS", keys[4 + i]]) as string[]).some((id) => !known.includes(id))) return -1;
+          }
+          this.scriptCalls += 1;
+          return this.run(["DEL", ...keys.slice(0, 4)]);
+        }
         // lib/host-calendar.ts: compare the exact config and keep the reading in the same operation.
         if (key.startsWith("-- marktmorgen:host-reading-current:v1\n") && args[0] === "3" && args.length === 8) {
           const [, config, target, failure, expected, value, seconds, kind] = args;

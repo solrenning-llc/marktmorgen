@@ -74,7 +74,7 @@ import { readAllListings } from "@/lib/catalog";
 import { readCourses } from "@/lib/course";
 import { readFlows } from "@/lib/flows";
 import { FINAL_INDEX, finalScoreOf } from "@/lib/closing-holds";
-import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
+import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type ReadSeen, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
 import { domainKey } from "@/lib/domains";
 import { dropTeam, memberStoresExact, readTeam } from "@/lib/team";
 import { hostCalendarKeys } from "@/lib/host-calendar";
@@ -142,9 +142,9 @@ export type Batched = {
    */
   unfinished?: number;
   /**
-   * Hosts (their emails) whose own calendar was kept at the preparation because whether they serve another store
-   * could not be known (servesAnother): each is read again before the store is finished (decideCalendars), and the
-   * store stays in the batch, set aside, until each is known (Claude 4 on #3660).
+   * Its hosts (their emails), whose own calendar goes only when they serve no other store: each is read before the
+   * store is finished (decideCalendars), and the store stays in the batch, set aside, until each is known (Claude 4
+   * on #3660).
    */
   calendars?: string[];
   /** Its last mark was written (ms; finishStores): it stays in the batch only for `calendars`, and is not told again. */
@@ -451,20 +451,10 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
   const own = new Set(marks);
   const hosts = [store.email, ...team.members.map((m) => m.email)];
   // A host's own calendar is the host's, across the stores they serve: it goes with the last of them, and only when
-  // it is known to be the last (servesAnother). Whether they serve another store is read exactly (Claude 6 on #3156):
-  // until then accountStores read an account set that did not answer as a list as no other store, and memberStores
-  // left out a store whose team or record did not read and stopped at fifty, so a live store's host lost their
-  // calendar. Not known is never "no other store" (rules 24 and 30): their calendar is kept, and the rest of the
-  // closing store goes on. Until then not known moved the store back a walk, and a host on more stores than are read
-  // (MEMBER_STORES_READ), which nothing bounds, made every closing store they host unerasable (Claude 4 on #3660).
-  // One not known is read again before the store is finished (decideCalendars), so a reply that did not read once
-  // never keeps a host's calendar, with their private calendar link, for good (Claude 4 on #3660 at af59d74bde).
-  const calendars: string[] = [];
-  for (const email of hosts) {
-    const serves = await servesAnother(email, store.sid);
-    if (serves === false) extra.push(...hostCalendarKeys(hostId(email)));
-    else if (serves === null) calendars.push(email);
-  }
+  // it is known to be the last. That is read and decided once, right before the store is finished (decideCalendars),
+  // never here: read here and deleted later under the store's lock, a host who joined another live store in between
+  // lost their private calendar link (#5209).
+  const calendars = [...new Set(hosts)];
   if (store.domain?.name) extra.push(domainKey(store.domain.name));
   // What the live store holds (its hosts' claims for it, its team, API keys, webhooks, email sync, mail outboxes, phones,
   // its owner's path, its hosts' calendars and its domain) is deleted only under the store's lock, once the record read
@@ -731,12 +721,13 @@ async function clearClaims(store: Store, hosts: string[], own: Set<string>, keep
  * Whether this person serves a store other than `sid` now, as one of its team (memberStoresExact) or as its owner
  * (ownsAnother): true, false, or null when it cannot be known (a reply that does not read, a team or a store whose
  * record does not read, more stores in their index than are read). Only false lets their own calendar go; null is
- * never "no other store" (rule 24), and never stops the rest of the closing either (Claude 4 on #3660).
+ * never "no other store" (rule 24), and never stops the rest of the closing either (Claude 4 on #3660). `seen` is
+ * handed all the answer was read from.
  */
-async function servesAnother(email: string, sid: string): Promise<boolean | null> {
+async function servesAnother(email: string, sid: string, seen: ReadSeen): Promise<boolean | null> {
   try {
-    if ((await memberStoresExact(email, sid)).some((m) => m.store.sid !== sid)) return true;
-    return await ownsAnother(email, sid);
+    if ((await memberStoresExact(email, sid, seen)).some((m) => m.store.sid !== sid)) return true;
+    return await ownsAnother(email, sid, seen);
   } catch (error) {
     console.error("whether a closing store's host serves another store could not be known; their own calendar is kept", error);
     return null;
@@ -958,11 +949,16 @@ function claimOf(text: string, owners: Owners, reuse: Reuse, whole: boolean): Cl
 }
 
 /** The store kept under a key, read exactly: a reply that does not read, or a record there that does not read as a store of this key, throws. */
-async function storeUnder(ref: string, what: string): Promise<Store | null> {
+async function storeUnder(ref: string, what: string, seen?: ReadSeen): Promise<Store | null> {
   let reply: unknown;
-  const store = await storeForEmailSeen(ref, (_, answer) => void (reply = answer));
+  let key = "";
+  const store = await storeForEmailSeen(ref, (commands, answer) => {
+    reply = answer;
+    key = String(commands[0][1]);
+  });
   const read = repliesFor(reply, 1);
   if (!read || (read[0] !== null && (typeof read[0] !== "string" || !store))) throw new UnknownReplyError(what);
+  seen?.(key, read[0] as string | null);
   return store;
 }
 
@@ -993,11 +989,12 @@ const accountStoresKey = (email: string) =>
  * is a damaged set, never proof of no other store (Codex N1 on #3660). Its caller takes a throw as not known
  * (servesAnother).
  */
-async function ownsAnother(email: string, sid: string): Promise<boolean> {
-  const first = await storeUnder(email, "whether the owner of a closing store keeps a first store (GET)");
+async function ownsAnother(email: string, sid: string, seen: ReadSeen): Promise<boolean> {
+  const first = await storeUnder(email, "whether the owner of a closing store keeps a first store (GET)", seen);
   if (first && first.sid !== sid) return true;
   const ids = stringList(repliesFor(await redisPipeline([["SMEMBERS", accountStoresKey(email)]]), 1)?.[0]);
   if (!ids) throw new UnknownReplyError("the owner's other stores (SMEMBERS)");
+  seen(accountStoresKey(email), ids);
   if (ids.some((id) => !STORE_ID_PATTERN.test(id))) throw new UnknownReplyError("the owner's other stores (an id that is not a store's)");
   const others = ids.filter((id) => id !== sid);
   // The set holds only the stores after the account's first one, so at most MAX_STORES_PER_ACCOUNT - 1 members can
@@ -1005,7 +1002,7 @@ async function ownsAnother(email: string, sid: string): Promise<boolean> {
   // never proof that the owner has no other live store.
   if (others.length >= MAX_STORES_PER_ACCOUNT) throw new UnknownReplyError(`the owner's other stores, more than an account may have (SMEMBERS),`);
   for (const id of others) {
-    const other = await storeUnder(`#${id}`, "whether the owner of a closing store keeps another store (GET)");
+    const other = await storeUnder(`#${id}`, "whether the owner of a closing store keeps another store (GET)", seen);
     if (other && other.email.toLowerCase() === email.toLowerCase()) return true;
   }
   return false;
@@ -1744,23 +1741,54 @@ async function finishStores(entries: Iterable<[string, Batched]>, finish: Finish
 }
 
 /**
- * The hosts of a walked store whose own calendar was kept because whether they serve another store was not known
- * (prepareStore), read again: one known to serve no other store loses their calendar now, one known to serve another
- * keeps it, and one still not known is answered back, to be read again on the next run. A delete not confirmed is not
- * known either (rule 24). The store's record is gone by then, so the store itself is never counted as another.
+ * Deletes a host's own calendar only while everything that said they serve no other store still holds, in one step:
+ * the read and the DEL were two, so a host who joined or opened another live store in between lost their calendar
+ * (#5209). A team's record is written after its member's index (lib/team.ts, saveTeam) and a store's after its owner's
+ * set (lib/store.ts, createStore), so whichever part a change has written by now shows. KEYS the calendar's four keys,
+ * then the sets read, then the records read; ARGV how many sets, their members as read (JSON) and each record as read
+ * ("" for none). An id that left a set changes nothing. Answers how many keys it deleted, or -1 with nothing deleted.
+ * Mirrored for tests in lib/redis-memory.ts.
+ */
+export const HOST_CALENDAR_LAST = `-- marktmorgen:host-calendar-last:v1
+local sets = tonumber(ARGV[1])
+local held = redis.call("MGET", unpack(KEYS, 5 + sets))
+for i = 1, #KEYS - 4 - sets do
+  if (held[i] or "") ~= ARGV[2 + i] then return -1 end
+end
+local was = cjson.decode(ARGV[2])
+for i = 1, sets do
+  local known = {}
+  for _, id in ipairs(was[i]) do known[id] = true end
+  for _, id in ipairs(redis.call("SMEMBERS", KEYS[4 + i])) do
+    if not known[id] then return -1 end
+  end
+end
+return redis.call("DEL", KEYS[1], KEYS[2], KEYS[3], KEYS[4])`;
+
+/**
+ * The hosts of a walked store, whose own calendar was left to them (prepareStore): one known to serve no other store
+ * loses it now, one known to serve another keeps it, and one not known, or who changed stores while they were read, is
+ * answered back, to be read again on the next run. A delete not confirmed is not known either (rule 24). The store's
+ * record is gone by then, so the store itself is never counted as another.
  */
 async function decideCalendars(entry: Batched): Promise<string[]> {
   const undecided: string[] = [];
   for (const email of entry.calendars ?? []) {
-    const serves = typeof email === "string" ? await servesAnother(email, entry.sid) : null;
+    const sets: [string, string[]][] = [];
+    const records: [string, string][] = [];
+    const seen: ReadSeen = (key, held) => void (Array.isArray(held) ? sets.push([key, held]) : records.push([key, held ?? ""]));
+    const serves = typeof email === "string" ? await servesAnother(email, entry.sid, seen) : null;
     if (serves === true) continue;
     if (serves === false) {
-      // One DEL of the calendar's keys answers how many it removed: only 0 to that many is a count; anything above it
+      // It answers how many of the calendar's keys it removed: only 0 to that many is a count; anything above it
       // proves nothing, and the host is decided again on the next run (Codex U, U-20261119-0633).
-      const keys = hostCalendarKeys(hostId(email));
-      const reply = repliesFor(await redisPipeline([["DEL", ...keys]]), 1)?.[0];
-      if (Number.isSafeInteger(reply) && (reply as number) >= 0 && (reply as number) <= keys.length) continue;
-      console.error("deleting a closed store's host's calendar was not confirmed; it is decided again on the next run", reply);
+      const calendar = hostCalendarKeys(hostId(email));
+      const keys = [...calendar, ...sets.map(([key]) => key), ...records.map(([key]) => key)];
+      const reply = repliesFor(await redisPipeline([
+        ["EVAL", HOST_CALENDAR_LAST, keys.length, ...keys, sets.length, JSON.stringify(sets.map(([, ids]) => ids)), ...records.map(([, held]) => held)],
+      ]), 1)?.[0];
+      if (Number.isSafeInteger(reply) && (reply as number) >= 0 && (reply as number) <= calendar.length) continue;
+      if (reply !== -1) console.error("deleting a closed store's host's calendar was not confirmed; it is decided again on the next run", reply);
     }
     undecided.push(email);
   }

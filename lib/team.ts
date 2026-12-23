@@ -43,7 +43,7 @@ import { withLock } from "@/lib/redis-lock";
 import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { twoStepOn } from "@/lib/two-step";
 import { listPasskeys, pendingRemoval } from "@/lib/passkeys";
-import { type Store, STORE_ID_PATTERN, ERASING_KEY, erasingField, storeIdCommand, storeForId, storeForIdExact } from "@/lib/store";
+import { type ReadSeen, type Store, STORE_ID_PATTERN, ERASING_KEY, erasingField, storeIdCommand, storeForId, storeForIdExact } from "@/lib/store";
 import { storeForIdExactly } from "@/lib/store-exact";
 import { type Role, type TeamRole, INVITE_DAYS, ROLE_NAMES, ROLE_SUMMARIES, parseTeamRole } from "@/lib/team-roles";
 
@@ -469,12 +469,14 @@ async function dropOffTeam(address: string, teams: ReadOffTeam[]): Promise<void>
  * read, or read as a store they are on (`other` among them), stays. Each read past drops all it read but `other`
  * (tests/plan-cost-registry.ts, decideCalendarRuns). memberStores itself is unchanged for its other callers (the
  * studio's store list, sign-in and alerts), where one unreadable store must not stop the person's own studio.
+ * Each key read is handed to `seen`, so the caller can delete only while nothing of it changed (#5209).
  */
-export async function memberStoresExact(email: string, other?: string): Promise<{ store: Store; role: TeamRole }[]> {
+export async function memberStoresExact(email: string, other?: string, seen?: ReadSeen): Promise<{ store: Store; role: TeamRole }[]> {
   if (!isRedisConfigured()) return [];
   const address = normaliseEmail(email);
   const ids = stringList(repliesFor(await redisPipeline([["SMEMBERS", indexKey(address)]]), 1)?.[0]);
   if (!ids) throw new UnknownReplyError("a teammate's stores");
+  seen?.(indexKey(address), ids);
   // An id that is not a store's is not proof of no membership: the whole index is unknown (Codex G on #3660).
   if (ids.some((id) => !STORE_ID_PATTERN.test(id))) throw new UnknownReplyError("a teammate's stores (an id that is not a store's)");
   const over = () => new UnknownReplyError(`a teammate's stores, more than the ${MEMBER_STORES_READ} read,`);
@@ -495,13 +497,14 @@ export async function memberStoresExact(email: string, other?: string): Promise<
     // is still exactly this one (TEAM_INDEX_OFF_TEAM v2). parseTeam throws on any other shape, so only a record read
     // exactly, or none, gets here.
     const raw = await teamRecord(sid);
+    seen?.(teamKey(sid), typeof raw === "string" ? raw : null);
     const member = parseTeam(raw).members.find((m) => m.email === address);
     if (!member) {
       stale.push(sid);
       offTeam.push({ sid, raw: typeof raw === "string" ? raw : null });
       continue;
     }
-    const store = await storeForIdExact(sid);
+    const store = await storeForIdExact(sid, seen);
     if (store && normaliseEmail(store.email) !== address) {
       found.push({ store, role: member.role });
       if (other !== undefined && store.sid !== other) return found;

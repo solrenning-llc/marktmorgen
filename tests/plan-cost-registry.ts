@@ -3639,8 +3639,8 @@ export const ERASING_MARK_COMMANDS = 3 + 3 + 1 + 1 + 1 + PAYPAL_PRESS_LOCK_TRIES
  */
 export const FENCED_PREPARE_COMMANDS = (1 + MAX_TEAM) * 3 + 2 * 3 + 2 * ((1 + MAX_TEAM) * CLAIM_PAGES + 10) + 1;
 /**
- * What prepareStore reads, for its owner and each of its team as a host, of whether they serve another store before
- * their own calendar goes, read exactly (Claude 6 on #3156): the stores they are on as one of a team
+ * What finishing a store (lib/closed-store-data.ts, decideCalendars) reads, for its owner and each of its team as a
+ * host, of whether they serve another store before their own calendar goes, read exactly (Claude 6 on #3156): the stores they are on as one of a team
  * (lib/team.ts, memberStoresExact: the index, then each store's team, id and record, MEMBER_STORES_READ of them at the
  * most, past which it throws), and the stores they own (lib/closed-store-data.ts, ownsAnother: their first store, their
  * account's set and each of its stores, MAX_STORES_PER_ACCOUNT at the most, past which it throws). Until then five were
@@ -3659,18 +3659,24 @@ export const SERVED_COMMANDS = 1 + 3 * MEMBER_STORES_READ + 1 + 2 + MAX_STORES_P
  */
 export const CLAIMS_LEFT_COMMANDS = 3;
 /**
- * A host whose serving another store could not be known at the preparation (lib/closed-store-data.ts, servesAnother;
- * Claude 4's MEDIUM on #3660) is kept in the store's batch entry and read again before the store is finished
- * (decideCalendars), each run until it is known: for each such host (its owner and its team, 1 + MAX_TEAM at the most)
- * the same read of the stores it serves (SERVED_COMMANDS) and one DEL of its calendar, and the entry written once
- * (HSET). Fewer commands than one preparation (PREPARE_COMMANDS, tests/closed-store.test.ts), and, as a walk that
+ * A host's own calendar deleted only while nothing read of the stores they serve changed (lib/closed-store-data.ts,
+ * HOST_CALENDAR_LAST, #5209): the EVAL, then the MGET of the records, the SMEMBERS of the two sets and the DEL inside it.
+ * It sends back each team record read (STALE_ID_WIRE_BYTES), in place of the read past's removal, never beside it.
+ */
+export const HOST_CALENDAR_COMMANDS = 5;
+/**
+ * A host whose serving another store could not be known when the store was to be finished (lib/closed-store-data.ts,
+ * servesAnother; Claude 4's MEDIUM on #3660), or changed while it was read, stays in the store's batch entry and is
+ * read again (decideCalendars), each run until it is known: for each such host (its owner and its team, 1 + MAX_TEAM
+ * at the most) the same read of the stores it serves (SERVED_COMMANDS) and the delete of its calendar
+ * (HOST_CALENDAR_COMMANDS), and the entry written once (HSET). The first of these is carried by PREPARE_COMMANDS. Fewer commands than one preparation (PREPARE_COMMANDS, tests/closed-store.test.ts), and, as a walk that
  * stopped in its hosts' claims, each run it takes again is one more preparation at that count; it lasts only while a
  * reply does not read (rule 24), never as a plan's allowance, or while a longer index than is read is read past, at
  * most decideCalendarRuns reads, each stale id's share carried by STALE_ID_COMMANDS (Codex G on #3660).
  */
-export const DECIDE_CALENDARS_COMMANDS = (1 + MAX_TEAM) * (SERVED_COMMANDS + 1) + 1;
+export const DECIDE_CALENDARS_COMMANDS = (1 + MAX_TEAM) * (SERVED_COMMANDS + HOST_CALENDAR_COMMANDS) + 1;
 /**
- * How many reads of a host's team index (a preparation, then each run's decideCalendars) decide whether they serve
+ * How many reads of a host's team index (each run's decideCalendars) decide whether they serve
  * another store at the most, for an index of `ids` ids, every reply reading (Codex G's MEDIUM on #3660): an index of
  * MEMBER_STORES_READ or fewer is decided by its first read; a longer one is read past, each read taking out of it the
  * ids it read that are no store the person serves (lib/team.ts, memberStoresExact), every one but the closing store
@@ -3682,14 +3688,14 @@ export function decideCalendarRuns(ids: number): number {
 }
 /**
  * What one stale id in a host's team index costs to read past, at the most (decideCalendarRuns): its share of a read
- * of the stores they serve, with its DEL and the entry's HSET, over the MEMBER_STORES_READ - 1 ids each read takes
+ * of the stores they serve, with the entry's HSET, over the MEMBER_STORES_READ - 1 ids each read takes
  * out. An id is stale in a person's index only where the SREM taking it out did not land: at a store's closing
  * (lib/team.ts, dropTeam: its team at the end, MAX_TEAM at the most, one in each teammate's index), carried here by
  * the closing store for each of its team places (PREPARE_COMMANDS); or at a removal from a live store's team, which is
  * then said not finished and repeated (KeysNotSwept), a reply that did not read (rule 24), never a plan's allowance.
  * Each id is read past once: it is out of the index after.
  */
-export const STALE_ID_COMMANDS = Math.ceil((SERVED_COMMANDS + 2) / (MEMBER_STORES_READ - 1));
+export const STALE_ID_COMMANDS = Math.ceil((SERVED_COMMANDS + 1) / (MEMBER_STORES_READ - 1));
 /**
  * What one stale id adds on the wire to the read past's removal, at the most (lib/team.ts TEAM_INDEX_OFF_TEAM v2, #5010
  * row 133): the team record exactly as it was read, sent back so the same step compares it byte for byte with what is
@@ -3698,7 +3704,7 @@ export const STALE_ID_COMMANDS = Math.ceil((SERVED_COMMANDS + 2) / (MEMBER_STORE
  * Carried, as STALE_ID_COMMANDS is, by the closing store for each of its team places (PREPARE in closureCost).
  */
 export const STALE_ID_WIRE_BYTES = (MAX_TEAM + 10) * 1024;
-export const PREPARE_COMMANDS = (1 + MAX_TEAM) * (2 * CLAIM_PAGES + SERVED_COMMANDS) + CLAIMS_LEFT_COMMANDS + 100 + CLOSE_RECORD_COMMANDS + WALK_START_READ_COMMANDS + PLAN_RUNS_READ_COMMANDS + DUE_READ_COMMANDS + ERASING_MARK_COMMANDS + FENCED_PREPARE_COMMANDS + MAX_TEAM * STALE_ID_COMMANDS;
+export const PREPARE_COMMANDS = (1 + MAX_TEAM) * (2 * CLAIM_PAGES + SERVED_COMMANDS + HOST_CALENDAR_COMMANDS) + CLAIMS_LEFT_COMMANDS + 100 + CLOSE_RECORD_COMMANDS + WALK_START_READ_COMMANDS + PLAN_RUNS_READ_COMMANDS + DUE_READ_COMMANDS + ERASING_MARK_COMMANDS + FENCED_PREPARE_COMMANDS + MAX_TEAM * STALE_ID_COMMANDS;
 
 /**
  * Commands one daily visit of a closing store sends at the most (lib/plan-closing.ts, closeOne), outside what a

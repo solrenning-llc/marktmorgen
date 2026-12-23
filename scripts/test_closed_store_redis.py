@@ -45,6 +45,9 @@ def main():
         if run.returncode != 0:
             sys.exit(run.returncode)
         print("PASS: closing a store against a real Redis")
+        # CI runs this file; every answer of the script that deletes a host's own calendar is checked with it.
+        from test_host_calendar_redis import main as host_calendar_main
+        host_calendar_main()
     finally:
         try:
             client.command("FLUSHDB")

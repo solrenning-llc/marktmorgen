@@ -1724,21 +1724,27 @@ export async function storeForIdRefRead(sid: string, ref: unknown): Promise<Stor
   return parseStore(reply[0]) ? null : "unknown";
 }
 
+/** Told each key an exact read looked at and what it held: a string or nil, or a set's members. For a caller that deletes only while all of it still holds (lib/closed-store-data.ts, HOST_CALENDAR_LAST). */
+export type ReadSeen = (key: string, held: string | null | string[]) => void;
+
 /**
  * storeForId on Redis's exact answer only (rule 24; Claude 6 on #2969): null only where the id leads to no store
  * (nil), or the record it leads to is not there or is another store's; a reply missing or in another shape, and a
- * record that is there but cannot be read, throw UnknownReplyError, never "no such store". The same two GETs.
+ * record that is there but cannot be read, throw UnknownReplyError, never "no such store". The same two GETs, each
+ * handed to `seen` with what it answered.
  */
-export async function storeForIdExact(sid: string): Promise<Store | null> {
+export async function storeForIdExact(sid: string, seen?: ReadSeen): Promise<Store | null> {
   if (!STORE_ID_PATTERN.test(sid) || !isRedisConfigured()) return null;
   const [ref] = repliesFor(await redisPipeline([["GET", storeIdKey(sid)]]), 1) ?? unknownIdReply();
+  if (ref !== null && (typeof ref !== "string" || !ref)) unknownIdReply();
+  seen?.(storeIdKey(sid), ref as string | null);
   if (ref === null) return null;
-  if (typeof ref !== "string" || !ref) unknownIdReply();
-  const [raw] = repliesFor(await redisPipeline([["GET", await ownerKey(ref)]]), 1) ?? unknownIdReply();
+  const [raw] = repliesFor(await redisPipeline([["GET", await ownerKey(ref as string)]]), 1) ?? unknownIdReply();
+  if (raw === null || typeof raw === "string") seen?.(await ownerKey(ref as string), raw);
   if (raw === null) return null;
   const store = (typeof raw === "string" ? parseStore(raw) : null) ?? unknownIdReply();
   // As storeForEmail and storeForId: a record that belongs to another owner key, or carries another id, is not this store.
-  if (typeof store.email !== "string" || storeRef(store).toLowerCase() !== ref.toLowerCase()) return null;
+  if (typeof store.email !== "string" || storeRef(store).toLowerCase() !== (ref as string).toLowerCase()) return null;
   return store.sid === sid ? store : null;
 }
 

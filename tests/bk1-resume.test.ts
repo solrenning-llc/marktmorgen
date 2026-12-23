@@ -8,7 +8,7 @@
  * Synthetic only: the in-memory database and a stand-in bucket. Time is virtual where a test says so: each database
  * request and each bucket request adds a stated latency to Date.now(), the clock the run's cutoff and deadline read;
  * the CPU between requests is real, but for the full copies at the cap: there the clock is that latency and a stated
- * CPU time alone, so how busy the machine is changes nothing. The backup stays off: BACKUP_COST_REVIEW is null.
+ * CPU time alone, spent inside the run's deadline, so how busy the machine is changes nothing. The backup stays off: BACKUP_COST_REVIEW is null.
  *
  * What fails here:
  *   - a batch above one key;
@@ -21,6 +21,7 @@
  *   - a stored progress that cannot be read taken as none, or a database answer of the wrong shape taken as none;
  *   - a pause with no part left for the rest of the copy.
  */
+import assert from "node:assert/strict";
 import * as backupRun from "@/lib/backup-run";
 import * as backupStore from "@/lib/backup-store";
 import { BACKUP_RUN_CUTOFF_MS, backupStale, runBackup, type BackupCostReview, type BackupRunResult } from "@/lib/backup-run";
@@ -51,6 +52,8 @@ Date.now = () => (held ?? realNow()) + simulated;
 const wait = () => {
   simulated += latency;
 };
+/** CPU time still to be spent by a measured run: all of it when the run reads its progress, its first request once its deadline runs. */
+let cpuDue = 0;
 
 let bucketClock = 0;
 const objects = new Map<string, Uint8Array>();
@@ -89,6 +92,10 @@ let answerProgress: unknown = undefined;
 const real = redis.pipeline.bind(redis);
 (redis as unknown as { pipeline: typeof redis.pipeline }).pipeline = (async (list: (string | number)[][]) => {
   wait();
+  if (cpuDue > 0 && list.length === 1 && list[0][0] === "GET" && list[0][1] === PROGRESS) {
+    simulated += cpuDue;
+    cpuDue = 0;
+  }
   dumps += list.filter((c) => c[0] === "DUMP" && !String(c[1]).startsWith("nl:backup:")).length;
   if (answerProgress !== undefined && list.length === 1 && list[0][0] === "GET" && list[0][1] === PROGRESS) return [answerProgress];
   if (pageScan > 0 && list.length === 1 && list[0][0] === "SCAN") {
@@ -295,10 +302,10 @@ async function main(): Promise<void> {
     // The design's caps: 10,000 keys, 4 MiB copied, its commands; 8 parts, so the copy can span as many runs as it takes.
     const big: BackupCostReview = { maxRows: 10_000, maxCommands: 20_212, maxBytes: 4_194_304, maxParts: 8, maxRunBytes: 4_194_304, retentionDays: 30, maxStoredBytes: 35 * (4_194_304 + 8 * 65_536 + 8 * 160 + 65_536), reviewedAt: "2026-11-09", source: "synthetic: the design's caps, for the timing" };
     const total = 9_990;
-    /** The CPU time each run is given: a run took from 0.5 to 1.5 s of its own in the CI, and at 19 ms two that took 1.4 s each closed one key short. */
-    const cpu = 1_000;
+    /** The CPU time each run is given, inside its deadline: the most a run took of its own in the CI, where they took from 0.5 to 1.5 s. */
+    const CPU_MS = 1_500;
     /** Runs the full copy at `msPerRequest` a request, every run on the same day with the day's count cleared, up to `most` runs. */
-    const measure = async (T: number, msPerRequest: number, most: number) => {
+    const measure = async (T: number, msPerRequest: number, most: number, cpu = CPU_MS) => {
       redis.clear();
       redis.now = () => T;
       objects.clear();
@@ -317,10 +324,11 @@ async function main(): Promise<void> {
         await real([["DEL", `nl:backup:ran:${new Date(T).toISOString().slice(0, 10)}`]]);
         at(T + run * HOUR);
         const v0 = simulated;
-        simulated += cpu;
+        cpuDue = cpu;
         const c0 = performance.now();
         const result = await runBackup({ now: T + run * HOUR, review: big, store, key });
         const cpuMs = performance.now() - c0;
+        assert.equal(cpuDue, 0, "a measured run spends its CPU time inside its deadline");
         // A run that ends otherwise than paused or closed copied nothing that counts: no keys of its own.
         const counts = result.ok || reasonOf(result) === "copy_incomplete";
         const keys = counts ? keysOf(result) - copied : 0;
@@ -343,17 +351,19 @@ async function main(): Promise<void> {
     // runs; with a function of 300 s at the most it cannot close at this latency, and says so, never passing as a copy.
     const slow = await measure(D + 70 * DAY, ROUND_TRIP_SECONDS * 1_000, 10);
     is("at 0.25 s a request, a run copies a few hundred keys before its deadline", slow.runs[0].reason === "copy_incomplete" && slow.runs[0].keys > 100 && slow.runs[0].keys < 400, true);
+    const free = await measure(D + 75 * DAY, ROUND_TRIP_SECONDS * 1_000, 1, 0);
+    is("a run's CPU time is taken from its deadline: one key fewer for each 0.25 s of it", free.runs[0].keys - slow.runs[0].keys, CPU_MS / (ROUND_TRIP_SECONDS * 1_000));
     is("at 0.25 s a request, the copy at the cap never closes under the 240 s cutoff: never ok, never a sign of life", [slow.closed, slow.runs.some((r) => r.reason === "ok" || r.alive)], [null, false]);
     is("it ends as too many parts once the review's 8 are used, a failure the report and the alarm show", slow.runs.some((r) => r.reason === "export_too_many_parts"), true);
     is("it takes more runs than the 2 a day allows (BACKUP_RUNS_PER_DAY)", slow.runs.length > (C.BACKUP_RUNS_PER_DAY as number), true);
 
-    // The same copy closes once a request is fast enough: in one run at 9 ms, in the day's two runs at 19 ms (the bounds
+    // The same copy closes once a request is fast enough: in one run at 9 ms, in the day's two runs at 18 ms (the bounds
     // docs/backup.md gives, measured by this harness).
     const fast = await measure(D + 80 * DAY, 9, 1);
     is("at 9 ms a request, the full copy closes in one run", fast.closed?.ok, true);
     if (fast.closed && fast.closed.ok) is("every one of the 9,990 keys in it, once (rowsOf throws on a key twice)", [...(await rowsOf(fast.closed.id)).keys()].filter((k) => k.startsWith("nl:m:")).length, total);
-    const day = await measure(D + 90 * DAY, 19, C.BACKUP_RUNS_PER_DAY as number);
-    is("at 19 ms a request, it closes within the day's two runs, resumed once", [day.closed?.ok, day.runs.map((r) => r.reason)], [true, ["copy_incomplete", "ok"]]);
+    const day = await measure(D + 90 * DAY, 18, C.BACKUP_RUNS_PER_DAY as number);
+    is("at 18 ms a request, it closes within the day's two runs, resumed once", [day.closed?.ok, day.runs.map((r) => r.reason)], [true, ["copy_incomplete", "ok"]]);
     if (day.closed && day.closed.ok) is("every one of the 9,990 keys in it, once, across the two runs", [...(await rowsOf(day.closed.id)).keys()].filter((k) => k.startsWith("nl:m:")).length, total);
   }
 

@@ -35,6 +35,7 @@ import { NIMBUS_FROM, sendEmail, sendEmailOutcome, serviceMailKnownUnavailable, 
 import { coursesWords } from "@/lib/buyer-words/courses";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { allowancesUsedStrict } from "@/lib/store-allowance";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type DataStore, giveData, needData, noteData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -53,7 +54,7 @@ import { calendarWindow } from "@/lib/allowance-window";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import type { ProductFile } from "@/lib/product-file";
 import type { Listing, Store } from "@/lib/store";
-import { idsOfKind, readKind, readKindExact, readListing } from "@/lib/catalog";
+import { idsOfKind, readKind, readKindExact, readListing, readListingExactly } from "@/lib/catalog";
 import { type Course, type CourseModule, accessEndState, lessonsInOrder, opensAt, readCourse, readCourseExact, stampHolds, stampedAccessEnd } from "@/lib/course";
 import { accessEndStamp } from "@/lib/course-access-end";
 import { UnknownReply } from "@/lib/redis-exact";
@@ -1045,9 +1046,10 @@ export type Student = {
  * answered in a shape that cannot be read (rule 24), so a page never says
  * "nobody" and the drip schedule never acts on an unknown list of blocked
  * students. Only Redis's own empty answer is none; a row that is itself not
- * JSON is skipped, as before.
+ * JSON is skipped, as before. Without `progress` nobody's marked lessons are
+ * read, and each one's `done` is 0.
  */
-export async function studentsOf(course: Course, limit = 500): Promise<{ students: Student[]; total: number } | null> {
+export async function studentsOf(course: Course, limit = 500, progress = true): Promise<{ students: Student[]; total: number } | null> {
   if (!isRedisConfigured()) return { students: [], total: 0 };
   const replies = repliesFor(
     await redisPipeline([
@@ -1074,7 +1076,7 @@ export async function studentsOf(course: Course, limit = 500): Promise<{ student
   rows.sort((a, b) => b.l - a.l);
   const shown = rows.slice(0, limit);
   const lessonIds = new Set(lessonsInOrder(course).map(({ lesson }) => lesson.id));
-  const done = shown.length ? repliesFor(await redisPipeline(shown.map((row) => ["SMEMBERS", doneKey(course.id, row.e)])), shown.length) : [];
+  const done = shown.length && progress ? repliesFor(await redisPipeline(shown.map((row) => ["SMEMBERS", doneKey(course.id, row.e)])), shown.length) : [];
   if (!done) return null;
   const doneLists = done.map(stringList);
   if (doneLists.some((list) => list === null)) return null;
@@ -1085,7 +1087,7 @@ export async function studentsOf(course: Course, limit = 500): Promise<{ student
       email: row.e,
       since: row.s,
       lastSeen: row.l,
-      done: (doneLists[i] as string[]).filter((id) => lessonIds.has(id)).length,
+      done: ((doneLists[i] ?? []) as string[]).filter((id) => lessonIds.has(id)).length,
       blocked: blocked.has(emailKey(row.e)),
       ...(stampOf(row.x) !== null ? { stamp: row.x } : {}),
     })),
@@ -1417,163 +1419,229 @@ export async function registerDrip(store: Store, product: Listing, course: Cours
   await redisPipeline([[drips ? "SADD" : "SREM", DRIP_SET, member]]);
 }
 
+/** Where the drip run goes on from when the one before ran out of time: a member of DRIP_SET. */
+const DRIP_CURSOR = "nl:courses:cursor";
+/** Refusals in a row after which a store is left for the next run: each try costs a mark written and taken back. */
+export const DRIP_REFUSALS_IN_A_ROW = 20;
+
 /**
  * Tells each student when a module opens for them. Once per student and
  * unit, and only for modules that opened in the last three days, so a
  * course that gains a drip module does not email about months gone by.
+ *
+ * Nothing new is started after `until` (#4584). The courses are walked in one order, from the one the run before
+ * stopped at, so those at the end of it are reached before their three days are over; a course that had a whole run
+ * and still was not finished lets the next one go first. One course that cannot be read is counted as failed, stays on
+ * the list and holds back no other: only a store, product or course that is truly gone comes off it, so `load` and
+ * `loadCourse` throw on an answer they cannot read. A store whose email figure is used is asked once, not once a student.
  */
 export async function sendDripEmails(
   load: (handle: string) => Promise<Store | null>,
   loadCourse: (id: string) => Promise<Course | null>,
   origin: string,
   nowSeconds = Math.floor(Date.now() / 1000),
-): Promise<{ sent: number; courses: number }> {
-  const counts = { sent: 0, courses: 0 };
+  until = Number.POSITIVE_INFINITY,
+): Promise<{ sent: number; courses: number; failed: number; pending: number }> {
+  const counts = { sent: 0, courses: 0, failed: 0, pending: 0 };
   if (!isRedisConfigured()) return counts;
-  const [raw] = await redisPipeline([["SMEMBERS", DRIP_SET]]);
-  const members = Array.isArray(raw) ? (raw as string[]) : [];
-  for (const member of members) {
-    const [courseId, handle, productId] = member.split("|");
-    const store = await load(handle);
-    const product = store ? await readListing(store, productId) : null;
-    const course = product?.course?.id === courseId ? await loadCourse(courseId) : null;
-    if (!store || !product || !course) {
-      await redisPipeline([["SREM", DRIP_SET, member]]);
-      continue;
-    }
-    const dripping = course.modules.filter((m) => m.dripDays > 0 && m.lessons.length > 0);
-    if (dripping.length === 0) continue;
-    const read = await studentsOf(course, 5000);
-    if (!read) {
-      // Unknown, not none: this course waits for the next run, which reads it again.
-      console.error("reading a course's students for its drip emails failed", course.id);
-      continue;
-    }
-    counts.courses += 1;
-    const { students } = read;
-    const within = (at: number) => at <= nowSeconds && at >= nowSeconds - 3 * 86_400;
-    // The students who paid for it again after their row's day (noteBoughtAgain): one SMEMBERS, read exactly; unknown
-    // looks at nobody this run, and the next run asks again.
-    const againRead = repliesFor(await redisPipeline([["SMEMBERS", againKey(course.id)]]), 1)?.[0];
-    const boughtAgain = new Set(Array.isArray(againRead) && againRead.every((m) => typeof m === "string") ? (againRead as string[]) : []);
-    if (againRead !== undefined && !Array.isArray(againRead)) console.error("reading a course's students who bought it again failed", course.id);
-    // One student's start, read from the store's monthly figure: what the page opens the course from, undefined
-    // when it does not open it, null when it cannot be counted or read (nothing is sent, the next run asks again).
-    const startOf = async (email: string): Promise<DripStart> => {
-      const units = dripStartUnits(idsOfKind(store, "course").length);
-      const taken = await takeDripStartUnits(store, units, nowSeconds * 1000);
-      if (taken === "unknown") {
-        console.error("a drip run's start read could not be counted; not read this run", course.id);
-        return "unknown";
+  const replies = repliesFor(await redisPipeline([["SMEMBERS", DRIP_SET], ["GET", DRIP_CURSOR]]), 2);
+  const members = replies ? stringList(replies[0])?.sort() : null;
+  if (!members) throw new UnknownReplyError("the courses with drip emails");
+  // A place that does not read starts the walk at the head: every course is still looked at, in time or in turn.
+  const from = typeof replies?.[1] === "string" ? replies[1] : "";
+  const first = Math.max(0, members.findIndex((member) => member >= from));
+  const walk = [...members.slice(first), ...members.slice(0, first)];
+  const late = () => Date.now() >= until;
+  const rooms: DripRooms = new Map();
+  let next: string | null = null;
+  for (const [i, member] of walk.entries()) {
+    let whole = false;
+    if (!late()) {
+      try {
+        whole = await dripCourse(member, load, loadCourse, origin, nowSeconds, late, rooms, counts);
+      } catch (error) {
+        counts.failed += 1;
+        console.error("a course's drip emails failed; it stays on the list for the next run", member, error);
+        whole = true;
       }
-      // Past the store's monthly figure for these reads: the row's day, as main's job sends from it, never a read
-      // more (Claude 1 and Codex L on #3369).
-      if (taken !== "taken") return "row";
-      return courseLedger(store, email, "strict").then(
-        (ledger) => {
-          const at = ledger.paid.get(product.id);
-          return at === undefined ? "shut" : { open: at, stamp: ledger.ends.get(product.id) ?? null };
-        },
-        // Stripe did not answer: the row's day, as main's job sends from it without asking Stripe (Claude 7 on
-        // #3369). The course page itself now says "couldn't check your access" meanwhile (main's 12b0b37b30).
-        // A database reply of another shape (UnknownReplyError, CX-123 rule 24) stays unknown: nothing is sent this run.
-        (error: unknown): DripStart => {
-          console.error("reading a student's course start for its drip emails failed", error);
-          return error instanceof UnknownReplyError ? "unknown" : "row";
-        },
-      );
+    }
+    if (whole) continue;
+    counts.pending = walk.length - i;
+    next = i === 0 && walk.length > 1 ? walk[1] : member;
+    break;
+  }
+  if (next !== null || from) await redisPipeline([next === null ? ["DEL", DRIP_CURSOR] : ["SET", DRIP_CURSOR, next, "EX", 30 * 86_400]]);
+  return counts;
+}
+
+/** A store's email figure during one run: false once it is used or cannot be read, and its refusals in a row. */
+type DripRooms = Map<string, { room: boolean | null; refused: number }>;
+
+/** One course of the drip run; false when time ran out before its last student. */
+async function dripCourse(
+  member: string,
+  load: (handle: string) => Promise<Store | null>,
+  loadCourse: (id: string) => Promise<Course | null>,
+  origin: string,
+  nowSeconds: number,
+  late: () => boolean,
+  rooms: DripRooms,
+  counts: { sent: number; courses: number },
+): Promise<boolean> {
+  const [courseId, handle, productId] = member.split("|");
+  const store = await load(handle);
+  const product = store ? await readListingExactly(store, productId) : null;
+  if (product === "unknown") throw new UnknownReplyError("a product with drip emails");
+  const course = product?.course?.id === courseId ? await loadCourse(courseId) : null;
+  if (!store || !product || !course) {
+    await redisPipeline([["SREM", DRIP_SET, member]]);
+    return true;
+  }
+  const dripping = course.modules.filter((m) => m.dripDays > 0 && m.lessons.length > 0);
+  if (dripping.length === 0) return true;
+  // Every student, not the most recent ones, and without what each marked done, which no email is about.
+  const read = await studentsOf(course, Number.POSITIVE_INFINITY, false);
+  // Unknown, not none: this course waits for the next run, which reads it again.
+  if (!read) throw new UnknownReplyError("a course's students for its drip emails");
+  counts.courses += 1;
+  // Whether the store has an email left, asked once a run and again after a refusal, before any mark is written.
+  const allowance = rooms.get(handle) ?? { room: null, refused: 0 };
+  rooms.set(handle, allowance);
+  const room = async (): Promise<boolean> => {
+    if (allowance.room === null) {
+      const [email] = (await allowancesUsedStrict(store, ["email"])) ?? [];
+      allowance.room = !!email && email.used < email.figure && allowance.refused < DRIP_REFUSALS_IN_A_ROW;
+      if (!allowance.room) console.warn("a store's drip emails wait for the next run: its email figure is used or unread, or its emails are being refused", handle);
+    }
+    return allowance.room;
+  };
+  const { students } = read;
+  const within = (at: number) => at <= nowSeconds && at >= nowSeconds - 3 * 86_400;
+  // The students who paid for it again after their row's day (noteBoughtAgain): one SMEMBERS, read exactly; unknown
+  // looks at nobody this run, and the next run asks again.
+  const againRead = repliesFor(await redisPipeline([["SMEMBERS", againKey(course.id)]]), 1)?.[0];
+  const boughtAgain = new Set(Array.isArray(againRead) && againRead.every((m) => typeof m === "string") ? (againRead as string[]) : []);
+  if (againRead !== undefined && !Array.isArray(againRead)) console.error("reading a course's students who bought it again failed", course.id);
+  // One student's start, read from the store's monthly figure: what the page opens the course from, undefined
+  // when it does not open it, null when it cannot be counted or read (nothing is sent, the next run asks again).
+  const startOf = async (email: string): Promise<DripStart> => {
+    const units = dripStartUnits(idsOfKind(store, "course").length);
+    const taken = await takeDripStartUnits(store, units, nowSeconds * 1000);
+    if (taken === "unknown") {
+      console.error("a drip run's start read could not be counted; not read this run", course.id);
+      return "unknown";
+    }
+    // Past the store's monthly figure for these reads: the row's day, as main's job sends from it, never a read
+    // more (Claude 1 and Codex L on #3369).
+    if (taken !== "taken") return "row";
+    return courseLedger(store, email, "strict").then(
+      (ledger) => {
+        const at = ledger.paid.get(product.id);
+        return at === undefined ? "shut" : { open: at, stamp: ledger.ends.get(product.id) ?? null };
+      },
+      // Stripe did not answer: the row's day, as main's job sends from it without asking Stripe (Claude 7 on
+      // #3369). The course page itself now says "couldn't check your access" meanwhile (main's 12b0b37b30).
+      // A database reply of another shape (UnknownReplyError, CX-123 rule 24) stays unknown: nothing is sent this run.
+      (error: unknown): DripStart => {
+        console.error("reading a student's course start for its drip emails failed", error);
+        return error instanceof UnknownReplyError ? "unknown" : "row";
+      },
+    );
+  };
+  for (const student of students) {
+    if (late()) return false;
+    if (student.blocked) continue;
+    // What the course page opens this course from (courseLedger), read once for a student with a module to announce.
+    let start: DripStart | null = null;
+    let since = student.since;
+    // The end the gate holds for this student (24 [E7]): the stamp of the purchase that stands, read with the start
+    // when it was read this run (a course bought again carries its own), else the row's; no email for a module that
+    // opens once their access ended, and none on a stamp that did not read (rule 24).
+    const endFrom = (from: number): number | null | "unknown" => {
+      const stamp = typeof start === "object" && start !== null ? start.stamp : student.stamp;
+      if (stamp === undefined || stamp === null) return null;
+      if (stamp === "unknown") return "unknown";
+      return stampedAccessEnd(course, stamp, from);
     };
-    for (const student of students) {
-      if (student.blocked) continue;
-      // What the course page opens this course from (courseLedger), read once for a student with a module to announce.
-      let start: DripStart | null = null;
-      let since = student.since;
-      // The end the gate holds for this student (24 [E7]): the stamp of the purchase that stands, read with the start
-      // when it was read this run (a course bought again carries its own), else the row's; no email for a module that
-      // opens once their access ended, and none on a stamp that did not read (rule 24).
-      const endFrom = (from: number): number | null | "unknown" => {
-        const stamp = typeof start === "object" && start !== null ? start.stamp : student.stamp;
-        if (stamp === undefined || stamp === null) return null;
-        if (stamp === "unknown") return "unknown";
-        return stampedAccessEnd(course, stamp, from);
-      };
-      // Kept ends that did not read (rule 24): no drip email for this student on a guess; the next run reads again.
-      if (endFrom(since) === "unknown") continue;
-      const field = emailKey(student.email);
-      if (boughtAgain.has(field)) {
-        // Bought again after the row's day: the start is read now, whatever is due under the row's day.
-        start = await startOf(student.email);
-        let settled = start === "shut";
-        if (typeof start === "object" && start.open !== since) {
-          const at = start.open;
-          const moved = await redateStudent(course, student.email, at, nowSeconds, start.stamp).then(() => true, (error: unknown) => (console.error("moving a student's course start failed", error), false));
-          if (moved) since = at;
-          else start = "unknown";
-          settled = moved;
-        } else if (typeof start === "object") settled = true;
-        // Answered (open from a day, or not open at all): forgotten. Not read: kept, and the next run reads it again.
-        if (settled) await redisPipeline([["SREM", againKey(course.id), field]]);
+    // Kept ends that did not read (rule 24): no drip email for this student on a guess; the next run reads again.
+    if (endFrom(since) === "unknown") continue;
+    const field = emailKey(student.email);
+    if (boughtAgain.has(field)) {
+      // Bought again after the row's day: the start is read now, whatever is due under the row's day.
+      start = await startOf(student.email);
+      let settled = start === "shut";
+      if (typeof start === "object" && start.open !== since) {
+        const at = start.open;
+        const moved = await redateStudent(course, student.email, at, nowSeconds, start.stamp).then(() => true, (error: unknown) => (console.error("moving a student's course start failed", error), false));
+        if (moved) since = at;
+        else start = "unknown";
+        settled = moved;
+      } else if (typeof start === "object") settled = true;
+      // Answered (open from a day, or not open at all): forgotten. Not read: kept, and the next run reads it again.
+      if (settled) await redisPipeline([["SREM", againKey(course.id), field]]);
+    }
+    for (let i = 0; i < dripping.length; i += 1) {
+      const unit = dripping[i];
+      const at = opensAt(course, unit, since);
+      if (!within(at)) continue;
+      const end = endFrom(since);
+      if (end === "unknown") break;
+      if (end !== null && at >= end) continue;
+      if (!(await room())) return true;
+      // Sent only on a mark that is ours (lib/claim-mark.ts, CX-123 rule 24): "taken" is an email already sent.
+      // "unknown" sends nothing this pass and lets go of the mark if it holds our own value (it may have landed;
+      // nothing was sent on it), so a later pass tries again (Claude 2 on #3276).
+      const mark = dripMailKey(course.id, student.email, unit.id);
+      const value = claimValue();
+      const claimed = await claimMark(mark, 400 * 86_400, value);
+      if (claimed === "unknown") {
+        console.error("a drip email's mark could not be confirmed; not sent this run", course.id, unit.id);
+        await releaseMark(mark, value);
       }
-      for (let i = 0; i < dripping.length; i += 1) {
-        const unit = dripping[i];
-        const at = opensAt(course, unit, since);
-        if (!within(at)) continue;
-        const end = endFrom(since);
-        if (end === "unknown") break;
-        if (end !== null && at >= end) continue;
-        // Sent only on a mark that is ours (lib/claim-mark.ts, CX-123 rule 24): "taken" is an email already sent.
-        // "unknown" sends nothing this pass and lets go of the mark if it holds our own value (it may have landed;
-        // nothing was sent on it), so a later pass tries again (Claude 2 on #3276).
-        const mark = dripMailKey(course.id, student.email, unit.id);
-        const value = claimValue();
-        const claimed = await claimMark(mark, 400 * 86_400, value);
-        if (claimed === "unknown") {
-          console.error("a drip email's mark could not be confirmed; not sent this run", course.id, unit.id);
-          await releaseMark(mark, value);
-        }
-        if (claimed !== "ours") continue;
-        // Taken from the store's monthly figure for these reads (lib/drip-start.ts, dripMonthUnits in its allowance
-        // window), before the read, never from its public requests.
-        if (start === null) start = await startOf(student.email);
-        if (start === "unknown") {
-          await releaseMark(mark, value);
-          continue;
-        }
-        // Not open to them: nothing is sent, and the mark is kept, so this module is never read for them again (it is
-        // forgotten with the row's day if they buy the course again: forgetEarlyDripMails).
-        if (start === "shut") continue;
-        // The start read may carry the stamp of a purchase bought again (24 [E7]): its end decides, read again here.
-        const endNow = endFrom(start === "row" ? since : start.open);
-        if (endNow === "unknown" || (endNow !== null && at >= endNow)) {
-          await releaseMark(mark, value);
-          continue;
-        }
-        const stands = start === "row" ? since : start.open;
-        if (stands !== since) {
-          // The row held another day than the page's (a course bought again after a full refund): it takes the
-          // page's, forgetting what went early, and this student's modules are looked at again from it.
-          const moved = await redateStudent(course, student.email, stands, nowSeconds, typeof start === "object" ? start.stamp : "unknown").then(() => true, (error: unknown) => (console.error("moving a student's course start failed", error), false));
-          await releaseMark(mark, value);
-          if (!moved) {
-            start = "unknown";
-            continue;
-          }
-          since = stands;
-          i = -1;
-          continue;
-        }
-        const outcome = await sendDripEmail(store, product, unit, student.email, origin);
-        if (outcome === "sent") counts.sent += 1;
-        // A known refusal (nothing taken): its own mark let go (compare-and-delete, never another's; never throws, so
-        // the pass goes on), and a later pass sends it; a mark that cannot be let go stays.
-        else if (outcome === "refused") await releaseMark(mark, value);
-        // Not known (a server error, or an answer lost after the request): the email may be in their inbox, so its
-        // mark stays and no later pass sends it again (#4148, item 2; Claude 2 on #3276, finding 2).
-        else console.error("whether a drip email went is not known; it is not sent again", course.id, unit.id);
+      if (claimed !== "ours") continue;
+      // Taken from the store's monthly figure for these reads (lib/drip-start.ts, dripMonthUnits in its allowance
+      // window), before the read, never from its public requests.
+      if (start === null) start = await startOf(student.email);
+      if (start === "unknown") {
+        await releaseMark(mark, value);
+        continue;
       }
+      // Not open to them: nothing is sent, and the mark is kept, so this module is never read for them again (it is
+      // forgotten with the row's day if they buy the course again: forgetEarlyDripMails).
+      if (start === "shut") continue;
+      // The start read may carry the stamp of a purchase bought again (24 [E7]): its end decides, read again here.
+      const endNow = endFrom(start === "row" ? since : start.open);
+      if (endNow === "unknown" || (endNow !== null && at >= endNow)) {
+        await releaseMark(mark, value);
+        continue;
+      }
+      const stands = start === "row" ? since : start.open;
+      if (stands !== since) {
+        // The row held another day than the page's (a course bought again after a full refund): it takes the
+        // page's, forgetting what went early, and this student's modules are looked at again from it.
+        const moved = await redateStudent(course, student.email, stands, nowSeconds, typeof start === "object" ? start.stamp : "unknown").then(() => true, (error: unknown) => (console.error("moving a student's course start failed", error), false));
+        await releaseMark(mark, value);
+        if (!moved) {
+          start = "unknown";
+          continue;
+        }
+        since = stands;
+        i = -1;
+        continue;
+      }
+      const outcome = await sendDripEmail(store, product, unit, student.email, origin);
+      if (outcome === "sent") counts.sent += 1;
+      allowance.refused = outcome === "refused" ? allowance.refused + 1 : 0;
+      if (outcome === "refused") allowance.room = null;
+      // A known refusal (nothing taken): its own mark let go (compare-and-delete, never another's; never throws, so
+      // the pass goes on), and a later pass sends it; a mark that cannot be let go stays.
+      if (outcome === "refused") await releaseMark(mark, value);
+      // Not known (a server error, or an answer lost after the request): the email may be in their inbox, so its
+      // mark stays and no later pass sends it again (#4148, item 2; Claude 2 on #3276, finding 2).
+      if (outcome === "uncertain") console.error("whether a drip email went is not known; it is not sent again", course.id, unit.id);
     }
   }
-  return counts;
+  return true;
 }
 
 async function sendDripEmail(store: Store, product: Listing, unit: CourseModule, email: string, origin: string): Promise<SendOutcome> {

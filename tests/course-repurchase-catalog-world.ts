@@ -13,3 +13,5 @@ export async function readKind(_store: Store, kind: string): Promise<Listing[]> 
 export function idsOfKind(_store: Store, kind: string): string[] {
   return kind === "course" ? catalog.listings.filter((l) => l.course).map((l) => l.id) : [];
 }
+/** The exact read answers from the same synthetic listing. */
+export const readListingExactly = (...asked: Parameters<typeof readListing>) => readListing(...asked);

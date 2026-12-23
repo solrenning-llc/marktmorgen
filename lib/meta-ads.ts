@@ -53,6 +53,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type Store, storeForId, storeForIdExact } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
+import type { ClosingHold } from "@/lib/meet-connect";
 import { costsPaused } from "@/lib/plan-standing";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { canSeal, seal, unseal } from "@/lib/secret-box";
@@ -776,6 +777,33 @@ export async function disconnectMeta(statsId: string): Promise<MetaDisconnected 
     return false;
   });
   return { account, metaAccess: removed ? "removed" : "failed" };
+}
+
+/**
+ * A closing store's Meta permission given back before the walk deletes its connection (issue #4012,
+ * lib/closed-store-data.ts giveAccessBack), as its Google and Zoom grants are (lib/meet-connect.ts, giveBackForClosing):
+ * out of the login's index first, then only when no other store here uses the login. A connection or an index step
+ * whose reply does not read throws, and the store is tried again later; what Meta answers never keeps its data.
+ */
+export async function giveMetaBackForClosing(statsId: string, hold: ClosingHold): Promise<void> {
+  const read = repliesFor(await redisPipeline([["GET", connKey(statsId)]]), 1);
+  if (!read || (read[0] !== null && typeof read[0] !== "string")) throw new UnknownReplyError("a closing store's Meta connection");
+  if (read[0] === null) return;
+  const c = parseConnection(read[0]);
+  if (!c) {
+    // Damaged: who it belongs to is not known, so its permission is kept, and it never keeps the store from closing.
+    console.error("a closing store's damaged Meta connection was not given back");
+    return;
+  }
+  await hold.apply([["SREM", userKey(c.user), statsId]]);
+  if ((await grantStillUsed(c.user)) !== "free") return;
+  hold.room();
+  const given = await giveBack(statsId, c).catch((error) => {
+    console.error("giving a closing store's Meta permission back failed", error);
+    return false;
+  });
+  if (!given) console.error("a store closed without Meta confirming its permission was given back");
+  await hold.keep();
 }
 
 /** Forgets one store's connection and what was read from it; answers the deletion's own replies. */

@@ -642,8 +642,8 @@ const hostMember = (host: string) => `${HOST_MEMBER}${host}`;
  * Read USE_READ at a time in one command, stopping at the first use, so an account many stores share is one read; at
  * most USE_READS of them, with nobody found by then, past which it is not known.
  */
-const USE_READ = 20;
-const USE_READS = 5;
+export const USE_READ = 20;
+export const USE_READS = 5;
 async function grantUse(provider: MeetProvider, accountId: string): Promise<"used" | "free" | "unknown"> {
   if (!accountId) return "unknown";
   try {
@@ -796,6 +796,54 @@ export async function disconnectFor(statsId: string, provider: MeetProvider, hos
     if (typeof answer === "string") return { view, providerAccessRemoved: false, grantKept: answer };
     return { view, providerAccessRemoved: removed };
   });
+}
+
+/**
+ * How a store that is going gives its access back (lib/closed-store-data.ts, giveAccessBack): how its deletes are made
+ * and its lock kept, both throwing once the lock is gone, and `room`, which throws when the run has too little time
+ * left to hear a provider out, so that no token is let go only because our own run was ending.
+ */
+export type ClosingHold = { apply: (commands: string[][]) => Promise<unknown>; keep: () => Promise<void>; room: () => void };
+
+/**
+ * A closing store's Google and Zoom grants given back before the walk deletes its connections (issue #4012,
+ * lib/closed-store-data.ts giveAccessBack): once the keys are gone, nothing here can end that access.
+ * As a disconnect does: out of the account's index first, then given back only when nothing else here uses the account.
+ *
+ * Nothing but the index changes here; the walk deletes the connections. A connection or an index step whose reply does
+ * not read throws, so the store is tried again later with its tokens still kept. A provider that refuses or does not
+ * answer is only logged: it never keeps a closed store's data. Not under the renewal lock: with the store's
+ * erasing mark written, or its record gone, no renewal is kept any more. The store's lock is made to last after each call to a provider, each of which
+ * ends well within it.
+ */
+export async function giveBackForClosing(statsId: string, hold: ClosingHold): Promise<void> {
+  for (const provider of ["google", "zoom"] as const) {
+    const read = repliesFor(await redisPipeline([["GET", connKey(statsId, provider)]]), 1);
+    if (!read || (read[0] !== null && typeof read[0] !== "string")) throw new UnknownReplyError("a closing store's meeting connection");
+    if (read[0] === null) continue;
+    const c = parseConnection(read[0], provider);
+    const left = c ? { token: grantToken(statsId, provider, c), accountId: c.account.id } : salvage(read[0], statsId, provider, "");
+    if (left.accountId) await hold.apply([["SREM", userKey(provider, left.accountId), statsId]]);
+    // Damaged text that no longer names its account cannot be looked up: its access goes back, as at a disconnect.
+    if (!left.token || (left.accountId && (await grantUse(provider, left.accountId)) !== "free")) continue;
+    hold.room();
+    let given = false;
+    try {
+      let token = left.token;
+      // Zoom ends a grant from a live access token only, and a closed store's ran out long ago: a new one is asked for first.
+      const refresh = c && provider === "zoom" && c.expires <= Date.now() + 60_000 ? unseal(c.refresh, context(statsId, provider, "refresh")) : null;
+      if (refresh?.ok) {
+        token = (await refreshTokens(provider, refresh.value)).access;
+        await hold.keep();
+      }
+      given = await revoke(provider, token);
+    } catch (error) {
+      if (error instanceof LockBusyError) throw error;
+      console.error("giving a closing store's meeting access back failed", provider, error);
+    }
+    if (!given) console.error("a store closed without the provider confirming its meeting access was given back", provider);
+    await hold.keep();
+  }
 }
 
 /**

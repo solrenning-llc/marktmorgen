@@ -1,0 +1,274 @@
+/**
+ * Issue #4012: a closing store's walk deleted its meeting and Meta connections (`nl:meet:conn:`, `nl:metaads:conn:`)
+ * without giving their access back, so Google Calendar, Zoom and Meta stayed open to us at the provider with no token
+ * left here to end it.
+ *
+ * Now the closing store gives each back before its keys go, only when nothing else here uses the same account
+ * (the account's index, as a disconnect does since #4011), and leaves that index.
+ *
+ * Synthetic only: fetch is mocked, no provider is called, every token is made up here.
+ */
+import { createHash } from "node:crypto";
+import { BATCH_KEY, GIVE_BACK_ROOM_MS, WALK_GAP_MS, eraseClosed, markDue, queueDeleted } from "@/lib/closed-store-data";
+import { withCutoff } from "@/lib/fetch-timeout";
+import { claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, storeForEmail, storeRef } from "@/lib/store";
+import { hostId } from "@/lib/host-claims";
+import { seal } from "@/lib/secret-box";
+import { store as redis } from "./redis-stub";
+import { closeForErasure } from "./closed-for-erasure";
+import { CLOSING_GIVE_BACK_COMMANDS } from "./plan-cost-registry";
+import { done, is, part } from "./check";
+
+process.env.META_APP_ID ??= "tests-only-meta-app";
+process.env.META_APP_SECRET ??= "tests-only-meta-secret";
+process.env.GOOGLE_OAUTH_CLIENT_ID ??= "tests-only-google";
+process.env.GOOGLE_OAUTH_CLIENT_SECRET ??= "tests-only-google-secret";
+process.env.ZOOM_CLIENT_ID ??= "tests-only-zoom";
+process.env.ZOOM_CLIENT_SECRET ??= "tests-only-zoom-secret";
+process.env.ZOOM_WEBHOOK_SECRET_TOKEN ??= "tests-only-zoom-webhook";
+
+const X = "closing-grants@example.com";
+const OTHER = "s0000000000000000-otherstore1";
+const META_USER = "10150000000004012";
+const hash = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 40);
+const meetUser = (provider: string) => `nl:meet:user:${provider}:${hash(`meet-user:${provider}:acct-${provider}`)}`;
+const metaUser = `nl:metaads:user:${hash(`metaads-user:${META_USER}`)}`;
+
+/** What each provider was asked, in order, with the token it was asked about. */
+let asked: string[] = [];
+/** How long each provider takes to answer, on the test clock (the store lock's time runs with it). */
+let answerMs = 0;
+let refuse = false;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const u = new URL(String(input));
+  if (answerMs) redis.advance(answerMs);
+  const body = new URLSearchParams(String(init?.body ?? ""));
+  const said = (what: string, answer: unknown) => {
+    asked.push(what);
+    return refuse ? new Response(JSON.stringify({ error: "server_error" }), { status: 503 }) : new Response(JSON.stringify(answer), { status: 200 });
+  };
+  if (u.pathname.endsWith("/revoke") && u.hostname.includes("zoom")) return said(`zoom revoke ${u.searchParams.get("token")}`, { status: "success" });
+  if (u.pathname.endsWith("/revoke")) return said(`google revoke ${body.get("token")}`, {});
+  if (u.pathname.endsWith("/token") && u.hostname.includes("zoom")) {
+    return said(`zoom renew ${body.get("refresh_token")}`, { access_token: "zoom-new", refresh_token: "zoom-next", expires_in: 3600, scope: "" });
+  }
+  if (init?.method === "DELETE" && u.pathname.endsWith("/me/permissions")) return said(`meta ${u.searchParams.get("access_token")}`, { success: true });
+  throw Error(`Unexpected synthetic provider request: ${init?.method ?? "GET"} ${u.hostname}${u.pathname}`);
+}) as typeof fetch;
+const ALL = ["google revoke google-refresh", "zoom renew zoom-refresh", "zoom revoke zoom-new", "meta meta-token"];
+
+function meetConnection(space: string, provider: string, expires = 0, host = ""): string {
+  const slot = host ? `|h:${host}` : "";
+  const ctx = (which: string) => `meet|${space}|${provider}|${which}${slot}`;
+  return JSON.stringify({
+    provider,
+    account: { id: `acct-${provider}`, email: "creator@example.test", name: "" },
+    refresh: seal(`${provider}-refresh`, ctx("refresh")),
+    access: seal(`${provider}-access`, ctx("access")),
+    expires,
+    scope: "",
+    connectedAt: 1,
+    by: "creator@example.test",
+    owner: { email: "creator@example.test", handle: "fixture" },
+    broken: "",
+    brokenAt: 0,
+  });
+}
+function metaConnection(statsId: string): string {
+  return JSON.stringify({
+    user: META_USER,
+    token: seal("meta-token", `metaads|${statsId}|token`),
+    expires: 0,
+    accounts: [],
+    account: "",
+    connectedAt: 1,
+    by: "creator@example.test",
+    sid: "",
+    owner: { email: "creator@example.test", handle: "fixture" },
+    broken: "",
+  });
+}
+function connect(statsId: string, zoomExpires = 0): void {
+  for (const provider of ["google", "zoom"]) {
+    redis.run(["SET", `nl:meet:conn:${statsId}:${provider}`, meetConnection(statsId, provider, zoomExpires)]);
+    redis.run(["SADD", meetUser(provider), statsId]);
+  }
+  redis.run(["SET", `nl:metaads:conn:${statsId}`, metaConnection(statsId)]);
+  redis.run(["SADD", metaUser, statsId]);
+  redis.run(["SADD", "nl:metaads:stores", statsId]);
+}
+
+/** A store connected to all three, closed and due for its erasure. */
+async function closing(zoomExpires = 0): Promise<{ statsId: string; at: number }> {
+  redis.clear();
+  asked = [];
+  await claimHandle(X, "closinggrants", "Closing Grants", "");
+  await ensureStatsId(X);
+  await ensureStoreId(X);
+  const statsId = (await storeForEmail(X))?.statsId;
+  if (!statsId) throw new Error("setup: no store");
+  connect(statsId, zoomExpires);
+  await closeForErasure(X);
+  const at = Date.now();
+  await markDue(X, at - 1000);
+  return { statsId, at };
+}
+const erase = (at: number, ms = 30_000) => eraseClosed(Date.now() + ms, async () => {}, at);
+const gone = async () => (await storeForEmail(X)) === null;
+const listed = (statsId: string) => [meetUser("google"), meetUser("zoom"), metaUser].map((key) => redis.run(["SISMEMBER", key, statsId]));
+
+/** Runs `work` with some commands answered by `answer` instead of the database; undefined leaves one alone. */
+async function answering<T>(answer: (commands: (string | number)[][]) => unknown[] | undefined, work: () => Promise<T>): Promise<T> {
+  const real = redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => answer(commands) ?? real.call(redis, commands)) as typeof redis.pipeline;
+  try {
+    return await work();
+  } finally {
+    redis.pipeline = real;
+  }
+}
+
+async function main(): Promise<void> {
+  part("A closing store that alone uses its accounts gives all three back");
+  {
+    const { statsId, at } = await closing();
+    let sent = 0;
+    const run = await answering((commands) => {
+      const text = JSON.stringify(commands);
+      if (/nl:meet:(conn|user):|nl:metaads:(conn|user):/.test(text)) sent += commands.length;
+      return undefined;
+    }, () => erase(at));
+    is("the store was prepared and its record is gone", [run.stores, await gone()], [1, true]);
+    is("Google by its refresh token, Zoom by an access token renewed first, Meta by its token", asked, ALL);
+    is("and it is out of every account's index", listed(statsId), [0, 0, 0]);
+    is("within what the closing is priced at", sent <= CLOSING_GIVE_BACK_COMMANDS, true);
+    await erase(at + WALK_GAP_MS + 1);
+    is("the walk's next run gives nothing back twice", asked, ALL);
+  }
+
+  part("A Zoom access token that still works is used as it is");
+  {
+    const { at } = await closing(Date.now() + 3_600_000);
+    await erase(at);
+    is("no renewal", asked, ["google revoke google-refresh", "zoom revoke zoom-access", "meta meta-token"]);
+  }
+
+  part("Another store here uses the same accounts");
+  {
+    const { statsId, at } = await closing();
+    connect(OTHER);
+    await erase(at);
+    is("nothing is given back", [asked, await gone()], [[], true]);
+    is("the other store is still connected", ["meet:conn:X:google", "meet:conn:X:zoom", "metaads:conn:X"].map((key) => typeof redis.run(["GET", `nl:${key.replace("X", OTHER)}`])), ["string", "string", "string"]);
+    is("the closing store left the indexes, the other did not", [listed(statsId), listed(OTHER)], [[0, 0, 0], [1, 1, 1]]);
+  }
+
+  part("A team host's own calendar on the same Google account");
+  {
+    const { at } = await closing();
+    const host = hostId("teammate@example.com");
+    redis.run(["SET", `nl:meet:conn:hosts:google:h:${host}`, meetConnection("hosts", "google", 0, host)]);
+    redis.run(["SADD", meetUser("google"), `h:${host}`]);
+    await erase(at);
+    is("Google is kept; the others go back", asked, ALL.slice(1));
+  }
+
+  part("Providers that take nine seconds each, within the lock's fifteen");
+  {
+    const { at } = await closing();
+    answerMs = 9_000;
+    const run = await erase(at, 120_000);
+    answerMs = 0;
+    is("all are given back and the store is still erased on this run", [asked, run.stores, await gone()], [ALL, 1, true]);
+  }
+
+  part("Meta takes nine seconds and the database seven more after it");
+  {
+    const { at } = await closing();
+    answerMs = 9_000;
+    let after = 0;
+    const run = await answering(() => {
+      if (asked.length === ALL.length && ++after === 2) redis.advance(7_000);
+      return undefined;
+    }, () => erase(at, 120_000));
+    answerMs = 0;
+    is("the lock was made to last after Meta too", [after > 2, run.stores, await gone()], [true, 1, true]);
+  }
+
+  part("Providers that refuse");
+  {
+    const { at } = await closing();
+    refuse = true;
+    const run = await erase(at);
+    refuse = false;
+    is("each was asked, and none keeps the store's data", [asked, run.stores, await gone()], [["google revoke google-refresh", "zoom renew zoom-refresh", "meta meta-token"], 1, true]);
+  }
+
+  part("An account index that does not read");
+  {
+    const { at } = await closing();
+    await answering((commands) => (commands[0][0] === "SMEMBERS" && /^nl:(meet|metaads):user:/.test(String(commands[0][1])) ? [{ unexpected: true }] : undefined), () => erase(at));
+    is("nothing is given back on an unread answer, and the store still closes", [asked, await gone()], [[], true]);
+  }
+
+  part("A connection whose reply does not read");
+  for (const key of ["nl:meet:conn:", "nl:metaads:conn:"]) {
+    const { statsId, at } = await closing();
+    await answering((commands) => (commands.length === 1 && commands[0][0] === "GET" && String(commands[0][1]).startsWith(key) ? [{ unexpected: true }] : undefined), () => erase(at).catch(() => null));
+    is(`${key} the store waits, its connection still there`, [await gone(), typeof redis.run(["GET", `${key}${statsId}${key.includes("meet") ? ":google" : ""}`])], [false, "string"]);
+  }
+
+  part("Damaged connections never keep a store from closing");
+  {
+    const { statsId, at } = await closing();
+    redis.run(["SET", `nl:meet:conn:${statsId}:google`, JSON.stringify({ ...JSON.parse(meetConnection(statsId, "google")), provider: "neither" })]);
+    redis.run(["SET", `nl:meet:conn:${statsId}:zoom`, "{"]);
+    redis.run(["SET", `nl:metaads:conn:${statsId}`, "{"]);
+    const run = await erase(at);
+    is("the token still inside goes back; the rest is let go", [asked, run.stores, await gone()], [["google revoke google-refresh"], 1, true]);
+  }
+
+  part("A run with too little time left to hear a provider out");
+  {
+    const { statsId, at } = await closing();
+    await withCutoff(Date.now() + GIVE_BACK_ROOM_MS - 1_000, () => erase(at));
+    is("nobody is asked, and the store waits with its tokens", [asked, await gone(), typeof redis.run(["GET", `nl:meet:conn:${statsId}:google`])], [[], false, "string"]);
+    await erase(at + WALK_GAP_MS + 1);
+    is("a later run gives them back and erases it", [asked, await gone()], [ALL, true]);
+    const only = await closing();
+    for (const provider of ["google", "zoom"]) redis.run(["DEL", `nl:meet:conn:${only.statsId}:${provider}`]);
+    await withCutoff(Date.now() + GIVE_BACK_ROOM_MS - 1_000, () => erase(only.at));
+    is("the same with Meta alone", [asked, await gone()], [[], false]);
+  }
+
+  part("A store its owner deleted from the studio, before its walk");
+  {
+    redis.clear();
+    asked = [];
+    await claimHandle(X, "closinggrants", "Closing Grants", "");
+    const made = await createStore(X, "secondgrants", "Second Grants", "");
+    if (!made.ok) throw new Error("setup: no second store");
+    const ref = storeRef(made.store);
+    await ensureStatsId(ref);
+    const statsId = (await storeForEmail(ref))?.statsId as string;
+    connect(statsId);
+    is("set-up: it is deleted", (await deleteStore(ref, queueDeleted)).ok, true);
+    const at = Date.now();
+    const waiting = () => JSON.parse(String(redis.run(["HGET", BATCH_KEY, ref]) ?? "{}")).queued === true;
+    const tokens = () => typeof redis.run(["GET", `nl:meet:conn:${statsId}:google`]);
+    await withCutoff(Date.now() + GIVE_BACK_ROOM_MS - 1_000, () => erase(at));
+    is("a run with too little time left leaves it waiting, its tokens kept", [asked, waiting(), tokens()], [[], true, "string"]);
+    await answering((commands) => (commands[0][0] === "GET" && String(commands[0][1]).startsWith("nl:metaads:conn:") ? [{ unexpected: true }] : undefined), () => erase(at));
+    is("a connection that does not read does too", [waiting(), tokens()], [true, "string"]);
+    asked = [];
+    await erase(at);
+    is("then all three go back, and it is walked", [asked, waiting(), listed(statsId)], [ALL, false, [0, 0, 0]]);
+  }
+
+  done();
+}
+
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});

@@ -77,6 +77,9 @@ import { FINAL_INDEX, finalScoreOf } from "@/lib/closing-holds";
 import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
 import { domainKey } from "@/lib/domains";
 import { dropTeam, memberStoresExact, readTeam } from "@/lib/team";
+import { timeLeft } from "@/lib/fetch-timeout";
+import { giveBackForClosing } from "@/lib/meet-connect";
+import { giveMetaBackForClosing } from "@/lib/meta-ads";
 import { hostCalendarKeys } from "@/lib/host-calendar";
 import { revokeAllKeys } from "@/lib/api-keys";
 import { forgetBoth, queueStoreForget, queueUnseenFiles } from "@/lib/store-forget-retry";
@@ -405,6 +408,24 @@ export async function deleteSalesTraces(store: Store): Promise<number> {
   return keys.length;
 }
 
+/** The least time a run must have left to ask a provider for a grant back: Zoom's two calls at their eight seconds, and what follows. */
+export const GIVE_BACK_ROOM_MS = 20_000;
+
+/**
+ * A store's Google, Zoom and Meta access given back at each of them while its tokens are still here (issue #4012): the
+ * walk deletes its connections, and nothing could end that access after. Only what no other store or team host here
+ * uses. For a closing store under its lock (forgetLive), and for a deleted one before its walk (admitDeleted). Throws
+ * when a reply does not read or the run has too little time left: the store then waits for a later run.
+ */
+async function giveAccessBack(statsId: string | null, apply: Apply, keep: () => Promise<void>): Promise<void> {
+  if (!statsId) return;
+  const room = () => {
+    if (timeLeft() < GIVE_BACK_ROOM_MS) throw new Error("too little time left in this run to give a store's access back");
+  };
+  await giveBackForClosing(statsId, { apply, keep, room });
+  await giveMetaBackForClosing(statsId, { apply, keep, room });
+}
+
 /**
  * Deletes the keys a batch at a time. Through the walk's lock (fencedBy), each batch is made only while the lock is
  * still the walk's and that step's answer is read exactly there. Without it, each batch's count is read exactly (rule
@@ -501,6 +522,7 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
     // for the next (clearClaims, Claude 4 on #3660). The key of that place goes with the store's other keys below.
     const claimsPlace = await clearClaims(store, hosts.map(hostId), own, keep, apply);
     await keep();
+    await giveAccessBack(store.statsId, apply, keep);
     await dropTeam(store, apply);
     if (store.sid) await revokeAllKeys(store.sid, apply);
     await forgetStoreWebhooks(store.statsId, apply);
@@ -874,6 +896,14 @@ async function admitDeleted(entries: Map<string, Batched>, raws: Map<string, str
         await queueUnseenFiles(entry.statsId ?? null, entry.sid, Date.now(), typeof entry.community === "string" ? entry.community : null);
       } catch (error) {
         console.error("whether a deleted store's files were seen to could not be confirmed; its walk waits", error);
+        sure = false;
+        continue;
+      }
+      // Its access at Google, Zoom and Meta, last: nothing of its connections is deleted until its entry joins the walk.
+      try {
+        await giveAccessBack(entry.statsId ?? null, redisPipeline, async () => {});
+      } catch (error) {
+        console.error("giving a deleted store's access back could not be done; its walk waits", error);
         sure = false;
         continue;
       }

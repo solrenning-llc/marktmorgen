@@ -54,6 +54,7 @@
  * independent review, 4 November 2026; its second pass the same day added
  * the cases above).
  */
+import { PriceStoreGoneError } from "@/lib/store-live-cache";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { readListings } from "@/lib/catalog";
@@ -344,6 +345,8 @@ export async function moveToMonthly(store: Store, customer: string, subscription
     });
   } catch (error) {
     if (error instanceof LockBusyError) return { ok: false, reason: "busy" };
+    // The monthly price is made before anything is sent to the membership or its invoice: nothing was changed.
+    if (error instanceof PriceStoreGoneError) return { ok: false, reason: "gone" };
     if (!(error instanceof StripeError)) console.error("moving a yearly membership to monthly failed", error);
     // NotOwnReply lands here too: "error", nothing decided on that reply.
     return { ok: false, reason: "error" };

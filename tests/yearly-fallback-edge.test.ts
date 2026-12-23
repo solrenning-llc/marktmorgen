@@ -15,7 +15,7 @@
 import { FALLBACK_BOTH_KEY, FALLBACK_CHECK_KEY, FALLBACK_LOCK_SECONDS, FALLBACK_STRIPE_VERSION, FALLBACK_VOID_KEY, moveToMonthly } from "@/lib/yearly-fallback";
 import { tierPriceBody } from "@/lib/tier-switch";
 import { STRIPE_TIMEOUT_MS } from "@/lib/fetch-timeout";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, setProductYearly, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { ERASING_KEY, addProduct, claimHandle, ensureListId, ensureStatsId, erasingField, setProductLink, setProductYearly, setStripeAccount, setSubscription, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { redisPipeline } from "@/lib/redis";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -45,6 +45,8 @@ type State = {
   pendingMeta: Record<string, string>;
 };
 let st: State;
+/** What happens while Stripe makes the monthly price, before it answers. */
+let duringPrice: () => Promise<void> = async () => {};
 const fresh = (): State => ({ interval: "year", pendingUpdate: false, year: { status: "open", auto_advance: true, amount_paid: 0 }, month: null, schedule: null, method: "card", meta: {}, pendingMeta: {} });
 /** How the next subscription update answers: "paid" applies it; others as named. */
 let updateMode: "paid" | "declined" | "declined-paid-latest" | "declined-unexpanded" | "declined-latest-is-year" | "applied-open" | "timeout" | "timeout-applied" | "500" | "400" | "409" | "429" | "price-inactive" = "paid";
@@ -126,7 +128,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const row = invoiceReadCount === 2 && finalYearReply ? finalYearReply(yearJson()) : yearJson();
     return json(invoiceReadCount === yearReplyAt ? replyAs(row, yearReplyId, yearReplyStatus) : row);
   }
-  if (method === "POST" && path === "/prices") return json({ id: "price_Month00001" });
+  if (method === "POST" && path === "/prices") {
+    await duringPrice();
+    return json({ id: "price_Month00001" });
+  }
   if (method === "POST" && path === `/invoices/${YEAR}`) {
     if (st.year.status === "void") return err(400, "invalid_request_error");
     const a = body.get("auto_advance");
@@ -247,6 +252,13 @@ async function main(): Promise<void> {
   await setProductYearly(OWNER, product, { cents: 20000 });
   const store = (await storeForEmail(OWNER)) as Store;
   const move = () => moveToMonthly(store, "cus_Dana000001", SUB, YEAR);
+
+  part("The store's erasure begins while Stripe makes the monthly price");
+  await reset();
+  duringPrice = async () => void (await redisPipeline([["HSET", ERASING_KEY, await erasingField(storeRef(store)), String(Date.now())]]));
+  is("the member is told it is gone; the year keeps its own retries, and nothing is sent to it", [reason(await move()), st.year.status, st.year.auto_advance, posts()], ["gone", "open", true, []]);
+  duringPrice = async () => {};
+  await redisPipeline([["HDEL", ERASING_KEY, await erasingField(storeRef(store))]]);
 
   part("The final invoice read still proves nothing paid and retries paused");
   const missing = (row: Record<string, unknown>, field: string): Record<string, unknown> => {

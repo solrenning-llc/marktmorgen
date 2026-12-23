@@ -37,6 +37,33 @@ export async function setWhileStoreLive(store: Pick<Store, "email" | "sid" | "ex
   return setIfStoreLive(await storeLiveFence(store), key, value, seconds);
 }
 
+/** The store's erasure began, or its record is gone, while a price was made for it: no member may be moved onto it. */
+export class PriceStoreGoneError extends Error {
+  constructor() {
+    super("the store's erasure began while a price was made for it");
+    this.name = "PriceStoreGoneError";
+  }
+}
+
+/** Whether the store is still live could not be read while a price was made for it: never taken as live (rule 24). */
+export class PriceStoreUnknownError extends Error {
+  constructor() {
+    super("whether the store is live could not be read while a price was made for it");
+    this.name = "PriceStoreUnknownError";
+  }
+}
+
+/**
+ * Keeps the id of a price made on the creator's account, for a member to be moved onto. It throws unless the store is
+ * live and the id was kept, so the caller asks no preview and moves nobody for a store being erased (Codex
+ * L-20261119-1446, #5010 row 85). The price itself charges nobody and is left unused.
+ */
+export async function keepPriceWhileLive(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, key: string, id: string, seconds: number): Promise<void> {
+  const live = await setWhileStoreLive(store, key, id, seconds);
+  if (live === "gone") throw new PriceStoreGoneError();
+  if (live !== "kept") throw new PriceStoreUnknownError();
+}
+
 /**
  * Pushes `value` onto the list under `key`, kept to its newest `most` lines for `seconds`, while `store` is live
  * (lib/live-fence.ts pushIfStoreLive): "kept"; "gone" when its erasure has begun or its record is gone, and then nothing

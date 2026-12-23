@@ -119,7 +119,7 @@ async function main(): Promise<void> {
 
   part("yearlyPrice: Stripe answers after the store's erasure began");
   duringPrice = () => beginErasure(store);
-  const direct = await yearlyPrice(store, added.product, 20000).then((id) => `returned ${id}`, (error: unknown) => ((error as Error)?.name === "YearlyStoreGoneError" ? "gone" : `threw: ${String(error)}`));
+  const direct = await yearlyPrice(store, added.product, 20000).then((id) => `returned ${id}`, (error: unknown) => ((error as Error)?.name === "PriceStoreGoneError" ? "gone" : `threw: ${String(error)}`));
   is("it says the store is gone, never hands the price on", direct, "gone");
   is("and keeps no price", kept(), []);
   await endErasure(store);
@@ -154,7 +154,7 @@ async function main(): Promise<void> {
       return real(batch);
     }) as typeof redis.pipeline;
     duringPrice = async () => {};
-    const unknown = await yearlyPrice(store, added.product, 20000).then((id) => `returned ${id}`, (error: unknown) => ((error as Error)?.name === "YearlyStoreUnknownError" ? "unknown" : `threw: ${String(error)}`));
+    const unknown = await yearlyPrice(store, added.product, 20000).then((id) => `returned ${id}`, (error: unknown) => ((error as Error)?.name === "PriceStoreUnknownError" ? "unknown" : `threw: ${String(error)}`));
     is("it never hands the price on when liveness is unknown", unknown, "unknown");
     from = calls.length;
     const previewUnknown = await previewYearly(store, token, "sub_Gone00000001");

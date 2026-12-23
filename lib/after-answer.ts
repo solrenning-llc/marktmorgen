@@ -8,13 +8,17 @@ import { after } from "next/server";
 
 /**
  * Runs `task` once the answer is sent, inside the route's time, or at once and unwaited when there is no request to
- * wait for. Never throws; `what` begins the log's line when the task fails, and never names the address.
+ * wait for. Never throws, nor lets out what the task throws, before it answers a promise or after; `what` begins the
+ * log's line when the task fails, and never names the address.
  */
 export function afterAnswer(what: string, task: () => Promise<void>): void {
-  const run = () =>
-    task().catch((error: unknown) => {
+  const run = async () => {
+    try {
+      await task();
+    } catch (error) {
       console.error(`${what} failed`, error);
-    });
+    }
+  };
   try {
     after(run);
   } catch {

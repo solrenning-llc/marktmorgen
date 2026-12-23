@@ -8,6 +8,7 @@
  */
 import { isValidElement, type ReactNode } from "react";
 import { NextRequest } from "next/server";
+import { afterAnswer } from "@/lib/after-answer";
 import { rememberBuyers } from "@/lib/buyer-library";
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { allowanceUsed, takeAllowance } from "@/lib/store-allowance";
@@ -176,6 +177,13 @@ async function main(): Promise<void> {
   const unread = await ask(libraryRoute, "library", "unread@example.com");
   redis.pipeline = pipeline as typeof redis.pipeline;
   is("the answer is the same as any other, and the log says why no email went", [unread, logged.slice(lines).filter((line) => line.includes("none of its stores could be read (1 not read)")).length], [await ask(libraryRoute, "library", STRANGER), 1]);
+
+  part("What the answer leaves behind: a task that throws before it answers a promise");
+  const begun = logged.length;
+  afterAnswer("a synthetic task", () => {
+    throw new Error("synthetic, at once");
+  });
+  is("nothing of it gets out, and the log says it", [await afterEnded().then(() => "ended", String), logged.slice(begun).filter((line) => line.startsWith("a synthetic task failed")).length], ["ended", 1]);
 
   part("The words each form shows promise no email, and say what to do when none comes");
   for (const [name, page] of [["library", LibraryPage], ["deletion", DeletePage]] as const) {

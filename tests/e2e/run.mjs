@@ -3574,14 +3574,8 @@ try {
   {
     await open(page, `${LOCAL}/library`);
     await page.fill('input[name="email"]', "buyer@example.com");
-    const asked = services.emails().length;
     await Promise.all([page.waitForURL(/status=sent/, { timeout: 60_000 }), page.locator("main button[type=submit]").click()]);
-    // The email goes after the answer (lib/after-answer.ts), so it can come after the page.
-    let mail = null;
-    for (let i = 0; i < 40 && !mail; i += 1) {
-      mail = services.emails().slice(asked).find((email) => [].concat(email.to).includes("buyer@example.com") && email.subject === "Your purchases on Marktmorgen") ?? null;
-      if (!mail) await new Promise((wait) => setTimeout(wait, 250));
-    }
+    const mail = services.emails().filter((email) => [].concat(email.to).includes("buyer@example.com") && email.subject === "Your purchases on Marktmorgen").at(-1);
     const link = mail?.text.match(/https?:\/\/\S+\/library\?token=[0-9a-f]{64}/)?.[0] ?? "";
     is("asked for by the address paid with, a link is emailed to it", Boolean(link), true);
     await open(page, local(link));

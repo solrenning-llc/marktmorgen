@@ -173,8 +173,8 @@ async function main(): Promise<void> {
   const unclear: [string, (commands: (string | number)[][], real: () => Promise<unknown[]>) => Promise<unknown[]> | unknown[]][] = [
     ["the index in another shape", (c, real) => (c[0][0] === "SMEMBERS" ? ["not a list"] : real())],
     ["more stores than one read takes", (c, real) => (c[0][0] === "SMEMBERS" ? [others] : real())],
-    ["a listed store's connection that does not read", (c, real) => (c[0][0] === "SMEMBERS" ? [["damaged"]] : c[0][0] === "GET" && String(c[0][1]) === "nl:metaads:conn:damaged" ? ["{not json"] : real())],
-    ["fewer answers than stores asked about", (c, real) => (c[0][0] === "SMEMBERS" ? [["one", "two"]] : c.length === 2 && c.every((x) => x[0] === "GET" && /conn:(one|two)$/.test(String(x[1]))) ? [null] : real())],
+    ["a listed store's connection that does not read", (c, real) => (c[0][0] === "SMEMBERS" ? [["damaged"]] : c[0][0] === "MGET" ? [["{not json"]] : real())],
+    ["fewer answers than stores asked about", (c, real) => (c[0][0] === "SMEMBERS" ? [["one", "two"]] : c[0][0] === "MGET" ? [[null]] : real())],
   ];
   for (const [what, answer] of unclear) {
     redis.clear();

@@ -709,7 +709,7 @@ async function giveBack(statsId: string, c: Connection): Promise<boolean> {
  * a consent that ends before anything is written leaves the store's own connection, which may use this very login.
  * Read exactly (CX-123 rule 24): an index or connection that cannot be read counts as still used, so the
  * grant is kept: one store's action never breaks another store's working connection, and a kept grant costs
- * nothing. One pipeline reads at most META_FORGET_PASS stores; with more, the use cannot be confirmed ("unknown"),
+ * nothing. One command reads at most META_FORGET_PASS stores; with more, the use cannot be confirmed ("unknown"),
  * and the grant is kept all the same.
  */
 async function grantStillUsed(user: string): Promise<GrantUse> {
@@ -720,7 +720,7 @@ async function grantStillUsed(user: string): Promise<GrantUse> {
     if (!listed) return "unknown";
     if (!listed.length) return "free";
     if (listed.length > META_FORGET_PASS) return "unknown";
-    const read = repliesFor(await redisPipeline(listed.map((id) => ["GET", connKey(id)])), listed.length);
+    const read = repliesFor(repliesFor(await redisPipeline([["MGET", ...listed.map(connKey)]]), 1)?.[0], listed.length);
     if (!read) return "unknown";
     let unknown = false;
     for (const raw of read) {

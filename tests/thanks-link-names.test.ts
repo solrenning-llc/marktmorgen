@@ -9,7 +9,7 @@
 import { renderToReadableStream } from "react-dom/server";
 import ThanksPage from "@/app/[handle]/thanks/page";
 import { answerOrder } from "./i18n-thanks-bundle-heading-world";
-import { answerFunnel } from "./thanks-link-names-world";
+import { answerFunnel, NOTHING_TAKEN } from "./thanks-link-names-world";
 import { ordersWords } from "@/lib/buyer-words/orders";
 import type { Listing } from "@/lib/catalog";
 import { readListing } from "@/lib/catalog";
@@ -23,7 +23,7 @@ import { done, is, part } from "./check";
 const OWNER = "kiln@example.com";
 const SESSION = "cs_test_linknames000000000000000";
 const BASE = "https://marktmorgen.com";
-const FILE = { pathname: "products/synthetic/file.pdf", name: "file.pdf", size: 1000 };
+const FILE = { pathname: "products/synthetic/file.pdf", name: "file.pdf", bytes: 1000, contentType: "application/pdf", addedAt: "2026-12-01T00:00:00.000Z" };
 const TITLES = ["Glaze Book", "Kiln Log", "Clay Chart", "Studio Bundle", "Tile Guide", "Brush Notes", "Late Offer", "Late File"] as const;
 
 globalThis.fetch = (async () => new Response(JSON.stringify({ id: "e" }), { status: 200 })) as typeof fetch;
@@ -83,13 +83,13 @@ async function main(): Promise<void> {
       bumps: [
         { key: "bump", product: await read(1), file: null, link: link("log"), items: null },
         { key: "bump2", product: await read(2), file: FILE, link: null, items: null },
-        { key: "bump3", product: await read(3), file: null, link: null, items: { items: [await read(4, { file: FILE } as Partial<Listing>), await read(5, { link: link("brush") } as Partial<Listing>)], missing: 0 } },
+        { key: "bump3", product: await read(3), file: null, link: null, items: { items: [await read(4, { file: FILE }), await read(5, { link: link("brush") })], missing: 0 } },
       ],
     });
-    answerFunnel({ offer: null, afterNo: false, notes: [], declined: [], taken: [
-      { slot: "", product: await read(6, { link: link("offer") } as Partial<Listing>), reference: "pi_late1", items: null },
-      { slot: "2", product: await read(7, { file: FILE } as Partial<Listing>), reference: "pi_late2", items: null },
-    ] } as never);
+    answerFunnel({ ...NOTHING_TAKEN, taken: [
+      { slot: "", product: await read(6, { link: link("offer") }), reference: "pi_late1", items: null },
+      { slot: "2", product: await read(7, { file: FILE }), reference: "pi_late2", items: null },
+    ] });
     const drawn = await links();
     const want = [
       words.downloadTitle(TITLES[0]), words.openTitle(TITLES[1]), words.downloadTitle(TITLES[2]), words.downloadTitle(TITLES[4]),
@@ -100,7 +100,7 @@ async function main(): Promise<void> {
   }
 
   part("What was bought is a link");
-  answerFunnel(null);
+  answerFunnel(NOTHING_TAKEN);
   {
     const { read, link } = await world("en");
     order(await read(0), { link: link("glaze") });

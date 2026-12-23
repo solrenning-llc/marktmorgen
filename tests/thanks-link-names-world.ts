@@ -6,7 +6,9 @@ import type { FunnelView } from "../lib/upsell";
 
 export * from "../lib/upsell";
 
-let view: FunnelView = null;
+export const NOTHING_TAKEN: FunnelView = { offer: null, taken: [], notes: [], declined: [] };
+
+let view = NOTHING_TAKEN;
 
 export function answerFunnel(next: FunnelView): void {
   view = next;

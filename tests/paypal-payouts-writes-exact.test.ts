@@ -42,7 +42,7 @@ let refuseNext = false;
 let tokenDown = false;
 const batches = new Map<string, string>();
 /** The receiver each POSTed item was sent to, by sender_item_id. */
-const sentTo = new Map<string, string>();
+const sentTo = new Map<string, { receiver: string; amount: unknown }>();
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -59,15 +59,15 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     }
     const key = String((init.headers as Record<string, string>)["PayPal-Request-Id"] ?? "");
     // As PayPal does, the read gives back each item's receiver (#4657: a line is booked only for its own receiver).
-    for (const item of (JSON.parse(String(init.body)) as { items: { sender_item_id: string; receiver: string }[] }).items) sentTo.set(item.sender_item_id, item.receiver);
+    for (const item of (JSON.parse(String(init.body)) as { items: { sender_item_id: string; receiver: string; amount: unknown }[] }).items) sentTo.set(item.sender_item_id, { receiver: item.receiver, amount: item.amount });
     if (!batches.has(key)) batches.set(key, `BATCH${batches.size + 1}WEX`);
     return json({ batch_header: { payout_batch_id: batches.get(key), batch_status: "PENDING" } }, 201);
   }
   const read = /^\/v1\/payments\/payouts\/([A-Z0-9]+)$/.exec(url.pathname);
   if (read && [...batches.values()].includes(read[1])) {
     return json({
-      batch_header: { batch_status: "SUCCESS" },
-      items: ["aaaaaaaaaaaa", "bbbbbbbbbbbb"].map((aff) => ({ payout_item: { sender_item_id: aff, receiver: sentTo.get(aff) }, transaction_status: "SUCCESS", payout_item_id: `ITEM${read[1]}${aff.slice(0, 4).toUpperCase()}` })),
+      batch_header: { payout_batch_id: read[1], batch_status: "SUCCESS" },
+      items: ["aaaaaaaaaaaa", "bbbbbbbbbbbb"].map((aff) => ({ payout_item: { sender_item_id: aff, ...sentTo.get(aff) }, transaction_status: "SUCCESS", payout_item_id: `ITEM${read[1]}${aff.slice(0, 4).toUpperCase()}` })),
       total_pages: 1,
     });
   }

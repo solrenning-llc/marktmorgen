@@ -9,6 +9,9 @@
  * #4657: a SUCCESS item whose receiver is another address was booked as paid to the affiliate. A line that kept
  * its receiver's print when it was sent is now booked only when the receiver PayPal answers has that same print.
  *
+ * #4417: a SUCCESS item was booked with our own figure whatever amount or currency PayPal named. #4387: a page about
+ * another batch, DENIED, released the lines of the batch asked for. Both now keep the line on its way.
+ *
  * Test by Codex X8 (X8-20261113-1727 and -1817 reports), transcribed by Claude 2; PayPal, Stripe, Redis and the
  * book are synthetic.
  */
@@ -38,9 +41,9 @@ const stripeState = "normal" as "normal" | "down" | "refunded";
 let posts = 0;
 /** The receivers of each POST, in order (review of Codex H2 on #2681). */
 let receivers: string[][] = [];
-const items = new Map<string, { status: string; receiver: string }>();
+const items = new Map<string, { status: string; receiver: string; amount: unknown }>();
 /** Tamper with what the stand-in answers for a batch read. */
-let tamper: ((body: { items: { payout_item_id: string; payout_item: { sender_item_id: string; receiver?: string } }[] }) => void) | null = null;
+let tamper: ((body: { batch_header?: Record<string, unknown>; items: { payout_item_id: string; payout_item: { sender_item_id: string; receiver?: string; amount?: unknown } }[] }) => void) | null = null;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -57,7 +60,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     posts += 1;
     const mode = next;
     const key = headers.get("paypal-request-id") ?? "";
-    const body = JSON.parse(String(init.body)) as { sender_batch_header: { sender_batch_id: string }; items: { sender_item_id: string; receiver: string }[] };
+    const body = JSON.parse(String(init.body)) as { sender_batch_header: { sender_batch_id: string }; items: { sender_item_id: string; receiver: string; amount: unknown }[] };
     receivers.push(body.items.map((item) => item.receiver));
     const sender = body.sender_batch_header.sender_batch_id;
     if (mode === "drop-before") throw new TypeError("fetch failed: before PayPal");
@@ -75,7 +78,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     batches += 1;
     const id = `BATCH${batches}REC`;
     bySender.set(sender, id);
-    for (const item of body.items) items.set(`${id}:${item.sender_item_id}`, { status: "SUCCESS", receiver: item.receiver });
+    for (const item of body.items) items.set(`${id}:${item.sender_item_id}`, { status: "SUCCESS", receiver: item.receiver, amount: item.amount });
     const made = { status: 201, body: { batch_header: { payout_batch_id: id, batch_status: "PENDING", sender_batch_header: body.sender_batch_header } } };
     byKey.set(key, made);
     if (mode === "make-then-drop") throw new TypeError("fetch failed: the answer was lost");
@@ -87,7 +90,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const body = {
       batch_header: { payout_batch_id: batch, batch_status: "SUCCESS" },
       total_pages: 1,
-      items: mine.map(([k, { status, receiver }], i) => ({ payout_item_id: `ITEM${batch}${i}`, payout_batch_id: batch, transaction_status: status, payout_item: { sender_item_id: k.split(":")[1], receiver } })),
+      items: mine.map(([k, { status, receiver, amount }], i) => ({ payout_item_id: `ITEM${batch}${i}`, payout_batch_id: batch, transaction_status: status, payout_item: { sender_item_id: k.split(":")[1], receiver, amount } })),
     };
     tamper?.(body);
     return json(body);
@@ -212,6 +215,80 @@ async function main(): Promise<void> {
   const failed = await settlePayPal(store);
   tamper = null;
   is("released, owed again; the other booked", [failed.paid, failed.waiting, failed.released], [1, 0, 1]);
+
+  // #4417: the first line was sent as 30.00 USD.
+  const other: [string, unknown][] = [
+    ["a tenth of the amount", { value: "3.00", currency: "USD" }],
+    ["one cent more", { value: "30.01", currency: "USD" }],
+    ["another currency", { value: "30.00", currency: "EUR" }],
+    ["no currency", { value: "30.00" }],
+    ["a number, not text", { value: 30, currency: "USD" }],
+    ["a thousands separator", { value: "3,0.00", currency: "USD" }],
+    ["a sign", { value: "-30.00", currency: "USD" }],
+    ["no amount at all", undefined],
+    ["a null amount", null],
+  ];
+  for (const status of ["SUCCESS", "FAILED"]) {
+    for (const [name, amount] of other) {
+      part(`A ${status} item that names ${name} stays on its way`);
+      await seed(store);
+      next = "make";
+      is("control: a batch is made", (await payWithPayPal(store)).ok, true);
+      tamper = (body) => {
+        (body.items[0] as unknown as Item).transaction_status = status;
+        body.items[0].payout_item.amount = amount;
+      };
+      const held = await settlePayPal(store);
+      tamper = null;
+      is("neither booked nor released; the other is booked", [held.paid, held.waiting, held.released], [1, 1, 0]);
+      is("the book holds only the other's amount, and the batch stays open", [await paidCents(store), await fields()], [1500, ["BATCH1REC"]]);
+      const later = await settlePayPal(store);
+      is("the next healthy read books it, once", [later.paid, await paidCents(store), await fields()], [1, 4500, []]);
+    }
+  }
+
+  for (const value of ["30", "30.0", "30.000", "030.00"]) {
+    part(`Control: the same amount written "${value}" is the same amount`);
+    await seed(store);
+    next = "make";
+    is("control: a batch is made", (await payWithPayPal(store)).ok, true);
+    tamper = (body) => { body.items[0].payout_item.amount = { value, currency: "USD" }; };
+    const same = await settlePayPal(store);
+    tamper = null;
+    is("both booked, the batch closed", [same.paid, await paidCents(store), await fields()], [2, 4500, []]);
+  }
+
+  // #4387: whatever the state another batch's page gives.
+  for (const [name, header] of [
+    ["another batch, DENIED", { payout_batch_id: "BATCHOTHER", batch_status: "DENIED" }],
+    ["another batch, SUCCESS", { payout_batch_id: "BATCHOTHER", batch_status: "SUCCESS" }],
+    ["no batch, CANCELED", { batch_status: "CANCELED" }],
+    ["no header", undefined],
+  ] as [string, Record<string, unknown> | undefined][]) {
+    part(`A page that answers for ${name} moves nothing`);
+    await seed(store);
+    next = "make";
+    is("control: a batch is made", (await payWithPayPal(store)).ok, true);
+    tamper = (body) => { body.batch_header = header; };
+    const held = await settlePayPal(store);
+    tamper = null;
+    is("nothing booked, nothing released", [held.paid, held.waiting, held.released], [0, 2, 0]);
+    is("the batch stays open and the book is empty", [await fields(), await paidCents(store)], [["BATCH1REC"], 0]);
+    await settlePayPal(store);
+    is("the next healthy read books both, once", [await paidCents(store), await fields()], [4500, []]);
+  }
+
+  part("Control: the batch asked for, DENIED as a whole, releases every line whatever its items name");
+  await seed(store);
+  next = "make";
+  is("control: a batch is made", (await payWithPayPal(store)).ok, true);
+  tamper = (body) => {
+    body.batch_header = { payout_batch_id: "BATCH1REC", batch_status: "DENIED" };
+    for (const item of body.items) item.payout_item.amount = { value: "1.00", currency: "EUR" };
+  };
+  const denied = await settlePayPal(store);
+  tamper = null;
+  is("both released, the batch closed, the book empty", [denied.released, denied.waiting, await fields(), await paidCents(store)], [2, 0, [], 0]);
   done();
 }
 

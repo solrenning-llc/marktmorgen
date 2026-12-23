@@ -50,7 +50,7 @@ let posts = 0;
 /** The receivers of each POST, in order (review of Codex H2 on #2681). */
 let receivers: string[][] = [];
 /** The receiver each POSTed item was sent to, by "<batch>:<sender_item_id>". */
-const sentTo = new Map<string, string>();
+const sentTo = new Map<string, { receiver: string; amount: unknown }>();
 const items = new Map<string, string>();
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -68,7 +68,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     posts += 1;
     const mode = next;
     const key = headers.get("paypal-request-id") ?? "";
-    const body = JSON.parse(String(init.body)) as { sender_batch_header: { sender_batch_id: string }; items: { sender_item_id: string; receiver: string }[] };
+    const body = JSON.parse(String(init.body)) as { sender_batch_header: { sender_batch_id: string }; items: { sender_item_id: string; receiver: string; amount: unknown }[] };
     receivers.push(body.items.map((item) => item.receiver));
     const sender = body.sender_batch_header.sender_batch_id;
     if (mode === "drop-before") throw new TypeError("fetch failed: before PayPal");
@@ -88,8 +88,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     bySender.set(sender, id);
     for (const item of body.items) {
       items.set(`${id}:${item.sender_item_id}`, "SUCCESS");
-      // As PayPal does, the read gives back each item's receiver (#4657: a line is booked only for its own receiver).
-      sentTo.set(`${id}:${item.sender_item_id}`, item.receiver);
+      // As PayPal does, the read gives back each item's receiver and amount (#4657, #4417: a line is booked only for its own).
+      sentTo.set(`${id}:${item.sender_item_id}`, { receiver: item.receiver, amount: item.amount });
     }
     const made = { status: 201, body: { batch_header: { payout_batch_id: id, batch_status: "PENDING", sender_batch_header: body.sender_batch_header } } };
     byKey.set(key, made);
@@ -102,7 +102,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return json({
       batch_header: { payout_batch_id: batch, batch_status: "SUCCESS" },
       total_pages: 1,
-      items: mine.map(([k, status], i) => ({ payout_item_id: `ITEM${batch}${i}`, payout_batch_id: batch, transaction_status: status, payout_item: { sender_item_id: k.split(":")[1], receiver: sentTo.get(k) } })),
+      items: mine.map(([k, status], i) => ({ payout_item_id: `ITEM${batch}${i}`, payout_batch_id: batch, transaction_status: status, payout_item: { sender_item_id: k.split(":")[1], ...sentTo.get(k) } })),
     });
   }
   return json({ name: "RESOURCE_NOT_FOUND" }, 404);

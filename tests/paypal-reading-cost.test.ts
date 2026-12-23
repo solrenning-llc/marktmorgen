@@ -66,7 +66,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return json({
       batch_header: { payout_batch_id: batch, batch_status: "PENDING" },
       total_pages: 1,
-      items: mine.map(([k, s], i) => ({ payout_item_id: `ITEM${batch}${i}`, payout_batch_id: batch, transaction_status: s, payout_item: { sender_item_id: k.split(":")[1] } })),
+      items: mine.map(([k, s], i) => ({ payout_item_id: `ITEM${batch}${i}`, payout_batch_id: batch, transaction_status: s, payout_item: { sender_item_id: k.split(":")[1], amount: { value: "10.00", currency: "USD" } } })),
     });
   }
   return json({ name: "RESOURCE_NOT_FOUND" }, 404);

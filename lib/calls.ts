@@ -2276,7 +2276,7 @@ export async function confirmBooking(input: {
     if (input.lead && buyerEmail) {
       await recordLead(store, { aff: input.lead, kind: "booking", email: buyerEmail, end: Math.floor(end / 1000), ref: session, pi: input.pi ?? "", paid: input.amountCents ?? 0, title: product.title });
     }
-    // Paid: the owner's time stays claimed for good, on every store, written whatever is there (lib/host-claims.ts, confirmClaim).
+    // Paid: the owner's time stays claimed for good, on every store, written whatever is there but a time it was moved to since (lib/host-claims.ts, confirmClaim).
     if (own) await confirmClaim([ownerOf(store)], own, start, end, `${store.callsId}:${product.id}`).catch((error) => console.error("confirming a booking's claim on its owner failed", error));
     if (team) {
       await confirmTeam(store, product.id, team.hosts, team.claim, start, end).catch((error) => console.error("confirming a team booking's hosts failed", error));

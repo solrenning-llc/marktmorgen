@@ -452,7 +452,8 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
   // them is handed over or written again (the purchase, the library, the course, the link's grant, the receipt, the
   // affiliate's bond, the webhooks), nothing is sent, and the order leaves the list; it is still one of the month's
   // orders (countOrder, once an order), and the affiliate and partners are credited for the sale paid, with nothing
-  // that names the buyer (creditPayPalSale without rememberBuyer; finding 2). What an earlier try wrote after the
+  // that names the buyer (creditPayPalSale without rememberBuyer; finding 2). A credit that fails is kept owed
+  // (oweCredit), as any sale's is (#4731). What an earlier try wrote after the
   // deletion is taken back first (takeBack). A deletion by the store's team keeps their purchases, so the order is
   // handed over as any other (finding 1); its receipt is refused where it is kept (KEEP_RECEIPT). Checked again after
   // the hand-over's writes (below), since a deletion can complete between this read and them.
@@ -460,7 +461,7 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
   if (store.statsId && listId && (await erasedSincePaid(listId, paid, true))) {
     console.error("a PayPal purchase's person was deleted from the store at their request after paying; nothing of them is handed over or written again", store.handle, paid.order);
     await takeBack(store, paid, product, bundled);
-    await creditPayPalSale(store, paid, product.title, false).catch((error) => console.error("crediting a PayPal sale failed", error));
+    await creditPayPalSale(store, paid, product.title, false).catch((error) => oweCredit(store, paid.order, error));
     await countOrder(store, `paypal:${paid.order}`, paid.cents);
     await handedOver(store.statsId, paid.order);
     return "handed";

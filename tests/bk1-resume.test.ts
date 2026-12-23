@@ -7,7 +7,8 @@
  *
  * Synthetic only: the in-memory database and a stand-in bucket. Time is virtual where a test says so: each database
  * request and each bucket request adds a stated latency to Date.now(), the clock the run's cutoff and deadline read;
- * the CPU between requests is real. The backup stays off: BACKUP_COST_REVIEW is null.
+ * the CPU between requests is real, but for the full copies at the cap: there the clock is that latency and a stated
+ * CPU time alone, so how busy the machine is changes nothing. The backup stays off: BACKUP_COST_REVIEW is null.
  *
  * What fails here:
  *   - a batch above one key;
@@ -44,7 +45,9 @@ const key = Buffer.alloc(32, 9);
 let latency = 0;
 let simulated = 0;
 const realNow = Date.now.bind(Date);
-Date.now = () => realNow() + simulated;
+/** The instant the machine's own time is held at while the full copies are measured; null when it runs. */
+let held: number | null = null;
+Date.now = () => (held ?? realNow()) + simulated;
 const wait = () => {
   simulated += latency;
 };
@@ -292,6 +295,8 @@ async function main(): Promise<void> {
     // The design's caps: 10,000 keys, 4 MiB copied, its commands; 8 parts, so the copy can span as many runs as it takes.
     const big: BackupCostReview = { maxRows: 10_000, maxCommands: 20_212, maxBytes: 4_194_304, maxParts: 8, maxRunBytes: 4_194_304, retentionDays: 30, maxStoredBytes: 35 * (4_194_304 + 8 * 65_536 + 8 * 160 + 65_536), reviewedAt: "2026-11-09", source: "synthetic: the design's caps, for the timing" };
     const total = 9_990;
+    /** The CPU time each run is given: a run took from 0.5 to 1.5 s of its own in the CI, and at 19 ms two that took 1.4 s each closed one key short. */
+    const cpu = 1_000;
     /** Runs the full copy at `msPerRequest` a request, every run on the same day with the day's count cleared, up to `most` runs. */
     const measure = async (T: number, msPerRequest: number, most: number) => {
       redis.clear();
@@ -304,6 +309,7 @@ async function main(): Promise<void> {
       // 50 keys of ours a SCAN page: the walk takes the 200 pages a shared database may take (BACKUP_SCAN_PAGES).
       pageScan = 50;
       latency = msPerRequest;
+      held = realNow();
       const runs: { keys: number; seconds: number; cpuMs: number; reason: string; alive: boolean }[] = [];
       let closed: BackupRunResult | null = null;
       let copied = 0;
@@ -311,6 +317,7 @@ async function main(): Promise<void> {
         await real([["DEL", `nl:backup:ran:${new Date(T).toISOString().slice(0, 10)}`]]);
         at(T + run * HOUR);
         const v0 = simulated;
+        simulated += cpu;
         const c0 = performance.now();
         const result = await runBackup({ now: T + run * HOUR, review: big, store, key });
         const cpuMs = performance.now() - c0;
@@ -320,12 +327,13 @@ async function main(): Promise<void> {
         if (counts) copied = keysOf(result);
         // Out of parts, the progress is let go: the next run starts a new copy from the first key.
         if (reasonOf(result) === "export_too_many_parts") copied = 0;
-        runs.push({ keys, seconds: Math.round(((simulated - v0) + cpuMs) / 100) / 10, cpuMs: Math.round(cpuMs), reason: reasonOf(result), alive: backupAlarmSignal(result)?.kind === "alive" });
+        runs.push({ keys, seconds: Math.round((simulated - v0) / 100) / 10, cpuMs: Math.round(cpuMs), reason: reasonOf(result), alive: backupAlarmSignal(result)?.kind === "alive" });
         if (result.ok) closed = result;
       }
       latency = 0;
+      held = null;
       pageScan = 0;
-      for (const [i, r] of runs.entries()) console.log(`  measure (${msPerRequest} ms a request): run ${i + 1}: ${r.reason}, ${r.keys} keys, ${r.seconds} s (${r.cpuMs} ms of it CPU)`);
+      for (const [i, r] of runs.entries()) console.log(`  measure (${msPerRequest} ms a request): run ${i + 1}: ${r.reason}, ${r.keys} keys, ${r.seconds} s (${cpu} ms of it CPU, and ${r.cpuMs} here)`);
       return { runs, closed };
     };
 

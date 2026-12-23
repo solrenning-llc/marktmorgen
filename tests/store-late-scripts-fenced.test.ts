@@ -28,7 +28,7 @@ process.env.NIMBUS_DATA_KEY = "a-local-key-for-tests-only-0123456789abcdef";
 
 const OWNER = "late-scripts@example.com";
 const SALE = "cs_test_latescripts000001";
-const DRAFT = { email: "buyer@example.com", name: "Sam", lines: [{ text: "Coaching", quantity: 1, cents: 12_000 }], note: "Private note", dueDate: "", autoReminders: false, total: 12_000 };
+const DRAFT = { email: "buyer@example.com", name: "Sam", lines: [{ text: "Coaching", quantity: 1, cents: 12_000 }], note: "Private note", dueDate: "", autoReminders: 0, total: 12_000 };
 type How = "gone" | "erasing";
 type Commands = (string | number)[][];
 

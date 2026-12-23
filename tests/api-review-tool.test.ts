@@ -47,6 +47,6 @@ part("the program's own tests, share 1 of 2");
 // TEST_SHARD, which deals the sorted files out in turn, puts them in two different jobs.
 const files = readdirSync("tests").filter((f) => f.endsWith(".test.ts")).sort();
 is("the two shares' files sort next to each other", files.indexOf("api-review-tool.test.ts") - files.indexOf("api-review-tool-2.test.ts"), 1);
-runShare(1, 983);
+runShare(1, 991);
 
 done();

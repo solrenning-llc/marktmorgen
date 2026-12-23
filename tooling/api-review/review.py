@@ -27,9 +27,11 @@ comments for the PR from them: the reviewer's text under the publisher's line, t
 error_result gives the result of a run an error ended, from what run_turns kept of it. need_plain, held_text,
 reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
 comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
-reply. review_full makes one complete review, only reading the code or, with tests, running tests too, from the commits to the record and the comments,
-and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
-command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
+reply. review_full makes one complete review or one conference (DC (e)), only reading the code or, with tests, running
+tests too, from the commits to the record and the comments,
+and publishes nothing, and recorded gives them for a run an interruption left in state; main is the command
+line ("full", a complete review, and "conference"), which writes the run's record and comments to stdout as one JSON
+text (run_json) and publishes
 nothing. output_end and fail_lines give what the model gets of a test's output: its end, and the lines that report a
 failure (RA (e)); make_test_copy and put_files make the copy a test runs in, from the commit's objects, with the files
 the model writes and copies from the other copy and a record of each; and RunGroup, folder_bytes and run_limited bound a
@@ -313,8 +315,9 @@ def copy_blob(cat, oid, size, path, commit, out):
     if cat.stdout.read(1) != b"\n": raise SystemExit(f"git cat-file returned an unexpected output after {oid}")
 
 
-def make_trees(repo, head, base, root):
-    """head/ and base/ written blob by blob from each commit's tree (git ls-tree and git cat-file), so each copy holds
+def make_trees(repo, head, base, root, reviewed=None):
+    """head/ and base/, and revisado/ when reviewed, the head reviewed that a conference with tests needs too, is given:
+    each written blob by blob from each commit's tree (git ls-tree and git cat-file), so each copy holds
     exactly the committed files: no .git, no history, and no export attribute (export-ignore, export-subst) applied, as
     git archive would. A submodule has no files in this repository and is left out. The whole tree is checked before a
     file is written, and on any failure the copies this call made are removed, so none is ever left half written (or,
@@ -322,7 +325,7 @@ def make_trees(repo, head, base, root):
     commit is given as its full ID in the repository's object format (commit_ids). A partial clone is refused before any
     object is read, and every git run here, git cat-file included, has GIT_ENV and git_limits, as make_diff's."""
     refuse_partial_clone(repo)
-    _, (head, base) = commit_ids(repo, head, base)
+    commits = commit_ids(repo, head, base, *(() if reviewed is None else (reviewed,)))[1]
     made = []
     # A ".." in the folder's name is refused, so the folder made and the folder the caller reads are always the same
     # one: "missing/../b" is never made at b while missing does not exist, and "file/../b" is never taken for b (#5560
@@ -333,7 +336,7 @@ def make_trees(repo, head, base, root):
     if ".." in root.split(os.sep): raise SystemExit(f"the copies' folder is named with '..': {root!r}")
     root = os.path.abspath(root)
     try:
-        for name, commit in (("head", head), ("base", base)):
+        for name, commit in zip(REVISED_TREES, commits):
             items = checked_tree(repo, commit)
             dest = os.path.join(root, name)
             # The folder of the copies, and each folder above it this call makes, is readable too, whatever the umask
@@ -5872,6 +5875,8 @@ NOTICES_DOC = "docs/outside-review-api-limit-notices.md"         # RA (c): the l
 # is never sent (#5735 A2 of GPT-6.1 Terra)
 HELD_TEXTS = {FULL_REQUEST_DOC: "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b",
               FULL_REQUEST: "5c05a17a4e9e663491124517f8288f03748ba7e7fd6b35f1c06d0b01acdd8739",
+              CONFERENCE_REQUEST_READ: "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0",
+              CONFERENCE_REQUEST: "bac4f7814965943da192382d740bc9d2e7f27b67f8a652835d27018d6715558e",
               NOTICES_DOC: "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"}
 # the three reviewers RA (b) names, each with the name the comments give it and the name OpenRouter's price listing
 # gives the model (read on 15/12/2026), so a run is published under the model it asked for and the listing confirms the
@@ -5935,6 +5940,11 @@ def need_tests(tests):
          "packages, and browsers when given, are existing folders, named from the root and without '..'")
 
 
+def request_text(conference, tests):
+    """The path of the request text of a run: of a conference or of a complete review, and with tests or only reading."""
+    return ((FULL_REQUEST_READ, FULL_REQUEST), (CONFERENCE_REQUEST_READ, CONFERENCE_REQUEST))[conference][tests]
+
+
 def isolation_works(runs):
     """Runs one command that does nothing as runs (a TestRuns) runs a test's steps, in a folder of its own, and raises
     SystemExit unless it ends well: a machine where no test can run isolated is found out before a review that needs
@@ -5952,10 +5962,10 @@ def isolation_works(runs):
 
 
 def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, by, work, *, state,
-                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None, tests=None):
-    """One complete review by API, only reading the code (RA (c)) or, with tests, running tests too (RA (e)), from the
-    commits to the comments for the PR, which it gives and does not publish: the record of the run (run_record) and its
-    comments (record_comments), in order.
+                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None, tests=None, conference=None):
+    """One complete review by API, or, with conference, one conference, only reading the code (RA (c)) or, with tests,
+    running tests too (RA (e)), from the commits to the comments for the PR, which it gives and does not publish: the
+    record of the run (run_record) and its comments (record_comments), in order.
     repo is the repository, pr the PR, head and base full IDs; model the model's name, provider the providers that may
     serve it (a dict: order, allow_fallbacks false and, optionally, data_collection, as call_most asks), effort and
     max_tokens each call's, budget and max_turns the run's caps; by names the publisher, as record_comments writes it,
@@ -5969,6 +5979,13 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     the copies' folder, removed when it ends, or with the copies when it could not be; the copies' folder can then be
     passed through, not listed, by other users, since the tests' user must reach its run's; and one command is run
     isolated (isolation_works) before anything is sent to the API. Each test's record is in the run's (state's tests).
+
+    conference is None, or what a conference needs (DC (e)): a dict with reviewed, the head of the reviewer's latest
+    review that counted; reviews, that reviewer's reviews and conferences of the PR, in order, each an entry as
+    review_block writes it; and answer, the author's answer to each finding. The request is then the conference's
+    (conference_request), with the PR's diff up to the head reviewed and the diff of the correction, from it to head; the
+    copies have revisado/, the head reviewed, too when it runs tests; and the answer, the limit notice, the record and
+    the comments are a conference's.
 
     state, which every caller gives (#5735 A1), is an empty dict that gets what makes the run's record and comments
     (recorded) and the path of the copies' folder, a new name under work with 128 random bits: a name already taken is
@@ -6054,15 +6071,20 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     need(owner_only(work), WORK_UNSAFE)
     need(type(state) is dict and not state, "state is an empty dict")
     if tests is not None: need_tests(tests)
-    template = held_text(docs, FULL_REQUEST_DOC if tests is None else FULL_REQUEST)
-    notice = limit_notice(held_text(docs, NOTICES_DOC), False)
+    need(conference is None or type(conference) is dict and set(conference) == {"reviewed", "reviews", "answer"}
+         and type(conference["answer"]) is str, "conference gives reviewed, reviews and answer")
+    confers = conference is not None
+    template = held_text(docs, request_text(confers, tests is not None))
+    notice = limit_notice(held_text(docs, NOTICES_DOC), confers)
     ending = []
     listing = fetch_listing(model, proxies=proxies, url=listing_url, ending_failures=ending)
     if ending: raise SystemExit("the listing's child may still run: " + "; ".join(map(str, ending)))
     who = reviewer_name(model, listing)
     cheapest, dearest = prices_of(listing, provider["order"])
-    first = full_request(template, pr, head, base, max_turns - 1, None if tests is None else tests["most"],
-                         make_diff(repo, base, head))
+    reviewed, most = conference["reviewed"] if confers else None, None if tests is None else tests["most"]
+    if confers: first = conference_request(template, pr, head, reviewed, base, max_turns - 1, most, conference["reviews"],
+                                           conference["answer"], make_diff(repo, base, reviewed), make_diff(repo, reviewed, head))
+    else: first = full_request(template, pr, head, base, max_turns - 1, most, make_diff(repo, base, head))
     root = os.path.join(work, "api-review-" + secrets.token_hex(16))
     # a name already taken is never named in state, so the caller's cleanup by state's copy never reaches a folder that
     # is not this call's (#5740 A2 of GPT-6.1 Terra); mkdir refuses one taken after this look, as below
@@ -6070,10 +6092,10 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     # the reviewer's tools are made before the folder exists and before the run is marked begun, so an error or an
     # interruption making them is raised as it is, with no run recorded and no folder to remove (#5816, of GPT-6.1 Terra
     # in the weekly test of 21/12/2026; #5825 A1 of GPT-6.1 Terra)
-    runs = None if tests is None else TestRuns(repo, {"head": head, "base": base}, os.path.join(root, "runs"), tests["packages"],
-                                               tests["uid"], tests["gid"], tests["most"], isolated_runner, redis_server(),
-                                               tests["browsers"])
-    tools = Tools(root) if runs is None else Tools(root, TREES, runs)
+    commits = {"head": head, "base": base, **({"revisado": reviewed} if confers and tests is not None else {})}
+    runs = None if tests is None else TestRuns(repo, commits, os.path.join(root, "runs"), tests["packages"], tests["uid"],
+                                               tests["gid"], most, isolated_runner, redis_server(), tests["browsers"])
+    tools = Tools(root) if runs is None else Tools(root, tuple(commits), runs)
     messages, attempts, kept, error = [], [], {}, None
     names = set(cheapest)   # the names the listing gives the providers the run lets serve the model
     # the name is put in state as maybe_copy before the folder may exist, so state names it whenever it exists (#5735 A8
@@ -6081,7 +6103,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     # in between leaves maybe_copy, a folder whose owner cannot be proved, which nothing here removes and whoever calls
     # must never remove either, but which state never loses (#5740 A2 and N9 of GPT-6.1 Terra)
     state.update(maybe_copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by,
-                 who=who, providers=sorted(names), tests=None if runs is None else runs.records)
+                 who=who, providers=sorted(names), tests=None if runs is None else runs.records, reviewed=reviewed)
     # a name taken as os.mkdir runs stays named as maybe_copy, which nothing removes: no FileExistsError tells
     # os.mkdir's own refusal apart from a signal's handler's error raised once os.mkdir made the folder, neither by its
     # frames (a handler written in C adds none) nor by its file (os.mkdir(root) called again names root), so state
@@ -6095,7 +6117,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
         # (#5740 N11 of GPT-6.1 Terra, N4 of Gemini 4 Neon)
         del state["maybe_copy"]
         os.chmod(root, 0o700)   # whatever the umask, the folder is its owner's to write in (#5740 A3 of GPT-6.1 Terra)
-        make_trees(repo, head, base, root)
+        make_trees(repo, head, base, root, commits.get("revisado"))
         if runs is not None:
             os.mkdir(runs.work_root)
             for folder in (root, runs.work_root): os.chmod(folder, 0o711)   # the tests' user passes through, and lists neither
@@ -6120,8 +6142,9 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
             # point of check is made, with no call sent, at a point of check of its caps and prices at which no call is
             # given, made before, so the record never makes one (unstarted_result; #5733, A4 of GPT-6.1 Terra in #5732)
             state["begun"] = RunCheck(budget, max_turns, dearest, None)
-            state["result"] = run_turns(first, tools, False, model, provider, effort, max_tokens, budget, max_turns,
-                                        dearest, cheapest, notice, messages, attempts, call=call, kept=kept)
+            state["result"] = run_turns(first, tools, confers, model, provider, effort, max_tokens, budget, max_turns,
+                                        dearest, cheapest, notice, messages, attempts,
+                                        first_line(pr, head) if confers else None, call=call, kept=kept)
         except BaseException as e:
             if "begun" not in state: raise
             error = state["error"] = e
@@ -6208,7 +6231,7 @@ def recorded(state):
     if ended is None: ended = KeyboardInterrupt()
     if "run" in state["kept"]: result = state.get("result") or error_result(state["kept"], ended)
     else: result = unstarted_result(state["begun"], ended)   # ended before its point of check: no call was sent (#5733)
-    record = run_record(result, state["messages"], state["attempts"], *state["of"], False, state.get("tests"))
+    record = run_record(result, state["messages"], state["attempts"], *state["of"], state.get("reviewed") is not None, state.get("tests"))
     # a reply that another model served, or that does not say which served it, is never published as the review of the
     # model asked for (#5735 A3)
     record["not_counted"].extend(served_reasons(record["model"], state["attempts"]))
@@ -6222,7 +6245,7 @@ def recorded(state):
     if unnamed_providers(state["attempts"]): record["cost_unnamed_provider"] = True
     if served_reasons(record["model"], state["attempts"]): record["cost_other_model"] = True
     return record, record_comments(record, result["answer"], state["who"], state["by"],
-                                   FULL_REQUEST_DOC if state.get("tests") is None else FULL_REQUEST)
+                                   request_text(record["conference"], record["tests"] is not None), state.get("reviewed"))
 
 
 def json_value(value):
@@ -6321,8 +6344,24 @@ def tests_json(text):
     return tests
 
 
+def conference_file(path, pr):
+    """What a conference of the PR pr needs, as review_full takes it, from the file at path: a JSON text with reviewed,
+    the head reviewed; answer, the author's answer; and reviews, a list, in order, of what the reviewer wrote before,
+    each with kind, head and text, and why and by_api when it has them, as review_block takes them. A file, since the
+    reviews of one PR can be longer than an argument of a command may be. A name given twice, or one a
+    review does not have, is refused here, and the file's other names by review_full, before anything is sent."""
+    with open(path, encoding="utf-8") as f: given = provider_json(f.read())
+    need(type(given) is dict and type(given.get("reviews")) is list, "the conference's file is an object with reviews, a list")
+    for x in given["reviews"]:
+        need(type(x) is dict and {"kind", "head", "text"} <= set(x) <= {"kind", "head", "text", "why", "by_api"}
+             and type(x["kind"]) is str and type(x["text"]) is str,
+             "each review of the conference's file gives kind, head and text, and why and by_api when it has them")
+    return {**given, "reviews": [review_block(pr=pr, **x) for x in given["reviews"]]}
+
+
 def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
-    """The command line: "full", one complete review by API (review_full), with the run's record and comments written
+    """The command line: "full", one complete review by API, or "conference", one conference, from what its file gives
+    (conference_file, read before anything is sent), each by review_full, with the run's record and comments written
     to stdout as one JSON text (run_json), for whoever runs the command to keep where it wants; it writes no file and
     publishes nothing (#5762: a folder of files written whole whatever stops them was the source of every finding of
     #5734, #5753 and #5762, so the command line leaves where the run is kept to its caller). review_full checks every
@@ -6364,8 +6403,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     import argparse
     parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
     sub = parser.add_subparsers(dest="command", required=True)
-    full = sub.add_parser("full", help="one complete review, from the commits to the comments,"
-                                       " written to stdout as one JSON text")
+    kinds = [sub.add_parser(name, help=f"one {what}, from the commits to the comments, written to stdout as one JSON text")
+             for name, what in (("full", "complete review"), ("conference", "conference"))]
     for name, kind, what in (("--repo", str, "the repository"), ("--pr", int, "the PR's number"),
                              ("--head", str, "the head, a full ID"), ("--base", str, "the base, a full ID"),
                              ("--model", str, "the model, as OpenRouter names it"),
@@ -6374,10 +6413,14 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                              ("--budget", float, "the run's cost cap, in dollars"),
                              ("--max-turns", int, "the run's turn cap"),
                              ("--by", str, "who publishes"), ("--work", str, "an existing folder for the copies")):
-        full.add_argument(name, type=kind, required=True, help=what)
-    full.add_argument("--tests", type=tests_json, help="what the tests need, as JSON: most, uid, gid, packages and"
-                      " browsers (need_tests); without it, the review only reads the code")
+        for run in kinds: run.add_argument(name, type=kind, required=True, help=what)
+    for run in kinds:
+        run.add_argument("--tests", type=tests_json, help="what the tests need, as JSON: most, uid, gid, packages and"
+                         " browsers (need_tests); without it, the reviewer only reads the code")
+    kinds[1].add_argument("--from", dest="given", required=True, help="the file with what the conference needs, as JSON:"
+                          " reviewed, reviews and answer (conference_file)")
     args = parser.parse_args(argv)
+    conference = conference_file(args.given, args.pr) if args.command == "conference" else None
     # began: the run's JSON, once it began to be written, so it is never written twice to stdout; whole: stdout took
     # it whole
     state, began, whole = {}, [], []
@@ -6519,7 +6562,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         try:
             record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model,
                                                         args.provider, args.effort, args.max_tokens, args.budget,
-                                                        args.max_turns, args.by, args.work, tests=args.tests, api_url=api_url,
+                                                        args.max_turns, args.by, args.work, tests=args.tests, conference=conference, api_url=api_url,
                                                         listing_url=listing_url, proxies=proxies, state=state)
             write(record, comments)
             finish()

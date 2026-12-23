@@ -1536,13 +1536,17 @@ export class MemoryRedis {
           const argv = args.slice(1 + count);
           const [author, token, who, ref, expect, point] = argv.splice(argv.length - 6, 6);
           const [lock, likes, trace, members] = keys.slice(-4);
-          if (this.run(["GET", lock]) !== token) return [0];
-          const held = this.run(["SISMEMBER", likes, who]);
+          const call = (command: string[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          if (call(["GET", lock]) !== token) return [0];
+          const held = call(["SISMEMBER", likes, who]);
           if (String(held) !== expect) return [2];
           if (held === 0) {
             let charged = 0;
             if (point === "1") {
-              const raw = this.run(["HGET", members, author]);
+              const raw = call(["HGET", members, author]);
               let still = false;
               if (typeof raw === "string") {
                 try {
@@ -1558,12 +1562,12 @@ export class MemoryRedis {
                 charged = Number(out[0]);
               }
             }
-            this.run(["SADD", likes, who]);
-            return [1, 1, this.run(["SADD", trace, ref]), charged];
+            call(["SADD", likes, who]);
+            return [1, 1, call(["SADD", trace, ref]), charged];
           }
           if (point === "1") {
             const score = (board: string): number | false => {
-              const raw = this.run(["ZSCORE", board, author]);
+              const raw = call(["ZSCORE", board, author]);
               if (raw === null) return 0;
               const value = Number(raw);
               return Number.isSafeInteger(value) ? value : false;
@@ -1572,12 +1576,12 @@ export class MemoryRedis {
             const today = score(keys[2]);
             if (total === false || today === false) return [-1];
             for (const [board, value] of [[keys[1], total], [keys[2], today]] as [string, number][]) {
-              if (value < 0) this.run(["ZADD", board, "0", author]);
-              else if (value > 0) this.run(["ZINCRBY", board, "-1", author]);
+              if (value < 0) call(["ZADD", board, "0", author]);
+              else if (value > 0) call(["ZINCRBY", board, "-1", author]);
             }
           }
-          this.run(["SREM", likes, who]);
-          return [1, 0, this.run(["SREM", trace, ref]), 0];
+          call(["SREM", likes, who]);
+          return [1, 0, call(["SREM", trace, ref]), 0];
         }
         // lib/order-data.ts ORDER_WRITE_IF_SAME: each check, then ORDER_WRITE as it is on the rest.
         if (key.startsWith("-- marktmorgen:order-write-if-same:v1\n")) {
@@ -1589,6 +1593,7 @@ export class MemoryRedis {
           for (let c = 0; c < checks; c += 1) {
             const target = keys[Number(argv[1 + 3 * c]) - 1];
             if (target === undefined) return [-1];
+            this.scriptCalls += 1;
             const current = this.run(["HGET", target, argv[2 + 3 * c]]);
             const seen = typeof current === "string" ? createHash("sha1").update(current).digest("hex") : "";
             if (seen !== argv[3 + 3 * c]) return [-2];
@@ -4287,10 +4292,14 @@ export class MemoryRedis {
         // lib/order-data.ts ORDER_WRITE_ONCE: ORDER_WRITE behind a once-only mark (KEYS[2]), read first; a mark there
         // writes nothing, and a command refused inside takes the mark back out.
         if (key.startsWith("-- marktmorgen:order-write-once:v1\n") && Number(args[0]) >= 2) {
+          this.scriptCalls += 1;
           const held = this.run(["GET", args[2]]);
           if (typeof held === "string") return [-2, held];
           const out = this.orderWrite(args);
-          if (Array.isArray(out) && out.slice(1).some((r) => typeof r === "string" && r.startsWith("\u0000order-write-error:"))) this.run(["DEL", args[2]]);
+          if (Array.isArray(out) && out.slice(1).some((r) => typeof r === "string" && r.startsWith("\u0000order-write-error:"))) {
+            this.scriptCalls += 1;
+            this.run(["DEL", args[2]]);
+          }
           return out;
         }
         if (key.startsWith("-- marktmorgen:recount-page:v1\n") && args[0] === "2") {
@@ -5150,7 +5159,10 @@ export class MemoryRedis {
     const keys = args.slice(1, 1 + count);
     const argv = args.slice(1 + count);
     const n = Number(argv[0]);
-    const hashOrNone = (key: string) => ["hash", "none"].includes(this.typeOf(key));
+    const hashOrNone = (key: string) => {
+      this.scriptCalls += 1;
+      return ["hash", "none"].includes(this.typeOf(key));
+    };
     if (!Number.isInteger(n) || n < 1 || n > 48 || argv[1] !== "HSETNX" || argv[3] !== "2" || !hashOrNone(keys[0])) return [-1];
     let i = 1;
     for (let c = 0; c < n; c += 1) {
@@ -5164,6 +5176,7 @@ export class MemoryRedis {
     }
     if (i !== argv.length) return [-1];
     const first = keys[Number(argv[2]) - 1];
+    this.scriptCalls += 1;
     if (this.typeOf(first) === "hash" && this.hash(first).has(argv[4])) return [-2];
     return this.orderWrite(args);
   }
@@ -5171,6 +5184,9 @@ export class MemoryRedis {
   /**
    * lib/order-data.ts, ORDER_WRITE: each command run as Redis runs it, and
    * charged what it added, the way the script measures it (UTF-8 bytes).
+   * Each call the script makes is counted in scriptCalls as it makes it, one
+   * the command refuses too, but not one with too few words, which Redis never
+   * runs (issue #5918, item 22).
    */
   private orderWrite(args: string[]): unknown {
     const count = Number(args[0]);
@@ -5191,15 +5207,34 @@ export class MemoryRedis {
     }
     if (i !== argv.length) return [-1];
     const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+    const kind = (key: string) => {
+      this.scriptCalls += 1;
+      return this.typeOf(key);
+    };
     const existed = new Map<string, boolean>();
     let grown = 0;
     const replies: unknown[] = [];
     for (const { name, key, args: rest } of plan) {
-      if (!existed.has(key)) existed.set(key, this.present(key));
-      const t = this.typeOf(key);
-      const strlen = () => (this.typeOf(key) === "string" ? bytes(String(asText(this.data.get(key)))) : 0);
-      const field = (f: string) => (this.typeOf(key) === "hash" && (this.data.get(key) as Map<string, string>).has(f) ? bytes((this.data.get(key) as Map<string, string>).get(f)!) : null);
+      if (!existed.has(key)) {
+        this.scriptCalls += 1; // EXISTS
+        existed.set(key, this.present(key));
+      }
+      const t = kind(key);
+      const strlen = () => {
+        if (kind(key) !== "string") return 0;
+        this.scriptCalls += 1; // STRLEN
+        return bytes(String(asText(this.data.get(key))));
+      };
+      // HEXISTS, and HSTRLEN of a field that is there. Before the command, a key that is not there is not asked.
+      const field = (f: string) => {
+        this.scriptCalls += 1;
+        const held = this.typeOf(key) === "hash" ? (this.data.get(key) as Map<string, string>).get(f) : undefined;
+        if (held === undefined) return null;
+        this.scriptCalls += 1;
+        return bytes(held);
+      };
       const member = (m: string) => {
+        this.scriptCalls += 1; // SISMEMBER or ZSCORE, not asked of a key that is not there before the command
         const held = this.typeOf(key);
         if (held === "set") return (this.data.get(key) as Set<string>).has(m);
         if (held === "zset") return (this.data.get(key) as { member: string }[]).some((e) => e.member === m);
@@ -5209,19 +5244,19 @@ export class MemoryRedis {
       if (name === "SET" || name === "INCR" || name === "INCRBY" || name === "DECR" || name === "DECRBY") before = strlen();
       else if ((name === "HSET" || name === "HSETNX") && (t === "hash" || t === "none")) {
         const fields = new Map<string, number | null>();
-        for (let j = 0; j + 1 < rest.length; j += 2) if (!fields.has(rest[j])) fields.set(rest[j], field(rest[j]));
+        for (let j = 0; j + 1 < rest.length; j += 2) if (!fields.has(rest[j])) fields.set(rest[j], t === "hash" ? field(rest[j]) : null);
         before = fields;
-      } else if (name === "HINCRBY" && (t === "hash" || t === "none")) before = new Map([[rest[0], field(rest[0])]]);
-      else if (name === "SADD" && (t === "set" || t === "none")) before = new Map(rest.map((m) => [m, member(m)]));
+      } else if (name === "HINCRBY" && (t === "hash" || t === "none")) before = new Map(rest[0] === undefined ? [] : [[rest[0], t === "hash" ? field(rest[0]) : null]]);
+      else if (name === "SADD" && (t === "set" || t === "none")) before = new Map([...new Set(rest)].map((m) => [m, t === "set" && member(m)]));
       else if ((name === "ZADD" || name === "ZINCRBY") && (t === "zset" || t === "none")) {
         const members: string[] = [];
-        if (name === "ZINCRBY") members.push(rest[1]);
+        if (name === "ZINCRBY") members.push(...rest.slice(1, 2));
         else {
           let j = 0;
           while (rest[j] !== undefined && /^[A-Z]+$/.test(rest[j].toUpperCase())) j += 1;
           for (; rest[j + 1] !== undefined; j += 2) members.push(rest[j + 1]);
         }
-        before = new Map(members.map((m) => [m, member(m)]));
+        before = new Map([...new Set(members)].map((m) => [m, t === "zset" && member(m)]));
       }
       // Called from a script, Redis checks the command table's arity first and words that refusal its own way; what the
       // command refuses past it (HSET's orphan value, for one) keeps the command's own words (review of #5943, A2).
@@ -5230,6 +5265,7 @@ export class MemoryRedis {
         replies.push("\u0000order-write-error:ERR Wrong number of args calling Redis command from script");
         continue;
       }
+      this.scriptCalls += 1;
       let reply: unknown;
       try {
         // The command itself refuses a key of another kind, after its arity and its values, as Redis does (issue #5918,
@@ -5252,12 +5288,19 @@ export class MemoryRedis {
         for (const [m, was] of before as Map<string, boolean>) if (!was && member(m)) grown += name === "SADD" ? bytes(m) + 64 : bytes(m) + 8 + 128;
       } else if (name === "RPUSH" || name === "LPUSH") for (const v of rest) grown += bytes(v) + 64;
     }
-    for (const [key, was] of existed) if (!was && this.present(key)) grown += bytes(key) + 96;
+    for (const [key, was] of existed) {
+      if (was) continue;
+      this.scriptCalls += 1; // EXISTS
+      if (this.present(key)) grown += bytes(key) + 96;
+    }
     const charged = Math.ceil((grown * 5) / 4 / 16) * 16;
     if (charged > 0) {
+      this.scriptCalls += 1; // HGET of "o": a room of another kind ends the script here
       const room = this.hash(keys[0]);
       const old = Number(room.get("o") ?? "0") || 0;
+      this.scriptCalls += 1; // HGET of "#"
       const total = Number(room.get("#") ?? "0") || 0;
+      this.scriptCalls += 1; // HSET of both
       room.set("o", String(Math.max(old, 0) + charged));
       room.set("#", String(Math.max(total, 0) + charged + (old <= 0 ? 64 : 0)));
     }

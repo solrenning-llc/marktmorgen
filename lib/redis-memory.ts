@@ -30,13 +30,51 @@ const NOTES_TOTAL_FIELD = "ln#";
 type Entry = string | string[] | Map<string, string> | Set<string> | HyperLogLog | { score: number; member: string }[];
 
 /**
+ * When each key ends, in ms since the epoch. A plain number for every reader, and, for an end written by an expiry
+ * command or SET, the exact signed 64-bit end beside it: past 2^53 a number is no longer exact, so PEXPIREAT … LT one
+ * millisecond below INT64_MAX compared equal to INT64_MAX and answered 0 where Redis answers 1 (review of #5993, item 3).
+ * Any other write of the end (`set`) or its removal drops the exact one, so it never outlives the number.
+ */
+class Ends extends Map<string, number> {
+  private readonly big = new Map<string, bigint>();
+  override set(key: string, value: number): this {
+    this.big?.delete(key);
+    return super.set(key, value);
+  }
+  /** An end written exactly, by an expiry command or SET. */
+  setExact(key: string, value: bigint): this {
+    super.set(key, Number(value));
+    this.big.set(key, value);
+    return this;
+  }
+  /** The end as a signed 64-bit whole number of ms, exact where it was written exactly. */
+  exact(key: string): bigint | undefined {
+    const written = this.big.get(key);
+    if (written !== undefined) return written;
+    const end = super.get(key);
+    return end === undefined ? undefined : BigInt(Math.floor(end));
+  }
+  override delete(key: string): boolean {
+    this.big.delete(key);
+    return super.delete(key);
+  }
+  override clear(): void {
+    this.big.clear();
+    super.clear();
+  }
+}
+
+/** A whole number as a reply: a number while it is exact, the bigint past 2^53 (review of #5993, item 3). */
+const wholeReply = (value: bigint): number | bigint => (value <= BigInt(Number.MAX_SAFE_INTEGER) && value >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(value) : value);
+
+/**
  * The keys, whose removal also takes their expiry away, as on Redis: a key deleted (DEL, GETDEL, an emptied hash, a
  * script's own delete) and made again later has no expiry until one is set. Before, the expiry outlived the key, so a
  * counter made again by INCR or DECRBY after a DEL inherited the old one here and had none on Redis: a test could not
  * see a key left with no expiry (Claude 7, Redis race hunt; lib/store-allowance.ts giveAllowance).
  */
 class Keyspace extends Map<string, Entry> {
-  constructor(private readonly ends: Map<string, number>) {
+  constructor(private readonly ends: Ends) {
     super();
   }
   override delete(key: string): boolean {
@@ -139,7 +177,7 @@ const asText = (held: Entry | undefined): Entry | undefined => (held instanceof 
 
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */
-  private until = new Map<string, number>();
+  private until = new Ends();
   private data: Map<string, Entry> = new Keyspace(this.until);
   /**
    * The clock, so a test can move time rather than wait for it. A cooldown
@@ -288,17 +326,18 @@ export class MemoryRedis {
     // past the largest from now, are "invalid expire time", on a key that is there or not.
     const at = this.expireEnd(name, time, unit);
     if (!this.data.has(key)) return 0;
-    const current = this.until.get(key);
+    // Compared in signed 64 bits, as Redis compares them (review of #5993, item 3).
+    const current = this.until.exact(key);
     if (flags.includes("NX") && current !== undefined) return 0;
     if (flags.includes("XX") && current === undefined) return 0;
     if (flags.includes("GT") && (current === undefined || at <= current)) return 0;
     if (flags.includes("LT") && current !== undefined && at >= current) return 0;
-    if (at <= this.clock()) {
+    if (Number(at) <= this.clock()) {
       this.data.delete(key);
       this.until.delete(key);
       return 1;
     }
-    this.until.set(key, at);
+    this.until.setExact(key, at);
     return 1;
   }
 
@@ -310,7 +349,7 @@ export class MemoryRedis {
    * above a thousandth of the range, or a time from now that passes the largest, are "invalid expire time". PEXPIREAT
    * adds and multiplies nothing, so it never overflows, and a time from now far in the past is only a time past.
    */
-  private expireEnd(name: string, time: string | undefined, unit: { seconds: boolean; relative: boolean }): number {
+  private expireEnd(name: string, time: string | undefined, unit: { seconds: boolean; relative: boolean }): bigint {
     let when = redisInteger(time);
     if (when === null) throw new Error("ERR value is not an integer or out of range");
     const largest = BigInt("9223372036854775807");
@@ -325,7 +364,7 @@ export class MemoryRedis {
       if (when > largest - now) throw invalid();
       when += now;
     }
-    return Number(when);
+    return when;
   }
 
   /**
@@ -334,7 +373,7 @@ export class MemoryRedis {
    * from now past the largest, "invalid expire time in 'set' command" (issue #5934: EX 0, EX and EXAT past 64 bits were
    * taken, and PX 060 too).
    */
-  private setEnd(unit: string, time: string | undefined): number {
+  private setEnd(unit: string, time: string | undefined): bigint {
     let when = redisInteger(time);
     if (when === null) throw new Error("ERR value is not an integer or out of range");
     const largest = BigInt("9223372036854775807");
@@ -346,7 +385,7 @@ export class MemoryRedis {
       when += BigInt(Math.floor(this.clock()));
       if (when > largest) throw invalid();
     }
-    return Number(when);
+    return when;
   }
 
   /** ZUNIONSTORE / ZINTERSTORE's WEIGHTS: one number a source, 1 each when not given; anything else is Redis's error. */
@@ -4493,19 +4532,41 @@ export class MemoryRedis {
         return [1, args[3]];
       }
       case "SET": {
-        const flags = args.slice(1).map((a) => a.toUpperCase());
-        // The end, read before NX and XX as Redis reads it (issue #5934): EX and PX from now, EXAT a second and PXAT a
-        // millisecond (lib/paypal-sales.ts keeps an order until thirty days from opening with EXAT). The index is into
-        // `flags`, which starts one past the value, so the time is read from `flags` too.
-        const unit = ["EX", "PX", "EXAT", "PXAT"].find((u) => flags.includes(u));
-        const ends = unit === undefined ? undefined : this.setEnd(unit, flags[flags.indexOf(unit) + 1]);
+        // The options read one by one, in order, as Redis reads them (parseExtendedStringArgumentsOrReply; review of
+        // #5993, item 1): EX, PX, EXAT and PXAT take the word after them, and the same one given again keeps its last
+        // time, the only one checked; two different ones, one with KEEPTTL, NX with XX, a time missing or an option Redis
+        // does not know are "ERR syntax error". All of it before the time is checked and before anything is written.
+        // GET is read and, as before, not answered with the old value (issue #5998).
+        let nx = false;
+        let xx = false;
+        let keep = false;
+        let unit: string | undefined;
+        let time: string | undefined;
+        for (let at = 1; at < args.length; at += 1) {
+          const option = String(args[at]).toUpperCase();
+          if (option === "NX" && !xx) nx = true;
+          else if (option === "XX" && !nx) xx = true;
+          else if (option === "GET") continue;
+          else if (option === "KEEPTTL" && unit === undefined) keep = true;
+          else if (["EX", "PX", "EXAT", "PXAT"].includes(option) && !keep && (unit === undefined || unit === option) && at + 1 < args.length) {
+            unit = option;
+            time = String(args[at + 1]);
+            at += 1;
+          } else throw new Error("ERR syntax error");
+        }
+        // The end, checked before NX and XX as Redis checks it (issue #5934): EX and PX from now, EXAT a second and PXAT
+        // a millisecond (lib/paypal-sales.ts keeps an order until thirty days from opening with EXAT).
+        const ends = unit === undefined ? undefined : this.setEnd(unit, time);
         // NX is the whole point of a cooldown: it either takes the key or
         // tells the caller somebody already holds it.
-        if (flags.includes("NX") && this.data.has(key)) return null;
-        if (flags.includes("XX") && !this.data.has(key)) return null;
+        if (nx && this.data.has(key)) return null;
+        if (xx && !this.data.has(key)) return null;
         this.data.set(key, args[0]);
-        if (ends !== undefined) this.until.set(key, ends);
-        else this.until.delete(key);
+        // An EXAT or PXAT already past: the key is written and gone at once, and the answer is still OK (review of #5993,
+        // item 2). KEEPTTL leaves the key's end as it was (it was taken away before, issue #5998).
+        if (ends !== undefined && Number(ends) <= this.clock()) this.data.delete(key);
+        else if (ends !== undefined) this.until.setExact(key, ends);
+        else if (!keep) this.until.delete(key);
         return "OK";
       }
       // Redis 7's options: NX only when the key has no expiry, XX only when it has one, GT/LT only a later/earlier
@@ -4515,9 +4576,11 @@ export class MemoryRedis {
         return this.expireAt(key, name, args[0], args.slice(1), { seconds: true, relative: true });
       case "TTL": {
         if (!this.data.has(key)) return -2;
-        const ends = this.until.get(key);
+        const ends = this.until.exact(key);
         if (ends === undefined) return -1;
-        return Math.max(0, Math.ceil((ends - this.clock()) / 1000));
+        // In whole seconds, rounded up as before, exact past 2^53 (review of #5993, item 3).
+        const left = ends - BigInt(Math.floor(this.clock()));
+        return left <= BigInt(0) ? 0 : wholeReply((left + BigInt(999)) / BigInt(1000));
       }
       case "PEXPIRE":
         return this.expireAt(key, name, args[0], args.slice(1), { seconds: false, relative: true });
@@ -4529,13 +4592,15 @@ export class MemoryRedis {
       case "PEXPIRETIME": {
         // When the key ends, in ms since the epoch: -1 for none, -2 for a key that is not there (lib/backup-export.ts).
         if (!this.data.has(key)) return -2;
-        return this.until.get(key) ?? -1;
+        const ends = this.until.exact(key);
+        return ends === undefined ? -1 : wholeReply(ends);
       }
       case "PTTL": {
         if (!this.data.has(key)) return -2;
-        const ends = this.until.get(key);
+        const ends = this.until.exact(key);
         if (ends === undefined) return -1;
-        return Math.max(0, ends - this.clock());
+        const left = ends - BigInt(Math.floor(this.clock()));
+        return left <= BigInt(0) ? 0 : wholeReply(left);
       }
       case "INCRBY":
       case "DECRBY":

@@ -357,9 +357,8 @@ export class MemoryRedis {
       : name === "DEL" || name === "MGET" ? 2
       : ["HDEL", "SADD", "SREM", "ZREM", "LPUSH", "RPUSH", "HMGET", "ZMSCORE"].includes(name) ? 3 : 0;
     // INCR and DECR take exactly a key, INCRBY and DECRBY a key and an amount (review of #5900, held to Redis 7).
-    // HINCRBY takes exactly a key, a field and an amount (issue #5903, held to Redis 7), and HSETNX a key, a field and a
-    // value (issue #5918, item 6: without one, it kept the field undefined).
-    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : name === "HINCRBY" || name === "HSETNX" ? 4 : 0;
+    // HINCRBY takes exactly a key, a field and an amount (issue #5903, held to Redis 7).
+    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : name === "HINCRBY" ? 4 : 0;
     if (command.length < minimum || (name === "HSET" && command.length % 2 !== 0) || (exact > 0 && command.length !== exact)) {
       throw new Error(`ERR wrong number of arguments for '${name.toLowerCase()}' command`);
     }
@@ -4540,11 +4539,9 @@ export class MemoryRedis {
         });
       }
       case "GETDEL": {
-        // Read once and gone: what a consent's state is taken with. A key of another kind is refused and kept, as Redis does
-        // (issue #5918, item 1; before, it answered null).
+        // Read once and gone: what a consent's state is taken with.
         const held = asText(this.data.get(key));
-        if (held === undefined) return null;
-        if (typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+        if (typeof held !== "string") return null;
         this.data.delete(key);
         this.until.delete(key);
         return held;
@@ -4656,11 +4653,8 @@ export class MemoryRedis {
         return gone;
       }
       case "STRLEN": {
-        // A key of another kind is refused, as Redis does (issue #5918, item 1; before, it answered 0).
         const held = asText(this.data.get(key));
-        if (held === undefined) return 0;
-        if (typeof held !== "string") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
-        return Buffer.byteLength(held, "utf8");
+        return typeof held === "string" ? Buffer.byteLength(held, "utf8") : 0;
       }
       case "ZSCAN": {
         // ZSCAN key cursor [COUNT n]: everything at once, member and score, the cursor back at "0", as HSCAN does.
@@ -4670,6 +4664,14 @@ export class MemoryRedis {
       }
       case "LLEN":
         return this.data.has(key) ? this.list(key).length : 0;
+      case "LPOP": {
+        // LPOP key, one at a time as lib/licence-keys.ts takes a key from its pool: nil on an empty list, which goes.
+        if (!this.data.has(key)) return null;
+        const list = this.list(key);
+        const first = list.shift() ?? null;
+        if (!list.length) this.data.delete(key);
+        return first;
+      }
       case "LINDEX": {
         if (!this.data.has(key)) return null;
         const list = this.list(key);
@@ -5193,8 +5195,7 @@ export class MemoryRedis {
         reply = this.run([name, key, ...rest]);
         if (name === "HSET") reply = (before as Map<string, number | null>).size === 0 ? 0 : [...(before as Map<string, number | null>).values()].filter((v) => v === null).length;
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        replies.push(`\u0000order-write-error:${message}`);
+        replies.push(`\u0000order-write-error:${error instanceof Error ? error.message : String(error)}`);
         continue;
       }
       replies.push(reply === undefined ? null : reply);

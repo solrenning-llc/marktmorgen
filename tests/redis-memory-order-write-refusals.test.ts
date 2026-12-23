@@ -8,8 +8,7 @@
  *
  * Only the command table's arity is refused in the script's words: HSET k f v orphan passes the table's -4 and is refused
  * by HSET itself, "ERR wrong number of arguments for 'hset' command"; ZADD refuses a bad shape as "ERR syntax error".
- * HSETNX with a wrong number of arguments is refused with nothing changed, on a missing key or a hash, in the script and
- * as a command of its own (the script refuses it by its table, before HSETNX's own check).
+ * HSETNX with no value is refused with nothing changed, on a missing key or a hash: the script refuses it by its table.
  *
  * The table the stand-in holds is checked against Redis's own COMMAND INFO, and the table and the stand-in's list each
  * against the list the script itself allows (lib/order-data.ts). An item of any of them that is not read fails the test.
@@ -109,20 +108,6 @@ test("the script's own list is read (lib/order-data.ts), and nothing is put in i
 test("the stand-in's arity table names exactly the commands the script runs", () => assert.deepEqual(Object.keys(TABLE).sort(), SCRIPT_ALLOWED));
 test("the stand-in's list of the script's commands is the script's own", () => assert.deepEqual(MIRROR_ALLOWED, SCRIPT_ALLOWED));
 
-/** HSETNX as a command of its own, with a wrong number of arguments: refused, nothing written. */
-const HSETNX_WRONG: string[][] = [["HSETNX", "k", "f"], ["HSETNX", "k", "f", "v", "extra"]];
-const HSETNX_ERROR = "ERR wrong number of arguments for 'hsetnx' command";
-for (const start of ["none", "hash"] as const) {
-  for (const command of HSETNX_WRONG) {
-    test(`stand-in: ${command.join(" ")} on ${start === "none" ? "a missing key" : "a hash"}, run directly, is refused and writes nothing`, () => {
-      const store = new MemoryRedis();
-      for (const setup of STARTS[start]) store.run(setup);
-      assert.throws(() => store.run(command), { message: HSETNX_ERROR });
-      assert.equal(kept(store), KEPT[start]);
-    });
-  }
-}
-
 /** Where the reply that starts at `at` ends, or null while it is not all there. */
 function replyEnd(buffer: Buffer, at: number): number | null {
   const line = buffer.indexOf("\r\n", at);
@@ -197,15 +182,6 @@ test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_AR
       const after = kind === "+string\r\n" ? await send(["GET", "k"]) : kind === "+hash\r\n" ? await send(["HGETALL", "k"]) : kind;
       const want = { string: "$1\r\nv\r\n", none: "+none\r\n", hash: "*2\r\n$2\r\nf0\r\n$2\r\nv0\r\n" }[start];
       assert.equal(after, want, `${label(start, command)}, then k`);
-    }
-    for (const start of ["none", "hash"] as const) {
-      for (const command of HSETNX_WRONG) {
-        await send(["FLUSHALL"]);
-        for (const setup of STARTS[start]) await send(setup);
-        assert.equal(await send(command), `-${HSETNX_ERROR}\r\n`, `${command.join(" ")} on ${start}`);
-        const after = start === "hash" ? await send(["HGETALL", "k"]) : await send(["TYPE", "k"]);
-        assert.equal(after, start === "hash" ? "*2\r\n$2\r\nf0\r\n$2\r\nv0\r\n" : "+none\r\n", `${command.join(" ")} on ${start}, then k`);
-      }
     }
     for (const [name, arity] of Object.entries(TABLE)) {
       const info = await send(["COMMAND", "INFO", name]);

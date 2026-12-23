@@ -1,5 +1,6 @@
 import { readVaultPath } from "@/lib/vault-rules";
 import { redisPipeline } from "@/lib/redis";
+import { withCutoff } from "@/lib/fetch-timeout";
 import { takeLock, type Held } from "@/lib/redis-lock";
 import type { StoreLiveFence } from "@/lib/live-fence";
 
@@ -138,7 +139,7 @@ for i = 1, #rows do
 end
 if gone > 0 then redis.call("SET", KEYS[1], gone < #rows and cjson.encode(kept) or "[]") end
 return gone`;
-/** How long giveStorageBack waits for its first try's answer to be a yes, and the longest it goes on trying, in milliseconds. */
+/** How long giveStorageBack waits after its first try, and the longest it takes in all, its own requests included, in milliseconds. */
 const GIVE_BACK_FIRST_MS = 60;
 const GIVE_BACK_MOST_MS = 5_000;
 /** The most times it may send its script in that time (each wait is twice the one before), for what it may cost. */
@@ -148,14 +149,17 @@ export const GIVE_BACK_TRIES = 1 + Math.floor(Math.log2(GIVE_BACK_MOST_MS / GIVE
  * Gives back at once what several uploads of a store reserved, by the paths of their files. Call only after the provider
  * confirmed each cancel. True when Redis says that none of them is on the list any more; false when it did not say so
  * in time (the lock stayed taken, or no answer could be read). The step is the same however often it is made, so a try
- * whose answer was lost is made again.
+ * whose answer was lost is made again. The time is one end for all of it: a request still out by then is given up
+ * (lib/fetch-timeout.ts withCutoff), and no try begins after it.
  */
 export async function giveStorageBack(folder: string, pathnames: readonly string[]): Promise<boolean> {
   const record = key(folder);
+  const end = Date.now() + GIVE_BACK_MOST_MS;
+  const ask = () => withCutoff(end, () => redisPipeline([["EVAL", GIVE_BACK, 2, record, record + ":lock", ...pathnames]]));
   for (let tried = 1, wait = GIVE_BACK_FIRST_MS; ; tried += 1, wait *= 2) {
-    const said = await redisPipeline([["EVAL", GIVE_BACK, 2, record, record + ":lock", ...pathnames]]).then((replies) => replies[0], () => null);
+    const said = await ask().then((replies) => replies[0], () => null);
     if (Number.isSafeInteger(said) && (said as number) >= 0) return true;
-    if (said === -2 || tried === GIVE_BACK_TRIES) return false;
+    if (said === -2 || tried === GIVE_BACK_TRIES || Date.now() + wait >= end) return false;
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }

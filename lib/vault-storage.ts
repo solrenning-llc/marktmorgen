@@ -75,11 +75,12 @@ export async function closeReservedVault(pathname: string, etags: string[]) {
 }
 /**
  * Gives an upload up, and gives back what it reserved. With `owed`, that is left to the caller: the path of an upload
- * whose cancel is confirmed is added to it, for all of them to be given back at once (giveStorageBack).
+ * whose cancel is confirmed is added to it, for all of them to be given back at once (giveStorageBack), and to
+ * `unkept` when that confirmation is not known to be written down (keepVaultCancels).
  */
-export async function abortReservedVault(pathname: string, owed?: string[]) {
+export async function abortReservedVault(pathname: string, owed?: string[], unkept?: string[]) {
   const id = owed ? undefined : await vaultReservationId(pathname);
-  const result = await abortVaultUpload(pathname);
+  const result = await abortVaultUpload(pathname, () => void unkept?.push(pathname));
   if (!owed) {
     if (result === true) await release(pathname, id);
     return result;

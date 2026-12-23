@@ -23,6 +23,7 @@ import { MAX_EMAIL_LENGTH } from "@/lib/auth";
 import { openReservedVault } from "@/lib/vault-storage";
 import { GIVE_BACK_TRIES, giveStorageBack } from "@/lib/storage-reservations";
 import { ERASE_SUBMISSIONS } from "@/lib/erasure-rules";
+import { REDIS_TIMEOUT_MS, timed } from "@/lib/fetch-timeout";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -109,8 +110,10 @@ async function main(): Promise<void> {
 
   const send = redis.pipeline.bind(redis);
   const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  /** The writing down of a cancel that R2 confirmed, and of how many of them at once. */
+  const writesDown = (list: (string | number)[][]) => list.filter((command) => command[0] === "SET" && /^nl:vault:ctl:.*:abort$/.test(String(command[1])) && String(command[2]).includes('"answered"')).length;
   const givesBack = (list: (string | number)[][]) => list.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:storage-give-back:"));
-  let sent = 0, inside = 0, given = 0, moved = 0, again = 0;
+  let sent = 0, inside = 0, given = 0, moved = 0, retry = 0, unread = 0;
   redis.pipeline = (async (list: (string | number)[][]) => {
     const reply = await send(list);
     sent += list.length;
@@ -121,15 +124,20 @@ async function main(): Promise<void> {
       if (!priced) throw new Error(`a script this test does not price: ${String(command[1]).slice(0, 60)}`);
       inside += priced[1];
     }
-    if (givesBack(list)) { given += 1; again = size(list) + size([-1]); }
+    if (givesBack(list)) { given += 1; retry = size(list) + size([-1]); }
+    // Each cancel is written down, and Redis is not heard to say so: they are all written down once more.
+    if (writesDown(list) === 1) { unread += 1; throw new Error("connection reset"); }
     return reply;
   }) as typeof redis.pipeline;
   const files: string[] = [];
   try { await forget(files); } finally { redis.pipeline = send; }
-  // Each try before the last finds the list's lock taken: its EVAL and the EXISTS in it.
-  const billed = sent + inside + 2 * (GIVE_BACK_TRIES - 1);
-  const all = moved + again * (GIVE_BACK_TRIES - 1);
+  // Each try before it did what it was asked, or found nothing left to do, and its answer was lost: its EVAL, and the
+  // EXISTS and the GET in it. More than one that finds the list's lock taken (its EVAL and the EXISTS). And the last
+  // file's record deleted with its answer lost, whose cancel is then written down a third time.
+  const billed = sent + inside + 3 * (GIVE_BACK_TRIES - 1) + 1;
+  const all = moved + retry * (GIVE_BACK_TRIES - 1);
   if (process.env.SHOW) console.error({ sent, inside, billed, moved, all });
+  is("control: no cancel of theirs was heard to be written down one by one", unread, MAX_SUBMISSIONS_PER_PERSON);
   is("every file of theirs is handed to the erasure", files.length, MAX_SUBMISSIONS_PER_PERSON);
   is("the store's list of uploads is changed once for all of them", given, 1);
   is("and every byte they held is given back, nobody else's", [(await pending()).length, (await theirs()).length], [MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON, 0]);
@@ -162,6 +170,55 @@ async function main(): Promise<void> {
   let lost = 0;
   is("the script is sent again, and the erasure finishes", await during(async (list) => { if ((lost += 1) > 1) return null; await send(list); throw new Error("connection reset"); }), ["done", 2]);
   is("with nothing of theirs left on the list", [await theirs(), (await pending()).length], [[], left]);
+
+  part("A cancel confirmed, and not heard to be written down");
+  /** Runs the erasure while `lost` says which pipelines Redis neither does nor answers. */
+  const without = async (lost: (list: (string | number)[][]) => boolean) => {
+    redis.pipeline = (async (list: (string | number)[][]) => { if (lost(list)) throw new Error("connection reset"); return send(list); }) as typeof redis.pipeline;
+    try { return await outcome(); } finally { redis.pipeline = send; }
+  };
+  const recordGone = (list: (string | number)[][]) => list[0][0] === "DEL" && list.some((command) => command[0] === "ZADD" && command[1] === "nl:sub:due");
+  for (let i = 0; i < 3; i += 1) await open(i);
+  asked = 0;
+  await send([["SET", `${PENDING}:lock`, "somebody", "EX", 120]]);
+  const again: number[] = [];
+  is("nor then given back: the erasure is not finished", await without((list) => { if (writesDown(list) > 0) again.push(writesDown(list)); return writesDown(list) === 1; }), UNDONE);
+  is("they are written down once more, all at once, and not again when that was heard", again, [1, 1, 1, 3]);
+  await send([["DEL", `${PENDING}:lock`]]);
+  is("pressed again, it finishes, and the provider was asked once for each", [await outcome(), await theirs(), asked], ["done", [], 3]);
+  for (let i = 0; i < 3; i += 1) await open(i);
+  asked = 0;
+  let writings = 0;
+  is("nor the second time, all at once, and a record then not deleted: not finished", await without((list) => (writesDown(list) > 0 && (writings += 1) <= 4) || recordGone(list)), "connection reset");
+  is("they are written down a third time, once the step failed", writings, 5);
+  is("and pressed again, it finishes, the provider asked once for each", [await outcome(), await theirs(), asked], ["done", [], 3]);
+  for (let i = 0; i < 3; i += 1) await open(i);
+  const heard: number[] = [];
+  await without((list) => { if (writesDown(list) > 0) heard.push(writesDown(list)); return false; });
+  is("one that is heard is written down once", heard, [1, 1, 1]);
+  for (let i = 0; i < 3; i += 1) await open(i);
+  let late = 0, deleted = 0;
+  const written: number[] = [];
+  await without((list) => {
+    if (writesDown(list) > 0) { written.push(writesDown(list)); return (late += 1) <= 4; }
+    return recordGone(list) && (deleted += 1) === 3;
+  });
+  is("only those not deleted yet are written down then", written, [1, 1, 1, 3, 1]);
+  is("and pressed again, it finishes", [await outcome(), await theirs()], ["done", []]);
+
+  part("Redis answers late, or not at all");
+  /** A request of the real client (lib/redis.ts): given up at its own limit, or at the end of the work it is part of. */
+  const slowly = (ms: number) => timed(REDIS_TIMEOUT_MS, () => new Promise<unknown[]>((resolve) => { setTimeout(() => resolve([-1]), ms).unref(); }));
+  for (const [what, first, then] of [["each answer takes most of a second", 800, 800], ["the second answer never comes", 3_000, 60_000]] as const) {
+    for (let i = 0; i < 3; i += 1) await open(i);
+    let lastBegan = -1;
+    const began = Date.now();
+    const [said] = await during(async () => { const last = lastBegan; lastBegan = Date.now() - began; return slowly(last < 0 ? first : then); });
+    const took = Date.now() - began;
+    is(`${what}: not finished, in the five seconds and no more (${took} ms)`, [said, took < 5_600], [UNDONE, true]);
+    is("and no try begins after them", lastBegan < 5_000, true);
+    is("pressed again once it answers, it finishes", [await outcome(), await theirs()], ["done", []]);
+  }
 
   part("Somebody else is changing the list");
   for (let i = 0; i < 3; i += 1) await open(i);
@@ -278,6 +335,7 @@ async function sameOnRedis(): Promise<void> {
   const cases: [string, string | null, boolean, string[], number][] = [
     ["theirs go, and a row with no file yet stays", JSON.stringify([file(1), row(2), file(3), file(4)]), false, paths(1, 4), 2],
     ["all of them", JSON.stringify([file(1), file(2)]), false, paths(2, 1), 2],
+    ["a path of no letters names no row, not even one with no file yet", JSON.stringify([file(1), row(2)]), false, [""], 0],
     ["none of them there", JSON.stringify([file(1), row(2)]), false, paths(3), 0],
     ["an empty list", "[]", false, paths(3), 0],
     ["no list", null, false, paths(3), 0],

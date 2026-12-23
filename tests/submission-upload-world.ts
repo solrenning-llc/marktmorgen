@@ -80,6 +80,8 @@ export const reserveStoreUpload = async () => (state.events.push("budget"), stat
 export const reserveUploadControl = async () => (state.events.push("control"), state.control);
 // lib/vault-storage.ts and lib/vault.ts
 let opened = 0;
+/** No cancel here is ever left unwritten, so an erasure never asks for this. */
+export const keepVaultCancels = async (): Promise<boolean> => { throw new Error("no cancel to write down again"); };
 export const openReservedVault = async (input: { folder: string; ownerId: string; name: string; fence?: unknown }) => {
   state.events.push("vault:open");
   state.vaultFence = input.fence;

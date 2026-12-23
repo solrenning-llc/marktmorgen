@@ -42,7 +42,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === "/balance") return Response.json({ object: "balance", available: [{ amount: 100_000, currency: "usd" }] });
   if (path === `/invoices/${INVOICE}`) return Response.json({ id: INVOICE, object: "invoice", payment_intent: null });
   if (path === "/invoice_payments") {
-    const rows = [A, B].map((pi, i) => ({ id: `inpay_splitkey${i}`, object: "invoice_payment", invoice: INVOICE, status: "paid", payment: { type: "payment_intent", payment_intent: pi } }));
+    const rows = [A, B].map((pi, i) => ({ id: `inpay_splitkey${i}`, object: "invoice_payment", invoice: INVOICE, status: "paid", amount_paid: charges.get(pi)!.amount, payment: { type: "payment_intent", payment_intent: pi } }));
     return Response.json({ object: "list", has_more: false, data: rows });
   }
   if (path.startsWith("/payment_intents/")) {

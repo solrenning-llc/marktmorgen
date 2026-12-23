@@ -31,6 +31,15 @@ const K = source.match(/const KEEP_UNLESS_GONE = `([\s\S]*?)`;/)?.[1] ?? "";
 /** forgetUser's mark that never goes down (MARK_GONE, Claude 3's LEVE on #5368); "" when it is not defined. */
 const G = source.match(/const MARK_GONE = `([\s\S]*?)`;/)?.[1] ?? "";
 
+/** The record's and the store list's fenced writes (#5230); "" when they are not defined. */
+const R = readFileSync("lib/meet-records.ts", "utf8").match(/const MEET_RECORD_IF_LIVE = `([\s\S]*?)`;/)?.[1] ?? "";
+const L = readFileSync("lib/meet-links.ts", "utf8").match(/const MEET_STORE_IF_LIVE = `([\s\S]*?)`;/)?.[1] ?? "";
+
+test("the record's and the list's scripts are defined", () => {
+  assert.match(R, /^-- marktmorgen:meet-record-live:v1\n/);
+  assert.match(L, /^-- marktmorgen:meet-store-live:v1\n/);
+});
+
 test("lib/meet-connect.ts defines the script", () => {
   assert.match(K, /^-- marktmorgen:meet-keep:v2\n/);
 });
@@ -130,6 +139,39 @@ CASES.push(
   mark("an argument too few is refused", [], [1, "gone", 1500], -1, [null, -2]),
   mark("a twenty-digit key count is Redis's own error", [], ["99999999999999999999", "gone", 1500, 86400], { error: OUT_OF_RANGE }, [null, -2]),
 );
+
+// The two writes fenced on the store alone, by the same rule: each case runs for a store with an id and for one from
+// before ids, over an older record and place, and says whether the new ones are written.
+const LISTED: Arg[][] = [["ZADD", "queue", 5, "scope"], ["SET", "record", "old"], ["ZADD", "stores", 5, "member"]];
+const RECORD_STATE: Arg[][] = [["GET", "record"], ["TTL", "record"], ["ZSCORE", "queue", "scope"]];
+const RECORD_KEPT = ["old", -1, "5"];
+const fenced = (name: string, setup: Arg[][], who: Arg[], reply: 1 | 0 | -1): void => {
+  for (const [due, place] of [[9, "9"], ["", null]] as const) {
+    CASES.push({
+      name: `record, ${due === "" ? "nothing due" : "due"}: ${name}`, setup: [...LISTED, ...setup],
+      run: ["EVAL", R, 4, "record", "queue", "live", "erasing", ...who, "new", 600, "scope", due], reply,
+      after: RECORD_STATE, state: reply === 1 ? ["new", "ttl", place] : RECORD_KEPT,
+    });
+  }
+  for (const [score, place] of [[9, "9"], [3, "5"]] as const) {
+    CASES.push({
+      name: `list, ${score > 5 ? "later" : "earlier"}: ${name}`, setup: [...LISTED, ...setup],
+      run: ["EVAL", L, 3, "stores", "live", "erasing", ...who, score, "member"], reply,
+      after: [["ZSCORE", "stores", "member"]], state: [reply === 1 ? place : "5"],
+    });
+  }
+};
+const LEGACY: Arg[] = ["field", "s1", "ref"];
+fenced("a live store", [["SET", "live", "ref"]], STORE, 1);
+fenced("a store being erased", [["SET", "live", "ref"], ["HSET", "erasing", "field", "1"]], STORE, 0);
+fenced("only another store being erased", [["SET", "live", "ref"], ["HSET", "erasing", "other", "1"]], STORE, 1);
+fenced("no id key", [], STORE, 0);
+fenced("an id key with another ref", [["SET", "live", "moved"]], STORE, 0);
+fenced("a record with its statsId", [["SET", "live", '{"statsId":"s1"}']], LEGACY, 1);
+fenced("the owner's next store", [["SET", "live", '{"statsId":"s2"}']], LEGACY, 0);
+fenced("no owner's record", [], LEGACY, 0);
+fenced("an owner's record that does not parse", [["SET", "live", "{"]], LEGACY, -1);
+fenced("an owner's record that is not an object", [["SET", "live", "7"]], LEGACY, -1);
 
 function onStandIn(c: Case): { reply: unknown; state: unknown[] } {
   const store = new MemoryRedis();

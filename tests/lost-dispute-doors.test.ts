@@ -30,6 +30,7 @@ import { syncMeetings } from "@/lib/call-meetings";
 import { bookingCreditsKey, bookingsChangedKey } from "@/lib/call-records";
 import { lostDisputesSince } from "@/lib/refunds";
 import { callScope, readRecord, writeRecord, type MeetRecord } from "@/lib/meet-records";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { MEET_STORES } from "@/lib/meet-links";
 import { bookedCalendarFeed, ensureFeedToken } from "@/lib/calendar-sync";
 import { markRefundedReviews, provePurchase } from "@/lib/review-proof";
@@ -240,7 +241,7 @@ async function main(): Promise<void> {
   });
   for (const pi of ["pi_TestCallLost01", "pi_TestCallWon001", "pi_TestCallPart01"]) {
     sessionsByPayment[pi] = call(pi);
-    await writeRecord(meeting(pi));
+    await writeRecord(meeting(pi), await storeLiveFence(callStore));
   }
   closings = [closing("evt_TestCallLost01", "pi_TestCallLost01", "lost"), closing("evt_TestCallWon001", "pi_TestCallWon001", "won"), closing("evt_TestCallPart01", "pi_TestCallPart01", "lost", 4870)];
   lookedUp.length = 0;

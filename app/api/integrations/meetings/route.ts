@@ -65,7 +65,7 @@ export async function POST(request: NextRequest) {
       const why = error instanceof ProviderError ? error.message : "it could not be reached";
       console.error("a test meeting failed", error);
       // Said where every meeting that could not be made is said: under Recent problems.
-      await logProblem(store.statsId, provider, action === "test" ? "A test meeting could not be made" : action === "movetest" ? "The test meeting could not be moved" : "The test meeting could not be deleted", why);
+      await logProblem(store, provider, action === "test" ? "A test meeting could not be made" : action === "movetest" ? "The test meeting could not be moved" : "The test meeting could not be deleted", why);
       return Response.json({ ok: false, error: "meeting_failed" }, { status: 502 });
     }
   }

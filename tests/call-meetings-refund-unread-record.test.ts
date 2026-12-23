@@ -7,6 +7,7 @@
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { syncMeetings } from "@/lib/call-meetings";
 import { callScope, readRecord, recordKey, writeRecord, type MeetRecord } from "@/lib/meet-records";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { MEET_STORES } from "@/lib/meet-links";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -66,7 +67,7 @@ async function main(): Promise<void> {
   call(good);
   // The newer refund comes first in Stripe's page: its record is in a shape readRecords refuses.
   await redis.pipeline([["SET", recordKey(scopeOf(bad)), "{not a record", "EX", 86_400]]);
-  await writeRecord(meeting(good));
+  await writeRecord(meeting(good), await storeLiveFence(callStore));
   await redis.pipeline([["SET", `nl:meet:rf:${callsId}:since`, String(NOW - 7200), "EX", 60 * 86_400]]);
   refunds = [refund("re_TestUnreadRecBad", bad, NOW - 60), refund("re_TestUnreadRecGood", good, NOW - 120)];
   let threw = false;
@@ -76,7 +77,7 @@ async function main(): Promise<void> {
   is("the unreadable one is held as a call's, never read as handled", [await seen("call:re_TestUnreadRecBad"), await seen("re_TestUnreadRecBad")], [1, 0]);
 
   part("Once its record reads again, the held refund ends its meeting");
-  await writeRecord(meeting(bad));
+  await writeRecord(meeting(bad), await storeLiveFence(callStore));
   await run();
   is("ended on a later pass", (await readRecord(scopeOf(bad)))?.gone, true);
   done();

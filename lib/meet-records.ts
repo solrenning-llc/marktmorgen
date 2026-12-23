@@ -31,7 +31,9 @@
  * Nothing here reaches the network, so the pages that only read a link
  * never wait on Google or Zoom.
  */
+import type { StoreLiveFence } from "@/lib/live-fence";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { type MeetProvider, MEET_LINK_MAX, cleanRoom, isMeetProvider, keepsMeetingLink } from "@/lib/call-setup";
 
 /** What is still to be done on the provider's side for a record. */
@@ -197,17 +199,47 @@ export async function readRecord(scope: string): Promise<MeetRecord | null> {
 }
 
 /**
- * Writes a record, and puts it in the queue when it has something left to do. A link the readers would not read back
+ * A record and its place in the queue, written in one step and only while the store is live (lib/live-fence.ts, the
+ * rule of SET_IF_STORE_LIVE): the provider answers seconds after the record was read, and a store erased meanwhile
+ * must not have its guests' addresses written back (#5230, Codex L). KEYS the record, the queue, the store's live key
+ * and the erasing hash; ARGV the store's field, its statsId ("" for a store with an id), its ref, the record, its
+ * seconds, its scope and when it is due ("" when nothing is left to do). 1 written; 0 the store is gone or being
+ * erased and -1 its record could not be read, and then nothing is written. Mirrored for tests in lib/redis-memory.ts.
+ */
+const MEET_RECORD_IF_LIVE = `-- marktmorgen:meet-record-live:v1
+if redis.call("HGET", KEYS[4], ARGV[1]) then return 0 end
+if ARGV[2] == "" then
+  if redis.call("GET", KEYS[3]) ~= ARGV[3] then return 0 end
+else
+  local raw = redis.call("GET", KEYS[3])
+  if not raw then return 0 end
+  local ok, record = pcall(cjson.decode, raw)
+  if not ok or type(record) ~= "table" then return -1 end
+  if record["statsId"] ~= ARGV[2] then return 0 end
+end
+redis.call("SET", KEYS[1], ARGV[4], "EX", ARGV[5])
+if ARGV[7] == "" then redis.call("ZREM", KEYS[2], ARGV[6]) else redis.call("ZADD", KEYS[2], ARGV[7], ARGV[6]) end
+return 1`;
+
+/**
+ * Writes a record, and puts it in the queue when it has something left to do, only while its store is live: "kept", or
+ * "gone" with nothing written. Any other answer is unknown, and thrown. A link the readers would not read back
  * (keepsMeetingLink) is refused before any command, so a record is never stored that would make every booking's room
  * unreadable (Codex X6's LOW on #2514).
  */
-export async function writeRecord(record: MeetRecord): Promise<void> {
+export async function writeRecord(record: MeetRecord, fence: StoreLiveFence): Promise<"kept" | "gone"> {
   if (!keepsMeetingLink(record.link)) throw new Error("A meeting record cannot keep this link.");
   const ttl = Math.max(3600, Math.ceil((record.end + KEEP_AFTER_MS - Date.now()) / 1000));
-  await redisPipeline([
-    ["SET", recordKey(record.scope), JSON.stringify(record), "EX", ttl],
-    record.todo && record.next > 0 ? ["ZADD", MEET_QUEUE, record.next, record.scope] : ["ZREM", MEET_QUEUE, record.scope],
-  ]);
+  // A store from before ids with no statsId cannot be told from its owner's next one (lib/live-fence.ts).
+  if (fence.statsId === null) throw new UnknownReplyError("the store of a meeting record");
+  const due = record.todo && record.next > 0 ? record.next : "";
+  const keys = [recordKey(record.scope), MEET_QUEUE, fence.live, fence.erasing];
+  const written = repliesFor(
+    await redisPipeline([["EVAL", MEET_RECORD_IF_LIVE, keys.length, ...keys, fence.field, fence.statsId, fence.ref, JSON.stringify(record), ttl, record.scope, due]]),
+    1,
+  )?.[0];
+  if (written !== 1 && written !== 0) throw new UnknownReplyError("writing a meeting record");
+  return written === 1 ? "kept" : "gone";
 }
 
 /** The link the people booked were given, when a record gave one and its meeting was not removed. */

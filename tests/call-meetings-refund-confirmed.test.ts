@@ -13,6 +13,7 @@
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { syncMeetings } from "@/lib/call-meetings";
 import { callScope, readRecord, writeRecord, type MeetRecord } from "@/lib/meet-records";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { MEET_STORES } from "@/lib/meet-links";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -76,7 +77,7 @@ async function main(): Promise<void> {
   });
   const booked = async (pi: string) => {
     sessionsByPayment[pi] = [{ id: `cs_test_${pi.slice(3)}`, payment_intent: pi, metadata: { kind: "call", store: "loomhouse", product: guide.product.id, start: String(callStart) }, customer_details: { email: "buyer@example.com" } }];
-    await writeRecord(meeting(pi));
+    await writeRecord(meeting(pi), await storeLiveFence(callStore));
   };
   const gone = async (pi: string) => (await readRecord(scopeOf(pi)))?.gone === true;
   const run = () => syncMeetings(async (handle) => (handle === "loomhouse" ? callStore : null), Date.now() + 10_000, "https://marktmorgen.com");

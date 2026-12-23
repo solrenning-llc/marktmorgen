@@ -59,7 +59,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import * as exactReply from "@/lib/redis-reply";
 import { type Held, LockBusyError, withLock } from "@/lib/redis-lock";
 import { WRITE_LIVE } from "@/lib/storage-reservations";
-import { storeLiveFence } from "@/lib/store-live-cache";
+import { pushWhileStoreLive, storeLiveFence } from "@/lib/store-live-cache";
 import type { StoreLiveFence } from "@/lib/live-fence";
 import { canSeal, seal, unseal } from "@/lib/secret-box";
 import { type MeetProvider, MEET_NAMES, isMeetProvider } from "@/lib/call-setup";
@@ -306,15 +306,14 @@ export async function usableProviders(statsId: string | null): Promise<MeetProvi
   return view.providers.filter((p) => view.connected[p] && !view.connected[p]?.broken);
 }
 
-/** Writes down a problem for the studio's list. Never throws. */
-export async function logProblem(statsId: string, provider: MeetProvider, what: string, error: string): Promise<void> {
-  if (!statsId || !isRedisConfigured()) return;
+/**
+ * Writes down a problem for the studio's list, only while the store is live: `what` may name a buyer, and must not
+ * come back after the store's erasure (#5230). Never throws.
+ */
+export async function logProblem(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, provider: MeetProvider, what: string, error: string): Promise<void> {
+  if (!store.statsId || !isRedisConfigured()) return;
   const entry: MeetProblem = { at: Date.now(), provider, what: what.slice(0, 200), error: error.slice(0, 300) };
-  await redisPipeline([
-    ["LPUSH", logKey(statsId), JSON.stringify(entry)],
-    ["LTRIM", logKey(statsId), 0, LOG_SIZE - 1],
-    ["EXPIRE", logKey(statsId), LOG_SECONDS],
-  ]).catch(() => {});
+  await pushWhileStoreLive(store, logKey(store.statsId), JSON.stringify(entry), LOG_SIZE, LOG_SECONDS).catch(() => {});
 }
 
 // ---- Connecting --------------------------------------------------------------

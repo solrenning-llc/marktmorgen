@@ -69,6 +69,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { noticeCreator } from "@/lib/account-notice";
 import { roomOf } from "@/lib/call-rooms";
 import type { Store } from "@/lib/store";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { hostWriteTarget } from "@/lib/host-calendar";
 
 /** Minutes between the tries after a failure; one more try than there are gaps is the first. */
@@ -84,10 +85,41 @@ export const MAX_GUESTS = 200;
 /** Stores with meetings still to come, for the job that reads their refunds: "<callsId>|<handle>", by the last call's end. */
 export const MEET_STORES = "nl:meet:stores";
 
+// The same rule as MEET_RECORD_IF_LIVE (lib/meet-records.ts), for the store's place in MEET_STORES: a booking confirmed
+// while the store is erased never lists it again (#5230). KEYS the list, the store's live key and the erasing hash;
+// ARGV the store's field, its statsId, its ref, the score and the member.
+const MEET_STORE_IF_LIVE = `-- marktmorgen:meet-store-live:v1
+if redis.call("HGET", KEYS[3], ARGV[1]) then return 0 end
+if ARGV[2] == "" then
+  if redis.call("GET", KEYS[2]) ~= ARGV[3] then return 0 end
+else
+  local raw = redis.call("GET", KEYS[2])
+  if not raw then return 0 end
+  local ok, record = pcall(cjson.decode, raw)
+  if not ok or type(record) ~= "table" then return -1 end
+  if record["statsId"] ~= ARGV[2] then return 0 end
+end
+redis.call("ZADD", KEYS[1], "GT", ARGV[4], ARGV[5])
+return 1`;
+
+/** keepMeetStore for a booking of `store`, only while that store is live. A failure is only logged. */
+export async function keepLiveMeetStore(store: Pick<Store, "statsId" | "sid" | "handle" | "callsId" | "email" | "extra">, end: number): Promise<void> {
+  if (!store.callsId) return;
+  try {
+    const fence = await storeLiveFence(store);
+    if (fence.statsId === null) return;
+    await redisPipeline([["EVAL", MEET_STORE_IF_LIVE, 3, MEET_STORES, fence.live, fence.erasing, fence.field, fence.statsId, fence.ref, end, `${store.callsId}|${store.handle}`]]);
+  } catch (error) {
+    console.error("keeping a store among those with meetings to come failed", error);
+  }
+}
+
 /**
  * A store with a call ending at `end` (ms) is kept in MEET_STORES at least until then: ZADD GT, so a booking with an
  * earlier end never lowers the store's place below a later meeting's (the five-minute job takes a store whose last
  * meeting ended a day ago off the list, and its refunds are read no more). One command; a failure is only logged.
+ * For the calendar feed only (lib/calendar-sync.ts), which has no store at hand and has just seen that the store's
+ * settings are still there; a booking uses keepLiveMeetStore.
  */
 export async function keepMeetStore(store: Pick<Store, "callsId" | "handle">, end: number): Promise<void> {
   if (!store.callsId) return;
@@ -212,13 +244,13 @@ export async function meetingFor(ask: MeetingAsk): Promise<MeetRecord> {
           record = { ...record, added: guests };
         } catch (error) {
           const words = problemWords(error, "google");
-          await logProblem(ask.store.statsId as string, "google", `Adding a buyer to "${ask.title}"`, words);
+          await logProblem(ask.store, "google", `Adding a buyer to "${ask.title}"`, words);
           record = { ...record, todo: "guests", tries: 0, error: words, next: now };
           record = nextTry(record, now);
         }
       }
       // Otherwise something is already waiting to be done, and the guest list goes with it.
-      await writeRecord(record);
+      await writeRecord(record, await storeLiveFence(ask.store));
       return record;
     }
     const base: MeetRecord = {
@@ -255,13 +287,14 @@ export async function meetingFor(ask: MeetingAsk): Promise<MeetRecord> {
       record = { ...base, id: made.id, link: made.link, made: true, account: made.account, added: made.added };
     } catch (error) {
       const words = problemWords(error, ask.provider);
-      await logProblem(base.statsId, ask.provider, `Making the ${ask.provider === "google" ? "Google Meet" : "Zoom"} link for "${ask.title}"`, words);
+      await logProblem(ask.store, ask.provider, `Making the ${ask.provider === "google" ? "Google Meet" : "Zoom"} link for "${ask.title}"`, words);
       const fallback = await fallbackLink(ask);
       record = { ...base, link: fallback, error: words };
       // Worth trying again only while a new link would still reach people in time.
       if (ask.start - now > SWITCH_BEFORE_MS) record = nextTry({ ...record, todo: "create" }, now);
     }
-    await writeRecord(record);
+    // A store erased while the provider answered keeps no record: this booking's link is given, and nothing is written.
+    await writeRecord(record, await storeLiveFence(ask.store));
     return record;
   };
   if (!isRedisConfigured() || !ask.store.statsId) {
@@ -311,14 +344,17 @@ function emptyRecord(ask: MeetingAsk): MeetRecord {
   };
 }
 
-/** Runs `change` on a scope's record under its lock, and writes what it returns. */
-async function onRecord(scope: string, change: (record: MeetRecord) => Promise<MeetRecord | null>): Promise<MeetRecord | null> {
+/**
+ * Runs `change` on a scope's record under its lock, and writes what it returns. Null when there is no record, also when
+ * the store was erased meanwhile and nothing was written.
+ */
+async function onRecord(store: StoreRef, scope: string, change: (record: MeetRecord) => Promise<MeetRecord | null>): Promise<MeetRecord | null> {
   if (!isRedisConfigured()) return null;
   return withLock(lockKey(scope), 45, lockWait(15_000), async () => {
     const record = await readRecord(scope);
     if (!record) return null;
     const next = await change(record);
-    if (next) await writeRecord(next);
+    if (next && (await writeRecord(next, await storeLiveFence(store))) === "gone") return null;
     return next ?? record;
   });
 }
@@ -353,7 +389,7 @@ async function perform(record: MeetRecord, store: StoreRef): Promise<MeetRecord>
  * is moved too. Nothing to do when it never had one.
  */
 export async function moveMeeting(store: StoreRef, scope: string, start: number, end: number, tz: string): Promise<MeetRecord | null> {
-  return onRecord(scope, async (record) => {
+  return onRecord(store, scope, async (record) => {
     if (record.gone) return null;
     const moved: MeetRecord = { ...record, start, end, tz };
     // Not made yet: a later try makes it at the new time.
@@ -366,7 +402,7 @@ export async function moveMeeting(store: StoreRef, scope: string, start: number,
       return { ...moved, todo: record.todo === "patch" ? "" : record.todo, error: record.todo === "patch" ? "" : record.error };
     } catch (error) {
       const words = problemWords(error, record.provider);
-      await logProblem(record.statsId, record.provider, `Moving "${record.title}" to its new time`, words);
+      await logProblem(store, record.provider, `Moving "${record.title}" to its new time`, words);
       return nextTry({ ...moved, todo: "patch", tries: 0, error: words }, Date.now());
     }
   }).catch((error) => {
@@ -379,7 +415,7 @@ export async function moveMeeting(store: StoreRef, scope: string, start: number,
 export async function leaveMeeting(store: StoreRef, scope: string, guest: string | null): Promise<MeetRecord | null> {
   if (!guest) return null;
   const who = guest.trim().toLowerCase();
-  return onRecord(scope, async (record) => {
+  return onRecord(store, scope, async (record) => {
     if (record.gone || !record.guests.includes(who)) return null;
     const guests = record.guests.filter((g) => g !== who);
     const left: MeetRecord = { ...record, guests };
@@ -391,7 +427,7 @@ export async function leaveMeeting(store: StoreRef, scope: string, guest: string
       return { ...left, added: guests };
     } catch (error) {
       const words = problemWords(error, "google");
-      await logProblem(record.statsId, "google", `Taking a buyer off "${record.title}"`, words);
+      await logProblem(store, "google", `Taking a buyer off "${record.title}"`, words);
       return nextTry({ ...left, todo: record.todo === "" ? "guests" : record.todo, tries: 0, error: words }, Date.now());
     }
   }).catch((error) => {
@@ -402,7 +438,7 @@ export async function leaveMeeting(store: StoreRef, scope: string, guest: string
 
 /** A one-to-one booking refunded in full: its event or meeting is removed. */
 export async function cancelMeeting(store: StoreRef, scope: string): Promise<MeetRecord | null> {
-  return onRecord(scope, async (record) => {
+  return onRecord(store, scope, async (record) => {
     if (record.gone) return null;
     const gone: MeetRecord = { ...record, gone: true };
     if (!record.made) return { ...gone, todo: "", next: 0 };
@@ -414,7 +450,7 @@ export async function cancelMeeting(store: StoreRef, scope: string): Promise<Mee
       return { ...gone, todo: "", tries: 0, next: 0, error: "" };
     } catch (error) {
       const words = problemWords(error, record.provider);
-      await logProblem(record.statsId, record.provider, `Removing "${record.title}" after a refund`, words);
+      await logProblem(store, record.provider, `Removing "${record.title}" after a refund`, words);
       return nextTry({ ...gone, todo: "delete", tries: 0, error: words }, Date.now());
     }
   }).catch((error) => {
@@ -434,7 +470,7 @@ export type RetryOutcome =
  */
 export async function retryRecord(store: StoreRef, scope: string, booked: () => Promise<number>): Promise<RetryOutcome | null> {
   let outcome: RetryOutcome | null = null;
-  await onRecord(scope, async (record) => {
+  const kept = await onRecord(store, scope, async (record) => {
     const now = Date.now();
     if (!record.todo || record.next > now) {
       outcome = { kind: "skipped", record };
@@ -492,7 +528,8 @@ export async function retryRecord(store: StoreRef, scope: string, booked: () => 
       return failed;
     }
   });
-  return outcome;
+  // Nothing was kept: nobody is told of a meeting of a store that was erased meanwhile.
+  return kept ? outcome : null;
 }
 
 function descriptionFor(record: MeetRecord): string {
@@ -572,7 +609,7 @@ export async function callMeeting(input: {
     // private room, for a product that makes meetings and has no record yet.
     fallback: () => roomOf(store.callsId, { product: product.id, setup, session, start, end }),
   });
-  await keepMeetStore(store, end);
+  await keepLiveMeetStore(store, end);
   return record;
 }
 

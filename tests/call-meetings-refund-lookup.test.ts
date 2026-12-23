@@ -8,6 +8,7 @@
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { syncMeetings } from "@/lib/call-meetings";
 import { callScope, readRecord, writeRecord, type MeetRecord } from "@/lib/meet-records";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { MEET_STORES } from "@/lib/meet-links";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -78,7 +79,7 @@ async function main(): Promise<void> {
   /** One call, refunded in full and succeeded; its lookup answers `odd` first, then its own session. */
   const oddThenRight = async (tag: string, odd: unknown, created: number) => {
     const pi = `pi_TestLookup${tag}`;
-    await writeRecord(meeting(pi));
+    await writeRecord(meeting(pi), await storeLiveFence(callStore));
     replies[pi] = [odd, list([session(pi)])];
     refunds = [refund(`re_TestLookup${tag}`, pi, `ch_TestLookup${tag}`, created)];
     return pi;

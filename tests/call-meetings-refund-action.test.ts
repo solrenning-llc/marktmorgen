@@ -2,6 +2,7 @@
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { syncMeetings } from "@/lib/call-meetings";
 import { callScope, readRecord, writeRecord, type MeetRecord } from "@/lib/meet-records";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { MEET_STORES } from "@/lib/meet-links";
 import { advance, store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -61,7 +62,7 @@ async function main(): Promise<void> {
   const gone = async (pi: string) => (await readRecord(scopeOf(pi)))?.gone === true;
   const call = async (pi: string) => {
     sessionsByPayment[pi] = [{ id: `cs_test_${pi.slice(3)}`, payment_intent: pi, metadata: { kind: "call", store: "loomhouse", product: guide.product.id, start: String(callStart) }, customer_details: { email: "buyer@example.com" } }];
-    await writeRecord(meeting(pi));
+    await writeRecord(meeting(pi), await storeLiveFence(callStore));
   };
 
   part("C2-1: realistic: a call refund pending 70 days, one run a day, then succeeded: the meeting ends");
@@ -76,7 +77,7 @@ async function main(): Promise<void> {
   }
   is("still held after 70 days pending: never read as handled", Number((await redis.pipeline([["SISMEMBER", `nl:meet:rf:${callsId}:seen`, "re_TestPrerevC2Day1"]]))[0]), 0);
   // The meeting's record outlives a call months away in production; the stand-in's clock moved 70 days, so write it again.
-  await writeRecord(meeting(pi1));
+  await writeRecord(meeting(pi1), await storeLiveFence(callStore));
   refunds[0] = refund("re_TestPrerevC2Day1", pi1, "succeeded", charge("ch_TestPrerevC2Day1", true, 4900), 4900, at1);
   await run();
   is("C2-1: ends once it succeeded", await gone(pi1), true);

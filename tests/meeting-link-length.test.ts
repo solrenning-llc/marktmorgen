@@ -17,6 +17,8 @@
 import * as callSetup from "@/lib/call-setup";
 import { cleanRoom } from "@/lib/call-setup";
 import { readRecord, recordKey, writeRecord, type MeetRecord } from "@/lib/meet-records";
+import { storeLiveFence } from "@/lib/store-live-cache";
+import { markLive } from "./live-store";
 import { zoomCreate } from "@/lib/meet-providers";
 import { meetingFor } from "@/lib/meet-links";
 import { store as redis } from "./redis-stub";
@@ -30,6 +32,7 @@ const base: MeetRecord = {
   made: true, start: Date.now() + 86_400_000, end: Date.now() + 90_000_000, tz: "UTC", title: "A call", guests: [], added: [],
   todo: "", tries: 0, next: 0, error: "", updates: 0, gone: false, host: "", calendar: "",
 };
+const shop = { email: "link-length@example.com", sid: "a".repeat(32), extra: false, statsId: base.statsId };
 /** A Zoom join link that ZOOM_LINK accepts, exactly `length` characters long, its length in the host. */
 const zoomLink = (length: number) => {
   const tail = ".zoom.us/j/123456789";
@@ -47,7 +50,8 @@ async function main(): Promise<void> {
   for (const [label, link] of [["a usual Zoom link", "https://us02web.zoom.us/j/123456789?pwd=abcDEF123"], ["600 characters, the length in the query", queryLink(READER_KEEPS)]] as const) {
     redis.clear();
     const fits = { ...base, link };
-    await writeRecord(fits);
+    await markLive(shop);
+    is(`${label}: kept`, await writeRecord(fits, await storeLiveFence(shop)), "kept");
     is(`${label}: read back as written`, await readRecord(scope), fits);
   }
 
@@ -57,7 +61,7 @@ async function main(): Promise<void> {
     ["550 characters whose host runs past the 500-character cut", zoomLink(550)],
   ] as const) {
     redis.clear();
-    const refused = await writeRecord({ ...base, link }).then(() => "stored", (error: unknown) => (error instanceof Error ? "refused" : "?"));
+    const refused = await writeRecord({ ...base, link }, await storeLiveFence(shop)).then(() => "stored", (error: unknown) => (error instanceof Error ? "refused" : "?"));
     is(`${label}: writeRecord refuses it`, refused, "refused");
     is(`${label}: nothing is left that would read as unreadable`, held(), null);
   }
@@ -84,11 +88,12 @@ async function main(): Promise<void> {
   is("cleanRoom keeps it (120 characters typed) and it grows past 600", typeof own === "string" && own !== "bad" && own.length > READER_KEEPS, true);
   redis.clear();
   const ask = {
-    store: { statsId: base.statsId, handle: base.handle, callsId: base.callsId },
+    store: { ...shop, handle: base.handle, callsId: base.callsId },
     provider: "zoom" as const, scope, group: false, product: "call", session: base.session, title: "A call", description: "",
     start: base.start, end: base.end, tz: "UTC", guest: null,
     fallback: async () => own as string,
   } as unknown as Parameters<typeof meetingFor>[0];
+  await markLive(shop);
   const made = await meetingFor(ask);
   is("the meeting could not be made, and the record gives no link", [made.made, made.link], [false, ""]);
   const read = await readRecord(scope).then((record) => record?.link ?? null, () => "unreadable");

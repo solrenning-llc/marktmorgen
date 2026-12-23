@@ -4474,6 +4474,8 @@ export class MemoryRedis {
         }
         if (key.startsWith("-- marktmorgen:meet-gone:v1\n")) return this.meetGone(args);
         if (key.startsWith("-- marktmorgen:meet-keep:v2\n")) return this.meetKeep(args);
+        if (key.startsWith("-- marktmorgen:meet-record-live:v1\n")) return this.meetRecordLive(args);
+        if (key.startsWith("-- marktmorgen:meet-store-live:v1\n")) return this.meetStoreLive(args);
         // The take scripts and their kin, mirrored from the tests' stand-in (lib/redis-memory-take.ts), by the name on the
         // script's first line, so `next dev` and the demo store run them too (#4969's Mobile render). Last, before the
         // refusal: a script the chain above already runs is never taken here.
@@ -5702,6 +5704,51 @@ export class MemoryRedis {
     if (held !== undefined && !(held instanceof Set)) throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
     this.run(["SADD", index, statsId]);
     this.run(["SET", conn, connection]);
+    return 1;
+  }
+
+  /** One command of a script, counted as Upstash bills it. */
+  private counted(command: (string | number)[]): unknown {
+    this.scriptCalls += 1;
+    return this.run(command);
+  }
+
+  /** The rule of lib/live-fence.ts SET_IF_STORE_LIVE: null for a live store, else the script's answer, 0 or -1. */
+  private meetStoreRefused(live: string, erasing: string, field: string, statsId: string, ref: string): 0 | -1 | null {
+    if (this.counted(["HGET", erasing, field]) !== null) return 0;
+    const raw = this.counted(["GET", live]);
+    if (statsId === "") return raw === ref ? null : 0;
+    if (raw === null) return 0;
+    let record: unknown;
+    try {
+      record = JSON.parse(String(raw));
+    } catch {
+      return -1;
+    }
+    if (!record || typeof record !== "object") return -1;
+    return (record as { statsId?: unknown }).statsId === statsId ? null : 0;
+  }
+
+  /** lib/meet-records.ts MEET_RECORD_IF_LIVE, step for step (tests/meet-redis-scripts.test.ts holds it to Redis). */
+  private meetRecordLive(args: string[]): unknown {
+    const { keys, argv } = evalShape(args);
+    const [record, queue, live, erasing] = keys;
+    const [field, statsId, ref, value, seconds, scope, due] = argv;
+    const refused = this.meetStoreRefused(live, erasing, field, statsId, ref);
+    if (refused !== null) return refused;
+    this.counted(["SET", record, value, "EX", seconds]);
+    this.counted(due === "" ? ["ZREM", queue, scope] : ["ZADD", queue, due, scope]);
+    return 1;
+  }
+
+  /** lib/meet-links.ts MEET_STORE_IF_LIVE, step for step (tests/meet-redis-scripts.test.ts holds it to Redis). */
+  private meetStoreLive(args: string[]): unknown {
+    const { keys, argv } = evalShape(args);
+    const [stores, live, erasing] = keys;
+    const [field, statsId, ref, score, member] = argv;
+    const refused = this.meetStoreRefused(live, erasing, field, statsId, ref);
+    if (refused !== null) return refused;
+    this.counted(["ZADD", stores, "GT", score, member]);
     return 1;
   }
 

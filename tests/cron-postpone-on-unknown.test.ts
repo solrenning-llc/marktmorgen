@@ -10,6 +10,8 @@ import { sendReviewRequests } from "@/lib/review-requests";
 import { syncMeetings } from "@/lib/call-meetings";
 import { ASK_DUE_KEY, askMember, scheduleReviewAsk } from "@/lib/review-ask";
 import { MEET_QUEUE, type MeetRecord, callScope, writeRecord } from "@/lib/meet-records";
+import { storeLiveFence } from "@/lib/store-live-cache";
+import { markLive } from "./live-store";
 import {
   type Store,
   addProduct,
@@ -238,7 +240,7 @@ test("review requests (control): a confirmed nil store drops the order", async (
 // ---- Meetings ------------------------------------------------------------------------
 
 const callsId = "c".repeat(16);
-const callStore = { statsId: "m".repeat(32), callsId, handle: "postponecalls", stripeAccountId: null, previousHandles: [] } as unknown as Store;
+const callStore = { email: "postpone-calls@example.test", sid: "c".repeat(32), extra: false, statsId: "m".repeat(32), callsId, handle: "postponecalls", stripeAccountId: null, previousHandles: [] } as unknown as Store;
 
 /** A refunded booking's meeting still to be taken down: its retry needs no provider (the record is gone), only the store. */
 async function meetingDue(session: string, handle = callStore.handle, dueAgo = 1000): Promise<string> {
@@ -249,7 +251,8 @@ async function meetingDue(session: string, handle = callStore.handle, dueAgo = 1
     title: "Synthetic call", guests: [], added: [], todo: "create", tries: 1, next: Date.now() - dueAgo, error: "", updates: 0, gone: true,
     host: "", calendar: "",
   };
-  await writeRecord(record);
+  await markLive(callStore);
+  assert.equal(await writeRecord(record, await storeLiveFence(callStore)), "kept");
   assert.equal(queued(MEET_QUEUE, scope), true);
   return scope;
 }

@@ -52,7 +52,7 @@ import { retryPayPalCancelNotices, sweepPayPal } from "@/lib/paypal-delivery";
 import { dropEnrollment } from "@/lib/learn";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
-import { onAccount, platformKey } from "@/lib/stripe-account";
+import { StripeError, onAccount, platformKey } from "@/lib/stripe-account";
 import { isSettled } from "@/lib/instant-pay";
 import { CONFIRM_WITHIN_SECONDS, type SessionRecord, canConfirm, confirmPurchase, confirmationKey } from "@/lib/purchase-email";
 import { REMIND_WITHIN_SECONDS, remindAbandoned } from "@/lib/checkout-recovery";
@@ -374,6 +374,9 @@ return #ARGV - 2`;
  * walk reaches it (an hour is twelve runs, at most 3,600 sessions of one kind, when the store is reached every run).
  */
 const WALK_LATE_SECONDS = 60 * 60;
+/** Whether Stripe refused a list because it has no session of this very id. */
+const saysMissing = (error: unknown, id: string): boolean =>
+  error instanceof StripeError && (error.status === 400 || error.status === 404) && /^No such /.test(error.stripeMessage) && error.stripeMessage.includes(`'${id}'`);
 
 /**
  * Walks one store's checkouts of the last day of one `kind`, newest first, at most MAX_PAGES_PER_STORE pages a run,
@@ -426,8 +429,9 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
       try {
         listed = await onAccount("GET", account, query);
       } catch (error) {
-        // The place may be a session Stripe no longer lists: let it go, so the next run is not stuck on it.
-        if (page === 0 && resumed) place = "";
+        // A place Stripe says it does not have is let go, so the next run is not stuck on it. Any other failure (a 500,
+        // a 429, a timeout) says nothing about the place, and it is kept (#4733).
+        if (page === 0 && resumed && saysMissing(error, after)) place = "";
         throw error;
       }
       // A page that is not a list is not "no checkouts" (CX-123 rule 24, L6): it stops this store's sweep, said as failed.
@@ -874,8 +878,9 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
   // The buyers' notices of canceled PayPal orders the sender refused, tried again once a run, for every store
   // (lib/paypal-sales.ts, retryCancelNotices): one ZRANGEBYSCORE, and a batch at most.
   await retryPayPalCancelNotices(deadline).catch((error) => console.error("trying canceled PayPal orders' notices again failed", error));
-  // The stores with open payment requests, read once a run.
-  const requesting = await storesWithRequests().catch(() => new Set<string>());
+  // The stores with open payment requests, read once a run. Not read, the run stops before its first store with its
+  // place kept (#4729): read as "none", a store that only takes requests was passed over and the place moved on.
+  const requesting = await storesWithRequests();
   // Pending affiliate links the stores' own listings no longer bring (past their checkout's day, a store this run does
   // not reach), first, inside the run's deadline (lib/affiliates.ts notePendingDue, owner's decision 6).
   counts.failed += await notePendingDue(Math.floor(Date.now() / 1000), deadline).catch((error: unknown) => {

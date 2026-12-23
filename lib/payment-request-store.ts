@@ -35,7 +35,7 @@
  */
 import { personKey } from "@/lib/person-key";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Held, LockBusyError, releaseLock, takeLock, withLock } from "@/lib/redis-lock";
 import { type Store } from "@/lib/store";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -554,11 +554,13 @@ export async function dropReminder(sid: string, id: string): Promise<void> {
   await redisPipeline([["ZREM", DUE, `${sid}|${id}`]]).catch(() => undefined);
 }
 
-/** The stores with open requests, for the five-minute job. */
+/** The stores with open requests, for the five-minute job. Throws when the list did not read: never "no store" (#4729). */
 export async function storesWithRequests(): Promise<Set<string>> {
   if (!isRedisConfigured()) return new Set();
-  const [raw] = await redisPipeline([["SMEMBERS", STORES]]);
-  return new Set(Array.isArray(raw) ? raw.map(String) : []);
+  const replies = repliesFor(await redisPipeline([["SMEMBERS", STORES]]), 1);
+  const stores = replies ? stringList(replies[0]) : null;
+  if (!stores || stores.some((sid) => sid === "")) throw new UnknownReplyError("the stores with open payment requests (SMEMBERS)");
+  return new Set(stores);
 }
 
 /** Leaves a store off that list once it has no open request. */

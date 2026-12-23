@@ -1,0 +1,126 @@
+/**
+ * The five-minute checkout sweep (lib/checkout-sweep.ts) keeps its place when an answer it needs did not come (Codex X8):
+ *
+ *  - #4733: any failure of the first page after a saved place, a 500 or a 429 as well, deleted the place, so the walk
+ *    started again from the newest checkouts, and an old paid order could leave the day unread. The place is let go
+ *    only when Stripe says it has no session of that very id;
+ *  - #4729: the list of stores with open payment requests, when it did not read, was taken for "no store": a store
+ *    that only takes requests was passed over and the sweep's place moved on. The run now stops with its place kept.
+ *
+ * Checked against stand-ins for Stripe, the mail and Redis; nothing real is reached.
+ */
+import { sweepCheckouts } from "@/lib/checkout-sweep";
+import { storesWithRequests } from "@/lib/payment-request-store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+import { paidPeriod } from "./billing-period-fixture";
+import { installSesMailFixture } from "./ses-mail-fixture";
+
+type Failure = { status: number; body: unknown } | "unreachable";
+let failWith: Failure | null = null;
+let from: (string | null)[] = [];
+const mail = installSesMailFixture({
+  fallback: (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/v1/checkout/sessions") {
+      const after = url.searchParams.get("starting_after");
+      from.push(after);
+      if (failWith && after) {
+        if (failWith === "unreachable") throw new TypeError("fetch failed");
+        return new Response(JSON.stringify(failWith.body), { status: failWith.status });
+      }
+    }
+    return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
+  },
+});
+const OWNER = "sweep-place@example.com";
+const PLACE_ID = "cs_test_sweepplace0000001";
+const INDEX = "nl:payreq:stores";
+const CURSOR = "nl:sweep:cursor";
+
+async function quietly<T>(run: () => Promise<T>): Promise<T | "stopped"> {
+  const log = console.error;
+  console.error = () => {};
+  try {
+    return await run();
+  } catch {
+    return "stopped";
+  } finally {
+    console.error = log;
+  }
+}
+
+async function main(): Promise<void> {
+  redis.clear();
+  mail.configure();
+  await mail.setReady(true, { max24: 50_000, rate: 100 });
+  process.env.STRIPE_SECRET_KEY = "sk_test_sweep_place_only_a_stand_in";
+  await claimHandle(OWNER, "sweepplace", "Harbor Kitchen", "");
+  await ensureStatsId(OWNER);
+  await ensureListId(OWNER);
+  await setStripeAccount(OWNER, "acct_1TestSwpPlace", true);
+  await setSubscription(OWNER, { customerId: "cus_SweepPlace1", subscriptionId: "sub_SweepPlace1", active: true, tier: "pro", period: paidPeriod() });
+  await setMailSettings(OWNER, { fromName: "Harbor Kitchen", address: "1 Main St, Portland, OR 97201" });
+  const course = await addProduct(OWNER, "Weeknight Course", "Thirty dinners.", "49", null);
+  if (!course.ok) throw new Error("no product");
+  await setProductLink(OWNER, course.product.id, "https://example.com/course");
+  const store = (await storeForEmail(OWNER))!;
+  const key = `nl:sweep:walk:complete:${store.stripeAccountId}:${store.sid || store.handle}`;
+  const place = `${Math.floor(Date.now() / 1000) - 300}|${PLACE_ID}`;
+  const walkFrom = async (failure: Failure | null) => {
+    await redis.pipeline([["SET", key, place], ["DEL", CURSOR]]);
+    failWith = failure;
+    from = [];
+    await quietly(() => sweepCheckouts(Date.now() + 20_000));
+    failWith = null;
+    return (await redis.pipeline([["GET", key]]))[0];
+  };
+  const stripe = (status: number, message: string, type = "invalid_request_error"): Failure => ({ status, body: { error: { type, message } } });
+
+  part("Was RED: a failure that says nothing about the place keeps it");
+  for (const [label, failure] of [
+    ["500", stripe(500, "synthetic outage", "api_error")],
+    ["429", stripe(429, "synthetic limit", "rate_limit_error")],
+    ["403", stripe(403, `The key has no access to '${PLACE_ID}'`)],
+    ["Stripe not reached", "unreachable"],
+    ["a 404 for another session", stripe(404, "No such checkout.session: 'cs_test_someotherone0001'")],
+    ["a 404 for a session whose id starts with the place's", stripe(404, `No such checkout.session: '${PLACE_ID}9'`)],
+    ["a 400 about something else in the call", stripe(400, `Received unknown parameter beside '${PLACE_ID}'`)],
+    ["a 500 that names the place", stripe(500, `No such checkout.session: '${PLACE_ID}'`, "api_error")],
+  ] as const) {
+    is(`${label}: the walk asked from the place, and the place is kept`, [await walkFrom(failure), from.includes(PLACE_ID)], [place, true]);
+  }
+  part("A place Stripe says it does not have is let go, so the next run starts from the newest");
+  for (const status of [400, 404]) is(`${status}`, await walkFrom(stripe(status, `No such checkout.session: '${PLACE_ID}'`)), null);
+  part("The day's sessions read to the end: the place is let go, as before");
+  is("no place left", await walkFrom(null), null);
+
+  part("Was RED: the list of stores with open payment requests not read stops the run, its place kept");
+  const real = redis.pipeline.bind(redis);
+  for (const [label, reply] of [
+    ["a number", () => 12],
+    ["nothing", () => null],
+    ["text", () => "OK"],
+    ["a list with a member that is not text", () => ["sid1", 7]],
+    ["a list with an empty member", () => ["sid1", ""]],
+    ["a timeout", () => { throw new Error("synthetic Redis timeout"); }],
+  ] as const) {
+    await redis.pipeline([["SADD", INDEX, "request-store"], ["SET", CURSOR, "0|1"]]);
+    redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "SMEMBERS" && commands[0]?.[1] === INDEX ? [(reply as () => unknown)()] : real(commands))) as typeof redis.pipeline;
+    from = [];
+    const outcome = await quietly(() => sweepCheckouts(Date.now() + 20_000));
+    redis.pipeline = real;
+    is(`${label}: stopped before any store, the place kept`, [outcome, from.length, (await redis.pipeline([["GET", CURSOR]]))[0]], ["stopped", 0, "0|1"]);
+  }
+  part("The list read: its stores, or none");
+  is("the stores it holds", [...(await storesWithRequests())], ["request-store"]);
+  await redis.pipeline([["DEL", INDEX], ["DEL", CURSOR]]);
+  is("an empty list is no store, and the sweep goes on", [(await storesWithRequests()).size, (await quietly(() => sweepCheckouts(Date.now() + 20_000))) !== "stopped"], [0, true]);
+  done();
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

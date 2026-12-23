@@ -46,6 +46,10 @@ redis.pipeline = (async (commands: (string | number)[][]) => {
   return realPipeline(commands);
 }) as typeof redis.pipeline;
 
+/** A store with no place left looks, at most once a minute, for abandoned checkouts of its own to close (#3970): one list. */
+const LOOK = "GET /checkout/sessions";
+let looks = 0;
+
 const promotionReads = () => calls.filter((c) => c === "GET /promotion_codes").length;
 
 async function main(): Promise<void> {
@@ -73,9 +77,11 @@ async function main(): Promise<void> {
       admission = refusal;
       calls.length = 0;
       const result = await open();
-      is(`${what}, the order not admitted (${refusal === "paused" ? "the month's figure reached" : "Redis failing"}): refused, with nothing read from Stripe`, [result === "opened", calls], [false, []]);
+      is(`${what}, the order not admitted (${refusal === "paused" ? "the month's figure reached" : "Redis failing"}): refused, with nothing read from Stripe for it`, [result === "opened", calls.filter((c) => c !== LOOK)], [false, []]);
+      looks += calls.filter((c) => c === LOOK).length;
     }
   }
+  is("the refusals of one minute look once for abandoned checkouts, all together", looks, 1);
   admission = "real";
 
   part("A call's deposit code: read from the creator's Stripe only after one of the store's buyer requests is taken");

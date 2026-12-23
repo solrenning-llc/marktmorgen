@@ -5,14 +5,14 @@ import type { StripePurchaseBinding } from "@/lib/dispute-purchase-binding";
 import { readRetainedPreorderReview, PREORDER_REVIEW_READ } from "@/lib/dispute-preorder-review";
 import { state, reset } from "./dispute-preorder-world";
 const store = { sid: "storefixture", statsId: "statsfixture", stripeAccountId: "acct_fixture", tier: "creator" } as Store;
-const binding = { account: "acct_fixture", purchase: "cs_fixture", product: "a".repeat(32), paymentIntent: "pi_fixture", buyerEmail: "buyer@example.test", checkoutCreatedAt: 100, chargeCreatedAt: 110 } as StripePurchaseBinding;
+const binding = { account: "acct_fixture", purchase: "cs_test_fixture0001", product: "a".repeat(32), paymentIntent: "pi_fixture", buyerEmail: "buyer@example.test", checkoutCreatedAt: 100, chargeCreatedAt: 110 } as StripePurchaseBinding;
 const row = { to: binding.buyerEmail, pi: binding.paymentIntent, at: 100, given: 120 };
 const at = 200_000;
 test("one exact retained row requires funding and allowance before a bounded read", async () => {
  reset();state.reply=[1,JSON.stringify(row),60_000];
  assert.deepEqual(await readRetainedPreorderReview(store,binding,at),{status:"available",checkoutCreatedAt:100,grantedAt:120,revokedAt:null,lookupStartedAt:200,retainedUntil:260});
  assert.deepEqual(state.order,["funding","integration","read"]);
- assert.deepEqual(state.commands,[["EVAL",PREORDER_REVIEW_READ,1,"nl:pre:statsfixture:"+"a".repeat(32),"cs_fixture"]]);
+ assert.deepEqual(state.commands,[["EVAL",PREORDER_REVIEW_READ,1,"nl:pre:statsfixture:"+"a".repeat(32),"cs_test_fixture0001"]]);
  assert.match(PREORDER_REVIEW_READ,/string.len\(v\)>1024/);
  assert.equal(/redis.call\("(?:SET|EXPIRE|PEXPIRE|HSET|DEL)"/.test(PREORDER_REVIEW_READ),false);
 });
@@ -43,4 +43,12 @@ test("missing record differs from unavailable and never implies no purchase", as
 test("grant and refund are separate recorded states, with no invented grant date", async () => {
  reset();state.reply=[1,JSON.stringify({...row,given:undefined,revoked:150}),60_000];
  assert.deepEqual(await readRetainedPreorderReview(store,binding,at),{status:"available",checkoutCreatedAt:100,grantedAt:null,revokedAt:150,lookupStartedAt:200,retainedUntil:260});
+});
+test("a live checkout's row is read; an id of another shape is never looked up (#4713)", async () => {
+ reset();state.reply=[1,JSON.stringify(row),60_000];
+ assert.equal((await readRetainedPreorderReview(store,{...binding,purchase:"cs_live_a1SyntheticCheckout01"},at)).status,"available");
+ assert.equal(state.commands[0].at(-1),"cs_live_a1SyntheticCheckout01");
+ for(const purchase of ["cs_fixture","cs_live_","pi_a1SyntheticCheckout01"]){
+  reset();assert.deepEqual(await readRetainedPreorderReview(store,{...binding,purchase},at),{status:"unavailable"});assert.deepEqual(state.order,[]);
+ }
 });

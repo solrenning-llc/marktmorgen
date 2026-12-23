@@ -12,6 +12,8 @@ function id(value: unknown, prefix: string): string | null {
   const raw = typeof value === "string" ? value : row(value)?.id;
   return typeof raw === "string" && new RegExp("^" + prefix + "_[A-Za-z0-9]{1,128}$").test(raw) ? raw : null;
 }
+/** A checkout's id as Stripe gives it, cs_live_ or cs_test_ and its own letters (#4713), as the store's other readers take it. */
+export const DISPUTED_CHECKOUT = /^cs_(?:test|live)_[A-Za-z0-9]{10,200}$/;
 function integer(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -35,7 +37,7 @@ export function bindStripeDisputePurchase(input: {
   const session = row(input.session);
   if (!dispute || !session || !id(input.account, "acct") ||
       dispute.object !== "dispute" || session.object !== "checkout.session" ||
-      !id(dispute.id, "du") || !id(session.id, "cs") ||
+      !id(dispute.id, "du") || typeof session.id !== "string" || !DISPUTED_CHECKOUT.test(session.id) ||
       session.mode !== "payment" || session.status !== "complete" || session.payment_status !== "paid") return null;
   const metadata = row(session.metadata);
   if (!metadata || typeof metadata.store !== "string" || !input.saleHandles.has(metadata.store) ||

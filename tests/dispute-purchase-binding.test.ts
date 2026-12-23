@@ -4,7 +4,7 @@ import { bindStripeDisputePurchase } from "@/lib/dispute-purchase-binding";
 function fixture() {
   const charge = { object: "charge", id: "ch_fixture", paid: true, captured: true, created: 200, payment_intent: "pi_fixture", amount: 1000, amount_captured: 1000, currency: "usd" };
   const session = {
-    object: "checkout.session", id: "cs_fixture", mode: "payment", status: "complete", payment_status: "paid",
+    object: "checkout.session", id: "cs_test_fixture0001", mode: "payment", status: "complete", payment_status: "paid",
     metadata: { store: "old-handle", product: "a".repeat(32), title: "Original synthetic title" },
     payment_intent: { object: "payment_intent", status: "succeeded", id: "pi_fixture", latest_charge: charge },
     customer_details: { email: "buyer@example.test" }, amount_total: 1000, currency: "usd", created: 100,
@@ -19,7 +19,7 @@ test("binds partial dispute to original account, payment, buyer and recorded tit
   assert.equal(bound.amount, 1000);
   assert.equal(bound.buyerEmail, "buyer@example.test");
   assert.equal(bound.title, "Original synthetic title");
-  assert.equal(bound.purchase, "cs_fixture");
+  assert.equal(bound.purchase, "cs_test_fixture0001");
   assert.equal(bound.checkoutCreatedAt, 100);
   assert.equal(bound.chargeCreatedAt, 200);
   assert.equal("paidAt" in bound, false);
@@ -79,4 +79,16 @@ test("authorization without capture or a succeeded intent is not settled purchas
   const incomplete = fixture();
   incomplete.session.payment_intent.status = "requires_capture";
   assert.equal(bindStripeDisputePurchase(incomplete), null);
+});
+test("a checkout's id as Stripe gives it, live or test, is bound; anything else is not (#4713)", () => {
+  for (const id of ["cs_live_a1SyntheticCheckout01", "cs_test_a1SyntheticCheckout01"]) {
+    const input = fixture();
+    input.session.id = id;
+    assert.equal(bindStripeDisputePurchase(input)?.purchase, id);
+  }
+  for (const id of ["cs_fixture", "cs_live_", "cs_live_short", "cs_other_a1SyntheticCheckout01", "cs_live_a1Synthetic_Checkout01", "cs_live_a1SyntheticCheckout01\n", "pi_a1SyntheticCheckout01", "", null, 7, { id: "cs_live_a1SyntheticCheckout01" }]) {
+    const input = fixture();
+    (input.session as { id: unknown }).id = id;
+    assert.equal(bindStripeDisputePurchase(input), null, String(id));
+  }
 });

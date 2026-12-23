@@ -16,7 +16,7 @@ export async function checkDisputeReview({browser,LOCAL,fixture,axeSource,is}){
   let arrived;const requestArrived=new Promise(resolve=>{arrived=resolve;});
   const title="<img src=x onerror='window.__de1Unexpected=true'>";
   const payload=()=>({ok:true,submitted:false,preorder:{status:"available",checkoutCreatedAt:100,grantedAt:250,revokedAt:null,lookupStartedAt:300,retainedUntil:600},history:"Historical records not loaded.",reason:"fraudulent",responseDeadline:null,pastDue:null,submissionCount:0,
-   binding:{account:"acct_fixture",dispute:mode==="yen"?"du_yen":"du_fixture",purchase:"cs_fixture",charge:"ch_fixture",paymentIntent:"pi_fixture",buyerEmail:"buyer@example.test",product:"a".repeat(32),title,checkoutCreatedAt:100,chargeCreatedAt:200,amount:1000,disputedAmount:500,currency:mode==="yen"?"jpy":"usd"}});
+   binding:{account:"acct_fixture",dispute:mode==="yen"?"du_yen":"du_fixture",purchase:"cs_test_fixture0001",charge:"ch_fixture",paymentIntent:"pi_fixture",buyerEmail:"buyer@example.test",product:"a".repeat(32),title,checkoutCreatedAt:100,chargeCreatedAt:200,amount:1000,disputedAmount:500,currency:mode==="yen"?"jpy":"usd"}});
   try{
    const page=await context.newPage();
    await context.route("**/*",async route=>{

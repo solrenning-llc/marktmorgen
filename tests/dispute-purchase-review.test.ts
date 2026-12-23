@@ -7,7 +7,7 @@ import { state, reset } from "./dispute-review-world";
 const store = { handle: "sample", stripeAccountId: "acct_fixture", tier: "creator", statsId: "statsfixture" } as unknown as Store;
 function fixture() {
   const charge = { object: "charge", id: "ch_fixture", paid: true, captured: true, amount: 1000, amount_captured: 1000, created: 200, currency: "usd", payment_intent: "pi_fixture", livemode: false };
-  const session = { object: "checkout.session", id: "cs_fixture", mode: "payment", status: "complete", payment_status: "paid", amount_total: 1000, created: 100, currency: "usd", livemode: false,
+  const session = { object: "checkout.session", id: "cs_test_fixture0001", mode: "payment", status: "complete", payment_status: "paid", amount_total: 1000, created: 100, currency: "usd", livemode: false,
     metadata: { store: "old-handle", product: "a".repeat(32), title: "Provider-recorded synthetic title" },
     customer_details: { email: "buyer@example.test" },
     payment_intent: { object: "payment_intent", id: "pi_fixture", status: "succeeded", livemode: false, latest_charge: charge } };
@@ -71,4 +71,12 @@ test("unknown deadline and history remain unknown without inventing submission p
   const result = await readDisputePurchaseReview(store, "du_fixture");
   assert.ok(result.ok);
   assert.equal(result.responseDeadline, null); assert.equal(result.pastDue, null); assert.equal(result.submissionCount, null); assert.equal(result.submitted, false);
+});
+test("a dispute of a live checkout is reviewed whole (#4713)", async () => {
+  reset(); const f = fixture();
+  f.listed.data[0].id = "cs_live_a1SyntheticCheckout01";
+  for (const item of [f.dispute, f.listed.data[0], f.listed.data[0].payment_intent, f.listed.data[0].payment_intent.latest_charge]) item.livemode = true;
+  state.replies.push(f.dispute, f.listed);
+  const result = await readDisputePurchaseReview(store, "du_fixture");
+  assert.equal(result.ok && result.binding.purchase, "cs_live_a1SyntheticCheckout01");
 });

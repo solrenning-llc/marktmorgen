@@ -160,6 +160,9 @@ main().catch(error=>{console.error(error);process.exitCode=1;});
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_payment_request_settle_redis import main as payment_request_settle_main
+    payment_request_settle_main()
     root = Path(__file__).resolve().parents[1]
     admit = script(root / "lib/order-admission.ts", "ADMIT_ORDERS")
     settle = script(root / "lib/order-admission.ts", "SETTLE_ADMITTED")

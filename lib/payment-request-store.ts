@@ -563,9 +563,20 @@ export async function storesWithRequests(): Promise<Set<string>> {
   return new Set(stores);
 }
 
+/**
+ * Takes a store off that list only while it has no open request (#4728): a request made after the count and before the
+ * removal had just put the store there, and a plain SREM took it off again, so nothing confirmed that request's payment
+ * if the buyer never came back. KEYS[1] the open requests, KEYS[2] the list; ARGV[1] the store. Answers SREM's, or 0
+ * with the store left there. Billed 1 + 2, only when the count was zero. lib/redis-memory.ts runs it the same way.
+ */
+export const SETTLE_IF_NONE_OPEN = `-- marktmorgen:payreq-settle-if-none:v1
+if redis.call("ZCARD", KEYS[1]) > 0 then return 0 end
+return redis.call("SREM", KEYS[2], ARGV[1])`;
+
 /** Leaves a store off that list once it has no open request. */
 export async function settleStoreList(sid: string, now = Date.now()): Promise<void> {
-  if ((await openCount(sid, now).catch(() => 1)) === 0) await redisPipeline([["SREM", STORES, sid]]).catch(() => undefined);
+  if ((await openCount(sid, now).catch(() => 1)) !== 0) return;
+  await redisPipeline([["EVAL", SETTLE_IF_NONE_OPEN, 2, openKey(sid), STORES, sid]]).catch(() => undefined);
 }
 
 /** How many times an erasure reads the person's set again, for a request made while it ran. */

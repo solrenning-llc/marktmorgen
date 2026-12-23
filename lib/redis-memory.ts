@@ -2247,6 +2247,10 @@ export class MemoryRedis {
           }
           return 1;
         }
+        // lib/payment-request-store.ts SETTLE_IF_NONE_OPEN: a store off the sweep's list only while it has no open request.
+        if (key.startsWith("-- marktmorgen:payreq-settle-if-none:v1\n") && args[0] === "2" && args.length === 4) {
+          return Number(this.run(["ZCARD", args[1]])) > 0 ? 0 : this.run(["SREM", args[2], args[3]]);
+        }
         if (key.startsWith("-- marktmorgen:pause-due-observation:v1\n") && args[0] === "1" && args.length === 3) {
           const [,target,deadline]=args;
           if(!/^(0|[1-9][0-9]*)$/.test(deadline)||Number(deadline)>1_000_000_000_000)return [-1];

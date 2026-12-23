@@ -3,6 +3,7 @@
  * one of our own routes said it a moment ago (#4399; lib/said-here.ts). The real page, for a real store on the
  * in-memory Redis, opened with an address somebody typed and with the one our routes send. Nothing real is reached.
  */
+import { readFileSync } from "node:fs";
 import { isValidElement } from "react";
 import { NextRequest } from "next/server";
 import { answering } from "./security/next-headers";
@@ -60,9 +61,15 @@ async function main(): Promise<void> {
     is("sent by our route: said", (await shows(away("https://marktmorgen.com", studioPath(store, query)).headers.get("Location")!))(title), true);
   }
 
+  part("Another store's outcome, in an address that opens this one");
+  const other = away("https://marktmorgen.com", studioPath({ sid: "f".repeat(32) }, "billing=on")).headers.get("Location")!;
+  is("not said of this one", (await shows(other))("You are subscribed"), false);
+
   part("Back from Stripe's payment page, which nothing of ours signs");
   const back = await shows(studioPath(store, "billing=canceled"));
   is("said without a claim about a charge", [back("You left the payment page"), back("Nothing was started")], [true, false]);
+  const editor = readFileSync("components/store-assistant-editor.tsx", "utf8");
+  is("nor by the assistant's box", /canceled: "([^"]+)"/.exec(editor)?.[1], "You left the payment page. If you did not pay there, nothing was started and nothing was charged.");
   done();
 }
 

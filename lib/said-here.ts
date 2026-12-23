@@ -49,17 +49,12 @@ export function withSaid(path: string, now = Date.now()): string {
  */
 export function saidHere(query: Query, store: string, now = Date.now()): Said {
   const proof = typeof query[SAID_PARAM] === "string" ? /^(\d{9,11})\.([0-9a-f]{40})$/.exec(query[SAID_PARAM]) : null;
-  const named = query.store ?? "";
-  if (!proof || named !== store) return {};
-  const until = Number(proof[1]);
-  const second = Math.floor(now / 1000);
-  if (until < second || until > second + SAID_SECONDS) return {};
+  const until = Number(proof?.[1]);
+  if (!proof || until < Math.floor(now / 1000)) return {};
   const said: Said = {};
   for (const name of SAID) {
     const value = query[name];
-    if (value === undefined) continue;
-    if (typeof value !== "string") return {};
-    said[name] = value;
+    if (typeof value === "string") said[name] = value;
   }
   const key = deriveKey("said-here");
   return key && timingSafeEqual(Buffer.from(signed(key, store, said, until)), Buffer.from(proof[2])) ? said : {};

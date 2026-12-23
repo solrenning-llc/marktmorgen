@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   is("the refund owed is still offered", typed.includes("and end the plan"), true);
   is("nor in the tab's title", (await title({ store: sid, done: "refunded" })).includes(words), false);
   const withdrew = Object.keys(PLAN_WITHDRAW_WORDS.notices)[0];
-  is("nor a withdrawal", (await page({ store: sid, withdraw: withdrew })).includes("data-withdraw-done"), false);
+  is("nor a withdrawal", [await page({ store: sid, withdraw: withdrew }), await title({ store: sid, withdraw: withdrew })].some((text) => text.includes(renderToStaticMarkup(PLAN_WITHDRAW_WORDS.notices[withdrew].title as never))), false);
 
   part("The same page, sent there by the route that acted");
   const location = away("https://marktmorgen.com", studioPath(who.store, "done=refunded", "refund")).headers.get("Location")!;
@@ -45,7 +45,7 @@ async function main(): Promise<void> {
   is("says so, and offers nothing more", [told.includes(words), told.includes('data-refund-done="refunded"'), told.includes("and end the plan")], [true, true, false]);
   is("in the tab's title too", (await title(queryOf(location))).includes(words), true);
   const gone = away("https://marktmorgen.com", `${studioPath(who.store, `withdraw=${withdrew}`, "refund")}#withdraw`).headers.get("Location")!;
-  is("a withdrawal's too, with its place on the page kept", [gone.endsWith("#withdraw"), (await page(queryOf(gone))).includes(`data-withdraw-done="${withdrew}"`)], [true, true]);
+  is("a withdrawal's too, with its place on the page kept", [gone.endsWith("#withdraw"), (await page(queryOf(gone))).includes(`data-withdraw-done="${withdrew}"`), (await page(queryOf(gone))).includes(renderToStaticMarkup(PLAN_WITHDRAW_WORDS.notices[withdrew].title as never))], [true, true, true]);
 
   part("What a signature holds for");
   const now = Date.UTC(2026, 11, 23, 12);

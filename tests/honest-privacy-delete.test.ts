@@ -72,6 +72,12 @@ async function main(): Promise<void> {
   // example in a screen reader's list of links, the link still says what it does.
   is("the link's own words say what it tries again", /href="\/privacy\/delete\?store=harbor"[^>]*>Try loading this store again<\/a>/.test(failed), true);
 
+  // Somebody who chose every store on that store's form (app/api/privacy/erase/route.ts) finds that choice there again.
+  const everyStore = await failing(() => page({ store: "harbor", scope: "all" }));
+  is("with every store chosen before, the link keeps the choice", everyStore.includes('href="/privacy/delete?store=harbor&amp;scope=all"'), true);
+  const chosen = await page({ store: "harbor", scope: "all" });
+  is("and the page it opens has it marked, alone", [...chosen.matchAll(/<input[^>]*name="scope"[^>]*>/g)].map(([tag]) => tag).filter((tag) => tag.includes(' checked=""')).map((tag) => /value="(\w+)"/.exec(tag)?.[1]), ["all"]);
+
   part("A store answered in an unknown shape is said so too, never 'no such store' (review of #2970, MEDIUM)");
   for (const [name, prefix, reply] of [
     ["the handle: no reply", "nl:store:handle:", []],

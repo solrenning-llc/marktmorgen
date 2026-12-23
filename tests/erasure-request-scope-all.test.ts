@@ -11,9 +11,13 @@
  * the store has room, has none, or the email provider fails; and the page
  * that answer opens always gives the published privacy contact, so a person
  * whose link could not be sent is not left without a way to ask.
+ *
+ * Asked from a store's own form, the page comes back with the choice made
+ * there (that store alone, or every store), so asking again asks for the same.
  */
 import { readFileSync } from "node:fs";
 import { isValidElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { NextRequest } from "next/server";
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { rememberBuyers, storesKnownFor } from "@/lib/buyer-library";
@@ -131,6 +135,21 @@ async function main(): Promise<void> {
   const downStranger = await askAll(STRANGER);
   resendFails = false;
   is("the same response for both (status, body, redirect)", downKnown, downStranger);
+
+  part("Asked from a store's form: the page comes back with the choice that was made there");
+  for (const scope of ["store", "all"]) {
+    ip += 1;
+    const back = await eraseRoute(new NextRequest("https://marktmorgen.com/api/privacy/erase", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": `198.51.100.${ip}` },
+      body: new URLSearchParams({ action: "ask", email: KNOWN, store: "erase-all-shop", scope }),
+    }));
+    await afterEnded();
+    const query = Object.fromEntries(new URL(back.headers.get("location") ?? "https://marktmorgen.com/").searchParams);
+    const html = renderToStaticMarkup(await DeletePage({ searchParams: Promise.resolve(query) }));
+    const checked = [...html.matchAll(/<input[^>]*name="scope"[^>]*>/g)].map(([tag]) => tag).filter((tag) => / checked=""/.test(tag)).map((tag) => /value="(\w+)"/.exec(tag)?.[1]);
+    is(`"${scope}": the same choice is marked, alone, so asking again asks for the same`, [query.status, checked], ["sent", [scope]]);
+  }
 
   part("The page that answer opens always gives the privacy contact");
   const page = walk(await DeletePage({ searchParams: Promise.resolve({ status: "sent" }) }));

@@ -269,6 +269,31 @@ end
 return write({unpack(ARGV, 1, #ARGV - 1)})`;
 
 /**
+ * ORDER_WRITE only while one key (the last) still holds the value it was read with (the last argument): the write and
+ * its room charge run in the same step as the check, so a record that key leads to is never written once the key is
+ * gone or leads elsewhere (#3968). {-3}: it no longer holds it, and nothing was written.
+ */
+export const ORDER_IF_HELD_GUARD = `-- marktmorgen:order-write-if-held:v1
+if redis.call('GET', KEYS[#KEYS]) ~= ARGV[#ARGV] then return {-3} end`;
+export const ORDER_WRITE_IF_HELD = `${ORDER_IF_HELD_GUARD}
+local function write(ARGV)
+${ORDER_WRITE.slice(ORDER_WRITE.indexOf("\n") + 1)}
+end
+return write({unpack(ARGV, 1, #ARGV - 1)})`;
+
+/**
+ * Writes and charges an order's records only while `key` still holds `value`. Null means it no longer does and nothing
+ * was written; every other reply is checked exactly as orderWrite checks it.
+ */
+export async function orderWriteIfHeld(owner: DataOwner, commands: Command[], key: string, value: string): Promise<unknown[] | null> {
+  if (!key || key.length > 512 || !value) throw new Error("an order's held write needs its key and the value it was read with");
+  const reply = repliesFor(await redisPipeline([orderScriptWith(owner, commands, ORDER_WRITE_IF_HELD, [key], [value])]), 1)?.[0];
+  const slots = listSlots(reply);
+  if (slots && slots.length === 1 && slots[0] === ORDER_STORE_GONE) return null;
+  return readScript(reply, commands).replies;
+}
+
+/**
  * Writes and charges an order record only while its store is live. Null means the closing fence refused the write;
  * every other reply is checked exactly as orderWrite checks it.
  */

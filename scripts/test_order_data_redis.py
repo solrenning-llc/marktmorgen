@@ -26,6 +26,9 @@ def main():
     write = script(root / "lib/order-data.ts", "ORDER_WRITE")
     # ORDER_WRITE_IF_NEW is put together in lib/order-data.ts exactly this way: the guard, then ORDER_WRITE below its first line.
     if_new = script(root / "lib/order-data.ts", "ORDER_IF_NEW_GUARD") + "\n" + write.split("\n", 1)[1]
+    # ORDER_WRITE_IF_HELD: its guard, then the same lines run without the last argument, as lib/order-data.ts puts them together.
+    body = write.split("\n", 1)[1]
+    if_held = script(root / "lib/order-data.ts", "ORDER_IF_HELD_GUARD") + "\nlocal function write(ARGV)\n" + body + "\nend\nreturn write({unpack(ARGV, 1, #ARGV - 1)})"
     base = "marktmorgen:integration:order:" + uuid.uuid4().hex
     room = base + ":room"
     redis = Redis()
@@ -166,6 +169,30 @@ def main():
         assert run_if_new(("HSETNX", sale, "cs_2", "KEY-C"), ("HSET", info, "a", "b", "c")) == [-1]
         assert redis.command("HEXISTS", sale, "cs_2") == 0 and redis.command("HEXISTS", info, "KEY-C") == 0 and held() == before
         print("PASS: written if new: every command with the first HSETNX, or, when its field is there or the call is not one it takes, nothing")
+
+        index, grant, listed = (base + ":held:" + part for part in ("index", "grant", "list"))
+        made.update((index, grant, listed))
+
+        def run_if_held(key, value, mode="NX"):
+            return redis.command("EVAL", if_held, 3, room, grant, key, 1, "SET", 2, 2, '{"e":"buyer@example.com"}', mode, value)
+
+        before = held()
+        assert run_if_held(index, "token-a") == [-3]
+        redis.command("SET", index, "token-b")
+        assert run_if_held(index, "token-a") == [-3]
+        assert redis.command("EXISTS", grant) == 0 and held() == before
+        redis.command("SET", index, "token-a")
+        wrote = run_if_held(index, "token-a")
+        assert wrote[1:] == ["OK"] and wrote[0] >= usage(grant), (wrote, usage(grant))
+        assert held() == (before[0] + wrote[0], before[1] + wrote[0]) and redis.command("GET", index) == "token-a"
+        assert run_if_held(index, "token-a") == [0, None]
+        redis.command("RPUSH", listed, "token-a")
+        try:
+            refused = run_if_held(listed, "token-a")
+        except Exception as error:
+            refused = str(error)
+        assert "WRONGTYPE" in str(refused), refused
+        print("PASS: written while held: only while the key holds the value it was read with, charged as any write; gone or changed, nothing")
 
         o, whole = held()
         assert o > 0 and whole == o + 64

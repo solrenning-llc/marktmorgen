@@ -4265,6 +4265,14 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:store-data:v1\n") && args[0] === "1") return this.storeData(args.slice(1));
         if (key.startsWith("-- marktmorgen:store-for-hit:v1\n") && args[0] === "1" && args.length === 5) return this.storeForHit(args.slice(1));
         if (key.startsWith("-- marktmorgen:order-write:v1\n")) return this.orderWrite(args);
+        // lib/order-data.ts ORDER_WRITE_IF_HELD: ORDER_WRITE, only while the last key still holds the last argument.
+        if (key.startsWith("-- marktmorgen:order-write-if-held:v1\n")) {
+          const count = Number(args[0]);
+          if (!Number.isSafeInteger(count) || count < 2) return [-1];
+          this.scriptCalls += 1;
+          if (this.run(["GET", args[count]]) !== args[args.length - 1]) return [-3];
+          return this.orderWrite([String(count - 1), ...args.slice(1, count), ...args.slice(1 + count, -1)]);
+        }
         if (key.startsWith("-- marktmorgen:order-write-if-new:v1\n")) return this.orderWriteIfNew(args);
         // lib/order-data.ts ORDER_WRITE_IF_STORE_LIVE: the ordinary measured write, only while the store id still
         // exists and the closing walk has not installed its erasure field. The final two keys and final argument are

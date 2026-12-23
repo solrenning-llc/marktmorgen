@@ -23,6 +23,7 @@ const unexpected = () => {
 };
 
 export const orderWrite = unexpected;
+export const orderWriteIfHeld = unexpected;
 export const orderWriteOnce = unexpected;
 export const storeForHandle = unexpected;
 export const MAX_STORE_BYTES = 1_000_000;

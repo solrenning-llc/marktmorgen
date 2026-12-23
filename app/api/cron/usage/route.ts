@@ -1,6 +1,8 @@
 import type { NextRequest } from "next/server";
 import { cronAllowed } from "@/lib/request-guard";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
+import { withCutoff } from "@/lib/fetch-timeout";
+import { type WalkedOn, walkOn } from "@/lib/walk-on";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail, sendEmailOutcome } from "@/lib/email";
@@ -18,7 +20,7 @@ import { largerPlanFor } from "@/lib/larger-plan";
 import { SITE_URL } from "@/lib/site-url";
 import { SETUP_VIDEO_SECONDS, costsPaused, standingOf, videoLimitFor } from "@/lib/plan-standing";
 import { watchedFolders, watchedIn } from "@/lib/watch";
-import { giveVideoWordBack, settleAll, storeOf, takeVideoWord } from "@/lib/watch-billing";
+import { giveVideoWordBack, settleAllWithin, storeOf, takeVideoWord } from "@/lib/watch-billing";
 import { allowanceWindow, calendarWindow, resetWords } from "@/lib/allowance-window";
 
 import { centsWords } from "@/lib/watch-rules";
@@ -93,15 +95,58 @@ const LEGACY_TOLD = "nl:usage-watch:told";
 const LOCK = "nl:usage-watch:lock";
 const LOCK_SECONDS = 120;
 
+/**
+ * The run's own end, inside the function's time limit (#4583): each part walks its stores until its share of the run
+ * has gone, and a share left unused passes to the parts after it. Until 23 December 2026 the parts walked every store
+ * with no end, so with enough stores the run met maxDuration and was stopped; the next day began again from the top in
+ * the same order, and the same last stores were never settled or written to. The rest after the last share is kept
+ * for the delivery part. Past CUTOFF_MS, counted from the request, nothing more is asked of anyone (withCutoff).
+ */
+const ENDS = { settle: 8_000, video: 15_000, visits: 28_000, orders: 41_000, delivery: 50_000 } as const;
+const CUTOFF_MS = 57_000;
+type Part = Exclude<keyof typeof ENDS, "delivery">;
+
+/** Where each part's walk goes on from: the last place a run reached, kept across days (lib/walk-on.ts wraps round). */
+const AT = "nl:usage-watch:at:";
+const AT_SECONDS = 40 * 86_400;
+
+/** How far a part's walk went this run; "unknown" when its stores or where it goes on from could not be read. */
+type Walked = { reached: number; of: number; done: boolean } | "unknown";
+
+/**
+ * One part's walk, from the place kept to its end. The place is read exactly (CX-123 rule 24): nil is the start, a
+ * place this job wrote is the place, and anything else throws, so the part walks nothing on it and leaves it as it
+ * was. A place that could not be kept only means the next run repeats this one's stores, each written to once a month.
+ */
+async function walkPart(part: Part, walk: (after: string | null) => Promise<WalkedOn>): Promise<Walked> {
+  const place = repliesFor(await redisPipeline([["GET", `${AT}${part}`]]), 1)?.[0];
+  if (place !== null && (typeof place !== "string" || !place || place.length > 200)) throw new UnknownReplyError(`where the ${part} walk goes on from`);
+  const { reached, of, last } = await walk(place);
+  if (last !== null) {
+    const kept = await redisPipeline([["SET", `${AT}${part}`, last, "EX", AT_SECONDS]]).catch(() => null);
+    if (repliesFor(kept, 1)?.[0] !== "OK") console.error(`usage-watch: where the ${part} walk reached could not be kept; the next run repeats its stores`);
+  }
+  if (reached < of) console.error(`usage-watch: the ${part} walk reached ${reached} of ${of} stores in its time; the next run goes on from there`);
+  return { reached, of, done: reached === of };
+}
+
 /** `unread`: an inventory of this part could not be read; never said as zero stores (issue #4145). */
-type VideoRun = { stores: number; billed: number; cents: number; paused: number; failed: number; told: number; unread?: true; unreadParts?: ("settlement" | "notices")[] };
+type VideoRun = {
+  stores: number; billed: number; cents: number; paused: number; failed: number; told: number;
+  settled: Walked; walked: Walked; unread?: true; unreadParts?: ("settlement" | "notices")[];
+};
 
 /** Bills video past the plan's hours, and writes to each creator the first time a month passes them. */
-async function videoRun(): Promise<VideoRun> {
-  const out: VideoRun = { stores: 0, billed: 0, cents: 0, paused: 0, failed: 0, told: 0 };
-  let settled: Awaited<ReturnType<typeof settleAll>> = [];
+async function videoRun(started: number): Promise<VideoRun> {
+  const out: VideoRun = { stores: 0, billed: 0, cents: 0, paused: 0, failed: 0, told: 0, settled: "unknown", walked: "unknown" };
+  let settled: Awaited<ReturnType<typeof settleAllWithin>>["results"] = [];
   try {
-    settled = await settleAll();
+    // settleAll, walked from where the last run reached and stopped at its share (lib/watch-billing.ts).
+    out.settled = await walkPart("settle", async (after) => {
+      const walk = await settleAllWithin(started + ENDS.settle, after);
+      settled = walk.results;
+      return walk;
+    });
   } catch (error) {
     // Unknown, never "nothing to settle" (issue #4145); the notices below are their own part and still run.
     console.error("settling video hours failed", error);
@@ -125,32 +170,24 @@ async function videoRun(): Promise<VideoRun> {
   // The stores are found by the calendar month (this one and the last, where
   // a billing month may have begun); each is read in its own window
   // (lib/allowance-window.ts), and written to once a window.
-  let watchedStores: string[] = [];
-  try {
-    watchedStores = await foldersOfTwoMonths(watchedFolders);
-  } catch (error) {
-    console.error("could not read the stores whose video was watched", error);
-    out.unread = true;
-    out.unreadParts = [...(out.unreadParts ?? []), "notices"];
-  }
-  for (const folder of watchedStores) {
+  const visit = async (folder: string) => {
     try {
       const store = await storeOf(folder);
       const month = store ? allowanceWindow(store)?.id : null;
-      if (!store || !month) continue;
+      if (!store || !month) return;
       const seconds = await watchedIn(folder, month);
-      if (seconds < SETUP_VIDEO_SECONDS) continue;
+      if (seconds < SETUP_VIDEO_SECONDS) return;
       const limit = videoLimitFor(store);
       const paused = limit !== null && seconds >= limit;
-      if (!paused) continue;
+      if (!paused) return;
       if (paused) out.paused += 1;
       // A renewal Stripe could not collect pauses video for its own reason, and the
       // creator is told that one (232 [CA1] unit 4): not a plan's hours used up.
-      if (costsPaused(store)) continue;
-      if (!isSenderConfigured()) continue;
+      if (costsPaused(store)) return;
+      if (!isSenderConfigured()) return;
       // The month's mark, kept with this run's value: given back only on a certain refusal (lib/usage-billing.ts).
       const word = await takeVideoWord(folder, month);
-      if (word === null) continue;
+      if (word === null) return;
       const notice = videoUsageNotice({ seconds, limit, standing: standingOf(store),
         studioUrl: `${SITE_URL}/studio`, supportEmail: SUPPORT_EMAIL });
       const outcome = await sendEmailOutcome({ meter: { by: "company" },
@@ -167,6 +204,14 @@ async function videoRun(): Promise<VideoRun> {
     } catch (error) {
       console.error("writing to a creator about video hours failed", error);
     }
+  };
+  try {
+    const watched = await foldersOfTwoMonths(watchedFolders);
+    out.walked = await walkPart("video", (after) => walkOn(watched, after, started + ENDS.video, visit));
+  } catch (error) {
+    console.error("could not read the stores whose video was watched", error);
+    out.unread = true;
+    out.unreadParts = [...(out.unreadParts ?? []), "notices"];
   }
   // An inventory that could not be read is never logged as "every store inside" (Claude 3 ivvh and Claude 5 id8Ws on
   // #5466): said as unread, naming which of the two reads failed, and only the counts of the part that did read
@@ -189,7 +234,7 @@ async function videoRun(): Promise<VideoRun> {
   return out;
 }
 
-type VisitsRun = { stores: number; resting: number; failed: number; told: number; unread?: true };
+type VisitsRun = { stores: number; resting: number; failed: number; told: number; walked: Walked; unread?: true };
 
 /**
  * Writes to each creator the first time a month's visits rest their public
@@ -197,31 +242,24 @@ type VisitsRun = { stores: number; resting: number; failed: number; told: number
  * are not sold (lib/traffic-rules.ts); the pages rest instead, for every
  * standing, and what buyers already have goes on until the whole figure.
  */
-async function visitsRun(): Promise<VisitsRun> {
-  const out: VisitsRun = { stores: 0, resting: 0, failed: 0, told: 0 };
-  let visited: string[] = [];
-  try {
-    visited = await foldersOfTwoMonths(visitedFolders);
-  } catch (error) {
-    console.error("could not read the stores that were visited", error);
-    out.unread = true;
-  }
-  for (const folder of visited) {
+async function visitsRun(started: number): Promise<VisitsRun> {
+  const out: VisitsRun = { stores: 0, resting: 0, failed: 0, told: 0, walked: "unknown" };
+  const visit = async (folder: string) => {
     try {
       const store = await storeOf(folder);
       const month = store ? allowanceWindow(store)?.id : null;
-      if (!store || !month) continue;
+      if (!store || !month) return;
       const visits = await visitsIn(folder, month);
-      if (visits < publicVisitLimit(SETUP_VISITS)) continue;
+      if (visits < publicVisitLimit(SETUP_VISITS)) return;
       const limit = visitLimitFor(store);
       const shown = publicVisitLimit(limit);
-      if (visits < shown) continue;
+      if (visits < shown) return;
       out.stores += 1;
       out.resting += 1;
-      if (!isSenderConfigured()) continue;
+      if (!isSenderConfigured()) return;
       // The month's mark, kept with this run's value: given back only on a certain refusal (lib/usage-billing.ts).
       const word = await takeVisitsWord(folder, month);
-      if (word === null) continue;
+      if (word === null) return;
       const standing = standingOf(store);
       const outcome = await sendEmailOutcome({ meter: { by: "company" },
         from: NIMBUS_FROM,
@@ -262,6 +300,13 @@ async function visitsRun(): Promise<VisitsRun> {
       out.failed += 1;
       console.error("writing to a creator about visits failed", error);
     }
+  };
+  try {
+    const visited = await foldersOfTwoMonths(visitedFolders);
+    out.walked = await walkPart("visits", (after) => walkOn(visited, after, started + ENDS.visits, visit));
+  } catch (error) {
+    console.error("could not read the stores that were visited", error);
+    out.unread = true;
   }
   console.log(
     out.unread
@@ -275,7 +320,7 @@ async function visitsRun(): Promise<VisitsRun> {
 
 export async function GET(request: NextRequest) {
   // A scheduled job: every store write inside it waits the job's wait, not a person's (lib/store-lock-wait.ts, #5010 row 182).
-  return runStoreJob(() => runJob(request));
+  return withCutoff(Date.now() + CUTOFF_MS, () => runStoreJob(() => runJob(request)));
 }
 
 async function runJob(request: NextRequest) {
@@ -301,9 +346,10 @@ async function runJob(request: NextRequest) {
 }
 
 async function watchUsage(): Promise<Response> {
-  const video = await videoRun();
-  const visits = await visitsRun();
-  const orders = await ordersRun();
+  const started = Date.now();
+  const video = await videoRun(started);
+  const visits = await visitsRun(started);
+  const orders = await ordersRun(started);
   // The parts whose inventory could not be read (issue #4145): the run still does everything else, then answers an
   // error that names them, never ok over a zero it did not read.
   const unreadParts = (["video", "visits", "orders"] as const).filter((name) => ({ video, visits, orders })[name].unread);
@@ -372,6 +418,8 @@ async function watchUsage(): Promise<Response> {
   const unknown: string[] = [];
   // Stores whose owner could not be read today: not written to, support not told, not recorded; tried next run.
   let unreadOwners = 0;
+  // Stores over the allowance left for the next run because the run's own end came first.
+  let notReached = 0;
   // Only a notice that went out is recorded as given: a refused send, a store left because no sender is configured,
   // or an ownerless store support could not be told about stays off the told list and is tried again next run.
   const given: string[] = [];
@@ -397,6 +445,11 @@ async function watchUsage(): Promise<Response> {
       continue;
     }
     if (!isSenderConfigured()) break;
+    // The run's own end (#4583): the owners not reached are not on the told list, and are written to next run.
+    if (Date.now() >= started + ENDS.delivery) {
+      notReached = fresh.length - i;
+      break;
+    }
     // The store goes on the told list before its notice, for the list's own period, and comes off only on a certain
     // refusal (Codex L on #4529): a notice the provider may have accepted with its answer lost, or a run stopped
     // right after the send, never writes to the same owner again. A list not written exactly sends nothing to this
@@ -487,7 +540,7 @@ async function watchUsage(): Promise<Response> {
     console.error(`usage-watch: ${unreadOwners} store(s) over the delivery allowance have an owner that could not be read today; they were not written to and are tried again next run`);
   }
 
-  return answer({ ok: true, over: over.length, told, unknown: unknown.length, unreadOwners, unrecorded, video, visits, orders });
+  return answer({ ok: true, over: over.length, told, unknown: unknown.length, unreadOwners, unrecorded, notReached, video, visits, orders });
 }
 
 /**
@@ -528,39 +581,29 @@ function toldNames(raw: unknown): Set<string> {
   return new Set(names);
 }
 
-type OrdersRun = { stores: number; failed: number; told: number; unread?: true };
+type OrdersRun = { stores: number; failed: number; told: number; walked: Walked; unread?: true };
 
 /**
  * Writes to each creator the first time a month's orders reach their plan's
  * figure, where new orders stop (lib/order-admission.ts). Nothing is billed:
  * since 17 October 2026 orders past a plan's figure are not sold.
  */
-async function ordersRun(): Promise<OrdersRun> {
-  const out: OrdersRun = { stores: 0, failed: 0, told: 0 };
-  let ordered: string[] = [];
-  try {
-    ordered = await foldersOfTwoMonths(orderedFolders);
-  } catch (error) {
-    console.error("could not read the stores with orders", error);
-    out.unread = true;
-    // Its own summary line too, never only the error (Claude 5 ichw on #5466): no store was looked at.
-    console.log("orders-watch: unread, the stores to look at are unknown; none was looked at");
-    return out;
-  }
-  for (const folder of ordered) {
+async function ordersRun(started: number): Promise<OrdersRun> {
+  const out: OrdersRun = { stores: 0, failed: 0, told: 0, walked: "unknown" };
+  const visit = async (folder: string) => {
     try {
       const store = await storeOf(folder);
       const month = store ? allowanceWindow(store)?.id : null;
-      if (!store || !month) continue;
+      if (!store || !month) return;
       const orders = await ordersIn(folder, month);
-      if (orders < Math.min(...Object.values(ORDERS_INCLUDED))) continue;
+      if (orders < Math.min(...Object.values(ORDERS_INCLUDED))) return;
       const limit = paidOrdersLimitFor(store);
-      if (limit === null || orders < limit) continue;
+      if (limit === null || orders < limit) return;
       out.stores += 1;
-      if (!isSenderConfigured()) continue;
+      if (!isSenderConfigured()) return;
       // The month's mark, kept with this run's value: given back only on a certain refusal (lib/usage-billing.ts).
       const word = await takeOrdersWord(folder, month);
-      if (word === null) continue;
+      if (word === null) return;
       const outcome = await sendEmailOutcome({ meter: { by: "company" },
         from: NIMBUS_FROM,
         to: store.email,
@@ -594,6 +637,16 @@ async function ordersRun(): Promise<OrdersRun> {
       out.failed += 1;
       console.error("writing to a creator about orders failed", error);
     }
+  };
+  try {
+    const ordered = await foldersOfTwoMonths(orderedFolders);
+    out.walked = await walkPart("orders", (after) => walkOn(ordered, after, started + ENDS.orders, visit));
+  } catch (error) {
+    console.error("could not read the stores with orders", error);
+    out.unread = true;
+    // Its own summary line too, never only the error (Claude 5 ichw on #5466): no store was looked at.
+    console.log("orders-watch: unread, the stores to look at are unknown; none was looked at");
+    return out;
   }
   console.log(
     out.stores === 0

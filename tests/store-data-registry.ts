@@ -265,6 +265,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:usage-watch:told:@app/api/cron/usage/route.ts": company("What the usage watch told the owner", "One key a month, the company's job, expiring 40 days after its last write."),
   "nl:usage-watch:told@app/api/cron/usage/route.ts": company("What the usage watch told the owner, the old list of all months", "One key, the company's job, no longer written: read once, copied into the month's list and deleted, or expiring 40 days after its last write."),
   "nl:usage-watch:lock@app/api/cron/usage/route.ts": lock("The daily usage watch"),
+  "nl:usage-watch:at:@app/api/cron/usage/route.ts": company("Where each part of the daily usage watch goes on from", "One key per part (settle, video, visits, orders), the company's job, kept 40 days."),
   "nl:weekly:lock@app/api/cron/weekly/route.ts": lock("The weekly job"),
   "nl:meet:zoomseen:@app/api/integrations/zoom/deauthorize/route.ts": company("Zoom's notices already handled", "Zoom's own notices, kept a day: the company's."),
   "nl:inbound:seen:@app/api/mail/inbound/route.ts": company("Inbound mail already handled", "The email provider's notices, kept a few days: the company's."),

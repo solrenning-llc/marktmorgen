@@ -2211,6 +2211,10 @@ export class MemoryRedis {
           for (const target of targets) this.run(["DEL", target]);
           return 1;
         }
+        // lib/paypal-payouts.ts UNWATCH_IF_NONE_OPEN: a store out of the settling's set only while it has no open batch.
+        if (key.startsWith("-- marktmorgen:paypal-unwatch-if-none:v1\n") && args[0] === "2" && args.length === 4) {
+          return Number(this.run(["HLEN", args[1]])) > 0 ? 0 : this.run(["SREM", args[2], args[3]]);
+        }
         // lib/paypal-sales.ts PAYPAL_WATCH_IF_LIVE: an order put back on a store's refund watch only while the store is live.
         if (key.startsWith("-- marktmorgen:paypal-watch-if-live:v1\n") && args[0] === "3" && args.length === 7) {
           const [, storeId, erasing, watch, field, score, order] = args;

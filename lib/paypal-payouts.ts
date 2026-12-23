@@ -181,6 +181,15 @@ local held = redis.call("HSET", KEYS[3], ARGV[2], ARGV[3])
 local added = 0
 if ARGV[4] ~= "" then added = redis.call("SADD", KEYS[4], ARGV[4]) end
 return {held, added}`;
+/**
+ * Takes a store out of the settling's set only while it has no open batch (#4395): a payout sent while the settling was
+ * finishing had just put its batch and the store there, and a plain SREM took the store out again, so the daily job
+ * never read that batch. KEYS[1] the open batches, KEYS[2] the set; ARGV[1] the store's id. Answers SREM's, or 0 with
+ * the store left there. Billed 1 + 2, two more than the SREM it replaces. lib/redis-memory.ts runs it the same way.
+ */
+export const UNWATCH_IF_NONE_OPEN = `-- marktmorgen:paypal-unwatch-if-none:v1
+if redis.call("HLEN", KEYS[1]) > 0 then return 0 end
+return redis.call("SREM", KEYS[2], ARGV[1])`;
 
 type Link = { client: string; secret: string; at: number; auto: boolean };
 export type PayPalView = { client: string; at: number; auto: boolean; broken: boolean };
@@ -578,6 +587,9 @@ async function promoteBatch(statsId: string, field: string, batch: string, entry
   return true;
 }
 
+/** The one command that takes a store out of the settling's set, only while it holds no open batch (UNWATCH_IF_NONE_OPEN). */
+const unwatchCommand = (store: Store): (string | number)[] => ["EVAL", UNWATCH_IF_NONE_OPEN, 2, openKey(store.statsId as string), STORES, store.sid];
+
 /** The one command that writes an open batch only while its store is live (KEEP_OPEN_IF_LIVE); `watch` puts it in the settling's set too. */
 async function keepOpenCommand(store: Store, field: string, value: string, watch: boolean): Promise<(string | number)[]> {
   // The store's id key; for a store from before ids (sid ""), its record under its owner, as connectPayPal reads it.
@@ -833,7 +845,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
   const statsId = store.statsId;
   const open = await readOpen(statsId);
   if (!open.size) {
-    await redisPipeline([["SREM", STORES, store.sid]]);
+    await redisPipeline([unwatchCommand(store)]);
     return out;
   }
   // A "?" entry left beside the batch PayPal named for it (promoteBatch's removal not confirmed) is dropped here, with
@@ -973,7 +985,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
       await redisPipeline([["HDEL", openKey(statsId), batch]]);
     }
   }
-  if (!out.waiting) await redisPipeline([["SREM", STORES, store.sid]]);
+  if (!out.waiting) await redisPipeline([unwatchCommand(store)]);
   return out;
 }
 

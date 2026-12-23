@@ -2586,7 +2586,8 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           if (this.run(["HEXISTS", erased, print]) === 1) return -2;
           // The count read with a pcall'd HGET: a record of another kind, or a count that is not a whole number of at most
-          // 16 digits (one the HINCRBY at the end could refuse after the note and the mark), writes nothing (issue #5921).
+          // 15 digits without a leading zero (lib/stats.ts lifeCounts reads 15; the HINCRBY at the end could refuse a
+          // leading zero after the note and the mark), writes nothing (issue #5921).
           this.scriptCalls += 1;
           let held: unknown;
           try {
@@ -2594,7 +2595,7 @@ export class MemoryRedis {
           } catch {
             return -1;
           }
-          if (held !== null && held !== undefined && !/^(0|[1-9][0-9]{0,15})$/.test(String(held))) return -1;
+          if (held !== null && held !== undefined && !/^(0|[1-9][0-9]{0,14})$/.test(String(held))) return -1;
           this.scriptCalls += 1;
           const kind = this.run(["TYPE", notes]);
           if (kind !== "none" && kind !== "zset") return -1;

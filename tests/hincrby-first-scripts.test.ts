@@ -10,8 +10,9 @@
  *   neither held nor counted, and could be sold again.
  * Now FLY_SHARE_HOLD adds to the count first, and takes it back when the token was already there; PATH_LEAD_COUNT reads
  * the count (in place of the TYPE that read the record's kind, the same number of calls) and STOCK_SELL reads the units
- * sold before writing anything, and both answer -1 with nothing written for a count that is not a whole number of at
- * most 16 digits.
+ * sold before writing anything, and both answer -1 with nothing written for a count their readers would not take or
+ * HINCRBY would refuse: a whole number without a leading zero, of at most 15 digits for the lead count (lib/stats.ts
+ * lifeCounts) and 16 for the units sold (lib/stock.ts readEntries).
  *
  * Every case is a starting state, a script run and the state it must leave: run on the stand-in (lib/redis-memory.ts)
  * and, with REDIS_ARITY_SERVER naming a Redis 7 server binary, on a private real one with the same scripts, read from
@@ -72,7 +73,8 @@ const CASES: Case[] = [
   { name: "fly-share-hold: a count at the largest 64-bit number overflows and writes no token", keys: ["share"], setup: [["HSET", "share", "count", MAX]], eval: share, reply: { error: OVERFLOW }, after: `share hash "count=${MAX}" -1` },
   { name: "fly-share-hold: a token already there answers -1 and takes the units back", keys: ["share"], setup: [["HSET", "share", "count", "5", "token", "~"]], eval: share, reply: -1, after: 'share hash "count=5,token=~" -1' },
   { name: "path-lead-count: a new lead writes its note and mark and counts", keys: LEAD_KEYS, setup: [], eval: lead, reply: 1, after: 'notes zset ["mark","100"] expires; mark string "1" expires; life hash "leads=1" -1' },
-  ...(["01", "x", MAX] as const).map((bad): Case => ({ name: `path-lead-count: a count of "${bad}" answers -1 and writes no note or mark`, keys: LEAD_KEYS, setup: [["HSET", "life", "leads", bad]], eval: lead, reply: -1, after: `life hash "leads=${bad}" -1` })),
+  ...(["01", "x", "1000000000000000", MAX] as const).map((bad): Case => ({ name: `path-lead-count: a count of "${bad}" answers -1 and writes no note or mark`, keys: LEAD_KEYS, setup: [["HSET", "life", "leads", bad]], eval: lead, reply: -1, after: `life hash "leads=${bad}" -1` })),
+  { name: "path-lead-count: a count of 15 digits, the most its reader takes, still counts", keys: LEAD_KEYS, setup: [["HSET", "life", "leads", "999999999999998"]], eval: lead, reply: 999999999999999, after: 'notes zset ["mark","100"] expires; mark string "1" expires; life hash "leads=999999999999999" -1' },
   { name: "path-lead-count: a lead already counted answers 0 and counts nothing", keys: LEAD_KEYS, setup: [["SET", "mark", "1"], ["HSET", "life", "leads", "4"]], eval: lead, reply: 0, after: 'notes zset ["mark","100"] expires; mark string "1" -1; life hash "leads=4" -1' },
   { name: "stock-sell: a paid hold is let go and counted", keys: ["stock"], setup: [["HSET", "stock", "cs_1", "1", "#sold", "2"]], eval: sell, reply: 1, after: 'stock hash "#sold=3" -1' },
   ...(["01", "x", MAX] as const).map((bad): Case => ({ name: `stock-sell: units sold of "${bad}" answer -1 and the paid hold is kept`, keys: ["stock"], setup: [["HSET", "stock", "cs_1", "1", "#sold", bad]], eval: sell, reply: -1, after: `stock hash "#sold=${bad},cs_1=1" -1` })),

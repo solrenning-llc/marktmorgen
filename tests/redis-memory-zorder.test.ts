@@ -8,10 +8,13 @@
  * member's score and answers the new score, or nil when NX, XX, GT or LT kept it from being done, and refuses a second
  * pair, NX with XX and an amount that is not a float, all before the key's kind, as Redis does.
  *
- * Scores (review of #5995): read as Redis's strtod reads them (C99 hexadecimal taken, "0b10" and "0o10" refused, a
- * number that comes out as zero from digits that are not refused), every one of ZADD's before the key's kind and before
- * any member is written; +inf and -inf added are "resulting score is not a number (NaN)", after NX and XX and before
- * GT, LT and the write; and written in a reply as Redis writes them ("inf", "-inf", "1e+20", "1.234e-5").
+ * Scores (review of #5995): read as Redis reads them (string2d's strtod: C99 hexadecimal taken and rounded once, "0b10"
+ * and "0o10" refused, and so is a number with a digit other than 0 that comes out as zero), every one of ZADD's before
+ * the key's kind and before any member is written; +inf and -inf added are "resulting score is not a number (NaN)",
+ * after NX and XX and before GT, LT and the write; and written in a reply as Redis writes them ("inf", "-inf", "1e+20",
+ * "1.234e-5"), but for a rare last digit of Redis's Grisu2 (issue #6007). A score range's bound is read as
+ * zslParseRange reads it, for ZCOUNT, ZRANGEBYSCORE, ZREVRANGEBYSCORE and ZREMRANGEBYSCORE, so the "inf" ZSCORE answers
+ * is a bound. A seeded sample of words is read both ways by the stand-in and by Redis.
  *
  * Every case reads the key after it, with every reading that writes a score (ZRANGE, ZREVRANGE, ZRANGEBYSCORE and
  * ZREVRANGEBYSCORE WITHSCORES, ZSCORE, ZMSCORE and ZSCAN): what a case writes, and that a refusal or a nil writes
@@ -31,6 +34,7 @@ const FLOAT = "ERR value is not a valid float";
 const INCR_PAIR = "ERR INCR option supports a single increment-element pair";
 const NX_XX = "ERR XX and NX options at the same time are not compatible";
 const NAN = "ERR resulting score is not a number (NaN)";
+const BOUND = "ERR min or max is not a float";
 
 /** What key "k" holds before: a string, nothing, or a sorted set with "b" at 1, at +inf or at 1e308. */
 type Start = "string" | "none" | "zset" | "inf" | "big";
@@ -46,7 +50,7 @@ type After = "string" | [member: string, score: string][];
 const HELD: Record<Start, After> = { string: "string", none: [], zset: [["b", "1"]], inf: [["b", "inf"]], big: [["b", "1e+308"]] };
 
 /** The start; the command; its reply; and the key after, when the command writes (a refusal or a nil writes nothing). */
-type Case = [start: Start, command: string[], reply: string | number | null | { error: string }, after?: After];
+type Case = [start: Start, command: string[], reply: string | number | null | { error: string } | string[], after?: After];
 const CASES: Case[] = [
   // Item 23: ZADD's options, then the key.
   ["string", ["ZADD", "k", "NX", "GT", "1", "m"], { error: OPTIONS }],
@@ -113,6 +117,44 @@ const CASES: Case[] = [
   // Minus zero: a new member's INCR answers it as given, and the set keeps 0.
   ["none", ["ZADD", "k", "INCR", "-0", "m"], "-0", [["m", "0"]]],
   ["zset", ["ZINCRBY", "k", "-1", "b"], "0", [["b", "0"]]],
+  // Review of #5995, A2 (Gemini 4 Neon's first conference): the hexadecimal rounded once, ties to even, subnormals included;
+  // a zero mantissa is 0 whatever the exponent; a long mantissa is read whole.
+  ...([
+    ["0x2p-1075", "5e-324"], ["0x3p-1076", "5e-324"], ["0x1.8p-1074", "1e-323"], ["0x1.80000001p-1075", "5e-324"],
+    ["0x0.0000000000001p-1022", "5e-324"], ["0x1.00000000000000p-1022", "2.2250738585072014e-308"], ["-0x1p-1074", "-5e-324"],
+    ["0x1.00000000000008p0", "1"], ["0x1.00000000000018p0", "1.0000000000000004"], ["0x1.000000000000081p0", "1.0000000000000002"],
+    ["0x1.fffffffffffffp1023", "1.7976931348623157e+308"], ["0x1.fffffffffffff7p1023", "1.7976931348623157e+308"],
+    ["0x0p1024", "0"], ["0x0p-99999", "0"], ["0x0p-99999999999", "0"], ["0x.1p4", "1"], [`0x${"f".repeat(300)}p-1200`, "1"], [`-0x${"f".repeat(300)}p-2000`, "-1.499696813895631e-241"],
+  ] as const).map(([amount, score]): Case => ["none", ["ZADD", "k", amount, "m"], 1, [["m", score]]]),
+  ...["0x1p-1075", "0x1p-1076", "0x1.fffffffffffff8p1023", "0x1p99999", `0x${"f".repeat(300)}`, "0x1p-99999999999", "0x1p99999999999"].map((amount): Case => ["none", ["ZADD", "k", amount, "m"], { error: FLOAT }]),
+  // Review of #5995, N2 of GPT-6.1 Terra: a score range's bound read as zslParseRange reads it (strtod after an optional
+  // "("), so "inf" and "-inf", as ZSCORE answers them, are bounds; spaces before it and an empty rest are taken, and only
+  // NaN and what strtod does not read to the end are refused, before the key's kind.
+  ["inf", ["ZCOUNT", "k", "inf", "inf"], 1],
+  ["inf", ["ZCOUNT", "k", "(inf", "+inf"], 0],
+  ["inf", ["ZCOUNT", "k", "-Infinity", "INFINITY"], 1],
+  ["inf", ["ZRANGEBYSCORE", "k", "inf", "+inf"], ["b"]],
+  ["inf", ["ZREVRANGEBYSCORE", "k", "+inf", "inf"], ["b"]],
+  ["inf", ["ZREMRANGEBYSCORE", "k", "inf", "inf"], 1, []],
+  ["zset", ["ZCOUNT", "k", "", "1"], 1],
+  ["zset", ["ZCOUNT", "k", "(", "1"], 1],
+  ["zset", ["ZCOUNT", "k", " 1", "1"], 1],
+  ["zset", ["ZCOUNT", "k", "( 1", "+inf"], 0],
+  ["zset", ["ZCOUNT", "k", "0x1p0", "0x1p0"], 1],
+  ["zset", ["ZCOUNT", "k", "1e-400", "1"], 1],
+  ["zset", ["ZCOUNT", "k", "1e400", "+inf"], 0],
+  ["zset", ["ZRANGEBYSCORE", "k", "(0", "0x2p-1"], ["b"]],
+  ...["1 ", "  ", "nan", "0b1", "(nan", "1x"].flatMap((bound): Case[] => [
+    ["zset", ["ZCOUNT", "k", bound, "+inf"], { error: BOUND }],
+    ["zset", ["ZRANGEBYSCORE", "k", "-inf", bound], { error: BOUND }],
+    ["zset", ["ZREVRANGEBYSCORE", "k", bound, "-inf"], { error: BOUND }],
+    ["zset", ["ZREMRANGEBYSCORE", "k", bound, "+inf"], { error: BOUND }],
+  ]),
+  ["string", ["ZCOUNT", "k", "bad", "1"], { error: BOUND }],
+  ["string", ["ZRANGEBYSCORE", "k", "bad", "1"], { error: BOUND }],
+  ["string", ["ZREVRANGEBYSCORE", "k", "1", "bad"], { error: BOUND }],
+  ["string", ["ZREMRANGEBYSCORE", "k", "bad", "1"], { error: BOUND }],
+  ["string", ["ZCOUNT", "k", "0", "1"], { error: WRONGTYPE }],
   // 5: every score of ZADD read before the key's kind and before any member is written.
   ["none", ["ZADD", "k", "1", "a", "notfloat", "b"], { error: FLOAT }],
   ["zset", ["ZADD", "k", "2", "a", "notfloat", "c"], { error: FLOAT }],
@@ -203,6 +245,41 @@ function parse(buffer: string, at: number): [Reply, number] | null {
   throw new Error(`a reply that starts with ${JSON.stringify(kind)}`);
 }
 
+/**
+ * Words for the sample, the same every run (a fixed seed): hexadecimal numbers of every length and exponent, around the
+ * subnormals, the ties and the top of the range; decimal ones near the same edges; and a few with a space before them.
+ */
+const SAMPLE: string[] = (() => {
+  let seed = 5995;
+  const next = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = <T,>(list: readonly T[]): T => list[Math.floor(next() * list.length)];
+  const hexDigits = (most: number) => Array.from({ length: Math.floor(next() * (most + 1)) }, () => pick([..."0123456789abcdefABCDEF"])).join("");
+  const words: string[] = [];
+  for (let i = 0; i < 1600; i += 1) {
+    const whole = next() < 0.05 ? hexDigits(320) : hexDigits(18);
+    const fraction = next() < 0.6 ? `.${hexDigits(18)}` : "";
+    if (whole === "" && fraction.length < 2) continue;
+    const power = next() < 0.85 ? `p${pick(["", "+", "-"])}${Math.floor(next() * 2300) - 1150}` : "";
+    words.push(`${pick(["", "+", "-"])}${pick(["0x", "0X"])}${whole}${fraction}${power}`);
+  }
+  for (let i = 0; i < 300; i += 1) {
+    // The last of 53 bits, a tie and just past it, at every height.
+    const tail = pick(["8", "80000000001", "7ffffffff", "18", "28", "f8"]);
+    words.push(`0x1.${hexDigits(12).padEnd(12, "0")}${tail}p${Math.floor(next() * 2200) - 1100}`);
+  }
+  for (let i = 0; i < 500; i += 1) {
+    const digits = `${Math.floor(next() * 10)}.${Math.floor(next() * 1e15)}`;
+    words.push(`${pick(["", "-", "+"])}${digits}e${pick(["", "+", "-"])}${pick([Math.floor(next() * 340), 300 + Math.floor(next() * 30), 320 + Math.floor(next() * 10)])}`);
+  }
+  words.push(" 1", "\t2", " 0x1p0", "  ", "", "(", "inf", "-INF", "Infinity", "nan", "-nan", "0b10", "0o7", "1e", "0x1p", "0x.p1");
+  return words;
+})();
+
 test("Redis 7 answers every case, and every reading after it, as written here", { skip: !process.env.REDIS_ARITY_SERVER }, async () => {
   const binary = process.env.REDIS_ARITY_SERVER!;
   const version = spawnSync(binary, ["--version"], { encoding: "utf8" });
@@ -246,6 +323,27 @@ test("Redis 7 answers every case, and every reading after it, as written here", 
         }
       });
     });
+    // A seeded sample of words, each read as a score (ZADD, then ZSCORE) and as a bound (ZCOUNT with it at each end, on
+    // a set that holds the edges), by the stand-in and by Redis: the same answers (review of #5995, A2 and N2).
+    const edges = ["-inf", "-1", "-5e-324", "0", "5e-324", "2.2250738585072014e-308", "1", "1.7976931348623157e308", "inf"];
+    const pairs = edges.flatMap((score, at) => [score, `e${at}`]);
+    const bounds = new MemoryRedis();
+    bounds.run(["ZADD", "edges", ...pairs]);
+    await send(["FLUSHALL"]);
+    await send(["ZADD", "edges", ...pairs]);
+    const grisu: string[] = [];
+    for (const word of SAMPLE) {
+      const store = new MemoryRedis();
+      await send(["DEL", "s"]);
+      const there = [await send(["ZADD", "s", word, "m"]), await send(["ZSCORE", "s", "m"]), await send(["ZCOUNT", "edges", word, "+inf"]), await send(["ZCOUNT", "edges", "-inf", `(${word}`])];
+      const here = [standIn(store, ["ZADD", "s", word, "m"]), standIn(store, ["ZSCORE", "s", "m"]), standIn(bounds, ["ZCOUNT", "edges", word, "+inf"]), standIn(bounds, ["ZCOUNT", "edges", "-inf", `(${word}`])];
+      // The score is compared as the double it reads back as: Redis's fpconv_dtoa (Grisu2) can end on a digit one off the
+      // shortest nearest one that the stand-in writes, for the same double (issue #6007); every other answer as written.
+      const same = typeof here[1] === "string" && typeof there[1] === "string" && here[1] !== there[1] && Number(here[1]) === Number(there[1]);
+      if (same) grisu.push(`${there[1]} / ${here[1]}`);
+      assert.deepEqual(same ? [here[0], there[1], here[2], here[3]] : here, there, `${JSON.stringify(word)} as a score and as a bound`);
+    }
+    console.log(`# the sample: ${SAMPLE.length} words; ${grisu.length} scores written with another last digit by Redis: ${grisu.slice(0, 5).join("; ")}`);
     for (const one of CASES) {
       const [start, command, reply, after] = one;
       await send(["FLUSHALL"]);

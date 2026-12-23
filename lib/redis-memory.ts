@@ -4908,9 +4908,9 @@ export class MemoryRedis {
         // Inclusive on both ends unless the bound starts with "(", as in Redis. A bound that is
         // not a float is refused before anything is touched, as Redis refuses it ("ERR min or
         // max is not a float"), so a script sending "undefined" fails here as it would there.
-        const z = this.zset(key);
         const low = scoreBound(args[0]);
         const high = scoreBound(args[1]);
+        const z = this.zset(key);
         let gone = 0;
         for (let i = z.length - 1; i >= 0; i -= 1) {
           const s = z[i].score;
@@ -4944,29 +4944,19 @@ export class MemoryRedis {
         return gone.length;
       }
       case "ZCOUNT": {
-        const edge = (raw: string) => {
-          if (raw === "-inf") return { value: -Infinity, open: false };
-          if (raw === "+inf") return { value: Infinity, open: false };
-          if (raw.startsWith("(")) return { value: Number(raw.slice(1)), open: true };
-          return { value: Number(raw), open: false };
-        };
-        const from = edge(args[0]);
-        const to = edge(args[1]);
+        // Both bounds read as Redis reads them, before the key's kind (scoreBound).
+        const from = scoreBound(args[0]);
+        const to = scoreBound(args[1]);
         return this.zset(key).filter(
           (e) => (from.open ? e.score > from.value : e.score >= from.value) && (to.open ? e.score < to.value : e.score <= to.value),
         ).length;
       }
       case "ZRANGEBYSCORE": {
+        // "(5" means "after 5", which is how the room asks for what is new. Both bounds read as Redis reads them, before
+        // the key's kind (scoreBound).
+        const from = scoreBound(args[0]);
+        const to = scoreBound(args[1]);
         const z = this.zset(key);
-        // "(5" means "after 5", which is how the room asks for what is new.
-        const edge = (raw: string) => {
-          if (raw === "-inf") return { value: -Infinity, open: false };
-          if (raw === "+inf") return { value: Infinity, open: false };
-          if (raw.startsWith("(")) return { value: Number(raw.slice(1)), open: true };
-          return { value: Number(raw), open: false };
-        };
-        const from = edge(args[0]);
-        const to = edge(args[1]);
         const page = z.filter(
           (e) =>
             (from.open ? e.score > from.value : e.score >= from.value) &&
@@ -4983,14 +4973,8 @@ export class MemoryRedis {
         // Getting that round the wrong way gives an empty answer rather than
         // an error, so a search would quietly find nothing and every check
         // about it would pass for the wrong reason.
-        const edge = (raw: string) => {
-          if (raw === "-inf") return { value: -Infinity, open: false };
-          if (raw === "+inf") return { value: Infinity, open: false };
-          if (raw.startsWith("(")) return { value: Number(raw.slice(1)), open: true };
-          return { value: Number(raw), open: false };
-        };
-        const to = edge(args[0]);
-        const from = edge(args[1]);
+        const to = scoreBound(args[0]);
+        const from = scoreBound(args[1]);
         const page = [...this.zset(key)]
           .reverse()
           .filter(
@@ -5794,52 +5778,80 @@ const ORDER_WRITE_ARITY: Record<string, number> = {
 };
 
 /**
- * A float read as Redis reads a score from a command (strtod, then getDoubleFromObject's checks; review of #5995): a
- * decimal number, or a C99 hexadecimal one (an optional sign, "0x", hex digits with an optional fraction and an optional
- * binary exponent "p"), or an infinity written as one ("inf" or "infinity", with a sign or not, in any case). No space
- * before or after and nothing after the number. Refused, as "ERR value is not a valid float": NaN; a number past what a
- * double holds; one with a digit other than 0 that comes out as zero (1e-400, 1e-324; 5e-324 and 0e-400 are taken);
- * and the forms strtod does not read, which Number() takes ("0b10", "0o10"). Held to Redis 7.4 in
- * tests/redis-memory-zorder.test.ts.
+ * What C's strtod reads from the whole of `text`, with no space skipped: its value, and whether strtod would say ERANGE
+ * (a finite number past what a double holds, which comes out infinite, or one with a digit other than 0 that comes out as
+ * zero); or null when strtod would stop before the end. It reads a decimal number, a C99 hexadecimal one (an optional
+ * sign, "0x", hex digits with an optional fraction, an optional binary exponent "p") and "inf", "infinity" or "nan" with a
+ * sign or not, in any case; not the "0b10" or "0o10" that Number() takes. Each is rounded once to the nearest double, ties
+ * to even, subnormals included: a decimal by Number(), which V8 rounds so; a hexadecimal in BigInt (hexadecimalValue).
  */
-function redisFloat(raw: unknown): number {
-  const text = String(raw ?? "");
-  const invalid = () => new Error("ERR value is not a valid float");
-  if (/^[+-]?inf(inity)?$/i.test(text)) return text.startsWith("-") ? -Infinity : Infinity;
-  let value: number;
-  let mantissa: string;
+function strtod(text: string): { value: number; range: boolean } | null {
+  if (/^[+-]?inf(inity)?$/i.test(text)) return { value: text.startsWith("-") ? -Infinity : Infinity, range: false };
+  if (/^[+-]?nan$/i.test(text)) return { value: NaN, range: false };
   const hex = /^([+-]?)0x([0-9a-f]*)(?:\.([0-9a-f]*))?(?:p([+-]?\d+))?$/i.exec(text);
   if (hex) {
     const [, sign, whole, fraction = "", power = "0"] = hex;
-    if (whole === "" && fraction === "") throw invalid();
-    mantissa = whole + fraction;
-    const scale = Number(power) - 4 * fraction.length;
-    // The digits as one exact integer, rounded once to a double, then moved by a power of two.
-    value = Number(BigInt(`0x${mantissa}`)) * 2 ** scale;
-    if (!Number.isFinite(value) && Number(BigInt(`0x${mantissa}`)) !== 0) {
-      // 2 ** scale alone can pass a double's range where the product does not: move it in two steps.
-      value = Number(BigInt(`0x${mantissa}`)) * 2 ** Math.trunc(scale / 2) * 2 ** (scale - Math.trunc(scale / 2));
-    }
-    if (sign === "-") value = -value;
-  } else {
-    const decimal = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.exec(text);
-    if (!decimal) throw invalid();
-    mantissa = decimal[1];
-    value = Number(text);
+    if (whole === "" && fraction === "") return null;
+    const digits = BigInt(`0x${whole}${fraction}`);
+    const magnitude = hexadecimalValue(digits, BigInt(power) - BigInt(4 * fraction.length));
+    const value = sign === "-" ? -magnitude : magnitude;
+    return { value, range: !Number.isFinite(value) || (value === 0 && digits !== BigInt(0)) };
   }
-  if (!Number.isFinite(value)) throw invalid();
-  if (value === 0 && /[1-9a-f]/i.test(mantissa)) throw invalid();
-  return value;
+  const decimal = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.exec(text);
+  if (!decimal) return null;
+  const value = Number(text);
+  return { value, range: !Number.isFinite(value) || (value === 0 && /[1-9]/.test(decimal[1])) };
+}
+
+/**
+ * digits x 2^exponent rounded once to the nearest double, ties to even, as strtod rounds a hexadecimal number (review of
+ * #5995, A2: 2 ** exponent was worked out first, so it came out 0 below 2^-1074 ("0x2p-1075" is 5e-324), Infinity times
+ * a zero gave NaN ("0x0p1024" is 0), and more than 256 hex digits were Infinity before the exponent was applied). The bits
+ * kept are 53 from the top one, or fewer for a subnormal, none below 2^-1074; a value under half of 2^-1074 is 0 without
+ * shifting by its exponent. What is kept fits in 53 bits and its power of two is at least -1074, so one multiplication
+ * by an exact power of two gives the double, or Infinity past the largest.
+ */
+function hexadecimalValue(digits: bigint, exponent: bigint): number {
+  const zero = BigInt(0);
+  const one = BigInt(1);
+  if (digits === zero) return 0;
+  const bits = BigInt(digits.toString(2).length);
+  const top = exponent + bits - one;
+  const kept = top >= BigInt(-1022) ? BigInt(53) : BigInt(1075) + top;
+  if (kept < zero) return 0;
+  let shift = bits - kept;
+  let rounded = digits;
+  if (shift > zero) {
+    rounded = digits >> shift;
+    const rest = digits - (rounded << shift);
+    const half = one << (shift - one);
+    if (rest > half || (rest === half && (rounded & one) === one)) rounded += one;
+  } else shift = zero;
+  return Number(rounded) * 2 ** Number(exponent + shift);
+}
+
+/**
+ * A float read as Redis reads a score from a command (string2d: strtod on the whole word; review of #5995). Refused, as
+ * "ERR value is not a valid float": an empty word, a space before it, anything strtod does not read to the end, NaN,
+ * and a number strtod says is out of range (past what a double holds, or not zero and read as zero: 1e-400 and 1e-324,
+ * where 5e-324 and 0e-400 are taken). Held to Redis 7.4 in tests/redis-memory-zorder.test.ts.
+ */
+function redisFloat(raw: unknown): number {
+  const read = strtod(String(raw ?? ""));
+  if (read === null || Number.isNaN(read.value) || read.range) throw new Error("ERR value is not a valid float");
+  return read.value;
 }
 
 /** A score as a sorted set keeps it: -0 is kept as 0, as Redis 7.4 reads it back (ZADD k -0 m, then ZSCORE: "0"). */
 const kept = (score: number): number => (score === 0 ? 0 : score);
 
 /**
- * A score written as Redis 7.4 writes one in a reply (addReplyDouble, fpconv_dtoa): "inf" and "-inf" for the infinities,
- * "0" for zero and "-0" for minus zero, a whole number up to 2^62 as an integer, and otherwise the shortest digits that read back as the same double, as a plain integer, a plain
- * decimal or "d.ddde+N", by fpconv's own rule. String() wrote "Infinity", and "0.00001234" where Redis writes
- * "1.234e-5" (review of #5995).
+ * A score written as Redis 7.4 writes one in a reply (addReplyDouble, d2string): "inf" and "-inf" for the infinities,
+ * "0" for zero and "-0" for minus zero, a whole number up to 2^62 as an integer (double2ll), and otherwise the shortest
+ * digits that read back as the same double, laid out as a plain integer, a plain decimal or "d.ddde+N" by fpconv_dtoa's
+ * own rule. The digits are JavaScript's, which are the nearest: fpconv's Grisu2 gives the same ones but for a rare last
+ * digit, one off or one more for the same double (issue #6007). String() wrote "Infinity", and "0.00001234" where Redis
+ * writes "1.234e-5" (review of #5995).
  */
 function scoreText(score: number): string {
   if (score === Infinity) return "inf";
@@ -5866,15 +5878,21 @@ function scoreText(score: number): string {
   return (negative ? "-" : "") + text;
 }
 
-/** A ZREMRANGEBYSCORE bound read as Redis reads it: "-inf", "+inf" or "inf", or a float, each optionally after "(". */
+/**
+ * A score range's bound, as Redis reads one for ZCOUNT, ZRANGEBYSCORE, ZREVRANGEBYSCORE and ZREMRANGEBYSCORE
+ * (zslParseRange): an optional "(" for an open end, then strtod on the rest, which skips spaces before the number and
+ * takes an empty rest as 0; only NaN and a rest strtod does not read to the end are refused, as "ERR min or max is not
+ * a float". Unlike a score, a bound out of range is taken as strtod gives it (1e400 is +inf, 1e-400 is 0). So "inf" and
+ * "-inf", which ZSCORE answers, are bounds too (review of #5995, N2 of GPT-6.1 Terra: ZCOUNT, ZRANGEBYSCORE and
+ * ZREVRANGEBYSCORE took only "-inf", "+inf" and what Number() read, so a bound read with ZSCORE matched nothing).
+ */
 function scoreBound(raw: unknown): { value: number; open: boolean } {
   const text = String(raw ?? "");
   const open = text.startsWith("(");
   const body = open ? text.slice(1) : text;
-  const lower = body.toLowerCase();
-  if (lower === "-inf") return { value: -Infinity, open };
-  if (lower === "+inf" || lower === "inf") return { value: Infinity, open };
-  const value = body.trim() === body && body !== "" ? Number(body) : NaN;
-  if (!Number.isFinite(value)) throw new Error("ERR min or max is not a float");
-  return { value, open };
+  if (body === "") return { value: 0, open };
+  const rest = body.replace(/^[ \t\n\v\f\r]+/, "");
+  const read = rest === "" ? null : strtod(rest);
+  if (read === null || Number.isNaN(read.value)) throw new Error("ERR min or max is not a float");
+  return { value: read.value, open };
 }

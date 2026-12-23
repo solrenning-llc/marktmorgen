@@ -31,7 +31,7 @@ import { saleHandles } from "@/lib/store";
 import { createHash, randomBytes } from "node:crypto";
 import { fileUrl } from "@/lib/file-store";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, SESSION_COOKIE, emailForSession, normaliseEmail } from "@/lib/auth";
-import { NIMBUS_FROM, sendEmail, serviceMailKnownUnavailable } from "@/lib/email";
+import { NIMBUS_FROM, sendEmail, sendEmailOutcome, serviceMailKnownUnavailable, type SendOutcome } from "@/lib/email";
 import { coursesWords } from "@/lib/buyer-words/courses";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
@@ -1562,23 +1562,25 @@ export async function sendDripEmails(
           i = -1;
           continue;
         }
-        const ok = await sendDripEmail(store, product, unit, student.email, origin);
-        if (ok) counts.sent += 1;
-        // Not sent: its own mark let go (compare-and-delete, never another's; never throws, so the pass goes on), and
-        // a later pass sends it; a mark that cannot be let go stays. Not yet told apart (Claude 2 on #3276, finding
-        // 2, open): sendEmail's false is also an SES answer lost after the POST, which a later pass may send again.
-        else await releaseMark(mark, value);
+        const outcome = await sendDripEmail(store, product, unit, student.email, origin);
+        if (outcome === "sent") counts.sent += 1;
+        // A known refusal (nothing taken): its own mark let go (compare-and-delete, never another's; never throws, so
+        // the pass goes on), and a later pass sends it; a mark that cannot be let go stays.
+        else if (outcome === "refused") await releaseMark(mark, value);
+        // Not known (a server error, or an answer lost after the request): the email may be in their inbox, so its
+        // mark stays and no later pass sends it again (#4148, item 2; Claude 2 on #3276, finding 2).
+        else console.error("whether a drip email went is not known; it is not sent again", course.id, unit.id);
       }
     }
   }
   return counts;
 }
 
-async function sendDripEmail(store: Store, product: Listing, unit: CourseModule, email: string, origin: string): Promise<boolean> {
+async function sendDripEmail(store: Store, product: Listing, unit: CourseModule, email: string, origin: string): Promise<SendOutcome> {
   // In the store's language (lib/buyer-words/courses.ts); the button it
   // names is the course page's own.
   const w = coursesWords(store.language);
-  return sendEmail({ meter: { by: "store", store: store, kind: "email" },
+  return sendEmailOutcome({ meter: { by: "store", store: store, kind: "email" },
     from: `"${displayName(store.name)} via Marktmorgen" <${senderAddress()}>`,
     to: email,
     subject: w.dripSubject(product.title, unit.title).slice(0, 200),

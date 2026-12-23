@@ -64,8 +64,13 @@ class Ends extends Map<string, number> {
   }
 }
 
-/** A whole number as a reply: a number while it is exact, the bigint past 2^53 (review of #5993, item 3). */
-const wholeReply = (value: bigint): number | bigint => (value <= BigInt(Number.MAX_SAFE_INTEGER) && value >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(value) : value);
+/**
+ * A whole number as a reply: always a number, as callers receive it (the REST API's JSON, and a Lua script's double),
+ * so a reply past 2^53 is rounded as there. Before, it was a bigint past 2^53, which JSON.stringify refused and a script
+ * mirror's arithmetic threw on (review of #5993, N2). The exact end stays in `Ends`, compared there in 64 bits, and a
+ * test reads it with `exactExpireTime`.
+ */
+const wholeReply = (value: bigint): number => Number(value);
 
 /**
  * The keys, whose removal also takes their expiry away, as on Redis: a key deleted (DEL, GETDEL, an emptied hash, a
@@ -411,6 +416,15 @@ export class MemoryRedis {
       if ((Array.isArray(held) && held.length === 0) || ((held instanceof Map || held instanceof Set) && held.size === 0)) this.data.delete(one);
     }
     this.made.clear();
+  }
+
+  /**
+   * PEXPIRETIME's answer in exact signed 64 bits, for a test that holds the stand-in to Redis past 2^53: -2 for no key,
+   * -1 for no end, else the end as written. The reply itself is a number (review of #5993, N2).
+   */
+  exactExpireTime(key: string): bigint {
+    const reply = this.run(["PEXPIRETIME", key]) as number;
+    return reply < 0 ? BigInt(reply) : (this.until.exact(key) ?? BigInt(reply));
   }
 
   /** Runs one command, the way redisPipeline runs each of its own. */

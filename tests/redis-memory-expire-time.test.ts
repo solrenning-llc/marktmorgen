@@ -21,6 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createConnection, createServer } from "node:net";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { MemoryRedis } from "@/lib/redis-memory";
 
 const script = (file: string, name: string) => readFileSync(file, "utf8").match(new RegExp(`const ${name} = \`([^\`]*)\``))?.[1] ?? "";
@@ -197,8 +198,9 @@ for (const one of CASES) {
     if (one.set) store.run(["SET", "k", "v"]);
     if (one.before) store.run(one.before);
     assert.equal(standIn(store, one.command), `${one.reply}\r\n`);
-    // The end's exact text, as Redis writes it (review of #5993, item 3).
-    assert.equal(standIn(store, ["PEXPIRETIME", one.endKey]), `:${endOf(one.end, at, at)[0]}\r\n`);
+    // The end exactly, as Redis keeps it (review of #5993, item 3), read apart from the reply, which is a number, as
+    // callers receive it (N2).
+    assert.equal(store.exactExpireTime(one.endKey), endOf(one.end, at, at)[0]);
     if (one.read) assert.equal(standIn(store, one.read[0]), one.read[1]);
   });
 }
@@ -211,6 +213,34 @@ test("stand-in: SET k w GET EX 86400 is read in order and writes w, its end a da
   store.run(["SET", "k", "w", "GET", "EX", "86400"]);
   assert.equal(store.run(["GET", "k"]), "w");
   assert.equal(store.run(["PEXPIRETIME", "k"]), at + DAY);
+});
+
+// Review of #5993, N2: an end past 2^53 is answered as callers receive it, a number, by PTTL, TTL and PEXPIRETIME, so a
+// reply goes through JSON (the REST API's answer) and through a script mirror's arithmetic.
+test(`stand-in: PTTL, TTL and PEXPIRETIME of an end at ${MAX} are numbers, and go through JSON`, async () => {
+  const { store } = stillStore();
+  store.run(["SET", "k", "v"]);
+  store.run(["PEXPIREAT", "k", MAX]);
+  const replies = await store.pipeline([["PTTL", "k"], ["TTL", "k"], ["PEXPIRETIME", "k"]]);
+  assert.deepEqual(replies.map((reply) => typeof reply), ["number", "number", "number"]);
+  assert.doesNotThrow(() => JSON.stringify(replies));
+  assert.equal(replies[2], Number(MAX));
+  assert.equal(store.exactExpireTime("k"), BigInt(MAX));
+});
+
+// The fence of lib/contacts.ts CONTACT_FENCED_WRITE_IF read with PTTL past 2^53: the mirror's `lifetime - left` is
+// number arithmetic, as Lua's, so a mark is lifted and the row written. The mirror is matched by the script's first line.
+test(`stand-in: CONTACT_FENCED_WRITE_IF lifts a mark under a fence that ends at ${MAX}`, () => {
+  const { store } = stillStore();
+  store.run(["SET", "fence", "1"]);
+  store.run(["PEXPIREAT", "fence", MAX]);
+  store.run(["HSET", "marks", "print", "1"]);
+  const sha1 = (text: string) => createHash("sha1").update(text).digest("hex");
+  const keys = ["list", "marks", "agreed", "left", "fence", "companyMark"];
+  const argv = ["field", "", "row", "print", sha1("1"), "1", "0", "0", "86400000"];
+  assert.equal(store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "6", ...keys, ...argv]), 1);
+  assert.equal(store.run(["HGET", "list", "field"]), "row");
+  assert.equal(store.run(["HGET", "marks", "print"]), null);
 });
 
 // On the stand-in's still clock only: a short time ends exactly where it should.

@@ -9,6 +9,7 @@
  * REDIS_ARITY_SERVER naming a Redis 7 server binary, as tests/redis-memory-arity.test.ts does, the same cases run on a
  * private one, and its replies must be the ones written here.
  */
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn, spawnSync } from "node:child_process";
@@ -170,28 +171,70 @@ test("stand-in: a script's count that is refused is still billed as a call (revi
   // field, was (no row: the sha1 of nothing is ""), value, print (none), markWas, liftAsked, agreed, leftBy, lifetime
   const argv = ["row", "", "{}", "", "", "0", "1", "0", "100"];
   const before = store.scriptCalls;
-  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "6", ...keys, ...argv]), { message: NOT_INTEGER });
-  // PTTL, HGET, HSET and the INCR that failed.
+  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "6", ...keys, ...argv]), { message: NOT_INTEGER });
+  // PEXPIRETIME, HGET, HSET and the INCR that failed.
   assert.equal(store.scriptCalls - before, 4);
 });
 
-test("stand-in: the fenced write's HGET of the marks and its SADD to the index are counted before they run, so a refused one is billed (review of #5916, A3)", () => {
+test("stand-in: the fenced write's HGET of the marks and its calls to the index are counted before they run, so a refused one is billed (review of #5916, A3)", () => {
   const store = stillStore();
   store.run(["SET", "fence", "1"]);
-  // The marks are a string: HGET is refused after PTTL and the first HGET.
+  // The marks are a string: HGET is refused after PEXPIRETIME and the first HGET.
   store.run(["SET", "marks", "not a hash"]);
   const keys = ["list", "marks", "agreed", "left", "fence", "company"];
   let before = store.scriptCalls;
-  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "6", ...keys, "row", "", "{}", "print", "", "0", "0", "0", "100"]), { message: /^WRONGTYPE/ });
-  // PTTL, HGET of the row, and the HGET of the marks that failed.
+  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "6", ...keys, "row", "", "{}", "print", "", "0", "0", "0", "100"]), { message: /^WRONGTYPE/ });
+  // PEXPIRETIME, HGET of the row, and the HGET of the marks that failed.
   assert.equal(store.scriptCalls - before, 3);
-  // The stores index is a string: SADD is refused after PTTL, HGET and HSET.
+  // The stores index is a string: the SREM that asks, before the row, is refused after PEXPIRETIME and HGET.
   store.run(["DEL", "marks"]);
   store.run(["SET", "index", "not a set"]);
   before = store.scriptCalls;
-  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), { message: /^WRONGTYPE/ });
-  // PTTL, HGET, HSET and the SADD that failed; the EXPIREAT after it never runs.
-  assert.equal(store.scriptCalls - before, 4);
+  assert.equal(store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
+  // PEXPIRETIME, HGET and the SREM that failed; nothing after it runs, so the row is not written (#5911).
+  assert.equal(store.scriptCalls - before, 3);
+  assert.equal(store.run(["HGET", "list", "row2"]), null);
+  // The row itself refused, as for a Redis user who may not write that key: PEXPIRETIME, HGET, the SREM that asks, SADD, EXPIREAT, the
+  // HSET that failed, and the SREM of the store the script had just added; a store that was already there is left, with no SREM.
+  store.run(["DEL", "index"]);
+  const run = store.run.bind(store);
+  store.run = ((command: (string | number)[]) => {
+    if (command[0] === "HSET") throw new Error("NOPERM");
+    return run(command);
+  }) as typeof store.run;
+  for (const [there, calls] of [[0, 7], [1, 6]]) {
+    before = store.scriptCalls;
+    assert.equal(run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
+    assert.equal(store.scriptCalls - before, calls);
+    assert.equal(run(["SISMEMBER", "index", "store"]), there);
+    run(["SADD", "index", "store"]);
+  }
+  // And a set that lets nothing be taken out gets nothing added, in either script: the SREM that asks is the last call.
+  run(["SREM", "index", "store"]);
+  store.run = ((command: (string | number)[]) => {
+    if (command[0] === "HSET" || command[0] === "SREM") throw new Error("NOPERM");
+    return run(command);
+  }) as typeof store.run;
+  const unfenced = ["6", "list", "marks", "agreed", "left", "company", "index", "row2", "", "{}", "", "", "0", "0", "0", "store", "1900000000"];
+  for (const [script, rest, calls] of [["contact-fenced-write-if:v5", ["7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"], 3], ["contact-write-if:v3", unfenced, 2]] as const) {
+    before = store.scriptCalls;
+    assert.equal(run(["EVAL", `-- marktmorgen:${script}\n`, ...rest]), 3);
+    assert.equal(store.scriptCalls - before, calls);
+    assert.equal(run(["SISMEMBER", "index", "store"]), 0);
+  }
+});
+
+test("stand-in: the fenced write is refused by a fence that is gone, and lifts no mark behind one that never ends", () => {
+  const store = stillStore();
+  const mark = "-1000"; // Before any time at all, so only the check that the fence ends refuses it.
+  store.run(["HSET", "marks", "print", mark]);
+  const write = (print: string, lift: string) => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "6", "list", "marks", "agreed", "left", "fence", "company",
+    "row", "", "{}", print, print === "" ? "" : createHash("sha1").update(mark).digest("hex"), lift, "0", "0", "100"]);
+  assert.equal(write("", "0"), 2);
+  store.run(["SET", "fence", "1"]);
+  assert.equal(write("print", "1"), 2);
+  assert.deepEqual([store.run(["HGET", "list", "row"]), store.run(["HGET", "marks", "print"])], [null, mark]);
+  assert.equal(write("", "0"), 1);
 });
 
 test("stand-in: a count keeps the key's expiry, as Redis does", () => {

@@ -5008,6 +5008,21 @@ export async function setHasDiscounts(
 }
 
 /**
+ * setHasDiscounts after a change Stripe already made: true only when the
+ * store itself came back saying so. A record that could not be read (null)
+ * or a write that failed is false, never thrown, so what Stripe did is never
+ * answered as not done (#4076, #4294).
+ */
+export async function codeBoxSet(email: string, hasDiscounts: boolean): Promise<boolean> {
+  try {
+    return (await setHasDiscounts(email, hasDiscounts))?.hasDiscounts === hasDiscounts;
+  } catch (error) {
+    console.error("writing whether the checkout shows its code box failed", error);
+    return false;
+  }
+}
+
+/**
  * Writes the store's codes for people who already bought here (554 [DS1],
  * unit 2), read through the same strict reader as every load, so nothing in
  * another shape is ever kept. At most MAX_RETURNING_CODES.

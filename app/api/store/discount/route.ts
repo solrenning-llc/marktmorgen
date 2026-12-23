@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { setHasDiscounts, storeForEmail } from "@/lib/store";
+import { codeBoxSet, storeForEmail } from "@/lib/store";
 import { canSell } from "@/lib/store-checkout";
 import { createCode, listCodes, stopCode } from "@/lib/discount";
 import { readCodeAsked } from "@/lib/discount-input";
@@ -42,6 +42,8 @@ export async function POST(request: NextRequest) {
     // What a cancel did, for the studio to say it in words: "done" (it never started and stays off) or
     // "stopped" (it had no schedule left, so it may have started, and Stripe now has it off).
     let cancelState: "done" | "stopped" | null = null;
+    // Whether the checkout's code box is known to be as the codes say. A change Stripe made is never answered as failed for it.
+    let boxed = true;
 
     if (action === "add") {
       // Read the same way as the API's (lib/discount-input.ts).
@@ -55,13 +57,19 @@ export async function POST(request: NextRequest) {
       const { code, off, maxRedemptions, minimum } = read.asked;
 
       const made = await createCode(account, code, off, maxRedemptions, minimum);
+      if (!made.ok && made.reason === "unknown") {
+        // It may be live: the checkout shows its code box, and the creator is told to look before trying again.
+        await codeBoxSet(ref, true);
+        return Response.json({ ok: false, error: "unconfirmed" }, { status: 502 });
+      }
       if (!made.ok) {
         return Response.json(
           { ok: false, error: made.reason },
           { status: made.reason === "taken" ? 409 : 502 },
         );
       }
-      await setHasDiscounts(ref, true);
+      // Kept on even when the codes cannot be read back below; when they can, the box is written from them.
+      await codeBoxSet(ref, true);
     } else if (action === "schedule") {
       // A code with a start and an end set ahead (511 [CK3], lib/discount-schedule.ts).
       const read = readCodeAsked(body, store.currency);
@@ -139,9 +147,9 @@ export async function POST(request: NextRequest) {
     // from a list read to its end. A page with more behind it leaves the bit
     // as it was (rule 24), and the studio says it shows the newest codes.
     const live = list.codes.some((entry) => entry.active);
-    if (live || list.complete) await setHasDiscounts(ref, live);
+    if (live || list.complete) boxed = await codeBoxSet(ref, live);
 
-    return Response.json({ ok: true, codes: list.codes, complete: list.complete, schedules: kept.schedules, ...(cancelState ? { canceled: cancelState } : {}) });
+    return Response.json({ ok: true, codes: list.codes, complete: list.complete, schedules: kept.schedules, ...(cancelState ? { canceled: cancelState } : {}), ...(boxed ? {} : { box: "not_updated" }) });
   } catch (error) {
     console.error("changing a discount code failed", error);
     return Response.json({ ok: false, error: "server_error" }, { status: 500 });

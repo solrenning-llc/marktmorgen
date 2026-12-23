@@ -35,13 +35,14 @@ const MESSAGES: Record<string, string> = {
   live: "Stripe made this code live right away, and we could not switch it off. Reload this page, then switch it off in your list of live codes.",
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
+  unconfirmed: "Stripe did not confirm whether the code was made. Press “Refresh discount codes” and look for it before you try again.",
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 
 /** What a cancel did, as the route says it: "done" (it never started) or "stopped" (it may have started; it is off now). */
 type Canceled = "done" | "stopped";
 
-type Answer = { codes?: DiscountCode[]; complete?: boolean; schedules?: ScheduleEntry[]; at?: number; canceled?: Canceled; problem?: string };
+type Answer = { codes?: DiscountCode[]; complete?: boolean; schedules?: ScheduleEntry[]; at?: number; canceled?: Canceled; problem?: string; boxNote?: string };
 
 /** The cancel's own answer, read exactly; anything else is no answer. */
 const canceledOf = (data: unknown): Canceled | undefined => {
@@ -61,6 +62,10 @@ const canceledMessage = (code: string, canceled: Canceled | undefined) =>
 /** Said beside a code that could not be switched on at its start; the creator is also emailed once (unit 2). */
 const FAILED_NOTE = "We could not switch this code on at its start. It is still off, so buyers cannot use it. Cancel it and make it again, or switch it on in your Stripe dashboard.";
 
+/** The codes are right and the checkout's code box may not be: the next look at the list writes it again. */
+const BOX_NOT_UPDATED = "Your codes are saved as shown here. We could not update the code box on your checkout just now. Press “Refresh discount codes” to try again.";
+const boxNotUpdated = (data: unknown) => !!data && typeof data === "object" && Object.hasOwn(data, "box") && (data as { box?: unknown }).box === "not_updated";
+
 const UNCONFIRMED = "We could not confirm the discount codes. Reload to check their status before trying again.";
 
 async function send(payload: Record<string, unknown>, currency: Currency): Promise<Answer> {
@@ -76,7 +81,7 @@ async function send(payload: Record<string, unknown>, currency: Currency): Promi
       // The codes waiting for their start (511 [CK3]): read exactly, or the list is not confirmed.
       const schedules = readScheduleConfirmation(data);
       // The moment it was read, for the states it shows.
-      return schedules === null ? { problem: UNCONFIRMED } : { codes, complete: discountListComplete(data), schedules, at: Math.floor(Date.now() / 1000), canceled: canceledOf(data) };
+      return schedules === null ? { problem: UNCONFIRMED } : { codes, complete: discountListComplete(data), schedules, at: Math.floor(Date.now() / 1000), canceled: canceledOf(data), ...(boxNotUpdated(data) ? { boxNote: BOX_NOT_UPDATED } : {}) };
     }
     if (data && typeof data === "object" && Object.hasOwn(data,"ok") && (data as {ok?: unknown}).ok === false && Object.hasOwn(data,"error")) {
       const refusal = data as {error?: unknown;reason?: unknown};
@@ -188,6 +193,7 @@ export function DiscountEditor({ selling, currency = "usd", address = "" }: { se
       setComplete(answer.complete === true);
       setSchedules(answer.schedules ?? []);
       setNow(answer.at ?? 0);
+      setError(answer.boxNote ?? null);
     } else setError(answer.problem ?? MESSAGES.server_error);
   }
 
@@ -205,6 +211,7 @@ export function DiscountEditor({ selling, currency = "usd", address = "" }: { se
     setSchedules(answer.schedules ?? []);
     setNow(answer.at ?? 0);
     done();
+    setError(answer.boxNote ?? null);
     toast(typeof confirmation === "string" ? confirmation : confirmation(answer));
   }
 

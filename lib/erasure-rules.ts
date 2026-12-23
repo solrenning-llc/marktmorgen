@@ -104,7 +104,7 @@ export type ErasureSize = {
  * (Claude 6 on #3568). [commands, bytes], every command inside a script counted too and
  * every name, address and id at its longest, and each cancel asked of the file store too, once more for every press of
  * the erasure (it is free, but an answer that the upload is gone may be billed as a read, and one of those costs less
- * than a command): 237 and 133,000 measured by
+ * than a command): 237 and 109,000 measured by
  * tests/submission-erasure-vault.test.ts with the real cancel (#5837, #5859;
  * 70,000 bytes before it), and tests/submission-erasure.test.ts holds what else it sends.
  */

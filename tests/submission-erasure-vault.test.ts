@@ -90,7 +90,7 @@ const steps: DoorSteps = {
 const eraser = ERASERS.find((one) => one.module === "lib/submission-store.ts")!;
 const forget = (files: string[] = []) => eraser.run({ store: SHOP, learner: WHO } as unknown as Parameters<typeof eraser.run>[0], files, new Set());
 const outcome = () => forget().then(() => "done", (error: Error) => error.message);
-const pending = async () => JSON.parse(String((await redis.pipeline([["GET", PENDING]]))[0] ?? "[]")) as { pathname?: string; uploadId?: string }[];
+const pending = async () => JSON.parse(String((await redis.pipeline([["GET", PENDING]]))[0] ?? "[]")) as { id: string; pathname?: string; uploadId?: string }[];
 /** The uploads of this person that still hold their bytes, by the paths that name their files. */
 const theirs = async () => (await pending()).filter((row) => row.pathname?.includes("/sub_")).map((row) => row.pathname!);
 
@@ -278,6 +278,13 @@ async function main(): Promise<void> {
     is("pressed again once it answers, it finishes", [await outcome(), await theirs()], ["done", []]);
   }
 
+  part("The same file, held by another session");
+  await open(0);
+  const listed = (await pending()).map((row) => (row.pathname?.includes("/sub_") ? { ...row, id: "e".repeat(32), uploadId: "another session" } : row));
+  await send([["SET", PENDING, JSON.stringify(listed)]]);
+  is("the erasure finishes, and gives back only what its own upload reserved", [await outcome(), (await theirs()).length], ["done", 1]);
+  await send([["SET", PENDING, JSON.stringify(listed.filter((row) => row.id !== "e".repeat(32)))]]);
+
   part("Somebody else is changing the list");
   for (let i = 0; i < 3; i += 1) await open(i);
   const LOCK = `${PENDING}:lock`;
@@ -377,37 +384,42 @@ async function sameOnRedis(): Promise<void> {
   let script = "";
   const send = redis.pipeline.bind(redis);
   redis.pipeline = (async (list: (string | number)[][]) => { if (list[0][0] === "EVAL") script = String(list[0][1]); return send(list); }) as typeof redis.pipeline;
-  try { is("no list, nothing to give back", await giveStorageBack(FOLDER, ["a"]), true); } finally { redis.pipeline = send; }
+  try { is("no list, nothing to give back", await giveStorageBack(FOLDER, ["a".repeat(32)]), true); } finally { redis.pipeline = send; }
   const row = (n: number, more: object = {}) => ({ id: String(n).padStart(32, "0"), bytes: 5_497_558_138_880, at: 1_798_000_000_000 + n, ...more });
-  const path = (n: number, folder = FOLDER) => `vault/${folder}/o/${String(n).padStart(16, "0")}-\u1ebf "x".mp4`;
-  const file = (n: number, more: object = {}) => row(n, { pathname: path(n), uploadId: `s/${n}`, ...more });
-  const paths = (...numbers: number[]) => numbers.map((n) => (file(n) as { pathname?: string }).pathname!);
+  const path = (n: number, { folder = FOLDER, owner = "sub_-9Z", name = "x-_.mp4" } = {}) => `vault/${folder}/${owner}/${String(n).padStart(16, "0")}-${name}`;
+  const file = (n: number, more: object = {}) => row(n, { pathname: path(n), uploadId: `s/\u1ebf "${n}"`, ...more });
+  const ids = (...numbers: number[]) => numbers.map((n) => row(n).id);
   const cases: [string, string | null, boolean, string[], number][] = [
-    ["theirs go, and a row with no file yet stays", JSON.stringify([file(1), row(2), file(3), file(4)]), false, paths(1, 4), 2],
-    ["all of them", JSON.stringify([file(1), file(2)]), false, paths(2, 1), 2],
-    ["a path of no letters names no row, not even one with no file yet", JSON.stringify([file(1), row(2)]), false, [""], 0],
-    ["none of them there", JSON.stringify([file(1), row(2)]), false, paths(3), 0],
-    ["an empty list", "[]", false, paths(3), 0],
-    ["no list", null, false, paths(3), 0],
-    ["the lock is held", JSON.stringify([file(1)]), true, paths(1), -1],
-    ["not a list", "not a list", false, paths(1), -2],
-    ["not a list, but an object", "{}", false, paths(1), -2],
-    ["a row that is none", "[null]", false, paths(1), -2],
-    ["the most rows", JSON.stringify(Array.from({ length: 64 }, (_, n) => file(n))), false, paths(1), 1],
-    ["more rows than the most", JSON.stringify(Array.from({ length: 65 }, (_, n) => file(n))), false, paths(1), -2],
-    ["the largest numbers kept as they are", JSON.stringify([file(1), row(2, { bytes: 99_999_999_999_999, at: 0 })]), false, paths(1), 1],
+    ["theirs go, and a row with no file yet stays", JSON.stringify([file(1), row(2), file(3), file(4)]), false, ids(1, 4), 2],
+    ["all of them", JSON.stringify([file(1), file(2)]), false, ids(2, 1), 2],
+    ["one with no file yet, by its id", JSON.stringify([file(1), row(2)]), false, ids(2), 1],
+    ["a file's path names no row", JSON.stringify([file(1), row(2)]), false, [path(1), ""], 0],
+    ["a row of the same file under another id stays: another session's", JSON.stringify([file(1, { id: row(7).id, uploadId: "another" })]), false, ids(1), 0],
+    ["a path at its longest", JSON.stringify([file(1, { pathname: path(1, { owner: "o".repeat(40), name: "n".repeat(120) }) }), file(2)]), false, ids(1), 1],
+    ["none of them there", JSON.stringify([file(1), row(2)]), false, ids(3), 0],
+    ["an empty list", "[]", false, ids(3), 0],
+    ["no list", null, false, ids(3), 0],
+    ["the lock is held", JSON.stringify([file(1)]), true, ids(1), -1],
+    ["not a list", "not a list", false, ids(1), -2],
+    ["not a list, but an object", "{}", false, ids(1), -2],
+    ["a row that is none", "[null]", false, ids(1), -2],
+    ["the most rows", JSON.stringify(Array.from({ length: 64 }, (_, n) => file(n))), false, ids(1), 1],
+    ["more rows than the most", JSON.stringify(Array.from({ length: 65 }, (_, n) => file(n))), false, ids(1), -2],
+    ["the largest numbers kept as they are", JSON.stringify([file(1), row(2, { bytes: 99_999_999_999_999, at: 0 })]), false, ids(1), 1],
     ...([
       ["no id", { id: undefined }], ["an id of another length", { id: "1" }], ["an id with another letter", { id: "g".repeat(32) }], ["an id that is no text", { id: 1 }],
       ["no bytes", { bytes: undefined }], ["bytes that are text", { bytes: "5" }], ["0 bytes", { bytes: 0 }], ["half a byte", { bytes: 1.5 }], ["bytes past what is written back as it was", { bytes: 100_000_000_000_000 }],
       ["no time", { at: undefined }], ["a time before any", { at: -1 }], ["a file and no session", { uploadId: undefined }], ["a session and no file", { pathname: undefined }],
       ["a session of no letters", { uploadId: "" }], ["a session that is no text", { uploadId: 7 }], ["a file that is none", { pathname: null }],
-      ["a file of another store", { pathname: path(1, "f".repeat(32)) }], ["a file that is not one of the vault's", { pathname: "x" }],
+      ["a file of another store", { pathname: path(1, { folder: "f".repeat(32) }) }], ["a file that is not one of the vault's", { pathname: "x" }],
+      ["a file under a name of no letters", { pathname: path(1, { name: "" }) }], ["a file's name past the longest", { pathname: path(1, { name: "n".repeat(121) }) }], ["a file's name with a space", { pathname: path(1, { name: "a b.mp4" }) }],
+      ["a file under nothing", { pathname: path(1, { owner: "" }) }], ["a file under an id past the longest", { pathname: path(1, { owner: "o".repeat(41) }) }], ["a file under an id with a dot", { pathname: path(1, { owner: ".." }) }],
     ] as [string, object][]).flatMap(([what, more]): [string, string, boolean, string[], number][] => [
-      [`a row of theirs with ${what}`, JSON.stringify([file(1, more), file(2)]), false, [...paths(1), "x", path(1, "f".repeat(32))], -2],
-      [`another's row with ${what}, after theirs`, JSON.stringify([file(2), file(1, more)]), false, paths(2), -2],
+      [`a row of theirs with ${what}`, JSON.stringify([file(1, more), file(2)]), false, ids(1), -2],
+      [`another's row with ${what}, after theirs`, JSON.stringify([file(2), file(1, more)]), false, ids(2), -2],
     ]),
-    ["two rows of one id", JSON.stringify([file(1), file(2, { id: file(1).id })]), false, paths(1), -2],
-    ["one file on two rows, of two sessions", JSON.stringify([file(1), file(2, { pathname: path(1) })]), false, paths(1), -2],
+    ["two rows of one id", JSON.stringify([file(1), file(2, { id: file(1).id })]), false, ids(1), -2],
+    ["one file on two rows, of two sessions", JSON.stringify([file(1), file(2, { pathname: path(1) })]), false, ids(1), -2],
   ];
   const server = process.env.REDIS_ARITY_SERVER;
   if (!server) console.log("not run here: the script on a real Redis (REDIS_ARITY_SERVER names no server)");
@@ -431,7 +443,7 @@ async function sameOnRedis(): Promise<void> {
           : redis.scriptCalls - calls;
         is(`${name}: ${what}: every call in the script is counted`, ran, locked ? 1 : said > 0 ? 3 : 2);
         const after = await run(["GET", give]);
-        const kept = said > 0 ? (JSON.parse(before!) as { pathname?: string }[]).filter((one) => !theirs.includes(one.pathname ?? "")) : null;
+        const kept = said > 0 ? (JSON.parse(before!) as { id: string }[]).filter((one) => !theirs.includes(one.id)) : null;
         // Lua writes a row's fields in an order of its own.
         const fields = (rows: object[]) => rows.map((one) => Object.entries(one).sort());
         is(`${name}: ${what}`, [answer, kept ? fields(JSON.parse(String(after))) : after], [said, kept ? fields(kept) : before]);

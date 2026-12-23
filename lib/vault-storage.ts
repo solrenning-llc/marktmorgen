@@ -75,14 +75,14 @@ export async function closeReservedVault(pathname: string, etags: string[]) {
 }
 /**
  * Gives an upload up, and gives back what it reserved. With `owed`, for a person's erasure (eraseVaultUpload), that is
- * left to the caller: the path of an upload whose cancel is confirmed is added to it, for all of them to be given back at
- * once (giveStorageBack).
+ * left to the caller: the id of what an upload whose cancel is confirmed reserved is added to it, for all of them to be
+ * given back at once (giveStorageBack).
  */
 export async function abortReservedVault(pathname: string, owed?: string[]) {
   if (owed) {
     const canceled = await eraseVaultUpload(pathname);
-    if (canceled) owed.push(pathname);
-    return canceled;
+    if (canceled && canceled.reservation) owed.push(canceled.reservation);
+    return canceled !== false;
   }
   const id = await vaultReservationId(pathname);
   const result = await abortVaultUpload(pathname);

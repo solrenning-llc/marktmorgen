@@ -105,7 +105,8 @@ export const STUDIO_DEMO_SEED_BYTES = STUDIO_DEMO_SEED_VALUES.reduce((sum, value
 
 // ---------------------------------------------------------------- the scripts
 //
-// Each reads its counts before it writes, and takes only a plain number: digits, 15 at most, with no zero before them.
+// Each that adds to a count reads it before it writes, and takes only a plain number: digits, 15 at most, with no zero
+// before them. (The seed adds to none: it writes a session's first ones, which its caller gives it.)
 // Redis's HINCRBY refuses some of the others ("01", or a text), and what a script wrote before that would stay (#5931);
 // it would take 16 digits, left out here because Lua and JavaScript do not hold every one of those exactly.
 

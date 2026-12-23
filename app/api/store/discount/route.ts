@@ -3,7 +3,7 @@ import { setHasDiscounts, storeForEmail } from "@/lib/store";
 import { canSell } from "@/lib/store-checkout";
 import { createCode, listCodes, stopCode } from "@/lib/discount";
 import { readCodeAsked } from "@/lib/discount-input";
-import { guardStoreWrite, text } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
 import { countStudio } from "@/lib/studio-route";
 import { SCHEDULE_UNITS, readWindow } from "@/lib/discount-schedule-rules";
 import { cancelSchedule, dropSchedule, readSchedules, scheduleCode } from "@/lib/discount-schedule";
@@ -143,7 +143,7 @@ export async function POST(request: NextRequest) {
 
     return Response.json({ ok: true, codes: list.codes, complete: list.complete, schedules: kept.schedules, ...(cancelState ? { canceled: cancelState } : {}) });
   } catch (error) {
-    console.error("changing a discount code failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "changing a discount code");
   }
 }

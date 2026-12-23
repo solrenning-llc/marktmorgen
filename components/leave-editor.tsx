@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
 import { LEAVE_NAMES, LEAVE_REASONS, isOwnReasonId, type LeaveReason, type LeaveSetting, MAX_OWN_REASONS, MAX_OWN_REASON_LENGTH } from "@/lib/leave-rules";
@@ -11,6 +12,8 @@ const MESSAGES: Record<string, string> = {
   leaving: `Each reason of your own needs words, up to ${MAX_OWN_REASON_LENGTH} characters, and there can be ${MAX_OWN_REASONS} at most.`,
   none: "This account has no store yet.",
   signed_out: "Your session ended. Log in again.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "We could not confirm these cancellation settings. Reload this page to check before trying again.",
 };
 

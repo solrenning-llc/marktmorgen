@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { type Store, setProductCall, storeForEmail } from "@/lib/store";
 import { type CallSetup, readSetup } from "@/lib/call-setup";
 import { checkCallChange, withCallLock } from "@/lib/calls";
-import { guardStoreWrite, text } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
 import { usableProviders } from "@/lib/meet-connect";
 import { readTeams, writeTeam } from "@/lib/team-booking";
 import { readCallLengths, shorterRow } from "@/lib/call-lengths";
@@ -119,7 +119,7 @@ export async function POST(request: NextRequest) {
     // Nothing of the store record goes back: the editor needs only to know it saved.
     return Response.json({ ok: true });
   } catch (error) {
-    console.error("saving a call failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving a call");
   }
 }

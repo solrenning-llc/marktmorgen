@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { setTax, storeForEmail } from "@/lib/store";
 import { taxStatus } from "@/lib/tax";
-import { guardStoreWrite } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
 import { runningSeries, seriesUnknownResponse } from "@/lib/call-series-open";
 import { UnknownReplyError } from "@/lib/redis-reply";
 
@@ -52,7 +52,7 @@ export async function POST(request: NextRequest) {
     if (!result.ok) return Response.json({ ok: false, error: result.reason }, { status: 400 });
     return Response.json({ ok: true, tax: result.store.tax });
   } catch (error) {
-    console.error("saving the tax setting failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving the tax setting");
   }
 }

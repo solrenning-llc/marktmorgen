@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { MAX_DEVICES } from "@/lib/phone-alerts-rules";
 import { useHydrated } from "@/components/use-hydrated";
 import { toast } from "@/components/toast";
@@ -33,6 +34,8 @@ const MESSAGES: Record<string, string> = {
   missing: "That device is no longer there. Reload the page.",
   limited: "A store can send six tests a minute. Wait a moment and try again.",
   stale: "This device has to be turned on again before it can be sent anything.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",
 };
 

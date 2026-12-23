@@ -1,6 +1,7 @@
 "use client";
 
 import { MAX_PLACE_LINE, MAX_PLACE_LINES, placeLine } from "@/lib/call-place";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { useState, useId } from "react";
 import { useStoreCurrency } from "@/components/store-currency";
 import { MAX_CALL_LENGTHS, lengthsRefusal, problemOnPrice } from "@/lib/call-lengths";
@@ -75,6 +76,8 @@ export const MESSAGES: Record<string, string> = {
   none: "This account has no store yet.",
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

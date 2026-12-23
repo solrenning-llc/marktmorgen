@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import {
   CODE_PROBLEMS,
   MAX_CODES,
@@ -35,6 +36,8 @@ const MESSAGES: Record<string, string> = {
   live: "Stripe made this code live right away, and we could not switch it off. Reload this page, then switch it off in your list of live codes.",
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

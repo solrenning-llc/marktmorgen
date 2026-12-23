@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
@@ -15,6 +16,8 @@ const MESSAGES: Record<string, string> = {
   full: "Five links at most work at once. Take one back first.",
   none: "This account has no store yet.",
   signed_out: "Your session ended. Log in again.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "We could not confirm this link change. Reload this page to check before trying again.",
 };
 

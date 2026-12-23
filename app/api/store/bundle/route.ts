@@ -13,7 +13,7 @@ import { readListings } from "@/lib/catalog";
 import { bundleChoices, choicePage, choiceQuery } from "@/lib/bundle-choices";
 import { MAX_BUNDLE_ITEMS, bundleOwnerProblem, itemsProblem, parsePick, pickProblem } from "@/lib/bundle-rules";
 import { jsonAccess } from "@/lib/studio-route";
-import { guardStoreWrite, text } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
 import { withinLimit, unknownLimit } from "@/lib/request-guard";
 
 /**
@@ -38,8 +38,8 @@ export async function GET(request: NextRequest) {
     const listed = await bundleChoices(access.store, { owner: params.get("for") ?? "", query: choiceQuery(params.get("q")), page: choicePage(params.get("page")) });
     return Response.json({ ok: true, ...listed }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
-    console.error("listing products for a bundle failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "listing products for a bundle");
   }
 }
 

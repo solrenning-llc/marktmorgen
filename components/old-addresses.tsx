@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
@@ -12,6 +13,8 @@ const MESSAGES: Record<string, string> = {
   none: "This account has no store yet.",
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing changed.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

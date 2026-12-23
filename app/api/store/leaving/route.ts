@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { setLeaving } from "@/lib/store";
-import { guardStoreWrite } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
 
 /** The question asked before a member cancels (lib/leave-rules.ts): `{ on, reasons: string[], own: { id?, text }[] }`. */
 export async function POST(request: NextRequest) {
@@ -11,7 +11,7 @@ export async function POST(request: NextRequest) {
     if (!result.ok) return Response.json({ ok: false, error: result.reason }, { status: 400 });
     return Response.json({ ok: true, leaving: result.store.leaving });
   } catch (error) {
-    console.error("saving the question before canceling failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving the question before canceling");
   }
 }

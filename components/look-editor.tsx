@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { useLeaveGuard } from "@/components/leave-guard";
 import { formatMoney } from "@/lib/money";
 import { PLAN_TITLES } from "@/lib/plan";
@@ -37,6 +38,8 @@ const MESSAGES: Record<string, string> = {
   type: "That picture could not be read. Try a JPEG, PNG or WebP.",
   empty: "That picture could not be read. Try a JPEG, PNG or WebP.",
   unreadable: "That picture could not be read. Try a JPEG, PNG or WebP.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "Something went wrong on our side. Try again in a moment.",
   photo_wait: "Your photo could not be saved just now. Try again in a few minutes.",
 };

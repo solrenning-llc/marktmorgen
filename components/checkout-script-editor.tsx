@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import Link from "next/link";
 import { Icon } from "@/components/icons";
 import { toast } from "@/components/toast";
@@ -20,6 +21,8 @@ const MESSAGES: Record<string, string> = {
   too_many: `A store can list up to ${MAX_EMBED_SITES} sites.`,
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "We could not confirm this website list. Reload this page to check before trying again.",
 };
 

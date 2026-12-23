@@ -1,7 +1,7 @@
 import { serviceRefusedJson, withinServiceWhy } from "@/lib/metered-limits";
 import type { NextRequest } from "next/server";
 import { ensureStatsId } from "@/lib/store";
-import { guardStoreWrite, text } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
 import {
   MAX_ICS_URL,
   addHostIcs,
@@ -85,7 +85,7 @@ export async function POST(request: NextRequest) {
         return Response.json({ ok: false, error: "invalid" }, { status: 400 });
     }
   } catch (error) {
-    console.error("changing a host's calendar failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "changing a host's calendar");
   }
 }

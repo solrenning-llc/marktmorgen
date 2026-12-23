@@ -636,7 +636,19 @@ export async function sendBatch(
   runtime: ResendTransportRuntime = {},
 ): Promise<"sent" | "retry" | "refused"> {
   const result = await dispatchBatch(messages, batchKey, meter, only, false, runtime);
+  if (result === "no_room") return "refused";
   // A partial answer is a list batch's only (listOnly); never one here.
+  return result === "waiting" || typeof result === "object" ? "retry" : result;
+}
+
+/**
+ * sendBatch for a sender that keeps what did not go and sends it later (a waitlist's launch, #3934). It tells apart
+ * the two things sendBatch calls "refused": "no_room", the store's own figure did not take the batch (used up, or it
+ * could not be counted), so nothing went and it may go later; and "refused", the provider will not take the batch as
+ * it is, so sending it again does not help.
+ */
+export async function sendBatchIfRoom(messages: BatchMessage[], batchKey: string, meter: EmailMeter): Promise<"sent" | "retry" | "refused" | "no_room"> {
+  const result = await dispatchBatch(messages, batchKey, meter, undefined, false);
   return result === "waiting" || typeof result === "object" ? "retry" : result;
 }
 
@@ -720,13 +732,14 @@ export async function sendListBatch(
   messages: BatchMessage[], batchKey: string, meter: EmailMeter,
 ): Promise<ListBatchOutcome> {
   if (messages.length === 0) return "sent";
-  return dispatchBatch(messages, batchKey, meter, "amazon", true);
+  const result = await dispatchBatch(messages, batchKey, meter, "amazon", true);
+  return result === "no_room" ? "refused" : result;
 }
 
 async function dispatchBatch(
   messages: BatchMessage[], batchKey: string, meter: EmailMeter,
   only: "resend" | "amazon" | undefined, listOnly: boolean, runtime: ResendTransportRuntime = {},
-): Promise<ListBatchOutcome> {
+): Promise<ListBatchOutcome | "no_room"> {
   if (!isSenderConfigured()) return listOnly ? "waiting" : "retry";
   if (messages.length === 0) return "sent";
   // What actually goes: a message with no address that can be written to is
@@ -768,10 +781,10 @@ async function dispatchBatch(
         ...(message.tags ? { tags: { ...message.tags } } : {}),
       }));
       authorization = lazyMeter(meter, going.length);
-      if (!(await authorization.preflight())) return "refused";
+      if (!(await authorization.preflight())) return "no_room";
     } else {
       const at = Date.now();
-      if (!(await metered(meter, going.length, at))) return "refused";
+      if (!(await metered(meter, going.length, at))) return "no_room";
       if (meter.by === "store") {
         debited = going.length;
         debitedAt = at;

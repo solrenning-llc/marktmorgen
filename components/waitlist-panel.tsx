@@ -365,7 +365,7 @@ export function WaitlistPanel({
       {launch ? (
         <p className="mt-3 text-sm text-ink-soft" role="status">
           {launch.stopped
-            ? `The waitlist email stopped because your store stayed switched off: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, mark it coming soon again, then put it on sale.`
+            ? `The waitlist email stopped because ${launch.why === "refused" ? "the email service did not accept it" : launch.why === "room" ? "your store ran out of emails to send" : "your store stayed switched off"}: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, ${launch.why === "refused" ? "check your note and postal address, " : ""}mark it coming soon again, then put it on sale.`
             : launch.finished
               ? launch.total === 0
                 ? "Launched. Nobody on the waitlist had confirmed, so no email went out."
@@ -378,6 +378,8 @@ export function WaitlistPanel({
                   : launch.cursor >= launch.total
                     ? // Every email went: only the waitlist's deletion is left, done by the next run.
                       `On sale. ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} waitlist emails went out, and the waitlist is being deleted.`
+                    : launch.why === "room"
+                      ? `On sale. The waitlist email is waiting: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} sent so far, and your store has no emails left to send right now. The rest go out by themselves when your store's emails start again. If some are still waiting on ${dayWords(new Date((launch.started + LAUNCH_HOLD_SECONDS) * 1000).toISOString().slice(0, 10))}, the email stops, and whoever did not get it stays on the waitlist.`
                     : `On sale. The waitlist email is going out: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} so far, sent in batches every five minutes.`}
         </p>
       ) : null}

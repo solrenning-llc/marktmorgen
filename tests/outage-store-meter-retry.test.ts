@@ -5,7 +5,7 @@
  * room was unknown, the possibly-taken marks could not be written), what it took is given back: a list sender keeps
  * trying such a batch each run (c38284f6), and an outage must never spend the store's emails on mail that never went.
  */
-import { sendBatch } from "@/lib/email";
+import { sendBatch, sendBatchIfRoom, sendListBatch } from "@/lib/email";
 import { allowanceUsedExact } from "@/lib/store-allowance";
 import { claimHandle, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -43,6 +43,17 @@ async function main(): Promise<void> {
   redis.pipeline = pipeline;
   is("nothing was handed to Amazon", mail.sesAttempts.length, 0);
   is("five runs of the outage leave the store's emails as they were", await used(), start);
+
+  part("The store's figure cannot be taken: \"no_room\" only for the caller that asked to tell it apart (#3934)");
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "INCRBY" && String(c[1]).startsWith("nl:allow:email:"))) throw new Error("Redis request timed out");
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  is("sendBatch: refused", await sendBatch(batch, "cmev:drill:0:2", meter), "refused");
+  is("sendListBatch: refused", await sendListBatch(batch, "cmev:drill:0:2", meter), "refused");
+  is("sendBatchIfRoom: no_room", await sendBatchIfRoom(batch, "cmev:drill:0:2", meter), "no_room");
+  redis.pipeline = pipeline;
+  is("nothing was handed to Amazon for any of them", mail.sesAttempts.length, 0);
 
   part("Once Redis answers, the batch goes and is counted once");
   is("sent", await sendBatch(batch, "cmev:drill:0:2", meter), "sent");

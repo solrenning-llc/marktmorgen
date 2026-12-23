@@ -1,0 +1,335 @@
+/**
+ * A waitlist's launch and the store's own figure of emails (#3934). A batch the figure did not take was passed over
+ * for good, and at the end the waitlist was deleted: nobody was emailed and nothing was left to email them with. The
+ * Store plan's figure (75 a month) is smaller than one batch (100), so any launch to more people than that sent none.
+ * Now a batch is no larger than the room left, a launch with no room waits with everyone still on it, and one the
+ * email service refuses as it is stops and keeps its waitlist. Synthetic; no provider is called.
+ */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, noteTakedown, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
+import { readListing } from "@/lib/catalog";
+import { sendBatch, sendBatchIfRoom } from "@/lib/email";
+import { launch, runLaunches, setSoon, waitlistViews } from "@/lib/waitlist";
+import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
+import { takeAllowance } from "@/lib/store-allowance";
+import { WaitlistPanel } from "@/components/waitlist-panel";
+import { store as redis } from "./redis-stub";
+import { installSesMailFixture } from "./ses-mail-fixture";
+import { paidPeriod } from "./billing-period-fixture";
+import { done, is, part } from "./check";
+
+// Half past an hour, in the middle of a UTC day; moved by hand.
+let clock = Math.floor(Date.now() / 86_400_000) * 86_400_000 + 36 * 3_600_000 + 30 * 60_000;
+Date.now = () => clock;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+/** To the start of the next hour, or of the next UTC day. */
+const next = (span: number) => {
+  clock = (Math.floor(clock / span) + 1) * span + 60_000;
+};
+
+const batches: { to: string[]; key: string | null }[] = [];
+let answer = 200;
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(String(input));
+  if (url.hostname === "api.resend.com" && url.pathname === "/emails/batch") {
+    const to = (JSON.parse(String(init?.body)) as { to: string[] }[]).map((m) => m.to[0]);
+    batches.push({ to, key: new Headers(init?.headers).get("idempotency-key") });
+    return answer === 200 ? Response.json({ data: to.map((_, i) => ({ id: `synthetic_${i}` })) }) : Response.json({ message: "synthetic" }, { status: answer });
+  }
+  return new Response("{}", { status: 404 });
+}) as typeof fetch;
+const wrote = () => batches.flatMap((b) => b.to);
+
+const ADDRESS = "1 Main St, Portland, OR 97201";
+const STORE = STORE_ALLOWANCES.creator.email;
+const people = (n: number) => Array.from({ length: n }, (_, i) => `reader${String(i).padStart(3, "0")}@example.com`);
+const place = (i: number) => JSON.stringify({ at: 1, ok: 1, c: false, t: String(i % 10).repeat(48), w: 1 });
+
+let stores = 0;
+/** A store on the Store plan with `n` people confirmed on the waitlist of each of its products, all launched. */
+async function launched(n: number, products = 1) {
+  stores += 1;
+  const id = stores;
+  const owner = `owner${id}@example.com`;
+  await claimHandle(owner, `harbor${id}`, `Harbor ${id}`, "");
+  await ensureStatsId(owner);
+  await ensureListId(owner);
+  const pay = (tier: "creator" | "pro" = "creator") =>
+    setSubscription(owner, { customerId: `cus_LaunchRoom${id}`, subscriptionId: `sub_LaunchRoom${id}`, active: true, tier, period: paidPeriod(clock) });
+  await pay();
+  const current = async () => (await storeForEmail(owner))!;
+  const pids: string[] = [];
+  for (let p = 0; p < products; p += 1) {
+    const added = await addProduct(owner, `The Bread Book ${p}`, "", "39", null);
+    if (!added.ok) throw new Error("no product");
+    const product = (await readListing(await current(), added.product.id))!;
+    await setSoon(await current(), product.id, true);
+    for (const [i, email] of people(n).entries()) redis.run(["HSET", `nl:wl:${(await current()).statsId}:${product.id}`, email, place(i)]);
+    const started = await launch(await current(), product, { note: "", address: ADDRESS });
+    is("control: launched for everyone", started.ok && started.total, n);
+    pids.push(product.id);
+  }
+  const sid = (await current()).statsId!;
+  batches.length = 0;
+  answer = 200;
+  return {
+    pids,
+    pay,
+    current,
+    switchOff: (off: boolean) => noteTakedown(owner, null, off),
+    spend: async (n: number) => (await takeAllowance(await current(), "email", n)).ok,
+    cancel: () => setSubscription(owner, { customerId: `cus_LaunchRoom${id}`, subscriptionId: `sub_LaunchRoom${id}`, active: false, tier: "creator", period: paidPeriod(clock) }),
+    view: async (pid = pids[0]) => (await waitlistViews(await current(), [pid]))[pid]!,
+    waiting: (pid = pids[0]) => redis.run(["HLEN", `nl:wl:${sid}:${pid}`]),
+    queued: (pid = pids[0]) => redis.run(["SISMEMBER", "nl:wl:jobs", `${sid}|${pid}`]),
+    again: async () => {
+      const product = (await readListing(await current(), pids[0]))!;
+      await setSoon(await current(), pids[0], true);
+      return launch(await current(), product, { note: "", address: ADDRESS });
+    },
+  };
+}
+const run = () => runLaunches(storeForHandle, readListing, clock + 10_000);
+const words = (view: unknown) =>
+  renderToStaticMarkup(createElement(WaitlistPanel, { productId: "p1", initial: view as never, suggestedAddress: "", price: "$39.00" }))
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;/g, "'")
+    .replace(/\s+/g, " ");
+
+/** Runs `job` with every pipeline that names a key starting `prefix` in `command` failing, and answers what was sent. */
+const real = redis.pipeline.bind(redis);
+async function failing<T>(command: string, prefix: string, job: () => Promise<T>): Promise<T> {
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === command && String(c[1]).startsWith(prefix))) throw new Error("synthetic: Redis did not answer");
+    return real(commands);
+  }) as typeof redis.pipeline;
+  try {
+    return await job();
+  } finally {
+    redis.pipeline = real;
+  }
+}
+
+async function main(): Promise<void> {
+  redis.clear();
+  process.env.RESEND_API_KEY = "re_test_waitlist_only";
+  console.error = () => {};
+
+  part("Was RED: more people than the plan's emails: what fits goes now, the rest next month, each once");
+  {
+    const s = await launched(STORE + 5);
+    is("the first run sends as many as the store has emails", [await run(), wrote().length], [STORE, STORE]);
+    const view = await s.view();
+    is("the launch waits, with nobody passed over", [view.launch?.cursor, view.launch?.finished, view.launch?.stopped, s.queued()], [STORE, 0, 0, 1]);
+    is("everyone is still on the waitlist until it ends", s.waiting(), STORE + 5);
+    is("the studio says it waits for emails, how many went, and that the rest go by themselves", [
+      words(view).includes(`The waitlist email is waiting: ${STORE} of ${STORE + 5} sent so far, and your store has no emails left to send right now.`),
+      words(view).includes("The rest go out by themselves when your store's emails start again."),
+      words(view).includes("going out"),
+    ], [true, true, false]);
+    next(HOUR);
+    is("an hour later, still no room: nothing sent, nothing passed over", [await run(), wrote().length, (await s.view()).launch?.cursor], [0, STORE, STORE]);
+    clock += 31 * DAY;
+    await s.pay();
+    next(HOUR);
+    is("the next month: the other five", [await run(), wrote().length], [5, STORE + 5]);
+    is("each person got it exactly once", wrote().sort(), people(STORE + 5));
+    const after = await s.view();
+    is("finished, off the queue, the waitlist deleted", [Boolean(after.launch?.finished), after.launch?.stopped, s.queued(), s.waiting()], [true, 0, 0, 0]);
+    is("and the studio says so", words(after).includes(`${STORE + 5} of ${STORE + 5} waitlist emails went out.`), true);
+  }
+
+  for (const [name, command] of [["the count cannot be read", "GET"], ["the count cannot be taken", "INCRBY"]] as const) {
+    part(`Was RED: ${name} for a moment: nobody is passed over`);
+    const s = await launched(30);
+    is("nothing goes", [await failing(command, "nl:allow:email:", run), wrote()], [0, []]);
+    is("the launch and its waitlist are kept", [s.queued(), s.waiting(), (await s.view()).launch?.cursor], [1, 30, 0]);
+    is("the studio never says the store has no emails left: that is not known", words(await s.view()).includes("no emails left"), false);
+    clock += 5 * 60_000;
+    is("then everyone, once", [await run(), wrote().sort()], [30, people(30)]);
+  }
+
+  part("A batch tried before goes again as it was, whatever the room is by then");
+  {
+    const s = await launched(STORE + 5);
+    answer = 429;
+    is("the service takes nothing for now: nothing counted", [await run(), batches.length], [0, 1]);
+    answer = 200;
+    clock += 31 * DAY;
+    await s.pay("pro");
+    next(HOUR);
+    is("with room for all, the same people first, then the rest", [await run(), batches.map((b) => b.to.length)], [STORE + 5, [STORE, STORE, 5]]);
+    is("the same people under the same key, so none is written to twice", [batches[1].to, batches[1].key], [batches[0].to, batches[0].key]);
+    is("and the rest under another", batches[2].key === batches[0].key, false);
+  }
+
+  part("The size of a batch is not kept: nothing is sent, and it is tried again");
+  {
+    const s = await launched(3);
+    is("nothing goes", [await failing("SET", "nl:wl:", run).catch(() => 0), wrote()], [0, []]);
+    is("the launch is where it was", [(await s.view()).launch?.cursor, s.waiting()], [0, 3]);
+    is("then everyone, once", [await run(), wrote().sort()], [3, people(3)]);
+  }
+
+  part("Refused as it is by the email service: the launch stops, and whoever was not emailed stays on the waitlist");
+  {
+    const s = await launched(3);
+    answer = 422;
+    await run();
+    const view = await s.view();
+    is("stopped, off the queue, everyone still on the waitlist", [Boolean(view.launch?.stopped), view.launch?.sent, s.queued(), s.waiting()], [true, 0, 0, 3]);
+    is("the studio says why and what to do", words(view).includes("The waitlist email stopped because the email service did not accept it: 0 of 3 went out. Whoever did not get it is still on the waitlist. To email them, check your note and postal address, mark it coming soon again, then put it on sale."), true);
+    answer = 200;
+    batches.length = 0;
+    const second = await s.again();
+    is("it can be started again", second.ok && second.total, 3);
+    is("and everyone gets it", [await run(), wrote().sort()], [3, people(3)]);
+  }
+
+  part("Waiting is over once a batch goes, though the next one does not");
+  {
+    const s = await launched(120);
+    await run();
+    is("control: it waits for emails", (await s.view()).launch?.why, "room");
+    clock += 31 * DAY;
+    await s.pay("pro");
+    next(HOUR);
+    // 45 are left: a batch of them that the service takes only later.
+    answer = 429;
+    await run();
+    is("tried, not taken: still said as waiting", [batches.length, (await s.view()).launch?.why], [2, "room"]);
+    answer = 200;
+    await run();
+    is("gone", [wrote().length - 45, (await s.view()).launch?.finished !== 0], [120, true]);
+    const t = await launched(STORE + 150);
+    await run();
+    clock += 31 * DAY;
+    await t.pay("pro");
+    next(HOUR);
+    const took = batches.length;
+    // The first batch of the new month goes, the second is not taken.
+    const send = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (batches.length > took) answer = 429;
+      return send(input, init);
+    }) as typeof fetch;
+    is("one batch of the new month goes", await run(), 100);
+    globalThis.fetch = send;
+    answer = 200;
+    is("the studio says the email is going out again, not waiting", [words(await t.view()).includes("The waitlist email is going out: 175 of 225 so far"), words(await t.view()).includes("is waiting")], [true, false]);
+    is("and the next run, five minutes later, goes on", [(clock += 25 * 60_000) > 0, await run()], [true, 50]);
+  }
+
+  part("A store switched off while its launch waited for emails is said as switched off");
+  {
+    const s = await launched(STORE + 5);
+    await run();
+    await s.switchOff(true);
+    for (let day = 0; day < 122; day += 1) {
+      next(DAY);
+      await run();
+      if ((await s.view())?.launch?.stopped) break;
+    }
+    is("stopped for that, not for its emails", words(await s.view()).includes("The waitlist email stopped because your store stayed switched off:"), true);
+  }
+
+  part("Launches that wait are read little: the store's first once a run, its others in the day's first runs");
+  {
+    const s = await launched(STORE + 5, 3);
+    await run();
+    next(HOUR);
+    clock += 30 * 60_000;
+    let sent: string[] = [];
+    const counted = async () => {
+      sent = [];
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        sent.push(...commands.map((c) => `${c[0]} ${String(c[1]).replace(/^nl:wl:.*:job$/, "job")}`));
+        return real(commands);
+      }) as typeof redis.pipeline;
+      try {
+        await run();
+      } finally {
+        redis.pipeline = real;
+      }
+      return sent;
+    };
+    const kept = [];
+    for (const pid of s.pids) kept.push((await s.view(pid)).launch!);
+    is("only the first launch reached was sent", kept.map((l) => l.sent).sort((a, b) => a - b), [0, 0, STORE]);
+    await counted();
+    const middle = await counted();
+    is("in the middle of an hour, only the queue and a launch's record are read", middle.filter((c) => c !== "GET job" && !c.startsWith("SMEMBERS")), []);
+    is("one record read, not three", middle.filter((c) => c === "GET job").length, 1);
+    next(HOUR);
+    is("at the start of an hour, the first is looked at whole and the store's others are passed by", (await counted()).filter((c) => c === "GET job").length, 1);
+    next(DAY);
+    const first = await counted();
+    is("in the day's first run every launch is looked at and its record renewed", [first.filter((c) => c === "GET job").length, first.filter((c) => c === "EXPIRE job").length], [3, 3]);
+  }
+
+  part("Held as long as a switched-off store's launch, then it stops and says why");
+  {
+    const t = await launched(STORE + 5);
+    await run();
+    for (let day = 0; day < 121; day += 1) {
+      next(DAY);
+      // Its plan was canceled: a store with no plan any more has no emails of its own.
+      if (day === 0) await t.cancel();
+      if ((await t.view()).launch?.stopped) break;
+      await run();
+    }
+    const view = await t.view();
+    is("it stopped after 120 days, with whoever was not emailed still on the waitlist", [Boolean(view.launch?.stopped), t.waiting()], [true, 5]);
+    is("the studio says it ran out of emails", words(view).includes("The waitlist email stopped because your store ran out of emails to send:"), true);
+  }
+
+  part("Only Resend, and the store's billing month is not known: \"no_room\" for the caller that asked, refused for the others");
+  {
+    const s = await launched(1);
+    const meter = { by: "store" as const, store: { ...(await s.current()), period: null }, kind: "email" as const };
+    const batch = [{ from: "Harbor <hello@marktmorgen.com>", to: "ana@example.com", subject: "News", text: "Hello.", html: "<p>Hello.</p>" }];
+    is("sendBatchIfRoom: no_room", await sendBatchIfRoom(batch, "waitlist:unknown-month", meter), "no_room");
+    is("sendBatch: refused", await sendBatch(batch, "waitlist:unknown-month", meter), "refused");
+    is("nothing was handed to Resend", batches.length, 0);
+    is("its launch, with its month known, goes", await run(), 1);
+  }
+
+  // What production sends with: Amazon takes the store's figure for the whole batch before the first email goes.
+  part("Was RED, through Amazon: the store's other emails take the room between two tries");
+  {
+    const mail = installSesMailFixture();
+    mail.configure();
+    await mail.setReady(true, { max24: 50_000, rate: 100 });
+    const s = await launched(STORE - 5);
+    mail.clearCaptured();
+    is("the figure cannot be taken for a moment: nothing goes", [await failing("INCRBY", "nl:allow:email:", run), mail.sent.length], [0, 0]);
+    is("the launch is still owed to everyone, and nothing is said of the store's emails", [s.queued(), s.waiting(), (await s.view()).launch?.why], [1, STORE - 5, ""]);
+    is("control: other emails leave room for ten", await s.spend(STORE - 10), true);
+    clock += 5 * 60_000;
+    is("the next try is of the ten that fit", [await run(), mail.sent.length], [10, 10]);
+    clock += 31 * DAY;
+    await s.pay();
+    next(HOUR);
+    is("and next month the rest, each once", [await run(), mail.sent.map((m) => m.to[0]).sort()], [STORE - 15, people(STORE - 5)]);
+
+    part("Through Amazon: a batch tried before whose room is gone waits for room for those same people");
+    const t = await launched(30);
+    mail.clearCaptured();
+    is("who was already written to cannot be read: nothing goes", [await failing("GET", "nl:ses:did:", run), mail.sent.length], [0, 0]);
+    is("control: other emails leave room for ten", await t.spend(STORE - 10), true);
+    next(HOUR);
+    is("still nothing goes, and it is said as waiting for emails", [await run(), (await t.view()).launch?.why, (await t.view()).launch?.size], [0, "room", 30]);
+    clock += 31 * DAY;
+    await t.pay();
+    next(HOUR);
+    is("then all of them, once", [await run(), mail.sent.map((m) => m.to[0]).sort()], [30, people(30)]);
+  }
+
+  done();
+}
+main().catch((error) => {
+  console.log(error);
+  process.exit(1);
+});

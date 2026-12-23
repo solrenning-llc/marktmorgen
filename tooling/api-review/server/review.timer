@@ -1,0 +1,10 @@
+[Unit]
+Description=A pass of the reviewers' server two minutes after the last one ended
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

@@ -7,6 +7,7 @@ sys.dont_write_bytecode = True   # nothing is left beside the program
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import app_token as T
 
+for name in [n for n in os.environ if n.lower().endswith("_proxy")]: del os.environ[name]   # the GitHub here is reached with no proxy
 CHECKS, FAILED = 0, 0
 TMP = tempfile.TemporaryDirectory()
 KEY, PUBLIC = os.path.join(TMP.name, "key.pem"), os.path.join(TMP.name, "public.pem")
@@ -46,14 +47,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def go(g, *change, key=KEY):
-    """What the program printed, or how it ended; stderr, which argparse writes to, must not have the token either."""
+    """What the program printed, or how it ended. With them, whatever else it wrote: only argparse writes to stderr, how the
+    program is used and then what is wrong, and only a run that ends well writes to stdout."""
     argv = ["--app", "12", "--key", key, "--repo", "o/r", "--permission", "pull_requests=write", "--permission", "checks=read"]
     for old, new in change: argv = [new if a == old else a for a in argv]
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try: T.main(argv, api=g.api)
-        except SystemExit as e: return e.code if type(e.code) is str else err.getvalue().strip().splitlines()[-1]
-    return out.getvalue()
+        except SystemExit as e:
+            args = type(e.code) is int   # argparse's, which says it on stderr; any other is the program's own
+            usage, wrong = err.getvalue().rstrip("\n").rpartition("\n")[::2] if args else (err.getvalue(), e.code)
+            return wrong if not out.getvalue() and usage == (USAGE if args else "") else (wrong, usage, out.getvalue())
+    return (out.getvalue(), err.getvalue()) if err.getvalue() else out.getvalue()
+
+
+with contextlib.redirect_stdout(io.StringIO()) as said, contextlib.suppress(SystemExit): T.main(["--help"])
+USAGE = said.getvalue().split("\n\n")[0]
 
 
 def part(text): return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
@@ -81,12 +90,19 @@ check("GitHub's refusals are said, with no token",
       ["GET /repos/o/r/installation: GitHub answered 404 (Not Found)", "GET /repos/o/r/installation: GitHub answered 200",
        "GET /repos/o/r/installation: GitHub answered 403",
        "POST /app/installations/9/access_tokens: GitHub answered 422 (no such permission)"])
-def made(**kw): return go(GitHub(made=(201, {**GOOD, **kw})))
+def made(*change, **kw): return go(GitHub(made=(201, {**GOOD, **kw})), *change)
 check("the repository's name as GitHub writes it, or not", go(GitHub(), ("o/r", "O/r")), SAID)
 check("an App whose name GitHub does not say is refused", [go(GitHub(found=(200, {"id": 9, **s}))) for s in ({}, {"app_slug": None}, {"app_slug": ""}, {"app_slug": "a b"})],
       ["GitHub does not say the App's name"] * 4)
 check("a token with other permissions is refused", [made(permissions=p) for p in ({**GOOD["permissions"], "contents": "write"}, {"checks": "read"}, None, ["checks"])],
       ["GitHub gave other permissions than the ones asked for"] * 4)
+METADATA = ("checks=read", "metadata=read")
+check("metadata=read, which comes with any other, may be asked for too, and is then to be given",
+      [made(METADATA, permissions=p) for p in ({"pull_requests": "write", "metadata": "read"}, {"pull_requests": "write"}, {"pull_requests": "write", "metadata": "write"})],
+      [SAID] + ["GitHub gave other permissions than the ones asked for"] * 2)
+check("nor is it given for another one of its name", made(("checks=read", "metadata=write"), permissions={"pull_requests": "write", "metadata": "read"}),
+      "GitHub gave other permissions than the ones asked for")
+check("and what was asked for alone may be given alone", made(permissions=ASKED), SAID)
 check("one for other repositories too", [made(repositories=r) for r in ([], None, 1, ["o/r"], [{"full_name": None}], [{"full_name": "o/r"}, {"full_name": "o/x"}], [{"full_name": "x/r"}])],
       ["GitHub gave a token for other repositories than the one asked for"] * 7)
 check("a reply with no token, or one that would not go in a header", [made(token=t) for t in (None, "", "a\nb")], ["GitHub's reply has no token"] * 3)

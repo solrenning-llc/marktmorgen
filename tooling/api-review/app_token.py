@@ -44,9 +44,9 @@ def token(app, key, repo, permissions, api=API, now=None):
     path = f"/app/installations/{reply['id']}/access_tokens"
     status, reply = call("POST", path, {"repositories": [repo.split("/")[1]], "permissions": permissions})
     need(status == 201 and type(reply) is dict, refused("POST", path, status, reply))
-    # metadata=read comes with every permission of a repository
+    # metadata=read comes with every permission of a repository, asked for or not
     given, repos = reply.get("permissions"), reply.get("repositories")
-    need(type(given) is dict and {k: v for k, v in given.items() if (k, v) != ("metadata", "read")} == permissions,
+    need(given in (permissions, {"metadata": "read", **permissions}),
          "GitHub gave other permissions than the ones asked for")
     need(type(repos) is list and [str(r.get("full_name")).lower() if type(r) is dict else None for r in repos] == [repo.lower()],
          "GitHub gave a token for other repositories than the one asked for")

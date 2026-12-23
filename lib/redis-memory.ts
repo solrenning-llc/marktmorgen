@@ -4241,8 +4241,7 @@ export class MemoryRedis {
           for (const row of rows) {
             if (!row || typeof row !== "object") return -1;
             const { id, pathname, uploadId } = row as Record<string, unknown>;
-            // A field that is not there ends the answer at it, as Redis ends a table's at the first nil.
-            if (pathname === args[2]) return id === undefined ? [] : uploadId === undefined ? [id] : [id, uploadId];
+            if (pathname === args[2]) return typeof id === "string" && typeof uploadId === "string" ? [id, uploadId] : -1;
           }
           return [];
         }

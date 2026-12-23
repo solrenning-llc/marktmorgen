@@ -143,10 +143,11 @@ async function main(): Promise<void> {
     const files: string[] = [];
     const measured = await commandsOf(() => forgetSubmissionsPerson(FOLDER, who, files, steps, SHOP));
     is("deleting a person at the cap deletes every one", measured.value, MAX_SUBMISSIONS_PER_PERSON);
-    // Each open upload given up at the real vault is six commands at most, its own record going with its door; giving
+    // Each open upload given up at the real vault is five commands at most, and the two that it asks of R2, which the
+    // erasure counts as commands too (lib/erasure-rules.ts); its own record goes with its door. Giving
     // back what they all held is four, and three for each try before whose answer was lost.
     // tests/submission-erasure-vault.test.ts measures them all, and their bytes, with the real vault.
-    const atTheVault = 6 * MAX_SUBMISSIONS_PER_PERSON + 4 + 3 * (GIVE_BACK_TRIES - 1);
+    const atTheVault = 7 * MAX_SUBMISSIONS_PER_PERSON + 4 + 3 * (GIVE_BACK_TRIES - 1);
     is("and stays inside what the erasure counts for it, every one an open upload at its worst", measured.commands + atTheVault <= ERASE_SUBMISSIONS[0], true);
     is("and frees the buyer to send again", (await openSubmissionDoor(ask(who, lesson(199)), steps)).ok, true);
   }

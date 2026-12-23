@@ -122,7 +122,7 @@ export async function releaseStorage(folder: string, id: string, fence?: StoreLi
 
 /**
  * The row of one file (ARGV[1]) on the store's list: its reservation's id and its session at the provider; {} when none
- * is for it, and -1 for a list that does not read. Read inside Redis, so that not the whole list travels for one row.
+ * is for it, and -1 for a list that does not read, or a row of the file that does not say both. Read inside Redis, so that not the whole list travels for one row.
  */
 const HELD_BY = `-- marktmorgen:storage-held-by:v1
 local raw = redis.call("GET", KEYS[1])
@@ -131,7 +131,10 @@ local ok, rows = pcall(cjson.decode, raw)
 if not ok or string.sub(raw, 1, 1) ~= "[" then return -1 end
 for i = 1, #rows do
   if type(rows[i]) ~= "table" then return -1 end
-  if rows[i]["pathname"] == ARGV[1] then return {rows[i]["id"], rows[i]["uploadId"]} end
+  if rows[i]["pathname"] == ARGV[1] then
+    if type(rows[i]["id"]) ~= "string" or type(rows[i]["uploadId"]) ~= "string" then return -1 end
+    return {rows[i]["id"], rows[i]["uploadId"]}
+  end
 end
 return {}`;
 

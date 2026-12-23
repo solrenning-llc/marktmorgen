@@ -571,11 +571,14 @@ export const vaultUploadRecordKey = (pathname: string): string => uploadKey(path
 export async function eraseVaultUpload(pathname: string): Promise<{ reservation?: string } | false> {
   const config = vaultConfig();
   if (!config || !isRedisConfigured()) return false;
-  if (!isVaultPath(pathname)) return {};
+  const parts = readVaultPath(pathname);
+  if (!parts) return {};
   const before = await readControl(pathname, "abort");
   const upload = await readUpload(pathname);
-  if (before?.state === "answered" && before.answer === true) return { reservation: upload?.reservation };
-  const row = upload ? null : await storageHeldBy(readVaultPath(pathname)!.folder, pathname);
+  const row = upload ? null : await storageHeldBy(parts.folder, pathname);
+  const reservation = upload?.reservation ?? row?.id;
+  // Canceled by an earlier try: what it held may still be held, when that was not given back (the row says so).
+  if (before?.state === "answered" && before.answer === true) return { reservation };
   const uploadId = upload?.uploadId ?? row?.uploadId;
   const answer = uploadId !== undefined && (await askToCancel(config, { pathname, uploadId }));
   const noSession = !answer || (answer.status === 404 && tag(answer.text, "Code") === "NoSuchUpload");
@@ -583,7 +586,7 @@ export async function eraseVaultUpload(pathname: string): Promise<{ reservation?
   const canceled = [200, 204].includes(status);
   // Not written down: the record is still there, and pressing again asks R2 again.
   if (canceled) await answerControl(pathname, "abort", true).catch((error) => console.error("a vault upload's cancel was not written down", error));
-  return canceled && { reservation: upload?.reservation ?? row?.id };
+  return canceled && { reservation };
 }
 
 /** Asks R2 to cancel an upload: its session, or the object of a file sent whole (uploadId ""). */

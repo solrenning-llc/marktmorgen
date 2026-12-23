@@ -20,6 +20,7 @@ import type { StoreLiveFence } from "@/lib/live-fence";
 import { takeDataCommands } from "@/lib/store-data";
 import { MAX_SUBMISSIONS_PER_PERSON, MAX_SUBMISSION_BYTES } from "@/lib/submission-rules";
 import { MAX_EMAIL_LENGTH } from "@/lib/auth";
+import { eraseVaultUpload } from "@/lib/vault";
 import { openReservedVault } from "@/lib/vault-storage";
 import { pieceCount } from "@/lib/vault-rules";
 import { GIVE_BACK_TRIES, giveStorageBack, storageHeldBy } from "@/lib/storage-reservations";
@@ -305,7 +306,8 @@ async function main(): Promise<void> {
   await send([["DEL", ended.record]]);
   const whole = String((await send([["GET", PENDING]]))[0]);
   asked = 0;
-  for (const [what, unread] of [["does not read", "{"], ["says the file's row with no session", JSON.stringify([{ id: "a".repeat(32), bytes: 1, at: 1, pathname: ended.pathname }])]] as const) {
+  for (const [what, unread] of [["does not read", "{"], ["says the file's row with no session", JSON.stringify([{ id: "a".repeat(32), bytes: 1, at: 1, pathname: ended.pathname }])],
+    ["says the file's row with no id", JSON.stringify([{ bytes: 1, at: 1, pathname: ended.pathname, uploadId: ended.uploadId }])]] as const) {
     await send([["SET", PENDING, unread]]);
     is(`a session still open, and a list of the store that ${what}: not finished, and nothing asked of R2`, [await outcome(), asked, doorsLeft()], ["storage_unknown", 0, 1]);
   }
@@ -314,6 +316,18 @@ async function main(): Promise<void> {
   is("nor while R2 does not cancel that session", [await outcome(), over.has(ended.uploadId), doorsLeft(), (await theirs()).length], [GIVEN_UP, false, 1, 1]);
   refuses = 0;
   is("once that session is canceled, it finishes, and its bytes are given back", [await outcome(), over.has(ended.uploadId), doorsLeft(), await theirs()], ["done", true, 0, []]);
+
+  // Canceled at R2 and written down, with its record gone, and its bytes not given back: the next press gives them.
+  await open(0);
+  const owes = theOpen();
+  await send([["DEL", owes.record]]);
+  redis.pipeline = (async (list: (string | number)[][]) => (givesBack(list) ? [-2] : send(list))) as typeof redis.pipeline;
+  const undone = await outcome();
+  redis.pipeline = send;
+  is("one canceled whose bytes are not given back is not finished", [undone, over.has(owes.uploadId), doorsLeft(), await theirs()], [UNDONE, true, 1, [owes.pathname]]);
+  asked = 0;
+  is("pressed again, they are, and R2 is not asked again", [await outcome(), asked, doorsLeft(), await theirs()], ["done", 0, 0, []]);
+  is("what is no file of the vault's has nothing to give up", await eraseVaultUpload(`vault/${FOLDER}/stamped/abc/file.pdf`), {});
 
   part("A 404 of something else");
   await open(0);
@@ -520,8 +534,10 @@ async function sameOnRedis(): Promise<void> {
     ["not a list", "not a list", -1],
     ["an object", "{}", -1],
     ["a row that is none, before it", JSON.stringify([5, file(2)]), -1],
-    ["its row with no session", JSON.stringify([file(2, { uploadId: undefined })]), [row(2).id]],
-    ["its row with no id", JSON.stringify([file(2, { id: undefined })]), []],
+    ["its row with no session", JSON.stringify([file(2, { uploadId: undefined })]), -1],
+    ["its row with a session that is no text", JSON.stringify([file(2, { uploadId: 5 })]), -1],
+    ["its row with no id", JSON.stringify([file(2, { id: undefined })]), -1],
+    ["its row with an id that is no text", JSON.stringify([file(2, { id: 5 })]), -1],
   ];
   const server = process.env.REDIS_ARITY_SERVER;
   if (!server) console.log("not run here: the scripts on a real Redis (REDIS_ARITY_SERVER names no server)");

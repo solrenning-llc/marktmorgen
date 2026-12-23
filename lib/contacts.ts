@@ -296,6 +296,8 @@ export type AddResult = {
    * was found (#4268).
    */
   gone?: true;
+  /** Their own yes put them back after a deletion: the mark of it was there, and this write took it away. */
+  lifted?: true;
 };
 
 /**
@@ -439,7 +441,7 @@ export async function upsertContact(
     const counted = inContacts && room && isOrderRoom(room) && before ? { owner: room.order, grown: await countOrderWrite(room.order, before, placedNext) } : null;
     const written = await writeContactIf(listId, email, raw, mark, placedNext, deleted && ownYes, counts, joined, room, fence, inContacts);
     if (counted) await settleOrderWrite(counted.owner, counted.grown, written === true);
-    if (written === true) return { joined: mailable(next) && !wasMailable, gotProduct, full: false };
+    if (written === true) return { joined: mailable(next) && !wasMailable, gotProduct, full: false, ...(deleted && ownYes ? { lifted: true as const } : {}) };
     // Changed meanwhile, or refused by its fence or by Redis: what it took of the room goes back. Changed is read again;
     // a fence gone (or a print it cannot lift) stays refused, never retried, and what Redis refused is told to the
     // caller, as any write that is not known to have landed.

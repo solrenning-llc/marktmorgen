@@ -130,6 +130,10 @@ const en = {
       title: "We could not confirm your spot just now",
       body: "Your link still works. Press it again in a little while.",
     },
+    unlisted: {
+      title: "Your spot is confirmed",
+      body: "But we could not add you to this store's email list just now. To finish that, press the link in your email again in a little while.",
+    },
   } as Record<string, Notice>,
   confirmSpotTitle: "Confirm your spot",
   /** `title` is empty when the product is gone. */
@@ -500,6 +504,10 @@ const es: GivingWords = {
       title: "No pudimos confirmar tu plaza ahora mismo",
       body: "Tu enlace sigue funcionando. Vuelve a pulsarlo dentro de un rato.",
     },
+    unlisted: {
+      title: "Tu plaza está confirmada",
+      body: "Pero no pudimos añadirte a la lista de correo de esta tienda ahora mismo. Para terminarlo, vuelve a pulsar el enlace de tu email dentro de un rato.",
+    },
   },
   confirmSpotTitle: "Confirma tu plaza",
   confirmSpotBody: (store, title) =>
@@ -844,6 +852,10 @@ const fr: GivingWords = {
       title: "Nous n'avons pas pu confirmer votre place pour le moment",
       body: "Votre lien fonctionne toujours. Réessayez un peu plus tard.",
     },
+    unlisted: {
+      title: "Votre place est confirmée",
+      body: "Mais nous n'avons pas pu vous ajouter à la liste de diffusion de cette boutique pour le moment. Pour terminer, cliquez de nouveau sur le lien de votre e-mail un peu plus tard.",
+    },
   },
   confirmSpotTitle: "Confirmez votre place",
   confirmSpotBody: (store, title) => `Appuyez sur le bouton et ${store} vous enverra un seul e-mail, quand ${title || "il"} sera en vente.`,
@@ -1184,6 +1196,10 @@ const de: GivingWords = {
       title: "Wir konnten Ihren Platz gerade nicht bestätigen",
       body: "Ihr Link funktioniert weiterhin. Versuchen Sie es etwas später noch einmal.",
     },
+    unlisted: {
+      title: "Ihr Platz ist bestätigt",
+      body: "Wir konnten Sie aber gerade nicht in die E-Mail-Liste dieses Shops aufnehmen. Um das abzuschließen, klicken Sie etwas später noch einmal auf den Link in Ihrer E-Mail.",
+    },
   },
   confirmSpotTitle: "Bestätigen Sie Ihren Platz",
   confirmSpotBody: (store, title) =>
@@ -1523,6 +1539,10 @@ const it: GivingWords = {
     busy: {
       title: "Non siamo riusciti a confermare il tuo posto in questo momento",
       body: "Il tuo link funziona ancora. Riprova tra poco.",
+    },
+    unlisted: {
+      title: "Il tuo posto è confermato",
+      body: "Ma in questo momento non siamo riusciti ad aggiungerti alla lista email di questo negozio. Per completare, premi di nuovo il link nella tua email tra poco.",
     },
   },
   confirmSpotTitle: "Conferma il tuo posto",
@@ -1867,6 +1887,10 @@ const nl: GivingWords = {
       title: "We konden je plek nu niet bevestigen",
       body: "Je link werkt nog. Probeer het over een tijdje opnieuw.",
     },
+    unlisted: {
+      title: "Je plek is bevestigd",
+      body: "Maar we konden je nu niet toevoegen aan de e-maillijst van deze winkel. Klik over een tijdje opnieuw op de link in je e-mail om dat af te ronden.",
+    },
   },
   confirmSpotTitle: "Bevestig je plek",
   confirmSpotBody: (store, title) => `Druk op de knop en ${store} mailt je één keer, zodra ${title || "het"} te koop is.`,
@@ -2204,6 +2228,10 @@ const pt: GivingWords = {
     busy: {
       title: "Não conseguimos confirmar o seu lugar neste momento",
       body: "A sua ligação continua a funcionar. Tente novamente daqui a pouco.",
+    },
+    unlisted: {
+      title: "O seu lugar está confirmado",
+      body: "Mas não foi possível adicionar o seu email à lista desta loja neste momento. Para concluir, prima novamente a ligação no seu email daqui a pouco.",
     },
   },
   confirmSpotTitle: "Confirme o seu lugar",

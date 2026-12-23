@@ -10,6 +10,9 @@
  * every public request the press takes itself pays as much again. Upstash bills a script as one command plus every
  * redis.call it runs (lib/capped-count.ts), so a script counts at its worst calls, never as 1. The room's own charge
  * scripts (lib/store-data.ts) are priced by the data room's line and left out, as in tests/contacts-write-cost.test.ts.
+ * The lead a link counts is priced with the email that carried it (PATH_LEAD_COMMANDS). For somebody deleted from the store
+ * who comes back it may have been asked once before, and refused by the mark of the deletion: the script and the one call
+ * it makes then are held here, as is the read of the link that a sign-up not finished makes.
  * Synthetic only (in-memory Redis stand-in, no email sent).
  */
 import { readFileSync } from "node:fs";
@@ -21,6 +24,8 @@ import { store as redis } from "./redis-stub";
 import { COMMANDS } from "./traffic-cost";
 import { done, is, part } from "./check";
 
+/** A lead refused for somebody deleted: PATH_LEAD_COUNT and its first call, HEXISTS (lib/path-lead.ts). */
+const LEAD_REFUSED = 2;
 type Commands = (string | number)[][];
 const real = redis.pipeline.bind(redis);
 const sent: string[] = [];
@@ -102,7 +107,7 @@ async function main(): Promise<void> {
     }
     // At its worst the sign-up's first round is CONTACT_COMMANDS_MOST.upsertPublic (the deleted mark's time read and
     // the read back of an answer in another shape, which a healthy run does not make); each round more pays first.
-    const worst = commands - signUp + (signUp > 0 ? CONTACT_COMMANDS_MOST.upsertPublic : 0);
+    const worst = commands - signUp + (signUp > 0 ? CONTACT_COMMANDS_MOST.upsertPublic + 1 + LEAD_REFUSED : 0);
     return { commands, taken, ok, worst, signUp };
   }
   const join = async (email: string, consent: boolean) => {

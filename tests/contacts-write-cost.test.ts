@@ -59,14 +59,15 @@ async function main() {
 
   part("the script's calls");
   {
-    const written = (CONTACT_WRITE_IF.match(/redis\.call\(/g) ?? []).length;
-    // The counts line holds INCR and DECR as alternatives, of which one runs.
-    is("CONTACT_WRITE_CALLS is the most redis.call a run of CONTACT_WRITE_IF makes (the INCR/DECR pair counted once)", CONTACT_WRITE_CALLS, written - 1);
+    const calls = (script: string) => (script.match(/redis\.p?call\(/g) ?? []).length;
+    // The counts line holds INCR and DECR as alternatives, of which one runs. The SREM runs only for a write that Redis
+    // refused, which ends there (writeRowJoined): never with what comes after the row.
+    is("the SREM is in each script once, and the script ends after it", [CONTACT_WRITE_IF, CONTACT_FENCED_WRITE_IF].map((script) => script.match(/redis\.call\("SREM"[^\n]*\n  return 3\nend/g)?.length), [1, 1]);
+    is("CONTACT_WRITE_CALLS is the most calls a run of CONTACT_WRITE_IF makes (the INCR/DECR pair counted once, no SREM)", CONTACT_WRITE_CALLS, calls(CONTACT_WRITE_IF) - 2);
     // Nine since #4026 (Claude 7, 15 November 2026): the companies' deletion mark is lifted in the same step as the
     // suppression, one DEL more, raising every figure built on it; none is lowered.
     is("and it is the nine it was reviewed at: two reads, the row, the lifted mark, the companies' lifted mark, both counts, the stores joined (2)", CONTACT_WRITE_CALLS, 9);
-    const fenced = (CONTACT_FENCED_WRITE_IF.match(/redis\.call\(/g) ?? []).length;
-    is("CONTACT_FENCED_WRITE_CALLS is the most redis.call a run of CONTACT_FENCED_WRITE_IF makes (the INCR/DECR pair counted once)", CONTACT_FENCED_WRITE_CALLS, fenced - 1);
+    is("CONTACT_FENCED_WRITE_CALLS is the most calls a run of CONTACT_FENCED_WRITE_IF makes (the INCR/DECR pair counted once, no SREM)", CONTACT_FENCED_WRITE_CALLS, calls(CONTACT_FENCED_WRITE_IF) - 2);
     // Merge of main into #4026 (16 November 2026): the fenced script lifts the companies' mark with the print too.
     is("and it is CONTACT_WRITE_CALLS with the fence's PTTL and TIME (#4268): eleven, the companies' lifted mark included (#4026)", CONTACT_FENCED_WRITE_CALLS, 11);
   }

@@ -21,6 +21,7 @@ import { UnknownReplyError } from "@/lib/redis-reply";
 import { claimHandle, ensureListId, setMailSettings, setSubscription, storeForEmail } from "@/lib/store";
 import { joinedKeys } from "@/lib/joined-stores";
 import { forgetLibraryPerson } from "@/lib/buyer-library";
+import { dataUsed } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
 import { ROOM } from "./data-room";
 import { paidPeriod } from "./billing-period-fixture";
@@ -325,8 +326,25 @@ async function main() {
     is(`${what} whose count is refused: "delete me from every store" finds it`, listed(), true);
     const other = `other.${n}@example.com`;
     for (const k of joinedKeys(other)) redis.run(["SET", k, "not a set"]);
-    const refused = await upsertContact(list, other, said, ROOM).then(() => "written", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
-    is(`${what} that cannot be put among the stores joined is not written, nor said to be`, [refused, row(list, other)], ["unknown", null]);
+    const taken = async () => (await dataUsed(ROOM))?.used ?? null;
+    const room = await taken();
+    const again = async (address: string) => upsertContact(list, address, said, ROOM).then(() => "written", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+    is(`${what} that cannot be put among the stores joined is not written, nor said to be`, [await again(other), await again(other), row(list, other)], ["unknown", "unknown", null]);
+    is(`${what} refused twice takes nothing of the store's room`, [typeof room, await taken()], ["number", room]);
+    // The row refused after the store was added to those joined, as a Redis user who may not write the list would find.
+    const run = redis.run.bind(redis);
+    for (const listedBefore of [false, true]) {
+      const late = `late.${n}.${listedBefore}@example.com`, set = joinedKeys(late)[0];
+      if (listedBefore) redis.run(["SADD", set, sid]);
+      redis.run = ((command: (string | number)[]) => {
+        if (command[0] === "HSET" && command[1] === leadsKey(list)) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
+        return run(command);
+      }) as typeof redis.run;
+      const answer = await again(late);
+      redis.run = run;
+      is(`${what} whose row is refused leaves the stores joined as they were (${listedBefore ? "there" : "not there"} before), and no room taken`,
+        [answer, row(list, late), redis.run(["SISMEMBER", set, sid]), await taken()], ["unknown", null, listedBefore ? 1 : 0, room]);
+    }
   }
   {
     const list = "pre_p10", email = "leaver@example.com";
@@ -335,10 +353,18 @@ async function main() {
     // Said to be unknown, as before (its write is never read back), so the page asks them to try again: they are off already.
     const said = await unsubscribe(token).then(() => "written", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
     is("an unsubscribe whose count is refused is kept", [said, JSON.parse(String(row(list, email))).unsub], ["unknown", true]);
+    const stays = "stays@example.com", link = await setup(list, stays), run = redis.run.bind(redis);
+    redis.run = ((command: (string | number)[]) => {
+      if (command[0] === "HSET" && command[1] === leadsKey(list)) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
+      return run(command);
+    }) as typeof redis.run;
+    const answer = await unsubscribe(link).then(() => "written", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+    redis.run = run;
+    is("an unsubscribe whose row is refused is never said to be done", [answer, JSON.parse(String(row(list, stays))).unsub], ["unknown", false]);
   }
   {
     // The stand-in does not run the Lua: the order is read in the text of each script.
-    const order = (script: string) => ["SADD", "EXPIREAT", "HSET", "INCR", "DECR"].map((name) => script.indexOf(`redis.call("${name}"`));
+    const order = (script: string) => ["SADD", "EXPIREAT", "HSET", "INCR", "DECR"].map((name) => script.search(new RegExp(`redis\\.p?call\\("${name}"`)));
     for (const [name, script] of [["CONTACT_WRITE_IF", CONTACT_WRITE_IF], ["CONTACT_FENCED_WRITE_IF", CONTACT_FENCED_WRITE_IF]] as const) {
       const at = order(script);
       is(`${name} puts the stores joined before the row, and the counts after it`, [at.every((i) => i > 0), at.every((i, n) => n === 0 || i > at[n - 1])], [true, true]);

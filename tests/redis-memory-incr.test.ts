@@ -189,10 +189,25 @@ test("stand-in: the fenced write's HGET of the marks and its SADD to the index a
   store.run(["DEL", "marks"]);
   store.run(["SET", "index", "not a set"]);
   before = store.scriptCalls;
-  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), { message: /^WRONGTYPE/ });
+  assert.equal(store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
   // PTTL, HGET and the SADD that failed; nothing after it runs, so the row is not written (#5911).
   assert.equal(store.scriptCalls - before, 3);
   assert.equal(store.run(["HGET", "list", "row2"]), null);
+  // The row itself refused, as for a Redis user who may not write that key: PTTL, HGET, SADD, EXPIREAT, the HSET that
+  // failed, and the SREM of the store the script had just added; a store that was already there is left, with no SREM.
+  store.run(["DEL", "index"]);
+  const run = store.run.bind(store);
+  store.run = ((command: (string | number)[]) => {
+    if (command[0] === "HSET") throw new Error("NOPERM");
+    return run(command);
+  }) as typeof store.run;
+  for (const [there, calls] of [[0, 6], [1, 5]]) {
+    before = store.scriptCalls;
+    assert.equal(run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
+    assert.equal(store.scriptCalls - before, calls);
+    assert.equal(run(["SISMEMBER", "index", "store"]), there);
+    run(["SADD", "index", "store"]);
+  }
 });
 
 test("stand-in: a count keeps the key's expiry, as Redis does", () => {

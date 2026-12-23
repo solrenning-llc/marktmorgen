@@ -1410,7 +1410,7 @@ export class MemoryRedis {
           return 1;
         }
         // lib/contacts.ts CONTACT_FENCED_WRITE_IF: CONTACT_WRITE_IF (the row and the mark as read) only while its fence exists,
-        // a mark lifted only when older than the fence (its second, on this clock); 2 refused by the fence, 0 changed, 1 written.
+        // a mark lifted only when older than the fence (its second, on this clock); 2 refused by the fence, 0 changed, 1 written, 3 refused by Redis.
         // KEYS[6] the companies' deletion mark, deleted with the lifted print (#4026); KEYS[7] the stores joined.
         if (key.startsWith("-- marktmorgen:contact-fenced-write-if:v5\n") && ((args[0] === "6" && args.length === 16) || (args[0] === "7" && args.length === 19))) {
           const withIndex = args[0] === "7";
@@ -1435,9 +1435,9 @@ export class MemoryRedis {
             this.scriptCalls += 1;
             if ((Number(held) + 1) * 1000 > this.clock() - (Number(lifetime) - left)) return 2;
           }
-          if (withIndex) { this.scriptCalls += 1; this.run(["SADD", args[7], member]); this.scriptCalls += 1; this.run(["EXPIREAT", args[7], day]); }
-          this.run(["HSET", list, field, value]);
-          this.scriptCalls += 1;
+          const wrote = this.writeRowJoined(list, field, value, withIndex ? [args[7], member, day] : null);
+          this.scriptCalls += wrote.calls;
+          if (!wrote.ok) return 3;
           if (lift) { this.run(["HDEL", marks, print]); this.run(["DEL", companyMark]); this.scriptCalls += 2; }
           // Counted before it runs, as Upstash bills a call that fails (review of #5900, A2).
           if (agreed === "1") { this.scriptCalls += 1; this.run(["INCR", agreedCount]); }
@@ -1513,11 +1513,7 @@ export class MemoryRedis {
           const sha1 = (text: unknown) => (typeof text === "string" ? createHash("sha1").update(text).digest("hex") : "");
           if (sha1(this.run(["HGET", list, field])) !== was) return 0;
           if (print !== "" && sha1(this.run(["HGET", marks, print])) !== markWas) return 0;
-          if (withIndex) {
-            this.run(["SADD", args[6], member]);
-            this.run(["EXPIREAT", args[6], day]);
-          }
-          this.run(["HSET", list, field, value]);
+          if (!this.writeRowJoined(list, field, value, withIndex ? [args[6], member, day] : null).ok) return 3;
           if (lift === "1" && print !== "") {
             this.run(["HDEL", marks, print]);
             this.run(["DEL", companyMark]);
@@ -5096,6 +5092,32 @@ export class MemoryRedis {
   private typeOf(key: string): string {
     if (!this.present(key)) return "none";
     return String(this.run(["TYPE", key]));
+  }
+
+  /**
+   * lib/contacts.ts writeRowJoined: the store added to those the address joined (`joined`: its set, the store, its
+   * day), then the row, each a pcall. A refusal takes out what was added before it; `calls` is what ran, refused or not.
+   */
+  private writeRowJoined(list: string, field: string, value: string, joined: [string, string, string] | null): { ok: boolean; calls: number } {
+    let calls = 0;
+    let put: unknown = 0;
+    try {
+      if (joined) {
+        calls += 1;
+        put = this.run(["SADD", joined[0], joined[1]]);
+        calls += 1;
+        this.run(["EXPIREAT", joined[0], joined[2]]);
+      }
+      calls += 1;
+      this.run(["HSET", list, field, value]);
+      return { ok: true, calls };
+    } catch {
+      if (joined && put === 1) {
+        calls += 1;
+        this.run(["SREM", joined[0], joined[1]]);
+      }
+      return { ok: false, calls };
+    }
   }
 
   /**

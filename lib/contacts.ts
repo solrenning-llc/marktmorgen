@@ -443,10 +443,12 @@ export async function upsertContact(
     const written = await writeContactIf(listId, email, raw, mark, placedNext, deleted && ownYes, counts, joined, room, fence, inContacts);
     if (counted) await settleOrderWrite(counted.owner, counted.grown, written === true);
     if (written === true) return { joined: mailable(next) && !wasMailable, gotProduct, full: false };
-    // Changed meanwhile, or refused by its fence: what it took of the room goes back. Changed is read again; a fence
-    // gone (or a print it cannot lift) stays refused, never retried.
+    // Changed meanwhile, or refused by its fence or by Redis: what it took of the room goes back. Changed is read again;
+    // a fence gone (or a print it cannot lift) stays refused, never retried, and so does what Redis refused, which the
+    // caller hears of as of any write that is not known to have landed.
     await settleContacts(room, [{ before, next: placedNext }], [false]);
     if (written === "gone") return { ...none, gone: true };
+    if (written === "refused") throw new UnknownReplyError("a contact's write (it refused it, and nothing was written)");
   }
   throw new Error("a contact kept changing while it was written");
 }
@@ -523,6 +525,28 @@ function afterDeletion(mark: string | null, at: string | undefined): boolean {
 }
 
 /**
+ * The part of both scripts below that writes the row and, before it, the store among those the address joined
+ * (KEYS[`index`], ARGV[`member`] the store's id and the next one the day it ends), when they are given. Before the row
+ * (#5911): Redis undoes nothing when it refuses a later call, and a row no index names is one that "delete me from
+ * every store" would not find. Each call is a pcall, so a refusal is known: what was added before it is taken out again
+ * (a store already there stays), and the script answers 3, nothing written. Its longest way is the written one: a
+ * refusal ends the script there, with one call more, the SREM.
+ */
+const writeRowJoined = (index: number, member: number): string[] => [
+  "local put, kept = 0, 1",
+  `if #ARGV >= ${member + 1} then`,
+  `  put = redis.pcall("SADD", KEYS[${index}], ARGV[${member}])`,
+  '  if type(put) == "table" then return 3 end',
+  `  kept = redis.pcall("EXPIREAT", KEYS[${index}], ARGV[${member + 1}])`,
+  "end",
+  'if type(kept) ~= "table" then kept = redis.pcall("HSET", KEYS[1], ARGV[1], ARGV[3]) end',
+  'if type(kept) == "table" then',
+  `  if put == 1 then redis.call("SREM", KEYS[${index}], ARGV[${member}]) end`,
+  "  return 3",
+  "end",
+];
+
+/**
  * A contact's row written only while it and the address's deleted mark hold what was read, with the counts that go
  * with it, in one step: KEYS[1] the list, KEYS[2] the store's deleted marks (lib/suppression.ts), KEYS[3] the
  * list's count of those who agreed, KEYS[4] of those who left, KEYS[5] the address's companies' deletion mark
@@ -533,7 +557,7 @@ function afterDeletion(mark: string | null, at: string | undefined): boolean {
  * sent in a write of its own could be lost, and the next yes no longer finds them deleted), ARGV[7] "1" to count one
  * more who agreed, ARGV[8] "1" or "-1" for one more or one fewer who left; with KEYS[6] (the person's set of stores
  * joined, lib/joined-stores.ts) ARGV[9] the store's id to add to it and ARGV[10] the day it ends. Answers 1
- * written, 0 changed (nothing written).
+ * written, 0 changed (nothing written), 3 refused by Redis (nothing written: writeRowJoined).
  */
 export const CONTACT_WRITE_IF = [
   // Its first line names it, so the tests' Redis (lib/redis-memory.ts) runs the same check in one step.
@@ -549,13 +573,7 @@ export const CONTACT_WRITE_IF = [
   "  if markSeen ~= ARGV[5] then return 0 end",
   "end",
   // The stores the address joined, with the row and only after the checks held: a deletion that won leaves no index.
-  // Before the row (#5911): Redis undoes nothing when it refuses a later call, and a row no index names is one that
-  // "delete me from every store" would not find.
-  "if #ARGV >= 10 then",
-  '  redis.call("SADD", KEYS[6], ARGV[9])',
-  '  redis.call("EXPIREAT", KEYS[6], ARGV[10])',
-  "end",
-  'redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])',
+  ...writeRowJoined(6, 9),
   'if ARGV[6] == "1" and ARGV[4] ~= "" then',
   '  redis.call("HDEL", KEYS[2], ARGV[4])',
   '  redis.call("DEL", KEYS[5])',
@@ -577,7 +595,8 @@ export const CONTACT_WRITE_IF = [
  *     or a mark that is not a second, cannot be placed in time and is refused. erasePerson writes the mark first and
  *     deletes the noted links last, so only a link issued after the erasure, a fresh yes, lifts the mark;
  *   - 0 changed, nothing written: the row or the mark is not what was read (read again, as CONTACT_WRITE_IF's 0);
- *   - 1 written, with its counts and the stores joined.
+ *   - 1 written, with its counts and the stores joined;
+ *   - 3 refused by Redis, nothing written (writeRowJoined).
  * Billed as one EVAL and its calls, at most CONTACT_FENCED_WRITE_CALLS; lib/redis-memory.ts runs the same steps.
  */
 export const CONTACT_FENCED_WRITE_IF = [
@@ -603,11 +622,7 @@ export const CONTACT_FENCED_WRITE_IF = [
   "  local issued = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) - (tonumber(ARGV[9]) - left)",
   "  if (at + 1) * 1000 > issued then return 2 end",
   "end",
-  "if #ARGV >= 11 then",
-  '  redis.call("SADD", KEYS[7], ARGV[10])',
-  '  redis.call("EXPIREAT", KEYS[7], ARGV[11])',
-  "end",
-  'redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])',
+  ...writeRowJoined(7, 10),
   "if lift then",
   '  redis.call("HDEL", KEYS[2], ARGV[4])',
   '  redis.call("DEL", KEYS[6])',
@@ -625,11 +640,12 @@ export const CONTACT_FENCED_WRITE_IF = [
  * over for a person whose deletion won would list this store for them for 13 quarters (review of #3448, MEDIUM 1).
  * An order's are written by lib/order-data.ts and charged there at what they add, all in one script
  * (ORDER_WRITE_IF_SAME); anybody else's in CONTACT_WRITE_IF, the counts with the row. True when
- * written, false when the row or the mark changed meanwhile (nothing written). A reply in another shape is read
+ * written, false when the row or the mark changed meanwhile (nothing written), "refused" when Redis refused the row or
+ * the stores joined (nothing written, so what it took of the room can go back). A reply in another shape is read
  * back: the row holding exactly what was to be written (and the mark gone, when lifted) means the script wrote it, and
  * the stores joined before it (#5911); anything else throws UnknownReplyError, never "not written" nor "written". The
- * counts come last and are not read back: one that Redis refuses to add to is not a number, and somebody's yes or
- * unsubscribe is kept all the same.
+ * counts come last and are not read back: whatever Redis refuses one for (it is not a whole number, or it is at the
+ * largest Redis counts to), somebody's yes or unsubscribe is kept all the same.
  */
 async function writeContactIf(
   listId: string,
@@ -646,7 +662,7 @@ async function writeContactIf(
   fence?: { key: string; seconds: number },
   /** An order's write to a row counted in the contacts' slot (Contact.r "c"): checked as anybody's, never charged to the order. */
   inContacts = false,
-): Promise<boolean | "gone"> {
+): Promise<boolean | "gone" | "refused"> {
   const key = leadsKey(listId);
   const marks = suppressedKey(listId);
   const print = suppressionPrint(listId, email);
@@ -676,7 +692,8 @@ async function writeContactIf(
 /**
  * CONTACT_WRITE_IF for one row: true written, false changed meanwhile. `mark` null leaves the deleted mark unlooked
  * at (unsubscribe: the row's own check keeps a deleted person from being written back). A reply in another shape is
- * read back, as writeContactIf says; with `strict`, it is unknown at once (UnknownReplyError), never read back.
+ * read back, as writeContactIf says; with `strict`, it is unknown at once (UnknownReplyError), never read back, and so
+ * is a write that Redis refused.
  */
 async function writeRowIf(
   listId: string,
@@ -692,7 +709,7 @@ async function writeRowIf(
   company: string | null = null,
   /** A fence (upsertContact's): CONTACT_FENCED_WRITE_IF in place of CONTACT_WRITE_IF, its 2 answered as "gone". */
   fence?: { key: string; seconds: number },
-): Promise<boolean | "gone"> {
+): Promise<boolean | "gone" | "refused"> {
   const key = leadsKey(listId);
   const marks = suppressedKey(listId);
   const args = [email, was, value, mark?.print ?? "", mark?.markWas ?? "", mark?.lift ? "1" : "0", counts.agreed ? "1" : "0", String(counts.left)];
@@ -709,6 +726,7 @@ async function writeRowIf(
   try {
     result = repliesFor(await redisPipeline([command]), 1)?.[0];
     if (fence && result === 2) return "gone";
+    if (!strict && result === 3) return "refused";
     if (result !== 0 && result !== 1) throw new UnknownReplyError("a contact's write");
   } catch (error) {
     if (strict) throw error instanceof UnknownReplyError ? error : new UnknownReplyError("a contact's write");

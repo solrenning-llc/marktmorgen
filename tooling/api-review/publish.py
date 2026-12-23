@@ -5,7 +5,9 @@ review.py writes a run to stdout as one JSON text, {"record": ..., "comments": [
 This program reads that text from a file and posts its comments on the PR the record names, in order, each one as it is,
 with one line before it, that a reader of the PR does not see: which comment of which run it is (mark).
 
-    GITHUB_TOKEN=... python3 -I publish.py --run RUN.json --repo OWNER/NAME --as LOGIN
+    GITHUB_TOKEN=... python3 -I publish.py --run RUN.json --as LOGIN
+
+The PR is one of this repository's (REPO), as every run is: the record says its number, and no other place can be named.
 
 It is a program apart so the process that reviews needs no token of GitHub, and the one that publishes no key of the
 API: whoever starts them gives each one only its own (python3 -I does not take the environment away).
@@ -18,19 +20,20 @@ text as it is, it gives the numbers, as it does after publishing; when not, it s
 never takes RUN.json.begun away. A copy of RUN.json has none beside it, and is a run not begun: a run is kept in one file,
 with one name (a second one, by a hard link, is refused).
 
-One run at a time is published with one file of this program (alone), so the comments of two are never mixed; whoever
-starts it starts the runs in their order.
+One run at a time is published from one machine, whatever copy of this program publishes it (alone), so the comments of two
+are never mixed; whoever starts it starts the runs in their order, on one machine.
 """
-import argparse, contextlib, fcntl, hashlib, http.client, json, os, re, sys, time
+import argparse, contextlib, errno, hashlib, http.client, json, os, re, socket, sys, time
 import urllib.error, urllib.request
 
 API = "https://api.github.com"
+REPO = "solrenning-llc/marktmorgen"
 SECONDS = 30                 # the longest wait for GitHub to connect or to send more of a reply
 REPLY_BYTES = 64 << 20       # the most of a reply that is read: a page of the longest comments fits, each character in 12 bytes
 PAGE = 50                    # the comments of one page of the PR's list
 READINGS = 5                 # how many times the PR's list is read, at the most, until it is the same twice in a row
 PAUSE = 1.0                  # the seconds between two posts, as GitHub asks of a program that writes
-LOCK = os.path.abspath(__file__)   # the file whose lock is held while a run is published: nothing is written in it
+LOCK = "\0marktmorgen-api-review-publish"   # a name of the machine's (an abstract one of Linux, no file) that one process at a time has
 COMMENT_MOST = 65_536 - 200  # the most characters of a comment, of the 65,536 GitHub takes, with room for its line
 
 
@@ -76,20 +79,19 @@ def refused(method, path, status, reply):
 
 
 def read_run(path):
-    """(the PR, the head reviewed, the comments, the SHA-256 of the file) of a run review.py wrote; anything else is refused."""
+    """(the PR, the comments, the SHA-256 of the file) of a run review.py wrote; anything else is refused."""
     with open(path, "rb") as f: data, names = f.read(), os.fstat(f.fileno()).st_nlink
     need(names == 1, f"{path} has {names} names: a run is kept in one file, with one name")
     try: run = json.loads(data)
     except ValueError: raise SystemExit(f"{path} is not a run's JSON: it was cut, or is another file") from None
     need(type(run) is dict and set(run) == {"record", "comments"} and type(run["record"]) is dict,
          f"{path} is not a run: it needs its record and its comments")
-    pr, head, comments = run["record"].get("pr"), run["record"].get("head"), run["comments"]
+    pr, comments = run["record"].get("pr"), run["comments"]
     need(type(pr) is int and pr > 0, f"{path}: the run's record names no PR")
-    need(type(head) is str and re.fullmatch(r"[0-9a-f]{40}", head), f"{path}: the run's record names no head")
     need(type(comments) is list and comments and all(type(c) is str and c.strip() and len(c) <= COMMENT_MOST
                                                      for c in comments),
          f"{path}: a run has at least one comment, each a text of at most {COMMENT_MOST} characters")
-    return pr, head, comments, hashlib.sha256(data).hexdigest()
+    return pr, comments, hashlib.sha256(data).hexdigest()
 
 
 def mark(sha, n, of):
@@ -139,47 +141,37 @@ def lines(text):
 
 @contextlib.contextmanager
 def alone():
-    """While it lasts, no other process publishes with this file of the program; when one does, this one ends before it
-    asks GitHub anything."""
-    with open(LOCK, "rb") as f:
-        try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError: raise SystemExit("another run is being published: start this one again after it") from None
+    """While it lasts, no other process of the machine publishes, with this copy of the program or another; when one does,
+    this one ends before it asks GitHub anything. The name goes with the process, however it ends. A container with a
+    network of its own is another machine here."""
+    with socket.socket(socket.AF_UNIX) as s:
+        try: s.bind(LOCK)
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE: raise
+            raise SystemExit("another run is being published: start this one again after it") from None
         yield
 
 
-def of_pr(call, repo, pr, head):
-    """Whether head is a commit of the PR, so a run is never published on the PR of the same number of another repository.
-    An issue of that number is not a PR, and is refused."""
-    path = f"/repos/{repo}/pulls/{pr}"
-    status, reply = call("GET", path)
-    need(status == 200, refused("GET", path, status, reply))
-    now = reply.get("head") if type(reply) is dict else None
-    if type(now) is dict and now.get("sha") == head: return True
-    for page in (1, 2, 3):   # GitHub gives at most 250 of them
-        at = f"{path}/commits?per_page=100&page={page}"
-        status, reply = call("GET", at)
-        need(status == 200 and type(reply) is list, refused("GET", at, status, reply))
-        if any(type(c) is dict and c.get("sha") == head for c in reply): return True
-        if len(reply) < 100: break
-    return False
-
-
 @alone()
-def publish(comments, sha, repo, pr, head, login, begun, call, sleep=time.sleep):
-    """Posts the comments of a run of that head on the PR, as login, and returns the number of each, read there when all
-    are done; of a run that is whole there already, posts none. begun is the name of the file made before the first post,
-    always the same for the same run. See the program's own text."""
+def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
+    """Posts the comments of a run on the PR, as login, and returns the number of each, read there when all are done; of a
+    run that is whole there already, posts none. begun is the name of the file made before the first post, always the same
+    for the same run. See the program's own text."""
     at, first = f"/repos/{repo}/issues/{pr}/comments", mark(sha, 1, 1).split(",")[0]   # how every line of this run begins
     login = login.lower()
     # Its line goes first: after a text that ends inside a block of code, it would be read as part of the block, and seen.
     texts = [f"{mark(sha, n, len(comments))}\n\n{text}" for n, text in enumerate(comments, 1)]
+    older = [f"{text}\n\n{mark(sha, n, len(comments))}" for n, text in enumerate(comments, 1)]
 
     def there():
-        """[the number of each comment of login's on the PR with a line of this run]; whether they are the run, whole"""
+        """[the number of each comment of login's on the PR with a line of this run]; whether they are the run, whole,
+        each with its line before its text or, as this program's first version put it, after it"""
         found = [(i, body) for i, who, body in comments_of(call, at) if who == login and first in body]
-        return [i for i, _ in found], [body for _, body in found] == [lines(text) for text in texts]
+        return [i for i, _ in found], [body for _, body in found] in ([lines(text) for text in texts], [lines(text) for text in older])
 
-    need(of_pr(call, repo, pr, head), f"{head}, the head the run reviewed, is not a commit of {repo}'s PR {pr}")
+    path = f"/repos/{repo}/pulls/{pr}"   # an issue of that number is not a PR, and is refused
+    status, reply = call("GET", path)
+    need(status == 200, refused("GET", path, status, reply))
     ids, whole = there()
     if whole: return ids
     need(not ids, f"the PR has part of this run, or another text of it, for a person to see: {ids}")
@@ -198,17 +190,15 @@ def publish(comments, sha, repo, pr, head, login, begun, call, sleep=time.sleep)
     return ids
 
 
-def main(argv, api=API):
+def main(argv, api=API, repo=REPO):
     p = argparse.ArgumentParser(prog="publish.py", allow_abbrev=False, description="Publishes one run of review.py on its PR.")
     p.add_argument("--run", required=True, help="the file with the JSON review.py wrote")
-    p.add_argument("--repo", required=True, help="OWNER/NAME")
     p.add_argument("--as", dest="login", required=True, help="the account the token is of (an App's is NAME[bot])")
     args = p.parse_args(argv)
-    need(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9._-]*", args.repo), "--repo is OWNER/NAME")
     need(re.fullmatch(r"[A-Za-z0-9_-]+(\[bot\])?", args.login), "--as is the login of an account, or an App's NAME[bot]")
     call = github(os.environ.get("GITHUB_TOKEN"), api)
-    pr, head, comments, sha = read_run(args.run)
-    ids = publish(comments, sha, args.repo, pr, head, args.login, os.path.realpath(args.run) + ".begun", call)
+    pr, comments, sha = read_run(args.run)
+    ids = publish(comments, sha, repo, pr, args.login, os.path.realpath(args.run) + ".begun", call)
     print(json.dumps({"pr": pr, "comments": ids}))
 
 

@@ -114,12 +114,13 @@ async function form(route: Route, path: string, what: string, remember: (store: 
 
   part(`${what}: nothing is asked about the address before the answer`);
   // What after() is handed is kept back, as it is until the answer is sent, so whatever ran by then ran before it.
-  const before: string[][] = [];
+  // Of each command, its name and every key in it: one that begins at a limit's key may go on to another.
+  const before: { name: string; keys: string[] }[][] = [];
   const pipeline = redis.pipeline.bind(redis);
   for (const email of [KNOWN, STRANGER]) {
-    const asked: string[] = [];
+    const asked: { name: string; keys: string[] }[] = [];
     redis.pipeline = (async (commands: (string | number)[][]) => {
-      asked.push(...commands.map((command) => command.map(String).find((part) => part.startsWith("nl:")) ?? String(command[0])));
+      asked.push(...commands.map(([name, ...rest]) => ({ name: String(name), keys: rest.map(String).filter((part) => part.startsWith("nl:")) })));
       return pipeline(commands);
     }) as typeof redis.pipeline;
     from = sent.length;
@@ -131,7 +132,9 @@ async function form(route: Route, path: string, what: string, remember: (store: 
     await afterEnded();
     is("where the link goes to the known address alone", sent.length - from, email === KNOWN ? 1 : 0);
   }
-  is("Redis was asked for the limits alone, as often for both", [before.every((keys) => keys.length > 0 && keys.every((key) => key.startsWith("nl:rl:"))), before[0].length === before[1].length], [true, true]);
+  is("Redis was asked for the limits alone, by every key of every command",
+    before.map((asked) => asked.length > 0 && asked.every(({ keys }) => keys.length > 0 && keys.every((key) => key.startsWith("nl:rl:")))), [true, true]);
+  is("and by the same commands for both", before[1].map(({ name }) => name), before[0].map(({ name }) => name));
 
   part(`${what}: the email provider fails`);
   fails = true;

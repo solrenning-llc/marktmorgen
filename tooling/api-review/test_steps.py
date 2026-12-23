@@ -17,10 +17,10 @@ def check(name, got, expected):
     if got != expected: FAILED += 1; print(f"FAIL {name}\n  expected {expected!r}\n  got      {got!r}")
 
 
-def pr(head=A, **kw): return {"number": 7, "open": True, "draft": False, "base": "main", "head": head, "ci": "green", **kw}
+def pr(head=A, **kw): return {"number": 7, "open": True, "draft": False, "base": "main", "head": head, "ci": "green", "redis": False, **kw}
 def run(who, head=A, reviewed=None, verdict="READY", n=1, **kw):
     return {"who": who, "round": 0 if reviewed is None else n, "head": head, "reviewed": reviewed, "tests": True,
-            "ran": kw.get("tests", True), "counts": True, "verdict": verdict, "refused": False, "found": verdict == "CHANGES", **kw}
+            "ran": kw.get("tests", True), "redis": kw.get("ran", kw.get("tests", True)), "counts": True, "verdict": verdict, "refused": False, "found": verdict == "CHANGES", **kw}
 def answer(reviewed, head, changed=None): return {"reviewed": reviewed, "head": head, "changed": reviewed != head if changed is None else changed}
 def ask(who, head=A, reviewed=None, tests=True, more=False, n=1):
     return {"who": who, "round": 0 if reviewed is None else n, "head": head, "reviewed": reviewed,
@@ -80,6 +80,48 @@ check("a refused run is asked for once without tests, and after another refusal 
       [step(pr(), [run(G), refused(T)]), step(pr(), [run(G), refused(T), refused(T, tests=False)])],
       [("run", [ask(T, tests=False)]),
        ("person", f"the complete review at {A} does not count, and is not asked for again: {T}: the provider refused it without tests too")])
+ONLY = "the provider refused it, and without tests it does not count here (RA (f))"
+READ = "a script of Redis that a scripts/test_*_redis.py reads"
+check(f"in a PR that changes {READ} a refused run is not asked for again: a person decides, in a review and in a conference;"
+      " one lost for another reason is asked for again with tests, once; and two that ran the tests are enough",
+      [step(pr(redis=True), [run(G), refused(T)]),
+       step(pr(B, redis=True), [run(T, verdict=CH), run(G)] + [refused(T, B, A), run(G, B, A)], [answer(A, B)]),
+       step(pr(redis=True), [run(G), lost(T)]), step(pr(redis=True), [run(G), lost(T), lost(T)]),
+       step(pr(redis=True), [run(T), run(G)])],
+      [("person", f"the complete review at {A} does not count, and is not asked for again: {T}: {ONLY}"),
+       ("person", f"the first conference at {B} does not count, and is not asked for again: {T}: {ONLY}"),
+       ("run", [ask(T, more=True)]),
+       ("person", f"the complete review at {A} does not count, and is not asked for again: {T}: two runs of it do not count"), ("done", A)])
+LESS = f"in a PR that changes {READ}, one that did not run each of those tests, or of which it is not known, does not count (RA (f)): "
+check("there, a review said to count that ran no test, or not every one of those of Redis, is for a person, whatever its verdict,"
+      " also when the author answered it; in another PR those are not looked at",
+      [step(pr(redis=True), [refused(T), run(T, tests=False, verdict=CH), run(G)]), step(pr(redis=True), [run(T), run(G, ran=False)]),
+       step(pr(B, redis=True), [run(T, verdict=CH), run(G, ran=False)], [answer(A, B)]), step(pr(redis=True), [run(T), run(G, redis=False)]),
+       step(pr(redis=True), [run(T), run(G, ran=False, redis=True)]), step(pr(), [run(T), run(G, redis=False)])],
+      [("person", LESS + f"complete review of {w} at {A}") for w in (T, G, G, G, G)] + [("done", A)])
+check("so there a run with no test may say either of them",
+      [step(pr(), [run(T, ran=False, redis=said), run(G, ran=False, redis=said)])[0] for said in (True, False)], ["person"] * 2)
+check("and one that does not count for that is asked for again with tests, once",
+      [step(pr(redis=True), [run(T), run(G, redis=False, counts=False)] + more) for more in ([], [run(G)], [run(G, redis=False, counts=False)])],
+      [("run", [ask(G, more=True)]), ("done", A),
+       ("person", f"the complete review at {A} does not count, and is not asked for again: {G}: two runs of it do not count")])
+check("the module says so where it says who has to run the tests",
+      "In a PR that changes such a script of Redis both have to, in every round, each of the tests that read it" in " ".join(steps.__doc__.split()), True)
+check("there, one owed at a head since left is for a person, not asked for again at the new one, in a review and in a conference",
+      [step(pr(B, redis=True), [run(G), lost(T)]),
+       step(pr(C, redis=True), [run(T, verdict=CH), run(G), run(G, B, A), lost(T, B, A)], [answer(A, B)])],
+      [("person", f"the head is {B}, with the complete review of {T} at {A} still due"),
+       ("person", f"the head is {C}, with the first conference of {T} at {B} still due")])
+check("and whoever calls next_step reads there which scripts these are, and what is done with one that none of these tests reads",
+      [words in " ".join(steps.next_step.__doc__.split()) for words in (f"changes {READ}, itself or by a file it runs, such as a journey of tests/security/ (redis: True, when in doubt too,",
+       "False when none of them reads it, and then a refused run is made again without tests)",
+       "whether it ran every scripts/test_*_redis.py that RA (f) asks of a PR with redis True, each as it asks (redis: False when one is missing, or that is not known;")], [True] * 3)
+def unsaid(p):
+    """next_step of a PR of which nothing says whether it changes one of those scripts."""
+    try: return step(p, [])
+    except ValueError as e: return str(e)
+check("a PR of which that is not said is refused, with nothing in its place or without the word for it",
+      [unsaid(pr(redis=None)), unsaid({k: v for k, v in pr().items() if k != "redis"})], [f"whether the PR changes {READ} is not said"] * 2)
 check("a run lost after a refusal is asked for again without tests",
       step(pr(), [run(G), refused(T), lost(T, tests=False)]), ("run", [ask(T, tests=False, more=True)]))
 bare = [refused(T), run(T, tests=False)]
@@ -159,10 +201,10 @@ def shape(r):
     except ValueError as e: return str(e).split(":")[0]
 check("a run of another shape, or with something that contradicts the rest, is an error, never read as a run",
       [shape(r) for r in ({"who": T}, {**run(T), "x": 1}, set(run(T)), {**run(T, B, A), "round": 3}, {**run(T, B, A), "round": -1}, {**run(T, B, A), "round": True},
-       {**run(T), "round": False}, {**run(T), "round": 1}, {**run(T), "reviewed": A}, *({**run(T), k: 1} for k in ("tests", "ran", "refused", "found")),
+       {**run(T), "round": False}, {**run(T), "round": 1}, {**run(T), "reviewed": A}, *({**run(T), k: 1} for k in ("tests", "ran", "redis", "refused", "found")), {k: v for k, v in run(T).items() if k != "redis"},
        run(T, counts="false"), run(T, counts=1), run(T, tests=False, ran=True), run(T, refused=True), run(T, verdict="CONFERIR", found=True), run(T, verdict=None, found=True),
        run(T, verdict=CH, found=False), lost(T, refused=1))],
-      ["a run of another shape"] * 21)
+      ["a run of another shape"] * 23)
 check("a run cut with nothing found, whose verdict is CHANGES for that, is asked for again, or read by a person",
       [step(pr(), [run(T), lost(G, verdict=CH)]), step(pr(), [run(T), lost(G, verdict=CH, counts=None)])],
       [("run", [ask(G, more=True)]), ("person", f"whether it counts is read in its text: complete review of {G} at {A}")])

@@ -7,10 +7,12 @@ It decides only the plain course of a PR, and gives every other case to a person
 - after each answer of the author that changed a file, the conference of each reviewer (DC (e)), in at most two rounds
   (DC (i));
 - a run that does not count asked for again, once, and a run the provider refused asked for once without tests (RA (c)
-  and (f)).
+  and (f)), which does not count in a PR that changes a script of Redis that a scripts/test_*_redis.py reads, so there it
+  is not asked for again (RA (f)).
 Where the last of them end in READY, a person still decides when a run that does not count, of any round, left a finding,
 whose situation has to be read, or when a review that counts, of any round, ran no test. In each round one of the two has
-to run them.
+to run them. In a PR that changes such a script of Redis both have to, in every round, each of the tests that read it: a
+run said to count that did not is for a person at once, whatever its verdict and whatever came after it.
 "done" says that no other run is owed, never that the PR is ready. Whoever queues it reads the reviews first (DC (j)), for
 what these facts do not say: that each finding has its situation, written by its reviewer; which tests each one ran, and
 the proof of RED (RA (e)); and what RA (f), DC and FQ (1) ask of some PRs (a workflow, what decides which tests the CI
@@ -21,7 +23,8 @@ import re
 REVIEWERS = ("openai/gpt-6.1-terra", "google/gemini-4-neon")   # the two RA (e) and (f) count, with tests
 ROUNDS = 2                                                      # DC (i)
 NAMES = ("complete review", "first conference", "second conference")   # what a run of each round is
-RUN_KEYS = {"who", "round", "head", "reviewed", "tests", "ran", "counts", "verdict", "refused", "found"}
+RUN_KEYS = {"who", "round", "head", "reviewed", "tests", "ran", "redis", "counts", "verdict", "refused", "found"}
+READ = "a script of Redis that a scripts/test_*_redis.py reads"   # what a PR changes for redis to be True (RA (f))
 COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
@@ -33,7 +36,7 @@ def well_made(r):
     return (type(r) is dict and set(r) == RUN_KEYS and type(r["who"]) is str and a_commit(r["head"])
             and (r["reviewed"] is None or a_commit(r["reviewed"])) and r["verdict"] in ("READY", "CHANGES", "CONFERIR", None)
             and type(r["round"]) is int and 0 <= r["round"] <= ROUNDS and (r["round"] == 0) == (r["reviewed"] is None)
-            and all(type(r[k]) is bool for k in ("tests", "ran", "refused", "found")) and (r["tests"] or not r["ran"])
+            and all(type(r[k]) is bool for k in ("tests", "ran", "redis", "refused", "found")) and (r["tests"] or not r["ran"])
             and (r["counts"] is None or type(r["counts"]) is bool)
             and (not r["counts"] or not r["refused"] and r["verdict"] in ("READY", "CHANGES"))
             and (r["found"] or not r["counts"] or r["verdict"] == "READY"))
@@ -54,12 +57,17 @@ def leaves(r):
 
 
 def next_step(pr, runs, answers):
-    """(what, detail) for one PR. pr: its number, whether it is open and a draft, its base branch, its head, and its CI at
-    that head ("green" or "waiting"). runs: every run made for it, in order, each with its reviewer (who), its round
-    (0 for a complete review, 1 or 2 for the conference of the author's first or second answer), its head, the head
-    reviewed (None in a complete review), whether it could run tests, whether it ran any, whether it counts (RA (c);
-    None when a person has to say), its verdict, whether the provider refused it, and whether its text has a finding, one
-    that already was in the base included.
+    """(what, detail) for one PR. pr: its number, whether it is open and a draft, its base branch, its head, its CI at
+    that head ("green" or "waiting"), and whether its whole diff, from the base, changes a script of Redis that a
+    scripts/test_*_redis.py reads, itself or by a file it runs, such as a journey of tests/security/ (redis: True, when
+    in doubt too, as RA (f) counts it; False when none of them reads it, and then a refused run is made again without
+    tests). runs: every
+    run made for it, in order, each with its reviewer (who), its round (0 for a complete review, 1 or 2 for the conference
+    of the author's first or second answer), its head, the head reviewed (None in a complete review), whether it could run
+    tests, whether it ran any, whether it ran every scripts/test_*_redis.py that RA (f) asks of a PR with redis True, each as
+    it asks (redis: False when one is missing, or that is not known; in another PR either will do, and neither is looked at), whether it counts
+    (RA (c), and (f); None when a person has to say), its verdict, whether the
+    provider refused it, and whether its text has a finding, one that already was in the base included.
     answers: each answer of the author (DC (h)), in order: the head it answers (reviewed), the head it leaves (head), and
     whether any file is different between the two (changed).
 
@@ -73,6 +81,7 @@ def next_step(pr, runs, answers):
         if not answer_made(a): raise ValueError(f"an answer of another shape: {a}")
     if not pr["open"] or pr["draft"] or pr["base"] != "main":
         return "wait", "an open PR to main that is not a draft"
+    if type(pr.get("redis")) is not bool: raise ValueError(f"whether the PR changes {READ} is not said")
     strange = sorted({r["who"] for r in runs} - set(REVIEWERS))
     if strange: return "person", f"a run of a reviewer that is not one of the two: {', '.join(strange)}"
     named = lambda rs: "; ".join(f"{NAMES[r['round']]} of {r['who']} at {r['head']}" for r in rs)
@@ -97,6 +106,10 @@ def next_step(pr, runs, answers):
     before = lambda i: [r for r in runs[:i] if (r["who"], r["round"]) == (runs[i]["who"], runs[i]["round"])]
     twice = [r for i, r in enumerate(runs) if any(e["counts"] for e in before(i))]
     if twice: return "person", f"made again though it counted: {named(twice)}"
+    blind = [r for r in runs if pr["redis"] and r["counts"] and not (r["ran"] and r["redis"])]
+    if blind:
+        return "person", (f"in a PR that changes {READ}, one that did not run each of those tests, or of which it is not known,"
+                          f" does not count (RA (f)): {named(blind)}")
     bare = [r for i, r in enumerate(runs) if r["counts"] and not r["tests"]
             and not any(e["refused"] and e["tests"] for e in before(i))]
     if bare: return "person", f"without tests, and none with them was refused (RA (f)): {named(bare)}"
@@ -113,7 +126,7 @@ def next_step(pr, runs, answers):
             if head != pr["head"]:
                 return "person", f"the head is {pr['head']}, with the {name} of {', '.join(due)} at {head} still due"
             if pr["ci"] != "green": return "wait", "the CI, green at the head"
-            plans = [again(made(w, n)) for w in due]
+            plans = [again(made(w, n), pr["redis"]) for w in due]
             stuck = [f"{w}: {why}" for w, (tests, why) in zip(due, plans) if tests is None]
             if stuck: return "person", f"the {name} at {head} does not count, and is not asked for again: " + "; ".join(stuck)
             if not any(tests for tests, _ in plans) and not any(r and r["ran"] for r in done.values()):
@@ -134,11 +147,13 @@ def next_step(pr, runs, answers):
         return "done", head
 
 
-def again(tried):
+def again(tried, redis):
     """(tests, None) for the next run of a review tried has none of that counts, or (None, why not): the first, with
     tests; after a refusal, without them, and after a refusal of that too, none; and after a run that does not count for
-    another reason, once more (RA (c) and (f))."""
+    another reason, once more (RA (c) and (f)). redis: in a PR that changes one that these tests read (READ), a run without
+    tests does not count, so a refusal is the last."""
     refused = [r for r in tried if r["refused"]]
+    if redis and refused: return None, "the provider refused it, and without tests it does not count here (RA (f))"
     if any(not r["tests"] for r in refused): return None, "the provider refused it without tests too"
     if len(tried) - len(refused) >= 2: return None, "two runs of it do not count"
     return not refused, None

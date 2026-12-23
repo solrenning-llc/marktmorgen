@@ -286,12 +286,32 @@ is("RA (f), cost PRs: the whole diff decides, a correction's included, in the ru
    ra.includes("quem pede a fila os lê e escreve num comentário no PR, antes do pedido de fila, os quatro jobs lidos com `success`, como no item 3 dali."),
    ra.includes("Se algum deles não terminou com `success` (por exemplo, `skipped` num PR só de documentação), esses testes não ficam provados por este caminho, e o PR não está pronto."),
    ra.includes("Quem enfileira confere esses check-runs e confere, no registro e nos anexos de (e), que os quatro testes de teto rodaram assim e passaram."),
-   ra.includes("A quarta, (f), faz essa revisão com testes contar também nos PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados e, desde 11/12/2026, nos PRs de custo, com os quatro testes de teto de AC (l) rodados pelo revisor.")],
+   ra.includes("A quarta, (f), faz essa revisão com testes contar também nos PRs de dinheiro, imposto, cobrança, segurança e apagamento de dados e, desde 11/12/2026, nos PRs de custo, com os quatro testes de teto de AC (l) rodados pelo revisor;")],
   [true, true, true, true, true, true, true]);
-is("RA (f): workflows, the CI-deciding PRs, large PRs, Redis scripts and the focal review stay, and cost PRs no longer do",
-  [!ra.includes("- **Continuam:** os PRs de custo"), ra.includes("o SIM do dono nos PRs de workflow; o item 4 de \"Revisão só em leitura: os testes\"; os itens 3 e 4 da RV (b)"),
-   ra.includes("o PR que mexe num script do Redis lido por `scripts/test_*_redis.py`, porque o Redis só da execução que `run_test` dá a esse teste, de (e), não foi medido numa revisão; e a revisão focal, que não foi medida."),
-   !ra.includes("`run_test` não sobe um Redis real"),
+is("RA (f), PRs that change a Redis script: counted since the measurement of 23/12/2026, only when each of the two ran in head/, with no file written or copied, every Redis test that reads the script, as both requests ask; one that fails there is a finding; another's record or a run without tests is no stand-in, so a refused run is not asked for again",
+  [ra.includes("- **PRs que mexem num script do Redis** (dono, 22/12/2026, por volta das 22h20, Fortaleza,"),
+   ra.includes("cada um dos dois roda em head/, sem nenhum arquivo escrito ou copiado por ele, num Redis 7.4 só da execução (o que `run_test` dá ou, no teste que sobe um servidor próprio, esse, desde que seja 7.4: quem enfileira confere, no código do teste nesse head, que ele inicia o `redis-server` do sistema, o que `run_test` confere, ou, na saída do teste, a versão do que ele iniciou; sem uma das duas, a execução não conta), cada `scripts/test_*_redis.py` que lê o script mudado, ele mesmo ou por um arquivo que ele roda (como o `scripts/test_security_redis.py`, pelas jornadas de `tests/security/*.redis-run.ts`), e o texto dele diz o resultado de cada um. Eles contam como testes dos arquivos que o diff toca (na conferência, dos que a correção tocou): o que falha em head/ é achado, e a execução conta."),
+   ra.includes("Aqui não vale o registro do outro revisor no lugar da execução que um deles não fez, nem a execução sem testes do item \"Recusa do fornecedor\". Por isso, a execução com testes que o fornecedor recusa não é pedida de novo, nem com testes nem sem eles (sem eles ela não contaria), e uma pessoa decide, ou o PR espera outra família que suba um Redis real. A execução em que o revisor não rodou um desses testes, mesmo quando ele não o diz, não conta e é pedida de novo uma só vez, com testes, como a que disse que algo ficou sem conferir: é mais um caso da lista de (c), que vale também quando o head mudou antes dela, e os achados dela continuam valendo. Se a repetição também não os rodar, ela não é pedida outra vez, com o mesmo destino da recusada. `tooling/api-review/steps.py` propõe estes passos, e o caso em que não propõe nenhum ele entrega a uma pessoa."),
+   // The whole diff decides, so a script changed before a correction still counts.
+   ra.includes("No PR que mexe num script do Redis lido por `scripts/test_*_redis.py` (contado o diff inteiro, da base ao head atual; na dúvida, conta como um deles),"),
+   fullTests.includes("Se o diff muda um script do Redis (na dúvida, conte-o como tal), rode também em head/, sem escrever nem copiar arquivo, cada scripts/test_*_redis.py que lê o script mudado, ele mesmo ou por um arquivo que ele roda (como o scripts/test_security_redis.py, pelas jornadas de tests/security/*.redis-run.ts), que run_test roda num Redis 7.4 só da execução e que conta como teste dos arquivos que o diff toca, e diga o resultado de cada um."),
+   conferenceTests.includes("Se o DIFF DO PR ou o DIFF DA CORREÇÃO muda um script do Redis (na dúvida, conte-o como tal), rode também em head/, sem escrever nem copiar arquivo, cada scripts/test_*_redis.py que lê o script mudado, ele mesmo ou por um arquivo que ele roda (como o scripts/test_security_redis.py, pelas jornadas de tests/security/*.redis-run.ts), que run_test roda num Redis 7.4 só da execução e que conta como teste dos arquivos que a correção tocou, e diga o resultado de cada um."),
+   !/Redis real/.test(fullTests + conferenceTests),
+   ra.includes("Quem pede a fila escreve num comentário no PR, antes do pedido, quais são esses testes, e quem enfileira confere no registro e nos anexos de (e) que os dois os rodaram assim e que, no head que vai para a fila, eles passaram. A execução feita antes desta regra que cumpre tudo isto também conta. A frase que manda rodar esses testes entrou nos dois pedidos de (e) com esta regra, sem medição: na medição abaixo, os revisores os rodaram por conta própria. O item 4 da RV (b) muda só nisto."),
+   agents.includes("4. sessão que não sobe um Redis real: não revisa PR que mexe num script do Redis lido por `scripts/test_*_redis.py` (os revisores por API, como diz a RA (f));"),
+   ra.includes("e, desde 23/12/2026, nos PRs que mexem num script do Redis, com o teste dele rodado pelos dois num Redis 7.4 de verdade."),
+   /A quarta, RA \(f\)[^\n]*e, desde 23\/12\/2026, nos PRs que mexem num script do Redis, com o teste dele rodado pelos dois num Redis 7\.4 de verdade\./.test(agents)],
+  [true, true, true, true, true, true, true, true, true, true, true]);
+is("RA (f), Redis scripts: what was measured, that it is a floor, and that the conference was not",
+  [ra.includes("- **Medido também nos scripts do Redis,** em 23/12/2026: só a revisão completa, com uma execução de cada revisor por mudança,"),
+   ra.includes("O GPT-6.1 Terra e o Gemini 4 Neon acharam os dois defeitos, deram CHANGES e provaram cada um por uma sonda no Redis 7.4 de verdade;"),
+   ra.includes("Custo: US$ 1,54. É um piso, não uma estatística, e a conferência não foi medida nesses PRs."),
+   // The state says it of the two requests' texts, as RA asks whenever one changes.
+   /\n\*\*Estado \(regra VR\), nos PRs que mexem num script do Redis:\*\* a revisão completa com testes nos PRs que mexem num script do Redis foi medida em 23\/12\/2026, como \(f\) diz; a conferência nesses PRs, a frase dos `scripts\/test_\*_redis\.py` nos dois pedidos de \(e\) e a retirada de "como um Redis real", o exemplo de serviço de fora do pedido da revisão completa com testes, não foram medidas\./.test(ra)], [true, true, true, true]);
+is("RA (f): workflows, the CI-deciding PRs, large PRs and the focal review stay, and cost PRs no longer do",
+  [!ra.includes("- **Continuam:** os PRs de custo"), ra.includes("o SIM do dono nos PRs de workflow; o item 4 de \"Revisão só em leitura: os testes\"; o item 3 da RV (b): o PR com mais de 400 linhas fora dos testes"),
+   ra.includes("o item 4 da RV (b), salvo como diz o item \"PRs que mexem num script do Redis\"; e a revisão focal, que não foi medida."),
+   !ra.includes("não foi medido numa revisão"),
    ra.includes("Continuam como na DC: os PRs de dinheiro, imposto, cobrança, custo, segurança e apagamento de dados, salvo como diz (f);")], [true, true, true, true, true]);
 is("RA (f): what was measured, with what was missed, that it is a floor, and what was not measured",
   [ra.includes("os dois juntos, com a revisão sem testes do Terra onde houve recusa, acharam os 7, e nenhum deu READY num PR com defeito"),
@@ -313,8 +333,8 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [FULL, full, "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b"],
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
-  [FULL_TESTS, fullTests, "f03de5dab143e8b11a82125b99c7bf0c92d3ff6beae7fe214ca50258bb172f9d"],
-  [CONFERENCE_TESTS, conferenceTests, "9038f3a0dbc6f4b1954f9e4818c00f0551631d287e2160073ecc4e8579eea224"],
+  [FULL_TESTS, fullTests, "5c05a17a4e9e663491124517f8288f03748ba7e7fd6b35f1c06d0b01acdd8739"],
+  [CONFERENCE_TESTS, conferenceTests, "bac4f7814965943da192382d740bc9d2e7f27b67f8a652835d27018d6715558e"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";

@@ -5290,14 +5290,13 @@ def put_files(repo, dest, source, writes=(), copies=()):
 
 # The limits of one test run (RA (e)): its time, its memory and processes (in control groups of its own), and the disk
 # its folder takes (its copy and its output). With no control groups to bound it, no test runs.
-TEST_SECONDS = 600               # the run's time, after which it is ended
+TEST_SECONDS = 600               # the run's time, at which it is ended
 TEST_MEMORY_BYTES = 4 << 30      # the memory of all its processes together, swap included
 TEST_PROCESSES = 512             # its processes and threads together
 TEST_DISK_BYTES = 2 << 30        # the files and folders under its folder, its copy and its output included
 TEST_DISK_LEFT = 2 << 30         # what the disk it is on is to have left, before a run and all along it
 ENTRY_BYTES = 4096               # what each of them counts for at least, so empty ones are bounded too (524,288 of them)
 CGROUP_ROOT = "/sys/fs/cgroup"
-TEST_GRACE = 15                  # the seconds a run may last after TEST_SECONDS, ending itself, before it is ended
 END_ROUNDS, END_PAUSE = 100, 0.05   # the rounds in which every process left in a run's groups is ended, and the pause
 
 
@@ -5331,10 +5330,12 @@ class HeldBack:
 
     def now(self):
         """Hands each signal that came to its handler, in order, whatever the handler of one before it raises."""
-        if not self.came: return
-        number = self.came.pop(0)
-        try: self.found[number](number, None)
-        finally: self.now()
+        raised = None
+        while self.came:
+            number = self.came.pop(0)
+            try: self.found[number](number, None)
+            except BaseException as e: raised = e   # the last one raised is the one raised here
+        if raised is not None: raise raised
 
     def __exit__(self, *said):
         try: self.holding = False; self.give_back()
@@ -5464,8 +5465,8 @@ class RunGroup:
         if left: raise SystemExit(f"a test run's control group could not be removed: {', '.join(left)}")
 
 
-def folder_bytes(path, most, stop=lambda: False):
-    """The disk space the files and folders under path take (st_blocks, and ENTRY_BYTES at least for each), counted until
+def folder_bytes(path, most, stop=lambda: False, within=None):
+    """The disk space the files and folders under path (from the open folder within, where given) take (st_blocks, and ENTRY_BYTES at least for each), counted until
     it passes most or stop(), asked at each one, says so. Each folder is opened from the one it is in, never by a path
     and never through a link, so whatever replaces a folder while it is counted, nothing outside path is read. A link
     counts as itself; a file or folder that goes away while it is counted, or is no longer a folder, counts no further;
@@ -5477,11 +5478,13 @@ def folder_bytes(path, most, stop=lambda: False):
     def enter(name, within=None):
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=within)
         try: walk.append((fd, os.scandir(fd)))
-        except OSError: os.close(fd); raise
+        except BaseException: os.close(fd); raise
     def leave():
-        fd, entries = walk.pop(); entries.close(); os.close(fd)
+        fd, entries = walk.pop()
+        try: entries.close()
+        finally: os.close(fd)
     try:
-        try: enter(path)
+        try: enter(path, within)
         except (FileNotFoundError, NotADirectoryError): return 0
         while walk and total <= most and not stop():
             e = next(walk[-1][1], None)
@@ -5501,11 +5504,13 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
     """Runs command (a list of arguments) with cwd as its working directory, its output written to out and err (open
     files), inside control groups made for it (groups(), a RunGroup, joined before the command starts, so every process
     it starts is in them), and looks at it every poll seconds. It is ended when folder takes more than TEST_DISK_BYTES
-    (folder_bytes) or its disk has less than TEST_DISK_LEFT left ("disk"), or when it has lasted seconds and TEST_GRACE
-    more ("time": the command is meant to end itself at seconds). With less than that left before it starts, no test
-    runs (SystemExit). However it is over, by itself too, every process of the run is ended and its groups are removed;
-    then folder is counted once more, whole, as nothing writes under it any longer. A run that ended by itself is never
-    said to have passed its time: a look stops counting as soon as the command ends.
+    (folder_bytes) or its disk has less than TEST_DISK_LEFT left ("disk"), or when it has lasted seconds ("time"). With
+    less than that left before it starts, no test runs (SystemExit). The folder is held open from before the run, so what
+    is counted is the one given, wherever a process moves it; and one no longer at its path, or with another there, is
+    taken for one past its limit. However the run is over, by itself too, every process of it is ended and its groups are
+    removed; then folder is counted once more, whole, as nothing writes under it any longer. A run that ended by itself is
+    never said to have passed its time: a look stops counting as soon as the command ends, and as soon as the time is
+    over, the disk is short or an interruption comes.
     Interruptions are held back (HeldBack) from before the groups are made until they are removed, and handed on between
     two looks, where one ends the run as any other end does: none comes while the command is being started, or leaves
     half of this undone.
@@ -5515,29 +5520,40 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
         def short():
             has = os.fstatvfs(disk)
             return has.f_bavail * has.f_frsize < TEST_DISK_LEFT
-        def full(stop): return folder_bytes(folder, TEST_DISK_BYTES, stop) > TEST_DISK_BYTES
+        def moved():
+            try: return not os.path.samestat(os.lstat(folder), os.fstat(disk))
+            except OSError: return True
+        def full(stop): return moved() or folder_bytes(".", TEST_DISK_BYTES, stop, disk) > TEST_DISK_BYTES
         try:
             if short(): raise SystemExit(f"no test runs: its disk has less than {TEST_DISK_LEFT} bytes left")
-            group, proc, limit, memory = groups(), None, None, False
+            group, proc, limit, memory, stuck = groups(), None, None, False, None
             try:
                 held.now()
-                end = time.monotonic() + seconds + TEST_GRACE
+                end = time.monotonic() + seconds
                 proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                         preexec_fn=group.join)
-                over = lambda: held.came or proc.poll() is not None or time.monotonic() >= end
+                over = lambda: held.came or proc.poll() is not None or time.monotonic() >= end or short()
                 while not limit:
                     held.now()
                     try: proc.wait(max(0, min(poll, end - time.monotonic()))); break
                     except subprocess.TimeoutExpired: pass
                     if time.monotonic() >= end: limit = "time"
-                    elif short() or full(over): limit = "disk"
+                    elif full(over) or short(): limit = "disk"
             finally:
                 try:
                     group.end_processes()
                     if proc: proc.wait()
                     memory = group.memory_killed()
-                finally: group.remove()
-            if not limit and full(lambda: held.came): limit = "disk"
+                except (Exception, SystemExit) as e: stuck = e; raise
+                finally:
+                    try: group.remove()
+                    except SystemExit as left:   # neither hides the other: what still runs, and the group left with it
+                        if stuck is None: raise
+                        raise SystemExit(f"{stuck if isinstance(stuck, SystemExit) else described(stuck)}; {left}") from None
+            while not limit:   # again, whole, when an interruption that raised nothing cut the count short
+                held.now()
+                if full(lambda: held.came): limit = "disk"
+                elif not held.came: break
         finally: os.close(disk)
         return proc.returncode, limit or ("memory" if memory else None)
 

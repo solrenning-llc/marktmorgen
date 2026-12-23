@@ -11903,7 +11903,10 @@ def stopped_text(call):
 def open_files():
     """How many files this process has open."""
     return len(os.listdir("/proc/self/fd"))
-G = review.TEST_MEMORY_BYTES
+check("the limits of a test run are the ones RA (e) gives, and what bounds the rest of its disk",
+      [review.TEST_SECONDS, review.TEST_MEMORY_BYTES, review.TEST_PROCESSES, review.TEST_DISK_BYTES, review.TEST_DISK_LEFT,
+       review.ENTRY_BYTES], [600, 4294967296, 512, 2147483648, 2147483648, 4096])
+G = 4294967296
 v2 = review.RunGroup(cg_root("v2", "v2"))
 v1 = review.RunGroup(cg_root("v1", "v1"))
 check("a test run's control groups: with cgroup v2, one group with memory.max, memory.swap.max 0 and pids.max; with v1,"
@@ -12115,6 +12118,7 @@ def scanned(change):
         return real(path, *a, **k)
     os.open = fake
     try: total = review.folder_bytes(top, 1 << 20)
+    except KeyboardInterrupt: return "cut", open_files() - before
     finally: os.open = real
     return "more" if total == (1 << 20) + 1 else total / review.ENTRY_BYTES, open_files() - before
 def goes(p, d): shutil.rmtree(d)
@@ -12122,11 +12126,12 @@ def now_a_file(p, d): shutil.rmtree(d); open(d, "w").close()
 def now_a_link(p, d): shutil.rmtree(d); os.symlink(HUGE, d)
 def above_a_link(p, d): os.rename(p, p + "-moved"); os.symlink(HUGE, p)
 def unreadable(p, d): raise OSError(errno.EMFILE, "Too many open files")
-def unlisted(p, d):
+def unlisted(p, d, error=OSError(errno.ENOMEM, "Cannot allocate memory")):
     """d is opened, and what is in it cannot be listed."""
     real = os.scandir
-    def fail(fd): os.scandir = real; raise OSError(errno.ENOMEM, "Cannot allocate memory")
+    def fail(fd): os.scandir = real; raise error
     os.scandir = fail
+def cut(p, d): unlisted(p, d, KeyboardInterrupt())
 asked = iter([False] * 5 + [True])
 check("empty files count too, and the count stops within a folder once it passes its most, or once it is told to",
       [review.folder_bytes(FE, 1 << 30), review.folder_bytes(FE, 3 * review.ENTRY_BYTES),
@@ -12135,8 +12140,8 @@ check("empty files count too, and the count stops within a folder once it passes
 check("a folder that goes away, or becomes a file or a link, while it is counted counts no further, and one below a"
       " folder that a link has replaced is still counted where it is: nothing outside is ever counted; what cannot be"
       " counted counts as more than the most; and no folder is left open",
-      [scanned(change) for change in (lambda p, d: None, goes, now_a_file, now_a_link, above_a_link, unreadable, unlisted)],
-      [(3, 0), (2, 0), (2, 0), (2, 0), (3, 0), ("more", 0), ("more", 0)])
+      [scanned(change) for change in (lambda p, d: None, goes, now_a_file, now_a_link, above_a_link, unreadable, unlisted, cut)],
+      [(3, 0), (2, 0), (2, 0), (2, 0), (3, 0), ("more", 0), ("more", 0), ("cut", 0)])
 def held_back(during, handlers=None, thread=False):
     """What a HeldBack block sees when during(held, note) runs in it, with handlers given to SIGUSR1 and SIGUSR2 (by
     default each notes its name): how the block ends, what was noted, and whether each signal has its handler again."""
@@ -12212,6 +12217,9 @@ def raised_twice():
 check("when a handler raises both times the handlers are given back, what came in the block is still handed on, and a signal"
       " left with take goes straight to its handler",
       raised_twice(), ("KeyboardInterrupt", ["SIGUSR2"], ["SIGUSR2"] * 2))
+many = []
+check("however many signals came in the block, each is handed on", held_back(lambda held, note: held.came.extend([ONE] * 3000),
+      [lambda n, f: many.append(n)] * 2) + (len(many),), ("done", ["after"], True, 3000))
 check("in another thread, where Python runs no handler, a HeldBack block holds nothing and changes none",
       held_back(lambda held, note: note(held.found), thread=True), ("done", [{}, "after"], True))
 
@@ -12228,14 +12236,14 @@ class SessionGroup:
     def memory_killed(self): return self.oom
     def remove(self): self.calls.append("remove")
 ENDED = ["end", "remove"]
-def limited_run(command, disk=None, seconds=600, grace=None, oom=False, poll=0.1, left=None, count=None):
+def limited_run(command, disk=None, seconds=600, oom=False, poll=0.1, left=None, count=None):
     """run_limited of command in a SessionGroup, count in place of folder_bytes where given: what it returns, or how it
     ends, what the command wrote, what was asked of the group, and whether it took under 10 s."""
-    folder, group, names = tempfile.mkdtemp(dir=TMP), SessionGroup(oom), ("TEST_DISK_BYTES", "TEST_GRACE", "TEST_DISK_LEFT", "folder_bytes")
+    folder, group, names = tempfile.mkdtemp(dir=TMP), SessionGroup(oom), ("TEST_DISK_BYTES", "TEST_DISK_LEFT", "folder_bytes")
     saved, real_popen, got = [getattr(review, n) for n in names], subprocess.Popen, []
     def popen(*a, **k): p = real_popen(*a, **k); group.pgid = p.pid; return p
     review.subprocess.Popen = popen
-    for n, v in zip(names, (disk, grace, left, count)):
+    for n, v in zip(names, (disk, left, count)):
         if v is not None: setattr(review, n, v)
     began = time.monotonic()
     try:
@@ -12249,18 +12257,18 @@ def limited_run(command, disk=None, seconds=600, grace=None, oom=False, poll=0.1
     return got[0] if got else said, wrote, group.calls, time.monotonic() - began < 10
 mark = os.path.join(TMP, "bg-mark")
 check("run_limited runs a command in its group and returns its code; every process it left is ended when it ends, the"
-      " background ones included, and its group removed; a folder past TEST_DISK_BYTES, or a run past its seconds and"
-      " TEST_GRACE, is ended, and a run past its seconds but still within TEST_GRACE is not;"
+      " background ones included, and its group removed; a folder past TEST_DISK_BYTES, or a run past its seconds, is"
+      " ended, and one within them is not;"
       " and a run whose process the system ended for its memory says so",
       [limited_run("echo hi; exit 3"), limited_run(f"(sleep 1; touch {mark}) & echo bg"),
        limited_run("head -c 3000000 /dev/zero > @/big; sleep 30", disk=1 << 20),
-       limited_run("sleep 30", seconds=0, grace=0.5), limited_run("sleep 30", seconds=0.5, grace=0.3),
-       limited_run("sleep 0.5; exit 4", seconds=0.2, grace=1), limited_run("kill -9 $$", oom=True),
+       limited_run("sleep 30", seconds=0), limited_run("sleep 30", seconds=0.8),
+       limited_run("sleep 0.5; exit 4", seconds=9), limited_run("kill -9 $$", oom=True),
        limited_run("head -c 3000000 /dev/zero > @/big; sleep 30", disk=1 << 20, oom=True)],
       [((3, None), b"hi\n", ENDED, True), ((0, None), b"bg\n", ENDED, True), ((-9, "disk"), b"", ENDED, True),
        ((-9, "time"), b"", ENDED, True), ((-9, "time"), b"", ENDED, True), ((4, None), b"", ENDED, True),
        ((-9, "memory"), b"", ENDED, True), ((-9, "disk"), b"", ENDED, True)])
-def slow_count(path, most, stop):
+def slow_count(path, most, stop, within=None):
     """A count that lasts until it is told to stop, 15 s at most (more than a run is let take below), and finds nothing."""
     until = time.monotonic() + 15
     while not stop() and time.monotonic() < until: time.sleep(0.01)
@@ -12268,15 +12276,15 @@ def slow_count(path, most, stop):
 def first_slow():
     """slow_count for the first look alone: the count made after a run is not told to stop."""
     calls = []
-    def count(path, most, stop): calls.append(1); return slow_count(path, most, stop) if len(calls) == 1 else 0
+    def count(path, most, stop, within=None): calls.append(1); return slow_count(path, most, stop) if len(calls) == 1 else 0
     return count
 check("a run that ends by itself before it is looked at has its folder counted once more; one past its time is ended then,"
       " however far apart the looks are; and a count that takes long keeps neither a run past its time nor one that ended"
       " by itself within it, which is not said to have passed it",
       [limited_run("head -c 3000000 /dev/zero > @/big", disk=1 << 20, poll=30),
-       limited_run("sleep 30", seconds=0, grace=0.3, poll=30),
-       limited_run("sleep 30", seconds=0, grace=1, count=first_slow()),
-       limited_run("sleep 0.5; exit 4", seconds=0, grace=30, count=first_slow())],
+       limited_run("sleep 30", seconds=0.3, poll=30),
+       limited_run("sleep 30", seconds=1, count=first_slow()),
+       limited_run("sleep 0.5; exit 4", seconds=30, count=first_slow())],
       [((0, "disk"), b"", ENDED, True), ((-9, "time"), b"", ENDED, True), ((-9, "time"), b"", ENDED, True),
        ((4, None), b"", ENDED, True)])
 import types  # noqa: E402
@@ -12287,15 +12295,28 @@ def left_after(looks):
         calls.append(1); free = 1000 if len(calls) <= looks else 999
         return types.SimpleNamespace(f_bavail=free, f_bfree=1 << 40, f_frsize=1, f_bsize=4096)
     return fake
-def short_disk(looks):
+def short_disk(looks, count=None):
     """limited_run of a command that would last, on such a disk, TEST_DISK_LEFT being 1000 bytes."""
     real, os.fstatvfs = os.fstatvfs, left_after(looks)
-    try: return limited_run("echo hi; sleep 30", left=1000)
+    try: return limited_run("echo hi; sleep 30", left=1000, count=count)
     finally: os.fstatvfs = real
 check("with less than TEST_DISK_LEFT left on its disk, no run starts and no group is made; and one that takes it, however"
-      " the count of its folder misses it, is ended for its disk",
-      [short_disk(0), short_disk(2)],
-      [("no test runs: its disk has less than 1000 bytes left", b"", [], True), ((-9, "disk"), b"hi\n", ENDED, True)])
+      " the count of its folder misses it, is ended for its disk, also while a count that takes long is being made",
+      [short_disk(0), short_disk(2), short_disk(20, first_slow())],
+      [("no test runs: its disk has less than 1000 bytes left", b"", [], True)] + [((-9, "disk"), b"hi\n", ENDED, True)] * 2)
+def moved_first():
+    """A count that finds its folder moved just as it begins, another in its place."""
+    real = review.folder_bytes
+    def count(path, most, stop, within=None):
+        at = os.readlink(f"/proc/self/fd/{within}"); os.rename(at, at + "-moved"); os.mkdir(at)
+        return real(path, most, stop, within)
+    return count
+check("a folder that is moved, or put in the place of another, is past its limit, while its run lasts and after it; and"
+      " what is counted is the folder of the run, also when it is moved as the count begins",
+      [limited_run(command) for command in ("mv @ @-moved; sleep 30", "mv @ @-moved; mkdir @; sleep 30", "mv @ @-moved; mkdir @; exit 6")]
+      + [limited_run("head -c 3000000 /dev/zero > @/big", disk=1 << 20, poll=30, count=moved_first())]
+      + [limited_run("echo hi; exit 5", disk=1 << 20)],   # not the folder of whoever counts, which holds more than this
+      [((-9, "disk"), b"", ENDED, True)] * 2 + [((6, "disk"), b"", ENDED, True), ((0, "disk"), b"", ENDED, True), ((5, None), b"hi\n", ENDED, True)])
 time.sleep(1.5)
 check("and a process it left in the background never runs on after it", os.path.exists(mark), False)
 def interrupted(where, group=None):
@@ -12312,7 +12333,7 @@ def interrupted(where, group=None):
         p = real[0](*a, **k); started.append(p); group.pgid = p.pid
         if where == "look": signal.setitimer(signal.ITIMER_REAL, 0.1)
         return p
-    def count(path, most, stop):
+    def count(path, most, stop, within=None):
         if where in ("count", "last"): send(signal.SIGINT)
         return slow_count(path, most, stop)
     def then(call):
@@ -12345,14 +12366,30 @@ def failing(**fails):
         setattr(group, name, fake)
     said = stopped_text(lambda: review.run_limited(["true"], TMP, TMP, subprocess.DEVNULL, subprocess.DEVNULL, groups=lambda: group))
     return said, group.calls, open_files() - before
+def told_late():
+    """run_limited of a command that leaves 3 MB, with 1 MiB as its limit, and a signal whose handler only notes it as its
+    processes are ended and as its folder is first counted after that: the answer, and what was noted."""
+    folder, group, noted, saved = tempfile.mkdtemp(dir=TMP), SessionGroup(), [], (review.TEST_DISK_BYTES, review.folder_bytes)
+    ends, counted, before = group.end_processes, [], signal.signal(ONE, lambda n, f: noted.append(1))
+    def end(): send(ONE); ends()
+    def count(*a):
+        counted.append(1)
+        if len(counted) == 1: send(ONE)
+        return saved[1](*a)
+    group.end_processes, review.folder_bytes, review.TEST_DISK_BYTES = end, count, 1 << 20
+    try: return review.run_limited(["sh", "-c", f"head -c 3000000 /dev/zero > {folder}/big"], folder, folder, None, None, poll=30, groups=lambda: group), noted
+    finally: review.TEST_DISK_BYTES, review.folder_bytes = saved; signal.signal(ONE, before)
+check("a signal whose handler raises nothing does not cut short the count made after a run", told_late(), ((0, "disk"), [1, 1]))
 missing, before = SessionGroup(), open_files()
 check("a command that cannot be started raises its own error, its groups removed too; so are those whose processes could"
       " not be ended, and those that cannot be made leave nothing open",
       [caught(lambda: review.run_limited([os.path.join(TMP, "no-command")], TMP, TMP, None, None, groups=lambda: missing))[:17],
        missing.calls, open_files() - before, failing(end_processes=SystemExit("stuck")), failing(remove=SystemExit("kept")),
+       failing(end_processes=SystemExit("stuck"), remove=SystemExit("kept")), failing(end_processes=OSError(5, "told"), remove=SystemExit("kept")),
        stopped_text(lambda: review.run_limited(["true"], TMP, TMP, None, None, groups=lambda: review.RunGroup(os.path.join(TMP, "cg-missing"))))[:14],
        open_files() - before],
       ["FileNotFoundError", ENDED, 0, ("stuck", ["end_processes", "remove"], 0), ("kept", ["end", "remove"], 0),
+       ("stuck; kept", ["end_processes", "remove"], 0), ("OSError: [Errno 5] told; kept", ["end_processes", "remove"], 0),
        "no test runs: ", 0])
 
 # On the system's own control groups, where this run may make them (root, in a system that gives them): the limits hold.
@@ -12385,7 +12422,7 @@ FORKS = ["python3", "-c", "import os, time\nend = time.time() + 40\nmade = 0\nwh
 HOG = ["python3", "-c", "import os, time\nos.fork()\nb = [bytearray(b'x') * (1 << 20) for _ in range(256)]\ntime.sleep(5)"]
 if real_groups(): cannot_run(REAL_CHECK, real_groups())
 else:
-    check(REAL_CHECK, [real_run(FORKS, TEST_PROCESSES=40, TEST_GRACE=0.5), real_run(HOG, TEST_MEMORY_BYTES=64 << 20)[0]],
+    check(REAL_CHECK, [real_run(FORKS, TEST_PROCESSES=40), real_run(HOG, TEST_MEMORY_BYTES=64 << 20)[0]],
           [([True, "time", set(), False], 40), [True, "memory", set(), False]])
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)

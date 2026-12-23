@@ -450,8 +450,8 @@ function renderConfirmation(store: Store, session: SessionRecord, nowSeconds: nu
   }
 
   if (product.recurring) {
-    // The first charge is what the checkout made it: the year's price when paid yearly (lib/yearly-price.ts).
-    const firstCents = firstChargeCents(product, option, every, store.tiers);
+    // The first charge is what the checkout made it, whatever the product costs now (lib/yearly-price.ts, #4723).
+    const firstCents = firstChargeCents(meta);
     if (firstChargeAt) {
       if (firstCents !== null) lines.push("", words.movedCharge(said.money(firstCents), store.tax.enabled && !store.tax.included, said.date(firstChargeAt * 1000)));
     } else if (trialDays > 0 && firstCents !== null) {

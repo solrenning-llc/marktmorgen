@@ -45,7 +45,7 @@ async function main(): Promise<void> {
     id: every ? "cs_test_yearlytrial000001" : "cs_test_monthlytrial00001",
     object: "checkout.session", status: "complete", payment_status: "no_payment_required", mode: "subscription",
     currency: "usd", amount_total: 0, amount_subtotal: 0, created: now, customer_details: { email: "buyer@example.com" },
-    metadata: { store: "harbor", product: club.product.id, trial_days: "7", ...(every ? { every } : {}) },
+    metadata: { store: "harbor", product: club.product.id, trial_days: "7", first_cents: every ? "20000" : "2000", ...(every ? { every } : {}) },
   });
 
   for (const language of LANGUAGE_CODES) {

@@ -26,7 +26,7 @@ import { isMemberPercent, memberKeepsFloor } from "@/lib/member-price-rules";
 import { currencyRule } from "@/lib/money";
 import { introCoupon } from "@/lib/intro-coupon";
 import { activeIntro } from "@/lib/intro-price";
-import { activeYearly } from "@/lib/yearly-price";
+import { FIRST_CENTS_KEY, activeYearly } from "@/lib/yearly-price";
 import { shippingNow, shipsNowhere } from "@/lib/physical-legal-ship";
 import { type ShipAddress, shippingAddressOf, wasShipped } from "@/lib/shipping-address";
 import { type Shipped, readShipped } from "@/lib/shipments";
@@ -752,6 +752,10 @@ export async function createCheckout(
     else if (membership.trialDays > 0 && !extras.noTrial) {
       body.set("subscription_data[trial_period_days]", String(membership.trialDays));
       body.set("metadata[trial_days]", String(membership.trialDays));
+    }
+    // Nothing taken today: what the first charge will be, for the words after paying (#4723).
+    if (body.has("metadata[first_charge]") || body.has("metadata[trial_days]")) {
+      body.set(`metadata[${FIRST_CENTS_KEY}]`, body.get("line_items[0][price_data][unit_amount]") ?? "");
     }
     // A membership that ends by itself after so many payments is given its
     // end once it has begun, exactly as a payment plan is (lib/plans.ts).

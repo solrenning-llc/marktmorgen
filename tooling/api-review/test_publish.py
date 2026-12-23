@@ -377,6 +377,7 @@ with open(run[1], "w") as f: f.write("notes")
 check("a file that is there is never written over, whatever it is", (again(g, run), read(run[1])), ((BEGUN, 0), "notes"))
 g, run = GitHub(at_post(1, "dropped")), files(RUN); go(g, run); os.remove(hold(run))
 check("a run that was begun, once a person took the PR's file away, holds the PR no more when it is started again", (again(g, run), os.path.exists(hold(run))), ((BEGUN, 0), False))
+def turned(run): return f"{state_of(run)}: another run is being published: start this one again after it"
 for name, named in (("the same name", lambda path: path), ("another name of it, a link", lambda path: os.path.join(files(RUN)[0] + "-link")),
                     ("its name from the folder it is in", os.path.basename)):
     g, run, together, was = GitHub(), files(RUN), [], os.getcwd(); second = named(run[0])
@@ -386,10 +387,16 @@ for name, named in (("the same name", lambda path: path), ("another name of it, 
             together.append(None); together[0] = go(g, (second,), state=state_of(run))
             return 200, []   # what the PR had when it was read
     g.how = other; os.chdir(os.path.dirname(run[0]))
-    try: check(f"two processes never both publish a run, the second given its file by {name}", (again(g, run)[0], together, texts(g)), (BEGUN, [ALL], whole()))
+    try:
+        check(f"two processes never both publish a run, the second given its file by {name}", (again(g, run)[0], together, texts(g)), (ALL, [turned(run)], whole()))
+        g, half = GitHub(at_post(1, "dropped")), files(RUN); go(g, half); os.remove(hold(half)); other_name = named(half[0])
+        if other_name.endswith("-link"): os.symlink(half[0], other_name)
+        os.chdir(state_of(half))
+        check(f"nor does one after the other, once the PR's file was taken away: one begun is so by {name}",
+              (str(go(g, (other_name,), state=state_of(half))).replace(half[1], "BEGUN"), posts(g)), (BEGUN, 1))
     finally: os.chdir(was)
 
-HELD = "HOLD: a run of this PR is being published, or stopped halfway: start this one again after it, or once a person took that file away"
+HELD = "HOLD: a run of this PR stopped halfway: start this one again once it is whole there, or a person took that file away"
 def second(g, run, two, name="run-0002"):
     """How a second run ends, started with the first one's folder, and how many comments it posts."""
     n, said = posts(g), go(g, two, state=state_of(run), name=name)
@@ -400,7 +407,7 @@ def mixed(n, m, path):   # another run of the PR, started before each comment of
 g.how = mixed
 check("while a run is published, another one of its PR is not, and can be started again after it",
       (go(g, run), sent, os.path.exists(two[1]), texts(g) == whole(), second(g, run, two)),
-      (ALL, [HELD] * 3, False, True, ({"pr": 7, "comments": [120]}, 1)))
+      (ALL, [turned(run)] * 3, False, True, ({"pr": 7, "comments": [120]}, 1)))
 check("and nothing holds the PR once each one is whole on it", [os.path.exists(hold(run)), os.path.exists(hold(two))], [False, False])
 def late(k, how=None):
     """Two runs of a PR, the kth answer of the first one never coming, and that comment only made after the second one was
@@ -444,6 +451,30 @@ check("a file that holds the PR is never written over, nor taken for the run's o
 g, run = GitHub(), files(RUN); go(g, run)
 with open(hold(run), "w") as f: f.write("another's")
 check("and a whole run leaves another one's there", (go(g, run), read(hold(run))), (ALL, "another's"))
+g, run = GitHub(at_post(3, "lost")), files(RUN); two = files({**RUN, "comments": ["other"]}); go(g, run); sent = []
+def reading(n, m, path):   # both started again while the first one is being found whole, the second by another name of the folder
+    if m == "GET" and not sent: sent.append(None); sent[0] = [go(g, two, state=link, name="run-0002"), go(g, run)]
+link = state_of(run) + "-link"; os.symlink(state_of(run), link); g.how = reading
+check("while a run is only read, no other goes on, by any name of the folder, so none takes away the file another one made",
+      (os.path.exists(hold(run)), go(g, run), sent, os.path.exists(hold(run)), second(g, run, two)),
+      (True, ALL, [[turned(run).replace(state_of(run), link), turned(run)]], False, ({"pr": 7, "comments": [120]}, 1)))
+g, run, eighth.how, sent = GitHub(), files(RUN), None, []
+def beside(n, m, path):
+    if m == "POST" and len(sent) < 3: sent.append(go(eighth, eight, state=state_of(run)))
+g.how = beside; was = posts(eighth)
+check("nor does one of another PR, whose posts would come with no second between", (go(g, run), sent, posts(eighth) - was), (ALL, [turned(run)] * 3, 0))
+g, run = GitHub(), files(RUN)
+ended = subprocess.run([sys.executable, "-B", "-c", "import os, sys; sys.path.insert(0, sys.argv[1]); import publish as P\nwith P.turn(sys.argv[2]): os._exit(7)",
+                        os.path.dirname(P.__file__), state_of(run)]).returncode
+check("a process that ends in its turn, in whatever way, leaves it to the next", (ended, go(g, run)), (7, ALL))
+g, run, kept = GitHub(at_post(3, "lost")), files(RUN), P.kept; go(g, run)
+def taken_away(path):   # a person takes the PR's file away right after it was read
+    said = kept(path)
+    if path == hold(run): os.unlink(path)
+    return said
+P.kept = taken_away
+try: check("the file taken away by a person as the run is found whole ends nothing", (os.path.exists(hold(run)), go(g, run)), (True, ALL))
+finally: P.kept = kept
 check("a folder that is not there, or a file in its place, is refused before anything is sent",
       [(go(g := GitHub(), files(RUN), state=x), g.seen) for x in (none, run[0])],
       [(f"--state {x} is not a folder", []) for x in (none, run[0])])

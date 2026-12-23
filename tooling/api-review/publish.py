@@ -26,6 +26,10 @@ when not, it says so and posts nothing. The program takes RUN.json.begun away on
 run holds the PR (below). A copy of RUN.json has none beside it, and is a run not begun: a run is kept in one file, with one
 name (a second one, by a hard link, is refused, and so is a pipe).
 
+One run is published at a time, whatever its PR (turn): while one is, this program refuses another before it reads or
+makes anything of it, and it can be started again after. The machine lets the turn go when the process ends, however it
+does.
+
 The comments of two runs are never mixed on a PR. FOLDER, the same one for every run and every copy of this program, has a
 file for each PR with a run not known to be whole there (held), made before the run's first post and taken away once the
 whole run is read on the PR. While it is there no other run is posted on that PR, nor a copy of the same one, however the
@@ -33,7 +37,7 @@ one that made it ended: a post whose answer never came may still reach the PR af
 person takes the file away, once nothing of the run can still come, and RUN.json.begun too when the run is to be posted
 after all. Whoever starts this program starts the runs in their order, on one machine.
 """
-import argparse, hashlib, http.client, json, os, queue, re, stat, sys, threading, time
+import argparse, contextlib, fcntl, hashlib, http.client, json, os, queue, re, stat, sys, threading, time
 import urllib.error, urllib.request
 
 API = "https://api.github.com"
@@ -43,7 +47,7 @@ WHOLE = 120                  # the longest a request takes in all: finding GitHu
 REPLY_BYTES = 64 << 20       # the most of a reply that is read: a page of the longest comments fits, each character in 12 bytes
 PAGE = 50                    # the comments of one page of the PR's list
 READINGS = 5                 # how many times the PR's list is read, at the most, until it is the same twice in a row
-PAUSE = 1.0                  # the seconds before each post, so between any two, of one run or of two: GitHub asks it of a program that writes
+PAUSE = 1.0                  # the seconds before each post, so between any two, of one run or of two (turn): GitHub asks it of a program that writes
 COMMENT_MOST = 65_536 - 200  # the most characters of a comment, of the 65,536 GitHub takes, with room for its line
 
 
@@ -190,6 +194,18 @@ def held(state, repo, pr):
     return os.path.join(state, f"{repo.replace('/', '--')}--{pr}.posting")
 
 
+@contextlib.contextmanager
+def turn(state):
+    """The one run being published on this machine, of all those with this folder state, by any of its names: with no other
+    between what it reads of the PR and of the files, and what it does. Refused, not waited for, while another one is."""
+    fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: raise SystemExit(f"{state}: another run is being published: start this one again after it") from None
+        yield
+    finally: os.close(fd)
+
+
 def once(path, text):
     """Makes the file at path, with text, and says whether it did: one process alone makes it, and never over another file."""
     try: file = open(path, "x", encoding="utf-8")
@@ -201,14 +217,15 @@ def once(path, text):
 def publish(comments, sha, repo, pr, login, begun, state, call, sleep=time.sleep):
     """Posts the comments of a run on the PR, as login, and returns the number of each, read there when all are done; of a
     run that is whole there already, posts none. begun is the name of the file made before the first post, always the same
-    for the same run, and state the folder of held. See the program's own text."""
+    for the same run, and state the folder of held, whose turn the caller has. See the program's own text."""
     hold, line = held(state, repo, pr), f"{repo} {pr} {sha}\n"
     def mine():
         """Whether the PR is held for this run."""
         try: return kept(hold)[0] == line.encode()
         except SystemExit: return False
     def done(ids):
-        if mine(): os.unlink(hold)
+        if mine():
+            with contextlib.suppress(FileNotFoundError): os.unlink(hold)   # a person may have just taken it away
         return ids
     at, first = f"/repos/{repo}/issues/{pr}/comments", mark(sha, 1, 1).split(",")[0]   # how every line of this run begins
     login = login.lower()
@@ -239,8 +256,8 @@ def publish(comments, sha, repo, pr, login, begun, state, call, sleep=time.sleep
     need(once(begun, line), f"{begun}: this run was begun and is not on the PR: for a person to see")   # one process alone goes on
     if not once(hold, line):
         os.unlink(begun)   # nothing was posted from this file
-        raise SystemExit(f"{hold}: a run of this PR is being published, or stopped halfway: start this one again after it,"
-                         " or once a person took that file away")
+        raise SystemExit(f"{hold}: a run of this PR stopped halfway: start this one again once it is whole there, or a person"
+                         " took that file away")
     os.sync()   # the names of both are on the disk too before the first post
     for n, text in enumerate(texts, 1):
         sleep(PAUSE)   # the first one too: another run may have ended just now
@@ -267,7 +284,7 @@ def main(argv, api=API, repo=REPO):
     call = github(os.environ.get("GITHUB_TOKEN"), api)
     pr, head, comments, sha = read_run(args.run, args.id)
     belongs(args.pull, repo, pr, head)
-    ids = publish(comments, sha, repo, pr, args.login, os.path.realpath(args.run) + ".begun", args.state, call)
+    with turn(args.state): ids = publish(comments, sha, repo, pr, args.login, os.path.realpath(args.run) + ".begun", args.state, call)
     print(json.dumps({"pr": pr, "comments": ids}))
 
 

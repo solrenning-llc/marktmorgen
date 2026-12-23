@@ -220,3 +220,13 @@ export const DELETION_RUN_SECONDS = 15 * 60;
 
 /** Whose deletion a message is written against: the store's list, its members' addresses and how long the request has run (lib/erasure-fence.ts). */
 export type MembersFence = { listId: string; emails: string[]; ranSeconds: number };
+
+/**
+ * The one person a course keeps something of, as its scripts ask for them (lib/lesson-comments.ts, lib/quiz.ts,
+ * lib/course-finish.ts): the prints' key, their print, and for how long a deletion of theirs still counts.
+ */
+export const fencedBy = (fence: MembersFence) => ({
+  key: suppressedKey(fence.listId),
+  print: suppressionPrint(fence.listId, fence.emails[0]),
+  seconds: DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds)),
+});

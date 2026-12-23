@@ -4,8 +4,9 @@ import type { MembersFence } from "@/lib/suppression";
 
 /**
  * What a member's message is written against, in the room or in private (CHAT_SAY_UNLESS_ERASED, lib/community-chat.ts;
- * DM_SEND_UNLESS_ERASED, lib/community-dm.ts), a form's answers (KEEP_FORM_RESPONSE, lib/form-store.ts) and a
- * student's comment under a lesson (ADD_LESSON_COMMENT, lib/lesson-comments.ts): the store's list of deleted people, the addresses of the members in it and
+ * DM_SEND_UNLESS_ERASED, lib/community-dm.ts), a form's answers (KEEP_FORM_RESPONSE, lib/form-store.ts), a student's comment
+ * under a lesson (ADD_LESSON_COMMENT, lib/lesson-comments.ts), their try of a quiz (QUIZ_TRY, lib/quiz.ts) and the mark
+ * that they opened or finished a course (CLAIM_COURSE_MOMENT, lib/course-finish.ts): the store's list of deleted people, the addresses of the members in it and
  * how long the request has run. The store was read when the request
  * began, so its copy can say "no list" while an erasure that runs alongside gives the store one first
  * (lib/person-erasure.ts asks ensureListId) and then writes the person's print in it: a copy with no list asks the

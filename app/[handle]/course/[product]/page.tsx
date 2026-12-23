@@ -70,6 +70,8 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
 
 /** The course's front door: its outline, and for a student, where they are. */
 export default async function CoursePage({ params, searchParams }: Params) {
+  // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  const startedAt = Date.now();
   const { handle: raw, product: productId } = await params;
   const decoded = decodeURIComponent(raw);
   if (!decoded.startsWith("@")) notFound();
@@ -126,7 +128,7 @@ export default async function CoursePage({ params, searchParams }: Params) {
     // A student's day in a course is a visit to the store (lib/day-visit.ts).
     await countDay(store);
     // The first time a student opens it, what opening it starts (lib/course-finish.ts).
-    after(() => noteIfOpened(store, product.id, course.id, email));
+    after(() => noteIfOpened(store, product.id, course.id, email, startedAt));
   }
   // Lessons a quiz that has to be passed still holds shut, for this student: passes that do not read hold them, as a gate.
   const held = studying ? heldBack(course, passed ?? new Set()) : new Map<string, string>();

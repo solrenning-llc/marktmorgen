@@ -15,7 +15,7 @@ import { type DataStore, giveData, needData } from "@/lib/store-data";
 import { DATA_STEP_BYTES, ENTRY_BYTES, dataBytes } from "@/lib/store-data-rules";
 import { UnknownReply, exactReplies, plainList, replyCount } from "@/lib/redis-exact";
 import { newItemId } from "@/lib/course";
-import { DELETION_RUN_SECONDS, type MembersFence, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { type MembersFence, fencedBy } from "@/lib/suppression";
 import { cleanLine, cleanText } from "@/lib/community-text";
 import {
   COMMENT_ID_PATTERN,
@@ -327,13 +327,6 @@ if at then
   if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[4]) then return -1 end
 end
 return redis.call("HSETNX", KEYS[1], ARGV[1], ARGV[2])`;
-
-/** The one student a comment is written against (lib/erasure-fence.ts): their print, and for how long a deletion of theirs still counts. */
-const fencedBy = (fence: MembersFence) => ({
-  key: suppressedKey(fence.listId),
-  print: suppressionPrint(fence.listId, fence.emails[0]),
-  seconds: DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds)),
-});
 
 /**
  * Claims a student's first name, once, even when two of their first posts

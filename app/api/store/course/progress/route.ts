@@ -15,6 +15,8 @@ import { restingAway, takeBuyerAction } from "@/lib/buyer-actions";
 
 /** "Mark as done", and on to the next lesson. A plain form, no script needed. */
 export async function POST(request: NextRequest) {
+  // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  const startedAt = Date.now();
   const origin = originFrom(request);
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });
 
@@ -69,7 +71,7 @@ export async function POST(request: NextRequest) {
       throw error;
     }
     // The last lesson done starts what finishing the course starts (lib/course-finish.ts).
-    if (done) await noteIfFinished(store, product.id, product.course.id, access.learner.email);
+    if (done) await noteIfFinished(store, product.id, product.course.id, access.learner.email, startedAt);
   }
   const target = done && ITEM_ID_PATTERN.test(next) ? next : lessonId;
   return new Response(null, { status: 303, headers: { Location: `${base}/${target}`, "Cache-Control": "no-store" } });

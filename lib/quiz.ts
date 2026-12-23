@@ -35,6 +35,7 @@ import { type DataChange, type DataStore, giveData, needData, noteData } from "@
 import { SET_AND_VALUES_TAKE } from "@/lib/redis-take";
 import { UnknownReply, exactReplies, plainList } from "@/lib/redis-exact";
 import { dataBytes } from "@/lib/store-data-rules";
+import { type MembersFence, fencedBy } from "@/lib/suppression";
 import { type Course, ITEM_ID_PATTERN, lessonsInOrder, newItemId } from "@/lib/course";
 
 export const MAX_QUESTIONS = 20;
@@ -527,11 +528,19 @@ async function attemptRead(courseId: string, lessonId: string, who: string): Pro
  * One try checked, counted, charged to the store and written, all at once.
  *
  * KEYS: the student's tries, their last try, their passes, and, for a quiz
- * under the monthly allowance, the store's submissions this window.
+ * under the monthly allowance, the store's submissions this window; then,
+ * with ARGV[9], the store's prints of deleted people.
  * ARGV: the tries and the last try as the caller read them ("" for none:
  * neither is ever kept empty), the quiz's tries (0 for no ceiling), the try to
- * write, the lesson, "1" when it passed, the store's allowance and how long
- * its count is kept.
+ * write, the lesson, "1" when it passed, the store's allowance, how long its
+ * count is kept, and the student's print with how many seconds a deletion of
+ * theirs still counts.
+ *
+ * A student deleted from the store that recently answers "erased" (#4446: the
+ * deletion's first step is their print, on Redis's clock, and it takes their
+ * tries after it), and a print that is not whole seconds "unavailable";
+ * nothing is taken or written. Billed 1 more (HGET), and 1 more (TIME) for a
+ * student who has a print; lib/redis-memory.ts runs it the same way.
  *
  * Anything changed since the caller read it answers "stale" and nothing is
  * taken, so the caller's checks (passed, out of tries, the creator's wait,
@@ -539,7 +548,16 @@ async function attemptRead(courseId: string, lessonId: string, who: string): Pro
  * nothing from the store's allowance, which never moves past its figure.
  * Answers {outcome, tries}.
  */
-export const QUIZ_TRY = `-- marktmorgen:quiz-try:v1
+export const QUIZ_TRY = `-- marktmorgen:quiz-try:v2
+local kept = #KEYS
+if ARGV[9] then
+  local at = redis.call("HGET", KEYS[kept], ARGV[9])
+  if at then
+    if not string.match(at, "^%d+$") then return {"unavailable", 0} end
+    if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[10]) then return {"erased", 0} end
+  end
+  kept = kept - 1
+end
 local tries = redis.call("GET", KEYS[1])
 local last = redis.call("GET", KEYS[2])
 if (tries or "") ~= ARGV[1] or (last or "") ~= ARGV[2] then return {"stale", 0} end
@@ -547,7 +565,7 @@ local used = 0
 if ARGV[1] ~= "" then used = tonumber(ARGV[1]) end
 local most = tonumber(ARGV[3])
 if most > 0 and used >= most then return {"no_tries", used} end
-if #KEYS == 4 then
+if kept == 4 then
   local spent = redis.call("GET", KEYS[4])
   local count = 0
   if spent then count = tonumber(spent) end
@@ -564,7 +582,7 @@ return {"ok", now}`;
 /** Rounds of reading again when another try was written between the read and the write. */
 const TRY_ROUNDS = 3;
 
-type TryOutcome = "ok" | "stale" | "no_tries" | "usage_limit" | "unavailable";
+type TryOutcome = "ok" | "stale" | "no_tries" | "usage_limit" | "unavailable" | "erased";
 
 /** QUIZ_TRY's answer in its exact shape, or null when it cannot be known what happened. */
 function tryReply(reply: unknown): { outcome: TryOutcome; tries: number } | null {
@@ -574,13 +592,13 @@ function tryReply(reply: unknown): { outcome: TryOutcome; tries: number } | null
   const [outcome, tries] = pair;
   if (!Number.isSafeInteger(tries) || (tries as number) < 0) return null;
   if (outcome === "ok") return (tries as number) >= 1 ? { outcome, tries: tries as number } : null;
-  if (outcome === "stale" || outcome === "no_tries" || outcome === "usage_limit" || outcome === "unavailable") return { outcome, tries: tries as number };
+  if (outcome === "stale" || outcome === "no_tries" || outcome === "usage_limit" || outcome === "unavailable" || outcome === "erased") return { outcome, tries: tries as number };
   return null;
 }
 
 export type SubmitResult =
   | { ok: true; grade: Grade; attempt: Attempt }
-  | { ok: false; reason: "no_tries" | "passed" | "usage_limit" | "unavailable" | "wait" | "stale" };
+  | { ok: false; reason: "no_tries" | "passed" | "usage_limit" | "unavailable" | "wait" | "stale" | "erased" };
 
 /**
  * Marks a try and keeps it.
@@ -604,6 +622,9 @@ export type SubmitResult =
  * What the try leaves takes room in the store's data room before it is
  * written, and a try that is refused after that gives back exactly what it
  * took; one whose outcome cannot be known keeps it.
+ *
+ * A student deleted from the store while they were sending it (`fence`) has
+ * nothing counted or kept ("erased").
  */
 export async function submitQuiz(
   courseId: string,
@@ -618,6 +639,8 @@ export async function submitQuiz(
   room: DataStore,
   /** The question ids the page showed; needed when the quiz draws from a bank. */
   shown: string[] | null = null,
+  /** What the try is written against (lib/erasure-fence.ts). */
+  fence: MembersFence | null = null,
 ): Promise<SubmitResult> {
   if (!isRedisConfigured()) return { ok: false, reason: "unavailable" };
   for (let round = 1; ; round += 1) {
@@ -651,12 +674,14 @@ export async function submitQuiz(
     const grown = dataBytes([json], 1) - kept(read.raw) + (before.used ? 0 : dataBytes(["9999"], 1)) + (grade.passed ? dataBytes([lessonId], 1) : 0);
     const taken: DataChange[] = grown > 0 ? [{ slot: TRIES_SLOT(courseId), bytes: grown }] : [];
     if (taken.length) await needData(room, taken);
+    const gate = fence && fencedBy(fence);
     let reply: { outcome: TryOutcome; tries: number } | null = null;
     try {
       reply = tryReply(await redisPipeline([[
-        "EVAL", QUIZ_TRY, usage ? 4 : 3,
-        triesKey(courseId, lessonId, who), resultKey(courseId, lessonId, who), passedKey(courseId, who), ...(usage ? [usage] : []),
+        "EVAL", QUIZ_TRY, (usage ? 4 : 3) + (gate ? 1 : 0),
+        triesKey(courseId, lessonId, who), resultKey(courseId, lessonId, who), passedKey(courseId, who), ...(usage ? [usage] : []), ...(gate ? [gate.key] : []),
         read.used ?? "", read.raw ?? "", quiz.attempts, json, lessonId, grade.passed ? "1" : "0", QUIZ_MONTHLY_SUBMISSIONS, QUIZ_USAGE_RETENTION_SECONDS,
+        ...(gate ? [gate.print, gate.seconds] : []),
       ]]));
     } catch {
       reply = null;

@@ -2827,9 +2827,9 @@ export const COST_LINES: CostLine[] = [
   {
     id: "quizzes",
     feature: "Course quiz submissions",
-    monthlyUsd: ALL_TIERS_SAME(QUIZ_MONTHLY_SUBMISSIONS * request("light", 8)),
+    monthlyUsd: ALL_TIERS_SAME(QUIZ_MONTHLY_SUBMISSIONS * request("light", 10)),
     sources: [{ file: "lib/quiz-usage-rules.ts", names: ["QUIZ_MONTHLY_SUBMISSIONS"] }],
-    basis: "Every submission of the month, a request and its writes.",
+    basis: "Every submission of the month, a request and its one script at its most: what it reads and writes, the student's mark of deletion (HGET) and, for whoever has one, Redis's clock (QUIZ_TRY).",
   },
   {
     id: "collections",
@@ -3236,7 +3236,7 @@ export const COST_LINES: CostLine[] = [
       + (STORE_ALLOWANCES[tier].studio / STUDIO_PAGE_UNITS) * readShapeCost(KEPT_READINGS_SHAPE)
       + READING_KINDS.length * READING_COPY_MAX_BYTES * DB_BYTE_MONTH * (READING_KEEP_SECONDS / (30 * 86_400))
       // A store from before lists: its one try a UTC day to be given one (lib/store-readings.ts, listForNaming), shared
-      // by its sales readings, its calendar feed, its members' messages, its forms' answers and its lessons' comments (one mark), at its worst every day (review of
+      // by its sales readings, its calendar feed, its members' messages, its forms' answers and its students' comments, tries and course marks (one mark), at its worst every day (review of
       // 2c1af02e0; lib/erasure-fence.ts, Codex L on #5495).
       + DAY_WINDOWS * readShapeCost(LIST_MADE_SHAPE),
     sources: [
@@ -3245,7 +3245,7 @@ export const COST_LINES: CostLine[] = [
       // 426 [BX2]: the twelve months of earnings are one of the day's heavy readings, within SALES_READ_SHAPE, kept as the fourth kind (tests/bx2-u2-year-read.test.ts).
       { file: "lib/earnings-read.ts", names: ["readEarningsYear", 'keptReading(store, "earnings"', "EARNINGS_STRIPE_PAGES", "EARNINGS_PAYPAL_SALES", "EARNINGS_PAYPAL_REFUNDS"] },
       { file: "app/api/store/calendar/[token]/route.ts", names: ["listForNaming(store)"] },
-      // A member's message, a form's answers and a student's comment are written only against the store's list (CHAT_SAY_UNLESS_ERASED, DM_SEND_UNLESS_ERASED, KEEP_FORM_RESPONSE, ADD_LESSON_COMMENT): a copy with none asks the same
+      // A member's message, a form's answers and a student's comment, quiz try and course marks are written only against the store's list (CHAT_SAY_UNLESS_ERASED, DM_SEND_UNLESS_ERASED, KEEP_FORM_RESPONSE, ADD_LESSON_COMMENT, QUIZ_TRY, CLAIM_COURSE_MOMENT): a copy with none asks the same
       // day's try (its SET NX is inside the message's buyer action, line buyer-actions), never a try of its own.
       { file: "lib/erasure-fence.ts", names: ["listForNaming(store, now)"] },
       { file: "lib/read-ceilings.ts", names: ["LIST_MADE_SHAPE", "STORE_LOCK_TRIES"] },

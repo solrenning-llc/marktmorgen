@@ -116,7 +116,7 @@ async function student(w: World, email: string): Promise<string> {
 
 /** Sends one try from `address`, answering right or wrong. */
 async function attempt(w: World, cookie: string, lesson: string, right: boolean, address = "203.0.113.20"): Promise<Response> {
-  const form = new URLSearchParams({ handle: w.store.handle, product: w.product, lesson, [w.quiz.questions[0].id]: right ? "0" : "1" });
+  const form = new URLSearchParams({ handle: w.store.handle, product: w.product, lesson, [`q_${w.quiz.questions[0].id}`]: right ? "0" : "1" });
   const request = new Request(`https://${HOST}/api/store/course/quiz`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", host: HOST, origin: `https://${HOST}`, cookie, "x-forwarded-for": address },

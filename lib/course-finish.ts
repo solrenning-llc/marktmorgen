@@ -25,6 +25,8 @@ import { enroll } from "@/lib/flows";
 import { exactReplies, UnknownReply } from "@/lib/redis-exact";
 import type { Store } from "@/lib/store";
 import { FINISH_KEEP_SECONDS } from "@/lib/course-finish-rules";
+import { membersFence } from "@/lib/erasure-fence";
+import { type MembersFence, fencedBy } from "@/lib/suppression";
 
 export { FINISH_KEEP_SECONDS };
 
@@ -49,11 +51,27 @@ const KEPT_SECONDS = FINISH_KEEP_SECONDS;
 const CLAIM_SECONDS = 3_600;
 
 /**
+ * Takes a moment's mark (SET NX: "OK", or nil when it was there), only while the student was not deleted from the store
+ * in the last ARGV[3] seconds, in one step with the write (#4418): the page writes it after it answered, and a deletion
+ * that ran meanwhile had already taken it. KEYS[1] the mark, KEYS[2] the store's prints; ARGV[1] its seconds, ARGV[2]
+ * the student's print. Answers -1 for a deletion that recent and -2 for a print that is not whole seconds: nothing
+ * written. Billed 1 + 2, and 1 more (TIME) for a student who has a print; lib/redis-memory.ts runs it the same way.
+ */
+export const CLAIM_COURSE_MOMENT = `-- marktmorgen:course-moment-claim:v1
+local at = redis.call("HGET", KEYS[2], ARGV[2])
+if at then
+  if not string.match(at, "^%d+$") then return -2 end
+  if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[3]) then return -1 end
+end
+return redis.call("SET", KEYS[1], "1", "NX", "EX", ARGV[1])`;
+
+/**
  * Takes a moment's mark for this invocation, starts its sequences and keeps the mark for good only when they started.
  * When starting failed, the mark goes; if that DEL is not confirmed, the short claim lets the mark lapse within the hour.
  */
-async function claimAndStart(key: string, start: () => Promise<boolean>): Promise<boolean> {
-  const claim = await redisPipeline([["SET", key, "1", "NX", "EX", CLAIM_SECONDS]]);
+async function claimAndStart(key: string, fence: MembersFence, start: () => Promise<boolean>): Promise<boolean> {
+  const gate = fencedBy(fence);
+  const claim = await redisPipeline([["EVAL", CLAIM_COURSE_MOMENT, 2, key, gate.key, CLAIM_SECONDS, gate.print, gate.seconds]]);
   if (!confirmedClaim(claim)) return false;
   // Starting the sequences failed on its way (enroll logged it): the mark goes, so the moment can start them when it
   // comes again; a start is claimed per person and sequence, never twice (lib/flows.ts startFlows).
@@ -77,12 +95,15 @@ function confirmedClaim(reply: unknown): boolean {
 /**
  * After a student opens a course: the first time, starts what opening it
  * starts (lib/flows.ts, trigger "started"). Never throws: opening a lesson
- * must never fail on what comes after it.
+ * must never fail on what comes after it. `startedAt` is when the request
+ * that let the student in began: once they are deleted since, no mark is kept
+ * and nothing starts.
  */
-export async function noteIfOpened(store: Store, productId: string, courseId: string, email: string): Promise<boolean> {
+export async function noteIfOpened(store: Store, productId: string, courseId: string, email: string, startedAt = Date.now()): Promise<boolean> {
   try {
     if (!email || !isRedisConfigured()) return false;
-    return await claimAndStart(openedKey(courseId, email), () => enroll(store, email, { joined: false, started: productId }));
+    const fence = await membersFence(store, [email], startedAt);
+    return fence !== null && await claimAndStart(openedKey(courseId, email), fence, () => enroll(store, email, { joined: false, started: productId }));
   } catch (error) {
     console.error("noting an opened course failed", error);
     return false;
@@ -93,8 +114,9 @@ export async function noteIfOpened(store: Store, productId: string, courseId: st
  * After a lesson is marked done: whether that finished the course for this
  * student, the first time, and if so starts what finishing starts. Never
  * throws: a lesson marked done must never fail on what comes after it.
+ * `startedAt` as for noteIfOpened.
  */
-export async function noteIfFinished(store: Store, productId: string, courseId: string, email: string): Promise<boolean> {
+export async function noteIfFinished(store: Store, productId: string, courseId: string, email: string, startedAt = Date.now()): Promise<boolean> {
   try {
     if (!email || !isRedisConfigured()) return false;
     const course = await readCourse(courseId);
@@ -102,7 +124,8 @@ export async function noteIfFinished(store: Store, productId: string, courseId: 
     if (!lessons.length) return false;
     const done = await doneLessons(courseId, email);
     if (!lessons.every((id) => done.has(id))) return false;
-    return await claimAndStart(finishedKey(courseId, email), () => enroll(store, email, { joined: false, finished: productId }));
+    const fence = await membersFence(store, [email], startedAt);
+    return fence !== null && await claimAndStart(finishedKey(courseId, email), fence, () => enroll(store, email, { joined: false, finished: productId }));
   } catch (error) {
     console.error("noting a finished course failed", error);
     return false;

@@ -3500,11 +3500,24 @@ export class MemoryRedis {
           if (wasUnsub === "1") down(unsub);
           return 1;
         }
+        // lib/course-finish.ts, CLAIM_COURSE_MOMENT: a mark that somebody opened or finished a course, only while they were not just deleted.
+        if (key.startsWith("-- marktmorgen:course-moment-claim:v1\n") && args[0] === "2" && args.length === 6) {
+          const [, mark, prints, seconds, print, ran] = args;
+          const erased = this.erasedWithin(prints, print, ran);
+          if (erased) return erased === "unread" ? -2 : -1;
+          this.scriptCalls += 1;
+          return this.run(["SET", mark, "1", "NX", "EX", seconds]);
+        }
         // lib/quiz.ts QUIZ_TRY: one try checked against the state the caller read, counted, charged to the store and written at once.
-        if (key.startsWith("-- marktmorgen:quiz-try:v1\n") && (args[0] === "3" || args[0] === "4") && args.length === 1 + Number(args[0]) + 8) {
-          const n = Number(args[0]);
+        if (key.startsWith("-- marktmorgen:quiz-try:v2\n") && ["3 8", "4 8", "4 10", "5 10"].includes(`${args[0]} ${args.length - 1 - Number(args[0])}`)) {
+          const keys = Number(args[0]);
+          const [seenTries, seenLast, rawMost, json, lessonId, passed, rawAllowance, keepSeconds, print, seconds] = args.slice(1 + keys);
+          const n = print === undefined ? keys : keys - 1;
           const [tries, last, passes, usage] = args.slice(1, 1 + n);
-          const [seenTries, seenLast, rawMost, json, lessonId, passed, rawAllowance, keepSeconds] = args.slice(1 + n);
+          if (print !== undefined) {
+            const erased = this.erasedWithin(args[keys], print, seconds);
+            if (erased) return [erased === "unread" ? "unavailable" : "erased", 0];
+          }
           const triesNow = this.run(["GET", tries]);
           const lastNow = this.run(["GET", last]);
           if ((triesNow ?? "") !== seenTries || (lastNow ?? "") !== seenLast) return ["stale", 0];

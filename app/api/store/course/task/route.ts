@@ -48,6 +48,8 @@ const no = (error: string, status = 400) => Response.json({ ok: false, error }, 
  * Work the creator approved is closed: there is nothing left to hand in.
  */
 export async function POST(request: NextRequest) {
+  // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  const startedAt = Date.now();
   if (fromAnotherSite(request)) return no("forbidden", 403);
   let body: Record<string, unknown>;
   try {
@@ -152,7 +154,7 @@ export async function POST(request: NextRequest) {
         throw error;
       });
       // Work that needs no reading is done at once, and may finish the course (lib/course-finish.ts).
-      if (done.state === "approved") await noteIfFinished(store, product.id, course.id, email);
+      if (done.state === "approved") await noteIfFinished(store, product.id, course.id, email, startedAt);
       // The new file is the work's now: its hold for the sweep is let go (lib/assignment.ts, takeTaskUpload).
       if (taken && file) await releaseTaskHold(file.path);
       // The file it replaced is no longer anybody's work. Its bytes come back only when this hand-in took it out of the

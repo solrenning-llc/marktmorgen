@@ -120,6 +120,8 @@ export async function GET(request: NextRequest) {
  * creator's own store, so nothing here can reach anyone else's course.
  */
 export async function POST(request: NextRequest) {
+  // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  const startedAt = Date.now();
   // What takes a lesson, a module, a file, a quiz or handed-in work away for good is
   // named apart, for a session let in without its second step (lib/two-step.ts).
   const guarded = await guardStoreWrite(request, "products", MAX_BODY_LENGTH * 4 + 4_000, (sent) => {
@@ -214,7 +216,7 @@ export async function POST(request: NextRequest) {
       const result = await review({ courseId, lessonId: found.lesson.id, who, email: to ?? "", verdict, feedback, data: store });
       if (!result.ok) return Response.json({ ok: false, error: result.reason === "unknown" ? "gone" : "reviewed" }, { status: 409 });
       // Approved work may be the last lesson of the course (lib/course-finish.ts).
-      if (verdict === "approved" && to) await noteIfFinished(store, product.id, courseId, to);
+      if (verdict === "approved" && to) await noteIfFinished(store, product.id, courseId, to, startedAt);
       const told = to
         ? await tellStudentOfReview({
             store,

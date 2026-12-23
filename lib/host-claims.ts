@@ -90,6 +90,26 @@ for i = 1, #KEYS do
 end
 return {1, 0}`;
 
+/**
+ * Keeps a paid claim for good, in one step. KEYS: the host's claims hash. ARGV: claim id, its value, and how long the
+ * list has to last from now, in ms. The list is given that long if it would end sooner, or has no end; it is never cut
+ * short. One step, so neither another booking of the same host kept at the same moment (#5974) nor the end of the list
+ * can come between the claim and its lifetime. Always 1.
+ */
+export const CONFIRM_HOST_CLAIM = `-- marktmorgen:host-confirm:v1
+redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
+if redis.call("PTTL", KEYS[1]) < tonumber(ARGV[3]) then redis.call("PEXPIRE", KEYS[1], ARGV[3]) end
+return 1`;
+
+/**
+ * The most commands that these send for one host, each script and every command inside it counted: to take a time, to
+ * keep a paid one, and to keep it when answers are lost (confirmClaim: the script twice, and two reads). Told in the
+ * cost registry (own-call-host-claims) and held by tests/host-claims-replies.test.ts.
+ */
+export const CLAIM_HOST_COMMANDS = 7;
+export const CONFIRM_HOST_COMMANDS = 4;
+export const CONFIRM_HOST_COMMANDS_MOST = 2 * CONFIRM_HOST_COMMANDS + 2;
+
 /** How long a held claim outlasts the checkout it was made for: the checkout's own half hour is counted by the caller. */
 export const CLAIM_MARGIN_MS = 10 * 60_000;
 
@@ -191,85 +211,47 @@ async function exactly(commands: (string | number)[][]): Promise<unknown[] | nul
   }
 }
 
-/** A PTTL reply: a whole number from -2 (no key) and -1 (no lifetime) up, or null. */
-const ttlOf = (reply: unknown): number | null => (typeof reply === "number" && Number.isSafeInteger(reply) && reply >= -2 ? reply : null);
-
 /**
- * Makes a list last at least `keep`, and never shorter than it does: NX gives a lifetime to a list that has none, and
- * GT moves one only to a later moment, both decided by Redis as it writes. A lifetime read here first and written
- * after would let the nearer of two confirmations at once cut the list down under the later one's (#5974). Neither
- * answer says that the list is there: both are 0 on one that lasts longer, and on none.
+ * Whether a paid claim is there on a list that lasts at least `keep`, less a minute for the time it took to ask. The
+ * lifetime is read first: a list that lasts cannot end before the claim is then found on it. The other way round, the
+ * list could end in between, and the lifetime read be of one that another store began.
  */
-const lengthen = (key: string, keep: number): (string | number)[][] => [["PEXPIRE", key, keep, "NX"], ["PEXPIRE", key, keep, "GT"]];
-
-/** Whether the field holds exactly this paid value, read with an exact HGET (unknown is not). */
-async function holds(key: string, claim: string, value: string): Promise<boolean> {
-  const replies = await exactly([["HGET", key, claim]]);
-  return replies !== null && replies[0] === value;
+async function isKept(key: string, claim: string, value: string, keep: number): Promise<boolean> {
+  const replies = await exactly([["PTTL", key], ["HGET", key, claim]]);
+  if (!replies) return false;
+  const [ttl, held] = replies;
+  return typeof ttl === "number" && Number.isSafeInteger(ttl) && ttl >= keep - 60_000 && held === value;
 }
-
-/** Whether a PTTL reply says that the list lives at least `keep`, less a minute for the time the reads took. */
-const longEnough = (reply: unknown, keep: number): boolean => (ttlOf(reply) ?? -2) >= keep - 60_000;
-
-/** Whether the list lives at least `keep`, read with an exact PTTL. */
-async function lasts(key: string, keep: number): Promise<boolean> {
-  return longEnough((await exactly([["PTTL", key]]))?.[0], keep);
-}
-
-/** What a command that sets one thing answers: 1 when it did, or 0. */
-const oneOrNone = (reply: unknown): boolean => reply === 0 || reply === 1;
 
 /**
  * A paid booking: its claim stays for good (until its time is past). Written
  * whatever is there, because the buyer has paid for this time: a claim that
  * ran out before they came back is written again rather than lost.
  *
- * The commands of a pipeline are not one step, so a list about to end is
- * made to last before the claim is written on it, never after: it could end
- * in between, with the paid claim. The PTTL read last shows that the list is
- * there and lasts; one that the claim began has no lifetime yet, and gets it.
- *
- * A reply not exactly what was asked for is never taken for done or for not
- * done: the field is read back with HGET, and if it does not hold the paid
- * value, the same write is sent once more and read back again; the lifetime
- * is read back with PTTL the same way. Every host of a group booking is tried,
- * each on its own, before anything throws: a host that fails never leaves the
- * others as holds that lapse. Only what is still not confirmed throws, once,
- * after the last host, and lib/calls.ts logs it. Sent again, it is the same
- * write under the same claim id, so a host already confirmed stays as it is.
+ * Only the script's exact 1 says that it is done. Any other answer is unknown:
+ * the same step is sent once more, which changes nothing if the first one
+ * landed, and if that is not answered either, the claim and its lifetime are
+ * read back. Every host of a group booking is tried, each on its own, before
+ * anything throws: a host that fails never leaves the others as holds that
+ * lapse. Only what is still not confirmed throws, once, after the last host,
+ * and lib/calls.ts logs it. Sent again, it is the same write under the same
+ * claim id, so a host already confirmed stays as it is.
  */
 export async function confirmClaim(ids: string[], claim: string, start: number, end: number, ref: string): Promise<void> {
   if (!ids.length || !isClaimId(claim) || !isRedisConfigured()) return;
   const keep = Math.max(3600_000, end - Date.now() + 172_800_000);
   const value = `${start}|${end}|0|${ref}`;
-  const commands = ids.flatMap((id) => [["PEXPIRE", claimsKey(id), keep, "GT"], ["HSET", claimsKey(id), claim, value], ["PTTL", claimsKey(id)]]);
-  const replies = await exactly(commands);
-  // What is still not confirmed, host by host; thrown only once every host has been tried.
-  const failed: string[] = [];
+  const step = (id: string) => ["EVAL", CONFIRM_HOST_CLAIM, 1, claimsKey(id), claim, value, keep];
+  const replies = await exactly(ids.map(step));
+  // Whether every host tried is confirmed; it throws only once every host has been tried.
+  let confirmed = true;
   for (const [i, id] of ids.entries()) {
-    const key = claimsKey(id);
-    const own = replies?.slice(i * 3, i * 3 + 3) ?? [];
-    const written = oneOrNone(own[0]) && oneOrNone(own[1]);
-    if (!written) {
-      console.error("a paid booking's host claim was not answered as asked; reading it back");
-      if (!(await holds(key, claim, value))) {
-        await exactly([["HSET", key, claim, value]]);
-        if (!(await holds(key, claim, value))) {
-          failed.push("a paid booking's host claim");
-          continue;
-        }
-      }
-    }
-    if (written && longEnough(own[2], keep)) continue;
-    if (!written || ttlOf(own[2]) === null) {
-      console.error("a paid booking's host claim's lifetime was not answered as set; reading it back");
-      if (await lasts(key, keep)) continue;
-    }
-    const set = await exactly(lengthen(key, keep));
-    if (set?.every(oneOrNone) && set.includes(1)) continue;
-    if (!(await lasts(key, keep))) failed.push("a paid booking's host claims' lifetime");
+    if (replies?.[i] === 1) continue;
+    console.error("a paid booking's host claim was not answered as asked; sending it once more");
+    if ((await exactly([step(id)]))?.[0] === 1) continue;
+    if (!(await isKept(claimsKey(id), claim, value, keep))) confirmed = false;
   }
-  if (failed.length) throw new UnknownReplyError(failed[0]);
+  if (!confirmed) throw new UnknownReplyError("a paid booking's host claim");
 }
 
 /** Lets a claim go on every host it was taken for: a hold given back, or a booking refunded in full. */

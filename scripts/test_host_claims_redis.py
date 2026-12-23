@@ -18,10 +18,13 @@ def main():
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
     root = Path(__file__).resolve().parents[1]
     source = (root / "lib/host-claims.ts").read_text(encoding="utf-8")
-    match = re.search(r"export const CLAIM_HOST_TIMES = `([^`]+)`;", source)
-    if not match or "${" in match.group(1):
-        raise RuntimeError("Expected one static host claim script")
-    script = match.group(1)
+    scripts = []
+    for name in ["CLAIM_HOST_TIMES", "CONFIRM_HOST_CLAIM"]:
+        match = re.search(r"export const " + name + r" = `([^`]+)`;", source)
+        if not match or "${" in match.group(1):
+            raise RuntimeError("Expected one static script " + name)
+        scripts.append(match.group(1))
+    script, confirming = scripts
     prefix = "marktmorgen:integration:host-claims:" + uuid.uuid4().hex + ":"
     keys = [prefix + name for name in ["a", "b", "c", "d", "e", "f", "g", "h"]]
     redis = Redis()
@@ -34,6 +37,9 @@ def main():
             args += [gap, day[0], day[1], cap]
         reply = client.command("EVAL", script, len(hosts), *hosts, *args)
         return reply[0]
+
+    def confirm(client, host, claim_id, value, keep):
+        return client.command("EVAL", confirming, 1, host, claim_id, value, keep)
 
     def race(work, count=64):
         def one(index):
@@ -100,6 +106,46 @@ def main():
         assert redis.command("HLEN", keys[1]) == held
         assert claim(redis, [keys[2]], start + HOUR, start, "k" + "9" * 24) == -3
         print("PASS: malformed claims, wrong-type storage and an inverted time refuse without writes")
+
+        # A paid claim kept for good (lib/host-claims.ts confirmClaim): many bookings of one host confirmed at once.
+        for before in [None, 60_000, -1, 60 * DAY]:
+            redis.command("DEL", keys[0])
+            if before is not None:
+                redis.command("HSET", keys[0], "old", f"{start}|{start + HOUR}|0|calls1:prod1")
+                if before > 0:
+                    redis.command("PEXPIRE", keys[0], before)
+            results = race(lambda client, i: confirm(client, keys[0], "k%024x" % i, f"{start}|{start + HOUR}|0|calls1:prod{i}", (1 + i * 7 % 32) * DAY), 32)
+            assert results == [1] * 32, results
+            assert redis.command("HLEN", keys[0]) == (32 if before is None else 33)
+            longest = max(32 * DAY, before or 0)
+            assert longest - 60_000 < redis.command("PTTL", keys[0]) <= longest, before
+        print("PASS: 32 paid claims kept at once last as long as the one that needs it longest, and never cut a longer list short")
+
+        assert confirm(redis, keys[0], "k" + "b" * 24, "first", DAY) == 1
+        assert confirm(redis, keys[0], "k" + "b" * 24, "paid", DAY) == 1
+        assert redis.command("HGET", keys[0], "k" + "b" * 24) == "paid"
+        assert redis.command("HLEN", keys[0]) == 34
+        print("PASS: kept again, a paid claim is written over, once")
+
+        for i in range(200):
+            redis.command("HSET", keys[4], "old", "x")
+            redis.command("PEXPIRE", keys[4], 1)
+            assert confirm(redis, keys[4], "k" + "c" * 24, "paid", DAY) == 1
+            assert redis.command("HGET", keys[4], "k" + "c" * 24) == "paid"
+            assert redis.command("PTTL", keys[4]) > DAY - 60_000
+            redis.command("DEL", keys[4])
+        print("PASS: a paid claim kept on a list that ends at that moment is there, for as long as it needs")
+
+        redis.command("DEL", keys[0])
+        redis.command("SET", keys[0], "wrong-type")
+        try:
+            confirm(redis, keys[0], "k" + "d" * 24, "paid", DAY)
+        except RuntimeError as error:
+            assert "WRONGTYPE" in str(error), error
+        else:
+            raise AssertionError("a wrong-type key was taken for a kept claim")
+        assert redis.command("GET", keys[0]) == "wrong-type" and redis.command("PTTL", keys[0]) == -1
+        print("PASS: over a wrong-type key a paid claim is not taken for kept, and nothing is written")
     finally:
         assert all(key.startswith(prefix) for key in keys)
         redis.command("DEL", *keys)

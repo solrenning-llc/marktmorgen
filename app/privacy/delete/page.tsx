@@ -6,7 +6,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { storeForHandleExact } from "@/lib/store";
 import { readErasureLink } from "@/lib/erasure-request";
 import { readErasureReceipt } from "@/lib/erasure-receipt";
-import { ERASE_TOKEN } from "@/lib/erasure-rules";
+import { ERASE_TOKEN, MAX_ERASE_STORES } from "@/lib/erasure-rules";
 
 export const metadata: Metadata = {
   title: "Delete your data — Marktmorgen",
@@ -104,6 +104,15 @@ export default async function DeletePage({ searchParams }: Params) {
                 Their creators keep your payments on their own Stripe accounts, as their sales records. <Link href="/privacy#delete" className="underline underline-offset-4">What is kept, and why</Link>.
               </p>
             </div>
+          ) : statusKey === "part" && confirmed ? (
+            <div className="max-w-2xl">
+              <p className="notice notice-info" role="status">
+                {`You were deleted from ${n} ${n === 1 ? "store" : "stores"}, and those stores will not email you again. Other stores still keep your data: one link covers ${MAX_ERASE_STORES} stores at most.`}
+              </p>
+              <p className="mt-6">
+                <Link href="/privacy/delete" className="btn btn-primary">Ask for a link for the other stores</Link>
+              </p>
+            </div>
           ) : linkUnavailable ? (
             <div className="max-w-2xl">
               <p className="notice notice-info mb-6" role="status">
@@ -134,6 +143,12 @@ export default async function DeletePage({ searchParams }: Params) {
                 ))}
               </ul>
 
+              {link.more ? (
+                <p className="notice notice-info mt-6">
+                  {`More stores than these know your address: one link covers ${MAX_ERASE_STORES} stores at most. After you delete your data from these, ask for another link for the rest.`}
+                </p>
+              ) : null}
+
               <h3 className="mt-8 text-lg font-semibold">Deleted</h3>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-soft">
                 {DELETED.map((line) => (
@@ -161,7 +176,7 @@ export default async function DeletePage({ searchParams }: Params) {
             </div>
           ) : (
             <div className="max-w-xl">
-              {(statusKey === "done" || statusKey === "more") && !confirmed ? (
+              {(statusKey === "done" || statusKey === "more" || statusKey === "part") && !confirmed ? (
                 <p className="notice notice-info mb-6" role="status">
                   This page cannot confirm the deletion result. Ask for a new link below to check which stores still hold your data.
                 </p>

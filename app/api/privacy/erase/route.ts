@@ -47,10 +47,11 @@ export async function POST(request: NextRequest) {
       const token = String(form.get("token") ?? "").slice(0, 80);
       const done = await confirmErasure(token);
       if (done.state === "gone") return away("status=expired");
-      const receipt = makeErasureReceipt(done.state, done.deleted.length, token);
+      const state = done.rest ? "part" : done.state;
+      const receipt = makeErasureReceipt(state, done.deleted.length, token);
       const result = receipt ? `&receipt=${encodeURIComponent(receipt)}` : "";
       if (done.state === "more") return away(`status=more&token=${encodeURIComponent(token)}${result}`);
-      return away(`status=done${result}`);
+      return away(`status=${state}${result}`);
     }
     return new Response("Bad request", { status: 400 });
   } catch (error) {

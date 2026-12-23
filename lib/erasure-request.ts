@@ -56,7 +56,8 @@ const STORE_ID = /^[0-9a-f]{32}$/;
 /** How long one press keeps deleting before it hands the rest to the next press. */
 const PRESS_MS = 40_000;
 
-type Grant = { e: string; s: string[] };
+/** `m`: more stores knew the address than one link covers (MAX_ERASE_STORES), so the person asks again for the rest. */
+type Grant = { e: string; s: string[]; m?: true };
 
 /** "full": asked from one store, it has no room in its share for a visitor's address (askedCeiling). Never asked for every store. */
 export type EraseAsk = "sent" | "email" | "limited" | "error" | "full";
@@ -150,7 +151,11 @@ export async function askErasureLink(input: { email: string; ip: string; origin:
   // Every store: which stores know the address, and the email, only after the answer, for the same reason.
   afterAnswer(async () => {
     const stores: Store[] = [];
-    for (const sid of (await storesKnownFor(email)).slice(0, MAX_ERASE_STORES)) {
+    // One link covers MAX_ERASE_STORES at the most. Past that it says so, in the email and on its page: until #5183 the
+    // rest were left out without a word, and the person was told it was done while those stores kept everything.
+    const known = await storesKnownFor(email);
+    const more = known.length > MAX_ERASE_STORES;
+    for (const sid of known.slice(0, MAX_ERASE_STORES)) {
       // Read exactly (rule 24): a store that is gone (no record) is left out, but one whose record does not read
       // stops the link (logged by afterAnswer). Left out, the person would be sent a link to part of the stores,
       // told it was done, and that store would keep everything about them (readErasureLink refuses the same).
@@ -158,8 +163,11 @@ export async function askErasureLink(input: { email: string; ip: string; origin:
       if (store === "unknown") throw new Error(`a store that knows the address could not be read (store ${sid})`);
       if (store !== "none" && store.sid) stores.push(store);
     }
-    if (!stores.length) return;
-    const answer = await emailLink(stores, email, input.origin);
+    if (!stores.length) {
+      if (more) throw new Error("none of the stores read for an address is there, and more know it");
+      return;
+    }
+    const answer = await emailLink(stores, email, input.origin, more);
     if (answer.status !== "sent") console.warn(`a deletion link asked for every store was not emailed: ${answer.status} (stores ${stores.map((s) => s.sid).join(",")})`);
   });
   return { status: "sent" };
@@ -186,9 +194,9 @@ function afterAnswer(task: () => Promise<void>): void {
  * address: "sent", "full" (none had room, with the soonest day one opens
  * again) or "error" (the sender failed).
  */
-async function emailLink(stores: Store[], email: string, origin: string): Promise<EraseAnswer> {
+async function emailLink(stores: Store[], email: string, origin: string, unlisted = false): Promise<EraseAnswer> {
   const token = randomBytes(32).toString("hex");
-  const grant: Grant = { e: email, s: stores.map((s) => s.sid) };
+  const grant: Grant = { e: email, s: stores.map((s) => s.sid), ...(unlisted ? { m: true as const } : {}) };
   const key = linkKey(token);
   const kept = await redisPipeline([["SET", key, JSON.stringify(grant), "EX", ERASE_LINK_SECONDS]]);
   // Never email a link unless Redis confirmed that its whole deletion scope exists (Codex L, MEDIUM). A reply that is
@@ -209,6 +217,7 @@ async function emailLink(stores: Store[], email: string, origin: string): Promis
     "",
     `${origin}/privacy/delete?token=${token}`,
     "",
+    ...(unlisted ? [`One link covers ${MAX_ERASE_STORES} stores at most, and more stores than that know this address. When you have deleted your data from these, ask again at ${origin}/privacy/delete for the rest.`, ""] : []),
     "Nothing is deleted until you press the button on that page. If you did not ask for this, ignore this email: nobody can delete your data without it.",
   ].join("\n");
   let full = false;
@@ -246,8 +255,8 @@ async function emailLink(stores: Store[], email: string, origin: string): Promis
   return full ? { status: "full", ...(opens ? { opens } : {}) } : { status: "error" };
 }
 
-/** The address a live link was sent to, and the stores it still deletes from; null when it has run out. */
-export async function readErasureLink(token: string): Promise<{ email: string; stores: Store[] } | null> {
+/** The address a live link was sent to, the stores it still deletes from, and whether more knew the address; null when it has run out. */
+export async function readErasureLink(token: string): Promise<{ email: string; stores: Store[]; more: boolean } | null> {
   if (!ERASE_TOKEN.test(token) || !isRedisConfigured()) return null;
   const reply = await redisPipeline([["GET", linkKey(token)]]);
   if (!exactGrantReply(reply, 1)) throw new Error("Your data could not be checked. Try again.");
@@ -262,7 +271,7 @@ export async function readErasureLink(token: string): Promise<{ email: string; s
     if (!store) throw new Error("Your data could not be checked. Try again.");
     return store;
   }));
-  return { email: grant.e, stores };
+  return { email: grant.e, stores, more: grant.m === true };
 }
 
 /** An absent response slot is not Redis's confirmed null for a missing key. */
@@ -282,7 +291,7 @@ function parseGrant(raw: unknown): Grant | null {
       if (typeof sid !== "string" || !STORE_ID.test(sid) || ids.has(sid)) return null;
       ids.add(sid);
     }
-    return { e: v.e, s: [...ids] };
+    return { e: v.e, s: [...ids], ...(v.m === true ? { m: true as const } : {}) };
   } catch {
     return null;
   }
@@ -294,6 +303,8 @@ export type EraseDone = {
   deleted: string[];
   /** The stores that could not finish now, kept on the link to press again. */
   later: string[];
+  /** With "done": other stores know the address too, past what one link covers. */
+  rest?: true;
 };
 
 /**
@@ -336,11 +347,11 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
     await tellOwner(store, grant.e).catch((error: unknown) => console.error("telling a store's owner about a deletion failed", error));
   }
   if (later.length) {
-    await redisPipeline([["SET", key, JSON.stringify({ e: grant.e, s: later } satisfies Grant), "EX", Math.max(60, ttl)]]);
+    await redisPipeline([["SET", key, JSON.stringify({ ...grant, s: later } satisfies Grant), "EX", Math.max(60, ttl)]]);
     return { state: "more", deleted, later };
   }
   await redisPipeline([["DEL", key]]);
-  return { state: "done", deleted, later };
+  return { state: "done", deleted, later, ...(grant.m ? { rest: true as const } : {}) };
 }
 
 /** The owner's note: done, not asked. One of the store's own emails (lib/store-allowance-rules.ts, "email"). */

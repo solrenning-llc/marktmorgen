@@ -72,15 +72,15 @@ const ids = (reply: unknown, what = "a library's stores") => {
 };
 
 /**
- * The ids of every store an address bought from or joined itself, at most MAX_LIBRARY_STORES: one command, whatever
- * the quarters. A reply out of shape throws UnknownReplyError: the deletion ask for every store (lib/erasure-request.ts)
+ * The ids of every store an address bought from or joined itself, all of them: one command, whatever the quarters. Cut
+ * at what a library lists until #5183, it hid a store from the person's deletion and from their copy. A reply out of shape throws UnknownReplyError: the deletion ask for every store (lib/erasure-request.ts)
  * and the person's copy (lib/person-copy.ts) then fail, never go on as if no store knew the address.
  */
 export async function storesKnownFor(email: string): Promise<string[]> {
   if (!isRedisConfigured()) return [];
   const replies = repliesFor(await redisPipeline([["SUNION", ...libraryKeys(email), ...joinedKeys(email)]]), 1);
   if (!replies) throw new UnknownReplyError("the stores that know an address");
-  return [...new Set(ids(replies[0], "the stores that know an address"))].slice(0, MAX_LIBRARY_STORES);
+  return [...new Set(ids(replies[0], "the stores that know an address"))];
 }
 
 /**

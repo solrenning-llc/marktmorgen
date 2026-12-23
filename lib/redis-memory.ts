@@ -1411,23 +1411,19 @@ export class MemoryRedis {
           return 1;
         }
         // lib/contacts.ts CONTACT_FENCED_WRITE_IF: CONTACT_WRITE_IF (the row and the mark as read) only while its fence exists,
-        // a mark lifted only when older than the fence (its second, on this clock); 2 refused by the fence, 0 changed, 1 written.
+        // a mark lifted only when older than the fence (its second, on this clock); 2 refused by the fence, 0 changed, 1 written, 3 refused by Redis.
         // KEYS[6] the companies' deletion mark, deleted with the lifted print (#4026); KEYS[7] the stores joined.
-        if (key.startsWith("-- marktmorgen:contact-fenced-write-if:v4\n") && ((args[0] === "6" && args.length === 16) || (args[0] === "7" && args.length === 19))) {
+        if (key.startsWith("-- marktmorgen:contact-fenced-write-if:v5\n") && ((args[0] === "6" && args.length === 16) || (args[0] === "7" && args.length === 19))) {
           const withIndex = args[0] === "7";
           const [list, marks, agreedCount, leftCount, fence, companyMark] = args.slice(1, 7);
           const [field, was, value, print, markWas, liftAsked, agreed, leftBy, lifetime, member, day] = args.slice(withIndex ? 8 : 7);
           const sha1 = (text: unknown) => (typeof text === "string" ? createHash("sha1").update(text).digest("hex") : "");
-          const left = this.run(["PTTL", fence]) as number;
-          this.scriptCalls += 1;
+          const left = this.inScript(["PTTL", fence]) as number;
           if (left === -2) return 2;
-          this.scriptCalls += 1;
-          if (sha1(this.run(["HGET", list, field])) !== was) return 0;
+          if (sha1(this.inScript(["HGET", list, field])) !== was) return 0;
           let held: unknown = null;
           if (print !== "") {
-            // Counted before it runs, as Upstash bills a call that fails (review of #5916, A3).
-            this.scriptCalls += 1;
-            held = this.run(["HGET", marks, print]);
+            held = this.inScript(["HGET", marks, print]);
             if (sha1(held) !== markWas) return 0;
           }
           const lift = liftAsked === "1" && typeof held === "string";
@@ -1436,14 +1432,11 @@ export class MemoryRedis {
             this.scriptCalls += 1;
             if ((Number(held) + 1) * 1000 > this.clock() - (Number(lifetime) - left)) return 2;
           }
-          this.run(["HSET", list, field, value]);
-          this.scriptCalls += 1;
-          if (lift) { this.run(["HDEL", marks, print]); this.run(["DEL", companyMark]); this.scriptCalls += 2; }
-          // Counted before it runs, as Upstash bills a call that fails (review of #5900, A2).
-          if (agreed === "1") { this.scriptCalls += 1; this.run(["INCR", agreedCount]); }
-          if (leftBy === "1") { this.scriptCalls += 1; this.run(["INCR", leftCount]); }
-          else if (leftBy === "-1") { this.scriptCalls += 1; this.run(["DECR", leftCount]); }
-          if (withIndex) { this.scriptCalls += 1; this.run(["SADD", args[7], member]); this.scriptCalls += 1; this.run(["EXPIREAT", args[7], day]); }
+          if (!this.writeRowJoined(list, field, value, withIndex ? [args[7], member, day] : null)) return 3;
+          if (lift) { this.inScript(["HDEL", marks, print]); this.inScript(["DEL", companyMark]); }
+          if (agreed === "1") this.inScript(["INCR", agreedCount]);
+          if (leftBy === "1") this.inScript(["INCR", leftCount]);
+          else if (leftBy === "-1") this.inScript(["DECR", leftCount]);
           return 1;
         }
         // lib/waitlist.ts WAIT_CONFIRM: a waitlist entry written back only while its confirmation link exists and the entry still holds what was read.
@@ -1506,26 +1499,22 @@ export class MemoryRedis {
         }
         // lib/contacts.ts CONTACT_WRITE_IF: a contact's row written only while it and the address's deleted mark hold what was read, with its counts.
         // KEYS[5] the companies' deletion mark, deleted with the lifted suppression (#4026). With the person's set of
-        // stores joined (KEYS[6], ARGV[9] the store, ARGV[10] its day), added to after the checks.
-        if (key.startsWith("-- marktmorgen:contact-write-if:v2\n") && ((args[0] === "5" && args.length === 14) || (args[0] === "6" && args.length === 17))) {
+        // stores joined (KEYS[6], ARGV[9] the store, ARGV[10] its day), added to after the checks and before the row (#5911).
+        if (key.startsWith("-- marktmorgen:contact-write-if:v3\n") && ((args[0] === "5" && args.length === 14) || (args[0] === "6" && args.length === 17))) {
           const withIndex = args[0] === "6";
           const [list, marks, agreedCount, leftCount, companyMark] = args.slice(1, 6);
           const [field, was, value, print, markWas, lift, agreed, left, member, day] = args.slice(withIndex ? 7 : 6);
           const sha1 = (text: unknown) => (typeof text === "string" ? createHash("sha1").update(text).digest("hex") : "");
-          if (sha1(this.run(["HGET", list, field])) !== was) return 0;
-          if (print !== "" && sha1(this.run(["HGET", marks, print])) !== markWas) return 0;
-          this.run(["HSET", list, field, value]);
+          if (sha1(this.inScript(["HGET", list, field])) !== was) return 0;
+          if (print !== "" && sha1(this.inScript(["HGET", marks, print])) !== markWas) return 0;
+          if (!this.writeRowJoined(list, field, value, withIndex ? [args[6], member, day] : null)) return 3;
           if (lift === "1" && print !== "") {
-            this.run(["HDEL", marks, print]);
-            this.run(["DEL", companyMark]);
+            this.inScript(["HDEL", marks, print]);
+            this.inScript(["DEL", companyMark]);
           }
-          if (agreed === "1") this.run(["INCR", agreedCount]);
-          if (left === "1") this.run(["INCR", leftCount]);
-          else if (left === "-1") this.run(["DECR", leftCount]);
-          if (withIndex) {
-            this.run(["SADD", args[6], member]);
-            this.run(["EXPIREAT", args[6], day]);
-          }
+          if (agreed === "1") this.inScript(["INCR", agreedCount]);
+          if (left === "1") this.inScript(["INCR", leftCount]);
+          else if (left === "-1") this.inScript(["DECR", leftCount]);
           return 1;
         }
         // lib/community.ts LIKE_PRESS: the like, its trace entry and the author's point in one step, only while the
@@ -5102,6 +5091,38 @@ export class MemoryRedis {
   private typeOf(key: string): string {
     if (!this.present(key)) return "none";
     return String(this.run(["TYPE", key]));
+  }
+
+  /** One call a script makes, counted before it runs, as Upstash bills one that fails. */
+  private inScript(command: string[]): unknown {
+    this.scriptCalls += 1;
+    return this.run(command);
+  }
+
+  /** inScript as redis.pcall answers it: null for a call that Redis refused. */
+  private askedInScript(command: string[]): unknown {
+    try {
+      return this.inScript(command);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * lib/contacts.ts writeRowJoined: the store put among those the address joined (`joined`: its set, the store, its
+   * day), the set given its day, then the row. False when Redis refused one, with nothing after it.
+   */
+  private writeRowJoined(list: string, field: string, value: string, joined: [string, string, string] | null): boolean {
+    if (joined) {
+      const [set, store, day] = joined;
+      const put = this.askedInScript(["SADD", set, store]);
+      if (put === null) return false;
+      if (this.askedInScript(["EXPIREAT", set, day]) === null) {
+        if (put === 1) this.askedInScript(["SREM", set, store]);
+        return false;
+      }
+    }
+    return this.askedInScript(["HSET", list, field, value]) !== null;
   }
 
   /**

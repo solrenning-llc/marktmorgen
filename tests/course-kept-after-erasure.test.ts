@@ -26,6 +26,13 @@ import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 
 const HOST = "marktmorgen.test";
+/** One change of an outline that must go through. */
+function edited(...change: Parameters<typeof editCourse>): Course {
+  const done = editCourse(...change);
+  if (!done.ok) throw new Error(`the outline was not changed: ${done.reason}`);
+  return done.course;
+}
+
 const DANA = "dana.gone@example.com";
 const HAL = "hal.stays@example.com";
 type Batch = (string | number)[][];
@@ -43,7 +50,7 @@ async function world(): Promise<World> {
   const made = await addProduct(owner, "Kiln safety", "", "49", null);
   if (!made.ok) throw new Error("no product");
   let course = emptyCourse();
-  course = editCourse(course, { op: "lesson-add", moduleId: course.modules[0].id, title: "One" }).course;
+  course = edited(course, { op: "lesson-add", moduleId: course.modules[0].id, title: "One" });
   const read = readQuiz({ passPercent: 100, attempts: 3, waitMinutes: 0, questions: [{ text: "Pick yes", choices: ["Yes", "No"], correct: [0] }] });
   if (!read.ok) throw new Error("no quiz");
   const lesson = course.modules[0].lessons[0].id;

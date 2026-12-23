@@ -26,7 +26,9 @@
 import { type Store } from "@/lib/store";
 import { StripeError } from "@/lib/stripe-account";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { claimMark, claimValue } from "@/lib/claim-mark";
+import { claimValue } from "@/lib/claim-mark";
+import { hashIfStoreLive } from "@/lib/live-fence";
+import { claimWhileStoreLive, storeLiveFence } from "@/lib/store-live-cache";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SITE_URL } from "@/lib/site-url";
 
@@ -52,15 +54,18 @@ export async function noteCheckoutTrouble(store: Store, error: unknown, now = Da
   if (!(error instanceof StripeError) || !store.statsId || !isRedisConfigured()) return "skipped";
   const day = new Date(now).toISOString().slice(0, 10);
   const message = (error.stripeMessage || "Stripe gave no reason.").replace(/\s+/g, " ").trim().slice(0, MESSAGE_LENGTH);
-  await redisPipeline([
-    ["HINCRBY", key(store.statsId), day, 1],
-    ["HSET", key(store.statsId), "last", JSON.stringify({ at: now, code: error.code.slice(0, 60), message })],
-    ["EXPIRE", key(store.statsId), KEEP_SECONDS],
-  ]);
+  // Only while the store is live, in one step (lib/live-fence.ts): one erased while Stripe was answering gets no count
+  // of its back, and nobody is written to about it (#5207).
+  const noted = await hashIfStoreLive(await storeLiveFence(store), key(store.statsId), [
+    ["HINCRBY", day, 1],
+    ["HSET", "last", JSON.stringify({ at: now, code: error.code.slice(0, 60), message })],
+  ], KEEP_SECONDS);
+  if (noted === "gone") return "skipped";
+  if (noted === "unknown") console.error("a refused checkout could not be counted");
   if (!isRefusal(error) || !isSenderConfigured()) return "counted";
-  // The day's email is ours only on an exact claim (lib/claim-mark.ts).
+  // The day's email is ours only on an exact claim, taken while the store is live (lib/store-live-cache.ts).
   const mark = claimValue(now);
-  if ((await claimMark(mailKey(store.statsId, day), 2 * 86_400, mark)) !== "ours") return "counted";
+  if ((await claimWhileStoreLive(store, mailKey(store.statsId, day), 2 * 86_400, mark)) !== "ours") return "counted";
   const sent = await sendEmail({ meter: { by: "store", store: store, kind: "email" },
     // One key per store and day: a repeat inside the provider's window is answered without sending again.
     idempotencyKey: `checkout-trouble:${store.statsId}:${day}`,

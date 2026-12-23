@@ -256,7 +256,7 @@ async function checkoutTrouble(): Promise<void> {
   part("checkout-trouble.ts: the day's email is ours only on an exact claim, and let go only while it is ours");
   const refused = new StripeError(400, "account_invalid", "Your account cannot currently make live charges.");
   const now = Date.UTC(2026, 9, 20, 12);
-  for (const [label, reply] of SHAPES) {
+  for (const [label, reply] of scriptShapes(SHAPES)) {
     const store = await storeAlertsAndSales();
     emails.length = 0;
     const outcome = await withReplyOnly("SET", "nl:cotrouble:mail:", reply, () => noteCheckoutTrouble(store, refused, now));

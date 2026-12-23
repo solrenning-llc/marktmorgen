@@ -114,3 +114,46 @@ export async function pushIfStoreLive(fence: StoreLiveFence, key: string, value:
   const answer = replies?.[0];
   return answer === 1 ? "kept" : answer === 0 ? "gone" : "unknown";
 }
+
+// The same identity rule, for fields of one hash that is renewed as a whole (a store's day counts, its typed ad spend):
+// KEYS the live key, the erasing hash and the hash; ARGV the store's field, its statsId ("" for a store with an id),
+// its ref and the seconds the hash is kept, then each write's command, field and value. 0: gone or erasing, nothing
+// written; -1: the owner's record could not be read, or a command that is not one of the three (checked before any is
+// run); else every command's reply in order, and the EXPIRE's last.
+export const HASH_IF_STORE_LIVE = `-- marktmorgen:store-hash-live:v1
+if redis.call("HGET", KEYS[2], ARGV[1]) then return 0 end
+if ARGV[2] == "" then
+  if redis.call("GET", KEYS[1]) ~= ARGV[3] then return 0 end
+else
+  local raw = redis.call("GET", KEYS[1])
+  if not raw then return 0 end
+  local ok, record = pcall(cjson.decode, raw)
+  if not ok or type(record) ~= "table" then return -1 end
+  if record["statsId"] ~= ARGV[2] then return 0 end
+end
+if #ARGV < 7 or (#ARGV - 4) % 3 ~= 0 then return -1 end
+for i = 5, #ARGV, 3 do
+  if ARGV[i] ~= "HSET" and ARGV[i] ~= "HSETNX" and ARGV[i] ~= "HINCRBY" then return -1 end
+end
+local out = {}
+for i = 5, #ARGV, 3 do out[#out + 1] = redis.call(ARGV[i], KEYS[3], ARGV[i + 1], ARGV[i + 2]) end
+out[#out + 1] = redis.call("EXPIRE", KEYS[3], ARGV[4])
+return out`;
+
+/** One field's write in hashIfStoreLive: the command, the field and its value (or what HINCRBY adds). */
+export type HashWrite = readonly ["HSET" | "HSETNX" | "HINCRBY", string, string | number];
+
+/**
+ * Writes `writes` to the hash under `key` and renews it for `seconds`, all in one step, while the fenced store is live:
+ * each command's reply in order with the EXPIRE's last; "gone" when the store's erasure has begun, its record is gone
+ * or another store holds its key, and then nothing is written; "unknown" for a store from before ids with no statsId
+ * or a reply in any other shape. A failed round trip throws: whether it was written is not known.
+ */
+export async function hashIfStoreLive(fence: StoreLiveFence, key: string, writes: readonly HashWrite[], seconds: number): Promise<number[] | "gone" | "unknown"> {
+  if (!isRedisConfigured()) return "unknown";
+  if (fence.statsId === null || !writes.length) return "unknown";
+  const answer = repliesFor(await redisPipeline([["EVAL", HASH_IF_STORE_LIVE, 3, fence.live, fence.erasing, key, fence.field, fence.statsId, fence.ref, seconds, ...writes.flat()]]), 1)?.[0];
+  if (answer === 0) return "gone";
+  const replies = repliesFor(answer, writes.length + 1);
+  return replies && replies.every((n): n is number => typeof n === "number" && Number.isSafeInteger(n)) ? replies : "unknown";
+}

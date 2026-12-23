@@ -101,6 +101,30 @@ export const TAKE_SCRIPTS: Readonly<Record<string, TakeScript>> = {
     run(["SET", key, value, "EX", seconds]);
     return 1;
   },
+  // lib/live-fence.ts HASH_IF_STORE_LIVE: fields of one renewed hash written only while the store is not erasing and its
+  // key is still its own, by the same identity rule; every command's reply in order, the EXPIRE's last.
+  "store-hash-live:v1": (run, [live, erasing, key], [field, statsId, ref, seconds, ...writes]) => {
+    if (run(["HGET", erasing, field]) !== null) return 0;
+    if (statsId === "") {
+      if (run(["GET", live]) !== ref) return 0;
+    } else {
+      const raw = run(["GET", live]);
+      if (raw === null) return 0;
+      let record: unknown;
+      try {
+        record = JSON.parse(String(raw));
+      } catch {
+        return -1;
+      }
+      if (!record || typeof record !== "object") return -1;
+      if ((record as { statsId?: unknown }).statsId !== statsId) return 0;
+    }
+    if (writes.length < 3 || writes.length % 3 !== 0) return -1;
+    const commands: (string | number)[][] = [];
+    for (let i = 0; i < writes.length; i += 3) commands.push([writes[i], key, writes[i + 1], writes[i + 2]]);
+    if (!commands.every(([name]) => name === "HSET" || name === "HSETNX" || name === "HINCRBY")) return -1;
+    return [...commands, ["EXPIRE", key, seconds]].map((command) => run(command));
+  },
   // lib/live-fence.ts PUSH_IF_STORE_LIVE: a line pushed onto a bounded, renewed list only while the store is not
   // erasing and its key is still its own, by the same identity rule (Codex L-20261120-2338).
   "store-push-live:v1": (run, [live, erasing, key], [field, value, seconds, statsId, ref, most]) => {

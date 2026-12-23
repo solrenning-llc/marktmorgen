@@ -3,11 +3,12 @@ import { noteCheckoutTrouble, readTrouble, readTroubleStrict } from "@/lib/check
 import { StripeError } from "@/lib/stripe-account";
 import { store as redis } from "./redis-stub";
 import type { Store } from "@/lib/store";
+import { liveStore } from "./fenced-store";
 import { CHECKOUT_TROUBLE_READ } from "./plan-cost-registry";
 
 const DAY = 86_400_000;
 const sid = "c".repeat(32);
-const store = { statsId: sid } as Store;
+const store = liveStore(sid) as Store;
 const pipeline = redis.pipeline.bind(redis);
 let checks = 0;
 async function check(name: string, run: () => Promise<void>) {

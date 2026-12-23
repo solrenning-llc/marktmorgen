@@ -41,6 +41,7 @@ import { POST as readRoute } from "@/app/api/store/read/route";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
+import { liveStore } from "./fenced-store";
 
 process.env.NIMBUS_DATA_KEY = "a-local-key-for-tests-only-0123456789abcdef";
 process.env.STRIPE_SECRET_KEY = "sk_test_numbers_four_stand_in";
@@ -257,7 +258,7 @@ async function main(): Promise<void> {
   ], [true, { ok: false, reason: "channel" }, { ok: false, reason: "amount" }, { ok: false, reason: "amount" }, { ok: false, reason: "days" }]);
   const line = { cents: 7000, from: "2026-10-01", to: "2026-10-07" };
   is("spread over the days it ran", [spendWithin(line, "2026-10-05", "2026-10-31"), spendWithin(line, "2026-09-01", "2026-09-30"), spendWithin(line, "2026-09-01", "2026-12-31")], [3000, 0, 7000]);
-  const added = await addSpend(notesStats, { channel: "Instagram", campaign: "October Reel", cents: 7000, from: "2026-10-01", to: "2026-10-07" }, NOW);
+  const added = await addSpend(liveStore(notesStats), { channel: "Instagram", campaign: "October Reel", cents: 7000, from: "2026-10-01", to: "2026-10-07" }, NOW);
   is("kept, the words as the numbers count them", added.ok ? added.spends.map((s) => [s.channel, s.campaign]) : null, [["instagram", "octoberreel"]]);
   const by = spendBy(await readSpends(notesStats), "2026-10-05", "2026-10-11");
   is("by channel and by post", [by.channels.get("instagram"), by.campaigns.get("octoberreel"), by.total], [3000, 3000, 3000]);

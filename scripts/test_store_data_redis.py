@@ -57,6 +57,9 @@ def receipt_ceiling(root):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_store_hash_live_redis import main as store_hash_live_main
+    store_hash_live_main()
     root = Path(__file__).resolve().parents[1]
     take_data = script(root / "lib/store-data.ts", "TAKE_DATA")
     room = "marktmorgen:integration:data:" + uuid.uuid4().hex

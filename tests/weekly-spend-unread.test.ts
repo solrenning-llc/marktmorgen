@@ -12,6 +12,7 @@ import { addSpend } from "@/lib/ad-spend";
 import { control, texts } from "./weekly-spend-unread-world";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { liveStore } from "./fenced-store";
 
 const STATS = "b".repeat(32);
 const today = new Date().toISOString().slice(0, 10);
@@ -37,7 +38,7 @@ async function main(): Promise<void> {
     texts.length = 0;
     control.numbers = "visitors-5";
     // A typed line of $12, so a Meta part unread could be mistaken for all of the spend.
-    await addSpend(STATS, { channel: "instagram", campaign: "", cents: 1200, from: today, to: today });
+    await addSpend(liveStore(STATS), { channel: "instagram", campaign: "", cents: 1200, from: today, to: today });
     metaUnread = unread;
     commands.length = 0;
   };

@@ -19,7 +19,10 @@ import { randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type AdSpend, MAX_SPEND_ENTRIES, readSpend, type SpendUnread } from "@/lib/ad-spend-rules";
+import { type StoreLiveFence, hashIfStoreLive } from "@/lib/live-fence";
 import { metaLines } from "@/lib/meta-ads";
+import type { Store } from "@/lib/store";
+import { storeLiveFence } from "@/lib/store-live-cache";
 
 const key = (statsId: string) => `nl:stats:${statsId}:spend`;
 const ID = /^(?:[a-f0-9]{8}|[a-f0-9]{32})$/;
@@ -184,21 +187,18 @@ export async function spendsForReport(statsId: string | null, unreadAs: AdSpend[
  * When the write's own round trip failed, the write may still be on its way (Codex Z on #2924): an HDEL that finds
  * nothing (0) proves only that it has not landed yet, so that outcome is unknown too; only an HDEL that removed the
  * line (1), or a write that answered in some shape (it ran), lets the add be refused as nothing saved.
+ * Written only while the store is live, in one step (lib/live-fence.ts): one erased while the add was on its way gets
+ * no line of its back (#5197), and the add is refused as nothing saved.
  */
-async function written(statsId: string, id: string, value: string): Promise<boolean> {
+async function written(fence: StoreLiveFence, statsId: string, id: string, value: string): Promise<boolean> {
   let unresolved = false;
-  const receipt = await redisPipeline([
-    ["HSET", key(statsId), id, value],
-    ["EXPIRE", key(statsId), KEEP_SECONDS],
-  ]).then(
-    (replies) => repliesFor(replies, 2),
-    (error: unknown) => {
-      console.error("writing an ad spend line answered no receipt", error);
-      unresolved = true;
-      return null;
-    },
-  );
-  if (receipt && receipt[0] === 1 && receipt[1] === 1) return true;
+  const receipt = await hashIfStoreLive(fence, key(statsId), [["HSET", id, value]], KEEP_SECONDS).catch((error: unknown) => {
+    console.error("writing an ad spend line answered no receipt", error);
+    unresolved = true;
+    return "unknown" as const;
+  });
+  if (receipt === "gone") return false;
+  if (receipt !== "unknown" && receipt[0] === 1 && receipt[1] === 1) return true;
   const undone = await redisPipeline([["HDEL", key(statsId), id]]).then(
     (replies) => repliesFor(replies, 1),
     () => null,
@@ -216,29 +216,28 @@ async function written(statsId: string, id: string, value: string): Promise<bool
  * receipt: [1, 1] (written now) or [0, 1] (another try of this same add was kept first), EXPIRE setting the time. Any
  * other receipt, or none, is unknown and throws (UnknownReplyError), and the line is never undone: under an id the
  * tries share, an undoing could take away a try that saved. Trying the same add again is what is safe.
+ * Written only while the store is live, as `written` (#5197): false when it is erased or being erased, nothing saved.
  */
-async function keptOnce(statsId: string, op: string, value: string): Promise<void> {
-  const receipt = await redisPipeline([
-    ["HSETNX", key(statsId), op, value],
-    ["EXPIRE", key(statsId), KEEP_SECONDS],
-  ]).then(
-    (replies) => repliesFor(replies, 2),
-    (error: unknown) => {
-      console.error("writing an ad spend line answered no receipt", error);
-      return null;
-    },
-  );
-  if (!receipt || (receipt[0] !== 1 && receipt[0] !== 0) || receipt[1] !== 1) throw new UnknownReplyError("writing an ad spend line");
+async function keptOnce(fence: StoreLiveFence, statsId: string, op: string, value: string): Promise<boolean> {
+  const receipt = await hashIfStoreLive(fence, key(statsId), [["HSETNX", op, value]], KEEP_SECONDS).catch((error: unknown) => {
+    console.error("writing an ad spend line answered no receipt", error);
+    return "unknown" as const;
+  });
+  if (receipt === "gone") return false;
+  if (receipt === "unknown" || (receipt[0] !== 1 && receipt[0] !== 0) || receipt[1] !== 1) throw new UnknownReplyError("writing an ad spend line");
+  return true;
 }
 
 export async function addSpend(
-  statsId: string,
+  store: Pick<Store, "email" | "sid" | "extra" | "statsId">,
   input: { channel: unknown; campaign?: unknown; cents: unknown; from: unknown; to: unknown; op?: unknown },
   now = Date.now(),
 ): Promise<({ ok: true } & SpendRead) | { ok: false; reason: "channel" | "amount" | "days" | "unavailable" }> {
   const read = readSpend(input, now);
   if (!read.ok) return read;
-  if (!isRedisConfigured()) return { ok: false, reason: "unavailable" };
+  const { statsId } = store;
+  if (!statsId || !isRedisConfigured()) return { ok: false, reason: "unavailable" };
+  const fence = await storeLiveFence(store);
   // What is kept is read exactly before anything is written (Claude 5 on #2924): a list that cannot be read refuses
   // the add, so a refusal always means nothing was saved and the creator is never led to save the same line again.
   const before = await keptSpends(statsId);
@@ -247,13 +246,13 @@ export async function addSpend(
   if (op) {
     // An add with the studio's operation id: kept once under it, and not written again once it is kept.
     id = op;
-    if (!before.some((s) => s.id === op)) await keptOnce(statsId, op, JSON.stringify(read.spend));
+    if (!before.some((s) => s.id === op) && !(await keptOnce(fence, statsId, op, JSON.stringify(read.spend)))) return { ok: false, reason: "unavailable" };
   } else {
     // No operation id (an older page): a fresh id no kept line has, so this add's write and its undoing touch only
     // this add's own line.
     id = randomBytes(4).toString("hex");
     while (before.some((s) => s.id === id)) id = randomBytes(4).toString("hex");
-    if (!(await written(statsId, id, JSON.stringify(read.spend)))) return { ok: false, reason: "unavailable" };
+    if (!(await written(fence, statsId, id, JSON.stringify(read.spend)))) return { ok: false, reason: "unavailable" };
   }
   const known = (before.some((s) => s.id === id) ? before : [...before, { id, ...read.spend }]).sort(byDay);
   const keep = known.slice(-MAX_SPEND_ENTRIES);

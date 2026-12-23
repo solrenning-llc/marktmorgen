@@ -10,6 +10,7 @@ import { addSpend, readSpends } from "@/lib/ad-spend";
 import { spendStore } from "./ad-spend-remove-world";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { liveStore } from "./fenced-store";
 
 const statsId = spendStore.statsId as string;
 const now = Date.UTC(2026, 10, 13, 12);
@@ -19,7 +20,7 @@ const realPipeline = redis.pipeline.bind(redis);
 async function seed(): Promise<string> {
   redis.clear();
   redis.pipeline = realPipeline as typeof redis.pipeline;
-  const added = await addSpend(statsId, { channel: "instagram", campaign: "spring", cents: 2500, from: day, to: day }, now);
+  const added = await addSpend(liveStore(statsId), { channel: "instagram", campaign: "spring", cents: 2500, from: day, to: day }, now);
   if (!added.ok) throw new Error("seeding the spend failed");
   return added.spends[0].id;
 }

@@ -18,6 +18,7 @@ import { POST as spendRoute } from "@/app/api/store/spend/route";
 import { POST as metaAdsRoute } from "@/app/api/store/meta-ads/route";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
+import { liveStore } from "./fenced-store";
 
 process.env.META_APP_ID = "123456789012345";
 process.env.META_APP_SECRET = "meta-app-secret-for-tests-0123456789";
@@ -46,7 +47,7 @@ const fixture = (async () => {
   await setSubscription(OWNER, { customerId: "cus_MetaLines01", subscriptionId: "sub_MetaLines01", active: true, tier: "pro", period: paidPeriod() });
   const store = (await storeForEmail(OWNER))!;
   const statsId = store.statsId!;
-  const added = await addSpend(statsId, { channel: "instagram", campaign: "", cents: 1200, from: today, to: today });
+  const added = await addSpend(liveStore(statsId), { channel: "instagram", campaign: "", cents: 1200, from: today, to: today });
   assert.equal(added.ok, true);
   redis.run(["SET", connKey(statsId), JSON.stringify({ user: "10150000000000009", token: "sealed", accounts: [{ id: "act_111", name: "Harbor Ads", currency: "usd" }, { id: "act_222", name: "Other", currency: "usd" }], account: "act_111", sid: store.sid, owner: { email: OWNER, handle: store.handle } })]);
   redis.run(["SET", linesKey(statsId), JSON.stringify([META_LINE])]);

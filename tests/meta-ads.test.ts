@@ -48,6 +48,7 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { startMeta, finishMetaConnect } from "@/lib/meta-routes";
 import { allowanceUsed } from "@/lib/store-allowance";
 import { paidPeriod } from "./billing-period-fixture";
+import { liveStore } from "./fenced-store";
 
 const SECRET = "meta-app-secret-for-tests-0123456789";
 process.env.META_APP_ID = "123456789012345";
@@ -185,7 +186,7 @@ async function main(): Promise<void> {
   is("read", await readMetaSpend(statsId, store.currency), "read");
   is("every call to Meta carries appsecret_proof", proofs.length > 0 && proofs.every(Boolean), true);
   is("Meta's next page is followed", asked.filter((a) => a === "GET /act_111/insights").length, 2);
-  await addSpend(statsId, { channel: "podcast", cents: 2000, from: today, to: today });
+  await addSpend(liveStore(statsId), { channel: "podcast", cents: 2000, from: today, to: today });
   const spends = await readSpends(statsId);
   is("Meta's lines come with the typed ones, marked as Meta's", spends.map((s) => [s.source ?? "typed", s.channel, s.campaign, s.cents]).sort(), [
     ["meta", "facebook", "leadmagnet", 500],

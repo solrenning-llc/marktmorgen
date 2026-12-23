@@ -82,7 +82,7 @@ async function main(): Promise<void> {
   part("Signing in by email");
   is("an address that is nobody's affiliate: the same answer, and no email", [await requestHubLink({ email: "nobody@example.com", ip: "203.0.113.1", origin: "https://marktmorgen.com" }), await afterEnded(), sent.length], ["sent", undefined, 0]);
   is("not an address", await requestHubLink({ email: "nope", ip: "203.0.113.1", origin: "https://marktmorgen.com" }), "email");
-  is("an affiliate: a link to their page", [await requestHubLink({ email: "dana@example.com", ip: "203.0.113.1", origin: "https://marktmorgen.com" }), await afterEnded(), sent.at(-1)?.to, sent.at(-1)?.text.includes("2 stores")], ["sent", undefined, "dana@example.com", true]);
+  is("an affiliate: a link to their page", [await requestHubLink({ email: "dana@example.com", ip: "203.0.113.1", origin: "https://marktmorgen.com" }), await afterEnded(), sent.at(-1)?.to, / in one place:\n\nhttps:\/\/marktmorgen\.com\/affiliate\?token=/.test(sent.at(-1)?.text ?? "")], ["sent", undefined, "dana@example.com", true]);
   const token = sent.at(-1)?.text.match(/token=([0-9a-f]{64})/)?.[1] ?? "";
   is("it opens the page for that address, and a made-up one for nobody", [await hubOwner(token), await hubOwner("0".repeat(64))], ["dana@example.com", null]);
 

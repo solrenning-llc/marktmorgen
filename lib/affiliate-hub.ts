@@ -36,10 +36,11 @@
  * kept three years after the last, and is still read until it ends.
  */
 import { afterAnswer } from "@/lib/after-answer";
-import { type Store, storeForId } from "@/lib/store";
+import { type Store, storeForIdRef, storeIdCommand } from "@/lib/store";
 import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { repliesFor, UnknownReplyError } from "@/lib/redis-reply";
 import { essentialLimitState } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { personKeys, personWrite } from "@/lib/joined-stores";
@@ -49,6 +50,8 @@ export const HUB_TOKEN = /^[0-9a-f]{64}$/;
 /** The most stores one page lists. */
 export const MAX_HUB_STORES = 100;
 const STORE_ID = /^[0-9a-f]{32}$/;
+/** The most store records one ask for a link reads, to find one still open. */
+const MAX_HUB_READS = 5;
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const HUB = "nl:affhub:";
@@ -94,23 +97,31 @@ export async function requestHubLink(input: { email: string; ip: string; origin:
   return "sent";
 }
 
-/** Emails an address the link to its page, when it is an affiliate of any store; throws what failed, for the log. */
+/** Emails an address the link to its page, when it is an affiliate of a store still open; throws what failed, for the log. */
 async function emailHubLink(email: string, origin: string): Promise<void> {
   const stores = await storesPromoted(email);
   if (!stores.length) return;
-  const token = randomBytes(32).toString("hex");
-  await redisPipeline([["SET", linkKey(token), email, "EX", HUB_LINK_SECONDS]]);
-  const link = `${origin}/affiliate?token=${token}`;
-  // One of the access emails of the first store in the list still open (lib/store-allowance-rules.ts).
+  // One of the access emails of the first store in the list still open (lib/store-allowance-rules.ts). A store that
+  // closed leaves nothing under its id, so one command, however many stores there are, tells which to read.
+  const refs = repliesFor(await redisPipeline([["MGET", ...stores.map((sid) => storeIdCommand(sid)[1])]]), 1)?.[0];
+  if (!Array.isArray(refs) || refs.length !== stores.length) throw new UnknownReplyError("the stores behind an affiliate's ids");
+  const there = stores.map((sid, i) => ({ sid, ref: refs[i] as unknown })).filter(({ ref }) => ref !== null);
+  if (!there.length) return;
   let charged: Store | null = null;
-  for (const sid of stores) if ((charged = await storeForId(sid).catch(() => null))) break;
-  if (!charged) throw new Error("none of its stores is open, or could be read");
+  for (const { sid, ref } of there.slice(0, MAX_HUB_READS)) if ((charged = await storeForIdRef(sid, ref).catch(() => null))) break;
+  if (!charged) throw new Error("none of its stores could be read");
+  const token = randomBytes(32).toString("hex");
+  // The grant is the link: only a SET answered exactly "OK" is one (CX-123 rule 24), as in lib/buyer-library.ts. Any
+  // other reply sends nothing and takes no store email.
+  const written = repliesFor(await redisPipeline([["SET", linkKey(token), email, "EX", HUB_LINK_SECONDS]]), 1);
+  if (!written || written[0] !== "OK") throw new UnknownReplyError("an affiliate link's grant");
+  const link = `${origin}/affiliate?token=${token}`;
   const sent = await sendEmail({ meter: { by: "store", store: charged, kind: "transactional" },
     from: NIMBUS_FROM,
     to: email,
     subject: "Your affiliate programs on Marktmorgen",
     text: [
-      `Here are the affiliate programs you are in on Marktmorgen, ${stores.length} ${stores.length === 1 ? "store" : "stores"} in one place:`,
+      "Here are the affiliate programs you are in on Marktmorgen, in one place:",
       "",
       link,
       "",

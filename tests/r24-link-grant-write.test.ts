@@ -2,12 +2,13 @@
  * A link's grant, written before the link is emailed or handed out, read in
  * its exact shape (CX-123 rule 24).
  *
- * Four places wrote a link's grant with one SET and never read its reply:
+ * Five places wrote a link's grant with one SET and never read its reply:
  * lib/buyer-library.ts emailLibraryLink (run after requestLibraryLink
+ * answers), lib/affiliate-hub.ts emailHubLink (run after requestHubLink
  * answers), lib/buyer-orders.ts sendLink (run after requestOrdersLink
  * answers) and ordersLinkFor, and
  * lib/recovery-address.ts sendLostEmailLink. When the write did not land,
- * the person was sent (or handed) a link that does not open, and for three
+ * the person was sent (or handed) a link that does not open, and for four
  * of them a metered email was spent on it. lib/recovery-address.ts
  * startRecoveryAddress emailed a code before writing it, unread: a write
  * that did not land sent a code that can never be confirmed.
@@ -23,6 +24,7 @@
  * with neither the link nor the notice sent).
  */
 import { NextRequest } from "next/server";
+import { rememberAffiliate, requestHubLink } from "@/lib/affiliate-hub";
 import { rememberBuyers, requestLibraryLink } from "@/lib/buyer-library";
 import { ordersLinkFor, requestOrdersLink } from "@/lib/buyer-orders";
 import { confirmRecoveryAddress, keepRecoveryAddress, sendLostEmailLink, startRecoveryAddress } from "@/lib/recovery-address";
@@ -158,6 +160,32 @@ async function main(): Promise<void> {
       const said = logged.slice(l).some((line) => line.includes("sending a library link failed"));
       is(`${what}: still answers sent, no email, no store email taken, the failure logged`, [answer, mails.length - m, (await used()) - q, said], ["sent", 0, 0, true]);
       is(`${what}: the library form answers sent too, telling nothing`, page, `${ORIGIN}/library?status=sent`);
+    }
+  }
+
+  part("requestHubLink: the affiliate page link's grant");
+  {
+    const A = "alpha.owner@example.com";
+    const alpha = (await storeForEmail(A)) as Store;
+    const used = () => allowanceUsed(alpha, "transactional");
+    const ask = async (email: string) => {
+      await clearLimits();
+      await rememberAffiliate(alpha.sid, email);
+      afterTasks.length = 0;
+      const answer = await requestHubLink({ email, ip: "203.0.113.2", origin: ORIGIN });
+      for (const task of afterTasks.splice(0)) await (task as () => Promise<unknown>)();
+      return answer;
+    };
+    const [m0, q0] = [mails.length, await used()];
+    const got = await ask("hub.control@example.com");
+    is("\"OK\": the link is emailed, and one store email is taken", [got, mails.length - m0, (await used()) - q0, /\/affiliate\?token=[0-9a-f]{64}/.test(mails.at(-1)?.text ?? "")], ["sent", 1, 1, true]);
+    for (const [i, [what, reply]] of SHAPES.entries()) {
+      const [m, q, l] = [mails.length, await used(), logged.length];
+      odd = { prefix: "nl:affhub:link:", reply };
+      const answer = await ask(`hub.s${i}@example.com`);
+      odd = null;
+      const said = logged.slice(l).some((line) => line.includes("sending an affiliate's page link failed"));
+      is(`${what}: still answers sent, no email, no store email taken, the failure logged`, [answer, mails.length - m, (await used()) - q, said], ["sent", 0, 0, true]);
     }
   }
 

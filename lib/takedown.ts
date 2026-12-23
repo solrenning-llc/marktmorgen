@@ -21,7 +21,7 @@
 import { countNotice, countStep } from "@/lib/transparency";
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { withinLimit } from "@/lib/request-guard";
+import { essentialLimitState, withinLimit } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { type Store, dropHeldLink, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeRecordKept, storeRef } from "@/lib/store";
@@ -48,12 +48,23 @@ const tokenKey = (token: string) => `nl:report:t:${sha(`nimbus-takedown:${token}
 
 export type Report = ReportInput & { id: string; at: string; handle: string };
 
-export type FileResult = "sent" | "limited" | "error";
+/**
+ * The most notices the form takes from everybody together in 24 hours (issue #4037): each is one company email and one
+ * record kept 400 days, and the count per network alone let many networks multiply both without end. Counted after the
+ * network's own five an hour, so one network spends at most those, and before anything is written or sent. Far above
+ * what a day of real notices brings; past it the sender is given the support address, which stays open.
+ */
+export const REPORTS_PER_DAY = 100;
+
+export type FileResult = "sent" | "limited" | "full" | "error";
 
 /** Keeps a notice and sends it to the support inbox with the link that acts on it. */
 export async function fileReport(input: ReportInput, ip: string, origin: string): Promise<FileResult> {
   if (!isRedisConfigured() || !isSenderConfigured()) return "error";
   if (!(await withinLimit("report", ip, 5, 3_600))) return "limited";
+  const room = await essentialLimitState("report-day", "everybody", REPORTS_PER_DAY, 86_400);
+  // A count that cannot be read is never room: nothing is sent, and the sender is told so.
+  if (room !== "within") return room === "exceeded" ? "full" : "error";
   const id = randomBytes(8).toString("hex");
   const token = randomBytes(24).toString("hex");
   const report: Report = { ...input, id, at: new Date().toISOString(), handle: handleIn(input.url) };

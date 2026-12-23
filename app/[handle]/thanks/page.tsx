@@ -754,8 +754,10 @@ export default async function ThanksPage({ params, searchParams }: Params) {
           openCourse: o.openCourse,
           startCourse: o.startCourse,
           openIt: o.openIt,
+          openTitle: o.openTitle("{title}"),
           keptOn: o.keptOn("{host}", "{link}"),
           downloadIt: o.downloadIt,
+          downloadTitle: o.downloadTitle("{title}"),
           nothingAttached: o.nothingAttached(store.name),
           missing: items.missing > 0 ? o.bundleMissing(items.missing, store.name) : null,
         }}
@@ -1075,6 +1077,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                     className="btn st-btn btn-lg mt-7"
                   >
                     {t.openWhatYouBought}
+                    <span className="sr-only">: {order.product.title}</span>
                   <NewTab language={store.language} /></a>
                   <p className="st-muted mt-5 text-sm">
                     {t.keptOnBy(linkHost(order.link), store.name)}
@@ -1091,7 +1094,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                     )}&session_id=${encodeURIComponent(sessionId ?? "")}`}
                     className="btn st-btn btn-lg mt-7"
                   >
-                    {t.downloadIt}
+                    {o.downloadTitle(order.product.title)}
                   </a>
 
                   <p className="st-muted mt-5 text-sm">{t.fileLinkWorks(hours, store.name)}</p>
@@ -1116,8 +1119,8 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                   <p className="st-label">{t.alsoIn(order.option.label)}</p>
                   {order.link ? (
                     <>
-                      <a href={order.link} rel="noopener noreferrer nofollow" target="_blank" className="link mt-1 inline-block font-semibold">
-                        {t.openIt}
+                      <a href={order.link} rel="noopener noreferrer nofollow" target="_blank" className="link mt-1 inline-flex min-h-11 items-center font-semibold">
+                        {o.openTitle(order.option.label)}
                       <NewTab language={store.language} /></a>
                       <p className="st-muted mt-1 text-sm">
                         {t.keptOnSave(linkHost(order.link), store.name)}
@@ -1128,9 +1131,9 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                     <>
                       <a
                         href={`/api/store/download?handle=${encodeURIComponent(store.handle)}&session_id=${encodeURIComponent(sessionId ?? "")}`}
-                        className="link mt-1 inline-block font-semibold"
+                        className="link mt-1 inline-flex min-h-11 items-center font-semibold"
                       >
-                        {t.downloadIt}
+                        {o.downloadTitle(order.option.label)}
                       </a>
                       <p className="st-muted mt-1 text-sm">
                         {t.optionLinkWorks(hours, Boolean(order.product.course))}
@@ -1173,7 +1176,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                         target="_blank"
                         className="btn st-btn mt-3"
                       >
-                        {t.openIt}
+                        {o.openTitle(added.product.title)}
                       <NewTab language={store.language} /></a>
                       <p className="st-muted mt-3 break-all text-sm">{added.link}</p>
                     </>
@@ -1184,7 +1187,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                       )}&item=${added.key}`}
                       className="btn st-btn mt-3"
                     >
-                      {t.downloadIt}
+                      {o.downloadTitle(added.product.title)}
                     </a>
                   ) : (
                     <p className="st-muted mt-2 text-sm">
@@ -1207,7 +1210,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                   ) : added.product.link ? (
                     <>
                       <a href={added.product.link} rel="noopener noreferrer nofollow" target="_blank" className="btn st-btn mt-3">
-                        {t.openIt}
+                        {o.openTitle(added.product.title)}
                       <NewTab language={store.language} /></a>
                       <p className="st-muted mt-3 break-all text-sm">{added.product.link}</p>
                     </>
@@ -1218,7 +1221,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                       )}&item=upsell${added.slot ? `&step=${added.slot}` : ""}`}
                       className="btn st-btn mt-3"
                     >
-                      {t.downloadIt}
+                      {o.downloadTitle(added.product.title)}
                     </a>
                   ) : null}
                   {keyBox(takenKeys[index] ?? null, added.product.title)}

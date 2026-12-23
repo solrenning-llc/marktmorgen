@@ -175,14 +175,12 @@ const en = {
     `On this device it opens right away. On any other, open ${store}'s store, find the course and ask for a link: it goes to ${email}. No password to make.`,
   openWhatYouBought: "Open what you bought",
   keptOnBy: (host: string, store: string) => `It is kept on ${host} by ${store}, not here. Save the address: `,
-  downloadIt: "Download it",
   fileLinkWorks: (hours: number, store: string) =>
     `This link works for about ${hours} more ${plural(hours, "hour", "hours")}. After that it is not lost: choose “Get it again” at the bottom of ${store}’s page, type the address you paid with, and a new link is emailed to you.`,
   nothingAttachedStrong: "Your payment went through, but this product has nothing attached to send.",
   nothingAttachedRest: (store: string) =>
     `That is for ${store} to put right, and the charge is on their own Stripe account, so reply to your order confirmation email and it reaches them.`,
   alsoIn: (option: string) => `Also in ${option}`,
-  openIt: "Open it",
   keptOnSave: (host: string, store: string) => `Kept on ${host} by ${store}. Save the address: `,
   optionLinkWorks: (hours: number, isCourse: boolean) =>
     `This link works for about ${hours} more ${plural(hours, "hour", "hours")}; the ${isCourse ? "course" : "podcast"} keeps working.`,
@@ -396,14 +394,12 @@ const es: ThanksWords = {
     `En este dispositivo se abre enseguida. En cualquier otro, abre la tienda de ${store}, busca el curso y pide un enlace: se envía a ${email}. Sin contraseña que crear.`,
   openWhatYouBought: "Abrir lo que compraste",
   keptOnBy: (host, store) => `Lo guarda ${store} en ${host}, no aquí. Guarda la dirección: `,
-  downloadIt: "Descargarlo",
   fileLinkWorks: (hours, store) =>
     `Este enlace funciona unas ${plural(hours, "1 hora", `${hours} horas`)} más. Después no se pierde: elige «Volver a recibirlo» al final de la página de ${store}, escribe la dirección con la que pagaste y te enviaremos por email un enlace nuevo.`,
   nothingAttachedStrong: "Tu pago se realizó, pero este producto no tiene nada adjunto que enviar.",
   nothingAttachedRest: (store) =>
     `Le toca a ${store} solucionarlo, y el cobro está en su propia cuenta de Stripe, así que responde al email de confirmación del pedido y le llegará.`,
   alsoIn: (option) => `También en ${option}`,
-  openIt: "Abrirlo",
   keptOnSave: (host, store) => `Lo guarda ${store} en ${host}. Guarda la dirección: `,
   optionLinkWorks: (hours, isCourse) =>
     `Este enlace funciona unas ${plural(hours, "1 hora", `${hours} horas`)} más; el ${isCourse ? "curso" : "pódcast"} sigue funcionando.`,
@@ -611,14 +607,12 @@ const fr: ThanksWords = {
     `Sur cet appareil, elle s'ouvre immédiatement. Sur tout autre, ouvrez la boutique de ${store}, trouvez la formation et demandez un lien${S}: il est envoyé à ${email}. Aucun mot de passe à créer.`,
   openWhatYouBought: "Ouvrir votre achat",
   keptOnBy: (host, store) => `Il est hébergé sur ${host} par ${store}, pas ici. Gardez l'adresse${S}: `,
-  downloadIt: "Le télécharger",
   fileLinkWorks: (hours, store) =>
     `Ce lien fonctionne encore environ ${hours}${S}${frPlural(hours, "heure", "heures")}. Ensuite, il n'est pas perdu${S}: choisissez «${S}Le recevoir à nouveau${S}» en bas de la page de ${store}, saisissez l'adresse utilisée pour payer, et un nouveau lien vous est envoyé par e-mail.`,
   nothingAttachedStrong: "Votre paiement est passé, mais ce produit n'a rien de joint à envoyer.",
   nothingAttachedRest: (store) =>
     `C'est à ${store} de corriger cela, et le débit est sur son propre compte Stripe${S}: répondez donc à l'e-mail de confirmation de commande et il lui parviendra.`,
   alsoIn: (option) => `Également dans ${option}`,
-  openIt: "L'ouvrir",
   keptOnSave: (host, store) => `Hébergé sur ${host} par ${store}. Gardez l'adresse${S}: `,
   optionLinkWorks: (hours, isCourse) =>
     `Ce lien fonctionne encore environ ${hours}${S}${frPlural(hours, "heure", "heures")}${S}; ${isCourse ? "la formation continue" : "le podcast continue"} de fonctionner.`,
@@ -827,14 +821,12 @@ const de: ThanksWords = {
     `Auf diesem Gerät öffnet er sich sofort. Auf jedem anderen öffnen Sie den Shop von ${store}, suchen den Kurs und fordern einen Link an: Er geht an ${email}. Kein Passwort nötig.`,
   openWhatYouBought: "Ihren Kauf öffnen",
   keptOnBy: (host, store) => `Es liegt bei ${host}, verwaltet von ${store}, nicht hier. Speichern Sie die Adresse: `,
-  downloadIt: "Herunterladen",
   fileLinkWorks: (hours, store) =>
     `Dieser Link funktioniert noch etwa ${hours} ${plural(hours, "Stunde", "Stunden")}. Danach ist er nicht verloren: Wählen Sie unten auf der Seite von ${store} „Erneut erhalten“, geben Sie die Adresse ein, mit der Sie bezahlt haben, und ein neuer Link wird Ihnen per E-Mail geschickt.`,
   nothingAttachedStrong: "Ihre Zahlung ist durchgegangen, aber an dieses Produkt ist nichts zum Senden angehängt.",
   nothingAttachedRest: (store) =>
     `Das muss ${store} in Ordnung bringen, und die Belastung liegt auf dessen eigenem Stripe-Konto. Antworten Sie also auf Ihre Bestellbestätigung per E-Mail, dann erreicht sie den Shop.`,
   alsoIn: (option) => `Ebenfalls in ${option}`,
-  openIt: "Öffnen",
   keptOnSave: (host, store) => `Liegt bei ${host}, verwaltet von ${store}. Speichern Sie die Adresse: `,
   optionLinkWorks: (hours, isCourse) =>
     `Dieser Link funktioniert noch etwa ${hours} ${plural(hours, "Stunde", "Stunden")}; der ${isCourse ? "Kurs" : "Podcast"} funktioniert weiter.`,
@@ -1043,14 +1035,12 @@ const it: ThanksWords = {
     `Su questo dispositivo si apre subito. Su qualsiasi altro, apri il negozio di ${store}, trova il corso e chiedi un link: arriva a ${email}. Nessuna password da creare.`,
   openWhatYouBought: "Apri ciò che hai comprato",
   keptOnBy: (host, store) => `Lo conserva ${store} su ${host}, non qui. Salva l'indirizzo: `,
-  downloadIt: "Scaricalo",
   fileLinkWorks: (hours, store) =>
     `Questo link funziona ancora per circa ${plural(hours, "1 ora", `${hours} ore`)}. Dopo non si perde: scegli «Ricevilo di nuovo» in fondo alla pagina di ${store}, scrivi l'indirizzo con cui hai pagato e ti mandiamo via email un nuovo link.`,
   nothingAttachedStrong: "Il tuo pagamento è andato a buon fine, ma questo prodotto non ha nulla di allegato da inviare.",
   nothingAttachedRest: (store) =>
     `Tocca a ${store} sistemarlo, e l'addebito è sul suo conto Stripe, quindi rispondi all'email di conferma dell'ordine e arriverà al negozio.`,
   alsoIn: (option) => `Incluso anche in ${option}`,
-  openIt: "Aprilo",
   keptOnSave: (host, store) => `Conservato su ${host} da ${store}. Salva l'indirizzo: `,
   optionLinkWorks: (hours, isCourse) =>
     `Questo link funziona ancora per circa ${plural(hours, "1 ora", `${hours} ore`)}; il ${isCourse ? "corso" : "podcast"} continua a funzionare.`,
@@ -1259,14 +1249,12 @@ const nl: ThanksWords = {
     `Op dit apparaat opent hij meteen. Op elk ander apparaat open je de winkel van ${store}, zoek je de cursus en vraag je een link aan: die gaat naar ${email}. Geen wachtwoord nodig.`,
   openWhatYouBought: "Open wat je kocht",
   keptOnBy: (host, store) => `Het staat op ${host}, beheerd door ${store}, niet hier. Bewaar het adres: `,
-  downloadIt: "Downloaden",
   fileLinkWorks: (hours, store) =>
     `Deze link werkt nog ongeveer ${hours} uur. Daarna is hij niet verloren: kies ‘Opnieuw ontvangen’ onderaan de pagina van ${store}, typ het adres waarmee je betaalde, en je krijgt een nieuwe link per e-mail.`,
   nothingAttachedStrong: "Je betaling is gelukt, maar aan dit product is niets gekoppeld om te versturen.",
   nothingAttachedRest: (store) =>
     `Dat moet ${store} rechtzetten, en de afschrijving staat op een eigen Stripe-rekening, dus antwoord op de bevestigingsmail van je bestelling en die komt bij de winkel aan.`,
   alsoIn: (option) => `Ook in ${option}`,
-  openIt: "Openen",
   keptOnSave: (host, store) => `Staat op ${host}, beheerd door ${store}. Bewaar het adres: `,
   optionLinkWorks: (hours, isCourse) =>
     `Deze link werkt nog ongeveer ${hours} uur; de ${isCourse ? "cursus" : "podcast"} blijft werken.`,
@@ -1475,14 +1463,12 @@ const pt: ThanksWords = {
     `Neste dispositivo abre de imediato. Em qualquer outro, abra a loja de ${store}, encontre o curso e peça uma ligação: vai para ${email}. Sem palavra-passe para criar.`,
   openWhatYouBought: "Abrir o que comprou",
   keptOnBy: (host, store) => `Está guardado em ${host} por ${store}, não aqui. Guarde o endereço: `,
-  downloadIt: "Transferir",
   fileLinkWorks: (hours, store) =>
     `Esta ligação funciona durante mais ${plural(hours, "1 hora", `${hours} horas`)}, aproximadamente. Depois disso não se perde: escolha «Receber de novo» no fundo da página de ${store}, escreva o endereço com que pagou, e uma nova ligação é-lhe enviada por email.`,
   nothingAttachedStrong: "O seu pagamento foi concluído, mas este produto não tem nada anexado para enviar.",
   nothingAttachedRest: (store) =>
     `Cabe a ${store} resolver isto, e a cobrança está na sua própria conta Stripe, por isso responda ao email de confirmação da encomenda e ele chega à loja.`,
   alsoIn: (option) => `Também incluído em ${option}`,
-  openIt: "Abrir",
   keptOnSave: (host, store) => `Guardado em ${host} por ${store}. Guarde o endereço: `,
   optionLinkWorks: (hours, isCourse) =>
     `Esta ligação funciona durante mais ${plural(hours, "1 hora", `${hours} horas`)}, aproximadamente; o ${isCourse ? "curso" : "podcast"} continua a funcionar.`,

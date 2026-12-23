@@ -12,6 +12,8 @@ for(const name of ["HDEL","SADD","LPUSH","RPUSH","HMGET"]){
  for(const tail of [[],["key"]])invalid.push([[name,...tail],arity(name)]);
 }
 for(const tail of [[],["key"],["key","field"],["key","field","value","orphan"]])invalid.push([["HSET",...tail],arity("HSET")]);
+// Without a value, HSETNX kept the field undefined (issue #5918, item 6).
+for(const tail of [[],["key"],["key","field"],["key","field","value","extra"]])invalid.push([["HSETNX",...tail],arity("HSETNX")]);
 for(const tail of [[],["key"],["key",1],["key","NX"]])invalid.push([["ZADD",...tail],arity("ZADD")]);
 for(const tail of [["key",1,"member",2],["key","NX",1],["key","NX",1,"member",2]])invalid.push([["ZADD",...tail],"ERR syntax error"]);
 
@@ -29,6 +31,14 @@ test("an incomplete HSET cannot apply its complete prefix",()=>{
  const store=new MemoryRedis();store.run(["HSET","hash","original","kept"]);
  assert.throws(()=>store.run(["HSET","hash","new","value","orphan"]),{message:arity("HSET")});
  assert.deepEqual(store.run(["HGETALL","hash"]),["original","kept"]);
+});
+
+test("a wrong HSETNX changes no hash, and no missing key",()=>{
+ const store=new MemoryRedis();store.run(["HSET","hash","original","kept"]);
+ for(const key of ["hash","missing"])for(const tail of [["field"],["field","value","extra"]]){
+  assert.throws(()=>store.run(["HSETNX",key,...tail]),{message:arity("HSETNX")});
+ }
+ assert.deepEqual([store.run(["HGETALL","hash"]),store.run(["EXISTS","missing"])],[["original","kept"],0]);
 });
 
 test("valid minimum and variadic commands retain their existing replies",()=>{

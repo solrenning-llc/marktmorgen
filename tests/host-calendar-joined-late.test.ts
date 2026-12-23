@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { BATCH_KEY, HOST_CALENDAR_LAST, WALK_GAP_MS, WALK_KEY, eraseClosed, markDue } from "@/lib/closed-store-data";
 import { hostCalendarKeys } from "@/lib/host-calendar";
 import { hostId } from "@/lib/host-claims";
-import { claimHandle, ensureStoreId, ownerKey, storeForEmail, type Store } from "@/lib/store";
+import { claimHandle, ensureStoreId, ownerKey, storeForEmail, storeIdCommand, type Store } from "@/lib/store";
 import { putMember } from "@/lib/team";
 import { store as redis } from "./redis-stub";
 import { closeForErasure } from "./closed-for-erasure";
@@ -26,13 +26,13 @@ const kept = () => calendar.filter((key) => redis.run(["EXISTS", key]) === 1).le
 const deciding = (c: Command) => (c[0] === "EVAL" && c[1] === HOST_CALENDAR_LAST) || (c[0] === "DEL" && c.includes(calendar[0]));
 
 /** A host whose only store closed, with a calendar of their own, and another owner's live store. */
-async function world(): Promise<{ at: number; live: Store }> {
+async function world(before: (closing: Store) => Promise<void> = async () => {}): Promise<{ at: number; live: Store }> {
   redis.clear();
   redis.run(["HSET", WALK_KEY, "phase", "idle", "cursor", "0", "started", 1, "finished", 1]);
   await claimHandle(OTHER, "otherlive", "Other", "");
   const live = (await ensureStoreId(OTHER))!;
   await claimHandle(HOST, "hostclosing", "Host", "");
-  await ensureStoreId(HOST);
+  await before((await ensureStoreId(HOST))!);
   await closeForErasure(HOST);
   for (const key of calendar) redis.run(["SET", key, "test"]);
   const at = Date.now();
@@ -128,6 +128,38 @@ async function main(): Promise<void> {
     const extra = await ownerKey(`#${"e".repeat(32)}`);
     await during(at, 0, async () => { await original.call(redis, [["SET", extra, JSON.stringify({ email: HOST, sid: "e".repeat(32) })]]); });
     is("a second store's record written only now", kept(), calendar.length);
+  }
+
+  for (const [what, held] of [["a store's id that leads to its record only now", false], ["a store's record written only now", true]] as const) {
+    const { at, live } = await world();
+    if (!(await putMember(live, HOST, "admin"))) throw new Error("setup: not joined");
+    const idKey = storeIdCommand(live.sid)[1], record = await ownerKey(OTHER);
+    const [ref, raw] = [String(redis.run(["GET", idKey])), String(redis.run(["GET", record]))];
+    redis.run(["DEL", held ? record : idKey]);
+    await during(at, 0, async () => { redis.run(held ? ["SET", record, raw] : ["SET", idKey, ref]); });
+    is(what, kept(), calendar.length);
+  }
+
+  part("An answer that is no count of the calendar's keys is not its delete");
+  for (const answer of [-2, 5, "4", null]) {
+    const { at } = await world();
+    redis.pipeline = (async (commands: Command[]) => (commands.some(deciding) ? [answer] : original.call(redis, commands))) as typeof redis.pipeline;
+    await walk(at, 0);
+    redis.pipeline = original;
+    is(`${JSON.stringify(answer)}: the store waits to be finished`, [kept(), redis.run(["HLEN", BATCH_KEY])], [calendar.length, 1]);
+    await walk(at, 1);
+    is("... and the next run finishes it", [kept(), redis.run(["HLEN", BATCH_KEY])], [0, 0]);
+  }
+
+  part("A teammate of the closing store is a host too");
+  for (const [elsewhere, left] of [[false, 0], [true, 4]] as const) {
+    const HELPER = "helper@example.com";
+    const theirs = hostCalendarKeys(hostId(HELPER));
+    const { at, live } = await world(async (closing) => { if (!(await putMember(closing, HELPER, "admin"))) throw new Error("setup: no helper"); });
+    if (elsewhere && !(await putMember(live, HELPER, "admin"))) throw new Error("setup: not joined");
+    for (const key of theirs) redis.run(["SET", key, "test"]);
+    await walk(at, 0);
+    is(elsewhere ? "on another live store: kept" : "on no other store: gone", theirs.filter((key) => redis.run(["EXISTS", key]) === 1).length, left);
   }
 
   part("Its cost");

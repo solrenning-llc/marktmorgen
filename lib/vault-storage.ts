@@ -1,6 +1,6 @@
 import { reserveStorage, bindStorage, releaseStorage, retireStorage } from "@/lib/storage-reservations";
 import { storageUsedToday, type StorageUse } from "@/lib/storage-quota";
-import { openVaultUpload, closeVaultUpload, abortVaultUpload, vaultUploadCanceled, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
+import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
 import { readVaultPath, UPLOAD_SECONDS } from "@/lib/vault-rules";
 
 /**
@@ -74,19 +74,18 @@ export async function closeReservedVault(pathname: string, etags: string[]) {
   return result;
 }
 /**
- * Gives an upload up, and gives back what it reserved. With `owed`, that is left to the caller: the path of an upload
- * whose cancel is confirmed is added to it, for all of them to be given back at once (giveStorageBack), and to
- * `unkept` when that confirmation is not known to be written down (keepVaultCancels).
+ * Gives an upload up, and gives back what it reserved. With `owed`, for a person's erasure (eraseVaultUpload), that is
+ * left to the caller: the path of an upload whose cancel is confirmed is added to it, for all of them to be given back at
+ * once (giveStorageBack).
  */
-export async function abortReservedVault(pathname: string, owed?: string[], unkept?: string[]) {
-  const id = owed ? undefined : await vaultReservationId(pathname);
-  const result = await abortVaultUpload(pathname, () => void unkept?.push(pathname));
-  if (!owed) {
-    if (result === true) await release(pathname, id);
-    return result;
+export async function abortReservedVault(pathname: string, owed?: string[]) {
+  if (owed) {
+    const canceled = await eraseVaultUpload(pathname);
+    if (canceled) owed.push(pathname);
+    return canceled;
   }
-  // Pressed again more often than one upload may ask (lib/vault.ts), a cancel already confirmed is still one.
-  if (result !== true && !(result === "tries" && (await vaultUploadCanceled(pathname)))) return result;
-  owed.push(pathname);
-  return true;
+  const id = await vaultReservationId(pathname);
+  const result = await abortVaultUpload(pathname);
+  if (result === true) await release(pathname, id);
+  return result;
 }

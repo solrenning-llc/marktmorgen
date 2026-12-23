@@ -40,7 +40,7 @@ import { reserveStoreUpload, reserveUploadControl, type UploadStore } from "@/li
 import { abortReservedVault, closeReservedVault, openReservedVault } from "@/lib/vault-storage";
 import { giveStorageBack } from "@/lib/storage-reservations";
 import type { StoreLiveFence } from "@/lib/live-fence";
-import { deleteVault, keepVaultCancels, signPieces, type OpenedUpload } from "@/lib/vault";
+import { deleteVault, signPieces, vaultUploadRecordKey, type OpenedUpload } from "@/lib/vault";
 import { withLock } from "@/lib/redis-lock";
 import { isSuppressed } from "@/lib/suppression";
 import { STUDIO_UNIT_SENT_BYTES } from "@/lib/sent-bytes";
@@ -1017,53 +1017,42 @@ export async function forgetSubmissionsPerson(
   }
   // Every upload still open is given up first. One that is not stops there: those before it are finished below, and the
   // erasure is not, so pressing again goes on from it.
-  const given: { entry: (typeof entries)[number]; pathname: string | null }[] = [];
+  const given: { entry: (typeof entries)[number]; pathname: string | null; open: string | null }[] = [];
   const owed: string[] = [];
-  // Those whose confirmed cancel is not known to be written down. Without it, pressing again would find the cancel still
-  // running and stay there, so it is written again before anything depends on it, and once more if a step below fails.
-  let unkept: string[] = [];
-  const keep = async () => {
-    if (unkept.length > 0 && (await keepVaultCancels(unkept).catch(() => false))) unkept = [];
-  };
   let stopped: { error: unknown } | null = null;
   for (const entry of entries) {
     try {
       const door = await readDoorById(folder, entry.id);
-      // Only the vault's own true is a cancel (lib/vault.ts abortVaultUpload): "busy" and "tries" cancelled nothing, so
-      // the erasure is not finished and pressing again finishes it, as when the vault could not confirm.
-      if (door && (await steps.abortReservedVault(door.pathname, owed, unkept)) !== true) throw new Error("a submission upload could not be given up");
-      given.push({ entry, pathname: door?.pathname ?? entry.pathname });
+      // Only the vault's own true is a cancel (lib/vault.ts eraseVaultUpload): without it the erasure is not finished, and
+      // pressing again asks the vault again.
+      if (door && (await steps.abortReservedVault(door.pathname, owed)) !== true) throw new Error("a submission upload could not be given up");
+      given.push({ entry, pathname: door?.pathname ?? entry.pathname, open: door?.pathname ?? null });
     } catch (error) {
       stopped = { error };
       break;
     }
   }
-  await keep();
-  try {
-    // What they reserved in the store goes back in one step (#5837, #5859), before any door is deleted: while it is not
-    // confirmed, the doors are what pressing again finds these uploads by, and the vault repeats its answer for each.
-    if (owed.length > 0 && !(await giveStorageBack(folder, owed))) throw new Error("the storage of a submission upload could not be given back");
-    for (const { entry, pathname } of given) {
-      if (pathname) files.push(pathname);
-      const replies = repliesFor(
-        await redisPipeline([
-          ["DEL", recordKey(folder, entry.id)],
-          ["DEL", doorKey(folder, entry.id)],
-          ["ZREM", listKey(folder, entry.courseId), listMember(entry.lessonId, entry.id)],
-          // The file stays on the sweep's list, due at once (Claude 6 on #3570): the caller deletes it at the end of the
-          // erasure, but if that delete fails or never runs, this entry is its only durable reminder, and the next daily
-          // sweep deletes it. Deleting a file already gone is harmless, and the sweep's record DEL finds nothing.
-          ...(pathname ? [["ZADD", DUE_KEY, nowSeconds, dueMember(folder, pathname)]] : []),
-        ]),
-        pathname ? 4 : 3,
-      );
-      if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission deleted");
-      if (replies[0] === 1) gone += 1;
-      unkept = unkept.filter((path) => path !== pathname);
-    }
-  } catch (error) {
-    await keep();
-    throw error;
+  // What they reserved in the store goes back in one step (#5837, #5859), before any door is deleted: while it is not
+  // confirmed, the doors are what pressing again finds these uploads by, and the vault cancels each again, or repeats its answer.
+  if (owed.length > 0 && !(await giveStorageBack(folder, owed))) throw new Error("the storage of a submission upload could not be given back");
+  for (const { entry, pathname, open } of given) {
+    if (pathname) files.push(pathname);
+    const replies = repliesFor(
+      await redisPipeline([
+        ["DEL", recordKey(folder, entry.id)],
+        ["DEL", doorKey(folder, entry.id)],
+        ["ZREM", listKey(folder, entry.courseId), listMember(entry.lessonId, entry.id)],
+        // The file stays on the sweep's list, due at once (Claude 6 on #3570): the caller deletes it at the end of the
+        // erasure, but if that delete fails or never runs, this entry is its only durable reminder, and the next daily
+        // sweep deletes it. Deleting a file already gone is harmless, and the sweep's record DEL finds nothing.
+        ...(pathname ? [["ZADD", DUE_KEY, nowSeconds, dueMember(folder, pathname)]] : []),
+        // The upload's own record after the door: while there is a door, pressing again asks the vault by it.
+        ...(open ? [["DEL", vaultUploadRecordKey(open)]] : []),
+      ]),
+      3 + (pathname ? 1 : 0) + (open ? 1 : 0),
+    );
+    if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission deleted");
+    if (replies[0] === 1) gone += 1;
   }
   if (stopped) throw stopped.error;
   // Delete the doors again, after the live places went above (Claude 6 on #3570). A refused close or abort that put a

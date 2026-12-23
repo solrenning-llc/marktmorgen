@@ -228,14 +228,12 @@ async function claimControl(pathname: string, kind: ControlKind): Promise<boolea
   return replies[0] === "OK";
 }
 
-/** Writes down the first finish's (or cancel's) answer, for every repeat to be given. Whether Redis said that it did. */
-async function answerControl(pathname: string, kind: ControlKind, answer: unknown): Promise<boolean> {
+/** Writes down the first finish's (or cancel's) answer, for every repeat to be given. */
+async function answerControl(pathname: string, kind: ControlKind, answer: unknown): Promise<void> {
   const replies = repliesFor(await redisPipeline([["SET", controlKey(pathname, kind), JSON.stringify({ state: "answered", answer }), "EX", UPLOAD_SECONDS]]), 1);
   // Not written: a repeat finds the claim still pending, and once it is
   // stale takes the answer as "unavailable", still without asking R2.
-  if (replies?.[0] === "OK") return true;
-  console.error("a vault upload's first " + kind + " was not written down");
-  return false;
+  if (replies?.[0] !== "OK") console.error("a vault upload's first " + kind + " was not written down");
 }
 
 /**
@@ -252,23 +250,17 @@ async function releaseControl(pathname: string, kind: ControlKind): Promise<void
 /**
  * Runs `act` as the one first finish (or cancel) of an upload. Its answer is
  * written down, also when it throws, when `kept` says so; otherwise the claim
- * is given back, so only the answers `kept` takes are final. `lost` hears
- * that a final answer is not known to be written down.
+ * is given back, so only the answers `kept` takes are final.
  */
-async function firstControl<T>(pathname: string, kind: ControlKind, failed: T, act: () => Promise<T>, kept: (answer: T) => boolean = () => true, lost: () => void = () => {}): Promise<T | "busy"> {
+async function firstControl<T>(pathname: string, kind: ControlKind, failed: T, act: () => Promise<T>, kept: (answer: T) => boolean = () => true): Promise<T | "busy"> {
   if (!(await claimControl(pathname, kind))) return "busy";
   let answer = failed;
   try {
     answer = await act();
     return answer;
   } finally {
-    const final = kept(answer);
-    const settle = final ? answerControl(pathname, kind, answer) : releaseControl(pathname, kind);
-    const written = await settle.catch((error) => {
-      console.error("a vault upload's first " + kind + " was not settled", error);
-      return false;
-    });
-    if (final && !written) lost();
+    const settle = kept(answer) ? answerControl(pathname, kind, answer) : releaseControl(pathname, kind);
+    await settle.catch((error) => console.error("a vault upload's first " + kind + " was not settled", error));
   }
 }
 
@@ -529,10 +521,8 @@ export async function forgetFreshUpload(pathname: string): Promise<void> {
  * past the finish and cancel requests one upload may make; "busy" while a
  * cancel is still running. A repeat after a confirmed cancel is given that
  * answer, R2 not asked; one after an unconfirmed cancel asks R2 again.
- * `lost` hears that a confirmed cancel is not known to be written down: a
- * repeat would then find it still running (keepVaultCancels).
  */
-export async function abortVaultUpload(pathname: string, lost?: () => void): Promise<boolean | "tries" | "busy"> {
+export async function abortVaultUpload(pathname: string): Promise<boolean | "tries" | "busy"> {
   const config = vaultConfig();
   if (!config || !isRedisConfigured()) return false;
   if (!isVaultPath(pathname)) return true;
@@ -552,32 +542,47 @@ export async function abortVaultUpload(pathname: string, lost?: () => void): Pro
   // (AbortMultipartUpload and DeleteObject are free; a 404 is measured, which
   // UPLOAD_OPEN_CLASS_B_OPS prices), so its bytes come back without waiting
   // for the session to be retired.
-  return firstControl(pathname, "abort", false, () => cancelAtStore(config, upload), (answer) => answer === true, lost);
+  return firstControl(pathname, "abort", false, () => cancelAtStore(config, upload), (answer) => answer === true);
 }
+
+/** Where an open upload's own record is kept, for the erasure that deletes it with the rest of what a person sent. */
+export const vaultUploadRecordKey = (pathname: string): string => uploadKey(pathname);
 
 /**
- * Writes down again, all at once, that R2 confirmed the cancel of each of these uploads, where the first writing was
- * not known to be done (abortVaultUpload's `lost`): call only for those. Whether Redis said that every one is written.
+ * Gives an upload up for a person's erasure, which may be pressed again after any step of it failed. True only once R2
+ * confirmed it. So R2 is asked again until that is written down, whatever other cancel is under way or was never
+ * answered, and these are not counted among the requests one upload may make: a cancel is free at R2, and each press of
+ * the erasure pays for its own commands. The upload's record is what R2 is asked again by, so it stays there: the
+ * erasure deletes it with the door that leads to it (lib/submission-store.ts).
+ *
+ * R2 has no session left (404) once it is canceled, and also once it is finished. A finish is claimed before R2 is
+ * asked (closeVaultUpload), so with no claim of one, read after R2's answer, the session was canceled.
  */
-export async function keepVaultCancels(pathnames: readonly string[]): Promise<boolean> {
-  const answer = JSON.stringify({ state: "answered", answer: true });
-  const replies = repliesFor(await redisPipeline(pathnames.map((pathname) => ["SET", controlKey(pathname, "abort"), answer, "EX", UPLOAD_SECONDS])), pathnames.length);
-  return replies !== null && replies.every((reply) => reply === "OK");
+export async function eraseVaultUpload(pathname: string): Promise<boolean> {
+  const config = vaultConfig();
+  if (!config || !isRedisConfigured()) return false;
+  if (!isVaultPath(pathname)) return true;
+  const before = await readControl(pathname, "abort");
+  if (before?.state === "answered" && before.answer === true) return true;
+  const upload = await readUpload(pathname);
+  if (!upload) return false;
+  const { status } = await askToCancel(config, upload);
+  const canceled = [200, 204].includes(status) || (status === 404 && upload.uploadId !== "" && (await readControl(pathname, "done")) === null);
+  // Not written down: the record is still there, and pressing again asks R2 again.
+  if (canceled) await answerControl(pathname, "abort", true).catch((error) => console.error("a vault upload's cancel was not written down", error));
+  return canceled;
 }
 
-/** Whether R2 confirmed a cancel of this upload, as it was written down; asked of nobody and counted nowhere. */
-export async function vaultUploadCanceled(pathname: string): Promise<boolean> {
-  const first = await readControl(pathname, "abort");
-  return first?.state === "answered" && first.answer === true;
+/** Asks R2 to cancel an upload: its session, or the object of a file sent whole. */
+function askToCancel(config: Config, upload: Upload) {
+  const url = objectUrl(config, upload.pathname);
+  return ask(config, "DELETE", upload.uploadId ? `${url}?uploadId=${encodeURIComponent(upload.uploadId)}` : url);
 }
 
 /** The one cancel of an upload, at the store. */
 async function cancelAtStore(config: Config, upload: Upload): Promise<boolean> {
   const pathname = upload.pathname;
-  const url = upload.uploadId
-    ? `${objectUrl(config, pathname)}?uploadId=${encodeURIComponent(upload.uploadId)}`
-    : objectUrl(config, pathname);
-  const answer = await ask(config, "DELETE", url);
+  const answer = await askToCancel(config, upload);
   // Only R2's own yes confirms it. A missing session (404) may be a finish that won the race: the finished object is
   // its, never canceled here, and its bytes stay held until the finish or the expiry settles them (Codex X6's MEDIUM
   // on #3502: a 404 with the object there was answered as a cancel, and both calls said yes).

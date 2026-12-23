@@ -63,7 +63,7 @@ async function fixture(): Promise<Store> {
   const store = (await ensureStatsId(OWNER))!;
   // Exercise the already-existing unfunded path. Never change funding approval or a feature flag.
   if (store.period?.funded === true) throw new Error("fixture unexpectedly funded");
-  const consent = { statsId: store.statsId!, code: "synthetic", verifier: "v".repeat(43), by: OWNER,
+  const consent = { statsId: store.statsId!, store, code: "synthetic", verifier: "v".repeat(43), by: OWNER,
     owner: { email: OWNER, handle: store.handle }, startedAt: Date.now(), sid: store.sid, ref: storeRef(store) };
   if (!(await finishConsent("zoom", consent)).ok) throw new Error("synthetic connection failed");
   target = testKey(store.statsId!, "zoom");

@@ -57,7 +57,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import * as exactReply from "@/lib/redis-reply";
-import { type Held, LockBusyError, setIfHeld, withLock } from "@/lib/redis-lock";
+import { type Held, LockBusyError, withLock } from "@/lib/redis-lock";
+import { WRITE_LIVE } from "@/lib/storage-reservations";
+import { storeLiveFence } from "@/lib/store-live-cache";
+import type { StoreLiveFence } from "@/lib/live-fence";
 import { canSeal, seal, unseal } from "@/lib/secret-box";
 import { type MeetProvider, MEET_NAMES, isMeetProvider } from "@/lib/call-setup";
 import {
@@ -389,11 +392,16 @@ const flowFresh = (startedAt: number): boolean => {
  * taken as the later word. A flow begun after the deletion (by more than the margin) is the person's new choice and
  * connects. A flow older than FLOW_MS keeps nothing ("expired"), so the mark, kept GONE_SECONDS, outlasts every
  * flow it has to stop.
+ *
+ * The store's erasure may land there too: nothing is kept for a store that is gone or being erased (`store`, checked in
+ * the same step as the write; #5229, Codex L), the access goes back, and the answer is "expired".
  */
 export async function finishConsent(
   provider: MeetProvider,
   input: {
     statsId: string;
+    /** The store the consent was started for, whose connection it is. */
+    store: Pick<Store, "email" | "sid" | "extra" | "statsId">;
     code: string;
     verifier: string;
     by: string;
@@ -426,17 +434,30 @@ export async function finishConsent(
 
 /**
  * KEYS[1] the renewal lock, KEYS[2] the store's connection, KEYS[3] the stores the provider account connected (its
- * index), KEYS[4] that account's deletion mark (forgetUser); ARGV[1] the lock's token, ARGV[2] the new connection,
- * ARGV[3] the cutoff: the time, in milliseconds, at or after which a deletion of that account stops this flow,
- * ARGV[4] the store. 1 the store is indexed and the connection kept; 0 the lock is no longer ours and nothing is
- * written; 2 a deletion at or after the cutoff (or a mark that does not read as a time) and nothing is written; -1 a
- * call of any other shape, refused before anything is read or written. The index is written before the connection,
- * so an index Redis refuses (a key of another type) stops the script before any connection is kept outside it.
+ * index), KEYS[4] that account's deletion mark (forgetUser), KEYS[5] the store's live key and KEYS[6] the erasing
+ * hash (lib/live-fence.ts); ARGV[1] the lock's token, ARGV[2] the new connection, ARGV[3] the cutoff: the time, in
+ * milliseconds, at or after which a deletion of that account stops this flow, ARGV[4] the store, ARGV[5] its field in
+ * the erasing hash, ARGV[6] the statsId its record must carry ("" for a store with an id) and ARGV[7] the ref its id
+ * key must hold. 1 the store is indexed and the connection kept; 0 the lock is no longer ours and nothing is written;
+ * 2 a deletion at or after the cutoff (or a mark that does not read as a time) and nothing is written; 3 the store is
+ * gone or being erased and nothing is written; -2 its record could not be read and nothing is written; -1 a call of
+ * any other shape, refused before anything is read or written. The index is written before the connection, so an
+ * index Redis refuses (a key of another type) stops the script before any connection is kept outside it.
  * Mirrored for tests in lib/redis-memory.ts.
  */
-const KEEP_UNLESS_GONE = `-- marktmorgen:meet-keep:v1
-if #KEYS ~= 4 or #ARGV ~= 4 or ARGV[1] == "" or ARGV[2] == "" or #ARGV[3] > 16 or not string.match(ARGV[3], "^[1-9]%d*$") or ARGV[4] == "" then return -1 end
+const KEEP_UNLESS_GONE = `-- marktmorgen:meet-keep:v2
+if #KEYS ~= 6 or #ARGV ~= 7 or ARGV[1] == "" or ARGV[2] == "" or #ARGV[3] > 16 or not string.match(ARGV[3], "^[1-9]%d*$") or ARGV[4] == "" or ARGV[5] == "" or ARGV[7] == "" then return -1 end
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+if redis.call("HGET", KEYS[6], ARGV[5]) then return 3 end
+if ARGV[6] == "" then
+  if redis.call("GET", KEYS[5]) ~= ARGV[7] then return 3 end
+else
+  local raw = redis.call("GET", KEYS[5])
+  if not raw then return 3 end
+  local ok, record = pcall(cjson.decode, raw)
+  if not ok or type(record) ~= "table" then return -2 end
+  if record["statsId"] ~= ARGV[6] then return 3 end
+end
 local gone = redis.call("GET", KEYS[4])
 if gone and (#gone > 16 or not string.match(gone, "^%d+$") or tonumber(gone) >= tonumber(ARGV[3])) then return 2 end
 redis.call("SADD", KEYS[3], ARGV[4])
@@ -460,12 +481,24 @@ end
 redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
 return 1`;
 
+/**
+ * Writes a connection only while the lock is ours and its store is there, in one step (lib/storage-reservations.ts,
+ * WRITE_LIVE): a renewal answered after the store's erasure never puts its sealed tokens back (#5229). "lost" when the
+ * lock is no longer ours or the answer is not known, as setIfHeld says; "gone" for a store erased or being erased.
+ */
+async function setConnection(held: Held, fence: StoreLiveFence, key: string, connection: Connection): Promise<"kept" | "lost" | "gone"> {
+  if (fence.statsId === null) return "lost";
+  const command = ["EVAL", WRITE_LIVE, 4, held.key, key, fence.live, fence.erasing, held.token, JSON.stringify(connection), fence.field, fence.statsId, fence.ref];
+  const written = repliesFor(await redisPipeline([command]).catch(() => []), 1)?.[0];
+  return written === 1 ? "kept" : written === -1 ? "gone" : "lost";
+}
+
 /** A malformed prior read stops this attempt before the grant's write. */
 class PriorConnectionUnreadError extends UnknownReplyError {}
 
 async function keepConnection(
   provider: MeetProvider,
-  input: { statsId: string; by: string; owner: { email: string; handle: string }; host?: string; startedAt: number },
+  input: { statsId: string; store: Pick<Store, "email" | "sid" | "extra" | "statsId">; by: string; owner: { email: string; handle: string }; host?: string; startedAt: number },
   traded: { tokens: Tokens; account: Account },
   held: Held,
 ): Promise<ConnectResult> {
@@ -491,10 +524,17 @@ async function keepConnection(
     broken: "",
     brokenAt: 0,
   };
+  const access = provider === "zoom" ? traded.tokens.access : traded.tokens.refresh;
+  const fence = await storeLiveFence(input.store);
+  // A store from before ids with no statsId cannot be told from its owner's next one: nothing is kept (lib/live-fence.ts).
+  if (fence.statsId === null) throw new LockBusyError("the store of the connection is not known");
   if (host) {
-    if (!(await setIfHeld(held, connKey(input.statsId, provider, host), JSON.stringify(connection)))) {
-      throw new LockBusyError("the connection changed while it was saved");
+    const kept = await setConnection(held, fence, connKey(input.statsId, provider, host), connection);
+    if (kept === "gone") {
+      await revoke(provider, access).catch(() => {});
+      return { ok: false, error: "expired" };
     }
+    if (kept !== "kept") throw new LockBusyError("the connection changed while it was saved");
     // A host's own: nothing else here is keyed by it. A different account
     // connected in its place has its access given back.
     if (before && before.account.id !== traded.account.id) await giveBack(input.statsId, before, host).catch(() => {});
@@ -503,14 +543,13 @@ async function keepConnection(
   // A store's own: kept and indexed in one step, and only while no deletion of that account was confirmed since the
   // flow began (KEEP_UNLESS_GONE). Before, the connection and its index were two writes and forgetUser read the index
   // between them, or before both, so a deletion confirmed to Zoom was undone by the write that followed.
-  const access = provider === "zoom" ? traded.tokens.access : traded.tokens.refresh;
   if (!flowFresh(input.startedAt)) {
     await revoke(provider, access).catch(() => {});
     return { ok: false, error: "expired" };
   }
-  const keys = [held.key, connKey(input.statsId, provider), userKey(provider, traded.account.id), goneKey(provider, traded.account.id)];
+  const keys = [held.key, connKey(input.statsId, provider), userKey(provider, traded.account.id), goneKey(provider, traded.account.id), fence.live, fence.erasing];
   const replies = repliesFor(
-    await redisPipeline([["EVAL", KEEP_UNLESS_GONE, keys.length, ...keys, held.token, JSON.stringify(connection), input.startedAt - GONE_MARGIN_MS, input.statsId]]),
+    await redisPipeline([["EVAL", KEEP_UNLESS_GONE, keys.length, ...keys, held.token, JSON.stringify(connection), input.startedAt - GONE_MARGIN_MS, input.statsId, fence.field, fence.statsId, fence.ref]]),
     1,
   );
   const keptAs = replies ? countOf(replies[0]) : null;
@@ -520,6 +559,13 @@ async function keepConnection(
     await revoke(provider, access).catch(() => {});
     return { ok: false, error: "removed" };
   }
+  if (keptAs === 3) {
+    // The store was erased, or its erasure began, while the person was at the provider: the same.
+    await revoke(provider, access).catch(() => {});
+    return { ok: false, error: "expired" };
+  }
+  // The store's record could not be read, and nothing was written: the grant is given back (finishConsent).
+  if (replies?.[0] === -2) throw new LockBusyError("the store of the connection could not be read");
   if (keptAs !== 1) throw new UnknownReplyError("keeping a meeting connection only while its account was not deleted since");
   // A different account connected in its place: the old one's access is given back.
   if (before && before.account.id !== traded.account.id) {
@@ -780,17 +826,17 @@ export class NotConnected extends Error {
 }
 
 /** Marks the connection broken, only while the renewal lock is still ours (it is only called holding it). */
-async function markBroken(held: Held, statsId: string, provider: MeetProvider, why: string, host = ""): Promise<boolean> {
+async function markBroken(held: Held, fence: StoreLiveFence, statsId: string, provider: MeetProvider, why: string, host = ""): Promise<boolean> {
   const c = await readConnection(statsId, provider, host);
   if (!c || c.broken) return false;
-  return setIfHeld(held, connKey(statsId, provider, host), JSON.stringify({ ...c, broken: why, brokenAt: Date.now() }));
+  return (await setConnection(held, fence, connKey(statsId, provider, host), { ...c, broken: why, brokenAt: Date.now() })) === "kept";
 }
 
 /** Hook for telling the owner once that a connection broke (set by the caller that knows the store). */
 export type BrokenHook = (provider: MeetProvider) => Promise<void>;
 
 /** The store a connection is used for: its stats id, its team's id and its owner's address now. */
-export type MeetStore = Pick<Store, "statsId" | "sid" | "email">;
+export type MeetStore = Pick<Store, "statsId" | "sid" | "email" | "extra">;
 
 /** Why a connection is not used when its maker may not use it now (issue #4010), after the account's name. */
 const MAKER_GONE = "was connected by someone who is no longer on the team, or whose role no longer allows it";
@@ -887,10 +933,11 @@ export async function accessFor(statsId: string, provider: MeetProvider, onBroke
         const open = unseal(now.access, context(statsId, provider, "access", host));
         if (open.ok) return { token: open.value, account: now.account.id };
       }
+      const fence = await storeLiveFence(store);
       const refresh = unseal(now.refresh, context(statsId, provider, "refresh", host));
       if (!refresh.ok) {
         const why = refresh.reason === "other-key" ? "the key that protects it was changed" : "what we kept could not be read";
-        if (await markBroken(held, statsId, provider, why, host)) await onBroken?.(provider).catch(() => {});
+        if (await markBroken(held, fence, statsId, provider, why, host)) await onBroken?.(provider).catch(() => {});
         throw new NotConnected(`${ACCOUNT_NAMES[provider]} needs connecting again: ${why}`, true);
       }
       let tokens: Tokens;
@@ -899,7 +946,7 @@ export async function accessFor(statsId: string, provider: MeetProvider, onBroke
       } catch (error) {
         if (error instanceof ProviderError && error.kind === "auth") {
           const why = `${ACCOUNT_NAMES[provider]} no longer lets us in (access was withdrawn or ran out)`;
-          if (await markBroken(held, statsId, provider, why, host)) await onBroken?.(provider).catch(() => {});
+          if (await markBroken(held, fence, statsId, provider, why, host)) await onBroken?.(provider).catch(() => {});
           throw new NotConnected(`${ACCOUNT_NAMES[provider]} needs connecting again`, true);
         }
         throw error;
@@ -912,9 +959,9 @@ export async function accessFor(statsId: string, provider: MeetProvider, onBroke
         refresh: tokens.refresh ? seal(tokens.refresh, context(statsId, provider, "refresh", host)) : now.refresh,
         scope: tokens.scope || now.scope,
       };
-      if (!(await setIfHeld(held, connKey(statsId, provider, host), JSON.stringify(next)))) {
-        throw new ProviderError("server", 0, "the connection changed while it was renewed");
-      }
+      const kept = await setConnection(held, fence, connKey(statsId, provider, host), next);
+      if (kept === "gone") throw new NotConnected(`${ACCOUNT_NAMES[provider]} is not connected`);
+      if (kept !== "kept") throw new ProviderError("server", 0, "the connection changed while it was renewed");
       return { token: tokens.access, account: now.account.id };
     });
   } catch (error) {

@@ -2,7 +2,8 @@
  * The Redis script of lib/meet-connect.ts, read from the file itself, answers the same on the stand-in
  * (lib/redis-memory.ts) as on Redis (CX-123 rules 24 and 30): KEEP_UNLESS_GONE keeps a store's new meeting
  * connection, indexed first, only while the renewal lock is the writer's and no deletion of that account was
- * confirmed since its consent flow began (forgetUser's mark).
+ * confirmed since its consent flow began (forgetUser's mark), and only while the store itself is live and not being
+ * erased (#5229).
  *
  * It refuses a call of the wrong shape (key or argument count, a cutoff that is not a time, an empty token,
  * connection or store) with -1 before touching anything, so a caller's slip is an unknown reply
@@ -31,7 +32,7 @@ const K = source.match(/const KEEP_UNLESS_GONE = `([\s\S]*?)`;/)?.[1] ?? "";
 const G = source.match(/const MARK_GONE = `([\s\S]*?)`;/)?.[1] ?? "";
 
 test("lib/meet-connect.ts defines the script", () => {
-  assert.match(K, /^-- marktmorgen:meet-keep:v1\n/);
+  assert.match(K, /^-- marktmorgen:meet-keep:v2\n/);
 });
 
 test("lib/meet-connect.ts defines the mark's script", () => {
@@ -43,20 +44,22 @@ type Arg = string | number;
 type Reply = number | "error" | { error: string };
 type Case = { name: string; setup: Arg[][]; run: Arg[]; reply: Reply; after: Arg[][]; state: unknown[] };
 
-const KEYS = ["lock", "conn", "idx", "gone"];
+const KEYS = ["lock", "conn", "idx", "gone", "live", "erasing"];
+// The store with an id: its field in the erasing hash, no statsId to compare, and the ref its id key holds.
+const STORE: Arg[] = ["field", "", "ref"];
 // The connection, the index's type (a set only once the store was added to it), and the lock (never touched by the script).
 const STATE: Arg[][] = [["GET", "conn"], ["TYPE", "idx"], ["GET", "lock"]];
 const nothing = [null, "none", "T"];
 const kept = ["J", "set", "T"];
 const keep = (name: string, setup: Arg[][], run: Arg[], reply: Reply, state: unknown[] = nothing): Case => ({
   name,
-  setup: [["SET", "lock", "T"], ...setup],
+  setup: [["SET", "lock", "T"], ["SET", "live", "ref"], ...setup],
   run: ["EVAL", K, ...run],
   reply,
   after: STATE,
   state,
 });
-const call = (cutoff: Arg = 1001, store: Arg = "s1", token: Arg = "T", connection: Arg = "J"): Arg[] => [4, ...KEYS, token, connection, cutoff, store];
+const call = (cutoff: Arg = 1001, store: Arg = "s1", token: Arg = "T", connection: Arg = "J", fence: Arg[] = STORE): Arg[] => [6, ...KEYS, token, connection, cutoff, store, ...fence];
 
 const OUT_OF_RANGE = "ERR value is not an integer or out of range";
 const TOO_MANY = "ERR Number of keys can't be greater than number of args";
@@ -80,11 +83,11 @@ const CASES: Case[] = [
   keep("an empty store is refused", [], call(1001, ""), -1),
   keep("an empty token is refused", [], call(1001, "s1", ""), -1),
   keep("an empty connection is refused", [], call(1001, "s1", "T", ""), -1),
-  keep("a key too few is refused", [], [3, ...KEYS.slice(0, 3), "T", "J", 1001, "s1"], -1),
-  keep("a key too many is refused", [], [5, ...KEYS, "more", "T", "J", 1001, "s1"], -1),
+  keep("a key too few is refused", [], [5, ...KEYS.slice(0, 5), "T", "J", 1001, "s1", ...STORE], -1),
+  keep("a key too many is refused", [], [7, ...KEYS, "more", "T", "J", 1001, "s1", ...STORE], -1),
   keep("an argument too many is refused", [], [...call(), "extra"], -1),
   keep("an argument too few is refused", [], call().slice(0, -1), -1),
-  keep("a key count with a leading zero is Redis's own error", [], ["04", ...KEYS, "T", "J", 1001, "s1"], { error: OUT_OF_RANGE }),
+  keep("a key count with a leading zero is Redis's own error", [], ["06", ...KEYS, "T", "J", 1001, "s1"], { error: OUT_OF_RANGE }),
   keep("a negative key count is Redis's own error", [], [-1, ...KEYS, "T", "J", 1001, "s1"], { error: "ERR Number of keys can't be negative" }),
   keep("more keys than arguments is Redis's own error", [], [9, ...KEYS, "T"], { error: TOO_MANY }),
   // A count past 64 bits is not read as a number at all (Codex X6 on #3333, LOW): Redis answers out of range, not
@@ -93,6 +96,19 @@ const CASES: Case[] = [
   keep("a key count one past 64 bits is out of range", [], ["9223372036854775808", ...KEYS, "T", "J", 1001, "s1"], { error: OUT_OF_RANGE }),
   keep("a negative key count one past 64 bits is out of range", [], ["-9223372036854775809", ...KEYS, "T", "J", 1001, "s1"], { error: OUT_OF_RANGE }),
   keep("the largest key count within 64 bits is more keys than arguments", [], ["9223372036854775807", ...KEYS, "T", "J", 1001, "s1"], { error: TOO_MANY }),
+  // The store's own fence (lib/live-fence.ts), read in the same step (#5229).
+  keep("keeps nothing for a store being erased", [["HSET", "erasing", "field", "1"]], call(), 3),
+  keep("keeps it while only another store is being erased", [["HSET", "erasing", "other", "1"]], call(), 1, kept),
+  keep("keeps nothing once the store's id key is gone", [["DEL", "live"]], call(), 3),
+  keep("keeps nothing once the id key holds another ref", [["SET", "live", "moved"]], call(), 3),
+  keep("a lost lock is said before the store", [["SET", "lock", "X"], ["DEL", "live"]], call(), 0, [null, "none", "X"]),
+  keep("a store from before ids is kept while its record carries its statsId", [["SET", "live", '{"statsId":"s1"}']], call(1001, "s1", "T", "J", ["field", "s1", "ref"]), 1, kept),
+  keep("keeps nothing once that record is the owner's next store", [["SET", "live", '{"statsId":"s2"}']], call(1001, "s1", "T", "J", ["field", "s1", "ref"]), 3),
+  keep("keeps nothing once that record is gone", [["DEL", "live"]], call(1001, "s1", "T", "J", ["field", "s1", "ref"]), 3),
+  keep("a record that does not parse is unknown", [["SET", "live", "{"]], call(1001, "s1", "T", "J", ["field", "s1", "ref"]), -2),
+  keep("a record that is not an object is unknown", [["SET", "live", "7"]], call(1001, "s1", "T", "J", ["field", "s1", "ref"]), -2),
+  keep("an empty erasing field is refused", [], call(1001, "s1", "T", "J", ["", "", "ref"]), -1),
+  keep("an empty ref is refused", [], call(1001, "s1", "T", "J", ["field", "", ""]), -1),
 ];
 
 // MARK_GONE: the mark's value and whether it expires, after the call.

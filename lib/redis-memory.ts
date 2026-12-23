@@ -4473,7 +4473,7 @@ export class MemoryRedis {
           return 1;
         }
         if (key.startsWith("-- marktmorgen:meet-gone:v1\n")) return this.meetGone(args);
-        if (key.startsWith("-- marktmorgen:meet-keep:v1\n")) return this.meetKeep(args);
+        if (key.startsWith("-- marktmorgen:meet-keep:v2\n")) return this.meetKeep(args);
         // The take scripts and their kin, mirrored from the tests' stand-in (lib/redis-memory-take.ts), by the name on the
         // script's first line, so `next dev` and the demo store run them too (#4969's Mobile render). Last, before the
         // refusal: a script the chain above already runs is never taken here.
@@ -5668,18 +5668,33 @@ export class MemoryRedis {
 
   /**
    * lib/meet-connect.ts KEEP_UNLESS_GONE, step for step: a store's new meeting connection kept, and indexed first,
-   * only while the renewal lock is the writer's and no deletion of its account is at or after the cutoff; -1, as the
-   * script answers, for a call of any other shape. A key count Redis itself refuses throws Redis's own error
-   * (tests/meet-redis-scripts.test.ts holds it to Redis).
+   * only while the renewal lock is the writer's, its store is live and no deletion of its account is at or after the
+   * cutoff; -1, as the script answers, for a call of any other shape. A key count Redis itself refuses throws Redis's
+   * own error (tests/meet-redis-scripts.test.ts holds it to Redis).
    */
   private meetKeep(args: string[]): unknown {
     // The key count as Redis reads it (evalShape): a count past 64 bits is out of range, never more keys than
     // arguments (Codex X6 on #3333, LOW).
     const { keys, argv } = evalShape(args);
-    if (keys.length !== 4 || argv.length !== 4 || argv[0] === "" || argv[1] === "" || !/^[1-9][0-9]{0,15}$/.test(argv[2]) || argv[3] === "") return -1;
-    const [lock, conn, index, goneMark] = keys;
-    const [token, connection, cutoff, statsId] = argv;
+    if (keys.length !== 6 || argv.length !== 7 || argv[0] === "" || argv[1] === "" || !/^[1-9][0-9]{0,15}$/.test(argv[2]) || argv[3] === "" || argv[4] === "" || argv[6] === "") return -1;
+    const [lock, conn, index, goneMark, live, erasing] = keys;
+    const [token, connection, cutoff, statsId, field, ownStatsId, ref] = argv;
     if (this.run(["GET", lock]) !== token) return 0;
+    if (this.run(["HGET", erasing, field]) !== null) return 3;
+    const raw = this.run(["GET", live]);
+    if (ownStatsId === "") {
+      if (raw !== ref) return 3;
+    } else {
+      if (typeof raw !== "string") return 3;
+      let record: unknown;
+      try {
+        record = JSON.parse(raw);
+      } catch {
+        return -2;
+      }
+      if (!record || typeof record !== "object") return -2;
+      if ((record as { statsId?: unknown }).statsId !== ownStatsId) return 3;
+    }
     const gone = this.run(["GET", goneMark]);
     if (typeof gone === "string" && (!/^[0-9]{1,16}$/.test(gone) || Number(gone) >= Number(cutoff))) return 2;
     this.live(index);

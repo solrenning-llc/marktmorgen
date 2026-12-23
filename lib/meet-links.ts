@@ -98,7 +98,7 @@ export async function keepMeetStore(store: Pick<Store, "callsId" | "handle">, en
 
 const lockKey = (scope: string) => `nl:meet:lock:${scope}`;
 
-type StoreRef = Pick<Store, "statsId" | "sid" | "handle" | "callsId" | "email">;
+type StoreRef = Pick<Store, "statsId" | "sid" | "handle" | "callsId" | "email" | "extra">;
 
 /** A problem, in words a creator can act on. */
 export function problemWords(error: unknown, provider: MeetProvider): string {

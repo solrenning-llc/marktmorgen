@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { finishConsent, forgetUser } from "@/lib/meet-connect";
-import { claimHandle, ensureStatsId, storeForEmail } from "@/lib/store";
+import { claimHandle, ensureStatsId, storeForEmail, type Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -118,17 +118,17 @@ const deletionBegunAgo = (ms: number) => {
 async function main(): Promise<void> {
   redis.clear();
   console.error = () => {};
-  const stores: { statsId: string; owner: { email: string; handle: string } }[] = [];
+  const stores: { statsId: string; store: Store; owner: { email: string; handle: string } }[] = [];
   for (const handle of ["zrace-one", "zrace-two"]) {
     const email = `${handle}@example.com`;
     await claimHandle(email, handle, handle, "");
     await ensureStatsId(email);
     const store = (await storeForEmail(email))!;
-    stores.push({ statsId: store.statsId!, owner: { email, handle } });
+    stores.push({ statsId: store.statsId!, store, owner: { email, handle } });
   }
   const [one, two] = stores;
   const consent = (statsId: string, startedAt = Date.now()) =>
-    finishConsent("zoom", { statsId, code: `code-${statsId}`, verifier: "v".repeat(43), by: "owner@example.com", owner: one.owner, startedAt });
+    finishConsent("zoom", { statsId, store: stores.find((s) => s.statsId === statsId)!.store, code: `code-${statsId}`, verifier: "v".repeat(43), by: "owner@example.com", owner: one.owner, startedAt });
   const kept = (statsId: string) => [redis.run(["EXISTS", connKey(statsId)]), redis.run(["SISMEMBER", userIndex, statsId])];
   const reset = async () => {
     // Only what these cases write: the stores themselves stay as they are.

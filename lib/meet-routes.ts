@@ -120,6 +120,7 @@ async function finishHostConnect(
   try {
     const result = await finishConsent("google", {
       statsId: taken.statsId,
+      store,
       code,
       verifier: taken.verifier,
       by: email,
@@ -181,6 +182,7 @@ export async function finishConnect(request: NextRequest, provider: MeetProvider
   try {
     const result = await finishConsent(provider, {
       statsId: taken.statsId,
+      store,
       code,
       verifier: taken.verifier,
       by: email,

@@ -22,7 +22,7 @@ const WRITE = '-- marktmorgen:fenced-set:v1\nif redis.call("GET", KEYS[1]) == AR
  * next store under the same key never lets the erased store's row back in (Codex X8 on #4951, X5 on #4942; Claude 2 on
  * #4937). A record that does not parse is unknown: -2, and nothing is written.
  */
-const WRITE_LIVE = `-- marktmorgen:fenced-set-live:v3
+export const WRITE_LIVE = `-- marktmorgen:fenced-set-live:v3
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
 if redis.call("HGET", KEYS[4], ARGV[3]) then return -1 end
 if ARGV[4] == "" then

@@ -264,7 +264,7 @@ async function main(): Promise<void> {
   zoomAnswers = true;
   answering(42);
   // When the consent flow began (main's finishConsent keeps only a fresh flow, c7d9a3938c): just now.
-  const consent = { statsId: SID, code: "code-1", verifier: "v".repeat(43), by: OWNER, owner: { email: OWNER, handle: "meetshop" }, startedAt: Date.now() };
+  const consent = { statsId: SID, store: world.store, code: "code-1", verifier: "v".repeat(43), by: OWNER, owner: { email: OWNER, handle: "meetshop" }, startedAt: Date.now() };
   is("finishConsent throws unknown", await outcome(() => finishConsent("zoom", consent)), "unknown");
   restore();
   zoomAnswers = false;
@@ -288,7 +288,7 @@ async function main(): Promise<void> {
     const replies = await pipe(commands);
     return replies.map((reply, index) => {
       const command = commands[index];
-      if (command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:meet-keep:v1\n")) {
+      if (command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:meet-keep:v2\n")) {
         keptThenUnread = reply === 1;
         return 42;
       }

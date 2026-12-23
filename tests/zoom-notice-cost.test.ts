@@ -94,9 +94,10 @@ async function main(): Promise<void> {
   const email = "zcost-one@example.com";
   await claimHandle(email, "zcost-one", "zcost-one", "");
   await ensureStatsId(email);
-  const statsId = (await storeForEmail(email))!.statsId!;
+  const shop = (await storeForEmail(email))!;
+  const statsId = shop.statsId!;
   const owner = { email, handle: "zcost-one" };
-  const kept = await finishConsent("zoom", { statsId, code: "code-1", verifier: "v".repeat(43), by: email, owner, startedAt: Date.now() });
+  const kept = await finishConsent("zoom", { statsId, store: shop, code: "code-1", verifier: "v".repeat(43), by: email, owner, startedAt: Date.now() });
   is("connected (set-up)", kept.ok, true);
   is("indexed under the Zoom user (set-up)", redis.run(["SISMEMBER", index, statsId]), 1);
   const connection = redis.run(["GET", `nl:meet:conn:${statsId}:zoom`]) as string;

@@ -21,21 +21,24 @@ import { memberCouponId } from "@/lib/member-price-rules";
 const madeKey = (account: string, percent: number) => `nl:fair:c:${account}:${percent}`;
 const memberMadeKey = (account: string, percent: number) => `nl:member:c:${account}:${percent}`;
 
-/** The coupon's id, made on the account if it is not there yet. Throws when Stripe has neither made nor found it. */
-export async function fairCoupon(account: string, percent: number): Promise<string> {
-  return percentCoupon(account, percent, fairCouponId(percent), madeKey(account, percent), "Fair price for your country", "fair-price", "fair price");
+/**
+ * The coupon's id, made on the account if it is not there yet. Throws when Stripe has neither made nor found it.
+ * `again`: Stripe just said it has no such coupon (its creator deleted it), so our note that it was made is not read.
+ */
+export async function fairCoupon(account: string, percent: number, again = false): Promise<string> {
+  return percentCoupon(account, percent, fairCouponId(percent), madeKey(account, percent), "Fair price for your country", "fair-price", "fair price", again);
 }
 
 /**
  * A member price's coupon (lib/member-price.ts, 620 [SZ4]): the same, one per
  * percentage, named so the buyer sees on Stripe's page why the price is lower.
  */
-export async function memberCoupon(account: string, percent: number): Promise<string> {
-  return percentCoupon(account, percent, memberCouponId(percent), memberMadeKey(account, percent), "Member price", "member-price", "member price");
+export async function memberCoupon(account: string, percent: number, again = false): Promise<string> {
+  return percentCoupon(account, percent, memberCouponId(percent), memberMadeKey(account, percent), "Member price", "member-price", "member price", again);
 }
 
-async function percentCoupon(account: string, percent: number, id: string, key: string, name: string, purpose: string, what: string): Promise<string> {
-  const [known] = await redisPipeline([["GET", key]]).catch(() => [null]);
+async function percentCoupon(account: string, percent: number, id: string, key: string, name: string, purpose: string, what: string, again: boolean): Promise<string> {
+  const [known] = again ? [null] : await redisPipeline([["GET", key]]).catch(() => [null]);
   if (known === "1") return id;
   try {
     const made: unknown = await onAccount(

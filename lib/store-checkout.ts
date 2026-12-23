@@ -179,6 +179,10 @@ export class ReturningCodeRefused extends Error {
   }
 }
 
+/** Whether Stripe refused a checkout because it has no coupon of this very id. */
+const saysNoCoupon = (error: unknown, coupon: string | null): boolean =>
+  Boolean(coupon) && error instanceof StripeError && error.code === "resource_missing" && /^No such coupon\b/i.test(error.stripeMessage) && error.stripeMessage.includes(`'${coupon}'`);
+
 /**
  * Opens a checkout for one product and returns where to send the buyer.
  *
@@ -595,6 +599,8 @@ export async function createCheckout(
   // (lib/platform-share.ts): the fee set below is the share of the least the
   // buyer can pay, and whatever is above what they did pay is given back.
   const mayComeOff: MayComeOff[] = [];
+  // A coupon of ours (an introductory, a member's or a country's price) made again when its creator deleted it at Stripe.
+  let couponAgain: (() => Promise<string>) | null = null;
   if (extras.coupon && !pwyw && extras.welcome) {
     // A welcome offer with a deadline of the person's own (lib/welcome-offer.ts).
     body.set("discounts[0][coupon]", extras.coupon);
@@ -606,7 +612,9 @@ export async function createCheckout(
     body.set("metadata[winback]", "yes");
     mayComeOff.push(extras.coupon === store.winback.coupon ? { kind: "percent", percent: store.winback.percent } : { kind: "unknown" });
   } else if (intro) {
-    body.set("discounts[0][coupon]", await introCoupon(store.stripeAccountId, store.currency, product.priceCents - intro.cents, intro.count));
+    const coupon = (again: boolean) => introCoupon(store.stripeAccountId as string, store.currency, product.priceCents - intro.cents, intro.count, again);
+    body.set("discounts[0][coupon]", await coupon(false));
+    couponAgain = () => coupon(true);
     // What the order says it was: the thanks page and the email read these (lib/purchase-email.ts).
     body.set("metadata[intro]", String(intro.count));
     body.set("metadata[intro_cents]", String(intro.cents));
@@ -618,11 +626,15 @@ export async function createCheckout(
     // typed over for somebody else (Codex X4 on #2999). No address proved, no member price: refused.
     if (!extras.member?.email) throw new Error("The payment page could not be opened");
     body.set("customer", await memberCustomer(store.stripeAccountId, extras.member.email));
-    body.set("discounts[0][coupon]", await memberCoupon(store.stripeAccountId, memberOffNow));
+    const coupon = (again: boolean) => memberCoupon(store.stripeAccountId as string, memberOffNow, again);
+    body.set("discounts[0][coupon]", await coupon(false));
+    couponAgain = () => coupon(true);
     body.set("metadata[member]", String(memberOffNow));
     mayComeOff.push({ kind: "percent", percent: memberOffNow });
   } else if (fairOffNow > saleOffNow) {
-    body.set("discounts[0][coupon]", await fairCoupon(store.stripeAccountId, fairOffNow));
+    const coupon = (again: boolean) => fairCoupon(store.stripeAccountId as string, fairOffNow, again);
+    body.set("discounts[0][coupon]", await coupon(false));
+    couponAgain = () => coupon(true);
     body.set("metadata[fair]", `${extras.country}:${fairOffNow}`);
     mayComeOff.push({ kind: "percent", percent: fairOffNow });
   } else if (saleOffNow > 0) {
@@ -975,6 +987,15 @@ export async function createCheckout(
         // account: the buyer typed it for a discount, so no checkout opens at
         // a price they did not ask for. They are told on the form.
         throw new ReturningCodeRefused("code");
+      }
+      if (couponAgain && saysNoCoupon(error, body.get("discounts[0][coupon]"))) {
+        // The offer is still on, and its coupon was deleted in the creator's Stripe dashboard (#4377): the same coupon
+        // is made again, once, so the buyer pays the price they were shown. Not made again, no checkout opens: it
+        // never opens at the full price.
+        console.error("an offer's coupon was deleted at Stripe; made again for this checkout", error);
+        body.set("discounts[0][coupon]", await couponAgain());
+        couponAgain = null;
+        continue;
       }
       if (body.has("discounts[0][promotion_code]") && error instanceof StripeError && error.status === 400 && /promotion|coupon|discount/i.test(error.message)) {
         // The code from the link is real but not for this sale — a minimum,

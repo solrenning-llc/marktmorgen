@@ -14,10 +14,13 @@ import { introCouponId } from "@/lib/intro-price";
 
 const madeKey = (account: string, id: string) => `nl:intro:c:${account}:${id}`;
 
-/** The coupon's id, made on the account if it is not there yet. Throws when Stripe has neither made nor found it. */
-export async function introCoupon(account: string, currency: string, offCents: number, count: number): Promise<string> {
+/**
+ * The coupon's id, made on the account if it is not there yet. Throws when Stripe has neither made nor found it.
+ * `again`: Stripe just said it has no such coupon (its creator deleted it), so our note that it was made is not read.
+ */
+export async function introCoupon(account: string, currency: string, offCents: number, count: number, again = false): Promise<string> {
   const id = introCouponId(currency, offCents, count);
-  const [known] = await redisPipeline([["GET", madeKey(account, id)]]).catch(() => [null]);
+  const [known] = again ? [null] : await redisPipeline([["GET", madeKey(account, id)]]).catch(() => [null]);
   if (known === "1") return id;
   try {
     const made: unknown = await onAccount(

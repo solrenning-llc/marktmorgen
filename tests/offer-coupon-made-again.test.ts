@@ -1,0 +1,138 @@
+/**
+ * An introductory price, a member's price and a country's price each take a coupon off on the creator's own Stripe
+ * account, made once and noted here with no end. The creator deleting that coupon in the Stripe dashboard left the note,
+ * so every later checkout of the offer was refused (#4377, Codex X8). The refused checkout now makes the same coupon
+ * again, once, and opens at the price the buyer was shown; it never opens at the full price.
+ *
+ * Checked against a stand-in for Stripe; nothing real is reached.
+ */
+import { TEST_CONSENT } from "./digital-consent-fixture";
+import { addProduct, claimHandle, ensureStatsId, setFair, setProductIntro, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { readProduct } from "@/lib/catalog";
+import { createCheckout } from "@/lib/store-checkout";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+import { paidPeriod } from "./billing-period-fixture";
+
+const OWNER = "offer-coupon@example.com";
+const ACCOUNT = "acct_1TestOffrCoupon";
+/** The coupons the creator's account holds, by id, as they were made. */
+const live = new Map<string, URLSearchParams>();
+let made: string[] = [];
+let sent: URLSearchParams[] = [];
+let customers = 0;
+/** What Stripe says of a coupon it does not have. */
+let missing: (id: string) => { status: number; code?: string; message: string };
+let refuseMaking = false;
+let deleteAtOnce = false;
+const noSuch = (id: string) => ({ status: 400, code: "resource_missing", message: `No such coupon: '${id}'` });
+
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(String(input));
+  const path = url.pathname.replace(/^\/v1/, "");
+  const method = init?.method ?? "GET";
+  const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const body = new URLSearchParams(String(init?.body ?? ""));
+  if (path === "/checkout/sessions" && method === "POST") {
+    sent.push(body);
+    const coupon = body.get("discounts[0][coupon]");
+    if (coupon && !live.has(coupon)) {
+      const { status, code, message } = missing(coupon);
+      return answer({ error: { type: "invalid_request_error", code, message, param: "discounts[0][coupon]" } }, status);
+    }
+    return answer({ id: `cs_test_${"o".repeat(24)}`, url: "https://checkout.stripe.com/c/pay/test" });
+  }
+  if (path === "/coupons" && method === "POST") {
+    const id = body.get("id") ?? "";
+    if (refuseMaking) return answer({ error: { type: "api_error", message: "synthetic refusal" } }, 500);
+    if (live.has(id)) return answer({ error: { code: "resource_already_exists", message: "Coupon already exists." } }, 400);
+    made.push(id);
+    if (!deleteAtOnce) live.set(id, body);
+    return answer({ id });
+  }
+  if (path === "/customers" && method === "POST") {
+    customers += 1;
+    return answer({ id: "cus_OfferCoupon01", email: body.get("email") });
+  }
+  if (method === "GET") return answer({ object: "list", data: [], has_more: false });
+  return answer({ error: { message: `no stand-in for ${method} ${path}` } }, 404);
+}) as typeof fetch;
+
+async function main(): Promise<void> {
+  redis.clear();
+  process.env.STRIPE_SECRET_KEY = "sk_test_offer_coupon_only_a_stand_in";
+  await claimHandle(OWNER, "offercoupon", "Harbor Kitchen", "");
+  await ensureStatsId(OWNER);
+  await setStripeAccount(OWNER, ACCOUNT, true);
+  await setSubscription(OWNER, { customerId: "cus_OfferOwner1", subscriptionId: "sub_OfferOwner1", active: true, period: paidPeriod() });
+  const club = await addProduct(OWNER, "Supper Club", "", "20", { interval: "month", trialDays: 0, payments: 0 });
+  const planner = await addProduct(OWNER, "Planner", "", "50", null);
+  if (!club.ok || !planner.ok) throw new Error("no product");
+  await setProductLink(OWNER, club.product.id, "https://example.com/club");
+  await setProductLink(OWNER, planner.product.id, "https://example.com/planner");
+  await setProductIntro(OWNER, club.product.id, { cents: 500, count: 3 });
+  await setFair(OWNER, { on: true, auto: true, maxOff: 50, levels: { MX: 30 } });
+  const open = async (product: string, more: Parameters<typeof createCheckout>[4]) => {
+    made = [];
+    sent = [];
+    customers = 0;
+    const store = (await storeForEmail(OWNER))!;
+    const log = console.error;
+    console.error = () => {};
+    try {
+      const { url } = await createCheckout(store, (await readProduct(store, product))!, "https://marktmorgen.com", "", { ...more, digitalConsent: TEST_CONSENT });
+      return url ? "opened" : "no address";
+    } catch {
+      return "refused";
+    } finally {
+      console.error = log;
+    }
+  };
+  const cases = [
+    { name: "an introductory price", product: club.product.id, more: {}, id: "mm_intro_usd_1500_3", says: "metadata[intro]" },
+    { name: "a country's price", product: planner.product.id, more: { country: "MX" }, id: "mm_fair_30", says: "metadata[fair]" },
+    { name: "a member's price", product: planner.product.id, more: { member: { percent: 20, email: "member@example.com" } }, id: "mm_member_20", says: "metadata[member]" },
+  ] as const;
+  for (const c of cases) {
+    part(`${c.name}: made once, and used again`);
+    missing = noSuch;
+    is("the first checkout makes the coupon", [await open(c.product, c.more), made, sent.length], ["opened", [c.id], 1]);
+    const whole = String(live.get(c.id));
+    is("the next one uses it", [await open(c.product, c.more), made, sent.length], ["opened", [], 1]);
+
+    part(`Was RED: ${c.name}, its coupon deleted in the Stripe dashboard`);
+    live.delete(c.id);
+    is("the checkout still opens, with the coupon made again once", [await open(c.product, c.more), made, sent.length], ["opened", [c.id], 2]);
+    is("the same coupon, taking off what it did", String(live.get(c.id)), whole);
+    is("no request ever left the discount out, and the order says the offer", sent.map((body) => [body.get("discounts[0][coupon]"), body.has(c.says)]), [[c.id, true], [c.id, true]]);
+    is("the same request twice", String(sent[0]) === String(sent[1]), true);
+    is("a member's customer is not made twice", customers <= 1, true);
+    is("the one after uses it as before", [await open(c.product, c.more), made, sent.length], ["opened", [], 1]);
+
+    part(`${c.name}: never at the full price`);
+    live.delete(c.id);
+    refuseMaking = true;
+    is("not made again: no checkout", [await open(c.product, c.more), sent.length], ["refused", 1]);
+    refuseMaking = false;
+    deleteAtOnce = true;
+    is("made and gone again: tried once, then no checkout", [await open(c.product, c.more), made, sent.length], ["refused", [c.id], 2]);
+    deleteAtOnce = false;
+    for (const [what, answer] of [
+      ["another coupon", { status: 400, code: "resource_missing", message: "No such coupon: 'mm_other_1'" }],
+      ["something else missing", { status: 400, code: "resource_missing", message: `No such price: '${c.id}'` }],
+      ["no code", { status: 400, message: `No such coupon: '${c.id}'` }],
+      ["Stripe down", { status: 500, code: "api_error", message: "synthetic outage" }],
+    ] as const) {
+      missing = () => answer;
+      is(`${what}: nothing is made on it, and no checkout opens`, [await open(c.product, c.more), made, sent.length], ["refused", [], 1]);
+    }
+    missing = noSuch;
+    is("then made again", [await open(c.product, c.more), made], ["opened", [c.id]]);
+  }
+  done();
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

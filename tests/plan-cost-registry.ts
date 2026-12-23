@@ -83,6 +83,8 @@ import { TOP_HEIGHT, viewingBytes } from "@/lib/stream-rules";
 import { VISITS_INCLUDED } from "@/lib/traffic-rules";
 import { DELIVERY_WRITE_MAX_BYTES } from "@/lib/webhook-limits";
 import { ORDERS_INCLUDED } from "@/lib/order-rules";
+import { MAX_MAIL_PICTURE_BYTES } from "@/lib/mail-picture-rules";
+import { MAX_REVIEW_PHOTOS, MAX_REVIEW_PHOTO_BYTES } from "@/lib/review-summary";
 import { CONTACT_COMMANDS_MOST, CONTACT_READ_BYTES } from "@/lib/contacts";
 import { MAX_CART } from "@/lib/cart-rules";
 import { AUTOMATIC_AI_STORE_MICRO_USD } from "@/lib/ai-spend-policy";
@@ -3453,6 +3455,36 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/spend-cost-table.ts", names: ["UPSTASH_MICRO_USD_PER_GB_MONTH", "daily average"] },
     ],
     basis: "The plan's data room full every day of the month, at Upstash's storage rate: everything a store keeps and what its orders leave is taken from it before it is written (orders' room held at the checkout at the most an order can take, and charged what each of its writes really adds, lib/order-data.ts), and past it a write is refused, never an order. Every record kept outside it (tests/store-data-registry.ts, which fails for a key family that does not say how it is bounded) at what it keeps on average over a month, which is what Upstash bills: each part at every unit of every window its expiry touches.",
+  },
+  {
+    id: "mail-pictures",
+    feature: "Pictures in a creator's emails, kept for as long as the store is (issue #4178)",
+    // Each takes one of the store's integration units ("mail-picture", lib/metered-limits.ts withinServiceWhy), so at
+    // most the plan's integration figure a month, every one at its largest, kept for the first year: twelve months of
+    // them in its dearest month. Not measured by the storage brake (images/<imageFolder>/, lib/storage-quota.ts).
+    monthlyUsd: (tier) => ((STORE_ALLOWANCES[tier].integration * 12 * MAX_MAIL_PICTURE_BYTES) / GB) * STORAGE_PER_GB,
+    sources: [
+      { file: "lib/mail-picture-rules.ts", names: ["MAX_MAIL_PICTURE_BYTES"] },
+      { file: "lib/mail-pictures.ts", names: ["keepMailPicture", "allowOverwrite: false"] },
+      { file: "app/api/store/mail/picture/route.ts", names: ["withinServiceWhy(\"mail-picture\"", "keepMailPicture(ref, checked)"] },
+    ],
+    basis: "Every integration unit of every month a picture at MAX_MAIL_PICTURE_BYTES, all kept the first year, at the dearest store a file may be in. Whether email pictures get a count of their own, a limit the creator sees, is the owner's decision; this line prices them without one.",
+  },
+  {
+    id: "review-photos",
+    feature: "Buyers' review photos, kept for as long as their review is (issue #4180)",
+    // A review comes with a paid order (app/api/store/review/route.ts reads its proof), and keeps at most
+    // MAX_REVIEW_PHOTOS, each at most MAX_REVIEW_PHOTO_BYTES; one replaced or taken off is deleted after the write. So at
+    // most every order of the window's photos, kept for the first year: twelve months of them in its dearest month. Not
+    // measured by the storage brake (images/<imageFolder>/, lib/storage-quota.ts).
+    monthlyUsd: (tier) => ((ORDERS_INCLUDED[tier] * 12 * MAX_REVIEW_PHOTOS * MAX_REVIEW_PHOTO_BYTES) / GB) * STORAGE_PER_GB,
+    sources: [
+      { file: "lib/review-summary.ts", names: ["MAX_REVIEW_PHOTOS", "MAX_REVIEW_PHOTO_BYTES"] },
+      { file: "lib/review-photo.ts", names: ["putReviewPhoto", "dropReviewPhoto"] },
+      { file: "app/api/store/review/route.ts", names: ["putReviewPhoto(storeRef(store), checked)"] },
+      { file: "lib/order-rules.ts", names: ["ORDERS_INCLUDED"] },
+    ],
+    basis: "Every order of every month with its review's photos at their largest, all kept the first year, at the dearest store a file may be in.",
   },
   {
     id: "community-pictures",

@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { membersFence } from "@/lib/erasure-fence";
 import { DataRoomError } from "@/lib/store-data";
 import { DATA_FULL_BUYER_WORDS } from "@/lib/store-data-rules";
 import { cookies } from "next/headers";
@@ -64,7 +65,7 @@ export async function POST(request: NextRequest) {
       return new Response(null, { status: 303, headers: { Location: `${base}/${lessonId}#quiz`, "Cache-Control": "no-store" } });
     }
     try {
-      await markLesson(product.course.id, access.learner.email, lessonId, done, store);
+      await markLesson(product.course.id, access.learner.email, lessonId, done, store, false, done ? await membersFence(store, [access.learner.email], startedAt) : null);
     } catch (error) {
       // No room in the store's data room: the lesson stays as it was (lib/store-data.ts).
       if (error instanceof DataRoomError) return new Response(DATA_FULL_BUYER_WORDS, { status: 409, headers: { "Cache-Control": "no-store" } });

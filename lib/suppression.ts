@@ -230,3 +230,33 @@ export const fencedBy = (fence: MembersFence) => ({
   print: suppressionPrint(fence.listId, fence.emails[0]),
   seconds: DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds)),
 });
+
+/**
+ * Adds a member to a set a course keeps of a student (the lessons they marked done, lib/learn.ts; those they passed,
+ * lib/quiz.ts), only while they were not deleted from the store in the last ARGV[3] seconds, in one step with the
+ * write (#4435): a request let in before the deletion never puts back what it took. KEYS[1] the set, KEYS[2] the
+ * store's prints; ARGV[1] the member, ARGV[2] the student's print. Answers SADD's 1 or 0, -1 for a deletion that
+ * recent and -2 for a print that is not whole seconds: nothing written. Billed 1 + 2, and 1 more (TIME) for a student
+ * who has a print; lib/redis-memory.ts runs it the same way.
+ */
+export const ADD_UNLESS_ERASED = `-- marktmorgen:add-unless-erased:v1
+local at = redis.call("HGET", KEYS[2], ARGV[2])
+if at then
+  if not string.match(at, "^%d+$") then return -2 end
+  if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[3]) then return -1 end
+end
+return redis.call("SADD", KEYS[1], ARGV[1])`;
+
+/**
+ * Adds it (ADD_UNLESS_ERASED), or with no fence a plain SADD: "added", "there" when it was already, "erased" when the
+ * student was just deleted and nothing was written. Any other reply is unknown and thrown (CX-123 rule 24).
+ */
+export async function addUnlessErased(key: string, member: string, fence: MembersFence | null): Promise<"added" | "there" | "erased"> {
+  const gate = fence && fencedBy(fence);
+  const command: Command = gate ? ["EVAL", ADD_UNLESS_ERASED, 2, key, gate.key, member, gate.print, gate.seconds] : ["SADD", key, member];
+  const reply = repliesFor(await redisPipeline([command]), 1)?.[0];
+  if (reply === 1) return "added";
+  if (reply === 0) return "there";
+  if (gate && reply === -1) return "erased";
+  throw new UnknownReplyError("whether something of a student was kept");
+}

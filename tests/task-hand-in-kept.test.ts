@@ -32,6 +32,7 @@ import { answering } from "./security/next-headers";
 import { paidPeriod } from "./billing-period-fixture";
 import { deleted, files, setFailDeletes } from "./buyer-actions-blob";
 import { POST } from "@/app/api/store/course/task/route";
+import { ADD_UNLESS_ERASED } from "@/lib/suppression";
 import { addProduct, claimHandle, ensureStatsId, setProductCourse, setSubscription, storeFolder, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { editCourse, emptyCourse, saveCourse } from "@/lib/course";
 import { emailKey, mintPass, passCookieName, recordEnrollment, storeKey } from "@/lib/learn";
@@ -198,7 +199,7 @@ test("a lesson nobody reads: marking it passed fails after the write, and the ke
   const w = await world("handinpassfail", false);
   const path = await uploaded(w);
   failing(
-    (command) => command[0] === "SADD" && String(command[1]).startsWith(`nl:course:${w.courseId}:passed:`),
+    (command) => command[0] === "EVAL" && command[1] === ADD_UNLESS_ERASED && String(command[3]).startsWith(`nl:course:${w.courseId}:passed:`),
     async () => {
       throw new Error("Redis request failed with status 502");
     },

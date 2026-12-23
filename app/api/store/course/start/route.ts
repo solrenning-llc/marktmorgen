@@ -1,3 +1,4 @@
+import { membersFence } from "@/lib/erasure-fence";
 import { withinStore } from "@/lib/metered-limits";
 import type { NextRequest } from "next/server";
 import { linkOrigin, originFrom } from "@/lib/request-origin";
@@ -29,6 +30,8 @@ import { courseToStart } from "@/lib/order-courses";
  * and an inbox cannot.
  */
 export async function POST(request: NextRequest) {
+  // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  const startedAt = Date.now();
   const origin = originFrom(request);
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });
   const away = (path: string, cookie?: string) => {
@@ -80,7 +83,7 @@ export async function POST(request: NextRequest) {
   if (secret && order.buyerKey && buyerFingerprint(secret) === order.buyerKey) {
     // This browser goes to the course page next, which reads the same answer, then cached.
     const stamp = await stampNow();
-    await touchStudent(course.id, order.email, order.created, store, stamp === "unknown" ? undefined : stamp);
+    await touchStudent(course.id, order.email, order.created, store, stamp === "unknown" ? undefined : stamp, undefined, await membersFence(store, [order.email], startedAt));
     const token = await mintPass(store, order.email, [course.id]);
     return away(path, passCookie(store, token, origin.startsWith("https://")));
   }

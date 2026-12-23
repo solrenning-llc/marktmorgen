@@ -3500,6 +3500,29 @@ export class MemoryRedis {
           if (wasUnsub === "1") down(unsub);
           return 1;
         }
+        // lib/suppression.ts, ADD_UNLESS_ERASED: a lesson done or passed, only while the student was not just deleted.
+        if (key.startsWith("-- marktmorgen:add-unless-erased:v1\n") && args[0] === "2" && args.length === 6) {
+          const [, set, prints, member, print, seconds] = args;
+          const erased = this.erasedWithin(prints, print, seconds);
+          if (erased) return erased === "unread" ? -2 : -1;
+          this.scriptCalls += 1;
+          return this.run(["SADD", set, member]);
+        }
+        // lib/learn.ts, KEEP_STUDENT_ROW: a student's row only over the one read, and with prints only while they were not just deleted.
+        if (key.startsWith("-- marktmorgen:student-row-keep:v1\n") && ((args[0] === "1" && args.length === 5) || (args[0] === "2" && args.length === 8))) {
+          const keys = Number(args[0]);
+          const [students, prints] = args.slice(1, 1 + keys);
+          const [field, read, row, print, seconds] = args.slice(1 + keys);
+          this.scriptCalls += 1;
+          if ((this.run(["HGET", students, field]) ?? "") !== read) return 0;
+          if (keys === 2) {
+            const erased = this.erasedWithin(prints, print, seconds);
+            if (erased) return erased === "unread" ? -2 : -1;
+          }
+          this.scriptCalls += 1;
+          this.run(["HSET", students, field, row]);
+          return 1;
+        }
         // lib/course-finish.ts, CLAIM_COURSE_MOMENT: a mark that somebody opened or finished a course, only while they were not just deleted.
         if (key.startsWith("-- marktmorgen:course-moment-claim:v1\n") && args[0] === "2" && args.length === 6) {
           const [, mark, prints, seconds, print, ran] = args;

@@ -1,3 +1,4 @@
+import { membersFence } from "@/lib/erasure-fence";
 import { originFrom } from "@/lib/request-origin";
 import { noteRemovedCourse } from "@/lib/removed-courses";
 import { addComment, deleteComment, dropComments, dropLessonComments, readComment, setCommentsOn, setHidden } from "@/lib/lesson-comments";
@@ -213,7 +214,7 @@ export async function POST(request: NextRequest) {
       // Asking for another try without saying what to change leaves the student with nothing to go on.
       if (verdict === "again" && !feedback.trim()) return Response.json({ ok: false, error: "feedback" }, { status: 400 });
       const to = await studentEmail(courseId, who);
-      const result = await review({ courseId, lessonId: found.lesson.id, who, email: to ?? "", verdict, feedback, data: store });
+      const result = await review({ courseId, lessonId: found.lesson.id, who, email: to ?? "", verdict, feedback, data: store, fence: to ? await membersFence(store, [to], startedAt) : null });
       if (!result.ok) return Response.json({ ok: false, error: result.reason === "unknown" ? "gone" : "reviewed" }, { status: 409 });
       // Approved work may be the last lesson of the course (lib/course-finish.ts).
       if (verdict === "approved" && to) await noteIfFinished(store, product.id, courseId, to, startedAt);

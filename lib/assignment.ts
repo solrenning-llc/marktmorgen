@@ -26,10 +26,10 @@ import { withLock } from "@/lib/redis-lock";
 import { signedOf } from "@/lib/redis-count";
 import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { type DataStore, giveData, needData } from "@/lib/store-data";
-import { suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { type MembersFence, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { ENTRY_BYTES, dataBytes } from "@/lib/store-data-rules";
 import { markLesson } from "@/lib/learn";
-import { markPassed } from "@/lib/quiz";
+import { dropPassed, markPassed } from "@/lib/quiz";
 import { ITEM_ID_PATTERN } from "@/lib/course";
 import {
   type HandedFile,
@@ -542,7 +542,8 @@ export async function handIn(input: {
   }
   if (wrote !== 1) throw new UnknownReplyError("whether a hand-in was written");
   if (grown < 0) await giveData(input.data, [{ slot: TASKS_SLOT(courseId), bytes: -grown }]);
-  if (!task.review) await finish(courseId, lessonId, who, input.email, input.data);
+  // Their print was just read absent, in the step that wrote the work: only a deletion that began since is asked for.
+  if (!task.review) await finish(courseId, lessonId, who, input.email, input.data, { listId: input.erasure.listId, emails: [input.erasure.email], ranSeconds: 0 });
   const replaced = before?.file && before.file.path !== input.file?.path ? before.file : null;
   let freedBytes = 0;
   if (replaced) {
@@ -556,10 +557,13 @@ export async function handIn(input: {
   return { state, replaced, freedBytes };
 }
 
-/** The lesson done, for the outline, the progress and the certificate, and the lessons after it open. */
-async function finish(courseId: string, lessonId: string, who: string, email: string, data: DataStore): Promise<void> {
-  await markPassed(courseId, who, lessonId, data);
-  if (email) await markLesson(courseId, email, lessonId, true, data, true);
+/**
+ * The lesson done, for the outline, the progress and the certificate, and the lessons after it open; nothing for a
+ * student deleted from the store meanwhile (`fence`, #4435).
+ */
+async function finish(courseId: string, lessonId: string, who: string, email: string, data: DataStore, fence: MembersFence | null): Promise<void> {
+  await markPassed(courseId, who, lessonId, data, fence);
+  if (email) await markLesson(courseId, email, lessonId, true, data, true, fence);
 }
 
 export type Waiting = { lessonId: string; who: string; at: number };
@@ -629,6 +633,8 @@ export async function review(input: {
   now?: number;
   /** The store whose data room what comes back takes from (DataRoomError when it does not fit). */
   data: DataStore;
+  /** What the lesson done is written against (lib/erasure-fence.ts), or null for a student whose address is not known. */
+  fence?: MembersFence | null;
 }): Promise<Review> {
   const { courseId, lessonId, who } = input;
   const read = await readSubmission(courseId, lessonId, who);
@@ -653,7 +659,12 @@ export async function review(input: {
     return { ok: false, reason: "state" };
   }
   if (wrote !== 1) throw new UnknownReplyError("whether a review was written");
-  if (input.verdict === "approved") await finish(courseId, lessonId, who, input.email, input.data);
+  if (input.verdict === "approved") {
+    await finish(courseId, lessonId, who, input.email, input.data, input.fence ?? null);
+    // No address, so no print to ask for: the work itself says it. Their erasure deletes the work before their passes
+    // (lib/person-erasure.ts), so work still there means the passes are still to go, and work gone takes this one back.
+    if (!input.fence && !(await readSubmission(courseId, lessonId, who)).found) await dropPassed(courseId, who, lessonId, input.data);
+  }
   return { ok: true, submission: after };
 }
 

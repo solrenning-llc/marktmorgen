@@ -30,12 +30,12 @@
 import { MAX_WAIT_MINUTES, drawn, trySeed, waitLeft } from "@/lib/quiz-bank-rules";
 import { QUIZ_MONTHLY_SUBMISSIONS, QUIZ_USAGE_POLICY, QUIZ_USAGE_RETENTION_SECONDS, quizUsageKey } from "@/lib/quiz-usage-rules";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type DataChange, type DataStore, giveData, needData, noteData } from "@/lib/store-data";
 import { SET_AND_VALUES_TAKE } from "@/lib/redis-take";
 import { UnknownReply, exactReplies, plainList } from "@/lib/redis-exact";
 import { dataBytes } from "@/lib/store-data-rules";
-import { type MembersFence, fencedBy } from "@/lib/suppression";
+import { type MembersFence, addUnlessErased, fencedBy } from "@/lib/suppression";
 import { type Course, ITEM_ID_PATTERN, lessonsInOrder, newItemId } from "@/lib/course";
 
 export const MAX_QUESTIONS = 20;
@@ -704,12 +704,20 @@ export async function submitQuiz(
 /**
  * Writes a lesson down as passed for a student without a quiz: an assignment
  * done (lib/assignment.ts), which holds later lessons shut as a quiz does.
+ * With a fence, nothing for a student deleted from the store meanwhile (#4435).
  */
-export async function markPassed(courseId: string, who: string, lessonId: string, room: DataStore): Promise<void> {
+export async function markPassed(courseId: string, who: string, lessonId: string, room: DataStore, fence: MembersFence | null = null): Promise<void> {
   if (!isRedisConfigured()) return;
-  const [added] = await redisPipeline([["SADD", passedKey(courseId, who), lessonId]]);
-  // Never refused: it follows work already handed in and taken.
-  if (Number(added) === 1) await noteData(room, [{ slot: TRIES_SLOT(courseId), bytes: dataBytes([lessonId], 1) }]);
+  // Never refused for room: it follows work already handed in and taken.
+  if ((await addUnlessErased(passedKey(courseId, who), lessonId, fence)) === "added") await noteData(room, [{ slot: TRIES_SLOT(courseId), bytes: dataBytes([lessonId], 1) }]);
+}
+
+/** Takes one pass back, with the room it took: the work it followed is gone (lib/assignment.ts, review). */
+export async function dropPassed(courseId: string, who: string, lessonId: string, room: DataStore): Promise<void> {
+  if (!isRedisConfigured()) return;
+  const removed = countOf(repliesFor(await redisPipeline([["SREM", passedKey(courseId, who), lessonId]]), 1)?.[0]);
+  if (removed === null || removed > 1) throw new UnknownReplyError("a pass taken back");
+  if (removed === 1) await giveData(room, [{ slot: TRIES_SLOT(courseId), bytes: dataBytes([lessonId], 1) }]);
 }
 
 /** The student's passes read in their exact shape (CX-123 rule 24), or null when the reply is unknown. */

@@ -91,7 +91,7 @@ export async function POST(request: NextRequest) {
   if (!result.ok && result.reason === "wait") return away(`${base}/${lessonId}#quiz`);
   if (!result.ok && result.reason === "stale") return away(`${base}/${lessonId}?quiz=stale#quiz`);
   if (result.ok && result.grade.passed) {
-    await markLesson(course.id, access.learner.email, lessonId, true, store, true);
+    await markLesson(course.id, access.learner.email, lessonId, true, store, true, await membersFence(store, [access.learner.email], startedAt));
     await noteIfFinished(store, product.id, course.id, access.learner.email, startedAt);
   }
   return away(`${base}/${lessonId}?quiz=marked#quiz`);

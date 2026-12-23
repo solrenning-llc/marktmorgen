@@ -17,7 +17,7 @@ def check(name, got, expected):
     if got != expected: FAILED += 1; print(f"FAIL {name}\n  expected {expected!r}\n  got      {got!r}")
 
 
-def pr(head=A, **kw): return {"number": 7, "open": True, "draft": False, "base": "main", "head": head, "ci": "green", **kw}
+def pr(head=A, **kw): return {"number": 7, "open": True, "draft": False, "base": "main", "head": head, "ci": "green", "redis": False, **kw}
 def run(who, head=A, reviewed=None, verdict="READY", n=1, **kw):
     return {"who": who, "round": 0 if reviewed is None else n, "head": head, "reviewed": reviewed, "tests": True,
             "ran": kw.get("tests", True), "counts": True, "verdict": verdict, "refused": False, "found": verdict == "CHANGES", **kw}
@@ -80,6 +80,26 @@ check("a refused run is asked for once without tests, and after another refusal 
       [step(pr(), [run(G), refused(T)]), step(pr(), [run(G), refused(T), refused(T, tests=False)])],
       [("run", [ask(T, tests=False)]),
        ("person", f"the complete review at {A} does not count, and is not asked for again: {T}: the provider refused it without tests too")])
+ONLY = "the provider refused it, and without tests it does not count here (RA (f))"
+check("in a PR that changes a script of Redis a refused run is not asked for again: a person decides, in a review and in a conference;"
+      " one lost for another reason is asked for again with tests, once; and two that ran the tests are enough",
+      [step(pr(redis=True), [run(G), refused(T)]),
+       step(pr(B, redis=True), [run(T, verdict=CH), run(G)] + [refused(T, B, A), run(G, B, A)], [answer(A, B)]),
+       step(pr(redis=True), [run(G), lost(T)]), step(pr(redis=True), [run(G), lost(T), lost(T)]),
+       step(pr(redis=True), [run(T), run(G)])],
+      [("person", f"the complete review at {A} does not count, and is not asked for again: {T}: {ONLY}"),
+       ("person", f"the first conference at {B} does not count, and is not asked for again: {T}: {ONLY}"),
+       ("run", [ask(T, more=True)]),
+       ("person", f"the complete review at {A} does not count, and is not asked for again: {T}: two runs of it do not count"), ("done", A)])
+check("there, a review said to count that ran no test is for a person, whatever its verdict, also when the author answered it",
+      [step(pr(redis=True), [refused(T), run(T, tests=False, verdict=CH), run(G)]), step(pr(redis=True), [run(T), run(G, ran=False)]),
+       step(pr(B, redis=True), [run(T, verdict=CH), run(G, ran=False)], [answer(A, B)])],
+      [("person", f"no test run, in a PR that changes a script of Redis, where it does not count (RA (f)): complete review of {w} at {A}") for w in (T, G, G)])
+def unsaid():
+    """next_step of a PR of which nothing says whether it changes a script of Redis."""
+    try: return step(pr(redis=None), [])
+    except ValueError as e: return str(e)
+check("a PR of which that is not said is refused", unsaid(), "whether the PR changes a script of Redis is not said")
 check("a run lost after a refusal is asked for again without tests",
       step(pr(), [run(G), refused(T), lost(T, tests=False)]), ("run", [ask(T, tests=False, more=True)]))
 bare = [refused(T), run(T, tests=False)]

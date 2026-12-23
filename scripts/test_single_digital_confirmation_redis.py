@@ -13,7 +13,7 @@ from test_form_opportunity_redis import Redis
 
 class LocalRedis(Redis):
     def __init__(self):
-        port = int(os.environ["CONFIRMATION_ORIGIN_REDIS_PORT"])
+        port = int(os.environ.get("CONFIRMATION_ORIGIN_REDIS_PORT", "16379"))
         if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1" or not 1024 <= port <= 65535:
             raise RuntimeError("Dedicated disposable loopback Redis required")
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=10)

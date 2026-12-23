@@ -408,9 +408,11 @@ export const WAIT_CONFIRM_UNITS = 1;
 /**
  * Presses the button in the email: the address now counts, and joins the creator's list if it asked to. `first` is
  * true when this press found the spot unconfirmed, false on any press after; read and then written in two trips, so
- * two presses at once can both see true: a filter only, never a count (lib/path-lead.ts decides once).
+ * two presses at once can both see true: a filter only, never a count (lib/path-lead.ts decides once). "busy" is a
+ * press to make again, by a link that still works: with `first` when the spot was confirmed and only the list is not
+ * known to have the address, since the next press finds the spot confirmed already.
  */
-export async function confirmSpot(token: string, store: Store | null): Promise<{ ok: true; productId: string; first: boolean } | { ok: false; reason?: "busy" }> {
+export async function confirmSpot(token: string, store: Store | null): Promise<{ ok: true; productId: string; first: boolean } | { ok: false; reason?: "busy"; first?: boolean }> {
   // Switched off after notices about its content: the spot does not count and joins no list (lib/store-join.ts listOpen).
   if (store?.suspended) return { ok: false };
   const grant = await readWaitToken(token);
@@ -458,9 +460,11 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   if (entry.c && store.listId) {
     const added = await upsertContact(store.listId, grant.e, { agreed: true, explicit: true, clicks: entry.k === true, source: "free", at: new Date().toISOString(), sid: store.sid, fence: { key: tokenKey(token), seconds: CONFIRM_SECONDS } }, store, () => takePublicRequest(store, "public")).catch((error) => {
       console.error("could not add a waitlist address to a list", error);
-      // An answer that is not known is not finished (CX-123 rule 24); a full list or room still confirms the spot.
-      return error instanceof UnknownReplyError ? ({ gone: true } as const) : null;
+      // Refused by Redis, or an answer that is not known, is not finished (CX-123 rule 24): the link is as it was, so
+      // the page says to press it again, never "expired". A full list or room still confirms the spot.
+      return error instanceof UnknownReplyError ? ("again" as const) : null;
     });
+    if (added === "again") return { ok: false, reason: "busy", first: !entry.ok };
     if (added?.gone) return { ok: false };
   }
   return { ok: true, productId: grant.p, first: !entry.ok };

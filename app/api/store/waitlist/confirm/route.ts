@@ -20,11 +20,12 @@ export async function POST(request: NextRequest) {
   const store = grant ? await storeForHandle(grant.h) : null;
   // Switched off after notices about its content: nothing is confirmed, and the answer is the store's page, as on its sign-up.
   if (store?.suspended) return new Response(null, { status: 303, headers: { Location: `${origin}/@${store.handle}`, "Cache-Control": "no-store" } });
-  const result = grant ? await confirmSpot(token, store) : { ok: false as const };
-  // A lead for Marktmorgen Path on the press that confirmed the spot, never on the asking; `first` only keeps a later
-  // press from asking, and the address counts once for the store, two presses at once included (lib/path-lead.ts;
-  // 13 [D10]). An unknown answer is logged.
-  if (grant && result.ok && result.first) await countConfirmedLead(store, grant.e).catch((error) => console.error("counting a confirmed lead failed", error));
+  const result = grant ? await confirmSpot(token, store) : { ok: false as const, first: false };
+  // A lead for Marktmorgen Path on the press that confirmed the spot, never on the asking, also when the list is not
+  // known to have the address yet ("busy"): the next press finds the spot confirmed. `first` only keeps a later press
+  // from asking, and the address counts once for the store, two presses at once included (lib/path-lead.ts; 13 [D10]).
+  // An unknown answer is logged.
+  if (grant && result.first) await countConfirmedLead(store, grant.e).catch((error) => console.error("counting a confirmed lead failed", error));
   const handle = store?.handle ?? grant?.h ?? "";
   const target = handle
     ? `${origin}/@${handle}/waitlist?product=${encodeURIComponent(grant?.p ?? "")}&status=${result.ok ? "confirmed" : "reason" in result && result.reason === "busy" ? "busy" : "expired"}`

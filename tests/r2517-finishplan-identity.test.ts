@@ -25,11 +25,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 async function main() {
   process.env.STRIPE_SECRET_KEY = "sk_test_probe_finish_only";
   // Control: the requested subscription, not yet ended, gets its cancel_at.
-  posts.length = 0; subBody = { id: sub, status: "active", billing_cycle_anchor: 1_800_000_000 };
+  posts.length = 0; subBody = { id: sub, status: "active", billing_cycle_anchor: 1_800_000_000, trial_end: null };
   is("control: own reply gives the plan its end", [await finishPlan(account, session), posts.length], ["done", 1]);
   for (const [name, body] of [
-    ["different id with cancel_at", { id: "sub_SomeoneElse00001", status: "active", cancel_at: 1_900_000_000, billing_cycle_anchor: 1_800_000_000 }],
-    ["no id, status canceled", { status: "canceled", billing_cycle_anchor: 1_800_000_000 }],
+    ["different id with cancel_at", { id: "sub_SomeoneElse00001", status: "active", cancel_at: 1_900_000_000, billing_cycle_anchor: 1_800_000_000, trial_end: null }],
+    ["no id, status canceled", { status: "canceled", billing_cycle_anchor: 1_800_000_000, trial_end: null }],
   ] as const) {
     posts.length = 0; subBody = body as Record<string, unknown>;
     const state = await finishPlan(account, session);

@@ -112,6 +112,9 @@ type Outcome = { state: PlanState; again?: number; short?: string[] };
 const isOwnReply = (reply: unknown, id: string): boolean =>
   reply !== null && typeof reply === "object" && Object.hasOwn(reply, "id") && (reply as { id?: unknown }).id === id;
 
+/** A moment as Stripe writes one: whole seconds, after the start of its clock. */
+const isTime = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
 /**
  * Gives a paid plan, or a membership that ends by itself, its end. "open"
  * means the checkout can still be paid; "gone" means it never will be, or is
@@ -168,10 +171,14 @@ async function tryPlan(account: string, session: string, about?: { sid: string; 
   // After a free trial the first payment is taken when it ends. Stripe anchors
   // the cycle there; the trial's end is read too, so the count can never
   // start before the first payment whichever way Stripe reports it.
-  const cycle = typeof subscription.billing_cycle_anchor === "number" ? subscription.billing_cycle_anchor : 0;
-  const trialEnd = typeof subscription.trial_end === "number" ? subscription.trial_end : 0;
-  const anchor = Math.max(cycle, trialEnd);
-  if (!Number.isInteger(payments) || payments < 2 || !anchor) return { state: canceled ? "done" : "gone" };
+  if (!Number.isInteger(payments) || payments < 2) return { state: canceled ? "done" : "gone" };
+  // Both dates are Stripe's to say (#4745): a subscription always has its anchor, and its trial's end is a date or
+  // null. One missing or in another shape is not known, so the plan is tried again: never let go with no end set,
+  // nor given an end counted from the wrong date.
+  const cycle = subscription.billing_cycle_anchor;
+  const trialEnd = subscription.trial_end;
+  if (!isTime(cycle) || (trialEnd !== null && !isTime(trialEnd))) return { state: "unread" };
+  const anchor = Math.max(cycle, trialEnd ?? 0);
   const end = addPeriods(anchor, interval, payments);
   const now = Math.floor(Date.now() / 1000);
   if (canceled) {

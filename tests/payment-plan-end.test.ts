@@ -99,7 +99,7 @@ async function main(): Promise<void> {
 
   part("Weekly plans count weeks");
   sessions.cs_test_plan00000002 = checkout("cs_test_plan00000002", { kind: "plan", plan_payments: "4", plan_interval: "week" });
-  subscriptions.sub_plan00000002 = { id: "sub_plan00000002", status: "active", billing_cycle_anchor: ANCHOR };
+  subscriptions.sub_plan00000002 = { id: "sub_plan00000002", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
   await finishPlan(ACCOUNT, "cs_test_plan00000002");
   is("four weeks after the first payment", Number(updates[1]?.body.get("cancel_at")), ANCHOR + 28 * DAY);
 
@@ -111,7 +111,7 @@ async function main(): Promise<void> {
 
   part("What is left alone");
   sessions.cs_test_plan00000003 = checkout("cs_test_plan00000003", { kind: "plan", plan_payments: "3", plan_interval: "month" });
-  subscriptions.sub_plan00000003 = { id: "sub_plan00000003", status: "canceled", billing_cycle_anchor: ANCHOR };
+  subscriptions.sub_plan00000003 = { id: "sub_plan00000003", status: "canceled", billing_cycle_anchor: ANCHOR, trial_end: null };
   is("a plan already canceled", await finishPlan(ACCOUNT, "cs_test_plan00000003"), "done");
   sessions.cs_test_plan00000004 = checkout("cs_test_plan00000004", { kind: "plan", plan_payments: "3", plan_interval: "month" }, { status: "open", subscription: null });
   is("a checkout still open waits", await finishPlan(ACCOUNT, "cs_test_plan00000004"), "open");
@@ -120,7 +120,7 @@ async function main(): Promise<void> {
   sessions.cs_test_memb00000002 = checkout("cs_test_memb00000002", {});
   is("a membership with no end is not given one", await finishPlan(ACCOUNT, "cs_test_memb00000002"), "gone");
   sessions.cs_test_plan00000006 = checkout("cs_test_plan00000006", { kind: "plan", plan_payments: "1", plan_interval: "month" });
-  subscriptions.sub_plan00000006 = { id: "sub_plan00000006", status: "active", billing_cycle_anchor: ANCHOR };
+  subscriptions.sub_plan00000006 = { id: "sub_plan00000006", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
   is("a 'plan' of one payment is not one", await finishPlan(ACCOUNT, "cs_test_plan00000006"), "gone");
   is("a checkout Stripe does not know", await finishPlan(ACCOUNT, "cs_test_unknown00001"), "gone");
   is("an address that is not an account", await finishPlan("not-an-account", "cs_test_plan00000001"), "gone");
@@ -128,7 +128,7 @@ async function main(): Promise<void> {
 
   part("The job settles each pending plan once");
   sessions.cs_test_plan00000007 = checkout("cs_test_plan00000007", { kind: "plan", plan_payments: "6", plan_interval: "month" });
-  subscriptions.sub_plan00000007 = { id: "sub_plan00000007", status: "active", billing_cycle_anchor: ANCHOR };
+  subscriptions.sub_plan00000007 = { id: "sub_plan00000007", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
   await rememberPlan(ACCOUNT, "cs_test_plan00000007");
   await rememberPlan(ACCOUNT, "cs_test_plan00000004");
   const first = await settlePlans();
@@ -139,15 +139,15 @@ async function main(): Promise<void> {
   part("An end already set counts only when it is no later than the plan's own");
   sessions.cs_test_late00000001 = checkout("cs_test_late00000001", { kind: "plan", plan_payments: "3", plan_interval: "month" });
   const own = addPeriods(ANCHOR, "month", 3);
-  subscriptions.sub_late00000001 = { id: "sub_late00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: addPeriods(ANCHOR, "month", 5) };
+  subscriptions.sub_late00000001 = { id: "sub_late00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: addPeriods(ANCHOR, "month", 5) };
   const before8 = updates.length;
   is("an end two payments too late is not the plan's end", await finishPlan(ACCOUNT, "cs_test_late00000001"), "done");
   is("it is brought back to the close of the third period", [updates.length - before8, Number(updates.at(-1)?.body.get("cancel_at")), updates.at(-1)?.id], [1, own, "sub_late00000001"]);
   sessions.cs_test_same00000001 = checkout("cs_test_same00000001", { kind: "plan", plan_payments: "3", plan_interval: "month" });
-  subscriptions.sub_same00000001 = { id: "sub_same00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: own };
+  subscriptions.sub_same00000001 = { id: "sub_same00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: own };
   sessions.cs_test_soon00000001 = checkout("cs_test_soon00000001", { kind: "plan", plan_payments: "3", plan_interval: "month" });
   // The buyer stopped it after the second payment: ending sooner never charges more, so it is left as it is.
-  subscriptions.sub_soon00000001 = { id: "sub_soon00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: addPeriods(ANCHOR, "month", 2) };
+  subscriptions.sub_soon00000001 = { id: "sub_soon00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: addPeriods(ANCHOR, "month", 2) };
   const before9 = updates.length;
   // On a clock after the plan's own end (April 2026), which has come with the earlier end in place, it is settled;
   // before its own end an earlier one is "early" and watched (tests/payment-plan-stuck.test.ts, P2).
@@ -174,7 +174,7 @@ async function main(): Promise<void> {
   nextDay();
   for (const id of stuck) reads[id] = 0;
   sessions.cs_test_newp00000001 = checkout("cs_test_newp00000001", { kind: "plan", plan_payments: "4", plan_interval: "month" });
-  subscriptions.sub_newp00000001 = { id: "sub_newp00000001", status: "active", billing_cycle_anchor: ANCHOR };
+  subscriptions.sub_newp00000001 = { id: "sub_newp00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
   await rememberPlan(ACCOUNT, "cs_test_newp00000001");
   reads.cs_test_newp00000001 = 0;
   const before11 = updates.length;
@@ -204,10 +204,10 @@ async function main(): Promise<void> {
   part("A reply for another checkout or subscription decides nothing");
   const before10 = updates.length;
   sessions.cs_test_plan00000008 = checkout("cs_test_plan00000008", { kind: "plan", plan_payments: "3", plan_interval: "month" });
-  subscriptions.sub_plan00000008 = { id: "sub_someoneElse0001", status: "active", cancel_at: ANCHOR + 90 * DAY, billing_cycle_anchor: ANCHOR };
+  subscriptions.sub_plan00000008 = { id: "sub_someoneElse0001", status: "active", cancel_at: ANCHOR + 90 * DAY, billing_cycle_anchor: ANCHOR, trial_end: null };
   is("a subscription reply with another id and an end is not taken as this plan's end", await unsettled(finishPlan(ACCOUNT, "cs_test_plan00000008")), true);
   sessions.cs_test_plan00000009 = checkout("cs_test_plan00000009", { kind: "plan", plan_payments: "3", plan_interval: "month" });
-  subscriptions.sub_plan00000009 = { status: "canceled", billing_cycle_anchor: ANCHOR };
+  subscriptions.sub_plan00000009 = { status: "canceled", billing_cycle_anchor: ANCHOR, trial_end: null };
   is("a subscription reply with no id, canceled, is not taken as this plan's end", await unsettled(finishPlan(ACCOUNT, "cs_test_plan00000009")), true);
   sessions.cs_test_plan00000010 = checkout("cs_test_someoneElse1", { kind: "plan", plan_payments: "3", plan_interval: "month" }, { status: "expired", subscription: null });
   is("a checkout reply for another checkout does not let the plan go", await unsettled(finishPlan(ACCOUNT, "cs_test_plan00000010")), true);
@@ -215,7 +215,7 @@ async function main(): Promise<void> {
   // change more subscriptions; still none here.
   is("none of them changed any subscription", updates.length - before10, 0);
   sessions.cs_test_plan00000011 = checkout("cs_test_plan00000011", { kind: "plan", plan_payments: "3", plan_interval: "month" });
-  subscriptions.sub_plan00000011 = { id: "sub_plan00000011", status: "active", billing_cycle_anchor: ANCHOR };
+  subscriptions.sub_plan00000011 = { id: "sub_plan00000011", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
   updateReplies.sub_plan00000011 = { id: "sub_someoneElse0002", cancel_at: addPeriods(ANCHOR, "month", 3) };
   is("an update answered for another subscription is not settled", await unsettled(finishPlan(ACCOUNT, "cs_test_plan00000011")), true);
   delete updateReplies.sub_plan00000011;
@@ -224,7 +224,7 @@ async function main(): Promise<void> {
     const n = String(20 + i);
     const id = `sub_plan000000${n}x`;
     sessions[`cs_test_plan000000${n}x`] = checkout(`cs_test_plan000000${n}x`, { kind: "plan", plan_payments: "3", plan_interval: "month" }, { subscription: id });
-    subscriptions[id] = { id, status: "active", billing_cycle_anchor: ANCHOR };
+    subscriptions[id] = { id, status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
     updateReplies[id] = cancelAt === undefined ? { id } : { id, cancel_at: cancelAt };
     is(`an update answered with its own id and ${name} is not settled`, await unsettled(finishPlan(ACCOUNT, `cs_test_plan000000${n}x`)), true);
     delete updateReplies[id];
@@ -245,7 +245,7 @@ async function main(): Promise<void> {
     const cs = `cs_test_plan000000${n}y`;
     const id = `sub_plan000000${n}y`;
     sessions[cs] = checkout(cs, { kind: "plan", plan_payments: "3", plan_interval: "month" }, { subscription: id });
-    subscriptions[id] = { id, status: "active", billing_cycle_anchor: ANCHOR };
+    subscriptions[id] = { id, status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
     const before = updates.length;
     raw.set(`GET /checkout/sessions/${cs}`, body);
     is(`a checkout read answered with ${name} is unread, and changes nothing`, [await finishPlan(ACCOUNT, cs), updates.length], ["unread", before]);
@@ -267,6 +267,41 @@ async function main(): Promise<void> {
   raw.clear();
 
   Date.now = trueNow;
+  part("Was RED: an anchor or a trial's end Stripe did not say is not known (#4745)");
+  redis.clear();
+  beforeEnds();
+  const unreadPlan = "cs_test_plan00000041z";
+  const unreadPlanSub = "sub_plan00000041z";
+  sessions[unreadPlan] = checkout(unreadPlan, { kind: "plan", plan_payments: "3", plan_interval: "month" }, { subscription: unreadPlanSub });
+  await rememberPlan(ACCOUNT, unreadPlan);
+  const before41 = updates.length;
+  const whole = { id: unreadPlanSub, status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
+  for (const [name, patch] of [
+    ["no anchor", { billing_cycle_anchor: undefined }],
+    ["an anchor that is null", { billing_cycle_anchor: null }],
+    ["an anchor that is text", { billing_cycle_anchor: String(ANCHOR) }],
+    ["an anchor of zero", { billing_cycle_anchor: 0 }],
+    ["an anchor that is not whole", { billing_cycle_anchor: ANCHOR + 0.5 }],
+    ["no trial end", { trial_end: undefined }],
+    ["a trial end that is text", { trial_end: "unreadable" }],
+    ["a trial end below zero", { trial_end: -1 }],
+    ["canceled, with no anchor", { status: "canceled", billing_cycle_anchor: undefined }],
+  ] as const) {
+    subscriptions[unreadPlanSub] = { ...whole, ...patch };
+    is(`${name}: unread, and no end is set`, [await finishPlan(ACCOUNT, unreadPlan), updates.length], ["unread", before41]);
+  }
+  subscriptions[unreadPlanSub] = { ...whole, billing_cycle_anchor: undefined };
+  const lost = await settlePlans();
+  is("the job keeps the plan to try again, never lets it go", [lost.failed, lost.dropped, updates.length], [1, 0, before41]);
+  subscriptions[unreadPlanSub] = { ...whole };
+  const found = await settlePlans();
+  is("read whole on the next pass, it is given its end once", [found.done, updates.length - before41, Number(updates.at(-1)?.body.get("cancel_at"))], [1, 1, addPeriods(ANCHOR, "month", 3)]);
+  const trialPlan = "cs_test_memb00000042z";
+  const trialPlanSub = "sub_memb00000042z";
+  sessions[trialPlan] = checkout(trialPlan, { ends_after: "12", ends_interval: "month" }, { subscription: trialPlanSub });
+  subscriptions[trialPlanSub] = { id: trialPlanSub, status: "trialing", billing_cycle_anchor: ANCHOR, trial_end: ANCHOR + 14 * DAY };
+  is("a trial's end read whole keeps every payment agreed", [await finishPlan(ACCOUNT, trialPlan), Number(updates.at(-1)?.body.get("cancel_at"))], ["done", addPeriods(ANCHOR + 14 * DAY, "month", 12)]);
+
   done();
 }
 

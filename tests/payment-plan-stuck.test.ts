@@ -223,7 +223,7 @@ async function main(): Promise<void> {
   redis.clear();
   setClock(ANCHOR + 10 * DAY);
   sessions.cs_test_soon00000001 = checkout("cs_test_soon00000001", { ends_after: "6", ends_interval: "month" });
-  subscriptions.sub_soon00000001 = { id: "sub_soon00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: addPeriods(ANCHOR, "month", 2) };
+  subscriptions.sub_soon00000001 = { id: "sub_soon00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: addPeriods(ANCHOR, "month", 2) };
   await rememberPlan(ACCOUNT, "cs_test_soon00000001");
   const first = await settlePlans();
   is("an earlier end is not settled: the plan stays in a line, with nothing written", [first.done, await inALine(ACCOUNT, "cs_test_soon00000001"), updates.length], [0, true, 0]);
@@ -242,7 +242,7 @@ async function main(): Promise<void> {
   setClock(ANCHOR + 10 * DAY);
   sessions.cs_test_kept00000001 = checkout("cs_test_kept00000001", { ends_after: "6", ends_interval: "month" });
   const stop = addPeriods(ANCHOR, "month", 2);
-  subscriptions.sub_kept00000001 = { id: "sub_kept00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: stop };
+  subscriptions.sub_kept00000001 = { id: "sub_kept00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: stop };
   await rememberPlan(ACCOUNT, "cs_test_kept00000001");
   const calls0 = stripeCalls;
   const before2 = updates.length;
@@ -257,7 +257,7 @@ async function main(): Promise<void> {
   redis.clear();
   setClock(ANCHOR + 10 * DAY);
   sessions.cs_test_last00000001 = checkout("cs_test_last00000001", { ends_after: "3", ends_interval: "month" });
-  subscriptions.sub_last00000001 = { id: "sub_last00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: addPeriods(ANCHOR, "month", 2) };
+  subscriptions.sub_last00000001 = { id: "sub_last00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: addPeriods(ANCHOR, "month", 2) };
   await rememberPlan(ACCOUNT, "cs_test_last00000001");
   await settlePlans();
   setClock(addPeriods(ANCHOR, "month", 3) + DAY);
@@ -268,7 +268,7 @@ async function main(): Promise<void> {
   setClock(ANCHOR + 10 * DAY);
   sessions.cs_test_edge00000001 = checkout("cs_test_edge00000001", { ends_after: "3", ends_interval: "month" });
   const edgeEnd = addPeriods(ANCHOR, "month", 3);
-  subscriptions.sub_edge00000001 = { id: "sub_edge00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: edgeEnd - 3600 };
+  subscriptions.sub_edge00000001 = { id: "sub_edge00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: edgeEnd - 3600 };
   await rememberPlan(ACCOUNT, "cs_test_edge00000001");
   await settlePlans();
   const [edgeMember] = await retryMembers();
@@ -321,7 +321,7 @@ async function main(): Promise<void> {
   is("nothing is written to nl:plans:given-up", await givenUpKey(), 0);
   is("the log says so, once", logged.filter((line) => line.includes("tried once a week from now on, its creator emailed")).length, 1);
   sessions.cs_test_dead00000001 = checkout("cs_test_dead00000001", { kind: "plan", plan_payments: "12", plan_interval: "month" });
-  subscriptions.sub_dead00000001 = { id: "sub_dead00000001", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY };
+  subscriptions.sub_dead00000001 = { id: "sub_dead00000001", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY, trial_end: null };
   const back = updates.length;
   // The account answers again (the creator let us back in at Stripe).
   refusing.delete(STUCK);
@@ -376,7 +376,7 @@ async function main(): Promise<void> {
   sessions.cs_test_flky00000001 = checkout("cs_test_flky00000001", { ends_after: "24", ends_interval: "month" });
   const own = addPeriods(ANCHOR, "month", 24);
   const early = addPeriods(ANCHOR, "month", 3);
-  subscriptions.sub_flky00000001 = { id: "sub_flky00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: early };
+  subscriptions.sub_flky00000001 = { id: "sub_flky00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: early };
   await rememberPlan(FLAKY, "cs_test_flky00000001");
   await settlePlans();
   setClock(early - DAY);
@@ -423,7 +423,7 @@ async function main(): Promise<void> {
     emails.length = 0;
     setClock(ANCHOR);
     sessions.cs_test_prof00000001 = checkout("cs_test_prof00000001", { kind: "plan", plan_payments: "12", plan_interval: "month" });
-    subscriptions.sub_prof00000001 = { id: "sub_prof00000001", status: "active", billing_cycle_anchor: ANCHOR };
+    subscriptions.sub_prof00000001 = { id: "sub_prof00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
     await remember(PROOF, "cs_test_prof00000001", await planStore(PROOF));
     if (failure) platform = failure;
     else delete process.env.STRIPE_SECRET_KEY;
@@ -493,7 +493,7 @@ async function main(): Promise<void> {
     const anchorAt = Math.floor(clock / 1000) - ago * DAY;
     const own = addPeriods(anchorAt, interval, Number(payments));
     sessions[id] = checkout(id, { kind: "plan", plan_payments: payments, plan_interval: interval });
-    subscriptions[`sub_${id.slice(8)}`] = { id: `sub_${id.slice(8)}`, status: "active", billing_cycle_anchor: anchorAt, ...(cancelAt ? { cancel_at: own + 60 * DAY } : {}) };
+    subscriptions[`sub_${id.slice(8)}`] = { id: `sub_${id.slice(8)}`, status: "active", billing_cycle_anchor: anchorAt, trial_end: null, ...(cancelAt ? { cancel_at: own + 60 * DAY } : {}) };
     await rememberPlan(ACCOUNT, id);
     const run = await settlePlans();
     // Rule 23: new assertions, red at d62a81f1 (a cancel_at in the past is sent, refused, and the plan tried every day).
@@ -521,10 +521,10 @@ async function main(): Promise<void> {
   setClock(Math.floor(realNow() / 1000));
   // Every way a plan can come out of a try: given its end, gone, open, watched, failing, and stuck past PLAN_GIVE_UP_DAYS.
   sessions.cs_test_cost00000001 = checkout("cs_test_cost00000001", { kind: "plan", plan_payments: "3", plan_interval: "month" });
-  subscriptions.sub_cost00000001 = { id: "sub_cost00000001", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY };
+  subscriptions.sub_cost00000001 = { id: "sub_cost00000001", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY, trial_end: null };
   sessions.cs_test_cost00000002 = checkout("cs_test_cost00000002", { kind: "plan", plan_payments: "3", plan_interval: "month" }, { status: "open", subscription: null });
   sessions.cs_test_cost00000003 = checkout("cs_test_cost00000003", { kind: "plan", plan_payments: "6", plan_interval: "month" });
-  subscriptions.sub_cost00000003 = { id: "sub_cost00000003", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY, cancel_at: ANCHOR + 430 * DAY };
+  subscriptions.sub_cost00000003 = { id: "sub_cost00000003", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY, trial_end: null, cancel_at: ANCHOR + 430 * DAY };
   for (const id of ["cs_test_cost00000001", "cs_test_cost00000002", "cs_test_cost00000003", "cs_test_costgone0001"]) await rememberPlan(ACCOUNT, id);
   await rememberPlan(STUCK, "cs_test_cost00000004");
   const old = `${STUCK}|cs_test_cost00000005|${Math.floor(clock / 1000) - 31 * DAY}`;

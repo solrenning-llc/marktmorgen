@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   part("SES answered a server error: the email may have gone, and it is not sent again");
   const fivexx = await student();
   mail.setSesOutcome(["server-error"]);
-  await run();
+  is("the run never says it was sent", (await run()).sent, 0);
   is("SES was asked once", asked(fivexx), 1);
   await run();
   is("the next pass does not ask again", asked(fivexx), 1);

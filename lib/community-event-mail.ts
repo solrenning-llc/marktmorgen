@@ -58,6 +58,7 @@ import { createHash } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
+import { takenOffList } from "@/lib/list-taken-off";
 import { type BatchMessage, isSenderConfigured, sendListBatch } from "@/lib/email";
 import { BATCH_SIZE, CHECKED_BATCH_SIZE, SENDER_RETRY_NOTE, SENDER_WAIT_NOTE, bodyHtml, render } from "@/lib/mail";
 import { storeSender } from "@/lib/calls";
@@ -685,11 +686,23 @@ export async function advanceEventJob(
       // coming. A read that does not come back so (rules 24 and 30) leaves the batch not done and the cursor where it
       // was, so the next run sends to them once, under the same batch key; while it is of use, as a send whose event
       // does not read (a reminder by its own window, a notice until the event begins), never sent late.
-      const read = await Promise.all([readMembersExact(community, keys), stillGoing(community, event.id, keys)]).catch((error: unknown) => {
-        console.error("an event send could not read who is in a batch", error);
-        return null;
-      });
-      if (!read) {
+      // Nor is a reminder or a notice ever sent to an address the store's list took off for a hard bounce, a spam
+      // complaint or a refusal (#4639, lib/list-taken-off.ts), as announcements: read with the batch, one row a member.
+      const coming: Member[] | null = await Promise.all([readMembersExact(community, keys), stillGoing(community, event.id, keys)])
+        .then(async ([found, going]: [Map<string, Member>, Set<string>]) => {
+          const members = keys
+            .map((k) => found.get(k))
+            .filter((m): m is Member => Boolean(m && !m.removed && (going.has(m.k) || kind === "cancelled")))
+            .filter((m) => !reminder || m.mail);
+          if (!store.listId) return members;
+          const off = await takenOffList(store.listId, members.map((m) => m.e));
+          return members.filter((_, i) => !off[i]);
+        })
+        .catch((error: unknown) => {
+          console.error("an event send could not read who is in a batch", error);
+          return null;
+        });
+      if (!coming) {
         if (!stillUseful(reminder ? job.kind : "1", event.start, Date.now())) {
           if (reminder) return await finish("sent", "No longer due.");
           return await finish("failed", "We couldn't read who was coming before the event's time. Nobody else was emailed.");
@@ -697,11 +710,6 @@ export async function advanceEventJob(
         job = { ...job, note: MEMBERS_NOTE };
         break;
       }
-      const [found, going]: [Map<string, Member>, Set<string>] = read;
-      const coming: Member[] = keys
-        .map((k) => found.get(k))
-        .filter((m): m is Member => Boolean(m && !m.removed && (going.has(m.k) || kind === "cancelled")))
-        .filter((m) => !reminder || m.mail);
       // A reminder asks each of them of the creator's Stripe account, batch by batch, so a member who lapsed since it
       // started is left out, and gives each the stop link their record keeps. Both strictly (rules 24 and 30): a ticket
       // or an event's door that could not be asked about, or a stop link not kept, is not a no; it leaves the batch

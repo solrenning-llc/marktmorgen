@@ -22,6 +22,8 @@ import { coursesWords } from "@/lib/buyer-words/courses";
  */
 export async function POST(request: NextRequest) {
   const origin = originFrom(request);
+  // When this press began: a certificate of a student deleted from the store since is taken back (lib/certificate.ts).
+  const startedAt = Date.now();
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });
 
   let handle = "";
@@ -72,6 +74,7 @@ export async function POST(request: NextRequest) {
       who,
       name,
       room: store,
+      startedAt,
       // Read after the press's writes (#4783): a store with no list yet gets one from an erasure meanwhile, so it is
       // read again then, and made once here when there is still none (ensureListId writes only a store that has none).
       listId: async () => (await storeForHandle(store.handle))?.listId ?? (await ensureListId(storeRef(store)))?.listId ?? null,

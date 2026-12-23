@@ -33,7 +33,7 @@ import { emailKey, studentsIndexKey } from "@/lib/learn";
 import type { CourseIndexes } from "@/lib/removed-courses";
 import { randomLetters } from "@/lib/random-letters";
 import { HDEL_IF_EQUAL } from "@/lib/redis-reply";
-import { suppressedAmong } from "@/lib/suppression";
+import { justErased } from "@/lib/suppression";
 
 export const CERT_ID_PATTERN = /^[a-z0-9]{16}$/;
 export const MIN_CERT_NAME = 2;
@@ -334,6 +334,8 @@ export async function issueCertificate(input: {
    * then, not when the press began. Null when it cannot be had: not known, so nothing is issued. Not given, none read.
    */
   listId?: () => Promise<string | null>;
+  /** When the press began: a deletion counts for as long as one can run and the time the press already took (justErased). */
+  startedAt?: number;
 }): Promise<IssueResult> {
   const name = cleanName(input.name);
   if (!name) return { ok: false, reason: "name" };
@@ -394,13 +396,14 @@ export async function issueCertificate(input: {
   // one that completed while this press was past its checks found nothing yet, and what was just written would hold
   // their name and address with the erasure said done. Found, or unknown, it is all taken back and nothing is issued
   // (unknown throws, as a press whose writes could not be confirmed does). An erasure after this read finds the
-  // certificate through its lists and deletes it itself.
+  // certificate through its lists and deletes it itself. A deletion that is over takes nothing back: the print stays
+  // for good, and a student who bought the course again and finished it has their certificate (#6017).
   if (input.listId) {
     let erased: boolean;
     try {
       const listId = await input.listId();
       if (!listId) throw new Error("the store's list of deleted people could not be had");
-      erased = (await suppressedAmong(listId, [input.email])).size > 0;
+      erased = await justErased({ listId, emails: [input.email], ranSeconds: (Date.now() - (input.startedAt ?? Date.now())) / 1000 });
     } catch (error) {
       await takeBackIssued(input.course.id, input.who, id, input.room, bytes);
       throw error;

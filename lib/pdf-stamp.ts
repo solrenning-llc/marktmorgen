@@ -421,6 +421,16 @@ export async function forgetStampedPerson(store: DataStore, email: string, found
 }
 
 /**
+ * Where one sale's copy is kept: plain characters only, in either store (lib/vault-rules.ts, keyName); the name the
+ * buyer saves it under is kept beside the path, as it is for the original. The host's own store writes a path as a
+ * query value but reads it from the address unescaped, so a "#" or a "?" in the creator's name made a copy that could
+ * never be read back (issue #4199).
+ */
+function copyPath(file: ProductFile, sale: Sale): string {
+  return `${copyFolder(file)}${sha(`${sale.reference}|${file.addedAt}`).slice(0, 24)}/${keyName(file.name)}`;
+}
+
+/**
  * Keeps a copy's record only while the store's data room has space for it (lib/store-data.ts): without it the buyer
  * still gets the copy, and the next download asks the file store for it again (one HEAD) before stamping another.
  */
@@ -539,7 +549,9 @@ export async function stampedDelivery(
       const [cached, noted] = await redisPipeline([["GET", key], ["GET", problemKey(file.pathname)]]);
       if (typeof cached === "string") {
         try {
-          return { kind: "kept", copy: JSON.parse(cached) as ProductFile };
+          const before = JSON.parse(cached) as ProductFile;
+          // A copy kept under one of these before its path was plain (copyPath) can never be read back: made again.
+          if (!/[#?%]/.test(before.pathname)) return { kind: "kept", copy: before };
         } catch {}
       }
       // An EPUB refused for what it is (signed, encrypted, unreadable) is
@@ -556,8 +568,7 @@ export async function stampedDelivery(
     // Only a copy that is not there, or one that cannot be asked about, is made again: kept in the store when it has
     // room (writeWithinStorage, below), or stamped on the fly for this download when it has none (#3899).
     const contentType = epub ? "application/epub+zip" : "application/pdf";
-    const headLast = isVaultPath(file.pathname) ? keyName(file.name) : file.name;
-    const headPath = `${copyFolder(file)}${sha(`${sale.reference}|${file.addedAt}`).slice(0, 24)}/${headLast}`;
+    const headPath = copyPath(file, sale);
     const found = await headFile(headPath).catch(() => null);
     if (found && found.size > 0 && found.contentType === contentType) {
       const kept: ProductFile = { pathname: headPath, name: file.name, bytes: found.size, contentType, addedAt: new Date().toISOString() };
@@ -586,11 +597,7 @@ export async function stampedDelivery(
   if (!stamped) return stampOnTheFly(file, sale, store, meter).catch(() => RETRY);
   // From here the copy is stamped: whatever happens, the buyer gets it or is asked to try again, never the original.
   try {
-    // In the store that charges nothing to send, a path is plain characters
-    // only (lib/vault-rules.ts); the name the buyer saves it under is kept
-    // beside the path, as it is for the original.
-    const last = isVaultPath(file.pathname) ? keyName(file.name) : file.name;
-    const pathname = `${copyFolder(file)}${sha(`${sale.reference}|${file.addedAt}`).slice(0, 24)}/${last}`;
+    const pathname = copyPath(file, sale);
     // The copy carries the buyer's address: it is noted under them before it is written (noteCopy), so deleting them
     // always finds it, and a copy whose note is not confirmed is not kept (board #5427, row #3312).
     const member = `${key} ${pathname}`;

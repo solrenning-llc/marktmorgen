@@ -55,7 +55,7 @@ async function main(): Promise<void> {
   let paused = false;
   redis.pipeline = (async (commands: Command[]) => {
     const admission = commands.some(
-      (command) => command[0] === "HSETNX" || (command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:event-rsvp-add:v1\n")),
+      (command) => command[0] === "HSETNX" || (command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:event-rsvp-add:v2\n")),
     );
     if (!paused && admission) {
       paused = true;

@@ -42,7 +42,7 @@ import { giveStorageBack } from "@/lib/storage-reservations";
 import type { StoreLiveFence } from "@/lib/live-fence";
 import { deleteVault, signPieces, vaultUploadRecordKey, type OpenedUpload } from "@/lib/vault";
 import { withLock } from "@/lib/redis-lock";
-import { isSuppressed } from "@/lib/suppression";
+import { justErased } from "@/lib/suppression";
 import { STUDIO_UNIT_SENT_BYTES } from "@/lib/sent-bytes";
 import {
   MAX_SUBMISSION_KEEP_DAYS,
@@ -90,11 +90,11 @@ export const SUBMISSION_SLOT_SWEEP_COMMANDS = 24;
 // Opening also writes the slot's turn on the store's list (two commands) and pays for the sweep's turn on it
 // (SUBMISSION_SLOT_SWEEP_COMMANDS; review of #3568, Claude 6); closing moves that turn to the kept file's keeping time
 // (two commands, the same one sweep).
-// Opening also asks twice whether the buyer was deleted from the store (lib/suppression.ts isSuppressed, 2): before
+// Opening also asks twice whether the buyer was deleted from the store (lib/suppression.ts justErased, two scripts of up to 3 billed, 6): before
 // their place is taken and again right after it; and its door's write is one step where it was three
 // (SUBMISSION_DOOR_OPEN_WRITE: one EVAL and its five calls, 6 billed) (Codex L-20261120-2049, MEDIUM). The open's own
-// at the most: 30, measured; plus the sweep's turn it pays for.
-export const SUBMISSION_STEP_COMMANDS = { open: 30 + SUBMISSION_SLOT_SWEEP_COMMANDS, sign: 1, done: 43, abort: 20 } as const;
+// at the most: 34; plus the sweep's turn it pays for.
+export const SUBMISSION_STEP_COMMANDS = { open: 34 + SUBMISSION_SLOT_SWEEP_COMMANDS, sign: 1, done: 43, abort: 20 } as const;
 /** Kept files the daily sweep deletes at most in one run; the rest wait for the next. */
 export const SUBMISSION_SWEEP_PER_RUN = 200;
 /** A file the sweep could not delete is tried again this much later, so it never holds back the files behind it. */
@@ -551,14 +551,16 @@ export async function openSubmissionDoor(ask: DoorAsk, steps: DoorSteps = VAULT_
   // the store's list of the deleted before it reads what is theirs (lib/person-erasure.ts), so an open that starts after
   // the print is refused here, and one that read "not deleted" before the print is caught by the second ask below, once
   // its place is taken: a print written after that second ask finds the place and the entry already there, where the
-  // erasure's read of the buyer's index sees them. An answer that is not known is never "not deleted" (isSuppressed
-  // throws), and the place taken meanwhile is given back.
-  if (await isSuppressed(ask.listId, ask.email)) return { ok: false, reason: "unavailable" };
+  // erasure's read of the buyer's index sees them. An answer that is not known is never "not deleted" (justErased
+  // throws), and the place taken meanwhile is given back. Only a deletion that recent refuses: the print stays for good,
+  // and a buyer who came back and bought again sends their file like any other.
+  const deletedNow = () => justErased({ listId: ask.listId, emails: [ask.email], ranSeconds: Date.now() / 1000 - ask.nowSeconds });
+  if (await deletedNow()) return { ok: false, reason: "unavailable" };
   // A place first: a buyer whose places are all held is refused before the room is touched (review of #3568).
   if (!(await takePlace(place, until, ask.nowSeconds))) return { ok: false, reason: "busy" };
   let deleted: boolean;
   try {
-    deleted = await isSuppressed(ask.listId, ask.email);
+    deleted = await deletedNow();
   } catch (error) {
     await givePlace(place).catch(() => undefined);
     throw error;

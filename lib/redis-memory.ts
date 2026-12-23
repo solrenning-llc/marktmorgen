@@ -693,13 +693,14 @@ export class MemoryRedis {
         }
 
         // lib/community-events.ts KEEP_RSVP_IF_NOT_ERASED: an RSVP is admitted only while its person is not erased.
-        if (key.startsWith("-- marktmorgen:event-rsvp-add:v1\n") && args[0] === "2" && args.length === 6) {
-          const [, list, erased, member, print, mark] = args;
+        if (key.startsWith("-- marktmorgen:event-rsvp-add:v2\n") && args[0] === "2" && args.length === 7) {
+          const [, list, prints, member, print, mark, seconds] = args;
           const call = (command: (string | number)[]) => {
             this.scriptCalls += 1;
             return this.run(command);
           };
-          if (call(["HEXISTS", erased, print]) === 1) return [-1, 0];
+          const erased = this.erasedWithin(prints, print, seconds);
+          if (erased) return [erased === "unread" ? -2 : -1, 0];
           const added = call(["HSETNX", list, member, mark]);
           return [added, call(["HLEN", list])];
         }
@@ -1663,9 +1664,10 @@ export class MemoryRedis {
           return this.run(["HDEL", slots, who]);
         }
         // lib/assignment.ts HAND_IN_WRITE_IF: a student's work written only over the one it was read as, and never once their erasure began (#4271).
-        if (key.startsWith("-- marktmorgen:hand-in-write-if:v2\n") && args[0] === "5" && args.length === 14) {
-          const [, sub, files, waiting, all, erased, expected, json, path, bytes, review, at, member, print] = args;
-          if (this.run(["HEXISTS", erased, print]) === 1) return -1;
+        if (key.startsWith("-- marktmorgen:hand-in-write-if:v3\n") && args[0] === "5" && args.length === 15) {
+          const [, sub, files, waiting, all, prints, expected, json, path, bytes, review, at, member, print, seconds] = args;
+          const erased = this.erasedWithin(prints, print, seconds);
+          if (erased) return erased === "unread" ? -2 : -1;
           const now = this.run(["GET", sub]);
           if ((typeof now === "string" ? now : "") !== expected) return 0;
           this.run(["SET", sub, json]);

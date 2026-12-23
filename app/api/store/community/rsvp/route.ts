@@ -26,6 +26,8 @@ const MAX_FORM_BYTES = 2_000;
  * against the member's RSVP limit (lib/community-text.ts).
  */
 export async function POST(request: NextRequest) {
+  // When this request began: no place is kept for a member deleted from the store since (lib/community-events.ts).
+  const startedAt = Date.now();
   const origin = originFrom(request);
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });
   if (Number(request.headers.get("content-length") ?? "0") > MAX_FORM_BYTES) {
@@ -72,7 +74,7 @@ export async function POST(request: NextRequest) {
     // The store's stable list id, so the write is fenced by the person's erasure print (Codex L, L-20261120-1245).
     const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
     if (!listId) return back(page, "error");
-    const answer = await rsvp(id, event, viewer.key, store, Date.now(), { listId, email: viewer.email });
+    const answer = await rsvp(id, event, viewer.key, store, Date.now(), { listId, email: viewer.email, startedAt });
     if (answer === "full") return back(page, "eventfull");
     if (answer === "closed") return back(page, event.cancelled ? "eventcancelled" : "eventover");
     return back(page, viewer.member.mail ? "going" : "goingnomail");

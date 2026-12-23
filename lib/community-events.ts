@@ -72,7 +72,7 @@ import { indexEvent, unindexEvent } from "@/lib/community-index";
 import { indexBytes } from "@/lib/community-search";
 import { type DataStore, giveData, needData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
-import { suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { fencedBy } from "@/lib/suppression";
 import { communityWords } from "@/lib/buyer-words/community";
 import { eventFileWords } from "@/lib/buyer-words/event-file";
 import { LANGUAGES } from "@/lib/store-language";
@@ -771,20 +771,26 @@ export const RELEASE_RSVP = `-- marktmorgen:event-rsvp-release:v1
 if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then return redis.call('HDEL', KEYS[1], ARGV[1]) end
 return 0`;
 /**
- * Takes a place only while this address has not been erased from the store, in the same Redis step as the write
+ * Takes a place only while this address was not just erased from the store, in the same Redis step as the write
  * (Codex L, L-20261120-1245): an RSVP that passed its first checks before the person's erasure cannot write them back after the
  * eraser ran, since erasePerson writes the store's one-way erasure print before any eraser.
- * KEYS: the event's RSVP hash and the store's erased-address hash. ARGV: member key, one-way erasure print, mark.
- * Returns {-1, 0} when erased, or {HSETNX, HLEN}; malformed/lost replies are unknown and keep no unconfirmed place.
- * Billed 1 + 1 when erased, or 1 + 3 on the healthy path. MemoryRedis runs and counts the same calls.
+ * KEYS: the event's RSVP hash and the store's erased-address hash. ARGV: member key, one-way erasure print, mark, for
+ * how many seconds an erasure still counts. The print stays for good; an erasure that is over stops nobody who joined again.
+ * Returns {-1, 0} when erased that recently, {-2, 0} when the print is not whole seconds (nothing written in either), or
+ * {HSETNX, HLEN}; malformed/lost replies are unknown and keep no unconfirmed place.
+ * Billed 1 + 3 on the healthy path, and 1 more (TIME) for a member who has a print. MemoryRedis runs and counts the same calls.
  */
-export const KEEP_RSVP_IF_NOT_ERASED = `-- marktmorgen:event-rsvp-add:v1
-if redis.call('HEXISTS', KEYS[2], ARGV[2]) == 1 then return {-1, 0} end
+export const KEEP_RSVP_IF_NOT_ERASED = `-- marktmorgen:event-rsvp-add:v2
+local at = redis.call('HGET', KEYS[2], ARGV[2])
+if at then
+  if not string.match(at, '^%d+$') then return {-2, 0} end
+  if tonumber(at) >= tonumber(redis.call('TIME')[1]) - tonumber(ARGV[4]) then return {-1, 0} end
+end
 local added = redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[3])
 return {added, redis.call('HLEN', KEYS[1])}`;
 
-/** The store's stable list id and the member's address, for the erasure fence of an RSVP write. */
-export type RsvpErasureGuard = { listId: string; email: string };
+/** The store's stable list id, the member's address and when the request began, for the erasure fence of an RSVP write. */
+export type RsvpErasureGuard = { listId: string; email: string; startedAt?: number };
 /**
  * Deletes this request's own place, never another request's for the same member. True only when it deleted it now: the
  * room is given back only then, since a deletion in between (a cancel) gave it back already. An unknown reply keeps
@@ -816,10 +822,11 @@ export async function rsvp(
   await needData(room, [{ slot: EVENT_SLOT(event.id), bytes: RSVP_BYTES }], now);
   const mark = `${Math.floor(now / 1000)}:${randomBytes(8).toString("hex")}`;
   // With the guard, the erasure print is read in the same step as the write (KEEP_RSVP_IF_NOT_ERASED).
-  const outer = guard
+  const gate = guard && fencedBy({ listId: guard.listId, emails: [guard.email], ranSeconds: (Date.now() - (guard.startedAt ?? Date.now())) / 1000 });
+  const outer = gate
     ? repliesFor(
         await redisPipeline([
-          ["EVAL", KEEP_RSVP_IF_NOT_ERASED, 2, rsvpKey(id, event.id), suppressedKey(guard.listId), member, suppressionPrint(guard.listId, guard.email), mark],
+          ["EVAL", KEEP_RSVP_IF_NOT_ERASED, 2, rsvpKey(id, event.id), gate.key, member, gate.print, mark, gate.seconds],
         ]),
         1,
       )
@@ -833,9 +840,10 @@ export async function rsvp(
   const replies = guard ? (outer ? repliesFor(outer[0], 2) : null) : outer;
   const added = replies?.[0];
   const length = countOf(replies?.[1]);
-  if (added === -1) {
-    // Erased from the store: nothing was written, and the room taken for it is given back.
+  if (added === -1 || added === -2) {
+    // Just erased from the store, or a print that does not read: nothing was written, and the room taken for it is given back.
     await giveData(room, [{ slot: EVENT_SLOT(event.id), bytes: RSVP_BYTES }], now);
+    if (added === -2) throw new UnknownReplyError("whether a member was just deleted");
     return "closed";
   }
   if (added === 0) {

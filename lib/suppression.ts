@@ -232,6 +232,20 @@ export const fencedBy = (fence: MembersFence) => ({
 });
 
 /**
+ * Whether the one person a fence names was deleted from the store while the request ran or just before it, so what it
+ * writes could land behind the deletion. A deletion that is over is not one: the print stays for good, so that the
+ * store never emails them again, and somebody who bought again since is a student or a member like any other. A print
+ * that does not read is unknown and thrown.
+ */
+export async function justErased(fence: MembersFence): Promise<boolean> {
+  const { seconds } = fencedBy(fence);
+  const reply = repliesFor(await redisPipeline([erasedWithinCommand(fence.listId, fence.emails[0], seconds)]), 1)?.[0];
+  if (reply === 1) return true;
+  if (reply === 0) return false;
+  throw new UnknownReplyError("whether an address was just deleted");
+}
+
+/**
  * Adds a member to a set a course keeps of a student (the lessons they marked done, lib/learn.ts; those they passed,
  * lib/quiz.ts), only while they were not deleted from the store in the last ARGV[3] seconds, in one step with the
  * write (#4435): a request let in before the deletion never puts back what it took. KEYS[1] the set, KEYS[2] the

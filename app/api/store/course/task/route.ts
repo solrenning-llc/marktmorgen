@@ -135,7 +135,7 @@ export async function POST(request: NextRequest) {
       // None to be had: nothing is written, and the file sent here is let go as one never written.
       const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
       const done = await (listId
-        ? handIn({ courseId: course.id, lessonId: lesson.id, who, email, task, text, file, data: store, erasure: { listId, email }, writing: () => { written = true; } })
+        ? handIn({ courseId: course.id, lessonId: lesson.id, who, email, task, text, file, data: store, erasure: { listId, email, startedAt }, writing: () => { written = true; } })
         : Promise.reject(new HandInChangedError())
       ).catch(async (error: unknown) => {
         // Work that was not kept leaves no file behind it: the new file sent here (never the one the earlier work keeps)

@@ -40,7 +40,7 @@ import { ERASE_SUBMISSIONS } from "@/lib/erasure-rules";
 import { GIVE_BACK_TRIES } from "@/lib/storage-reservations";
 import { type DataStore, dataKey } from "@/lib/store-data";
 import { UnknownReplyError } from "@/lib/redis-reply";
-import { suppressCommand } from "@/lib/suppression";
+import { ERASED_WITHIN, suppressCommand } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -687,17 +687,17 @@ async function main(): Promise<void> {
     const unsure = "d2".repeat(16);
     let broken = false;
     redis.pipeline = (async (list: (string | number)[][]) => {
-      if (!broken && list[0]?.[0] === "HEXISTS" && list[0][1] === "nl:erased:list_erased_unknown") {
+      if (!broken && list[0]?.[1] === ERASED_WITHIN && list[0][3] === "nl:erased:list_erased_unknown") {
         broken = true;
         return ["maybe"];
       }
       return original(list);
     }) as typeof redis.pipeline;
-    // The first ask is let through: HEXISTS of a print never written answers 0 on the stand-in; break the second only.
+    // The first ask is let through: ERASED_WITHIN of a print never written answers 0 on the stand-in; break the second only.
     let asked = 0;
     const breaking = redis.pipeline;
     redis.pipeline = (async (list: (string | number)[][]) => {
-      if (list[0]?.[0] === "HEXISTS" && list[0][1] === "nl:erased:list_erased_unknown" && (asked += 1) === 1) return original(list);
+      if (list[0]?.[1] === ERASED_WITHIN && list[0][3] === "nl:erased:list_erased_unknown" && (asked += 1) === 1) return original(list);
       return breaking(list);
     }) as typeof redis.pipeline;
     const unsureWorld = counting();
@@ -749,7 +749,7 @@ async function main(): Promise<void> {
     const lateWorld = counting();
     redis.pipeline = (async (list: (string | number)[][]) => {
       const reply = await original(list);
-      if (list[0]?.[0] === "HEXISTS" && list[0][1] === "nl:erased:list_erased_late" && (asks += 1) === 2) {
+      if (list[0]?.[1] === ERASED_WITHIN && list[0][3] === "nl:erased:list_erased_late" && (asks += 1) === 2) {
         redis.pipeline = original;
         await original([suppressCommand("list_erased_late", "bob@example.com", NOW)]);
         erasedLate = await forgetSubmissionsPerson(FOLDER, late, lateFiles, world().steps).catch((error: unknown) => String(error));

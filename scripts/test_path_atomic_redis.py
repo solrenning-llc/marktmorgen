@@ -135,7 +135,9 @@ def check_return_step(redis, write, forget, suffix):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Use dedicated disposable loopback CI Redis only")
-    # CI runs this file; the scripts of a lesson's comments, a quiz's tries and a course's marks are run with it.
+    # CI runs this file; the scripts of a lesson's comments, a quiz's tries, a course's marks, a hand-in and an RSVP are run with it.
+    from test_came_back_redis import main as came_back_main
+    came_back_main()
     from test_course_kept_redis import main as course_kept_main
     course_kept_main()
     from test_lesson_comments_redis import main as lesson_comments_main

@@ -197,7 +197,8 @@ const ttlOf = (reply: unknown): number | null => (typeof reply === "number" && N
 /**
  * Makes a list last at least `keep`, and never shorter than it does: NX gives a lifetime to a list that has none, and
  * GT moves one only to a later moment, both decided by Redis as it writes. A lifetime read here first and written
- * after would let the nearer of two confirmations at once cut the list down under the later one's (#5974).
+ * after would let the nearer of two confirmations at once cut the list down under the later one's (#5974). Neither
+ * answer says that the list is there: both are 0 on one that lasts longer, and on none.
  */
 const lengthen = (key: string, keep: number): (string | number)[][] => [["PEXPIRE", key, keep, "NX"], ["PEXPIRE", key, keep, "GT"]];
 
@@ -207,17 +208,26 @@ async function holds(key: string, claim: string, value: string): Promise<boolean
   return replies !== null && replies[0] === value;
 }
 
-/** Whether the list lives at least `keep` (less a minute for the time the reads took), read with an exact PTTL. */
+/** Whether a PTTL reply says that the list lives at least `keep`, less a minute for the time the reads took. */
+const longEnough = (reply: unknown, keep: number): boolean => (ttlOf(reply) ?? -2) >= keep - 60_000;
+
+/** Whether the list lives at least `keep`, read with an exact PTTL. */
 async function lasts(key: string, keep: number): Promise<boolean> {
-  const replies = await exactly([["PTTL", key]]);
-  const ttl = replies ? ttlOf(replies[0]) : null;
-  return ttl !== null && ttl >= keep - 60_000;
+  return longEnough((await exactly([["PTTL", key]]))?.[0], keep);
 }
+
+/** What a command that sets one thing answers: 1 when it did, or 0. */
+const oneOrNone = (reply: unknown): boolean => reply === 0 || reply === 1;
 
 /**
  * A paid booking: its claim stays for good (until its time is past). Written
  * whatever is there, because the buyer has paid for this time: a claim that
  * ran out before they came back is written again rather than lost.
+ *
+ * The commands of a pipeline are not one step, so a list about to end is
+ * made to last before the claim is written on it, never after: it could end
+ * in between, with the paid claim. The PTTL read last shows that the list is
+ * there and lasts; one that the claim began has no lifetime yet, and gets it.
  *
  * A reply not exactly what was asked for is never taken for done or for not
  * done: the field is read back with HGET, and if it does not hold the paid
@@ -232,14 +242,14 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
   if (!ids.length || !isClaimId(claim) || !isRedisConfigured()) return;
   const keep = Math.max(3600_000, end - Date.now() + 172_800_000);
   const value = `${start}|${end}|0|${ref}`;
-  const commands = ids.flatMap((id) => [["HSET", claimsKey(id), claim, value], ...lengthen(claimsKey(id), keep)]);
+  const commands = ids.flatMap((id) => [["PEXPIRE", claimsKey(id), keep, "GT"], ["HSET", claimsKey(id), claim, value], ["PTTL", claimsKey(id)]]);
   const replies = await exactly(commands);
   // What is still not confirmed, host by host; thrown only once every host has been tried.
   const failed: string[] = [];
   for (const [i, id] of ids.entries()) {
     const key = claimsKey(id);
     const own = replies?.slice(i * 3, i * 3 + 3) ?? [];
-    const written = countOf(own[0]) !== null;
+    const written = oneOrNone(own[0]) && oneOrNone(own[1]);
     if (!written) {
       console.error("a paid booking's host claim was not answered as asked; reading it back");
       if (!(await holds(key, claim, value))) {
@@ -250,11 +260,13 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
         }
       }
     }
-    // Both set (1) or left as it was (0), on a list that was there: it lasts long enough, whatever ran beside it.
-    if (written && own.slice(1).every((n) => n === 0 || n === 1)) continue;
-    console.error("a paid booking's host claim's lifetime was not answered as set; reading it back");
-    if (await lasts(key, keep)) continue;
-    await exactly(lengthen(key, keep));
+    if (written && longEnough(own[2], keep)) continue;
+    if (!written || ttlOf(own[2]) === null) {
+      console.error("a paid booking's host claim's lifetime was not answered as set; reading it back");
+      if (await lasts(key, keep)) continue;
+    }
+    const set = await exactly(lengthen(key, keep));
+    if (set?.every(oneOrNone) && set.includes(1)) continue;
     if (!(await lasts(key, keep))) failed.push("a paid booking's host claims' lifetime");
   }
   if (failed.length) throw new UnknownReplyError(failed[0]);

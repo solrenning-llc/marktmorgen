@@ -8493,6 +8493,78 @@ half, half_bodies, half_left = tests_run([cli_reply(calls=[CLI_TEST]), sends(b"H
 check("a run with tests that ends before its answer has the tests it ran in its record and comments all the same",
       (half[0]["ended"], [x["path"] for x in half[0]["tests"]], "it ran" in "".join(half[1]), half_left) if isinstance(half, tuple) else half,
       ("stopped", ["p.py"], True, []))
+# One conference by API (DC (e), RA (c) and (e)): review_full with conference, from the commits to its comments.
+CLI_FIXED = commit(CLI_REPO, {"lib/a.ts": "export const a = 3;\n"})
+CONF_REVIEW = review.review_block("completa", CLI_HEAD, FULL_DONE, 5800)
+CLI_CONFERS = {"reviewed": CLI_HEAD, "reviews": [CONF_REVIEW], "answer": "A1: corrigido."}
+CLI_CONFIRMED = review.first_line(5800, CLI_FIXED) + "\n" + IC + "VEREDITO: READY\nABERTOS: 0\nINDEFINIDOS: 0\nNOVOS: 0\nFORA: 0"
+SEEN_A = ("run_test", {"tree": "revisado", "path": "p.py", "write_files": [{"path": "p.py", "content": "print('reviewed:', open('lib/a.ts').read())\n"}]})
+def conf_request(doc, runs, rounds=4):
+    """The request a conference of CLI_FIXED must send, from the text of doc."""
+    return review.conference_request(open(os.path.join(DOCS, doc), encoding="utf-8").read(), 5800, CLI_FIXED, CLI_HEAD, CLI_BASE, rounds, runs,
+                                     [CONF_REVIEW], "A1: corrigido.", review.make_diff(CLI_REPO, CLI_BASE, CLI_HEAD),
+                                     review.make_diff(CLI_REPO, CLI_HEAD, CLI_FIXED))
+conf_reads = [("read_file", {"path": f"{tree}/lib/a.ts"}) for tree in ("head", "base", "revisado")]
+def conf_told(bodies): return [m["content"] for m in (bodies[1]["messages"][2:] if len(bodies) > 1 else [])] or [""]
+conf, conf_bodies, conf_left = tests_run([cli_reply(calls=[*conf_reads, SEEN_A]), cli_reply(CLI_CONFIRMED)], head=CLI_FIXED, conference=CLI_CONFERS)
+conf_record, conf_comments, conf_error, _ = conf if isinstance(conf, tuple) else ({}, ["", ""], conf, None)
+check("a conference with tests sends the conference's request of RA (e), with the PR's diff up to the head reviewed and"
+      " the correction's from it; the reviewer reads and runs tests in head/, base/ and revisado/, the head reviewed; its"
+      " record and comments are a conference's, which counts, with the head reviewed and the tests; the copies are removed",
+      (conf_error, conf_left, conf_bodies[0]["messages"][0]["content"] == conf_request(review.CONFERENCE_REQUEST, 3) if conf_bodies else None,
+       conf_bodies[0]["tools"] == review.tool_decls(True, review.REVISED_TREES, True) if conf_bodies else None,
+       [f"a = {n};" in c for n, c in zip((3, 1, 2), conf_told(conf_bodies))], "reviewed: export const a = 2;" in conf_told(conf_bodies)[-1:][0],
+       [conf_record.get(k) for k in ("conference", "head", "base", "form", "verdict", "not_counted")],
+       [(x["tree"], x["commit"]) for x in conf_record.get("tests") or []], conf_comments[0].split("\n")[0],
+       [row in conf_comments[1] for row in (f"| Head revisado | `{CLI_HEAD}` |", f"| Texto do pedido | `{review.CONFERENCE_REQUEST}` |")]),
+      (None, [], True, True, [True] * 3, True, [True, CLI_FIXED, CLI_BASE, "ok", "READY", []], [("revisado", CLI_HEAD)],
+       f"**READY** — conferência do PR #5800 no head {CLI_FIXED}, feita por {WHO}, por API.", [True, True]))
+copied, kept_copy_tree = [], review.copy_tree
+def copy_seen(repo, commit_, items, dest):
+    """copy_tree, noting the copy's name and its commit."""
+    copied.append((os.path.basename(dest), commit_)); return kept_copy_tree(repo, commit_, items, dest)
+review.copy_tree = copy_seen
+try: conf2, conf2_bodies, conf2_left = cli_run([cli_reply(calls=conf_reads), cli_reply(CLI_CONFIRMED.split("\n", 1)[1]), cli_reply(CLI_CONFIRMED)],
+                                               head=CLI_FIXED, conference=CLI_CONFERS)
+finally: review.copy_tree = kept_copy_tree
+conf2_record, conf2_comments, conf2_error, _ = conf2 if isinstance(conf2, tuple) else ({}, ["", ""], conf2, None)
+check("a conference that only reads sends the read-only request and has head/ and base/ alone; an answer without the"
+      " conference's first line is asked for again as a conference's is, and the next one counts",
+      (conf2_error, conf2_left, copied, conf2_bodies[0]["messages"][0]["content"] == conf_request(review.CONFERENCE_REQUEST_READ, None) if conf2_bodies else None,
+       [t["function"]["name"] for t in conf2_bodies[0]["tools"]] if conf2_bodies else None,
+       ["a = 3;" in c or "a = 1;" in c for c in conf_told(conf2_bodies)],
+       conf2_bodies[2]["messages"][-1]["content"] == review.again("first-line", review.first_line(5800, CLI_FIXED)) if len(conf2_bodies) > 2 else None,
+       [conf2_record.get(k) for k in ("conference", "form", "verdict", "not_counted", "tests")],
+       f"| Texto do pedido | `{review.CONFERENCE_REQUEST_READ}` |" in conf2_comments[-2] + conf2_comments[1]),
+      (None, [], [("head", CLI_FIXED), ("base", CLI_BASE)], True, ["read_file", "search", "list_dir"], [True, True, False], True, [True, "ok", "READY", [], None], True))
+conf3, conf3_bodies, _ = cli_run([cli_reply(calls=conf_reads[:1]), cli_reply(CLI_CONFIRMED)], head=CLI_FIXED, conference=CLI_CONFERS, max_turns=2)
+check("the limit notice of a conference is the conference's",
+      [m["content"] for m in conf3_bodies[1]["messages"] if m["role"] == "user"][1:] if len(conf3_bodies) > 1 else conf3,
+      [review.limit_notice(review.held_text(DOCS, review.NOTICES_DOC), True)])
+def conf_unsent(**given):
+    """What cli_run raises for a conference with given in place of what CLI_CONFERS gives, and the calls sent."""
+    out, bodies, left = cli_run([cli_reply(CLI_CONFIRMED)], head=CLI_FIXED, conference={k: v for k, v in {**CLI_CONFERS, **given}.items() if v is not ...})
+    return (str(out) if isinstance(out, BaseException) else "no error"), len(bodies), left
+check("what a conference needs is checked before anything is sent: each of its names and no other, an answer that is a"
+      " text and not empty, the reviewer's reviews, and a full ID of the head reviewed",
+      [conf_unsent(**g) for g in ({"answer": ...}, {"more": 1}, {"answer": 5}, {"answer": " "}, {"reviews": []}, {"reviewed": CLI_HEAD[:12]})],
+      [("conference gives reviewed, reviews and answer", 0, [])] * 3
+      + [("a block of the request is empty", 0, []), ("a conference needs this reviewer's earlier reviews, as a list of entries", 0, []),
+         (f"not a full commit ID: {CLI_HEAD[:12]!r}", 0, [])])
+three = os.path.join(TMP, "three")
+review.make_trees(CLI_REPO, CLI_FIXED, CLI_BASE, three, CLI_HEAD)
+real_copy_tree = review.copy_tree
+def third_fails(repo, commit_, items, dest):
+    """copy_tree, but the copy named revisado/ fails once its folder is made."""
+    if dest.endswith("/revisado"): raise OSError("the third copy failed")
+    return real_copy_tree(repo, commit_, items, dest)
+review.copy_tree = third_fails
+try: third = review.make_trees(CLI_REPO, CLI_FIXED, CLI_BASE, os.path.join(TMP, "three2"), CLI_HEAD)
+except OSError as e: third = str(e)
+finally: review.copy_tree = real_copy_tree
+check("make_trees given the head reviewed writes it as revisado/, beside head/ and base/, and removes the three when one fails",
+      ({t: open(os.path.join(three, t, "lib", "a.ts")).read()[-3:-2] for t in sorted(os.listdir(three))}, third, os.listdir(os.path.join(TMP, "three2"))),
+      ({"base": "1", "head": "3", "revisado": "2"}, "the third copy failed", []))
 real_tools, real_remove_named = review.Tools, review.remove_named
 tools_folder = []   # whether the copies' folder existed as the tools were made, read inside the call (#5825 A3)
 def tools_fail(root):
@@ -8636,7 +8708,7 @@ def cli_main(replies, argv=(), stdout=None, listing=True):
     api_url, got = serve_many(replies) if replies else ("http://127.0.0.1:9/", [])
     cli_main.got = got   # the requests the API got, read after main returns
     work = tempfile.mkdtemp(dir=TMP)
-    line = ["full", "--repo", CLI_REPO, "--pr", "5800", "--head", CLI_HEAD, "--base", CLI_BASE, "--model", "openai/gpt-6.1-terra",
+    line = [cli_main.command, "--repo", CLI_REPO, "--pr", "5800", "--head", cli_main.head, "--base", CLI_BASE, "--model", "openai/gpt-6.1-terra",
             "--provider", json.dumps(CLI_PROVIDER), "--effort", "high", "--max-tokens", "1000", "--budget", "1", "--max-turns", "5",
             "--by", BY, "--work", work, *argv]
     cli_main.work = work
@@ -8646,6 +8718,7 @@ def cli_main(replies, argv=(), stdout=None, listing=True):
             return (cli_main.entry or review.main)(line, api_url=api_url, listing_url=listing_url + "{}/endpoints", proxies={})
     except BaseException as e: return type(e).__name__
     finally: cli_main.out = out.getvalue()
+cli_main.command, cli_main.head = "full", CLI_HEAD
 cli_main.entry = None   # what cli_main runs in place of review.main, when set
 def run_of(text):
     """The run in text, read as JSON with each name once and no NaN or Infinity, or None when text is not that."""
@@ -8677,6 +8750,35 @@ def tests_refused(text):
 check("a --tests that is not JSON, gives a name twice or a NaN, or is null, or lacks what the tests need, sends nothing",
       [tests_refused(t) for t in ("most", '{"most": 1, "most": 2}', '{"most": NaN}', "null", '{"most": 1}', "[]")],
       [("SystemExit", 0, "", True)] * 4 + [("RequestError", 0, "", False)] * 2)
+def conference_main(given, argv=None):
+    """main making a conference of CLI_FIXED from a file that holds given (a text, or what is written as JSON), or with
+    argv: how it ends, the calls sent, and the run it wrote."""
+    path = os.path.join(tempfile.mkdtemp(dir=TMP), "conference.json")
+    with open(path, "w", encoding="utf-8") as f: f.write(given if isinstance(given, str) else json.dumps(given))
+    cli_main.command, cli_main.head = "conference", CLI_FIXED
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = cli_main([cli_reply(CLI_CONFIRMED)], ["--from", path] if argv is None else argv)
+    finally: cli_main.command, cli_main.head = "full", CLI_HEAD
+    return code, [json.loads(b) for b in cli_main.got], run_of(cli_main.out)
+OLD_RUN = {"kind": "conferencia", "head": CLI_HEAD, "text": "Cortada.", "why": "a execução foi cortada"}
+CONF_FILE = {"reviewed": CLI_HEAD, "reviews": [{"kind": "completa", "head": CLI_HEAD, "text": FULL_DONE}, OLD_RUN], "answer": "A1: corrigido."}
+filed_code, filed_bodies, filed = conference_main(CONF_FILE)
+check("the command conference makes one conference from its file, with the reviewer's reviews as review_block writes each,"
+      " in order, and writes its record and comments as full does",
+      (filed_code, filed_bodies[0]["messages"][0]["content"] == review.conference_request(
+          open(os.path.join(DOCS, review.CONFERENCE_REQUEST_READ), encoding="utf-8").read(), 5800, CLI_FIXED, CLI_HEAD, CLI_BASE, 4, None,
+          [CONF_REVIEW, review.review_block("conferencia", CLI_HEAD, "Cortada.", 5800, "a execução foi cortada")], "A1: corrigido.",
+          review.make_diff(CLI_REPO, CLI_BASE, CLI_HEAD), review.make_diff(CLI_REPO, CLI_HEAD, CLI_FIXED)) if filed_bodies else None,
+       [((filed or {}).get("record") or {}).get(k) for k in ("conference", "head", "verdict", "not_counted")], len((filed or {}).get("comments", []))),
+      (0, True, [True, CLI_FIXED, "READY", []], 2))
+check("a conference's file that is not JSON, gives a name twice, lacks a name or has another, or holds a review that is not"
+      " as review_block takes it, and a conference with no file, send nothing",
+      [conference_main(g, *more)[:2] for g, *more in (("reviewed",), ('{"answer": "a", "answer": "b"}',), ({"reviewed": CLI_HEAD, "reviews": []},),
+        (dict(CONF_FILE, more=1),), (dict(CONF_FILE, reviews=5),), ([1],), (dict(CONF_FILE, reviews=["A review."]),), (dict(CONF_FILE, reviews=[["kind", "head", "text"]]),),
+        (dict(CONF_FILE, reviews=[dict(OLD_RUN, pr=1)]),), (dict(CONF_FILE, reviews=[{"kind": "completa", "head": CLI_HEAD}]),),
+        (dict(CONF_FILE, reviews=[dict(OLD_RUN, text=5)]),), (dict(CONF_FILE, reviews=[dict(OLD_RUN, kind=[])]),), (dict(CONF_FILE, reviews=[dict(OLD_RUN, why=None)]),), (CONF_FILE, []))],
+      [("JSONDecodeError", []), ("ValueError", [])] + [("RequestError", [])] * 11 + [("SystemExit", [])])
 check("the run's JSON cut short anywhere before its closing brace is never JSON, so a cut output is never read as a run;"
       " only the line end can be missing from a whole one (#5762)",
       ([run_of(cli_out[:k]) for k in range(1, len(cli_out) - 1)] == [None] * (len(cli_out) - 2), run_of(cli_out[:-1]) == cli_got),
@@ -9468,8 +9570,8 @@ check("an error raised as remove_left reads what is at the copies' folder's name
       ("FileNotFoundError", (True, True, ["base", "head"]), None, False, False))
 # the folder renamed away during the run, another put at its name: review_full's own removal leaves it as it is
 real_make_trees = review.make_trees
-def trees_then_swap(repo, head, base, root):
-    real_make_trees(repo, head, base, root)
+def trees_then_swap(repo, head, base, root, reviewed=None):
+    real_make_trees(repo, head, base, root, reviewed)
     os.rename(root, root + "-moved")
     theirs(root)
 review.make_trees = trees_then_swap
@@ -9686,9 +9788,9 @@ check("the copies' folder os.mkdir made, when a FileExistsError raised in C with
       " file, or the folder itself, stays named as maybe_copy, never as copy, with nothing sent (#5778; #5790)",
       c_handled, [("FileExistsError", 0, False, [True]), ("FileExistsError", 0, False, [True])])
 real_make_trees, modes = review.make_trees, []
-def make_trees_seen(repo, head, base, root):
+def make_trees_seen(repo, head, base, root, reviewed=None):
     modes.append(os.stat(root).st_mode & 0o777)
-    return real_make_trees(repo, head, base, root)
+    return real_make_trees(repo, head, base, root, reviewed)
 work_umask = tempfile.mkdtemp(dir=TMP)   # made before the umask, so the test can list it where it does not run as root
 review.make_trees, old_umask = make_trees_seen, os.umask(0o777)
 try: cli_umask, _, cli_umask_left = cli_run([cli_reply(calls=[CLI_READ]), cli_reply(FULL_DONE)], work=work_umask)
@@ -11180,13 +11282,14 @@ FULL_PIN, NOTICES_PIN = review.HELD_TEXTS[review.FULL_REQUEST_DOC], review.HELD_
 swapped = ra_source.replace(FULL_PIN, "F" * 64).replace(NOTICES_PIN, FULL_PIN).replace("F" * 64, NOTICES_PIN)
 decoy = swapped + f'\nconst EXAMPLE = [\n  [FULL, full, "{FULL_PIN}"],\n  [NOTICES, notices, "{NOTICES_PIN}"],\n];\n'
 held_of = lambda source: {path: ra_pinned(source).get(path) for path in review.HELD_TEXTS}
-check("review.py holds exactly the requests of the complete review and the limit notices, each by the SHA-256 that its"
+check("review.py holds exactly the requests of the complete review and of the conference, read-only and with tests, and the limit notices, each by the SHA-256 that its"
       " own entry of PINS in tests/agents-ra-section.test.ts pins, which is the text's own; the reading of PINS tells two"
       " pins swapped between their entries, also with an array after PINS that holds them as before (#5735 A6 and A7)",
       (sorted(review.HELD_TEXTS), held_of(ra_source) == review.HELD_TEXTS,
        [hashlib.sha256(open(os.path.join(DOCS, path), "rb").read()).hexdigest() == digest for path, digest in review.HELD_TEXTS.items()],
        held_of(swapped) == review.HELD_TEXTS, held_of(decoy) == review.HELD_TEXTS),
-      (sorted([review.FULL_REQUEST_DOC, review.FULL_REQUEST, review.NOTICES_DOC]), True, [True] * 3, False, False))
+      (sorted([review.FULL_REQUEST_READ, review.FULL_REQUEST, review.CONFERENCE_REQUEST_READ, review.CONFERENCE_REQUEST, review.NOTICES_DOC]),
+       True, [True] * 5, False, False))
 listing_named = lambda model, name: {"data": {**LISTED["data"], "id": model, "name": name}}
 check("reviewer_name gives the name the comments give each of the three reviewers RA (b) names, when the price listing"
       " gives the model the name held for it; another model, and a listing that names another model or gives it another"

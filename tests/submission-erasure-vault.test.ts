@@ -81,7 +81,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 const ROOM = { available: true, full: false, brake: 200 * GiB, left: 200 * GiB, bytes: 0 };
 const steps: DoorSteps = {
   ...VAULT_STEPS,
-  reserveStoreUpload: async () => true,
+  uploadBudgetCouldOpen: async () => true, reserveStoreUpload: async () => true,
   reserveUploadControl: async () => true,
   openReservedVault: (input, limit, _measure, admit) => openReservedVault(input, limit, async () => ROOM, admit),
 };

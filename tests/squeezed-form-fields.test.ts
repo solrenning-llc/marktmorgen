@@ -20,7 +20,7 @@ function tsxFiles(dir: string): string[] {
   });
 }
 
-const classOf = (tag: string): string => /className=(?:"([^"]*)"|\{`([^`]*)`\})/s.exec(tag)?.slice(1).find(Boolean) ?? "";
+const classOf = (tag: string): string => /className=(?:"([^"]*)"|\{`([^`]*)`\})/.exec(tag)?.slice(1).find(Boolean) ?? "";
 const grows = (cls: string) => /(?<![\w-])flex-1\b/.test(cls);
 const holdsItsWidth = (cls: string) => /\bbasis-|\bmin-w-\[|\bmin-w-(?:[4-9]|\d\d)\b/.test(cls);
 
@@ -29,13 +29,13 @@ const squeezed: string[] = [];
 let rows = 0;
 for (const file of [...tsxFiles("components"), ...tsxFiles("app")]) {
   const source = readFileSync(file, "utf8");
-  for (const form of source.matchAll(/<form\b[^>]*?>/gs)) {
+  for (const form of source.matchAll(/<form\b[^>]*?>/g)) {
     if (!/\bflex-wrap\b/.test(classOf(form[0]))) continue;
     const start = (form.index ?? 0) + form[0].length;
     const body = source.slice(start, source.indexOf("</form>", start));
     if (!body.includes("<button")) continue;
     rows += 1;
-    for (const label of body.matchAll(/<label\b[^>]*?>/gs)) {
+    for (const label of body.matchAll(/<label\b[^>]*?>/g)) {
       const cls = classOf(label[0]);
       if (grows(cls) && !holdsItsWidth(cls)) squeezed.push(`${file}:${source.slice(0, start + (label.index ?? 0)).split("\n").length}`);
     }

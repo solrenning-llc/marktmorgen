@@ -328,6 +328,27 @@ export class MemoryRedis {
     return Number(when);
   }
 
+  /**
+   * SET's end in milliseconds since the epoch, as Redis 7 works it out (getExpireMillisecondsOrReply): the time a plain
+   * whole number in signed 64 bits, or the integer error; 0 or less, seconds past a thousandth of the range, or an end
+   * from now past the largest, "invalid expire time in 'set' command" (issue #5934: EX 0, EX and EXAT past 64 bits were
+   * taken, and PX 060 too).
+   */
+  private setEnd(unit: string, time: string | undefined): number {
+    let when = redisInteger(time);
+    if (when === null) throw new Error("ERR value is not an integer or out of range");
+    const largest = BigInt("9223372036854775807");
+    const invalid = () => new Error("ERR invalid expire time in 'set' command");
+    const seconds = unit === "EX" || unit === "EXAT";
+    if (when <= BigInt(0) || (seconds && when > largest / BigInt(1000))) throw invalid();
+    if (seconds) when *= BigInt(1000);
+    if (unit === "EX" || unit === "PX") {
+      when += BigInt(Math.floor(this.clock()));
+      if (when > largest) throw invalid();
+    }
+    return Number(when);
+  }
+
   /** ZUNIONSTORE / ZINTERSTORE's WEIGHTS: one number a source, 1 each when not given; anything else is Redis's error. */
   private weights(flags: string[], args: string[], howMany: number): number[] {
     const at = flags.indexOf("WEIGHTS");
@@ -4473,22 +4494,17 @@ export class MemoryRedis {
       }
       case "SET": {
         const flags = args.slice(1).map((a) => a.toUpperCase());
+        // The end, read before NX and XX as Redis reads it (issue #5934): EX and PX from now, EXAT a second and PXAT a
+        // millisecond (lib/paypal-sales.ts keeps an order until thirty days from opening with EXAT). The index is into
+        // `flags`, which starts one past the value, so the time is read from `flags` too.
+        const unit = ["EX", "PX", "EXAT", "PXAT"].find((u) => flags.includes(u));
+        const ends = unit === undefined ? undefined : this.setEnd(unit, flags[flags.indexOf(unit) + 1]);
         // NX is the whole point of a cooldown: it either takes the key or
         // tells the caller somebody already holds it.
         if (flags.includes("NX") && this.data.has(key)) return null;
         if (flags.includes("XX") && !this.data.has(key)) return null;
         this.data.set(key, args[0]);
-        // The index is into `flags`, which starts one past the value, so the
-        // seconds have to be read from `flags` too. Reading them from `args`
-        // gives NaN, the key never expires, and every test about a cooldown
-        // passes for the wrong reason.
-        const at = flags.indexOf("EX");
-        const seconds = at >= 0 ? Number(flags[at + 1]) : NaN;
-        // EXAT: the unix second the key ends at (lib/paypal-sales.ts, an order kept until thirty days from opening).
-        const exat = flags.indexOf("EXAT");
-        const endsAt = exat >= 0 ? Number(flags[exat + 1]) : NaN;
-        if (Number.isFinite(seconds)) this.until.set(key, this.clock() + seconds * 1000);
-        else if (Number.isFinite(endsAt)) this.until.set(key, endsAt * 1000);
+        if (ends !== undefined) this.until.set(key, ends);
         else this.until.delete(key);
         return "OK";
       }

@@ -91,6 +91,18 @@ for (const name of ["EXPIRE", "PEXPIRE", "EXPIREAT", "PEXPIREAT"]) {
   CASES.push({ name: `${name} k 60 NX SOON`, set: true, command: [name, "k", "60", "NX", "SOON"], reply: UNSUPPORTED, endKey: "k", end: "none" });
   CASES.push({ name: `${name} k 60 SOON NX LATER`, set: true, command: [name, "k", "60", "SOON", "NX", "LATER"], reply: UNSUPPORTED, endKey: "k", end: "none" });
 }
+// Issue #5934: SET's times, read before NX and XX as Redis reads them; 0 or less, or an end past 64 bits, is "invalid
+// expire time", and a time that is not a plain whole number the integer error.
+const SET_INVALID = INVALID("SET");
+for (const [unit, time, reply] of [["EX", "0", SET_INVALID], ["EX", "-1", SET_INVALID], ["EX", MAX, SET_INVALID], ["EXAT", MAX, SET_INVALID], ["PX", "0", SET_INVALID], ["PX", MAX, SET_INVALID], ["PX", "060", REFUSED], ["EX", "60.0", REFUSED], ["PXAT", "-5", SET_INVALID]] as const) {
+  CASES.push({ name: `SET k w ${unit} ${time}`, set: true, command: ["SET", "k", "w", unit, time], reply, endKey: "k", end: "none" });
+}
+CASES.push({ name: "SET k w NX EX 0: the time before NX", set: true, command: ["SET", "k", "w", "NX", "EX", "0"], reply: SET_INVALID, endKey: "k", end: "none" });
+CASES.push({ name: "SET k w EX 86400", set: true, command: ["SET", "k", "w", "EX", "86400"], reply: "+OK", endKey: "k", end: { in: DAY } });
+CASES.push({ name: "SET k w PX 86400000", set: true, command: ["SET", "k", "w", "PX", "86400000"], reply: "+OK", endKey: "k", end: { in: DAY } });
+CASES.push({ name: "SET k w EXAT 9999999999", set: true, command: ["SET", "k", "w", "EXAT", "9999999999"], reply: "+OK", endKey: "k", end: { at: 9_999_999_999_000 } });
+CASES.push({ name: "SET k w PXAT 9999999999000", set: true, command: ["SET", "k", "w", "PXAT", "9999999999000"], reply: "+OK", endKey: "k", end: { at: 9_999_999_999_000 } });
+CASES.push({ name: `SET k w PXAT ${MAX}: the whole range`, set: true, command: ["SET", "k", "w", "PXAT", MAX], reply: "+OK", endKey: "k", end: { at: Number(MAX) } });
 // N2 of Gemini: an option given twice is taken, as given once.
 CASES.push({ name: "EXPIRE k 86400 NX NX", set: true, command: ["EXPIRE", "k", "86400", "NX", "NX"], reply: ":1", endKey: "k", end: { in: DAY } });
 CASES.push({ name: "EXPIRE k 86400 XX XX", set: true, command: ["EXPIRE", "k", "86400", "XX", "XX"], reply: ":0", endKey: "k", end: "none" });
@@ -116,6 +128,8 @@ function wire(reply: unknown): string {
   if (reply === null || reply === undefined) return "$-1\r\n";
   if (typeof reply === "number") return `:${reply}\r\n`;
   if (Array.isArray(reply)) return `*${reply.length}\r\n${reply.map(wire).join("")}`;
+  // SET answers a status reply; the stand-in returns it as the string "OK".
+  if (reply === "OK") return "+OK\r\n";
   return `$${Buffer.byteLength(String(reply))}\r\n${String(reply)}\r\n`;
 }
 function standIn(store: MemoryRedis, command: string[]): string {

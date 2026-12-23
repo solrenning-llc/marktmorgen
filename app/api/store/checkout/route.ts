@@ -196,6 +196,10 @@ export async function POST(request: NextRequest) {
   if (!coming) return away(`/@${store.handle}?status=error`);
   const preorder = coming.soon && wantsPreorder && preorderDay(store, product, coming.soon, coming.day) !== null;
   if (coming.soon && !preorder) return away(`/@${store.handle}/p/${product.id}#waitlist`);
+  // Every way back to the product's page to change something and try again keeps the link the buyer came with, so the
+  // next try still has its discount (#4742): the box to start access at once, the billing country, a bundle's choice,
+  // a course's new end date.
+  const linkBack = linkToken && !from ? `&rtoken=${encodeURIComponent(linkToken)}` : "";
   // Refused here rather than at Stripe, so a buyer never reaches a card form
   // for something that could not have been delivered anyway.
   if (!preorder && !canSellProduct(store, product)) return away(`/@${store.handle}`);
@@ -206,7 +210,7 @@ export async function POST(request: NextRequest) {
     // A bundle the buyer builds: exactly as many as it asks, from its list,
     // or back to its page to choose again.
     const pick = picks(product);
-    if (pick && !chosenItems(pool, picked, pick)) return away(`/@${store.handle}/p/${product.id}?pick=count#buy`);
+    if (pick && !chosenItems(pool, picked, pick)) return away(`/@${store.handle}/p/${product.id}?pick=count${linkBack}#buy`);
   }
   // A call is booked for a time on its own page, never bought without one.
   if (product.call) return away(`/@${store.handle}/book/${product.id}`);
@@ -218,7 +222,7 @@ export async function POST(request: NextRequest) {
   const gate = euSaleGate({ product, members, headers: request.headers, form: sent });
   if (!gate.ok) {
     const status = gate.reason === "refused" ? "abroad" : "country";
-    return away(from ? `/@${store.handle}/${from}/${product.id}?status=${status}` : `/@${store.handle}/p/${product.id}?status=${status}#buy`);
+    return away(from ? `/@${store.handle}/${from}/${product.id}?status=${status}` : `/@${store.handle}/p/${product.id}?status=${status}${linkBack}#buy`);
   }
   // Every license key in the pool is given: nobody is charged for one that
   // does not exist. The creator was emailed when the pool ran low. A count
@@ -264,17 +268,14 @@ export async function POST(request: NextRequest) {
 
   // Asked before a gift or a group is written down, so a refused yes leaves
   // nothing behind; the charge itself checks again, with what was added.
-  const consentBack = from
-    ? `/@${store.handle}/${from}/${product.id}?consent=needed`
-    : `/@${store.handle}/p/${product.id}?consent=needed${giftTo.trim() && !preorder ? "&gift=consent#gift" : people.trim() && !preorder ? "&group=consent#group" : preorder ? "#preorder" : "#buy"}`;
-  // Sent back for the box, a buyer who came from the emailed link keeps it, so the code still goes on.
-  if (!digitalConsent && deliversDigitally(product, optionId || null)) return away(linkToken && !from ? `/@${store.handle}/p/${product.id}?consent=needed&rtoken=${encodeURIComponent(linkToken)}#returning` : consentBack);
-
-  if (linkToken) {
-    const redeemed = await redeemReturningLink(store, product.id, linkToken);
-    if (!redeemed.ok) return backToField(redeemed.reason);
-    returning = redeemed;
-  }
+  // Sent back for the box, a buyer who came from the emailed link keeps it, so the code still goes on: at this first
+  // check and at the second, when a digital extra on a shipped product asks for the box (DigitalConsentMissing, #4742).
+  const consentBack = linkBack
+    ? `/@${store.handle}/p/${product.id}?consent=needed${linkBack}#returning`
+    : from
+      ? `/@${store.handle}/${from}/${product.id}?consent=needed`
+      : `/@${store.handle}/p/${product.id}?consent=needed${giftTo.trim() && !preorder ? "&gift=consent#gift" : people.trim() && !preorder ? "&group=consent#group" : preorder ? "#preorder" : "#buy"}`;
+  if (!digitalConsent && deliversDigitally(product, optionId || null)) return away(consentBack);
 
   // A course's end date (24 [E7]): only a buyer who was shown it is held to it. A form that drew the date sends the
   // end it showed; the course is read again, exactly, and a sale whose end is no longer the one shown is refused, back
@@ -288,8 +289,15 @@ export async function POST(request: NextRequest) {
     if (read.unread) return away(`/@${store.handle}?status=error`);
     accessEnd = read.course ? accessEndForSale(read.course) : null;
     if (accessEnd !== shownEnd) {
-      return away(from === "course" ? `/@${store.handle}/course/${product.id}?terms=changed` : `/@${store.handle}/p/${product.id}?terms=changed#buy`);
+      return away(from === "course" ? `/@${store.handle}/course/${product.id}?terms=changed` : `/@${store.handle}/p/${product.id}?terms=changed${linkBack}#buy`);
     }
+  }
+
+  // Claimed only once nothing is left that sends the buyer back to try again with the same link.
+  if (linkToken) {
+    const redeemed = await redeemReturningLink(store, product.id, linkToken);
+    if (!redeemed.ok) return backToField(redeemed.reason);
+    returning = redeemed;
   }
 
   // A gift: written down before its checkout opens, and its checkout is one

@@ -62,7 +62,7 @@ export default async function HelpAnswerPage({ params }: Params) {
         <main id="content" className="min-w-0">
         <Breadcrumb path={[{ label: "Help center", href: "/help" }, { label: found.section.title, href: `/help/${found.section.id}` }]} here={found.q} />
         <article className="mt-4 max-w-3xl">
-          <h1 className="t-h2">{found.q}</h1>
+          <h1 className="t-h2 wrap-anywhere">{found.q}</h1>
           {HELP_DATES[found.id] ? (
             <p className="mt-3 text-sm text-ink-soft" data-help-dates>
               {"Added "}
@@ -74,7 +74,7 @@ export default async function HelpAnswerPage({ params }: Params) {
           ) : null}
           <div className="mt-6 space-y-4" data-help-answer>
             {found.a.map((paragraph) => (
-              <p key={paragraph} className="max-w-[80ch] leading-relaxed text-ink-soft">
+              <p key={paragraph} className="max-w-[80ch] leading-relaxed text-ink-soft wrap-anywhere">
                 {paragraph}
               </p>
             ))}
@@ -87,7 +87,7 @@ export default async function HelpAnswerPage({ params }: Params) {
                 {terms.map((t) => (
                   <div key={t.term}>
                     <dt className="font-semibold text-ink">{t.term}</dt>
-                    <dd className="mt-0.5 text-[0.9375rem] leading-relaxed text-ink-soft">{t.meaning}</dd>
+                    <dd className="mt-0.5 text-[0.9375rem] leading-relaxed text-ink-soft wrap-anywhere">{t.meaning}</dd>
                   </div>
                 ))}
               </dl>
@@ -117,7 +117,7 @@ export default async function HelpAnswerPage({ params }: Params) {
             <ul className="mt-4 space-y-1">
               {others.map((item) => (
                 <li key={item.id}>
-                  <Link href={helpAnswerPath(found.section.id, item.id)} className="inline-flex min-h-11 items-center text-ink underline underline-offset-4 hover:text-violet-deep">
+                  <Link href={helpAnswerPath(found.section.id, item.id)} className="inline-flex min-h-11 items-center text-ink underline underline-offset-4 wrap-anywhere hover:text-violet-deep">
                     {item.q}
                   </Link>
                 </li>

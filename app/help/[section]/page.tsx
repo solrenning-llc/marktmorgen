@@ -46,7 +46,7 @@ export default async function HelpSectionPage({ params }: Params) {
         <ul className="mt-8 max-w-3xl divide-y divide-line overflow-hidden rounded-[var(--r-lg)] border border-line bg-white" data-help-section-list>
           {section.items.map((item) => (
             <li key={item.q} className="px-5 py-4 sm:px-6">
-              <Link href={helpAnswerPath(section.id, answerId(item.q))} className="inline-flex min-h-11 items-center font-semibold text-ink underline underline-offset-4 hover:text-violet-deep">
+              <Link href={helpAnswerPath(section.id, answerId(item.q))} className="inline-flex min-h-11 items-center font-semibold text-ink underline underline-offset-4 wrap-anywhere hover:text-violet-deep">
                 {item.q}
               </Link>
               <p className="mt-1 max-w-[80ch] text-ink-soft">{answerSummary(item.a)}</p>

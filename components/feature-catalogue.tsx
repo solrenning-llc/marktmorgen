@@ -156,11 +156,11 @@ export function FeatureCatalogue({
                   <Icon name={p.icon} size={22} />
                 </span>
                 <span className="flex flex-wrap justify-end gap-1.5">
-                  <span className={STATUS_CLASS[p.status]}>{p.statusLabel}</span>
+                  <span className={`${STATUS_CLASS[p.status]} tag-wrap min-h-[26px]`}>{p.statusLabel}</span>
                 </span>
               </span>
-              <span className="mt-5 block text-[1.125rem] font-semibold text-ink">{p.label}</span>
-              <span className="mt-1.5 block flex-1 text-[0.9375rem] text-ink-soft">{p.description}</span>
+              <span className="mt-5 block text-[1.125rem] font-semibold text-ink wrap-anywhere">{p.label}</span>
+              <span className="mt-1.5 block flex-1 text-[0.9375rem] text-ink-soft wrap-anywhere">{p.description}</span>
               <span className="mt-5 flex items-center justify-between gap-3 border-t border-line pt-4">
                 <span className="text-[0.8125rem] font-medium text-ink-mute">{p.plan}</span>
                 <span className="inline-flex items-center gap-1 text-sm font-semibold text-violet-deep">

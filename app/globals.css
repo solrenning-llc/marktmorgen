@@ -1224,6 +1224,14 @@ html:has([data-studio-nav]) {
   color: var(--ink-soft);
   white-space: nowrap;
 }
+
+/* A tag that may take a second line instead of being cut or widening its box (WCAG 1.4.10, 1.4.12): text on a phone.
+   It is type, not a control: its smallest height, 26px, is set where it is drawn. */
+.tag-wrap {
+  height: auto;
+  padding-block: 0.125rem;
+  white-space: normal;
+}
 .tag-live {
   background: var(--mint-soft);
   color: var(--mint-text);

@@ -41,7 +41,7 @@ export function PostCover({
   return (
     <div
       aria-hidden={listed ? undefined : "true"}
-      className={`relative isolate overflow-hidden ${ratio} ${className}`}
+      className={`relative isolate ${listed ? "grid overflow-clip" : "overflow-hidden"} ${ratio} ${className}`}
       style={{ backgroundImage: `linear-gradient(135deg, ${post.from} 0%, ${post.to} 100%)` }}
     >
       {/*
@@ -70,10 +70,12 @@ export function PostCover({
         }}
       />
       {listed ? (
-        <div className="absolute inset-0 flex flex-col justify-between p-5 sm:p-7">
+        // In the flow, not laid over: overflow-clip lets the plate grow past its ratio when the lines need more room
+        // (a phone, larger text, WCAG 1.4.12's spacing), so none is cut off.
+        <div className="flex min-w-0 flex-col justify-between gap-3 p-5 sm:p-7">
           <p className={`flex items-center gap-2 font-semibold uppercase tracking-[0.14em] text-white ${kicker}`}>
             <span className="h-px w-6 shrink-0 bg-white/60" />
-            <span className="truncate">{post.kicker}</span>
+            <span className="min-w-0 leading-snug wrap-anywhere">{post.kicker}</span>
           </p>
           <ul className="grid gap-1.5 text-[0.875rem] leading-snug text-white/85 sm:text-[0.9375rem]">
             <li className="text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-white/70">

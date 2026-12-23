@@ -113,8 +113,8 @@ function BlockView({ block }: { block: Block }) {
                 <span className="grid h-9 w-9 place-items-center rounded-full bg-violet-brand text-sm font-semibold text-white">
                   {i + 1}
                 </span>
-                <h3 className="mt-4 font-semibold text-ink">{item.title}</h3>
-                <p className="mt-1.5 text-[0.9375rem] text-ink-soft">{item.body}</p>
+                <h3 className="mt-4 font-semibold text-ink wrap-anywhere">{item.title}</h3>
+                <p className="mt-1.5 text-[0.9375rem] text-ink-soft wrap-anywhere">{item.body}</p>
               </li>
             ))}
           </ol>
@@ -134,7 +134,7 @@ function BlockView({ block }: { block: Block }) {
                     <Icon name={item.icon} size={18} />
                   </span>
                   <span className="min-w-0">
-                    <span className="flex items-center gap-1.5 font-semibold text-ink">
+                    <span className="flex items-center gap-1.5 font-semibold text-ink wrap-anywhere">
                       {item.title}
                       {item.href ? <Icon name="arrow-right" size={15} className="arrow text-violet-deep" /> : null}
                     </span>
@@ -310,15 +310,15 @@ function BlockView({ block }: { block: Block }) {
           <ul className="mt-6 grid gap-3 sm:hidden">
             {block.rows.map((row) => (
               <li key={row[0]} className="card-flat p-5">
-                <p className="font-semibold text-ink">{row[0]}</p>
+                <p className="font-semibold text-ink wrap-anywhere">{row[0]}</p>
                 <dl className="mt-3 grid gap-2 text-[0.9375rem]">
                   <div className="flex gap-3">
                     <dt className="w-28 shrink-0 text-ink-mute">{block.head[1]}</dt>
-                    <dd className="text-ink-soft">{row[1]}</dd>
+                    <dd className="text-ink-soft wrap-anywhere">{row[1]}</dd>
                   </div>
                   <div className="flex gap-3">
                     <dt className="w-28 shrink-0 font-semibold text-violet-deep">{block.head[2]}</dt>
-                    <dd className="font-medium text-ink">{row[2]}</dd>
+                    <dd className="font-medium text-ink wrap-anywhere">{row[2]}</dd>
                   </div>
                 </dl>
               </li>
@@ -553,8 +553,8 @@ export function TopicPageView({ page }: { page: TopicPage }) {
                 {page.intro}
               </p>
               <p className="mt-7 flex flex-wrap items-center gap-2">
-                <span className={BADGE_CLASS[page.badge.tone]}>{page.badge.label}</span>
-                {page.plan ? <span className="tag">{PLAN_LINE[page.plan]}</span> : null}
+                <span className={`${BADGE_CLASS[page.badge.tone]} tag-wrap min-h-[26px]`}>{page.badge.label}</span>
+                {page.plan ? <span className="tag tag-wrap min-h-[26px]">{PLAN_LINE[page.plan]}</span> : null}
               </p>
               {page.section !== "proof" ? (
                 <div className="mt-8 flex flex-wrap items-center gap-3">

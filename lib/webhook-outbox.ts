@@ -2,7 +2,8 @@
  * Events for the creator's webhooks that could not be queued when they happened, kept and tried again (#4284, #4275).
  *
  * Some events are noticed once and by nothing else: a free copy's confirmed address (`lead.captured`, the free
- * download route) and a confirmed list sign-up (`list.joined`, the join confirmation). When emitEvent
+ * download route), a confirmed list sign-up (`list.joined`, the join confirmation) and a booking its buyer moved
+ * (`call.moved`, lib/calls.ts; #3937). When emitEvent
  * (lib/webhooks.ts) could not record such an event (its once-only mark or its deliveries not written, a Redis
  * answer that could not be read), the route only logged it and went on, and the creator's integration never heard
  * of the lead. Now the event is kept here and the five-minute job (app/api/cron/mail) gives it to emitEvent again
@@ -12,7 +13,7 @@
  *                           most OUTBOX_RECORD_MAX_BYTES, kept OUTBOX_KEEP_SECONDS (a week, as a delivery is)
  *   nl:hookout:due          sorted set: event id → when it is next tried
  *
- * Each record names one person (the data's `email`): it expires within the week its delivery would have been kept
+ * Each record names one person (the data's `email`, or its `buyer.email`; personIn): it expires within the week its delivery would have been kept
  * (lib/person-data.ts), and a replay first asks whether that person was deleted from the store, read exactly
  * (lib/suppression.ts); deleted, or the store gone, the event is let go and never sent. An answer that cannot be
  * read tries again later, never sends on a guess.
@@ -78,6 +79,12 @@ function readKept(raw: unknown): Kept | null {
   } catch {
     return null;
   }
+}
+
+/** The one person a kept event names: the data's own address, or its buyer's; "" when it names nobody. */
+function personIn(data: Record<string, unknown>): string {
+  const buyer = data.buyer && typeof data.buyer === "object" ? (data.buyer as Record<string, unknown>).email : undefined;
+  return typeof data.email === "string" && data.email ? data.email : typeof buyer === "string" ? buyer : "";
 }
 
 const waitFor = (tries: number) => Math.min(86_400, OUTBOX_FIRST_WAIT_SECONDS * 2 ** Math.min(tries, 10));
@@ -170,7 +177,7 @@ export async function replayKept(deadline: number, now = Date.now()): Promise<{ 
         continue;
       }
       // Never sent about a person deleted from the store since (lib/suppression.ts), read exactly: unknown waits.
-      const email = typeof kept.data.email === "string" ? kept.data.email : "";
+      const email = personIn(kept.data);
       // A store with no list has no deletion marks (they are kept under its list, lib/suppression.ts), so there is
       // nobody deleted to check against; the day it gets a list, every event from then on is checked (Claude 3 on #4319).
       if (email && store.listId) {

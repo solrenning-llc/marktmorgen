@@ -93,6 +93,7 @@ import { bookingLength, ownLength } from "@/lib/call-lengths";
 import { MoveNotWritten, planCheck, planReminders, readMoves, unplanReminders, writeMove } from "@/lib/call-records";
 import { calendarBusy } from "@/lib/calendar-sync";
 import { fold, icsText, icsTime } from "@/lib/ics-write";
+import { emitOrKeep } from "@/lib/webhook-outbox";
 import { emitEvent } from "@/lib/webhooks";
 import { recordLead } from "@/lib/affiliate-leads";
 import { VIDEO_ROOM_NOTE, isVideoRoom, roomOf } from "@/lib/call-rooms";
@@ -1898,14 +1899,15 @@ export async function moveBooking(input: {
   await tellMoved({ store, product, session, from, start, end, moves, email: input.booked.email, buyerTz: input.booked.buyerTz, origin, hosts }).catch(
     (error) => console.error("sending the move emails failed", error),
   );
-  await emitEvent(store, "call.moved", `${session}|${moves}`, {
+  // Noticed here and nowhere else: one that cannot be queued now is kept and tried again (issue #3937). Never throws.
+  await emitOrKeep(store, "call.moved", `${session}|${moves}`, {
     checkout_session: session,
     product: { id: product.id, title: product.title },
     from: { start: new Date(from.start).toISOString(), end: new Date(from.end).toISOString() },
     to: { start: new Date(start).toISOString(), end: new Date(end).toISOString() },
     moves,
     buyer: { email: input.booked.email, timezone: input.booked.buyerTz },
-  }).catch((error) => console.error("queueing the call.moved webhook failed", error));
+  });
   return { ok: true, start, end, moves };
 }
 

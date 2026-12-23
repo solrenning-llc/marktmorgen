@@ -1,8 +1,9 @@
 /**
- * "next/server" for tests/erasure-request-timing.test.ts: `after` runs the
- * task at once and unwaited, as lib/erasure-request.ts does when there is no
- * request scope, and keeps its promise, so the test can wait for every task
- * the answer left behind to end, instead of waiting a fixed time.
+ * "next/server" for tests/erasure-request-timing.test.ts,
+ * erasure-request-asked.test.ts and erasure-request-scope-all.test.ts: `after`
+ * runs the task at once and unwaited, as lib/erasure-request.ts does when there
+ * is no request scope, and keeps its promise, so the test can wait for every
+ * task the answer left behind to end, instead of waiting a fixed time.
  *
  * It never throws, unlike the real after() outside a request scope, so the
  * `catch { void run() }` fallback in lib/erasure-request.ts is not exercised
@@ -24,6 +25,11 @@ export function after(task: () => unknown): void {
     run = Promise.reject(error);
   }
   afterRuns.push(run);
+}
+
+/** Waits until every task handed to after() has ended, those a task handed over included. */
+export async function afterEnded(): Promise<void> {
+  while (afterRuns.length) await Promise.all(afterRuns.splice(0));
 }
 
 export function connection(): Promise<void> {

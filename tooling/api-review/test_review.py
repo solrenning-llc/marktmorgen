@@ -12258,52 +12258,59 @@ def limited_run(command, disk=None, seconds=600, oom=False, poll=0.1, left=None,
 mark = os.path.join(TMP, "bg-mark")
 check("run_limited runs a command in its group and returns its code; every process it left is ended when it ends, the"
       " background ones included, and its group removed; a folder past TEST_DISK_BYTES, or a run past its seconds, is"
-      " ended, and one within them is not;"
+      " ended, also when it passes it only after some counts, and one within them is not;"
       " and a run whose process the system ended for its memory says so",
       [limited_run("echo hi; exit 3"), limited_run(f"(sleep 1; touch {mark}) & echo bg"),
        limited_run("head -c 3000000 /dev/zero > @/big; sleep 30", disk=1 << 20),
+       limited_run("sleep 0.7; head -c 3000000 /dev/zero > @/big; sleep 30", disk=1 << 20),
        limited_run("sleep 30", seconds=0), limited_run("sleep 30", seconds=0.8),
        limited_run("sleep 0.5; exit 4", seconds=9), limited_run("kill -9 $$", oom=True),
        limited_run("head -c 3000000 /dev/zero > @/big; sleep 30", disk=1 << 20, oom=True)],
       [((3, None), b"hi\n", ENDED, True), ((0, None), b"bg\n", ENDED, True), ((-9, "disk"), b"", ENDED, True),
-       ((-9, "time"), b"", ENDED, True), ((-9, "time"), b"", ENDED, True), ((4, None), b"", ENDED, True),
+       ((-9, "disk"), b"", ENDED, True), ((-9, "time"), b"", ENDED, True), ((-9, "time"), b"", ENDED, True), ((4, None), b"", ENDED, True),
        ((-9, "memory"), b"", ENDED, True), ((-9, "disk"), b"", ENDED, True)])
 def slow_count(path, most, stop, within=None):
     """A count that lasts until it is told to stop, 15 s at most (more than a run is let take below), and finds nothing."""
     until = time.monotonic() + 15
     while not stop() and time.monotonic() < until: time.sleep(0.01)
     return 0
-def first_slow():
-    """slow_count for the first look alone: the count made after a run is not told to stop."""
+def first_slow(held=0):
+    """slow_count for the first look alone: the count made after a run is not told to stop. held: the seconds in which the
+    disk holds it up, so it does not hear that it is to stop."""
     calls = []
-    def count(path, most, stop, within=None): calls.append(1); return slow_count(path, most, stop) if len(calls) == 1 else 0
+    def count(path, most, stop, within=None):
+        calls.append(1)
+        if len(calls) == 1: time.sleep(held)
+        return slow_count(path, most, stop) if len(calls) == 1 else 0
     return count
 check("a run that ends by itself before it is looked at has its folder counted once more; one past its time is ended then,"
-      " however far apart the looks are; and a count that takes long keeps neither a run past its time nor one that ended"
-      " by itself within it, which is not said to have passed it",
+      " however far apart the looks are; and a count that takes long, or that the disk holds up, keeps neither a run past"
+      " its time, also one that would end before the count does, nor one that ended by itself within it, which is not"
+      " said to have passed it",
       [limited_run("head -c 3000000 /dev/zero > @/big", disk=1 << 20, poll=30),
        limited_run("sleep 30", seconds=0.3, poll=30),
-       limited_run("sleep 30", seconds=1, count=first_slow()),
+       limited_run("sleep 30", seconds=1, count=first_slow()), limited_run("sleep 2; exit 4", seconds=1, count=first_slow(3)),
        limited_run("sleep 0.5; exit 4", seconds=30, count=first_slow())],
       [((0, "disk"), b"", ENDED, True), ((-9, "time"), b"", ENDED, True), ((-9, "time"), b"", ENDED, True),
-       ((4, None), b"", ENDED, True)])
+       ((-9, "time"), b"", ENDED, True), ((4, None), b"", ENDED, True)])
 import types  # noqa: E402
-def left_after(looks):
-    """os.fstatvfs that finds a disk with room for looks looks, and 1 byte less than TEST_DISK_LEFT after."""
+def left_after(looks, again):
+    """os.fstatvfs that finds a disk with room for looks looks, and 1 byte less than TEST_DISK_LEFT after, until again."""
     calls = []
     def fake(fd):
-        calls.append(1); free = 1000 if len(calls) <= looks else 999
+        calls.append(1); free = 999 if looks < len(calls) <= again else 1000
         return types.SimpleNamespace(f_bavail=free, f_bfree=1 << 40, f_frsize=1, f_bsize=4096)
     return fake
-def short_disk(looks, count=None):
+def short_disk(looks, count=None, again=1 << 30):
     """limited_run of a command that would last, on such a disk, TEST_DISK_LEFT being 1000 bytes."""
-    real, os.fstatvfs = os.fstatvfs, left_after(looks)
-    try: return limited_run("echo hi; sleep 30", left=1000, count=count)
+    real, os.fstatvfs = os.fstatvfs, left_after(looks, again)
+    try: return limited_run("echo hi; sleep 2; echo late; sleep 30", left=1000, count=count)
     finally: os.fstatvfs = real
 check("with less than TEST_DISK_LEFT left on its disk, no run starts and no group is made; and one that takes it, however"
-      " the count of its folder misses it, is ended for its disk, also while a count that takes long is being made",
-      [short_disk(0), short_disk(2), short_disk(20, first_slow())],
-      [("no test runs: its disk has less than 1000 bytes left", b"", [], True)] + [((-9, "disk"), b"hi\n", ENDED, True)] * 2)
+      " the count of its folder misses it, is ended for its disk, also while a count that takes long, or that the disk"
+      " holds up, is being made; and when the disk had less than that at one look alone",
+      [short_disk(0), short_disk(2), short_disk(10, first_slow()), short_disk(5, first_slow(4)), short_disk(5, again=6)],
+      [("no test runs: its disk has less than 1000 bytes left", b"", [], True)] + [((-9, "disk"), b"hi\n", ENDED, True)] * 4)
 def moved_first():
     """A count that finds its folder moved just as it begins, another in its place."""
     real = review.folder_bytes
@@ -12311,12 +12318,26 @@ def moved_first():
         at = os.readlink(f"/proc/self/fd/{within}"); os.rename(at, at + "-moved"); os.mkdir(at)
         return real(path, most, stop, within)
     return count
+def counting():
+    """Whether a count made during a run, held up by the disk for 2 s, is over once run_limited has answered, and the
+    threads it left."""
+    calls, threads = [], threading.active_count()
+    def count(path, most, stop, within=None):
+        calls.append(within); first = len(calls) == 1
+        if first: time.sleep(2); calls.append(os.fstat(within).st_ino > 0)
+        return 0
+    said = limited_run("sleep 30", seconds=0.5, count=count)
+    return said, True in calls, threading.active_count() - threads
+check("no count goes on once its run has been answered for", counting(), (((-9, "time"), b"", ENDED, True), True, 0))
+def broken(path, most, stop, within=None): raise RuntimeError("not counted")
+check("a count that fails ends its run, and its own error is raised", limited_run("sleep 30", count=broken), ("RuntimeError", b"", ENDED, True))
 check("a folder that is moved, or put in the place of another, is past its limit, while its run lasts and after it; and"
-      " what is counted is the folder of the run, also when it is moved as the count begins",
+      " what is counted is the folder of the run, also when it is moved as the count begins; and a small one moved then is"
+      " past its limit too",
       [limited_run(command) for command in ("mv @ @-moved; sleep 30", "mv @ @-moved; mkdir @; sleep 30", "mv @ @-moved; mkdir @; exit 6")]
-      + [limited_run("head -c 3000000 /dev/zero > @/big", disk=1 << 20, poll=30, count=moved_first())]
+      + [limited_run("head -c 3000000 /dev/zero > @/big", disk=1 << 20, poll=30, count=moved_first()), limited_run("exit 7", poll=30, count=moved_first())]
       + [limited_run("echo hi; exit 5", disk=1 << 20)],   # not the folder of whoever counts, which holds more than this
-      [((-9, "disk"), b"", ENDED, True)] * 2 + [((6, "disk"), b"", ENDED, True), ((0, "disk"), b"", ENDED, True), ((5, None), b"hi\n", ENDED, True)])
+      [((-9, "disk"), b"", ENDED, True)] * 2 + [((6, "disk"), b"", ENDED, True), ((0, "disk"), b"", ENDED, True), ((7, "disk"), b"", ENDED, True), ((5, None), b"hi\n", ENDED, True)])
 time.sleep(1.5)
 check("and a process it left in the background never runs on after it", os.path.exists(mark), False)
 def interrupted(where, group=None):

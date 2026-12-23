@@ -5505,12 +5505,12 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
     files), inside control groups made for it (groups(), a RunGroup, joined before the command starts, so every process
     it starts is in them), and looks at it every poll seconds. It is ended when folder takes more than TEST_DISK_BYTES
     (folder_bytes) or its disk has less than TEST_DISK_LEFT left ("disk"), or when it has lasted seconds ("time"). With
-    less than that left before it starts, no test runs (SystemExit). The folder is held open from before the run, so what
-    is counted is the one given, wherever a process moves it; and one no longer at its path, or with another there, is
-    taken for one past its limit. However the run is over, by itself too, every process of it is ended and its groups are
-    removed; then folder is counted once more, whole, as nothing writes under it any longer. A run that ended by itself is
-    never said to have passed its time: a look stops counting as soon as the command ends, and as soon as the time is
-    over, the disk is short or an interruption comes.
+    less than that left before it starts, no test runs (SystemExit). The folder is counted in a thread of its own, every
+    poll seconds too, so a count that takes long, or one held up by the disk, keeps neither the time nor what the disk has
+    left from being looked at. The folder is held open from before the run, so what is counted is the one given, wherever
+    a process moves it; and one no longer at its path, or with another there, as a count begins or as it ends, is taken
+    for one past its limit. However the run is over, by itself too, every process of it is ended and its groups are
+    removed; then folder is counted once more, whole, as nothing writes under it any longer.
     Interruptions are held back (HeldBack) from before the groups are made until they are removed, and handed on between
     two looks, where one ends the run as any other end does: none comes while the command is being started, or leaves
     half of this undone.
@@ -5523,7 +5523,14 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
         def moved():
             try: return not os.path.samestat(os.lstat(folder), os.fstat(disk))
             except OSError: return True
-        def full(stop): return moved() or folder_bytes(".", TEST_DISK_BYTES, stop, disk) > TEST_DISK_BYTES
+        def full(stop): return moved() or folder_bytes(".", TEST_DISK_BYTES, stop, disk) > TEST_DISK_BYTES or moved()
+        over, past = threading.Event(), []   # past: what the counts of a run found, True or the error of one
+        def counts():
+            try:
+                while not over.wait(poll):
+                    if full(over.is_set): past.append(True); return
+            except BaseException as e: past.append(e)
+        counter = threading.Thread(target=counts, daemon=True)
         try:
             if short(): raise SystemExit(f"no test runs: its disk has less than {TEST_DISK_LEFT} bytes left")
             group, proc, limit, memory, stuck = groups(), None, None, False, None
@@ -5532,14 +5539,16 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
                 end = time.monotonic() + seconds
                 proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                         preexec_fn=group.join)
-                over = lambda: held.came or proc.poll() is not None or time.monotonic() >= end or short()
+                counter.start()
                 while not limit:
                     held.now()
                     try: proc.wait(max(0, min(poll, end - time.monotonic()))); break
                     except subprocess.TimeoutExpired: pass
                     if time.monotonic() >= end: limit = "time"
-                    elif full(over) or short(): limit = "disk"
+                    elif past and past[0] is not True: raise past[0]
+                    elif past or short(): limit = "disk"
             finally:
+                over.set()
                 try:
                     group.end_processes()
                     if proc: proc.wait()
@@ -5554,7 +5563,9 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
                 held.now()
                 if full(lambda: held.came): limit = "disk"
                 elif not held.came: break
-        finally: os.close(disk)
+        finally:
+            if counter.ident is not None: counter.join()
+            os.close(disk)
         return proc.returncode, limit or ("memory" if memory else None)
 
 

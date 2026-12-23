@@ -116,15 +116,21 @@ import { forgetOrderConfirmationMail } from "@/lib/order-confirmation-outbox";
  * (the FTC's rule on consumer reviews forbids suppressing them, lib/reviews.ts),
  * nor take away what an import gave a buyer for a purchase made elsewhere.
  */
-type Eraser = { module: string; only?: ErasureBy; after?: string[]; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
+type Eraser = { module: string; only?: ErasureBy; last?: true; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
 
 /** Something the creator should know, said with the result. */
 export type ErasureNote = "discord-roles" | "email-platform";
 
 /**
- * Every eraser, in the order they run. The list's own row goes last, after
- * the modules that read it to find what they keep (the key of a person's
- * links, their place in a sequence).
+ * Every eraser, in the order they run. The `last` ones hold what a person's
+ * next deletion link is sent by: their row on the store's list, and the store
+ * in their library (`knows` and storesKnownFor, lib/erasure-request.ts). Each
+ * runs only once everything before it, the files too, is done (#4601): a
+ * deletion that stopped part way leaves the person able to ask again, and the
+ * team able to find them, however long after. The row goes before the library,
+ * which is one request with nothing left to finish after it. Modules that read
+ * the row to find what they keep (the key of a person's links, their place in
+ * a sequence) come before it.
  */
 export const ERASERS: Eraser[] = [
   { module: "lib/order-confirmation-outbox.ts", run: (s) => forgetOrderConfirmationMail(s.statsId, s.email) },
@@ -234,9 +240,9 @@ export const ERASERS: Eraser[] = [
   },
   // The month's summary of what customers say quotes their reviews (rule 28): it goes after them, and a reading under way is not kept.
   { module: "lib/customer-voice.ts", run: (s) => forgetVoicePerson(s.statsId) },
-  { module: "lib/buyer-library.ts", run: (s) => forgetLibraryPerson(s.sid, s.email) },
   { module: "lib/erasure-index.ts", run: (s) => forgetNoted(s.statsId, s.email) },
-  { module: "lib/contacts.ts", after: ["lib/mail-clicks.ts"], run: (s) => forgetContactPerson(s.listId, s.email, s.store) },
+  { module: "lib/contacts.ts", last: true, run: (s) => forgetContactPerson(s.listId, s.email, s.store) },
+  { module: "lib/buyer-library.ts", last: true, run: (s) => forgetLibraryPerson(s.sid, s.email) },
 ];
 
 export type ErasureResult =
@@ -402,11 +408,12 @@ export async function erasePerson(
   const failed: string[] = ownNoted ? [] : ["lib/suppression.ts"];
   const files: string[] = [];
   const notes = new Set<ErasureNote>();
-  for (const eraser of ERASERS) {
-    if (eraser.only && eraser.only !== by.kind) continue;
-    if (eraser.after?.some((module) => failed.includes(module))) {
+  const erase = async (eraser: Eraser) => {
+    if (eraser.only && eraser.only !== by.kind) return;
+    // What the next deletion link is sent by stays while anything else is still to be deleted (#4601).
+    if (eraser.last && failed.length) {
       failed.push(eraser.module);
-      continue;
+      return;
     }
     try {
       parts.push({ module: eraser.module, records: await eraser.run(scope, files, notes) });
@@ -414,7 +421,8 @@ export async function erasePerson(
       console.error(`deleting a person: ${eraser.module} could not finish`, error);
       failed.push(eraser.module);
     }
-  }
+  };
+  for (const eraser of ERASERS) if (!eraser.last) await erase(eraser);
   // The person's files (#4808). The paths a step found are kept, under the person's deletion print (never the address),
   // until each is deleted or queued for the daily job: a repeat erasure finds nothing more through the records already
   // deleted, so it reads them from there first. Deleted now; if the file store does not answer, handed to the daily
@@ -451,6 +459,7 @@ export async function erasePerson(
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
   }
+  for (const eraser of ERASERS) if (eraser.last) await erase(eraser);
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).
   // What really happened, never more (#4333): a deletion with a part that could not finish says it is not complete, how

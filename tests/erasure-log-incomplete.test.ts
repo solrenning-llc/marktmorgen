@@ -61,7 +61,8 @@ async function main(): Promise<void> {
   is("it says the deletion is not complete", /not complete/i.test(line), true);
   // Plain words on a screen the creator reads (AX274 3.1.5, VR rule 4; Claude 3 and Claude 7 on #4336): how many parts
   // are left and how to finish, never a source file's path, and whole within the log's 200 characters.
-  is("it says how many parts are still to delete", line.includes("1 part could not be deleted yet"), true);
+  // The inbox, and the two that wait for it: the row on the list and the store in the library (#4601).
+  is("it says how many parts are still to delete", line.includes("3 parts could not be deleted yet"), true);
   is("and how to finish", line.includes("Delete the same person again to finish."), true);
   is("no source file's path", /lib\/|\.ts\b/.test(line), false);
   is("the whole line fits the log, never cut short", line.length <= 200 && line.endsWith("."), true);

@@ -1761,7 +1761,7 @@ export async function forgetContactPerson(listId: string | null, rawEmail: strin
   if (!listId || !isRedisConfigured()) return 0;
   const email = normaliseEmail(rawEmail);
   for (let tries = 0; tries < 3; tries += 1) {
-    // The erasure's mark, written again as the row goes (the last of its steps, lib/person-erasure.ts): a yes given
+    // The erasure's mark, written again as the row goes (one of its last steps, lib/person-erasure.ts): a yes given
     // while the erasure ran (a join confirmed with its link, lib/store-join.ts) lifted the one written first, and the
     // person must not end with neither a row nor a mark (pre-review of 9 November 2026).
     const [raw] = exactReplies(await redisPipeline([["HGET", leadsKey(listId), email], suppressCommand(listId, email)]), 2, "a contact's read");

@@ -971,7 +971,7 @@ async function main(): Promise<void> {
   const undoM9 = after(isOwnNote, () => ["OK"]);
   const erasedM9 = await erasePerson(await fresh(), buyerM9, { kind: "person" });
   undoM9();
-  is("incomplete, naming the note", erasedM9.ok ? [] : erasedM9.reason === "incomplete" ? erasedM9.failed : [erasedM9.reason], ["lib/suppression.ts"]);
+  is("incomplete, naming the note and the two parts that wait for it (#4601)", erasedM9.ok ? [] : erasedM9.reason === "incomplete" ? erasedM9.failed : [erasedM9.reason], ["lib/suppression.ts", "lib/contacts.ts", "lib/buyer-library.ts"]);
   const erasedM9b = await erasePerson(await fresh(), buyerM9, { kind: "person" });
   is("pressed again, it completes", erasedM9b.ok, true);
   const listM9 = (await fresh()).listId!;

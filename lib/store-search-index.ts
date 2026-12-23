@@ -32,6 +32,7 @@ import { bumpTargets } from "@/lib/product-extras";
 import { listingUnits } from "@/lib/public-read-rules";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { repliesFor } from "@/lib/redis-reply";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { takePublicRequest } from "@/lib/traffic";
 
 /** How long a store's search index is kept: new products are found by a search within this time. */
@@ -100,10 +101,11 @@ async function buildIndex(store: Store, visible: string[], key: string, signatur
     const rows = all.map((listing) => [listing.id, listing.title, listing.summary]);
     const value = JSON.stringify({ sig: signature, rows });
     if (Buffer.byteLength(value) > SEARCH_INDEX_MAX_BYTES) {
-      await redisPipeline([["SET", key, JSON.stringify({ sig: signature, large: true }), "EX", SEARCH_INDEX_SECONDS]]).catch((error) => console.error("store search: noting a large index failed", error));
+      await setWhileStoreLive(store, key, JSON.stringify({ sig: signature, large: true }), SEARCH_INDEX_SECONDS).catch((error) => console.error("store search: noting a large index failed", error));
       return "too large";
     }
-    await redisPipeline([["SET", key, value, "EX", SEARCH_INDEX_SECONDS]]).catch((error) => console.error("store search: keeping the index failed", error));
+    // Only while the store is live: one erased while its products were read gets no index back, and is searched no more (#5263).
+    if ((await setWhileStoreLive(store, key, value, SEARCH_INDEX_SECONDS).catch((error) => console.error("store search: keeping the index failed", error))) === "gone") return null;
   }
   const index = new Map(all.map((listing) => [listing.id, { title: listing.title, summary: listing.summary }]));
   return { index, read: new Map(all.map((listing) => [listing.id, listing])) };

@@ -5,8 +5,10 @@ review.py writes a run to stdout as one JSON text, {"record": ..., "comments": [
 This program reads that text from a file and posts its comments on the PR the record names, in order, each one as it is,
 with one line before it, that a reader of the PR does not see: which comment of which run it is (mark).
 
-    GITHUB_TOKEN=... python3 -I publish.py --run RUN.json --pull PULL.json --as LOGIN
+    GITHUB_TOKEN=... python3 -I publish.py --run RUN.json --id ID --pull PULL.json --as LOGIN
 
+ID is the name whoever started the run gave it: another one for each run, and the same every time this program is started for
+it. Two runs may write the same text, as two that failed the same way before the API answered do: ID tells them apart.
 PULL.json is what GitHub's API answered of the PR when the run was started (GET /repos/OWNER/REPO/pulls/NUMBER), kept by
 whoever started it. The run goes to that PR only when it is one of this repository (REPO), of the number the record says and
 at the head the record says (belongs): the number alone could be another PR's, or one of another repository. It is of that
@@ -18,15 +20,15 @@ API: whoever starts them gives each one only its own (python3 -I does not take t
 It posts a run once, and never goes on with one that stopped halfway: GitHub may still make a comment whose answer never
 came, so what is missing then is for a person to say. Before the first post it makes RUN.json.begun, beside the run's own
 file (the file itself, when RUN.json is a link to it), where none was. While that is there, every command for that file
-only reads the PR. When the whole run is on it, as LOGIN, the account the token is of, wrote it, in order and with each
-text as it is, it gives the numbers, as it does after publishing; when not, it says so and posts nothing. The program
-never takes RUN.json.begun away. A copy of RUN.json has none beside it, and is a run not begun: a run is kept in one file,
-with one name (a second one, by a hard link, is refused).
+only reads the PR. When the whole run is on it, as LOGIN, the account the token is of, wrote it, in order, with each
+text as it is and no other comment between them, it gives the numbers, as it does after publishing; when not, it says so and
+posts nothing. The program never takes RUN.json.begun away. A copy of RUN.json has none beside it, and is a run not begun: a run is kept in one file,
+with one name (a second one, by a hard link, is refused, and so is a pipe).
 
 One run at a time is published from one machine, whatever copy of this program publishes it (alone), so the comments of two
 are never mixed; whoever starts it starts the runs in their order, on one machine.
 """
-import argparse, contextlib, errno, hashlib, http.client, json, os, re, socket, sys, time
+import argparse, contextlib, errno, hashlib, http.client, json, os, re, socket, stat, sys, time
 import urllib.error, urllib.request
 
 API = "https://api.github.com"
@@ -35,7 +37,7 @@ SECONDS = 30                 # the longest wait for GitHub to connect or to send
 REPLY_BYTES = 64 << 20       # the most of a reply that is read: a page of the longest comments fits, each character in 12 bytes
 PAGE = 50                    # the comments of one page of the PR's list
 READINGS = 5                 # how many times the PR's list is read, at the most, until it is the same twice in a row
-PAUSE = 1.0                  # the seconds between two posts, as GitHub asks of a program that writes
+PAUSE = 1.0                  # the seconds before each post, so between any two, of one run or of two: GitHub asks it of a program that writes
 LOCK = "\0marktmorgen-api-review-publish"   # a name of the machine's (an abstract one of Linux, no file) that one process at a time has
 COMMENT_MOST = 65_536 - 200  # the most characters of a comment, of the 65,536 GitHub takes, with room for its line
 
@@ -82,14 +84,17 @@ def refused(method, path, status, reply):
 
 
 def kept(path):
-    """(what the file at path has, how many names it has)."""
+    """(what the file at path has, how many names it has); what is not a file, as a pipe, is refused, and not waited for."""
     try:
-        with open(path, "rb") as f: return f.read(), os.fstat(f.fileno()).st_nlink
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
+            said = os.fstat(f.fileno())
+            need(stat.S_ISREG(said.st_mode), f"{path} is not a file")
+            return f.read(), said.st_nlink
     except OSError as e: raise SystemExit(f"{path} could not be read ({e.strerror})") from None
 
 
-def read_run(path):
-    """(the PR, the head, the comments, the SHA-256 of the file) of a run review.py wrote; anything else is refused."""
+def read_run(path, name):
+    """(the PR, the head, the comments, the SHA-256 of its name and its file) of a run review.py wrote; anything else is refused."""
     data, names = kept(path)
     need(names == 1, f"{path} has {names} names: a run is kept in one file, with one name")
     try: run = json.loads(data)
@@ -102,7 +107,7 @@ def read_run(path):
     need(type(comments) is list and comments and all(type(c) is str and c.strip() and len(c) <= COMMENT_MOST
                                                      for c in comments),
          f"{path}: a run has at least one comment, each a text of at most {COMMENT_MOST} characters")
-    return pr, head, comments, hashlib.sha256(data).hexdigest()
+    return pr, head, comments, hashlib.sha256(name.encode() + b"\n" + data).hexdigest()
 
 
 def belongs(path, repo, pr, head):
@@ -119,7 +124,7 @@ def belongs(path, repo, pr, head):
 
 
 def mark(sha, n, of):
-    """The line that says which comment of which run (sha, of its file) a comment is: GitHub shows nothing of it."""
+    """The line that says which comment of which run (sha, read_run's) a comment is: GitHub shows nothing of it."""
     return f"<!-- api-review run {sha}, comment {n} of {of} -->"
 
 
@@ -185,13 +190,17 @@ def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
     login = login.lower()
     # Its line goes first: after a text that ends inside a block of code, it would be read as part of the block, and seen.
     texts = [f"{mark(sha, n, len(comments))}\n\n{text}" for n, text in enumerate(comments, 1)]
-    older = [f"{text}\n\n{mark(sha, n, len(comments))}" for n, text in enumerate(comments, 1)]
 
     def there():
-        """[the number of each comment of login's on the PR with a line of this run]; whether they are the run, whole,
-        each with its line before its text or, as this program's first version put it, after it"""
-        found = [(i, body) for i, who, body in comments_of(call, at) if who == login and first in body]
-        return [i for i, _ in found], [body for _, body in found] in ([lines(text) for text in texts], [lines(text) for text in older])
+        """[the number of each comment of login's on the PR with a line of this run]; whether they are the run, whole. One
+        that is whole with other comments between its own, whoever wrote them, ends the program: a run's record is read
+        right after its review, and no comment can be moved."""
+        every = comments_of(call, at)
+        found = [n for n, (_, who, body) in enumerate(every) if who == login and first in body]
+        ids, whole = [every[n][0] for n in found], [every[n][2] for n in found] == [lines(text) for text in texts]
+        between = [every[n][0] for n in range(found[0], found[-1]) if n not in found] if whole else []
+        need(not between, f"the run is on the PR, with other comments between its own, for a person to see: {ids}, and between them {between}")
+        return ids, whole
 
     path = f"/repos/{repo}/pulls/{pr}"   # an issue of that number is not a PR, and is refused
     status, reply = call("GET", path)
@@ -204,7 +213,7 @@ def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
     with file: file.write(f"{repo} {pr} {sha}\n"); file.flush(); os.fsync(file.fileno())
     os.sync()   # its name too is on the disk before the first post
     for n, text in enumerate(texts, 1):
-        if n > 1: sleep(PAUSE)
+        sleep(PAUSE)   # the first one too: another run may have ended just now
         status, reply = call("POST", at, {"body": text})
         need(status == 201, refused("POST", at, status, reply))
         need((comment_of(reply) or (None,))[1:] == (login, lines(text)),
@@ -217,12 +226,14 @@ def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
 def main(argv, api=API, repo=REPO):
     p = argparse.ArgumentParser(prog="publish.py", allow_abbrev=False, description="Publishes one run of review.py on its PR.")
     p.add_argument("--run", required=True, help="the file with the JSON review.py wrote")
+    p.add_argument("--id", required=True, help="the name of the run, which no other run has")
     p.add_argument("--pull", required=True, help="the file with what GitHub answered of the PR when the run was started")
     p.add_argument("--as", dest="login", required=True, help="the account the token is of (an App's is NAME[bot])")
     args = p.parse_args(argv)
     need(re.fullmatch(r"[A-Za-z0-9_-]+(\[bot\])?", args.login), "--as is the login of an account, or an App's NAME[bot]")
+    need(re.fullmatch(r"[A-Za-z0-9._-]{8,200}", args.id), "--id is a run's name: 8 to 200 letters, digits, dots, hyphens or underscores")
     call = github(os.environ.get("GITHUB_TOKEN"), api)
-    pr, head, comments, sha = read_run(args.run)
+    pr, head, comments, sha = read_run(args.run, args.id)
     belongs(args.pull, repo, pr, head)
     ids = publish(comments, sha, repo, pr, args.login, os.path.realpath(args.run) + ".begun", call)
     print(json.dumps({"pr": pr, "comments": ids}))

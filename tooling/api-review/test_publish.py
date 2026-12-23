@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """The tests of publish.py, against a GitHub of its own on this machine: nothing is sent anywhere else."""
-import contextlib, http.server, importlib.util, io, json, os, shutil, sys, tempfile, threading
+import contextlib, hashlib, http.server, importlib.util, io, json, os, shutil, sys, tempfile, threading
 from urllib.parse import parse_qs, urlsplit
 
 sys.dont_write_bytecode = True   # nothing is left beside the program
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import publish as P
 
+for name in [n for n in os.environ if n.lower().endswith("_proxy")]: del os.environ[name]   # the GitHub here is reached with no proxy
 P.PAUSE = 0.0
 ME = "app[bot]"
 TMP = tempfile.TemporaryDirectory()
-REAL, P.LOCK = P.LOCK, "\0" + TMP.name   # a name of this test's own, so another one can run at the same time
+REAL, P.LOCK = P.LOCK, "\0publish-test-" + hashlib.sha256(TMP.name.encode()).hexdigest()   # a name of this test's own, so another one can run at the same time
 CHECKS, FAILED, TOKEN = 0, 0, "synthetic-token-of-the-test"
 
 
@@ -78,14 +79,15 @@ def files(run=None, text=None):
     return path, os.path.realpath(path) + ".begun"
 
 
-def go(g, paths, token=TOKEN, login=ME, more=(), pull=None):
+ID = "run-0001"
+def go(g, paths, token=TOKEN, login=ME, more=(), pull=None, name=ID):
     """The program run on a run's file: what it printed, or how it ended."""
     out = io.StringIO()
     if token is None: os.environ.pop("GITHUB_TOKEN", None)
     else: os.environ["GITHUB_TOKEN"] = token
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            P.main(["--run", paths[0], "--pull", pull or os.path.join(os.path.dirname(os.path.realpath(paths[0])), "pull.json"),
+            P.main(["--run", paths[0], "--id", name, "--pull", pull or os.path.join(os.path.dirname(os.path.realpath(paths[0])), "pull.json"),
                     "--as", login, *more], g.api, "o/r")
         return json.loads(out.getvalue())
     except SystemExit as e: return str(e.code)
@@ -103,7 +105,7 @@ def texts(g): return [t for *_, t in g.comments]
 
 THREE = ["um: ção\n\n", "two\n```\nx\n```", "three"]
 RUN = {"record": {"pr": 7, "head": HEAD}, "comments": THREE}
-def sha_of(run): return P.read_run(run[0])[3]
+def sha_of(run, name=ID): return P.read_run(run[0], name)[3]
 def marked(n, of=THREE):
     """Comment n of a run as it goes to the PR."""
     return f"{P.mark(sha_of(run), n, len(of))}\n\n{of[n - 1]}"
@@ -132,9 +134,9 @@ NO_ANSWER = "POST /repos/o/r/issues/7/comments: no answer from GitHub (RemoteDis
 ALL = {"pr": 7, "comments": [105, 110, 115]}
 BEGUN = "BEGUN: this run was begun and is not on the PR: for a person to see"
 def part_of(*ids): return f"the PR has part of this run, or another text of it, for a person to see: {list(ids)}"
-def again(g, run):
+def again(g, run, **kw):
     """How the program ends with the same run once more, and how many comments it posts then."""
-    n, said = posts(g), go(g, run)
+    n, said = posts(g), go(g, run, **kw)
     return (said.replace(run[1], "BEGUN") if type(said) is str else said), posts(g) - n
 for k, left in ((1, [[BEGUN], [105]]), (2, [[105], [105, 110]])):
     for how, said in zip(("dropped", "lost"), left):
@@ -268,6 +270,11 @@ check("a file that is not a whole run is refused before anything is sent: cut, a
       + [("RUN: a run has at least one comment, each a text of at most 65336 characters", [])] * 5)
 check("so is one with a second name, whose own RUN.json.begun would be another", (lambda run: (os.link(run[0], run[0] + "2"), refusal(run))[1])(files(RUN)),
       ("RUN has 2 names: a run is kept in one file, with one name", []))
+run, pipe = files(RUN), os.path.join(TMP.name, "pipe"); os.mkfifo(pipe); inn, out = os.pipe()
+os.write(out, cut_run.encode()); os.close(out)
+check("and what is not a file: a pipe with a name, one without, a folder, or in place of GitHub's answer",
+      [refusal((p, p + ".begun")) for p in (pipe, f"/dev/fd/{inn}", TMP.name)] + [refusal(run, pull=pipe)[0].replace(pipe, "RUN")] + [os.path.exists(pipe + ".begun")],
+      [("RUN is not a file", [])] * 2 + [("RUN could not be read (Is a directory)", []), "RUN is not a file", False]); os.close(inn)
 check("and a login that is none", [refusal(files(RUN), login=x) for x in ("", "a b", "app[bot]\n", "app[bot]x", "[bot]")],
       [("--as is the login of an account, or an App's NAME[bot]", [])] * 5)
 check("a missing token, or one with a line end, is refused before anything is sent",
@@ -297,11 +304,21 @@ check("and a file that is not there, of either kind, is said, before anything is
 g, run = GitHub(), files(RUN)
 check("the head the run reviewed is not asked of the PR, which may not have it any more, after a forced push",
       (go(g, run), [urlsplit(path).path for m, path in g.seen if m == "GET"]), (ALL, ["/repos/o/r/pulls/7", *["/repos/o/r/issues/7/comments"] * 2]))
-sha = sha_of(run := files(RUN)); after = [f"{t}\n\n{P.mark(sha, n, 3)}" for n, t in enumerate(THREE, 1)]
-g = GitHub(before=[(10 + n, ME, t) for n, t in enumerate(after)])
-check("a run whose lines are after its texts, where the program's first version put them, is whole too", again(g, run), ({"pr": 7, "comments": [10, 11, 12]}, 0))
-g.comments[1] = (11, ME, marked(2))
-check("and not one with a line in each place", again(g, run), (part_of(10, 11, 12), 0))
+g, run, same = GitHub(), files(RUN), files(RUN)
+check("two runs that wrote the same text are two, by their names: both are posted, and each is told apart after it",
+      (sha_of(run) == sha_of(same), go(g, run), go(g, same, name="run-0002"), go(g, run), go(g, same, name="run-0002"), posts(g)),
+      (True, ALL, two := {"pr": 7, "comments": [120, 125, 130]}, ALL, two, 6))
+check("and the same run under another name, once it was begun, is for a person", again(g, run, name="run-0003"), (BEGUN, 0))
+check("a name that is none is refused before anything is sent", [refusal(files(RUN), name=x) for x in ("", "a" * 7, "a" * 201, "run 0001", "run-0001\n")],
+      [("--id is a run's name: 8 to 200 letters, digits, dots, hyphens or underscores", [])] * 5)
+def others(ids, *between):
+    return f"the run is on the PR, with other comments between its own, for a person to see: {ids}, and between them {list(between)}"
+for who in ("x", ME):
+    g = GitHub(lambda n, m, path: g.add("theirs", who) and None if m == "POST" and posts(g) == 3 else None); run = files(RUN)
+    check(f"a comment written between two of the run, by {who}, is said, then and every time after", (go(g, run), again(g, run)),
+          (others([105, 110, 120], 115), (others([105, 110, 120], 115), 0)))
+g, run = GitHub(before=[(1, "x", "theirs")]), files(RUN); go(g, run); g.add("theirs", "x")
+check("and one before the run, or after it, is not between", go(g, run), {"pr": 7, "comments": [6, 11, 16]})
 
 g, run = GitHub(poster="Some-One"), files(RUN)
 check("a login in other letters is the same account, for GitHub and here", (go(g, run, login="some-oNE"), go(g, run, login="SOME-one"), posts(g)), (ALL, ALL, 3))
@@ -349,7 +366,7 @@ check("that the run was begun is on the disk, under the file's name, before the 
       order, ["GET", "GET", "disk", "named", "POST", "POST", "POST", "GET"])
 slept = []
 P.publish(["a", "b"], "s", "o/r", 7, ME, files(RUN)[1], P.github(TOKEN, GitHub().api), slept.append)
-check("the program waits between two posts, and not after the last", slept, [P.PAUSE])
+check("the program waits before each post, the first too, which may come right after another run's last", slept, [P.PAUSE] * 2)
 
 TMP.cleanup()
 print(f"{FAILED} of {CHECKS} checks failing." if FAILED else f"{CHECKS} checks, all passing.")

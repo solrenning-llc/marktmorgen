@@ -7,7 +7,7 @@ import { done, is, part } from "./check";
 const now = Date.UTC(2026, 10, 5, 1);
 const store = { sid: "c0dec0dec0dec0dec0dec0dec0dec0e1", email: "owner-recovery-evidence@example.com", handle: "recovery-evidence", previousHandles: [], releasedHandles: [], stripeAccountId: "acct_test_recovery_evidence", statsId: "f".repeat(32), currency: "usd" } as unknown as Store;
 const cache = `nl:dun:report:${store.statsId}:v2`;
-const invoice = (id = "in_confirmed", extra: Record<string, unknown> = {}) => ({ id, currency: "usd", amount_paid: 1234, attempt_count: 2, paid_out_of_band: false, billing_reason: "subscription_cycle", status_transitions: { paid_at: now / 1000 - 60 }, parent: { subscription_details: { metadata: { store: store.handle } } }, ...extra });
+const invoice = (id = "in_confirmed", extra: Record<string, unknown> = {}) => ({ id, object: "invoice", status: "paid", currency: "usd", amount_paid: 1234, attempt_count: 2, paid_out_of_band: false, billing_reason: "subscription_cycle", status_transitions: { paid_at: now / 1000 - 60 }, parent: { subscription_details: { metadata: { store: store.handle } } }, ...extra });
 const page = (data: unknown, has_more: unknown = false) => ({ object: "list", data, has_more });
 const original = redis.pipeline;
 let replies: unknown[] = [];
@@ -34,8 +34,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     await original([["HSET", ERASING_KEY, await erasingField(storeRef(store)), String(Date.now())]]);
     markErasingDuringInvoiceRead = false;
   }
-  const body = replies[Math.min(reads, replies.length - 1)];
+  let body = replies[Math.min(reads, replies.length - 1)];
   reads += 1;
+  // As Stripe does with a creation date to start from: older rows are left out, and nothing says so.
+  const since = url.searchParams.get("created[gte]");
+  const listed = body as { data?: unknown } | null;
+  if (since !== null && Array.isArray(listed?.data)) body = { ...listed, data: listed.data.filter((row) => !(Number((row as { created?: unknown } | null)?.created) < Number(since))) };
   return new Response(JSON.stringify(body), { status: 200 });
 }) as typeof fetch;
 const reset = (pages: unknown[] = [page([invoice()])]) => { redis.clear(); redis.run(["SET", `nl:store:id:${store.sid}`, store.email]); replies = pages; reads = 0; writes = 0; fault = null; eraseStoreDuringInvoiceRead = false; };
@@ -48,6 +52,14 @@ async function refuses(name: string, fresh = true) {
 }
 async function main() {
   process.env.STRIPE_SECRET_KEY = "sk_test_recovery_evidence_only";
+  part("A renewal paid in the last 30 days can be on an invoice made long before (#4732)");
+  for (const days of [59, 61, 400]) {
+    reset([page([invoice("in_overdue", { created: now / 1000 - days * 86_400 })])]);
+    const report = await recoveryReport(store, true, now);
+    is(`an invoice made ${days} days ago and paid a minute ago is counted`, [report?.recovered, report?.cents, report?.complete], [1, 1234, true]);
+  }
+  reset([page([invoice("in_old", { created: now / 1000 - 61 * 86_400, status_transitions: { paid_at: now / 1000 - 31 * 86_400 } })])]);
+  is("one paid before the window is not", (await recoveryReport(store, true, now))?.recovered, 0);
   part("An incomplete invoice page is not a complete zero result");
   for (const [name, reply] of [
     ["missing envelope", {}], ["null envelope", null], ["array envelope", []],

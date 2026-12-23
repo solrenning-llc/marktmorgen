@@ -50,7 +50,7 @@ import { pointDomain } from "@/lib/domains";
 import { rememberListing } from "@/lib/directory-index";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { type FencedChange, type Held, LockBusyError, applyIfHeld, deleteIfHeldOnly, holdLock, releaseLock, releaseLockStrict, setIfHeld, takeLock } from "@/lib/redis-lock";
+import { DELETE_IF_SAME, type FencedChange, type Held, LockBusyError, applyIfHeld, deleteIfHeldOnly, holdLock, releaseLock, releaseLockStrict, setIfHeld, takeLock } from "@/lib/redis-lock";
 import { storeLockWaitMs } from "@/lib/store-lock-wait";
 import {CONTRACT_ADMISSION_COVERAGE,canonicalFinancialSnapshot} from "@/lib/contract-funding-rules";
 import { type ProductFile } from "@/lib/product-file";
@@ -3082,6 +3082,11 @@ async function closingUnderway(store: Store): Promise<boolean> {
 /** Deletes only the unchanged losing copy, with both locks, the handle and stable id still agreeing. */
 const SETTLE_MOVE_COPY = '-- marktmorgen:move-copy-settle:v1\nif redis.call("GET", KEYS[1]) ~= ARGV[1] or redis.call("GET", KEYS[2]) ~= ARGV[2] then return 0 end\nif redis.call("GET", KEYS[3]) ~= ARGV[3] or redis.call("GET", KEYS[4]) ~= ARGV[3] or redis.call("GET", KEYS[5]) ~= ARGV[4] then return 0 end\nreturn redis.call("DEL", KEYS[5])';
 
+/** Deletes a move's copy at the new address only while it is still exactly what the move wrote; true only when it is known to be gone. */
+async function takeCopyBack(key: string, copy: string): Promise<boolean> {
+  return repliesFor(await redisPipeline([["EVAL", DELETE_IF_SAME, 1, key, copy]]).catch(() => null), 1)?.[0] === 1;
+}
+
 /**
  * A move that wrote the store at its new address and could not take it off
  * the old one leaves it on both (lib/move-repair.ts). With both stores' locks
@@ -3210,8 +3215,16 @@ export async function moveAccount(
       for (const lock of [held, ...moved.map((one) => one.lock)]) {
         if (!(await holdLock(lock))) throw new StoreBusyError();
       }
-      if (!(await setIfHeld(held, await ownerKey(to), recordJson(next), { absent: true }))) {
-        return { ok: false, reason: "taken" };
+      const copyKey = await ownerKey(to);
+      const copy = recordJson(next);
+      if (!(await setIfHeld(held, copyKey, copy, { absent: true }))) {
+        // Refused, or written with its answer lost: this move's own copy is never left behind, nor read as a store
+        // that was there. Whose record it is decides; one that does not read is unknown (rule 24).
+        if (await takeCopyBack(copyKey, copy)) throw new StoreBusyError();
+        const there = repliesFor(await redisPipeline([["GET", copyKey]]), 1);
+        if (!there) throw new UnknownReplyError("the address moved to, after its record was not confirmed written");
+        if (typeof there[0] === "string" && there[0] && there[0] !== copy) return { ok: false, reason: "taken" };
+        throw new StoreBusyError();
       }
       const written: typeof moved = [];
       for (const one of moved) {
@@ -3221,7 +3234,10 @@ export async function moveAccount(
           for (const done of written) {
             await setIfHeld(done.lock, await ownerKey(storeRef(done.before)), recordJson(done.before)).catch(() => false);
           }
-          await redisPipeline([["DEL", await ownerKey(to)]]).catch(() => {});
+          // The copy goes only while it is still exactly what this move wrote (#4341, #4343): it is not under the new
+          // address's own lock, so a change saved there meanwhile is kept, never deleted. The record is then on both
+          // addresses, and the route keeps the move marked for a repair (app/api/auth/move, lib/move-repair.ts).
+          if (!(await takeCopyBack(copyKey, copy))) console.error("a stopped move's copy was not taken back: it was changed since, or the answer was lost; the move waits for a repair");
           throw new StoreBusyError();
         }
         written.push(one);

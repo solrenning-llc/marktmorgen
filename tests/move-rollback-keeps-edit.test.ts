@@ -1,0 +1,130 @@
+/**
+ * Issues #4341 and #4343 (Codex G): an account's move writes the store at the new address under the old address's lock,
+ * and one that then could not write one of the account's other stores took that copy back with a plain DEL. A change
+ * saved at the new address in between was deleted with it. The copy now goes only while it is still exactly what the
+ * move wrote (lib/redis-lock.ts DELETE_IF_SAME); otherwise it stays, and the move is stopped as before.
+ *
+ * And the copy's own write, refused with its answer lost, was said as "taken" and left the copy at the new address.
+ *
+ * Synthetic accounts only; the in-memory Redis.
+ */
+import { createHash } from "node:crypto";
+import { claimHandle, createStore, moveAccount, storeForEmail } from "@/lib/store";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+
+type Batch = (string | number)[][];
+const real = redis.pipeline.bind(redis);
+const ownerKey = (email: string) => `nl:store:owner:${createHash("sha256").update(`nimbus-store:${email}`).digest("hex").slice(0, 40)}`;
+const isWrite = (batch: Batch, key: string) => batch.length === 1 && batch[0][0] === "EVAL" && String(batch[0][1]).includes("fenced-set") && String(batch[0][4]) === key;
+
+let shops = 0;
+/** An account with a first store and one more, and the free address it moves to. */
+async function account() {
+  shops += 1;
+  const from = `mover${shops}@example.com`;
+  const to = `moved${shops}@example.com`;
+  if (!(await claimHandle(from, `firstshop${shops}`, "First", "")).ok) throw new Error("no store");
+  if (!(await createStore(from, `othershop${shops}`, "Other", "")).ok) throw new Error("no other store");
+  return { from, to };
+}
+/** Moves with `hook` answering each pipeline first, or letting the stand-in answer when it returns undefined. */
+async function move(from: string, to: string, hook: (batch: Batch) => Promise<unknown[] | undefined>): Promise<string> {
+  redis.pipeline = (async (batch: Batch) => (await hook(batch)) ?? (await real(batch))) as typeof redis.pipeline;
+  try {
+    const result = await moveAccount(from, to);
+    return result.ok ? "ok" : result.reason;
+  } catch (error) {
+    return (error as Error).constructor.name;
+  } finally {
+    redis.pipeline = real;
+  }
+}
+const names = async (from: string, to: string) => [(await storeForEmail(from))?.name ?? null, (await storeForEmail(to))?.name ?? null];
+
+/** Refuses the write of the account's other store, after `before` ran. */
+const otherRefused = (from: string, to: string, before: () => Promise<void>) => async (batch: Batch) => {
+  const script = batch.length === 1 && batch[0][0] === "EVAL" && String(batch[0][1]).includes("fenced-set");
+  if (!script || [ownerKey(from), ownerKey(to)].includes(String(batch[0][4]))) return undefined;
+  await before();
+  return [0];
+};
+
+async function main(): Promise<void> {
+  redis.clear();
+  const logged: string[] = [];
+  console.error = (...words: unknown[]) => void logged.push(words.map(String).join(" "));
+
+  part("A move stopped at the account's other store takes its own copy back");
+  {
+    const { from, to } = await account();
+    is("stopped as busy, the store at the old address alone", [await move(from, to, otherRefused(from, to, async () => {})), await names(from, to)], ["StoreBusyError", ["First", null]]);
+    is("nothing to say", logged.filter((line) => line.includes("copy")), []);
+    is("and it can be moved after", [await move(from, to, async () => undefined), await names(from, to)], ["ok", [null, "First"]]);
+  }
+
+  part("A change saved at the new address in between is kept, never deleted");
+  {
+    const { from, to } = await account();
+    const edit = async () => {
+      const [text] = await real([["GET", ownerKey(to)]]);
+      await real([["SET", ownerKey(to), JSON.stringify({ ...(JSON.parse(String(text)) as object), name: "Edited there" })]]);
+    };
+    is("the edit and the old record are both there, for the repair", [await move(from, to, otherRefused(from, to, edit)), await names(from, to)], ["StoreBusyError", ["First", "Edited there"]]);
+    is("and it is said in the log", logged.filter((line) => line.includes("copy was not taken back")).length, 1);
+  }
+
+  part("The copy's own write not confirmed");
+  {
+    const { from, to } = await account();
+    const lost = async (batch: Batch) => {
+      if (!isWrite(batch, ownerKey(to))) return undefined;
+      await real(batch);
+      throw new Error("connection lost");
+    };
+    is("written with its answer lost: taken back, and said as busy, not as another store's", [await move(from, to, lost), await names(from, to)], ["StoreBusyError", ["First", null]]);
+  }
+  {
+    const { from, to } = await account();
+    const never = async (batch: Batch) => (isWrite(batch, ownerKey(to)) ? [0] : undefined);
+    is("refused with nothing there: busy", [await move(from, to, never), await names(from, to)], ["StoreBusyError", ["First", null]]);
+  }
+  {
+    const { from, to } = await account();
+    const made = async (batch: Batch) => {
+      if (isWrite(batch, ownerKey(to))) await claimHandle(to, `newshop${shops}`, "Made meanwhile", "");
+      return undefined;
+    };
+    is("a store made there meanwhile: taken, and kept", [await move(from, to, made), await names(from, to)], ["taken", ["First", "Made meanwhile"]]);
+  }
+  {
+    const { from, to } = await account();
+    let refused = false;
+    const unread = async (batch: Batch) => {
+      if (isWrite(batch, ownerKey(to))) {
+        refused = true;
+        return [0];
+      }
+      return refused && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === ownerKey(to) ? [] : undefined;
+    };
+    is("refused, and whose record is there does not read: unknown, never taken", [await move(from, to, unread), await names(from, to)], ["UnknownReplyError", ["First", null]]);
+  }
+  {
+    const { from, to } = await account();
+    const lostTwice = async (batch: Batch) => {
+      if (isWrite(batch, ownerKey(to))) {
+        await real(batch);
+        throw new Error("connection lost");
+      }
+      if (batch.length === 1 && batch[0][0] === "EVAL" && String(batch[0][1]).includes("marktmorgen:release:v1") && String(batch[0][3]) === ownerKey(to)) throw new Error("connection lost");
+      return undefined;
+    };
+    is("its own copy left there, not taken back: busy, never taken", [await move(from, to, lostTwice), await names(from, to)], ["StoreBusyError", ["First", "First"]]);
+  }
+  done();
+}
+
+main().catch((error) => {
+  console.info(error);
+  process.exit(1);
+});

@@ -28,8 +28,8 @@ function billed(commands: Commands, scriptCalls: number): number {
     const head = String(c[1] ?? "");
     if (c[0] !== "EVAL") total += 1;
     else if (head.startsWith("-- marktmorgen:store-data:")) continue;
-    else if (head.startsWith("-- marktmorgen:contact-write-if:v3")) total += 1 + scriptCalls;
-    else if (head.startsWith("-- marktmorgen:contact-fenced-write-if:v5")) total += 1 + CONTACT_FENCED_WRITE_CALLS;
+    else if (head.startsWith("-- marktmorgen:contact-write-if:v4")) total += 1 + scriptCalls;
+    else if (head.startsWith("-- marktmorgen:contact-fenced-write-if:v6")) total += 1 + CONTACT_FENCED_WRITE_CALLS;
     else if (head.startsWith("-- marktmorgen:contact-cas-hset:v1")) total += 1 + 2 * ((c.length - 4) / 3);
     // lib/contacts.ts TOKEN_CAS_HSET: for each address (its keys after the list's and the prints'), its row, its print,
     // the record and the row written.
@@ -60,15 +60,16 @@ async function main() {
   part("the script's calls");
   {
     const calls = (script: string) => (script.match(/redis\.p?call\(/g) ?? []).length;
-    // The counts line holds INCR and DECR as alternatives, of which one runs. The SREM of the store runs only for a write
-    // that Redis refused, which ends there (writeRowJoined): never with what comes after the row.
+    // The counts line holds INCR and DECR as alternatives, of which one runs. The SREM of the store, and the row put back
+    // (an HSET or an HDEL), run only for a write that Redis refused, which ends there (writeRowJoined): never with what
+    // comes after the row.
     is("the SREM of the store is in each script once, and the script ends after it", [CONTACT_WRITE_IF, CONTACT_FENCED_WRITE_IF].map((script) => script.match(/redis\.call\("SREM"[^\n]*\n  return 3\nend/g)?.length), [1, 1]);
-    is("CONTACT_WRITE_CALLS is the most calls a run of CONTACT_WRITE_IF makes (the INCR/DECR pair counted once, no SREM of the store)", CONTACT_WRITE_CALLS, calls(CONTACT_WRITE_IF) - 2);
+    is("CONTACT_WRITE_CALLS is the most calls a run of CONTACT_WRITE_IF makes (the INCR/DECR pair counted once, no SREM of the store, no row put back)", CONTACT_WRITE_CALLS, calls(CONTACT_WRITE_IF) - 4);
     // Nine since #4026 (Claude 7, 15 November 2026): the companies' deletion mark is lifted in the same step as the
     // suppression, one DEL more, raising every figure built on it; none is lowered.
     // Ten since #5911: whether the set of stores joined lets one go is asked before the store is added to it.
     is("and it is the ten it was reviewed at: two reads, the row, the lifted mark, the companies' lifted mark, both counts, the stores joined (3)", CONTACT_WRITE_CALLS, 10);
-    is("CONTACT_FENCED_WRITE_CALLS is the most calls a run of CONTACT_FENCED_WRITE_IF makes (the INCR/DECR pair counted once, no SREM of the store)", CONTACT_FENCED_WRITE_CALLS, calls(CONTACT_FENCED_WRITE_IF) - 2);
+    is("CONTACT_FENCED_WRITE_CALLS is the most calls a run of CONTACT_FENCED_WRITE_IF makes (the INCR/DECR pair counted once, no SREM of the store, no row put back)", CONTACT_FENCED_WRITE_CALLS, calls(CONTACT_FENCED_WRITE_IF) - 4);
     // Merge of main into #4026 (16 November 2026): the fenced script lifts the companies' mark with the print too.
     is("and it is CONTACT_WRITE_CALLS with the read of when the fence ends (#4268): eleven, the companies' lifted mark included (#4026)", CONTACT_FENCED_WRITE_CALLS, 11);
   }
@@ -129,7 +130,7 @@ async function main() {
       let sum = 0;
       redis.pipeline = async (commands: Commands) => {
         // Another writer changes the row just before each of the first two checked writes: theirs is not counted here.
-        if (losses > 0 && commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v3"))) {
+        if (losses > 0 && commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v4"))) {
           losses -= 1;
           const [row] = await real([["HGET", leadsKey(list), email]]);
           await real([["HSET", leadsKey(list), email, String(row).replace(/"lastAt":"[^"]*"/, `"lastAt":"2026-01-0${losses + 1}T00:00:00.000Z"`)]]);

@@ -528,20 +528,28 @@ function afterDeletion(mark: string | null, at: string | undefined): boolean {
  * The part of both scripts below that writes the row and, before it, the store among those the address joined
  * (KEYS[`index`], ARGV[`member`] the store's id and the next one the day it ends), when they are given. Before the row
  * (#5911): Redis undoes nothing when it refuses a later call, and a row no index names is one that "delete me from
- * every store" would not find. Each call is a pcall, so a refusal is known: what was added before it is taken out again
- * (a store already there stays), and the script answers 3, nothing written. Whether Redis lets it take one out is asked
- * before anything is added, with an SREM of what is never there (the store's id is not empty): refused, the script ends
- * with nothing written. Its longest way is the written one: a refusal ends the script there, with one call more at most.
+ * every store" would not find. The day the set ends comes after the row, so a row refused leaves it as it was; when it
+ * is that day that is refused, the row is put back as it was read (`cur`, of the script around this) or taken out. Each
+ * of these is a pcall, so a refusal is known: what was added before it is taken out again (a store already there stays),
+ * and the script answers 3, nothing written. Whether Redis lets it take a store out is asked before anything is added,
+ * with an SREM of what is never there (the store's id is not empty): refused, the script ends with nothing written. The
+ * row goes back before the store comes out: if Redis refuses that too, the script fails with both there, a row that is
+ * found. Its longest way is the written one: a refusal ends the script, with two calls more at most.
  */
 const writeRowJoined = (index: number, member: number): string[] => [
-  "local put, kept = 0, 1",
+  "local put = 0",
   `if #ARGV >= ${member + 1} then`,
   `  put = redis.pcall("SREM", KEYS[${index}], "")`,
   `  if type(put) ~= "table" then put = redis.pcall("SADD", KEYS[${index}], ARGV[${member}]) end`,
   '  if type(put) == "table" then return 3 end',
-  `  kept = redis.pcall("EXPIREAT", KEYS[${index}], ARGV[${member + 1}])`,
   "end",
-  'if type(kept) ~= "table" then kept = redis.pcall("HSET", KEYS[1], ARGV[1], ARGV[3]) end',
+  'local kept = redis.pcall("HSET", KEYS[1], ARGV[1], ARGV[3])',
+  `if type(kept) ~= "table" and #ARGV >= ${member + 1} then`,
+  `  kept = redis.pcall("EXPIREAT", KEYS[${index}], ARGV[${member + 1}])`,
+  '  if type(kept) == "table" then',
+  '    if cur then redis.call("HSET", KEYS[1], ARGV[1], cur) else redis.call("HDEL", KEYS[1], ARGV[1]) end',
+  "  end",
+  "end",
   'if type(kept) == "table" then',
   `  if put == 1 then redis.call("SREM", KEYS[${index}], ARGV[${member}]) end`,
   "  return 3",
@@ -563,7 +571,7 @@ const writeRowJoined = (index: number, member: number): string[] => [
  */
 export const CONTACT_WRITE_IF = [
   // Its first line names it, so the tests' Redis (lib/redis-memory.ts) runs the same check in one step.
-  "-- marktmorgen:contact-write-if:v3",
+  "-- marktmorgen:contact-write-if:v4",
   'local cur = redis.call("HGET", KEYS[1], ARGV[1])',
   'local seen = ""',
   "if cur then seen = redis.sha1hex(cur) end",
@@ -602,7 +610,7 @@ export const CONTACT_WRITE_IF = [
  * Billed as one EVAL and its calls, at most CONTACT_FENCED_WRITE_CALLS; lib/redis-memory.ts runs the same steps.
  */
 export const CONTACT_FENCED_WRITE_IF = [
-  "-- marktmorgen:contact-fenced-write-if:v5",
+  "-- marktmorgen:contact-fenced-write-if:v6",
   'local ends = redis.call("PEXPIRETIME", KEYS[5])',
   "if ends == -2 then return 2 end",
   'local cur = redis.call("HGET", KEYS[1], ARGV[1])',

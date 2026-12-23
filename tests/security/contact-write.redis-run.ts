@@ -25,8 +25,11 @@ const now = Date.now(), day = Math.floor(now / 1000) + 86_400;
 /** A mark of a deletion an hour before the fence was given, and one of a deletion an hour after it. */
 const before = String(Math.floor(now / 1000) - 3_600), after = String(Math.floor(now / 1000) + 3_600);
 const fence: Command[] = [["SET", FENCE, "1", "EX", LIFETIME]];
-/** The store joined before, in a set that ends with its quarter, as every one of them does (lib/joined-stores.ts). */
+/** The store joined before, in a set that ends the day this run gives it, or an earlier one, and another store in that one. */
 const joined: Command[] = [["SADD", JOINED, STORE], ["EXPIREAT", JOINED, day]];
+const sooner: Command[] = [["SADD", JOINED, STORE], ["EXPIREAT", JOINED, day - 3_600]];
+const other: Command[] = [["SADD", JOINED, "f".repeat(32)], ["EXPIREAT", JOINED, day - 3_600]];
+const old: Command[] = [["HSET", LIST, ROW, "old"]];
 
 type Case = {
   what: string;
@@ -38,22 +41,31 @@ type Case = {
   row?: string;
   mark?: string;
   lift?: boolean;
-  /** The answer of each script, or null where the case is of the fenced one only. */
+  /** The answer of each script (-1 an error of Redis's), or null where the case is of the fenced one only. */
   plain: number | null;
   fenced: number;
+  /** An error that leaves the row there, and the store among those joined. */
+  found?: boolean;
 };
 const CASES: Case[] = [
   { what: "a new row, with its counts and the store joined", plain: 1, fenced: 1 },
   { what: "a row as read, its mark lifted", there: [["HSET", LIST, ROW, "old"], ["HSET", MARKS, PRINT, before], ["SET", COMPANY, "1"]], row: "old", mark: before, lift: true, plain: 1, fenced: 1 },
   { what: "a store joined before", there: joined, plain: 1, fenced: 1 },
+  { what: "a store joined before, in a set that ends sooner", there: sooner, plain: 1, fenced: 1 },
   { what: "a row that changed", there: [["HSET", LIST, ROW, "new"]], row: "old", plain: 0, fenced: 0 },
   { what: "a mark that changed", there: [["HSET", MARKS, PRINT, after]], mark: before, plain: 0, fenced: 0 },
   { what: "the row refused, the store not joined before", denied: ["hset"], plain: 3, fenced: 3 },
   { what: "the row refused, the store joined before", there: joined, denied: ["hset"], plain: 3, fenced: 3 },
+  { what: "the row refused, the store joined before, in a set that ends sooner", there: sooner, denied: ["hset"], plain: 3, fenced: 3 },
+  { what: "the row refused, another store joined before", there: other, denied: ["hset"], plain: 3, fenced: 3 },
+  { what: "the row refused, the store joined before in a set that never ends", there: [["SADD", JOINED, STORE]], denied: ["hset"], plain: 3, fenced: 3 },
   { what: "the row refused, and nothing may be taken out of the stores joined", denied: ["hset", "srem"], plain: 3, fenced: 3 },
   { what: "nothing may be taken out of the stores joined", denied: ["srem"], plain: 3, fenced: 3 },
   { what: "nothing may be added to the stores joined", denied: ["sadd"], plain: 3, fenced: 3 },
   { what: "the stores joined may not be given an end", denied: ["expireat"], plain: 3, fenced: 3 },
+  { what: "nor when the row was there", there: [...old, ...other], row: "old", denied: ["expireat"], plain: 3, fenced: 3 },
+  { what: "nor when the store was", there: [...old, ...sooner], row: "old", denied: ["expireat"], plain: 3, fenced: 3 },
+  { what: "nor may the new row be taken out", denied: ["expireat", "hdel"], plain: -1, fenced: -1, found: true },
   { what: "the stores joined are a key of another kind", there: [["SET", JOINED, "not a set"]], plain: 3, fenced: 3 },
   { what: "the list is a key of another kind, and there is no row to read", there: [["SADD", LIST, "x"]], plain: -1, fenced: -1 },
   { what: "the fence is gone", there: [["DEL", FENCE]], plain: null, fenced: 2 },
@@ -78,7 +90,7 @@ async function calls(): Promise<number> {
 async function main(): Promise<void> {
   const most = { plain: 0, fenced: 0 };
   for (const [name, script, own] of [["CONTACT_WRITE_IF", CONTACT_WRITE_IF, "plain"], ["CONTACT_FENCED_WRITE_IF", CONTACT_FENCED_WRITE_IF, "fenced"]] as const) {
-    for (const { what, there = [], denied = [], row = "", mark = "", lift = false, plain, fenced } of CASES) {
+    for (const { what, there = [], denied = [], row = "", mark = "", lift = false, plain, fenced, found } of CASES) {
       const want = own === "plain" ? plain : fenced;
       if (want === null) continue;
       const args = [ROW, row && sha1(row), "row", PRINT, mark && sha1(mark), lift ? "1" : "0", "1", "1"];
@@ -95,7 +107,7 @@ async function main(): Promise<void> {
       try {
         real = await one(run);
       } catch (error) {
-        real = error instanceof Error && /WRONGTYPE/.test(error.message) ? -1 : error;
+        real = error instanceof Error && /WRONGTYPE|NOPERM|No permissions/i.test(error.message) ? -1 : error;
       }
       const inside = (await calls()) - ran;
       if (denied.length) await one(["ACL", "SETUSER", "default", "+@all"]);
@@ -112,7 +124,7 @@ async function main(): Promise<void> {
       try {
         said = direct(run);
       } catch (error) {
-        said = error instanceof Error && /WRONGTYPE/.test(error.message) ? -1 : error;
+        said = error instanceof Error && /WRONGTYPE|NOPERM/.test(error.message) ? -1 : error;
       }
       const imitated = memory.scriptCalls - counted;
       memory.run = direct;
@@ -124,7 +136,8 @@ async function main(): Promise<void> {
       if (seen[6] === "set") looks.push(["SMEMBERS", JOINED], ["PEXPIRETIME", JOINED]);
       const left = await redisPipeline(looks);
       check(`${name}: ${what}: both leave the same`, looks.map((command) => direct(command)), left);
-      if (want !== 1) check(`${name}: ${what}: and nothing changed`, left, await unchanged(start, looks));
+      if (found) check(`${name}: ${what}: and the row there is one of a store joined`, left.slice(looks.length - 3, looks.length - 1), [[ROW, "row"], [STORE]]);
+      else if (want !== 1) check(`${name}: ${what}: and nothing changed`, left, await unchanged(start, looks));
       check(`${name}: ${what}: as many calls in the script`, imitated, inside);
       most[own] = Math.max(most[own], inside);
     }

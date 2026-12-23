@@ -300,7 +300,7 @@ async function main() {
     const list = "pre_p6", email = "joiner@example.com", sid = "0123456789abcdef0123456789abcdef";
     let wrote = false;
     redis.pipeline = async (commands: Commands) => {
-      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v3"))) {
+      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v4"))) {
         wrote = true;
         return real(commands);
       }
@@ -314,7 +314,7 @@ async function main() {
     is("P6: a row written is always findable by \"delete me from every store\"", listed, true);
   }
   // P8 (#5911): Redis undoes nothing when it refuses a script's later call, and the row read back was taken for the whole
-  // write. So the stores joined come before the row, in both scripts, and the counts after it.
+  // write. So the store joined comes before the row, in both scripts, and the end of its set and the counts after it.
   for (const [n, what, fence] of [[8, "a sign-up"], [9, "a sign-up behind a link", { key: "nl:test:p8-fence", seconds: 3600 }]] as const) {
     const list = `pre_p${n}`, email = `joiner.${n}@example.com`, sid = `${n}123456789abcdef0123456789abcdef`;
     const said = { agreed: true, explicit: true, source: "free", sid, at: new Date().toISOString(), ...(fence ? { fence } : {}) } as const;
@@ -364,10 +364,10 @@ async function main() {
   }
   {
     // The stand-in does not run the Lua: the order is read in the text of each script.
-    const order = (script: string) => ["SADD", "EXPIREAT", "HSET", "INCR", "DECR"].map((name) => script.search(new RegExp(`redis\\.p?call\\("${name}"`)));
+    const order = (script: string) => ["SADD", "HSET", "EXPIREAT", "INCR", "DECR"].map((name) => script.search(new RegExp(`redis\\.p?call\\("${name}"`)));
     for (const [name, script] of [["CONTACT_WRITE_IF", CONTACT_WRITE_IF], ["CONTACT_FENCED_WRITE_IF", CONTACT_FENCED_WRITE_IF]] as const) {
       const at = order(script);
-      is(`${name} puts the stores joined before the row, and the counts after it`, [at.every((i) => i > 0), at.every((i, n) => n === 0 || i > at[n - 1])], [true, true]);
+      is(`${name} puts the store joined before the row, and the end of its set and the counts after it`, [at.every((i) => i > 0), at.every((i, n) => n === 0 || i > at[n - 1])], [true, true]);
     }
   }
   {

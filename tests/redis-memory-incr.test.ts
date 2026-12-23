@@ -171,7 +171,7 @@ test("stand-in: a script's count that is refused is still billed as a call (revi
   // field, was (no row: the sha1 of nothing is ""), value, print (none), markWas, liftAsked, agreed, leftBy, lifetime
   const argv = ["row", "", "{}", "", "", "0", "1", "0", "100"];
   const before = store.scriptCalls;
-  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "6", ...keys, ...argv]), { message: NOT_INTEGER });
+  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v6\n", "6", ...keys, ...argv]), { message: NOT_INTEGER });
   // PEXPIRETIME, HGET, HSET and the INCR that failed.
   assert.equal(store.scriptCalls - before, 4);
 });
@@ -183,18 +183,18 @@ test("stand-in: the fenced write's HGET of the marks and its calls to the index 
   store.run(["SET", "marks", "not a hash"]);
   const keys = ["list", "marks", "agreed", "left", "fence", "company"];
   let before = store.scriptCalls;
-  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "6", ...keys, "row", "", "{}", "print", "", "0", "0", "0", "100"]), { message: /^WRONGTYPE/ });
+  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v6\n", "6", ...keys, "row", "", "{}", "print", "", "0", "0", "0", "100"]), { message: /^WRONGTYPE/ });
   // PEXPIRETIME, HGET of the row, and the HGET of the marks that failed.
   assert.equal(store.scriptCalls - before, 3);
   // The stores index is a string: the SREM that asks, before the row, is refused after PEXPIRETIME and HGET.
   store.run(["DEL", "marks"]);
   store.run(["SET", "index", "not a set"]);
   before = store.scriptCalls;
-  assert.equal(store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
+  assert.equal(store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v6\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
   // PEXPIRETIME, HGET and the SREM that failed; nothing after it runs, so the row is not written (#5911).
   assert.equal(store.scriptCalls - before, 3);
   assert.equal(store.run(["HGET", "list", "row2"]), null);
-  // The row itself refused, as for a Redis user who may not write that key: PEXPIRETIME, HGET, the SREM that asks, SADD, EXPIREAT, the
+  // The row itself refused, as for a Redis user who may not write that key: PEXPIRETIME, HGET, the SREM that asks, SADD, the
   // HSET that failed, and the SREM of the store the script had just added; a store that was already there is left, with no SREM.
   store.run(["DEL", "index"]);
   const run = store.run.bind(store);
@@ -202,9 +202,9 @@ test("stand-in: the fenced write's HGET of the marks and its calls to the index 
     if (command[0] === "HSET") throw new Error("NOPERM");
     return run(command);
   }) as typeof store.run;
-  for (const [there, calls] of [[0, 7], [1, 6]]) {
+  for (const [there, calls] of [[0, 6], [1, 5]]) {
     before = store.scriptCalls;
-    assert.equal(run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
+    assert.equal(run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v6\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
     assert.equal(store.scriptCalls - before, calls);
     assert.equal(run(["SISMEMBER", "index", "store"]), there);
     run(["SADD", "index", "store"]);
@@ -216,7 +216,7 @@ test("stand-in: the fenced write's HGET of the marks and its calls to the index 
     return run(command);
   }) as typeof store.run;
   const unfenced = ["6", "list", "marks", "agreed", "left", "company", "index", "row2", "", "{}", "", "", "0", "0", "0", "store", "1900000000"];
-  for (const [script, rest, calls] of [["contact-fenced-write-if:v5", ["7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"], 3], ["contact-write-if:v3", unfenced, 2]] as const) {
+  for (const [script, rest, calls] of [["contact-fenced-write-if:v6", ["7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"], 3], ["contact-write-if:v4", unfenced, 2]] as const) {
     before = store.scriptCalls;
     assert.equal(run(["EVAL", `-- marktmorgen:${script}\n`, ...rest]), 3);
     assert.equal(store.scriptCalls - before, calls);
@@ -228,7 +228,7 @@ test("stand-in: the fenced write is refused by a fence that is gone, and lifts n
   const store = stillStore();
   const mark = "-1000"; // Before any time at all, so only the check that the fence ends refuses it.
   store.run(["HSET", "marks", "print", mark]);
-  const write = (print: string, lift: string) => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "6", "list", "marks", "agreed", "left", "fence", "company",
+  const write = (print: string, lift: string) => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v6\n", "6", "list", "marks", "agreed", "left", "fence", "company",
     "row", "", "{}", print, print === "" ? "" : createHash("sha1").update(mark).digest("hex"), lift, "0", "0", "100"]);
   assert.equal(write("", "0"), 2);
   store.run(["SET", "fence", "1"]);

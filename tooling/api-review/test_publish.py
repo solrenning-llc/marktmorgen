@@ -497,6 +497,54 @@ def taken_away(path):   # a person takes the PR's file away right after it was r
 P.kept = taken_away
 try: check("the file taken away by a person as the run is found whole ends nothing", (os.path.exists(hold(run)), go(g, run)), (True, ALL))
 finally: P.kept = kept
+def failing(calls, act=None):
+    """How a run ends when each call named (module, name, path or None for any, error) fails, with its names said short; what
+    was posted; which of its two files are left; and how it ends started again, the errors gone. act(g, run) goes first."""
+    g, run = GitHub(), files(RUN)
+    if act: act(g, run)
+    names, before, real = {"RUN": run[1], "PR": hold(run)}, posts(g), {}
+    def fake(module, name, path, error):
+        real[module, name] = kept = getattr(module, name, open)   # publish.py has no open of its own
+        def call(at, *a, **k):
+            if path is None or at == names[path]: raise error
+            return kept(at, *a, **k)
+        setattr(module, name, call)
+    for call in calls: fake(*call)
+    try: said = go(g, run)
+    finally:
+        for (module, name), kept in real.items():
+            if module is P: del P.open
+            else: setattr(module, name, kept)
+    left = [n for n, path in names.items() if os.path.exists(path)]
+    short = lambda said: said.replace(hold(run), "PR").replace(run[1], "RUN") if type(said) is str else said
+    return short(said), posts(g) - before, left, short(go(g, run))
+WAITS = BEGUN.replace("BEGUN", "RUN")
+FULL, READ_ONLY, NOT_MINE = OSError(28, "No space left on device"), OSError(30, "Read-only file system"), PermissionError(13, "Permission denied")
+check("when either file cannot be made, the run ends with why, with nothing posted and neither of them there, and is posted when it is started again",
+      [failing([(P, "open", x, NOT_MINE)]) for x in ("RUN", "PR")],
+      [(f"{x} could not be made: PermissionError: Permission denied", 0, [], ALL) for x in ("RUN", "PR")])
+def full_at(k):
+    """The disk is full at the kth file that is to be on it."""
+    n, real = [], os.fsync
+    def fsync(fd):
+        n.append(fd)
+        if len(n) == k: raise FULL
+        real(fd)
+    os.fsync = fsync
+    try: return failing([])
+    finally: os.fsync = real
+check("nor is either left, half written, when the disk is full", [full_at(k) for k in (1, 2)],
+      [(f"{x} could not be made: OSError: No space left on device", 0, [], ALL) for x in ("RUN", "PR")])
+check("nor by an interruption", failing([(os, "fsync", None, KeyboardInterrupt())]), ("interrupted", 0, [], ALL))
+check("one that cannot be taken away again is named, with nothing posted",
+      [failing([(os, "fsync", None, FULL), (os, "unlink", None, READ_ONLY)]), failing([(P, "open", "PR", FULL), (os, "unlink", None, READ_ONLY)])],
+      [("RUN could not be made: OSError: No space left on device; nothing was posted, and RUN is left there: OSError: Read-only file system", 0, ["RUN"], WAITS),
+       ("PR could not be made: OSError: No space left on device; nothing was posted, and RUN is left there: OSError: Read-only file system", 0, ["RUN"], WAITS)])
+check("one that a person has just taken away is not said to be left there",
+      failing([(os, "fsync", None, FULL), (os, "unlink", None, FileNotFoundError(2, "No such file or directory"))])[0], "RUN could not be made: OSError: No space left on device")
+check("a run that is whole on the PR says so when what holds the PR cannot be taken away, and the next time takes it",
+      failing([(os, "unlink", "PR", NOT_MINE)]),
+      ("the run is whole on the PR: [105, 110, 115]; PR, which holds the PR, could not be taken away: PermissionError: Permission denied", 3, ["RUN", "PR"], ALL))
 check("a folder that is not there, or a file in its place, is refused before anything is sent",
       [(go(g := GitHub(), files(RUN), state=x), g.seen) for x in (none, run[0])],
       [(f"--state {x} is not a folder", []) for x in (none, run[0])])

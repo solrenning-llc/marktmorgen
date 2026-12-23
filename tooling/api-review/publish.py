@@ -22,8 +22,8 @@ came, so what is missing then is for a person to say. Before the first post it m
 file (the file itself, when RUN.json is a link to it), where none was. While that is there, every command for that file
 only reads the PR. When the whole run is on it, as LOGIN, the account the token is of, wrote it, in order, with each
 text as it is, to the last character, and no other comment between them, it gives the numbers, as it does after publishing;
-when not, it says so and posts nothing. The program takes RUN.json.begun away only when it posted nothing, because another
-run holds the PR (below). A copy of RUN.json has none beside it, and is a run not begun: a run is kept in one file, with one
+when not, it says so and posts nothing. The program takes RUN.json.begun away only when it posted nothing: because another
+run holds the PR (below), or because either file could not be made whole on the disk. A copy of RUN.json has none beside it, and is a run not begun: a run is kept in one file, with one
 name (a second one, by a hard link, is refused, and so is a pipe).
 
 One run is published at a time, whatever its PR (turn): while one is, this program refuses another before it reads or
@@ -212,11 +212,30 @@ def turn(state):
     finally: os.close(fd)
 
 
+def unmade(path, e): return f"{path} could not be made: {type(e).__name__}: {e.strerror}"
+
+
+@contextlib.contextmanager
+def undone(path):
+    """Takes the file at path, just made, away when what is done here does not end well, as no post was made yet: left, it
+    would hold back a run that nothing of may be on the PR. An error of the disk ends the program with a text that says so."""
+    try: yield
+    except BaseException as e:
+        said = unmade(path, e) if isinstance(e, OSError) else e.code if isinstance(e, SystemExit) else None
+        try: os.unlink(path)
+        except FileNotFoundError: pass
+        except OSError as left: said = f"{said or type(e).__name__}; nothing was posted, and {path} is left there: {type(left).__name__}: {left.strerror}"
+        if said is None: raise
+        raise SystemExit(said) from None
+
+
 def once(path, text):
-    """Makes the file at path, with text, and says whether it did: one process alone makes it, and never over another file."""
+    """Makes the file at path, with text, and says whether it did: one process alone makes it, and never over another file.
+    One that could not be made whole is not left there, and ends the program."""
     try: file = open(path, "x", encoding="utf-8")
     except FileExistsError: return False
-    with file: file.write(text); file.flush(); os.fsync(file.fileno())
+    except OSError as e: raise SystemExit(unmade(path, e)) from None
+    with undone(path), file: file.write(text); file.flush(); os.fsync(file.fileno())
     return True
 
 
@@ -231,7 +250,11 @@ def publish(comments, sha, repo, pr, login, begun, state, call, sleep=time.sleep
         except SystemExit: return False
     def done(ids):
         if mine():
-            with contextlib.suppress(FileNotFoundError): os.unlink(hold)   # a person may have just taken it away
+            try: os.unlink(hold)
+            except FileNotFoundError: pass   # a person may have just taken it away
+            except OSError as e:
+                raise SystemExit(f"the run is whole on the PR: {ids}; {hold}, which holds the PR, could not be taken away:"
+                                 f" {type(e).__name__}: {e.strerror}") from None
         return ids
     at, first = f"/repos/{repo}/issues/{pr}/comments", mark(sha, 1, 1).split(",")[0]   # how every line of this run begins
     login = login.lower()
@@ -260,10 +283,9 @@ def publish(comments, sha, repo, pr, login, begun, state, call, sleep=time.sleep
     if whole: return done(ids)
     need(not ids, f"the PR has part of this run, or another text of it, for a person to see: {ids}")
     need(once(begun, line), f"{begun}: this run was begun and is not on the PR: for a person to see")   # one process alone goes on
-    if not once(hold, line):
-        os.unlink(begun)   # nothing was posted from this file
-        raise SystemExit(f"{hold}: a run of this PR stopped halfway: start this one again once it is whole there, or a person"
-                         " took that file away")
+    with undone(begun):
+        need(once(hold, line), f"{hold}: a run of this PR stopped halfway: start this one again once it is whole there, or a"
+                               " person took that file away")
     os.sync()   # the names of both are on the disk too before the first post
     for n, text in enumerate(texts, 1):
         sleep(PAUSE)   # the first one too: another run may have ended just now

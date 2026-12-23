@@ -1,7 +1,7 @@
 /**
- * A team invitation accepted twice at once adds one member (Claude 7's race hunt). spendInvite takes the token with
- * GETDEL, so only one of two clicks (two tabs, a double click on the emailed link) holds the claim, and the team record
- * is read and written under the team's lock (withTeam). A guard, not a fix: this holds on main and keeps it so.
+ * A team invitation accepted twice at once adds one member (Claude 7's race hunt). The team record is read and written
+ * under the team's lock (withTeam), and the invitation leaves it in the write that adds the member, so of two clicks
+ * (two tabs, a double click on the emailed link) only the first finds it there.
  * Real MemoryRedis; the invitation email is kept by a stand-in for the provider.
  */
 import assert from "node:assert/strict";

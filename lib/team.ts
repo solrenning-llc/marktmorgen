@@ -40,7 +40,7 @@ import { liveSecondStep } from "@/lib/second-step-gate";
 import { NIMBUS_FROM, headerText, sendEmail } from "@/lib/email";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { withLock } from "@/lib/redis-lock";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { twoStepOn } from "@/lib/two-step";
 import { listPasskeys, pendingRemoval } from "@/lib/passkeys";
 import { type Store, STORE_ID_PATTERN, ERASING_KEY, erasingField, storeIdCommand, storeForId, storeForIdExact } from "@/lib/store";
@@ -238,8 +238,12 @@ export async function readTeam(sid: string): Promise<Team> {
  * owner's two-step requirement is read back here and kept unless the change
  * itself says otherwise: a member joining or leaving never switches it off.
  * A record read in an unknown shape throws before anything is written.
+ *
+ * `joining` is the address this change puts on the team: its own index is given the store just before the record, in
+ * the same request, so nobody is ever on a team they cannot find (#4150). An index entry whose record was not written
+ * says nothing: memberStores drops a store whose team does not name the person.
  */
-async function saveTeam(sid: string, team: Team): Promise<void> {
+async function saveTeam(sid: string, team: Team, joining?: string): Promise<void> {
   let required = team.requireTwoStep;
   if (required === undefined) {
     // Unreadable, nothing is written: the rule is never switched off by a save that could not read it.
@@ -249,8 +253,10 @@ async function saveTeam(sid: string, team: Team): Promise<void> {
   // Kept only on an exact "OK" (CX-123 rule 24; #4188, Codex G): any other answer (none, short, of another kind) is
   // not known to be kept, and throws, so no caller reports a team change, the owner's two-step rule above all, that
   // may not have been written.
-  const written = repliesFor(await redisPipeline([["SET", teamKey(sid), JSON.stringify(kept)]]), 1);
-  if (!written || written[0] !== "OK") throw new UnknownReplyError("a team's record write");
+  const index = joining === undefined ? [] : [["SADD", indexKey(joining), sid]];
+  const written = repliesFor(await redisPipeline([...index, ["SET", teamKey(sid), JSON.stringify(kept)]]), index.length + 1);
+  if (!written || written[index.length] !== "OK") throw new UnknownReplyError("a team's record write");
+  if (index.length && countWithin(written[0], index[0]) === null) throw new UnknownReplyError("a teammate's store index write");
 }
 
 /**
@@ -755,10 +761,9 @@ export async function putMember(store: Store, email: string, role: TeamRole): Pr
     const members = member
       ? team.members.map((m) => (m.email === address ? { ...m, role } : m))
       : [...team.members, { email: address, role, joinedAt: new Date().toISOString() }];
-    await saveTeam(store.sid, { members, invites: team.invites });
+    await saveTeam(store.sid, { members, invites: team.invites }, address);
     return true;
   });
-  if (added) await redisPipeline([["SADD", indexKey(address), store.sid]]).catch(() => {});
   return added;
 }
 
@@ -890,23 +895,21 @@ export type JoinResult =
 /**
  * Spends an invitation and puts its person on the team.
  *
- * The link is deleted first, in one step, so it can only ever be used once
- * however many times it is tapped at the same moment. It then has to still
- * be on the store's list — an invitation the owner took back is dead even if
- * its link was never used — and the team must still have room.
+ * What makes it work once, however many times the link is tapped at the same
+ * moment, is the store's own list, read and written under the team's lock:
+ * the invitation leaves it in the same write that puts the person on the team.
+ * An invitation the owner took back is dead there too, even if its link was
+ * never used. The link itself is deleted only then, so a join that did not
+ * finish can be tried again with the same link (#4150); one left behind
+ * opens nothing, and ends by itself.
  */
 export async function spendInvite(token: string): Promise<JoinResult> {
   if (!TOKEN_PATTERN.test(token) || !isRedisConfigured()) return { ok: false, reason: "expired" };
   const key = inviteKey(token);
-  let raw: unknown;
-  try {
-    [raw] = await redisPipeline([["GETDEL", key]]);
-  } catch {
-    const [read] = await redisPipeline([["GET", key]]);
-    const [removed] = await redisPipeline([["DEL", key]]);
-    raw = countOf(removed) === 1 ? read : null;
-  }
-  if (typeof raw !== "string" || !raw) return { ok: false, reason: "expired" };
+  const read = repliesFor(await redisPipeline([["GET", key]]), 1);
+  if (!read || (read[0] !== null && typeof read[0] !== "string")) throw new UnknownReplyError("a team invitation");
+  const [raw] = read;
+  if (!raw) return { ok: false, reason: "expired" };
 
   let claim: { sid?: unknown; id?: unknown; email?: unknown; role?: unknown };
   try {
@@ -931,14 +934,20 @@ export async function spendInvite(token: string): Promise<JoinResult> {
     if (!already && team.members.length >= MAX_TEAM) return { ok: false, reason: "full" };
 
     const member: Member = already ?? { email, role: invite.role, joinedAt: new Date().toISOString() };
-    await saveTeam(store.sid, {
-      members: already ? team.members : [...team.members, member],
-      invites: team.invites.filter((i) => i.id !== invite.id),
+    const next = { members: already ? team.members : [...team.members, member], invites: team.invites.filter((i) => i.id !== invite.id) };
+    await saveTeam(store.sid, next, email).catch(async (error: unknown) => {
+      // The write may have landed with its answer lost: a record that no longer has the invitation and names them is
+      // the join made, once their index is known to have the store. Anything else, unknown too, did not finish.
+      const kept = await readTeam(store.sid).catch(() => null);
+      if (!kept || kept.invites.some((i) => i.id === invite.id) || !kept.members.some((m) => m.email === email)) throw error;
+      const entry = ["SADD", indexKey(email), store.sid];
+      const replies = repliesFor(await redisPipeline([entry]).catch(() => null), 1);
+      if (!replies || countWithin(replies[0], entry) === null) throw error;
     });
     return { ok: true, member };
   });
   if (!joined.ok) return joined;
-  await redisPipeline([["SADD", indexKey(email), store.sid]]);
+  await redisPipeline([["DEL", key]]).catch(() => {});
   return { ok: true, store, member: joined.member };
 }
 
@@ -1047,7 +1056,7 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
         return null;
       }
       try {
-        await saveTeam(sid, { members: team.members.map((m) => (m.email === before ? { ...m, email: after } : m)), invites: team.invites });
+        await saveTeam(sid, { members: team.members.map((m) => (m.email === before ? { ...m, email: after } : m)), invites: team.invites }, after);
       } catch (error) {
         // Not saved: the keys go back to the old address with the membership.
         const { movedMaker } = await import("@/lib/api-key-pause");
@@ -1081,7 +1090,6 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
       });
       continue;
     }
-    await redisPipeline([["SADD", indexKey(after), sid]]);
     await logTeam(sid, { who: after, role: outcome.moved, what: `Moved their sign-in from ${before}` });
   }
   // The old address keeps only the stores that stayed on it; SREM with no member is an error in Redis, so it is sent only with some.

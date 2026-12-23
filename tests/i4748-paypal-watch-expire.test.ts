@@ -6,7 +6,8 @@
  * store's numbers or the hand-over retry (lib/paypal-delivery.ts) to read. The same holds for the taken-back mark of a
  * chargeback (nl:ppsell:reversed). Now the ZADD may answer 0 or 1 (added, or already there) and the EXPIRE must answer
  * 1 (the key's expiry set): anything else is not known written, so nothing is told or taken back and the order is
- * looked at again in an hour, when the mark is written whole (CX-123 rule 24).
+ * looked at again in an hour, when the mark is written whole (CX-123 rule 24). The two now run in one script
+ * (PAYPAL_MARK_IF_LIVE, #5152); its answer is still read the same way, so an EXPIRE it answers 0 is never a mark.
  *
  * Stand-in for PayPal and setup from tests/paypal-reversed-access.test.ts; all the code under test is real.
  */
@@ -136,17 +137,17 @@ async function main(): Promise<void> {
   const held = async (email: string) => (await importedFor((await storeForEmail("owner@example.com"))!, email)).length;
   const watched = async (order: string) => (await redis.pipeline([["ZSCORE", watchKey, order]]))[0] !== null;
 
-  /** The mark's key goes between its ZADD and its EXPIRE, as when its TTL runs out right then: the EXPIRE answers 0. */
+  /** The mark is not kept and its script says so: the ZADD answered, the EXPIRE answers 0. */
   const dropBetween = async (key: string, run: () => Promise<Awaited<ReturnType<typeof watchPayPal>>>) => {
     const real = redis.pipeline.bind(redis);
     let dropped = 0;
     redis.pipeline = (async (commands: (string | number)[][]) => {
-      const [add, expire] = commands;
-      if (commands.length === 2 && add[0] === "ZADD" && add[1] === key && expire[0] === "EXPIRE" && expire[1] === key) {
-        const [added] = await real([add]);
+      const [mark] = commands;
+      if (commands.length === 1 && mark[0] === "EVAL" && String(mark[1]).startsWith("-- marktmorgen:paypal-mark-if-live:") && mark[5] === key) {
+        const [answer] = (await real([mark])) as [number[]];
         await real([["DEL", key]]);
         dropped++;
-        return [added, ...(await real([expire]))];
+        return [[answer[0], 0]];
       }
       return real(commands);
     }) as typeof redis.pipeline;
@@ -161,14 +162,14 @@ async function main(): Promise<void> {
   };
 
   for (const [status, key] of [["REFUNDED", refundedKey], ["REVERSED", reversedKey]] as const) {
-    part(`Capture ${status}: its mark's key gone before its EXPIRE (EXPIRE answers 0)`);
+    part(`Capture ${status}: its mark not kept (its EXPIRE answers 0)`);
     const email = `expire-${status.toLowerCase()}@example.com`;
     const bought = await buy(email);
     captures.set(bought.capture, status);
     await dueNow(bought.order);
     const told = refunds.length;
     const { result, dropped } = await dropBetween(key, () => watchPayPal(store, Date.now() + 10_000, on));
-    is("control: the key went between the ZADD and the EXPIRE", dropped, 1);
+    is("control: the mark was answered with an EXPIRE of 0", dropped, 1);
     is("the order stays watched", await watched(bought.order), true);
     is("nothing is taken back", [result.revoked, await held(email)], [0, 1]);
     is("no refund is told", refunds.length, told);

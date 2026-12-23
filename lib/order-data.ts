@@ -294,6 +294,27 @@ export async function orderWriteIfHeld(owner: DataOwner, commands: Command[], ke
 }
 
 /**
+ * ORDER_WRITE only while one key still exists (the last key): the write and its room charge run in the same Redis
+ * step as the check, so a writer that read that key before it went cannot write records it would have named (#3945:
+ * lib/imported-purchases.ts noteBrought). {-3}: the key is gone, and nothing was written.
+ */
+export const ORDER_WRITE_IF_KEY = `-- marktmorgen:order-write-if-key:v1
+if redis.call('EXISTS', KEYS[#KEYS]) ~= 1 then return {-3} end
+${ORDER_WRITE.slice(ORDER_WRITE.indexOf("\n") + 1)}`;
+
+/**
+ * Writes and charges an order record only while `key` exists. Null means the key was gone and nothing was written;
+ * every other reply is checked exactly as orderWrite checks it.
+ */
+export async function orderWriteIfKey(owner: DataOwner, commands: Command[], key: string): Promise<unknown[] | null> {
+  if (!key || key.length > 512) throw new Error("a keyed order write needs its key");
+  const reply = repliesFor(await redisPipeline([orderScriptWith(owner, commands, ORDER_WRITE_IF_KEY, [key], [])]), 1)?.[0];
+  const slots = listSlots(reply);
+  if (slots && slots.length === 1 && slots[0] === ORDER_STORE_GONE) return null;
+  return readScript(reply, commands).replies;
+}
+
+/**
  * Writes and charges an order record only while its store is live. Null means the closing fence refused the write;
  * every other reply is checked exactly as orderWrite checks it.
  */

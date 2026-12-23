@@ -29,6 +29,8 @@ def main():
     # ORDER_WRITE_IF_HELD: its guard, then the same lines run without the last argument, as lib/order-data.ts puts them together.
     body = write.split("\n", 1)[1]
     if_held = script(root / "lib/order-data.ts", "ORDER_IF_HELD_GUARD") + "\nlocal function write(ARGV)\n" + body + "\nend\nreturn write({unpack(ARGV, 1, #ARGV - 1)})"
+    # ORDER_WRITE_IF_KEY: one line that asks for the last key, then the same lines (tests/imported-backfill-erasure.test.ts holds them equal).
+    if_key = "if redis.call('EXISTS', KEYS[#KEYS]) ~= 1 then return {-3} end\n" + body
     base = "marktmorgen:integration:order:" + uuid.uuid4().hex
     room = base + ":room"
     redis = Redis()
@@ -193,6 +195,26 @@ def main():
             refused = str(error)
         assert "WRONGTYPE" in str(refused), refused
         print("PASS: written while held: only while the key holds the value it was read with, charged as any write; gone or changed, nothing")
+
+        grants, brought = (base + ":kept:" + part for part in ("grants", "brought"))
+        made.update((grants, brought))
+
+        def run_if_key():
+            return redis.command("EVAL", if_key, 3, room, brought, grants, 1, "HSETNX", 2, 2, "buyer@example.com", "1700000000")
+
+        before = held()
+        assert run_if_key() == [-3]
+        assert redis.command("EXISTS", brought) == 0 and held() == before
+        redis.command("HSET", grants, "p_guide", "{}")
+        wrote = run_if_key()
+        assert wrote[1:] == [1] and wrote[0] > 0, wrote
+        assert held() == (before[0] + wrote[0], before[1] + wrote[0]) and redis.command("HGET", brought, "buyer@example.com") == "1700000000"
+        assert run_if_key() == [0, 0]
+        redis.command("DEL", grants)
+        redis.command("HDEL", brought, "buyer@example.com")
+        before = held()
+        assert run_if_key() == [-3] and redis.command("EXISTS", brought) == 0 and held() == before
+        print("PASS: written while a key is there: charged as any write; once the key is gone, nothing")
 
         o, whole = held()
         assert o > 0 and whole == o + 64

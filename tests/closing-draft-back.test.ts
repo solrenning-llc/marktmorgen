@@ -98,6 +98,7 @@ async function main() {
     refusals.set(DRAFT, [how]);
     is("the first run is not done", await run(), { done: false, released: 0, failed: 1 });
     is("the member is let go, and the draft's record is kept", [sub.metadata.store_hold, await kept()], [undefined, DRAFT]);
+    is("the draft is read only when Stripe refused it, not when no answer came", calls.filter((c) => c === `GET /invoices/${DRAFT}`).length, how === "refused" ? 1 : 0);
     calls = [];
     is("the next run is done only after the draft went on", [await run(), advancing()], [{ done: true, released: 0, failed: 0 }, [true]]);
     is("it writes the draft alone, never the member's subscription again", calls, [`POST /invoices/${DRAFT}`]);

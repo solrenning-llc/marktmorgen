@@ -2,8 +2,9 @@
  * A studio write whose store stays locked by another write past its wait is answered "busy", to try again, never as
  * a fault (issue #5954). withStore (lib/store.ts) throws StoreBusyError and writes nothing; POST /api/store/file/attach
  * caught it with every other error and answered 500 "server_error", which a creator reads as something broken. Now
- * lib/store-request.ts storeWriteFailed answers it 409 "busy" with STORE_BUSY_MESSAGE, and the studio's product editor
- * shows those words; any other failure is still logged and answered 500.
+ * lib/store-request.ts storeWriteFailed answers it 409 "busy" with STORE_BUSY_MESSAGE (lib/store-busy-words.ts), and the
+ * studio's product editor shows those words, imported from the same module; any other failure is still logged and
+ * answered 500.
  *
  * The store's lock is held for real, by another token in the stand-in, past the person's wait
  * (STUDIO_STORE_LOCK_WAIT_MS), so the route's own tries all find it taken. Synthetic store, the tests' in-memory Redis.
@@ -13,7 +14,8 @@ import { NextRequest } from "next/server";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { addProduct, claimHandle, ensureStatsId, ownerKey, setProductHidden, storeForEmail } from "@/lib/store";
 import { readDelivery } from "@/lib/catalog";
-import { STORE_BUSY_MESSAGE, storeWriteFailed } from "@/lib/store-request";
+import { storeWriteFailed } from "@/lib/store-request";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { STUDIO_STORE_LOCK_WAIT_MS } from "@/lib/store-lock-wait";
 import { POST as attach } from "@/app/api/store/file/attach/route";
 import { store as redis } from "./redis-stub";
@@ -73,9 +75,12 @@ async function main(): Promise<void> {
   is("500 'server_error'", [other.status, ((await other.json()) as { error?: string }).error], [500, "server_error"]);
   is("logged under what failed", logged.some((line) => line.startsWith("saving something failed")), true);
 
-  part("The product editor shows the route's words for 'busy'");
+  part("The product editor shows the route's words for 'busy', from the one module both import");
   const editor = readFileSync("components/product-editor.tsx", "utf8");
-  is("the same sentence as STORE_BUSY_MESSAGE", editor.includes(`busy: ${JSON.stringify(STORE_BUSY_MESSAGE)},`), true);
+  is("it maps 'busy' to STORE_BUSY_MESSAGE, imported from lib/store-busy-words.ts", [/import \{ STORE_BUSY_MESSAGE \} from "@\/lib\/store-busy-words";/.test(editor), /\n  busy: STORE_BUSY_MESSAGE,\n/.test(editor)], [true, true]);
+  is("and reads the answer by its error, not its status, so a 409 'busy' is never taken for another 409", /response\.status|status === 409/.test(editor.slice(editor.indexOf("async function attach("), editor.indexOf("async function upload("))), false);
+  const words = readFileSync("lib/store-busy-words.ts", "utf8");
+  is("that module imports nothing, so a page can import it", /^\s*import /m.test(words), false);
 
   done();
 }

@@ -2,6 +2,7 @@
 
 import { optionPriceReview, optionRemovalWords, priceReview as reviewPrice, type PriceField } from "@/lib/price-review";
 import { isBundle } from "@/lib/bundle-rules";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { PRODUCT_OUTLINE, PRODUCT_OUTLINE_LEFT, productOutlineMessage } from "@/lib/product-outline";
 import { templatePublishMessage } from "@/lib/template-text-rules";
 import { BLOCK_KINDS, type BlockKind } from "@/lib/sales-page";
@@ -209,8 +210,8 @@ const MESSAGES: Record<string, string> = {
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "Something went wrong on our side. Try again in a moment.",
-  // lib/store-request.ts STORE_BUSY_MESSAGE, the words the route sends with "busy" (issue #5954).
-  busy: "Another change to this store was being saved, so this one was not. Try again in a moment.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
 };
 
 type Draft = {

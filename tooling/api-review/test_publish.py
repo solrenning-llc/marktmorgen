@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The tests of publish.py, against a GitHub of its own on this machine: nothing is sent anywhere else."""
-import contextlib, hashlib, http.server, importlib.util, io, json, os, shutil, sys, tempfile, threading
+import contextlib, hashlib, http.server, importlib.util, io, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
 from urllib.parse import parse_qs, urlsplit
 
 sys.dont_write_bytecode = True   # nothing is left beside the program
@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import publish as P
 
 for name in [n for n in os.environ if n.lower().endswith("_proxy")]: del os.environ[name]   # the GitHub here is reached with no proxy
-P.PAUSE = 0.0
+P.PAUSE, WHOLE = 0.0, P.WHOLE
 ME = "app[bot]"
 TMP = tempfile.TemporaryDirectory()
 REAL, P.LOCK = P.LOCK, "\0publish-test-" + hashlib.sha256(TMP.name.encode()).hexdigest()   # a name of this test's own, so another one can run at the same time
@@ -161,13 +161,14 @@ g.next = 105
 check("no other comment is taken for one of the run: one of another account with its line, or one of this account with"
       " its text, or with the line of another run", go(g, run), ALL)
 
-g, run = GitHub(keeps=lambda t: t.replace("\n", "\r\n")), files(RUN)
-check("a text whose lines GitHub ends in another way is the same", go(g, run), ALL)
 ENDS = ["one\r\ntwo", "10%\r20%\n", "three"]
-for keeps in (lambda t: t, lambda t: t.replace("\r\n", "\n").replace("\r", "\n")):
-    g, run = GitHub(keeps=keeps), files({**RUN, "comments": ENDS})
-    check("and so is one with a carriage return of its own, kept by GitHub or not",
-          (go(g, run), go(g, run), texts(g)[1]), (ALL, ALL, keeps(marked(2, of=ENDS))))
+g, run = GitHub(), files({**RUN, "comments": ENDS})
+check("a text with carriage returns of its own is published with them", (go(g, run), go(g, run), texts(g)), (ALL, ALL, [marked(n, of=ENDS) for n in (1, 2, 3)]))
+for name, keeps, of in (("a carriage return in place of a line feed", lambda t: t.replace("10%\r", "10%\n"), ENDS), ("one less", lambda t: t.replace("10%\r", "10%"), ENDS),
+                        ("every line ended in another way", lambda t: t.replace("\n", "\r\n") if ", comment 2 " in t else t, THREE)):
+    g, run = GitHub(keeps=keeps), files({**RUN, "comments": of})
+    check(f"a text that GitHub keeps with its lines ended in another way is not the same: {name}", (go(g, run), posts(g), again(g, run)),
+          (f"comment 2 is on the PR, and GitHub does not say it is of {ME} with its text: none after it was posted", 2, (part_of(105, 110), 0)))
 def changed(change, begun):
     """What comes of a published run whose comments on the PR change does something to."""
     g, run = GitHub(), files(RUN); go(g, run); change(g.comments)
@@ -175,7 +176,7 @@ def changed(change, begun):
     return again(g, run)
 def text(c, new): c[1] = (110, ME, new(c[1][2]))
 CHANGES = [("a letter of one", lambda c: text(c, lambda t: t.replace("two", "tw0")), (105, 110, 115)), ("a space", lambda c: text(c, lambda t: t.replace("two", "t wo")), (105, 110, 115)),
-           ("a line", lambda c: text(c, lambda t: t.replace("two\n", "two")), (105, 110, 115)), ("something after its text", lambda c: text(c, lambda t: t + "\nmore"), (105, 110, 115)), ("something before its line", lambda c: text(c, lambda t: "more\n" + t), (105, 110, 115)),
+           ("a line", lambda c: text(c, lambda t: t.replace("two\n", "two")), (105, 110, 115)), ("how a line ends", lambda c: text(c, lambda t: t.replace("two\n", "two\r")), (105, 110, 115)), ("something after its text", lambda c: text(c, lambda t: t + "\nmore"), (105, 110, 115)), ("something before its line", lambda c: text(c, lambda t: "more\n" + t), (105, 110, 115)),
            ("one there twice", lambda c: c.append((120, ME, c[0][2])), (105, 110, 115, 120)), ("the first gone", lambda c: c.pop(0), (110, 115)), ("the last gone", lambda c: c.pop(), (105, 110)),
            ("the order", lambda c: c.append((120, *c.pop(0)[1:])), (110, 115, 120))]
 for name, change, ids in CHANGES:
@@ -235,6 +236,25 @@ check("a reply longer than the program reads is an error",
 P.REPLY_BYTES = 64 << 20
 check("a page of the longest comments, each character written in twelve bytes, fits in what is read of a reply",
       P.PAGE * (65_536 * 12 + 10_000) < P.REPLY_BYTES, True)
+g, run, find, went, waited = GitHub(), files(RUN), socket.getaddrinfo, threading.Event(), []
+def finds(*a, **kw):
+    """The machine's own answer of where GitHub is, which comes too late, and is then that it is nowhere."""
+    waited.append(went.wait(10)); raise OSError("nowhere")
+P.WHOLE, socket.getaddrinfo, began = 0.05, finds, time.monotonic()
+try: said = go(g, run), time.monotonic() - began < 5, waited, g.seen, os.path.exists(run[1])
+finally: P.WHOLE, socket.getaddrinfo = WHOLE, find; went.set()
+check("a request whose address is not found in time ends the program, however long the machine would look for it", said,
+      ("GET /repos/o/r/pulls/7: no answer from GitHub (TimeoutError)", True, [], [], False))
+run = files(RUN); stuck = """import socket, sys, time
+sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv.pop(1))
+import publish as P
+P.WHOLE, socket.getaddrinfo = 0.05, lambda *a, **kw: time.sleep(60)
+P.LOCK += "-stuck"; P.main(sys.argv[1:], "http://127.0.0.1:9", "o/r")"""
+try: ended = subprocess.run([sys.executable, "-I", "-c", stuck, os.path.dirname(P.__file__), "--run", run[0], "--id", ID, "--pull", os.path.join(os.path.dirname(run[0]), "pull.json"), "--as", ME],
+                            env={"GITHUB_TOKEN": TOKEN}, capture_output=True, text=True, timeout=20)
+except subprocess.TimeoutExpired: ended = None
+check("and its process, whatever the machine is still looking for", ended and (ended.returncode, ended.stderr), (1, "GET /repos/o/r/pulls/7: no answer from GitHub (TimeoutError)\n"))
+check("the longest that a request takes is more than the wait for each part of it", 0 < P.SECONDS < WHOLE < 600, True)
 def cut(status):
     """A GitHub whose replies end before all they say they bring."""
     g = GitHub(); real = g.RequestHandlerClass
@@ -274,7 +294,13 @@ run, pipe = files(RUN), os.path.join(TMP.name, "pipe"); os.mkfifo(pipe); inn, ou
 os.write(out, cut_run.encode()); os.close(out)
 check("and what is not a file: a pipe with a name, one without, a folder, or in place of GitHub's answer",
       [refusal((p, p + ".begun")) for p in (pipe, f"/dev/fd/{inn}", TMP.name)] + [refusal(run, pull=pipe)[0].replace(pipe, "RUN")] + [os.path.exists(pipe + ".begun")],
-      [("RUN is not a file", [])] * 2 + [("RUN could not be read (Is a directory)", []), "RUN is not a file", False]); os.close(inn)
+      [("RUN is not a file", [])] * 3 + ["RUN is not a file", False]); os.close(inn)
+none, opened = os.path.join(TMP.name, "none"), []
+for p in (None, TMP.name, pipe, none, run[0]):
+    try: p and P.kept(p)
+    except SystemExit: pass
+    opened.append(len(os.listdir("/proc/self/fd")))
+check("and nothing that was read, or refused, stays open", opened, opened[:1] * 5)
 check("and a login that is none", [refusal(files(RUN), login=x) for x in ("", "a b", "app[bot]\n", "app[bot]x", "[bot]")],
       [("--as is the login of an account, or an App's NAME[bot]", [])] * 5)
 check("a missing token, or one with a line end, is refused before anything is sent",
@@ -282,7 +308,7 @@ check("a missing token, or one with a line end, is refused before anything is se
 check("the runs are of this repository's PRs, and no other one can be named", (P.REPO, P.main.__defaults__[-1], refusal(files(RUN), more=("--repo", "o/x"))),
       ("solrenning-llc/marktmorgen", P.REPO, ("2", [])))
 
-check("the longest comment fits in what GitHub takes, with its line", 65_536 - 65_336 >= len("\n\n" + P.mark("f" * 64, 9999, 9999)), True)
+check("the longest comment fits in what GitHub takes, with its line", 65_536 - P.COMMENT_MOST >= len("\n\n" + P.mark("f" * 64, 9999, 9999)), True)
 
 def beside(said):
     """How the program ends with said, or the text it is, in place of GitHub's answer of the PR when the run was started."""
@@ -298,7 +324,6 @@ check("so is a file that is not GitHub's answer of a PR",
       [beside(x) for x in ("{", [1], {}, {**pulled(), "base": "o/r"}, {"message": "Not Found"}, pulled(number=7.0))],
       [("PULL is not what GitHub answered of a PR: it is not JSON", [], False)]
       + [(OF.format(*x), [], False) for x in ((None,) * 3, (None,) * 3, (None, 7, HEAD), (None,) * 3, ("o/r", 7.0, HEAD))])
-none = os.path.join(TMP.name, "none")
 check("and a file that is not there, of either kind, is said, before anything is sent", (go(g := GitHub(), files(RUN), pull=none), go(g, (none, none), pull=none), g.seen),
       (*[f"{none} could not be read (No such file or directory)"] * 2, []))
 g, run = GitHub(), files(RUN)

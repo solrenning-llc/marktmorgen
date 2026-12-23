@@ -21,19 +21,20 @@ It posts a run once, and never goes on with one that stopped halfway: GitHub may
 came, so what is missing then is for a person to say. Before the first post it makes RUN.json.begun, beside the run's own
 file (the file itself, when RUN.json is a link to it), where none was. While that is there, every command for that file
 only reads the PR. When the whole run is on it, as LOGIN, the account the token is of, wrote it, in order, with each
-text as it is and no other comment between them, it gives the numbers, as it does after publishing; when not, it says so and
+text as it is, to the last character, and no other comment between them, it gives the numbers, as it does after publishing; when not, it says so and
 posts nothing. The program never takes RUN.json.begun away. A copy of RUN.json has none beside it, and is a run not begun: a run is kept in one file,
 with one name (a second one, by a hard link, is refused, and so is a pipe).
 
 One run at a time is published from one machine, whatever copy of this program publishes it (alone), so the comments of two
 are never mixed; whoever starts it starts the runs in their order, on one machine.
 """
-import argparse, contextlib, errno, hashlib, http.client, json, os, re, socket, stat, sys, time
+import argparse, contextlib, errno, hashlib, http.client, json, os, queue, re, socket, stat, sys, threading, time
 import urllib.error, urllib.request
 
 API = "https://api.github.com"
 REPO = "solrenning-llc/marktmorgen"
 SECONDS = 30                 # the longest wait for GitHub to connect or to send more of a reply
+WHOLE = 120                  # the longest a request takes in all: finding GitHub's address, which SECONDS does not count, and its whole reply
 REPLY_BYTES = 64 << 20       # the most of a reply that is read: a page of the longest comments fits, each character in 12 bytes
 PAGE = 50                    # the comments of one page of the PR's list
 READINGS = 5                 # how many times the PR's list is read, at the most, until it is the same twice in a row
@@ -52,6 +53,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+def within(seconds, work):
+    """What work() gives, or raises; a TimeoutError when it takes longer. It is left running then, and ends with the
+    program: nothing else ends a wait for the machine's own answer of where GitHub is."""
+    out = queue.SimpleQueue()
+    def run():
+        try: out.put((work(), None))
+        except BaseException as e: out.put((None, e))
+    threading.Thread(target=run, daemon=True).start()
+    try: got, e = out.get(timeout=seconds)
+    except queue.Empty: raise TimeoutError from None
+    if e is not None: raise e
+    return got
+
+
 def github(token, api=API):
     """call(method, path, body=None) -> (status, the reply's JSON), with the token in the request's header only. A
     status is given as it comes, a redirect too; a reply that does not come, or is not JSON, raises SystemExit."""
@@ -64,10 +79,11 @@ def github(token, api=API):
             "User-Agent": "api-review-publish", "Content-Type": "application/json"},
             data=None if body is None else json.dumps(body).encode())
         request.add_unredirected_header("Authorization", "Bearer " + token)
-        try:
+        def ask():
             try: reply = opener.open(request, timeout=SECONDS)
             except urllib.error.HTTPError as e: reply = e
-            with reply: status, data, missing = reply.status, reply.read(REPLY_BYTES + 1), reply.length
+            with reply: return reply.status, reply.read(REPLY_BYTES + 1), reply.length
+        try: status, data, missing = within(WHOLE, ask)
         except (OSError, http.client.HTTPException) as e:   # URLError and a timeout are OSErrors
             raise SystemExit(f"{method} {path}: no answer from GitHub ({type(e).__name__})") from None
         need(len(data) <= REPLY_BYTES, f"{method} {path}: GitHub's reply is longer than {REPLY_BYTES} bytes")
@@ -86,10 +102,12 @@ def refused(method, path, status, reply):
 def kept(path):
     """(what the file at path has, how many names it has); what is not a file, as a pipe, is refused, and not waited for."""
     try:
-        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as f:
-            said = os.fstat(f.fileno())
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            said = os.fstat(fd)
             need(stat.S_ISREG(said.st_mode), f"{path} is not a file")
-            return f.read(), said.st_nlink
+            with open(fd, "rb", closefd=False) as f: return f.read(), said.st_nlink
+        finally: os.close(fd)
     except OSError as e: raise SystemExit(f"{path} could not be read ({e.strerror})") from None
 
 
@@ -160,12 +178,7 @@ def comment_of(said):
     user, text = said.get("user"), said.get("body")
     who = None if user is None else user.get("login") if type(user) is dict else 0   # 0 is no login: refused below
     if not (who is None or type(who) is str) or not (text is None or type(text) is str): return None
-    return said["id"], who and who.lower(), lines(text or "")
-
-
-def lines(text):
-    """The text with each line ended by a line feed alone, as every text is compared here, whatever GitHub does to it."""
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return said["id"], who and who.lower(), text or ""
 
 
 @contextlib.contextmanager
@@ -197,7 +210,7 @@ def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
         right after its review, and no comment can be moved."""
         every = comments_of(call, at)
         found = [n for n, (_, who, body) in enumerate(every) if who == login and first in body]
-        ids, whole = [every[n][0] for n in found], [every[n][2] for n in found] == [lines(text) for text in texts]
+        ids, whole = [every[n][0] for n in found], [every[n][2] for n in found] == texts
         between = [every[n][0] for n in range(found[0], found[-1]) if n not in found] if whole else []
         need(not between, f"the run is on the PR, with other comments between its own, for a person to see: {ids}, and between them {between}")
         return ids, whole
@@ -216,7 +229,7 @@ def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
         sleep(PAUSE)   # the first one too: another run may have ended just now
         status, reply = call("POST", at, {"body": text})
         need(status == 201, refused("POST", at, status, reply))
-        need((comment_of(reply) or (None,))[1:] == (login, lines(text)),
+        need((comment_of(reply) or (None,))[1:] == (login, text),
              f"comment {n} is on the PR, and GitHub does not say it is of {login} with its text: none after it was posted")
     ids, whole = there()
     need(whole, f"the run was posted, and is not whole on the PR, for a person to see: {ids}")

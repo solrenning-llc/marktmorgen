@@ -104,6 +104,9 @@ export const STUDIO_DEMO_SEED_VALUES: readonly string[] = SEED_FAMILIES.map((fam
 export const STUDIO_DEMO_SEED_BYTES = STUDIO_DEMO_SEED_VALUES.reduce((sum, value) => sum + new TextEncoder().encode(value).byteLength, 0);
 
 // ---------------------------------------------------------------- the scripts
+//
+// Each reads its counts before it writes, and takes only a plain number: digits, 15 at most, with no zero before them.
+// Redis's HINCRBY refuses any other ("01"), and what a script wrote before that would stay (#5931).
 
 /**
  * The door: the day's refusals and the address's, the day's sessions and
@@ -127,7 +130,7 @@ export const STUDIO_DEMO_DOOR_SCRIPT = `-- marktmorgen:studio-demo-door:v2
 local v = redis.call('HMGET', KEYS[1], 'sessions', 'commands', 'sent')
 local function n(x)
   if not x then return 0 end
-  if not string.match(x, '^%d+$') or string.len(x) > 15 then return -1 end
+  if not string.match(x, '^%d+$') or string.match(x, '^0%d') or string.len(x) > 15 then return -1 end
   return tonumber(x)
 end
 local s, c, u = n(v[1]), n(v[2]), n(v[3])
@@ -166,7 +169,7 @@ export const STUDIO_DEMO_REFUSE_SCRIPT = `-- marktmorgen:studio-demo-refuse:v1
 local w = redis.call('HMGET', KEYS[1], 'refused', ARGV[1])
 local function n(x)
   if not x then return 0 end
-  if not string.match(x, '^%d+$') or string.len(x) > 15 then return -1 end
+  if not string.match(x, '^%d+$') or string.match(x, '^0%d') or string.len(x) > 15 then return -1 end
   return tonumber(x)
 end
 local r, q = n(w[1]), n(w[2])
@@ -191,7 +194,7 @@ local v = redis.call('HMGET', KEYS[1], 'refused', 'expiresAt')
 if not v[2] then return 0 end
 local r = 0
 if v[1] then
-  if not string.match(v[1], '^%d+$') or string.len(v[1]) > 15 then return -1 end
+  if not string.match(v[1], '^%d+$') or string.match(v[1], '^0%d') or string.len(v[1]) > 15 then return -1 end
   r = tonumber(v[1])
 end
 if r >= tonumber(ARGV[1]) then return -4 end
@@ -222,7 +225,7 @@ export const STUDIO_DEMO_TAKE_SCRIPT = `-- marktmorgen:studio-demo-take:v1
 local v = redis.call('HMGET', KEYS[1], 'actions', 'bytes', 'expiresAt')
 if not v[1] and not v[2] and not v[3] then return {0} end
 for i = 1, 3 do
-  if not v[i] or not string.match(v[i], '^%d+$') or string.len(v[i]) > 15 then return {-1} end
+  if not v[i] or not string.match(v[i], '^%d+$') or string.match(v[i], '^0%d') or string.len(v[i]) > 15 then return {-1} end
 end
 local a, b, e = tonumber(v[1]), tonumber(v[2]), tonumber(v[3])
 if tonumber(ARGV[1]) >= e then return {-2} end
@@ -253,7 +256,8 @@ export type StudioDemoOpened = { ok: true; session: StudioDemoSession; cookie: s
 export type StudioDemoOptions = { on?: boolean; isAutomated?: () => Promise<boolean>; now?: () => number };
 
 const plain = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
-const digits = (x: unknown): number | null => (typeof x === "string" && /^\d{1,15}$/.test(x) ? Number(x) : null);
+/** A count as HINCRBY writes it, which is all it takes: with a zero before it ("01"), Redis would refuse to add to it. */
+const digits = (x: unknown): number | null => (typeof x === "string" && /^(0|[1-9]\d{0,14})$/.test(x) ? Number(x) : null);
 const integers = (reply: unknown, length: number): number[] | null =>
   Array.isArray(reply) && reply.length === length && reply.every((x) => typeof x === "number" && Number.isSafeInteger(x)) ? (reply as number[]) : null;
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);

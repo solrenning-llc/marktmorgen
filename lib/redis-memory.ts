@@ -1417,9 +1417,9 @@ export class MemoryRedis {
           const [list, marks, agreedCount, leftCount, fence, companyMark] = args.slice(1, 7);
           const [field, was, value, print, markWas, liftAsked, agreed, leftBy, lifetime, member, day] = args.slice(withIndex ? 8 : 7);
           const sha1 = (text: unknown) => (typeof text === "string" ? createHash("sha1").update(text).digest("hex") : "");
-          const left = this.run(["PTTL", fence]) as number;
+          const ends = this.run(["PEXPIRETIME", fence]) as number;
           this.scriptCalls += 1;
-          if (left === -2) return 2;
+          if (ends === -2) return 2;
           this.scriptCalls += 1;
           if (sha1(this.run(["HGET", list, field])) !== was) return 0;
           let held: unknown = null;
@@ -1431,13 +1431,10 @@ export class MemoryRedis {
           }
           const lift = liftAsked === "1" && typeof held === "string";
           if (lift) {
-            if (left < 0 || !/^-?\d+(\.\d+)?$/.test(held as string)) return 2;
-            this.scriptCalls += 1;
-            if ((Number(held) + 1) * 1000 > this.clock() - (Number(lifetime) - left)) return 2;
+            if (ends < 0 || !/^-?\d+(\.\d+)?$/.test(held as string)) return 2;
+            if ((Number(held) + 1) * 1000 > ends - Number(lifetime)) return 2;
           }
-          const wrote = this.writeRowJoined(list, field, value, withIndex ? [args[7], member, day] : null);
-          this.scriptCalls += wrote.calls;
-          if (!wrote.ok) return 3;
+          if (!this.writeRowJoined(list, field, value, withIndex ? [args[7], member, day] : null)) return 3;
           if (lift) { this.run(["HDEL", marks, print]); this.run(["DEL", companyMark]); this.scriptCalls += 2; }
           // Counted before it runs, as Upstash bills a call that fails (review of #5900, A2).
           if (agreed === "1") { this.scriptCalls += 1; this.run(["INCR", agreedCount]); }
@@ -1511,16 +1508,16 @@ export class MemoryRedis {
           const [list, marks, agreedCount, leftCount, companyMark] = args.slice(1, 6);
           const [field, was, value, print, markWas, lift, agreed, left, member, day] = args.slice(withIndex ? 7 : 6);
           const sha1 = (text: unknown) => (typeof text === "string" ? createHash("sha1").update(text).digest("hex") : "");
-          if (sha1(this.run(["HGET", list, field])) !== was) return 0;
-          if (print !== "" && sha1(this.run(["HGET", marks, print])) !== markWas) return 0;
-          if (!this.writeRowJoined(list, field, value, withIndex ? [args[6], member, day] : null).ok) return 3;
+          if (sha1(this.inScript(["HGET", list, field])) !== was) return 0;
+          if (print !== "" && sha1(this.inScript(["HGET", marks, print])) !== markWas) return 0;
+          if (!this.writeRowJoined(list, field, value, withIndex ? [args[6], member, day] : null)) return 3;
           if (lift === "1" && print !== "") {
-            this.run(["HDEL", marks, print]);
-            this.run(["DEL", companyMark]);
+            this.inScript(["HDEL", marks, print]);
+            this.inScript(["DEL", companyMark]);
           }
-          if (agreed === "1") this.run(["INCR", agreedCount]);
-          if (left === "1") this.run(["INCR", leftCount]);
-          else if (left === "-1") this.run(["DECR", leftCount]);
+          if (agreed === "1") this.inScript(["INCR", agreedCount]);
+          if (left === "1") this.inScript(["INCR", leftCount]);
+          else if (left === "-1") this.inScript(["DECR", leftCount]);
           return 1;
         }
         // lib/community.ts LIKE_PRESS: the like, its trace entry and the author's point in one step, only while the
@@ -5094,29 +5091,30 @@ export class MemoryRedis {
     return String(this.run(["TYPE", key]));
   }
 
+  /** One call a script makes, counted before it runs, as Upstash bills one that fails. */
+  private inScript(command: string[]): unknown {
+    this.scriptCalls += 1;
+    return this.run(command);
+  }
+
   /**
-   * lib/contacts.ts writeRowJoined: the store added to those the address joined (`joined`: its set, the store, its
-   * day), then the row, each a pcall. A refusal takes out what was added before it; `calls` is what ran, refused or not.
+   * lib/contacts.ts writeRowJoined: whether the set lets a store go, the store added to those the address joined
+   * (`joined`: its set, the store, its day), then the row, each a pcall. False when one was refused, with what was added
+   * before it taken out.
    */
-  private writeRowJoined(list: string, field: string, value: string, joined: [string, string, string] | null): { ok: boolean; calls: number } {
-    let calls = 0;
+  private writeRowJoined(list: string, field: string, value: string, joined: [string, string, string] | null): boolean {
     let put: unknown = 0;
     try {
       if (joined) {
-        calls += 1;
-        put = this.run(["SADD", joined[0], joined[1]]);
-        calls += 1;
-        this.run(["EXPIREAT", joined[0], joined[2]]);
+        this.inScript(["SREM", joined[0], ""]);
+        put = this.inScript(["SADD", joined[0], joined[1]]);
+        this.inScript(["EXPIREAT", joined[0], joined[2]]);
       }
-      calls += 1;
-      this.run(["HSET", list, field, value]);
-      return { ok: true, calls };
+      this.inScript(["HSET", list, field, value]);
+      return true;
     } catch {
-      if (joined && put === 1) {
-        calls += 1;
-        this.run(["SREM", joined[0], joined[1]]);
-      }
-      return { ok: false, calls };
+      if (joined && put === 1) this.inScript(["SREM", joined[0], joined[1]]);
+      return false;
     }
   }
 

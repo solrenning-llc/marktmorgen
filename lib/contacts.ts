@@ -461,17 +461,17 @@ const CONTACT_WRITE_TRIES = 3;
 /**
  * The most redis.call one run of CONTACT_WRITE_IF makes: the row's read, the mark's read, the row, the lifted mark,
  * the companies' lifted mark (since #4026), the agreed count, the left count (INCR or DECR, one of them) and the
- * stores joined (SADD, EXPIREAT). Upstash bills a script as one command plus every call inside it
+ * stores joined (the SREM that asks, SADD, EXPIREAT). Upstash bills a script as one command plus every call inside it
  * (lib/capped-count.ts), so a script is 1 + this. Held against the script's text in tests/contacts-write-cost.test.ts.
  */
-export const CONTACT_WRITE_CALLS = 9;
+export const CONTACT_WRITE_CALLS = 10;
 
 /**
- * The most redis.call one run of CONTACT_FENCED_WRITE_IF makes: CONTACT_WRITE_CALLS, and the fence's PTTL and, to
- * place a print to lift in time, Redis's TIME (#4268). A waitlist confirmation's sign-up runs it, so a sign-up's
+ * The most redis.call one run of CONTACT_FENCED_WRITE_IF makes: CONTACT_WRITE_CALLS, and the read of when
+ * the fence ends, which also places a print to lift in time (#4268). A waitlist confirmation's sign-up runs it, so a sign-up's
  * round is priced at this, the dearer of the two. Held against the script's text in tests/contacts-write-cost.test.ts.
  */
-export const CONTACT_FENCED_WRITE_CALLS = CONTACT_WRITE_CALLS + 2;
+export const CONTACT_FENCED_WRITE_CALLS = CONTACT_WRITE_CALLS + 1;
 
 /**
  * The most database commands each path of this file's checked writes makes, a script counted as 1 plus its calls
@@ -529,13 +529,15 @@ function afterDeletion(mark: string | null, at: string | undefined): boolean {
  * (KEYS[`index`], ARGV[`member`] the store's id and the next one the day it ends), when they are given. Before the row
  * (#5911): Redis undoes nothing when it refuses a later call, and a row no index names is one that "delete me from
  * every store" would not find. Each call is a pcall, so a refusal is known: what was added before it is taken out again
- * (a store already there stays), and the script answers 3, nothing written. Its longest way is the written one: a
- * refusal ends the script there, with one call more, the SREM.
+ * (a store already there stays), and the script answers 3, nothing written. Whether Redis lets it take one out is asked
+ * before anything is added, with an SREM of what is never there (the store's id is not empty): refused, the script ends
+ * with nothing written. Its longest way is the written one: a refusal ends the script there, with one call more at most.
  */
 const writeRowJoined = (index: number, member: number): string[] => [
   "local put, kept = 0, 1",
   `if #ARGV >= ${member + 1} then`,
-  `  put = redis.pcall("SADD", KEYS[${index}], ARGV[${member}])`,
+  `  put = redis.pcall("SREM", KEYS[${index}], "")`,
+  `  if type(put) ~= "table" then put = redis.pcall("SADD", KEYS[${index}], ARGV[${member}]) end`,
   '  if type(put) == "table" then return 3 end',
   `  kept = redis.pcall("EXPIREAT", KEYS[${index}], ARGV[${member + 1}])`,
   "end",
@@ -590,8 +592,8 @@ export const CONTACT_WRITE_IF = [
  * KEYS[6] the address's companies' deletion mark, deleted with the lifted print (CONTACT_WRITE_IF's KEYS[5], #4026);
  * with KEYS[7] (the person's set of stores joined) ARGV[10] the store's id and ARGV[11] the day it ends. Answers:
  *   - 2 refused by the fence, nothing written, never to be retried: the fence is gone (an erasure that finished
- *     deleted it), or a mark to lift was written in or after the second the fence was issued (PTTL against its
- *     lifetime, on Redis's clock, as the mark's second is: lib/suppression.ts ERASED_PRINT); a fence with no expiry,
+ *     deleted it), or a mark to lift was written in or after the second the fence was issued (when it ends, less
+ *     its lifetime, on Redis's clock, as the mark's second is: lib/suppression.ts ERASED_PRINT); a fence with no expiry,
  *     or a mark that is not a second, cannot be placed in time and is refused. erasePerson writes the mark first and
  *     deletes the noted links last, so only a link issued after the erasure, a fresh yes, lifts the mark;
  *   - 0 changed, nothing written: the row or the mark is not what was read (read again, as CONTACT_WRITE_IF's 0);
@@ -601,8 +603,8 @@ export const CONTACT_WRITE_IF = [
  */
 export const CONTACT_FENCED_WRITE_IF = [
   "-- marktmorgen:contact-fenced-write-if:v5",
-  'local left = redis.call("PTTL", KEYS[5])',
-  "if left == -2 then return 2 end",
+  'local ends = redis.call("PEXPIRETIME", KEYS[5])',
+  "if ends == -2 then return 2 end",
   'local cur = redis.call("HGET", KEYS[1], ARGV[1])',
   'local seen = ""',
   "if cur then seen = redis.sha1hex(cur) end",
@@ -617,10 +619,8 @@ export const CONTACT_FENCED_WRITE_IF = [
   'local lift = ARGV[6] == "1" and held',
   "if lift then",
   "  local at = tonumber(held)",
-  "  if left < 0 or not at then return 2 end",
-  '  local t = redis.call("TIME")',
-  "  local issued = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) - (tonumber(ARGV[9]) - left)",
-  "  if (at + 1) * 1000 > issued then return 2 end",
+  "  if ends < 0 or not at then return 2 end",
+  "  if (at + 1) * 1000 > ends - tonumber(ARGV[9]) then return 2 end",
   "end",
   ...writeRowJoined(7, 10),
   "if lift then",

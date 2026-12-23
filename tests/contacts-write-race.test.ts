@@ -19,7 +19,7 @@ import { sendTo } from "@/lib/mail";
 import { suppressCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { claimHandle, ensureListId, setMailSettings, setSubscription, storeForEmail } from "@/lib/store";
-import { joinedKeys } from "@/lib/joined-stores";
+import { joinedCommands, joinedKeys } from "@/lib/joined-stores";
 import { forgetLibraryPerson } from "@/lib/buyer-library";
 import { dataUsed } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
@@ -333,17 +333,17 @@ async function main() {
     is(`${what} refused twice takes nothing of the store's room`, [typeof room, await taken()], ["number", room]);
     // The row refused after the store was added to those joined, as a Redis user who may not write the list would find.
     const run = redis.run.bind(redis);
-    for (const listedBefore of [false, true]) {
-      const late = `late.${n}.${listedBefore}@example.com`, set = joinedKeys(late)[0];
+    for (const [listedBefore, letsGo] of [[false, true], [true, true], [false, false]]) {
+      const late = `late.${n}.${listedBefore}.${letsGo}@example.com`, set = String(joinedCommands(sid, late)[0][1]);
       if (listedBefore) redis.run(["SADD", set, sid]);
       redis.run = ((command: (string | number)[]) => {
-        if (command[0] === "HSET" && command[1] === leadsKey(list)) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
+        if ((command[0] === "HSET" && command[1] === leadsKey(list)) || (command[0] === "SREM" && !letsGo)) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
         return run(command);
       }) as typeof redis.run;
       const answer = await again(late);
       redis.run = run;
-      is(`${what} whose row is refused leaves the stores joined as they were (${listedBefore ? "there" : "not there"} before), and no room taken`,
-        [answer, row(list, late), redis.run(["SISMEMBER", set, sid]), await taken()], ["unknown", null, listedBefore ? 1 : 0, room]);
+      is(`${what} whose row is refused leaves the stores joined as they were (${listedBefore ? "there" : "not there"} before${letsGo ? "" : ", and none may be taken out"}), and no room taken`,
+        [answer, row(list, late), joinedKeys(late).filter((k) => redis.run(["SISMEMBER", k, sid]) === 1), await taken()], ["unknown", null, listedBefore ? [set] : [], room]);
     }
   }
   {

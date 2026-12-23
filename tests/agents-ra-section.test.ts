@@ -315,10 +315,10 @@ is("RA (e), a browser test that the diff touches: the reviewer reads it and says
    ra.includes("quem pede a fila lê, no head exato, o job que o roda, terminado com `success`, e não `skipped`, e escreve num comentário no PR o arquivo e o job; quem enfileira confere."),
    ra.includes("Se nenhum job o roda, ou se o job não rodou nesse head, inclusive quando ficou para o grupo da fila, o teste não está provado, e o PR não está pronto."),
    ra.includes("Isto não vale para `tests/e2e/store-copy-parts.mjs` (item 4 dali) nem para a prova de RED, que continua pedida em (e) por um teste que rode ou por uma sonda."),
-   fullTests.includes("Um arquivo .mjs de tests/e2e/ que o diff toca e que precisa do app construído ou de um navegador não roda em run_test, que não tem nenhum dos dois, e não é motivo de CONFERIR: o CI o roda, e quem pede a fila confere. Leia-o inteiro, confira pelo código o que ele verifica e se ele consegue falhar, e diga no item 4 que não o rodou."),
+   fullTests.includes("Um arquivo .mjs de tests/e2e/ que o diff toca e que precisa do app construído ou de um navegador não roda em run_test, que não tem nenhum dos dois, e não é motivo de CONFERIR: o que o prova é um trabalho do CI que o rode no head, e quem pede a fila confere que ele existe e passou; sem esse trabalho, o teste fica sem prova e o PR não está pronto. Leia-o inteiro, confira pelo código o que ele verifica e se ele consegue falhar, e diga no item 4 que não o rodou."),
    fullTests.split("um teste dos arquivos que o diff toca, fora o de tests/e2e/ dito acima, que você não conseguiu rodar em head/").length === 2,
    fullTests.includes("Um teste dos arquivos que o diff toca, fora o de tests/e2e/ dito acima, que você não conseguiu rodar em head/ (por precisar de rede"),
-   conferenceTests.includes("Um arquivo .mjs de tests/e2e/ que a correção tocou e que precisa do app construído ou de um navegador não roda em run_test, que não tem nenhum dos dois, e isso, sozinho, não deixa a Parte B sem terminar: o CI o roda, e quem pede a fila confere. Leia-o inteiro, confira pelo código o que ele verifica e se ele consegue falhar, e diga no item 4 que não o rodou."),
+   conferenceTests.includes("Um arquivo .mjs de tests/e2e/ que a correção tocou e que precisa do app construído ou de um navegador não roda em run_test, que não tem nenhum dos dois, e isso, sozinho, não deixa a Parte B sem terminar: o que o prova é um trabalho do CI que o rode no head, e quem pede a fila confere que ele existe e passou; sem esse trabalho, o teste fica sem prova e o PR não está pronto. Leia-o inteiro, confira pelo código o que ele verifica e se ele consegue falhar, e diga no item 4 que não o rodou."),
    /\n\*\*Estado \(regra VR\), no teste de navegador provado pelo CI:\*\* a frase dele nos dois pedidos de \(e\) não foi medida\./.test(ra)],
   [true, true, true, true, true, true, true, true, true, true, true]);
 is("RA (f): workflows, the CI-deciding PRs, large PRs and the focal review stay, and cost PRs no longer do",
@@ -346,8 +346,8 @@ const PINS: ReadonlyArray<readonly [string, string, string]> = [
   [FULL, full, "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b"],
   [CONFERENCE, conference, "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0"],
   [NOTICES, notices, "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"],
-  [FULL_TESTS, fullTests, "98c13725e116f1f917f921da12bf8e8d9ffc3d2b9bd53edeaf9ea1e39d122cd4"],
-  [CONFERENCE_TESTS, conferenceTests, "04086ffdc4f0c8c8fb6d1c3494cb779d01040b97140af90a0930403431ad8f23"],
+  [FULL_TESTS, fullTests, "2052c3bb14f8fa0cd9bc39a7864d93d04022e5299091135d67a56d7c4027d31b"],
+  [CONFERENCE_TESTS, conferenceTests, "816b310c12b77f0ae7b9c39f9692e03ffb77706d6372e8575fcfebe5b1f51058"],
 ];
 for (const [path, text, pin] of PINS) is(`${path} is the text reviewed with this test`, sha256(text), pin);
 const SAME_VERDICT = "(só a palavra, a mesma do item 1)";

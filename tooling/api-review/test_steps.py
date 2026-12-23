@@ -145,7 +145,7 @@ check("a round in which neither ran a test is for a person at once, whatever it 
       [step(pr(), none()), step(pr(), none(verdict=CH)), step(pr(), [refused(T), run(T, tests=False, verdict=CH), run(G, ran=False)]),
        *[step(pr(B), none(verdict=CH) + rs, [answer(A, B)]) for rs in ([], [run(T, B, A), run(G, B, A)])],
        step(pr(B), one + none(B, A, verdict=CH), [answer(A, B)]), step(pr(C), two + none2, [answer(A, B), answer(B, C)])],
-      [("person", f"no {k} at {h} ran a test (RA (f))") for k, h in [("complete review", A)] * 5 + [("first conference", B), ("second conference", C)]])
+      [("person", f"no {k} at {h} ran a test, and whether one had to is read (RA (e) and (f))") for k, h in [("complete review", A)] * 5 + [("first conference", B), ("second conference", C)]])
 check("one without tests that none with them was refused before is for a person: of another reviewer, of another round, not refused, or refused without them too",
       [step(pr(), rs) for rs in ([run(T, tests=False), run(G)], [lost(T), run(T, tests=False), run(G)], [refused(G), run(T, tests=False), run(G, tests=False)],
        [refused(T, tests=False), run(T, tests=False), run(G)])]

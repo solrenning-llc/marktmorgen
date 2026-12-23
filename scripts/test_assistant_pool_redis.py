@@ -20,6 +20,9 @@ def script(path, name):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # CI runs this file; the scripts that write a pitch to a business are run with it.
+    from test_outreach_pitch_redis import main as outreach_pitch_main
+    outreach_pitch_main()
     root = Path(__file__).resolve().parents[1]
     lua = script(root / "lib/store-assistant.ts", "ASSISTANT_POOL")
     key = "marktmorgen:integration:assist:" + uuid.uuid4().hex

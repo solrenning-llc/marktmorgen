@@ -63,6 +63,7 @@ import { textCountOf } from "@/lib/redis-count";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { SafeFetchError, checkUrl, safeFetch } from "@/lib/safe-fetch";
 import { SITE_URL } from "@/lib/site-url";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeIdCommand, storeRef, type Store } from "@/lib/store";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 
@@ -496,36 +497,78 @@ export async function startPitch(
     stoppedAt: 0,
   };
   const pushedOut = pitches.length - replaced.length >= MAX_PITCHES && spare.some((p) => !replaced.includes(p)) ? spare.find((p) => !replaced.includes(p))! : null;
-  const commands: (string | number)[][] = [
-    ["HSET", key(store.statsId, "pitches"), pitch.id, JSON.stringify(pitch)],
-    ["INCR", key(store.statsId, `day:${dayOf(now)}`)],
-    ["EXPIRE", key(store.statsId, `day:${dayOf(now)}`), 3 * 86_400],
-    ["SET", linkKey(stop), JSON.stringify({ s: store.statsId, id: pitch.id, d: domain, n: (store.mail?.fromName || store.name).slice(0, 80) })],
-    ...replaced.flatMap((p) => [["HDEL", key(store.statsId!, "pitches"), p.id], ...(p.stop ? [["DEL", linkKey(p.stop)]] : [])]),
-    ...(pushedOut ? [["HDEL", key(store.statsId, "pitches"), pushedOut.id]] : []),
-  ];
+  const closedLinks = replaced.flatMap((p) => (p.stop ? [linkKey(p.stop)] : []));
+  const letGo = [...replaced, ...(pushedOut ? [pushedOut] : [])].map((p) => p.id);
+  // Written in one step with the check that the store is still there (#5238, Codex X5): the writing job takes seconds,
+  // and an erasure that ran meanwhile must not find the draft, its address and its stop link put back.
+  const fence = await storeLiveFence(store);
+  if (fence.statsId === null) throw new UnknownReplyError("a new pitch's store");
   // Said written only on the exact receipt (Claude 1 on #2870): a draft shown with a stop link that may not open, or
   // with no wait held before the same business, is never answered done. The room taken stays taken (fails safe).
-  const receipt = wroteSet(await redisPipeline(commands), commands, "a new pitch");
+  const [receipt] = wrote(
+    await redisPipeline([
+      [
+        "EVAL", PITCH_START_IF_LIVE, 5 + closedLinks.length, fence.live, fence.erasing, key(store.statsId, "pitches"), key(store.statsId, `day:${dayOf(now)}`), linkKey(stop), ...closedLinks,
+        fence.field, fence.statsId, fence.ref, pitch.id, JSON.stringify(pitch),
+        JSON.stringify({ s: store.statsId, id: pitch.id, d: domain, n: (store.mail?.fromName || store.name).slice(0, 80) }), 3 * 86_400, ...letGo,
+      ],
+    ]),
+    1,
+    "a new pitch",
+  );
+  // The store is gone, or its erasure has begun: nothing was written, and its room goes with it.
+  if (receipt === 0) return { ok: false, reason: "unavailable" };
   // The pitches let go give their room back; their stop links stay counted (OUTREACH_TRACE_BYTES). Only those this
-  // write removed, on their own HDEL's 1: a 0 is a drop that got there first and gave the room back already.
-  const gone = commands.filter((command, i) => command[0] === "HDEL" && receipt[i] === 1).length;
+  // write removed: one it did not find is a drop that got there first and gave the room back already.
+  const gone = receipt - 1;
   if (gone > 0) await giveData(store, [{ slot: PITCHES_SLOT, bytes: gone * PITCH_BYTES }]);
   return { ok: true, pitch, left: written.left, replaced: replaced.map((p) => p.id) };
 }
 
-/** The creator's own changes to a pitch they have not sent yet. The footer is not theirs to change. */
+// KEYS the store's live key and erasing hash (lib/live-fence.ts), its pitches, the day's count, the new stop link and
+// the stop links it closes; ARGV the store's field, its statsId ("" for a store with an id), its ref, the pitch's id, the
+// pitch, its link's record, the seconds the count is kept and the ids let go. 0: the store is gone or erasing, nothing
+// written; -1: its record could not be read; else 1 and one more for each pitch it removed.
+export const PITCH_START_IF_LIVE = `-- marktmorgen:outreach-pitch-start:v1
+if redis.call("HGET", KEYS[2], ARGV[1]) then return 0 end
+if ARGV[2] == "" then
+  if redis.call("GET", KEYS[1]) ~= ARGV[3] then return 0 end
+else
+  local raw = redis.call("GET", KEYS[1])
+  if not raw then return 0 end
+  local ok, record = pcall(cjson.decode, raw)
+  if not ok or type(record) ~= "table" then return -1 end
+  if record["statsId"] ~= ARGV[2] then return 0 end
+end
+redis.call("HSET", KEYS[3], ARGV[4], ARGV[5])
+redis.call("INCR", KEYS[4])
+redis.call("EXPIRE", KEYS[4], ARGV[7])
+redis.call("SET", KEYS[5], ARGV[6])
+for i = 6, #KEYS do redis.call("DEL", KEYS[i]) end
+local removed = 0
+for i = 8, #ARGV do removed = removed + redis.call("HDEL", KEYS[3], ARGV[i]) end
+return 1 + removed`;
+
+/**
+ * The creator's own changes to a pitch they have not sent yet. The footer is not theirs to change. Written only over
+ * the exact record read (#5239, Codex X5): a pitch erased meanwhile is not put back, and one that was sent or stopped
+ * meanwhile is not a draft again. One changed meanwhile is read again, PITCH_STOP_TRIES times, and then not said done.
+ */
 export async function editPitch(store: Store, id: string, subject: string, body: string): Promise<Pitch | null> {
   if (!store.statsId || !isRedisConfigured()) return null;
-  const pitch = parsePitch(await keptPitch(store.statsId, id));
-  if (!pitch || pitch.status !== "draft") return null;
-  const next: Pitch = {
-    ...pitch,
-    subject: subject.replace(/\s+/g, " ").trim().slice(0, MAX_PITCH_SUBJECT) || pitch.subject,
-    body: body.replace(/\r\n?/g, "\n").trim().slice(0, MAX_PITCH_BODY) || pitch.body,
-  };
-  wrote(await redisPipeline([["HSET", key(store.statsId, "pitches"), id, JSON.stringify(next)]]), 1, "a pitch's edit");
-  return next;
+  for (let tries = 0; tries < PITCH_STOP_TRIES; tries += 1) {
+    const raw = await keptPitch(store.statsId, id);
+    const pitch = parsePitch(raw);
+    if (raw === null || !pitch || pitch.status !== "draft") return null;
+    const next: Pitch = {
+      ...pitch,
+      subject: subject.replace(/\s+/g, " ").trim().slice(0, MAX_PITCH_SUBJECT) || pitch.subject,
+      body: body.replace(/\r\n?/g, "\n").trim().slice(0, MAX_PITCH_BODY) || pitch.body,
+    };
+    const [swapped] = wrote(await redisPipeline([["EVAL", PITCH_IF_READ, 1, key(store.statsId, "pitches"), id, raw, JSON.stringify(next)]]), 1, "a pitch's edit");
+    if (swapped === 1) return next;
+  }
+  throw new UnknownReplyError("a pitch's edit");
 }
 
 /**
@@ -561,33 +604,26 @@ function wroteSet(replies: unknown, commands: (string | number)[][], what: strin
  */
 export async function setPitchStatus(store: Store, id: string, status: PitchStatus, now = Math.floor(Date.now() / 1000)): Promise<Pitch | null> {
   if (!store.statsId || !isRedisConfigured()) return null;
-  let raw = await keptPitch(store.statsId, id);
-  const pitch = parsePitch(raw);
-  if (!pitch) return null;
-  // Once they asked to stop, it stays stopped.
-  if (pitch.status === "stopped") return pitch;
   // Said done only on the exact receipt (Claude 6 on #2870): "stopped" is a business's opt-out and "sent" starts the
   // wait before the same business is written to again, so neither is answered done on a write not known to land.
-  if (status === "stopped") {
-    const next: Pitch = { ...pitch, status, sentAt: pitch.sentAt || now };
-    const commands: (string | number)[][] = [
-      ["HSET", key(store.statsId, "pitches"), id, JSON.stringify(next)],
-      ["SADD", key(store.statsId, "stop"), pitch.domain],
-    ];
-    wrote(await redisPipeline(commands), commands.length, "a pitch's status");
-    return next;
-  }
-  // Any other mark is written only over the exact record read (Codex L and U on #4123), as stopFromLink writes its
+  // Every mark is written only over the exact record read (Codex L and U on #4123), as stopFromLink writes its
   // stop: a business's stop that landed after the read is read again and kept, its stoppedAt beside the creator's
-  // answer. After PITCH_STOP_TRIES changes in a row the mark is not said done.
-  for (let tries = 0; tries < PITCH_STOP_TRIES && typeof raw === "string"; tries += 1) {
+  // answer. A pitch erased meanwhile is not put back (#5239). After PITCH_STOP_TRIES changes in a row the mark is not
+  // said done.
+  for (let tries = 0; tries < PITCH_STOP_TRIES; tries += 1) {
+    const raw = await keptPitch(store.statsId, id);
     const current = parsePitch(raw);
-    if (!current) return null;
-    if (current.status === "stopped" && (!(status === "replied" || status === "deal") || !current.stoppedAt)) return current;
+    if (raw === null || !current) return null;
+    // Once they asked to stop, it stays stopped.
+    if (current.status === "stopped" && (tries === 0 || !(status === "replied" || status === "deal") || !current.stoppedAt)) return current;
     const next: Pitch = { ...current, status, sentAt: status === "draft" ? 0 : current.sentAt || now };
-    const [swapped] = wrote(await redisPipeline([["EVAL", PITCH_IF_READ, 1, key(store.statsId, "pitches"), id, raw, JSON.stringify(next)]]), 1, "a pitch's status");
+    // The business is closed in the same step as its pitch says so, never one without the other.
+    const write: (string | number)[] =
+      status === "stopped"
+        ? ["EVAL", PITCH_STOP_IF_READ, 2, key(store.statsId, "pitches"), key(store.statsId, "stop"), id, raw, JSON.stringify(next), current.domain]
+        : ["EVAL", PITCH_IF_READ, 1, key(store.statsId, "pitches"), id, raw, JSON.stringify(next)];
+    const [swapped] = wrote(await redisPipeline([write]), 1, "a pitch's status");
     if (swapped === 1) return next;
-    raw = await keptPitch(store.statsId, id);
   }
   throw new UnknownReplyError("a pitch's status");
 }
@@ -679,13 +715,20 @@ export async function stopFromLink(token: string, everyone: boolean, now = Math.
   return true;
 }
 
-/** How many times a stop link reads its pitch again when it changed in between; a company cost (the outreach-stop guard). */
+/** How many times a pitch is read again when it changed in between: a stop link's (a company cost, the outreach-stop guard), an edit's or a mark's (the studio request's own). */
 export const PITCH_STOP_TRIES = 3;
 
 /** Writes a pitch only while it still holds the exact record read (stopFromLink). Billed 1 + 2; lib/redis-memory.ts runs it. */
 const PITCH_IF_READ = `-- marktmorgen:outreach-pitch-if-read:v1
 if redis.call("HGET", KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
 redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])
+return 1`;
+
+/** PITCH_IF_READ, and the business's domain closed in the same step (setPitchStatus "stopped"). Billed 1 + 3. */
+export const PITCH_STOP_IF_READ = `-- marktmorgen:outreach-pitch-stop:v1
+if redis.call("HGET", KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])
+redis.call("SADD", KEYS[2], ARGV[4])
 return 1`;
 
 /**

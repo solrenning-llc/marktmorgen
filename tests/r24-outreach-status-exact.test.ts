@@ -44,7 +44,7 @@ function answer(match: (commands: Command[]) => boolean, reply: unknown[]) {
   }) as typeof redis.pipeline;
 }
 const restore = () => { redis.pipeline = real; };
-const writes = (commands: Command[]) => commands.some((c) => c[0] === "HSET" || c[0] === "HDEL" || (c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:outreach-pitch-if-read:v1")));
+const writes = (commands: Command[]) => commands.some((c) => c[0] === "HSET" || c[0] === "HDEL" || (c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:outreach-pitch-")));
 const kept = (statsId: string) => JSON.parse(String(redis.run(["HGET", pitchesKey(statsId), ID]))) as { status: string; subject: string };
 
 for (const status of ["stopped", "sent"] as const) {
@@ -100,6 +100,8 @@ test("controls: a healthy stop is kept and stops the domain; edits and drops lan
   assert.equal((await setPitchStatus(store, ID, "stopped"))?.status, "stopped");
   assert.equal(kept(store.statsId!).status, "stopped");
   assert.equal(redis.run(["SISMEMBER", stopKey(store.statsId!), "copperoak.com"]), 1);
+  assert.equal((await setPitchStatus(store, ID, "replied"))?.status, "stopped", "a business that asked to stop is not opened again");
+  assert.equal(kept(store.statsId!).status, "stopped");
   const again = await fresh();
   assert.equal(await dropPitch(again, ID), true);
   assert.equal(redis.run(["HEXISTS", pitchesKey(again.statsId!), ID]), 0);

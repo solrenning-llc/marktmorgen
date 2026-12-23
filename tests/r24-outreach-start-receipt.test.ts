@@ -1,7 +1,7 @@
 /**
  * Claude 1's focal on #2870 (rule 30, same file, same shape): a new draft is said written only on its exact receipt.
- * Before, startPitch ignored the reply of its one write (HSET pitch, INCR/EXPIRE day, SET stop link, HDEL/DEL of a
- * replaced draft) and answered ok:true, so the studio showed a draft whose footer's stop link may not open (the
+ * Before, startPitch ignored the reply of its one write (the pitch, the day's count, the stop link and the replaced
+ * draft, one script since #5238) and answered ok:true, so the studio showed a draft whose footer's stop link may not open (the
  * business's opt-out could not be pressed), with no wait held before the next pitch to that business. saveSender
  * (LOW) answered the sender saved on an unknown SET reply. Synthetic data only; the model is a stand-in fetch.
  */
@@ -54,10 +54,10 @@ function answer(match: (commands: Command[]) => boolean, reply: unknown[]) {
   }) as typeof redis.pipeline;
 }
 const restore = () => { redis.pipeline = real; };
-const isDraftWrite = (commands: Command[]) => commands[0]?.[0] === "HSET" && commands.some((c) => c[0] === "INCR");
+const isDraftWrite = (commands: Command[]) => commands[0]?.[0] === "EVAL" && String(commands[0][1]).startsWith("-- marktmorgen:outreach-pitch-start:v1\n");
 const isSenderWrite = (commands: Command[]) => commands.length === 1 && commands[0][0] === "EVAL" && String(commands[0][1]).startsWith("-- marktmorgen:outreach-sender-save:v1\n");
 
-for (const [label, reply] of [["no receipt", []], ["a receipt in another shape", ["QUEUED", "QUEUED", "QUEUED", "QUEUED"]], ["a stop link not set", [1, 1, 1, null]]] as const) {
+for (const [label, reply] of [["no receipt", []], ["a receipt in another shape", ["QUEUED"]], ["a receipt more than asked", [1, 1]], ["a store record that does not read", [-1]]] as const) {
   test(`startPitch: ${label} is never a draft said written`, async () => {
     const store = await fresh();
     answer(isDraftWrite, [...reply]);

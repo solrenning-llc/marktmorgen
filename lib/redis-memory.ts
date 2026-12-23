@@ -1073,6 +1073,41 @@ export class MemoryRedis {
           this.run(["HSET", pitches, id, after]);
           return 1;
         }
+        // lib/outreach.ts PITCH_START_IF_LIVE: a new pitch, the day's count and its stop link, while the store is live.
+        if (key.startsWith("-- marktmorgen:outreach-pitch-start:v1\n") && Number(args[0]) >= 5 && args.length >= 1 + Number(args[0]) + 7) {
+          const keys = args.slice(1, 1 + Number(args[0]));
+          const [field, statsId, ref, id, pitch, link, seconds, ...letGo] = args.slice(1 + keys.length);
+          const [live, erasing, pitches, day, stop, ...closed] = keys;
+          if (this.run(["HGET", erasing, field]) !== null) return 0;
+          const raw = this.run(["GET", live]);
+          if (statsId === "") {
+            if (raw !== ref) return 0;
+          } else {
+            if (typeof raw !== "string") return 0;
+            let record: unknown;
+            try {
+              record = JSON.parse(raw);
+            } catch {
+              return -1;
+            }
+            if (record === null || typeof record !== "object") return -1;
+            if ((record as { statsId?: unknown }).statsId !== statsId) return 0;
+          }
+          this.run(["HSET", pitches, id, pitch]);
+          this.run(["INCR", day]);
+          this.run(["EXPIRE", day, seconds]);
+          this.run(["SET", stop, link]);
+          for (const one of closed) this.run(["DEL", one]);
+          return letGo.reduce((sum, one) => sum + Number(this.run(["HDEL", pitches, one])), 1);
+        }
+        // lib/outreach.ts PITCH_STOP_IF_READ: a pitch stopped over the exact record read, and its business closed.
+        if (key.startsWith("-- marktmorgen:outreach-pitch-stop:v1\n") && args[0] === "2" && args.length === 7) {
+          const [, pitches, stops, id, before, after, domain] = args;
+          if (this.run(["HGET", pitches, id]) !== before) return 0;
+          this.run(["HSET", pitches, id, after]);
+          this.run(["SADD", stops, domain]);
+          return 1;
+        }
         // lib/outreach.ts SAVE_SENDER_IF_LIVE: the two guards and SET are one operation, billed inside the EVAL.
         if (key.startsWith("-- marktmorgen:outreach-sender-save:v1\n") && args[0] === "3" && args.length === 6) {
           const [, identity, erasing, sender, field, record] = args;

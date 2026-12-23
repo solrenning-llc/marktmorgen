@@ -30,7 +30,7 @@
  * a mark also writes the session down. A hold whose mark or record is not read
  * for sure counts as spent. Unknown never frees a session.
  */
-import { ADMITTED_FIELD, OrdersPausedError, admitOrders } from "@/lib/order-admission";
+import { ADMITTED_FIELD, OrdersPausedError, admitOrders, holdCheckout } from "@/lib/order-admission";
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { type DataOwner, orderWrite } from "@/lib/order-data";
@@ -340,6 +340,8 @@ export async function packageCheckout(
   applyShare(body, store, { recurring: false, least: leastPaid(linesTotal(body).cents, mayComeOff) });
   const made = await openKeepingTheSale(body, () => onAccount("POST", account, "/checkout/sessions", body));
   if (typeof made.url !== "string" || typeof made.id !== "string") throw new Error("Stripe returned no checkout");
+  // Its place comes back when it closes unpaid, as any checkout's (lib/order-admission.ts, #3970).
+  await holdCheckout(store, made.id, admitted);
   return { url: made.url, id: made.id };
 }
 

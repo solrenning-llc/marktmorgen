@@ -24,7 +24,10 @@
  * is not counted twice. A checkout nobody pays gives its place back when
  * Stripe closes it unpaid and the five-minute sweep reads it closed
  * (releaseExpiredHolds, #3970; only a checkout recorded by holdCheckout), and falls out of the window by itself after
- * a day in any case. What a month counts can therefore never pass the
+ * a day in any case. And while the store looks full only because of
+ * checkouts left unpaid, the next buyer's admission closes the ones opened
+ * over half an hour before, at Stripe, and takes one of their places
+ * (closeAbandoned, #3970). What a month counts can therefore never pass the
  * figure through a checkout opened here; a buyer who is already paying is
  * never refused, because the refusal happens before Stripe's page opens.
  *
@@ -41,7 +44,8 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { admitNonPaying } from "@/lib/free-pool";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
-import { type Store, storeFolder, storeRef } from "@/lib/store";
+import { type Store, saleHandles, storeFolder, storeRef } from "@/lib/store";
+import { onAccount } from "@/lib/stripe-account";
 import { paidOrdersLimitFor } from "@/lib/order-rules";
 import { dataKey } from "@/lib/store-data";
 import { dataRoomFor, orderDataBytes, MAX_ORDER_ITEMS } from "@/lib/store-data-rules";
@@ -49,6 +53,12 @@ import { shareBps } from "@/lib/platform-share";
 
 /** Hours a checkout is held for: Stripe keeps a checkout open for a day at most, and one more for the hour it was opened in. */
 export const OPEN_HOURS = 25;
+
+/** How long a checkout may stay unpaid before a store with no place left closes it for the next buyer (closeAbandoned). */
+export const ABANDONED_SECONDS = 30 * 60;
+/** The most checkouts one admission closes, and how often a store's admissions may do it. */
+export const ABANDONED_CLOSED_MOST = 20;
+export const ABANDONED_EVERY_SECONDS = 60;
 
 /**
  * KEYS[1] the month's count, KEYS[2] the store's open hours, KEYS[3] the
@@ -298,23 +308,28 @@ export async function admitOrders(given: Store, n = 1, now = Date.now(), items =
     await countHeldOrders(folder, window.id);
     const hour = hourOf(now);
     const evidence=confirmationEvidence(store,window,hour,folder,n,items,now);
-    const reply: unknown = await redisPipeline([
-      ["EVAL", ADMIT_ORDERS, 4, countKey(folder, window.id), openKey(folder), room, heldKey(folder), limit, n, hour, hour - (OPEN_HOURS - 1), (OPEN_HOURS + 1) * 3_600, dataRoomFor(store, now / 1000), n * orderDataBytes(items)],
-    ]);
-    // SET-like effects may already have committed: inspect one own numeric
-    // acknowledgement without coercion, iteration or releasing uncertain holds.
-    if (!Array.isArray(reply)) return { ok: false, reason: "unavailable" };
-    const length = Object.getOwnPropertyDescriptor(reply, "length");
-    if (!length || !Object.hasOwn(length, "value") || length.value !== 1) return { ok: false, reason: "unavailable" };
-    const answer = Object.getOwnPropertyDescriptor(reply, "0");
-    if (!answer || !Object.hasOwn(answer, "value")) return { ok: false, reason: "unavailable" };
-    if (answer.value === 1) {
+    const admit = async (): Promise<unknown> => {
+      const reply: unknown = await redisPipeline([
+        ["EVAL", ADMIT_ORDERS, 4, countKey(folder, window.id), openKey(folder), room, heldKey(folder), limit, n, hour, hour - (OPEN_HOURS - 1), (OPEN_HOURS + 1) * 3_600, dataRoomFor(store, now / 1000), n * orderDataBytes(items)],
+      ]);
+      // SET-like effects may already have committed: inspect one own numeric
+      // acknowledgement without coercion, iteration or releasing uncertain holds.
+      if (!Array.isArray(reply)) return undefined;
+      const length = Object.getOwnPropertyDescriptor(reply, "length");
+      if (!length || !Object.hasOwn(length, "value") || length.value !== 1) return undefined;
+      const own = Object.getOwnPropertyDescriptor(reply, "0");
+      return own && Object.hasOwn(own, "value") ? own.value : undefined;
+    };
+    let answer = await admit();
+    // Full: the places of checkouts nobody is paying any more are taken back, and this buyer is asked for once more.
+    if ((answer === 0 || answer === 2) && (await closeAbandoned(store, folder, now)) > 0) answer = await admit();
+    if (answer === 1) {
       const result: Admission={ok:true,hour};
       if(evidence) confirmationAdmissions.set(result,evidence);
       return result;
     }
     // The figure is reached, or the data room has no space for this order's records: either way the store rests.
-    if (answer.value === 0 || answer.value === 2) return { ok: false, reason: "paused" };
+    if (answer === 0 || answer === 2) return { ok: false, reason: "paused" };
     return { ok: false, reason: "unavailable" };
   } catch (error) {
     console.error("could not admit an order", error);
@@ -470,5 +485,54 @@ export class OrdersPausedError extends Error {
   constructor(readonly reason: "paused" | "unavailable") {
     super(reason === "paused" ? "This store is not taking new orders right now" : "Orders could not be counted");
     this.name = "OrdersPausedError";
+  }
+}
+
+const closingKey = (folder: string) => `nl:orders:closing:${folder}`;
+
+/**
+ * Closes, at Stripe, checkouts of a store that were opened over ABANDONED_SECONDS ago and are still unpaid, and gives
+ * their places back (#3970): somebody opening checkouts and leaving them could fill a small plan's figure in minutes,
+ * and every buyer was turned away until they closed by themselves, a day later. Asked only by an admission that found
+ * no place, so a store with room never closes a checkout, whatever its age.
+ *
+ * The figure can never be passed by it. Stripe closes only a checkout that is still open, answers with it closed, and
+ * nobody can pay it from then on; one being paid at that moment is refused, and keeps its place. Only a checkout
+ * recorded as holding a place in this store is closed (holdCheckout), and its place is given back by the same step as
+ * one Stripe closed by itself (releaseExpiredHolds), once.
+ *
+ * Commands: one pipeline of a SET NX and an HVALS an admission with no place; then, at most once in
+ * ABANDONED_EVERY_SECONDS a store and only when something is held, one MGET, and releaseExpiredHolds for at most
+ * ABANDONED_CLOSED_MOST. Answers how many places were given back. Never throws.
+ */
+async function closeAbandoned(store: Store, folder: string, now: number): Promise<number> {
+  try {
+    const account = store.stripeAccountId;
+    if (!account || !store.sid) return 0;
+    const [turn, held] = repliesFor(await redisPipeline([["SET", closingKey(folder), "1", "NX", "EX", ABANDONED_EVERY_SECONDS], ["HVALS", openKey(folder)]]), 2) ?? [];
+    if (turn !== "OK" || !Array.isArray(held) || !held.length) return 0;
+    const before = Math.floor(now / 1000) - ABANDONED_SECONDS;
+    const page = await onAccount("GET", account, `/checkout/sessions?status=open&limit=100&created[lte]=${before}`);
+    const handles = saleHandles(store);
+    const open = (Array.isArray(page.data) ? (page.data as (ClosedCheckout & { created?: unknown })[]) : []).filter(
+      (row) => row && row.status === "open" && typeof row.id === "string" && CHECKOUT_SESSION.test(row.id) && typeof row.created === "number" && row.created <= before && typeof row.metadata?.store === "string" && handles.has(row.metadata.store),
+    );
+    if (!open.length) return 0;
+    const [marks] = repliesFor(await redisPipeline([["MGET", ...open.map((row) => holdMarkKey(row.id as string))]]), 1) ?? [];
+    if (!Array.isArray(marks)) return 0;
+    // The oldest first: the least likely to be somebody still typing a card number.
+    const ours = open.filter((row, i) => marks[i] === holdMark(Number(row.metadata?.[ADMITTED_FIELD]), store)).reverse().slice(0, ABANDONED_CLOSED_MOST);
+    const closed = await Promise.all(
+      ours.map((row) =>
+        onAccount("POST", account, `/checkout/sessions/${encodeURIComponent(row.id as string)}/expire`, new URLSearchParams()).then(
+          (done) => (done.status === "expired" ? (done as ClosedCheckout) : null),
+          () => null,
+        ),
+      ),
+    );
+    return await releaseExpiredHolds(store, closed.filter((row) => row !== null), handles, now);
+  } catch (error) {
+    console.error("a full store's abandoned checkouts could not be closed; their places stay held", error);
+    return 0;
   }
 }

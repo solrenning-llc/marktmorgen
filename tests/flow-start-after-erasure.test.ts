@@ -89,7 +89,10 @@ async function main(): Promise<void> {
       await forgetWorkflowPerson(store, email);
       await forgetContactPerson(list, email);
     };
-    is("the deletion landed", await crossing(at, erase, () => enroll(store, email, { joined: true })), true);
+    let answer: boolean | null = null;
+    is("the deletion landed", await crossing(at, erase, async () => { answer = await enroll(store, email, { joined: true }); }), true);
+    // Nothing failed: a caller has no start to try again.
+    is("the start says so", answer, true);
     is("they have no run", await readRun(flowId, personOf(email)), null);
     is("nor a step in the queue", await queued(email), 0);
     is("nothing of theirs is left", traces(email), []);

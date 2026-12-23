@@ -4835,7 +4835,6 @@ export class MemoryRedis {
       }
 
       case "ZADD": {
-        const z = this.zset(key);
         // Flags before the first score, in any order, as Redis reads them. "NX": a member already there keeps the
         // score it has. "XX": only a member already there is moved. "GT" / "LT": a member already there is moved only to
         // a greater / lesser score (a new member is still added). "CH": count the members changed too.
@@ -4844,8 +4843,10 @@ export class MemoryRedis {
         const set = new Set(args.slice(0, flags).map((flag) => String(flag).toUpperCase()));
         const onlyNew = set.has("NX");
         const onlyOld = set.has("XX");
-        // Redis refuses GT or LT with NX, and GT with LT.
+        // Redis refuses GT or LT with NX, and GT with LT, before it looks at the key (issue #5918, item 23: the key's
+        // kind was read first, so a string key answered WRONGTYPE).
         if ((onlyNew && (set.has("GT") || set.has("LT"))) || (set.has("GT") && set.has("LT"))) throw new Error("ERR GT, LT, and/or NX options at the same time are not compatible");
+        const z = this.zset(key);
         const moves = (from: number, to: number) => (set.has("GT") ? to > from : set.has("LT") ? to < from : to !== from);
         const pairs = args.slice(flags);
         // Redis's answer: the members added, or with CH the members added or whose score changed.
@@ -5014,8 +5015,10 @@ export class MemoryRedis {
         return made.length;
       }
       case "ZINCRBY": {
+        // The amount is read first, as Redis reads it, and one it does not read as a float is refused before the key's
+        // kind is looked at (issue #5918, item 24: the kind came first, and the amount was never checked).
+        const by = redisFloat(args[0]);
         const z = this.zset(key);
-        const by = Number(args[0]);
         const member = args[1];
         const at = z.findIndex((e) => e.member === member);
         const score = (at >= 0 ? z[at].score : 0) + by;
@@ -5763,6 +5766,19 @@ const ORDER_WRITE_ARITY: Record<string, number> = {
   DECR: 2, DECRBY: 3, DEL: -2, EXPIRE: -3, EXPIREAT: -3, HDEL: -3, HINCRBY: 4, HSET: -4, HSETNX: 4, INCR: 2, INCRBY: 3,
   LPUSH: -3, PEXPIRE: -3, PEXPIREAT: -3, RPUSH: -3, SADD: -3, SET: -3, SREM: -3, ZADD: -4, ZINCRBY: 4, ZREM: -3,
 };
+
+/**
+ * A float read as Redis reads one from a command (strtold, then its checks): no space before or after, nothing after the
+ * number, not NaN, and not past what a double holds unless written as an infinity ("inf", "+inf", "-inf", "infinity",
+ * in any case). Anything else is "ERR value is not a valid float" (held to Redis 7 in tests/redis-memory-zorder.test.ts).
+ */
+function redisFloat(raw: unknown): number {
+  const text = String(raw ?? "");
+  if (/^[+-]?inf(inity)?$/i.test(text)) return text.startsWith("-") ? -Infinity : Infinity;
+  const value = text !== "" && text.trim() === text ? Number(text) : NaN;
+  if (!Number.isFinite(value)) throw new Error("ERR value is not a valid float");
+  return value;
+}
 
 /** A ZREMRANGEBYSCORE bound read as Redis reads it: "-inf", "+inf" or "inf", or a float, each optionally after "(". */
 function scoreBound(raw: unknown): { value: number; open: boolean } {

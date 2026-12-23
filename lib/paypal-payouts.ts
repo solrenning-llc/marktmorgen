@@ -33,9 +33,9 @@ import { createHmac } from "node:crypto";
 import { types } from "node:util";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { canSeal, deriveKey, seal, unseal } from "@/lib/secret-box";
-import { type Affiliate, type Book, BOOK_STRIPE_PAGES, addPayoutOnce, bookSizes, payAddress, payoutIdForItem, payoutReference, payoutReferences, readBook } from "@/lib/affiliates";
+import { type Affiliate, type Book, BOOK_STRIPE_PAGES, addPayoutOnce, bookSizes, payAddress, payoutIdForItem, payoutReference, payoutReferences, readBook, readPayoutsExact } from "@/lib/affiliates";
 import { type BookSizes, bookWork } from "@/lib/api-read-rules";
-import { type BatchLine, batchTotal, owedLinesWhere, payoutNote } from "@/lib/affiliate-payouts";
+import { type BatchLine, batchTotal, dropPayFiles, keepPayFile, owedLinesWhere, payoutIdForFileLine, payoutNote, readPayFile } from "@/lib/affiliate-payouts";
 import { plainAmount } from "@/lib/money";
 import { takeAllowance } from "@/lib/store-allowance";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
@@ -789,6 +789,90 @@ export async function payWithPayPal(store: Store): Promise<PayResult> {
     if (error instanceof LockBusyError) return { ok: false, reason: "busy" };
     console.error("paying affiliates with PayPal failed", error);
     return { ok: false, reason: "error" };
+  }
+}
+
+export type FileConfirmed =
+  /** written: lines written now, cents their amount; held: lines already in the book (a retry after a lost answer). */
+  | { ok: true; written: number; cents: number; held: number }
+  /** "unrecorded": lines whose affiliate has no record any more could not go in the book; how many and how much, never whose. */
+  | { ok: false; reason: "unrecorded"; written: number; cents: number; held: number; unrecorded: number; unrecordedCents: number }
+  /**
+   * "file": no kept file under that id (never downloaded, already written down, run out or unreadable); "stale": one
+   * of its affiliates has a PayPal payment on its way or a payout written after the file was downloaded, so writing
+   * it would pay the same commission twice; "busy": the store's payouts are being written by another request.
+   */
+  | { ok: false; reason: "file" | "stale" | "busy" };
+
+/** Lines written between two renewals of the payout lock while a file is written down. */
+const LINES_PER_HOLD = 20;
+
+/**
+ * keepPayFile under the store's payout lock, so two downloads at once never keep more than MAX_PAY_FILES. `readAt` is
+ * taken before the book is read, not after taking this lock. LockBusyError when the lock stays taken.
+ */
+export async function keepPayFileLocked(store: Store, lines: BatchLine[], readAt: number): Promise<string> {
+  if (!store.statsId || !isRedisConfigured()) throw new Error("Payout records are unavailable");
+  return withLock(`nl:pp:${store.statsId}:lock`, 120, 5_000, () => keepPayFile(store, lines, Date.now(), readAt));
+}
+
+/**
+ * Writes down a payout file the creator says they paid in their own provider (app/api/store/affiliates/payout-batch,
+ * POST): exactly the lines it had when it was handed out (keepPayFile), never what the book says is owed now.
+ *
+ * Under the payout lock that payWithPayPal and settlePayPal hold. Each line is written once, under an id named by the
+ * file and the affiliate, and the files go only after every line is in the book: a double click or a retry writes
+ * nothing twice. A line whose affiliate has no record any more cannot be written: the others are, the files stay, and
+ * the answer is "unrecorded" with how many lines and how much, so it never looks complete.
+ *
+ * "stale", with nothing written, when one of its affiliates has a PayPal payment on its way or a payout written at or
+ * after the book read began, other than this file's own lines: every file is a snapshot of the whole balance, so it
+ * overlaps whatever was paid since. For the same reason every kept file goes once one is written down. The lock is
+ * renewed every LINES_PER_HOLD lines; lost, the writing stops as "busy" and a retry writes the rest once.
+ */
+export async function confirmPayFile(store: Store, file: string, input: { date: string; reference: string }): Promise<FileConfirmed> {
+  if (!store.statsId || !isRedisConfigured()) throw new Error("Payout records are unavailable");
+  const statsId = store.statsId;
+  try {
+    return await withLock(`nl:pp:${statsId}:lock`, 120, 5_000, async (held): Promise<FileConfirmed> => {
+      const kept = await readPayFile(statsId, file);
+      if (!kept) return { ok: false, reason: "file" };
+      const inFile = new Set(kept.lines.map((line) => line.a));
+      const away = await onTheirWay(store);
+      if ([...inFile].some((id) => away.has(id))) return { ok: false, reason: "stale" };
+      // From the start of the book's reading, the same millisecond included; only this file's own lines are exempt.
+      const since = (await readPayoutsExact(store)).some(
+        (payout) => inFile.has(payout.aff) && payout.at >= kept.readAt && payout.id !== payoutIdForFileLine(file, payout.aff),
+      );
+      if (since) return { ok: false, reason: "stale" };
+      const reference = payoutReference(input.reference);
+      let written = 0;
+      let cents = 0;
+      let already = 0;
+      let unrecorded = 0;
+      let unrecordedCents = 0;
+      for (const [index, line] of kept.lines.entries()) {
+        if (index > 0 && index % LINES_PER_HOLD === 0 && !(await holdLock(held))) return { ok: false, reason: "busy" };
+        const result = await addPayoutOnce(store, { id: payoutIdForFileLine(file, line.a), aff: line.a, cents: line.c, currency: kept.currency, date: input.date, reference });
+        if (result === "gone") {
+          unrecorded += 1;
+          unrecordedCents += line.c;
+        } else if (result === "held") {
+          // Already in the book under this file's own id (a retry): never counted as written now.
+          already += 1;
+        } else {
+          written += 1;
+          cents += line.c;
+        }
+      }
+      // Kept while a line the file paid is not in the book: dropping it would erase the only record of that payment.
+      if (unrecorded > 0) return { ok: false, reason: "unrecorded", written, cents, held: already, unrecorded, unrecordedCents };
+      await dropPayFiles(statsId);
+      return { ok: true, written, cents, held: already };
+    });
+  } catch (error) {
+    if (error instanceof LockBusyError) return { ok: false, reason: "busy" };
+    throw error;
   }
 }
 

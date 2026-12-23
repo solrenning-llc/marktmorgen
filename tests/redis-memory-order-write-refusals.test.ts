@@ -10,6 +10,11 @@
  * table's -4 and is refused by HSET itself, "ERR wrong number of arguments for 'hset' command"; ZADD refuses a bad
  * shape as "ERR syntax error"), and HSETNX with no value is refused with nothing changed on a missing key or a hash
  * (A1). The table the stand-in holds is checked against Redis's own COMMAND INFO.
+ *
+ * Conference 1 of #5943: HSETNX with a wrong number of arguments is also held as a command of its own, outside the
+ * script (A1: the script refuses it by its table before HSETNX runs, so its own check was held by nothing), and the
+ * table and the stand-in's list are each compared with the list the script itself allows (lib/order-data.ts), not only
+ * with each other (N4).
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -83,10 +88,26 @@ for (const [start, command, error] of CASES) {
 const TABLE = Object.fromEntries(
   [...(readFileSync("lib/redis-memory.ts", "utf8").match(/const ORDER_WRITE_ARITY: Record<string, number> = \{([^}]*)\}/)?.[1] ?? "").matchAll(/([A-Z]+): (-?\d+)/g)].map(([, name, n]) => [name, Number(n)]),
 );
-test("the stand-in's arity table names every command ORDER_WRITE may run", () => {
-  const allowed = readFileSync("lib/redis-memory.ts", "utf8").match(/const allowed = new Set\(\[([^\]]*)\]\)/)?.[1].match(/[A-Z]+/g) ?? [];
-  assert.deepEqual(Object.keys(TABLE).sort(), [...allowed].sort());
-});
+/** The commands the script itself runs (lib/order-data.ts, ORDER_WRITE's `allowed`), and the stand-in's copy of that list. */
+const SCRIPT_ALLOWED = (ORDER_WRITE.match(/local allowed = \{([^}]*)\}/)?.[1].match(/[A-Z]+(?==1)/g) ?? []).sort();
+const MIRROR_ALLOWED = (readFileSync("lib/redis-memory.ts", "utf8").match(/const allowed = new Set\(\[([^\]]*)\]\)/)?.[1].match(/[A-Z]+/g) ?? []).sort();
+test("the script's own list is read (lib/order-data.ts)", () => assert.ok(SCRIPT_ALLOWED.length > 0));
+test("the stand-in's arity table names exactly the commands the script runs", () => assert.deepEqual(Object.keys(TABLE).sort(), SCRIPT_ALLOWED));
+test("the stand-in's list of the script's commands is the script's own", () => assert.deepEqual(MIRROR_ALLOWED, SCRIPT_ALLOWED));
+
+/** HSETNX as a command of its own, with a wrong number of arguments: refused, nothing written (conference 1, A1). */
+const HSETNX_WRONG: string[][] = [["HSETNX", "k", "f"], ["HSETNX", "k", "f", "v", "extra"]];
+const HSETNX_ERROR = "ERR wrong number of arguments for 'hsetnx' command";
+for (const start of ["none", "hash"] as const) {
+  for (const command of HSETNX_WRONG) {
+    test(`stand-in: ${command.join(" ")} on ${start === "none" ? "a missing key" : "a hash"}, run directly, is refused and writes nothing`, () => {
+      const store = new MemoryRedis();
+      for (const setup of STARTS[start]) store.run(setup);
+      assert.throws(() => store.run(command), { message: HSETNX_ERROR });
+      assert.equal(kept(store), KEPT[start]);
+    });
+  }
+}
 
 /** Where the reply that starts at `at` ends, or null while it is not all there. */
 function replyEnd(buffer: Buffer, at: number): number | null {
@@ -162,6 +183,15 @@ test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_AR
       const after = kind === "+string\r\n" ? await send(["GET", "k"]) : kind === "+hash\r\n" ? await send(["HGETALL", "k"]) : kind;
       const want = { string: "$1\r\nv\r\n", none: "+none\r\n", hash: "*2\r\n$2\r\nf0\r\n$2\r\nv0\r\n" }[start];
       assert.equal(after, want, `${label(start, command)}, then k`);
+    }
+    for (const start of ["none", "hash"] as const) {
+      for (const command of HSETNX_WRONG) {
+        await send(["FLUSHALL"]);
+        for (const setup of STARTS[start]) await send(setup);
+        assert.equal(await send(command), `-${HSETNX_ERROR}\r\n`, `${command.join(" ")} on ${start}`);
+        const after = start === "hash" ? await send(["HGETALL", "k"]) : await send(["TYPE", "k"]);
+        assert.equal(after, start === "hash" ? "*2\r\n$2\r\nf0\r\n$2\r\nv0\r\n" : "+none\r\n", `${command.join(" ")} on ${start}, then k`);
+      }
     }
     for (const [name, arity] of Object.entries(TABLE)) {
       const info = await send(["COMMAND", "INFO", name]);

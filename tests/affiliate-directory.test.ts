@@ -115,6 +115,52 @@ async function main(): Promise<void> {
   await setAffiliateSetting(D, parseAffiliateSetting({ ...terms, percent: 40, rates: {}, directory: false }));
   is("unchecking the box leaves the page on the next read, not ten minutes later", (await readDirectory()).map((r) => r.handle), ["breadhouse"]);
 
+  part("Taken off while the rows are being read again (#5200)");
+  const handles = async () => (await readDirectory()).map((r) => r.handle);
+  const setD = (directory: boolean) => setAffiliateSetting(D, parseAffiliateSetting({ ...terms, percent: 40, rates: {}, directory }));
+  await setD(true);
+  {
+    const real = redis.pipeline;
+    let waiting = true;
+    // The creator takes their program out once the stores are read and right before the rows are kept.
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (waiting && commands.some((c) => c[0] === "SET" && c[1] === "nl:dir:page")) {
+        waiting = false;
+        await setD(false);
+      }
+      return real.call(redis, commands);
+    }) as typeof redis.pipeline;
+    is("the page being built had read them", await handles(), ["breadhouse", "yogaroom"]);
+    redis.pipeline = real;
+    is("control: they left while it was", waiting, false);
+    is("the next page does not list them", await handles(), ["breadhouse"]);
+  }
+  const reads = async () => {
+    const real = redis.pipeline;
+    let listed = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      listed += commands.filter((c) => c[0] === "SSCAN").length;
+      return real.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const rows = await handles();
+    redis.pipeline = real;
+    return [rows.length, listed];
+  };
+  is("with nothing saved since, the kept rows are shown without reading the stores", await reads(), [1, 0]);
+  await redisPipeline([["DEL", "nl:dir:saves", "nl:dir:page"]]);
+  is("before any save is counted, the rows are kept too", [await reads(), await reads()], [[1, 1], [1, 0]]);
+  for (const odd of [7, "x", {}]) {
+    const real = redis.pipeline;
+    let kept = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      kept += commands.filter((c) => c[0] === "SET" && c[1] === "nl:dir:page").length;
+      const replies = await real.call(redis, commands);
+      return commands.some((c) => c[1] === "nl:dir:saves" && c[0] === "GET") ? [JSON.stringify({ saves: "9", rows: [{ handle: "stale" }] }), odd] : replies;
+    }) as typeof redis.pipeline;
+    is(`a count that does not read (${JSON.stringify(odd)}): the stores are read, nothing is kept`, [await handles(), kept], [["breadhouse"], 0]);
+    redis.pipeline = real;
+  }
+
   part("A program's own numbers, only with a second yes");
   is("listed without them unless the creator also allowed them", (await readDirectory()).find((r) => r.handle === "breadhouse")?.numbers, null);
   const bread = (await storeForEmail(A))!;

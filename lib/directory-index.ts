@@ -17,6 +17,7 @@
  *
  *   nl:dir:listed   set  the sid of every store whose creator said yes
  *   nl:dir:page     the directory's rows, kept a few minutes; dropped on every save
+ *   nl:dir:saves    how many times a program was saved or a store taken out: rows built before the last are never shown
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import type { Store } from "@/lib/store";
@@ -25,6 +26,13 @@ const LISTED = "nl:dir:listed";
 
 /** Where lib/affiliate-directory.ts keeps the rows it built, dropped whenever a program is saved. */
 export const DIRECTORY_CACHE = "nl:dir:page";
+
+/**
+ * A count that moves with every drop of those rows. Building them reads every listed store and can take seconds: rows
+ * read before a creator took their program out, and kept after it, would have listed them again for ten minutes
+ * (#5200). Kept with the count read before the build, they are shown only while it is still the count.
+ */
+export const DIRECTORY_SAVES = "nl:dir:saves";
 
 /**
  * How many programs the directory lists before search engines are asked to
@@ -55,13 +63,13 @@ export function wouldList(store: Store): boolean {
  */
 export async function rememberListing(store: Store): Promise<void> {
   if (!store.sid || !isRedisConfigured()) return;
-  await redisPipeline([[wouldList(store) ? "SADD" : "SREM", LISTED, store.sid], ["DEL", DIRECTORY_CACHE]]);
+  await redisPipeline([[wouldList(store) ? "SADD" : "SREM", LISTED, store.sid], ["INCR", DIRECTORY_SAVES], ["DEL", DIRECTORY_CACHE]]);
 }
 
 /** Takes a store out, whatever it had said. For a store being deleted. */
 export async function forgetListing(sid: string): Promise<void> {
   if (!sid || !isRedisConfigured()) return;
-  await redisPipeline([["SREM", LISTED, sid], ["DEL", DIRECTORY_CACHE]]);
+  await redisPipeline([["SREM", LISTED, sid], ["INCR", DIRECTORY_SAVES], ["DEL", DIRECTORY_CACHE]]);
 }
 
 /** How many creators have said yes and would be listed today. */

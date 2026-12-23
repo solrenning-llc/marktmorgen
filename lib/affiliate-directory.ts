@@ -33,11 +33,13 @@
  * creator pays their own affiliates on the day they promise, as their program
  * page says. The directory says so too.
  *
- *   nl:dir:page   the rows, as JSON, kept 10 minutes; dropped whenever a
- *                 creator saves their program, so taking a store out is
- *                 immediate
+ *   nl:dir:page   the rows, as JSON, with the count of saves they were built
+ *                 after (nl:dir:saves), kept 10 minutes; dropped whenever a
+ *                 creator saves their program, and never shown once that
+ *                 count has moved, so taking a store out is immediate
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { repliesFor } from "@/lib/redis-reply";
 import { type Store, storeForId } from "@/lib/store";
 import { recordListings, type Listing } from "@/lib/catalog";
 import { RECURRING_ALWAYS, commissionOn, commissionRate } from "@/lib/affiliate-setting";
@@ -47,7 +49,7 @@ import { canSell } from "@/lib/store-checkout";
 import { isHouseStore } from "@/lib/house-store";
 import { imageUrl } from "@/lib/product-image";
 import { sellableOptions } from "@/lib/product-option";
-import { DIRECTORY_CACHE, listedStores, wouldList } from "@/lib/directory-index";
+import { DIRECTORY_CACHE, DIRECTORY_SAVES, listedStores, wouldList } from "@/lib/directory-index";
 import type { LanguageCode } from "@/lib/store-language";
 import { programNumbers } from "@/lib/affiliates";
 import { MIN_CLICKS_FOR_RATES } from "@/lib/affiliate-directory-rules";
@@ -221,14 +223,16 @@ export function sortRows(rows: DirectoryRow[]): DirectoryRow[] {
   return [...rows].sort((a, b) => b.topRate - a.topRate || b.earning - a.earning || a.name.localeCompare(b.name, "en"));
 }
 
-/** Every listed program, read from the stores themselves, kept a few minutes. */
+/** Every listed program, read from the stores themselves, kept a few minutes: rows are shown and kept only under the count of saves read here, before any store is (#5200). */
 export async function readDirectory(): Promise<DirectoryRow[]> {
   if (!isRedisConfigured()) return [];
-  const [kept] = await redisPipeline([["GET", DIRECTORY_CACHE]]);
+  const [kept, count] = repliesFor(await redisPipeline([["GET", DIRECTORY_CACHE], ["GET", DIRECTORY_SAVES]]), 2) ?? [];
+  // Null before the first save; any other answer is not a count, so nothing is shown from the rows kept, nor kept again.
+  const saves = count === null ? "0" : typeof count === "string" && /^[0-9]{1,16}$/.test(count) ? count : null;
   if (typeof kept === "string") {
     try {
-      const rows = JSON.parse(kept) as DirectoryRow[];
-      if (Array.isArray(rows)) return rows;
+      const page = JSON.parse(kept) as { saves?: unknown; rows?: unknown } | null;
+      if (page && page.saves === saves && Array.isArray(page.rows)) return page.rows as DirectoryRow[];
     } catch {
       // Read again below.
     }
@@ -252,6 +256,6 @@ export async function readDirectory(): Promise<DirectoryRow[]> {
       )
     ).filter((row): row is DirectoryRow => row !== null),
   );
-  await redisPipeline([["SET", DIRECTORY_CACHE, JSON.stringify(rows), "EX", KEEP_SECONDS]]).catch(() => null);
+  if (saves !== null) await redisPipeline([["SET", DIRECTORY_CACHE, JSON.stringify({ saves, rows }), "EX", KEEP_SECONDS]]).catch(() => null);
   return rows;
 }

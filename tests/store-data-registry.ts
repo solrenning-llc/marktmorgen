@@ -675,6 +675,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:house:seed@lib/demo-seed.ts": company("The demo store's seeding", "The company's own demo store."),
   "nl:dir:listed@lib/directory-index.ts": company("The stores listed in the directory", "One set for every store."),
   "nl:dir:page@lib/directory-index.ts": company("The directory's page, cached", "The company's own page."),
+  "nl:dir:saves@lib/directory-index.ts": company("How many times the directory's page was dropped", "One count for every store."),
   "nl:dc:ok:@lib/discord-access.ts": short("A buyer's Discord access, answered", "request", 1, 512, REQ("page")),
   "nl:dc:addr:@lib/discord-store.ts": { what: "The Discord account an address brought in", parts: [item(KEY, "One a buyer.", "membership")] },
   "nl:dc:due@lib/discord-store.ts": company("Discord members to check next", "One sorted set for every store, a member each: an order's."),

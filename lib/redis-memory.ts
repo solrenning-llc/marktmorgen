@@ -4221,10 +4221,13 @@ export class MemoryRedis {
           this.run(["SET", state, next]);
           return 1;
         }
-        // lib/storage-reservations.ts GIVE_BACK: the rows of these files off the store's list, unless its lock is held.
-        if (key.startsWith("-- marktmorgen:storage-give-back:v1\n") && args[0] === "2" && args.length >= 3) {
+        // lib/storage-reservations.ts GIVE_BACK: the rows of these files off the store's list, unless its lock is held, or
+        // a row of it does not read whole. Each call is counted before it runs, as Upstash bills one that fails.
+        if (key.startsWith("-- marktmorgen:storage-give-back:v2\n") && args[0] === "2" && args.length >= 3) {
           const [, record, lock, ...theirs] = args;
+          this.scriptCalls += 1;
           if (this.run(["EXISTS", lock]) === 1) return -1;
+          this.scriptCalls += 1;
           const raw = this.run(["GET", record]);
           if (raw === null) return 0;
           let rows: unknown;
@@ -4233,10 +4236,25 @@ export class MemoryRedis {
           } catch {
             return -2;
           }
-          if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== "object")) return -2;
-          // A row with no file yet has no path, and "" names none.
+          if (!Array.isArray(rows) || rows.length > 64) return -2;
+          const ids = new Set<unknown>(), files = new Set<unknown>();
+          const whose = new RegExp(`^vault/${record.slice(-32)}/[^/]+/[0-9a-f]{16}-[^/]+$`);
+          const count = (n: unknown, least: number) => typeof n === "number" && n >= least && n < 1e14 && n % 1 === 0;
+          for (const row of rows) {
+            if (!row || typeof row !== "object") return -2;
+            const { id, bytes, at, pathname, uploadId } = row as Record<string, unknown>;
+            if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) || ids.has(id) || !count(bytes, 1) || !count(at, 0)) return -2;
+            ids.add(id);
+            // A row with no file yet has neither.
+            if (pathname === undefined && uploadId === undefined) continue;
+            if (typeof pathname !== "string" || !whose.test(pathname) || files.has(pathname) || typeof uploadId !== "string" || uploadId === "") return -2;
+            files.add(pathname);
+          }
           const kept = rows.filter((row) => !theirs.includes((row as { pathname: string }).pathname));
-          if (kept.length < rows.length) this.run(["SET", record, JSON.stringify(kept)]);
+          if (kept.length < rows.length) {
+            this.scriptCalls += 1;
+            this.run(["SET", record, JSON.stringify(kept)]);
+          }
           return rows.length - kept.length;
         }
         if (key.startsWith("-- marktmorgen:store-data:v1\n") && args[0] === "1") return this.storeData(args.slice(1));

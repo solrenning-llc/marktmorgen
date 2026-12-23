@@ -27,7 +27,7 @@ comments for the PR from them: the reviewer's text under the publisher's line, t
 error_result gives the result of a run an error ended, from what run_turns kept of it. need_plain, held_text,
 reviewer_name and served_reasons are the checks a complete review makes that do not depend on its run: the names the
 comments write, the texts RA (c) holds by their SHA-256, the reviewers RA (b) names and the model that served each
-reply. review_full makes one complete review, only reading the code, from the commits to the record and the comments,
+reply. review_full makes one complete review, only reading the code or, with tests, running tests too, from the commits to the record and the comments,
 and publishes nothing, and recorded gives them for a run an interruption left in state; main is the complete review's
 command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
 nothing. output_end and fail_lines give what the model gets of a test's output: its end, and the lines that report a
@@ -37,7 +37,7 @@ test's run, its memory and processes in control groups of its own, its folder's 
 it left; and isolated, launch and own_copy run one step as a user with no privileges, in an empty network namespace, with
 an empty environment, a size limit on each file and nothing it can write but its own folder (RA (e)); and
 TestRuns is the run_test tool, each run in a copy made for it alone, with what the model gets and the run's record,
-which Tools and tool_decls offer when they are given one; no review gives them one yet. README.md lists what these parts guarantee and what they do not.
+which Tools and tool_decls offer when they are given one, as review_full gives them for a review with tests. README.md lists what these parts guarantee and what they do not.
 """
 import bisect, codecs, ctypes, decimal, errno, fcntl, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 import unicodedata
@@ -5871,6 +5871,7 @@ NOTICES_DOC = "docs/outside-review-api-limit-notices.md"         # RA (c): the l
 # the SHA-256 of each text as RA (c) holds it (PINS in tests/agents-ra-section.test.ts): a text that is not the one held
 # is never sent (#5735 A2 of GPT-6.1 Terra)
 HELD_TEXTS = {FULL_REQUEST_DOC: "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b",
+              FULL_REQUEST: "5c05a17a4e9e663491124517f8288f03748ba7e7fd6b35f1c06d0b01acdd8739",
               NOTICES_DOC: "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"}
 # the three reviewers RA (b) names, each with the name the comments give it and the name OpenRouter's price listing
 # gives the model (read on 15/12/2026), so a run is published under the model it asked for and the listing confirms the
@@ -5920,10 +5921,41 @@ def served_reasons(model, attempts):
     return reasons
 
 
+def need_tests(tests):
+    """What a review that runs tests gives of them (RA (e)), checked before anything is sent: a dict with most, the most
+    runs of the review; uid and gid, the user and the group the tests run as, neither of them root's; packages, the
+    folder of the repository's installed packages; and browsers, the folder of its browsers, or None. Each folder is an
+    existing one, named from the root and without '..'."""
+    need(type(tests) is dict and set(tests) == {"most", "uid", "gid", "packages", "browsers"},
+         "tests gives most, uid, gid, packages and browsers")
+    need(all(type(tests[k]) is int and tests[k] > 0 for k in ("most", "uid", "gid")),
+         "most, uid and gid are whole numbers above zero: no test runs as root")
+    need(all(type(p) is str and os.path.isabs(p) and ".." not in p.split(os.sep) and os.path.isdir(p)
+             for p in (tests["packages"], *([] if tests["browsers"] is None else [tests["browsers"]]))),
+         "packages, and browsers when given, are existing folders, named from the root and without '..'")
+
+
+def isolation_works(runs):
+    """Runs one command that does nothing as runs (a TestRuns) runs a test's steps, in a folder of its own, and raises
+    SystemExit unless it ends well: a machine where no test can run isolated is found out before a review that needs
+    them is paid for, not by its model (RA (e))."""
+    work = os.path.join(runs.work_root, "first"); copy = os.path.join(work, "copy")
+    os.mkdir(work); os.mkdir(copy)
+    os.chmod(work, 0o755)
+    own_copy(work, runs.uid, runs.gid)
+    with open(os.path.join(work, "output"), "x+b") as out:
+        code, limit = runs.runner(["true"], copy, work, out, runs.uid, runs.gid)
+        said = output_end(out)
+    if code != 0 or limit:
+        raise SystemExit(f"no test can run isolated here, so no review was sent: exit code {code}, limit {limit}: {said}")
+    remove_run(work)
+
+
 def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budget, max_turns, by, work, *, state,
-                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
-    """One complete review by API, only reading the code (RA (c)), from the commits to the comments for the PR, which
-    it gives and does not publish: the record of the run (run_record) and its comments (record_comments), in order.
+                docs=PROGRAM_ROOT, api_url=API_URL, listing_url=LISTING_URL, proxies=None, tests=None):
+    """One complete review by API, only reading the code (RA (c)) or, with tests, running tests too (RA (e)), from the
+    commits to the comments for the PR, which it gives and does not publish: the record of the run (run_record) and its
+    comments (record_comments), in order.
     repo is the repository, pr the PR, head and base full IDs; model the model's name, provider the providers that may
     serve it (a dict: order, allow_fallbacks false and, optionally, data_collection, as call_most asks), effort and
     max_tokens each call's, budget and max_turns the run's caps; by names the publisher, as record_comments writes it,
@@ -5931,6 +5963,12 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     names so (#5735 A3 and A5); work is an existing folder for the copies, named from the root and without '..' (#5735 A4 of Gemini 4 Neon). The request (full_request) and the limit notice (limit_notice)
     are read from docs, this program's own checkout, never from the PR's copies, and only when each is the text RA (c)
     holds, by its SHA-256 (held_text; #5735 A2); the rounds of reading are the turn cap less one.
+
+    tests is None, or what the tests need (need_tests): the request is then the one with tests, the reviewer has run_test
+    (TestRuns), against the system's Redis 7.4 when there is one (redis_server), each run in a folder of its own under
+    the copies' folder, removed when it ends, or with the copies when it could not be; the copies' folder can then be
+    passed through, not listed, by other users, since the tests' user must reach its run's; and one command is run
+    isolated (isolation_works) before anything is sent to the API. Each test's record is in the run's (state's tests).
 
     state, which every caller gives (#5735 A1), is an empty dict that gets what makes the run's record and comments
     (recorded) and the path of the copies' folder, a new name under work with 128 random bits: a name already taken is
@@ -6015,14 +6053,16 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     # GPT-6.1 Terra in #5755; #5798 A3 of Gemini 4 Neon)
     need(owner_only(work), WORK_UNSAFE)
     need(type(state) is dict and not state, "state is an empty dict")
-    template = held_text(docs, FULL_REQUEST_DOC)
+    if tests is not None: need_tests(tests)
+    template = held_text(docs, FULL_REQUEST_DOC if tests is None else FULL_REQUEST)
     notice = limit_notice(held_text(docs, NOTICES_DOC), False)
     ending = []
     listing = fetch_listing(model, proxies=proxies, url=listing_url, ending_failures=ending)
     if ending: raise SystemExit("the listing's child may still run: " + "; ".join(map(str, ending)))
     who = reviewer_name(model, listing)
     cheapest, dearest = prices_of(listing, provider["order"])
-    first = full_request(template, pr, head, base, max_turns - 1, None, make_diff(repo, base, head))
+    first = full_request(template, pr, head, base, max_turns - 1, None if tests is None else tests["most"],
+                         make_diff(repo, base, head))
     root = os.path.join(work, "api-review-" + secrets.token_hex(16))
     # a name already taken is never named in state, so the caller's cleanup by state's copy never reaches a folder that
     # is not this call's (#5740 A2 of GPT-6.1 Terra); mkdir refuses one taken after this look, as below
@@ -6030,7 +6070,10 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     # the reviewer's tools are made before the folder exists and before the run is marked begun, so an error or an
     # interruption making them is raised as it is, with no run recorded and no folder to remove (#5816, of GPT-6.1 Terra
     # in the weekly test of 21/12/2026; #5825 A1 of GPT-6.1 Terra)
-    tools = Tools(root)
+    runs = None if tests is None else TestRuns(repo, {"head": head, "base": base}, os.path.join(root, "runs"), tests["packages"],
+                                               tests["uid"], tests["gid"], tests["most"], isolated_runner, redis_server(),
+                                               tests["browsers"])
+    tools = Tools(root) if runs is None else Tools(root, TREES, runs)
     messages, attempts, kept, error = [], [], {}, None
     names = set(cheapest)   # the names the listing gives the providers the run lets serve the model
     # the name is put in state as maybe_copy before the folder may exist, so state names it whenever it exists (#5735 A8
@@ -6038,7 +6081,7 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
     # in between leaves maybe_copy, a folder whose owner cannot be proved, which nothing here removes and whoever calls
     # must never remove either, but which state never loses (#5740 A2 and N9 of GPT-6.1 Terra)
     state.update(maybe_copy=root, kept=kept, messages=messages, attempts=attempts, of=(pr, head, base, model), by=by,
-                 who=who, providers=sorted(names))
+                 who=who, providers=sorted(names), tests=None if runs is None else runs.records)
     # a name taken as os.mkdir runs stays named as maybe_copy, which nothing removes: no FileExistsError tells
     # os.mkdir's own refusal apart from a signal's handler's error raised once os.mkdir made the folder, neither by its
     # frames (a handler written in C adds none) nor by its file (os.mkdir(root) called again names root), so state
@@ -6053,6 +6096,10 @@ def review_full(repo, pr, head, base, model, provider, effort, max_tokens, budge
         del state["maybe_copy"]
         os.chmod(root, 0o700)   # whatever the umask, the folder is its owner's to write in (#5740 A3 of GPT-6.1 Terra)
         make_trees(repo, head, base, root)
+        if runs is not None:
+            os.mkdir(runs.work_root)
+            for folder in (root, runs.work_root): os.chmod(folder, 0o711)   # the tests' user passes through, and lists neither
+            isolation_works(runs)
         def call(next_body, attempts_, price):
             # a reply that a provider the run did not ask for served, or another model, or that does not say which
             # provider or model served it, is not bounded by the prices the run checks its cost against (#5745 A1 and
@@ -6161,7 +6208,7 @@ def recorded(state):
     if ended is None: ended = KeyboardInterrupt()
     if "run" in state["kept"]: result = state.get("result") or error_result(state["kept"], ended)
     else: result = unstarted_result(state["begun"], ended)   # ended before its point of check: no call was sent (#5733)
-    record = run_record(result, state["messages"], state["attempts"], *state["of"], False)
+    record = run_record(result, state["messages"], state["attempts"], *state["of"], False, state.get("tests"))
     # a reply that another model served, or that does not say which served it, is never published as the review of the
     # model asked for (#5735 A3)
     record["not_counted"].extend(served_reasons(record["model"], state["attempts"]))
@@ -6174,7 +6221,8 @@ def recorded(state):
     # which, since the prices the run read are its own providers' for its own model (#5745 A1 and A2 of GPT-6.1 Terra)
     if unnamed_providers(state["attempts"]): record["cost_unnamed_provider"] = True
     if served_reasons(record["model"], state["attempts"]): record["cost_other_model"] = True
-    return record, record_comments(record, result["answer"], state["who"], state["by"], FULL_REQUEST_DOC)
+    return record, record_comments(record, result["answer"], state["who"], state["by"],
+                                   FULL_REQUEST_DOC if state.get("tests") is None else FULL_REQUEST)
 
 
 def json_value(value):
@@ -6265,6 +6313,14 @@ def provider_json(text):
     return json.loads(text, object_pairs_hook=unique_names, parse_constant=not_json)
 
 
+def tests_json(text):
+    """--tests as JSON, read as --provider is; null, which review_full takes for a review with no tests, is refused, so
+    a review asked for with --tests is never paid for without them."""
+    tests = provider_json(text)
+    if tests is None: raise ValueError("--tests gives what the tests need")
+    return tests
+
+
 def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     """The command line: "full", one complete review by API (review_full), with the run's record and comments written
     to stdout as one JSON text (run_json), for whoever runs the command to keep where it wants; it writes no file and
@@ -6300,14 +6356,15 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
     again, as an interruption or an error came once it began to be written, is said again on a line of its own that
     says only what is known, that a notice of it may have been written above, whole or in part, never what did not
     happen (#5765 N2, A4, N4 and N5 of GPT-6.1 Terra). The reviewer is named by the model and its price
-    listing (reviewer_name). --provider is read as JSON with each name once and no NaN or Infinity. Returns 0 when the
+    listing (reviewer_name). --provider and --tests are read as JSON with each name once and no NaN
+    or Infinity; without --tests the review only reads the code, and with it the reviewer runs tests too (RA (e)). Returns 0 when the
     run counts as far as the run shows (its record's not_counted is empty), 1 when it does not; once the run is
     written, it raises again an interruption that ended the run, or one that came as the copy was removed, or else, when
     the copy is still left, the error of its removal by review_full (#5734 A2)."""
     import argparse
     parser = argparse.ArgumentParser(prog="review.py", description="A review by API (RA (c)). It publishes nothing.")
     sub = parser.add_subparsers(dest="command", required=True)
-    full = sub.add_parser("full", help="one complete review, only reading the code, from the commits to the comments,"
+    full = sub.add_parser("full", help="one complete review, from the commits to the comments,"
                                        " written to stdout as one JSON text")
     for name, kind, what in (("--repo", str, "the repository"), ("--pr", int, "the PR's number"),
                              ("--head", str, "the head, a full ID"), ("--base", str, "the base, a full ID"),
@@ -6318,6 +6375,8 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
                              ("--max-turns", int, "the run's turn cap"),
                              ("--by", str, "who publishes"), ("--work", str, "an existing folder for the copies")):
         full.add_argument(name, type=kind, required=True, help=what)
+    full.add_argument("--tests", type=tests_json, help="what the tests need, as JSON: most, uid, gid, packages and"
+                      " browsers (need_tests); without it, the review only reads the code")
     args = parser.parse_args(argv)
     # began: the run's JSON, once it began to be written, so it is never written twice to stdout; whole: stdout took
     # it whole
@@ -6460,7 +6519,7 @@ def main(argv, api_url=API_URL, listing_url=LISTING_URL, proxies=None):
         try:
             record, comments, error, left = review_full(args.repo, args.pr, args.head, args.base, args.model,
                                                         args.provider, args.effort, args.max_tokens, args.budget,
-                                                        args.max_turns, args.by, args.work, api_url=api_url,
+                                                        args.max_turns, args.by, args.work, tests=args.tests, api_url=api_url,
                                                         listing_url=listing_url, proxies=proxies, state=state)
             write(record, comments)
             finish()

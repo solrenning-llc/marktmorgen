@@ -81,7 +81,8 @@ check("a refused run is asked for once without tests, and after another refusal 
       [("run", [ask(T, tests=False)]),
        ("person", f"the complete review at {A} does not count, and is not asked for again: {T}: the provider refused it without tests too")])
 ONLY = "the provider refused it, and without tests it does not count here (RA (f))"
-check("in a PR that changes a script of Redis a refused run is not asked for again: a person decides, in a review and in a conference;"
+READ = "a script of Redis that a scripts/test_*_redis.py reads"
+check(f"in a PR that changes {READ} a refused run is not asked for again: a person decides, in a review and in a conference;"
       " one lost for another reason is asked for again with tests, once; and two that ran the tests are enough",
       [step(pr(redis=True), [run(G), refused(T)]),
        step(pr(B, redis=True), [run(T, verdict=CH), run(G)] + [refused(T, B, A), run(G, B, A)], [answer(A, B)]),
@@ -94,12 +95,20 @@ check("in a PR that changes a script of Redis a refused run is not asked for aga
 check("there, a review said to count that ran no test is for a person, whatever its verdict, also when the author answered it",
       [step(pr(redis=True), [refused(T), run(T, tests=False, verdict=CH), run(G)]), step(pr(redis=True), [run(T), run(G, ran=False)]),
        step(pr(B, redis=True), [run(T, verdict=CH), run(G, ran=False)], [answer(A, B)])],
-      [("person", f"no test run, in a PR that changes a script of Redis, where it does not count (RA (f)): complete review of {w} at {A}") for w in (T, G, G)])
+      [("person", f"no test run, in a PR that changes {READ}, where it does not count (RA (f)): complete review of {w} at {A}") for w in (T, G, G)])
+check("there, one owed at a head since left is for a person, not asked for again at the new one, in a review and in a conference",
+      [step(pr(B, redis=True), [run(G), lost(T)]),
+       step(pr(C, redis=True), [run(T, verdict=CH), run(G), run(G, B, A), lost(T, B, A)], [answer(A, B)])],
+      [("person", f"the head is {B}, with the complete review of {T} at {A} still due"),
+       ("person", f"the head is {C}, with the first conference of {T} at {B} still due")])
+check("and whoever calls next_step reads there which scripts these are, and what is done with one that none of these tests reads",
+      [words in " ".join(steps.next_step.__doc__.split()) for words in (f"changes {READ}, itself or by a journey of tests/security/ (redis: True, when in doubt too,",
+       "False when none of them reads the script, and then a refused run is made again without tests)")], [True, True])
 def unsaid():
-    """next_step of a PR of which nothing says whether it changes a script of Redis."""
+    """next_step of a PR of which nothing says whether it changes one of those scripts."""
     try: return step(pr(redis=None), [])
     except ValueError as e: return str(e)
-check("a PR of which that is not said is refused", unsaid(), "whether the PR changes a script of Redis is not said")
+check("a PR of which that is not said is refused", unsaid(), f"whether the PR changes {READ} is not said")
 check("a run lost after a refusal is asked for again without tests",
       step(pr(), [run(G), refused(T), lost(T, tests=False)]), ("run", [ask(T, tests=False, more=True)]))
 bare = [refused(T), run(T, tests=False)]

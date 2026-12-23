@@ -434,7 +434,7 @@ export async function upsertContact(
     await needContacts(room, [{ before, next: placedNext }]);
     // The count of those who left holds only people who had agreed (unsubscribe, stopWriting, imports): a contact
     // brought in already unsubscribed was never in it, so their yes takes nothing from it.
-    const counts = { agreed: agreed && !before?.agreed, left: resubscribe && before?.agreed ? -1 : 0 } as const;
+    const counts: ContactCount = before?.agreed ? { agreed: false, left: resubscribe ? -1 : 0 } : agreed ? { agreed: true, left: 0 } : { agreed: false, left: 0 };
     const joined = input.sid ? joinedCommands(input.sid, email) : [];
     // An order's write to a row counted in the contacts' slot is not charged to the order (writeContactIf, inContacts):
     // the slot is counted at what it changed once written.
@@ -460,8 +460,8 @@ const CONTACT_WRITE_TRIES = 3;
 
 /**
  * The most redis.call one run of CONTACT_WRITE_IF makes: the row's read, the mark's read, the row, the lifted mark,
- * the companies' lifted mark (since #4026), the agreed count, the left count (INCR or DECR, one of them) and the
- * stores joined (the SREM that asks, SADD, EXPIREAT). Upstash bills a script as one command plus every call inside it
+ * the companies' lifted mark (since #4026), one count (ContactCount) and the stores joined (the SREM that asks, when
+ * the set ends, SADD, EXPIREAT). Upstash bills a script as one command plus every call inside it
  * (lib/capped-count.ts), so a script is 1 + this. Held against the script's text in tests/contacts-write-cost.test.ts.
  */
 export const CONTACT_WRITE_CALLS = 10;
@@ -528,33 +528,44 @@ function afterDeletion(mark: string | null, at: string | undefined): boolean {
  * The part of both scripts below that writes the row and, before it, the store among those the address joined
  * (KEYS[`index`], ARGV[`member`] the store's id and the next one the day it ends), when they are given. Before the row
  * (#5911): Redis undoes nothing when it refuses a later call, and a row no index names is one that "delete me from
- * every store" would not find. The day the set ends comes after the row, so a row refused leaves it as it was; when it
- * is that day that is refused, the row is put back as it was read (`cur`, of the script around this) or taken out. Each
- * of these is a pcall, so a refusal is known: what was added before it is taken out again (a store already there stays),
- * and the script answers 3, nothing written. Whether Redis lets it take a store out is asked before anything is added,
- * with an SREM of what is never there (the store's id is not empty): refused, the script ends with nothing written. The
- * row goes back before the store comes out: if Redis refuses that too, the script fails with both there, a row that is
- * found. Its longest way is the written one: a refusal ends the script, with two calls more at most.
+ * every store" would not find. So the row is written last, once the set has the store and ends no sooner than its day,
+ * and is never taken back. A set that ends later is left as it is; one that never ends holds the store already, so it
+ * is given its day after the row, whether Redis takes it or not. Each of these is a pcall, so a refusal is known: what
+ * was added before it is taken out again (a store already there stays), a day moved goes back where it was, and the
+ * script answers 3, nothing written. Whether Redis lets it take a store out is asked before anything is added, with an
+ * SREM of what is never there (the store's id is not empty), and a day goes back by the call that moved it. Its longest
+ * way is the written one: a refusal ends the script, with two calls more at most and none of those that follow the row.
  */
 const writeRowJoined = (index: number, member: number): string[] => [
-  "local put = 0",
+  "local put, was, day = 0, 0, 0",
   `if #ARGV >= ${member + 1} then`,
+  `  day = tonumber(ARGV[${member + 1}]) * 1000`,
   `  put = redis.pcall("SREM", KEYS[${index}], "")`,
-  `  if type(put) ~= "table" then put = redis.pcall("SADD", KEYS[${index}], ARGV[${member}]) end`,
+  `  if type(put) ~= "table" then was = redis.pcall("PEXPIRETIME", KEYS[${index}]) end`,
+  '  if type(put) == "table" or type(was) == "table" then return 3 end',
+  `  put = redis.pcall("SADD", KEYS[${index}], ARGV[${member}])`,
   '  if type(put) == "table" then return 3 end',
   "end",
-  'local kept = redis.pcall("HSET", KEYS[1], ARGV[1], ARGV[3])',
-  `if type(kept) ~= "table" and #ARGV >= ${member + 1} then`,
-  `  kept = redis.pcall("EXPIREAT", KEYS[${index}], ARGV[${member + 1}])`,
-  '  if type(kept) == "table" then',
-  '    if cur then redis.call("HSET", KEYS[1], ARGV[1], cur) else redis.call("HDEL", KEYS[1], ARGV[1]) end',
-  "  end",
-  "end",
+  "local kept = 0",
+  `if was ~= -1 and was < day then kept = redis.pcall("EXPIREAT", KEYS[${index}], ARGV[${member + 1}]) end`,
+  'if type(kept) == "table" then was = -1 else kept = redis.pcall("HSET", KEYS[1], ARGV[1], ARGV[3]) end',
   'if type(kept) == "table" then',
   `  if put == 1 then redis.call("SREM", KEYS[${index}], ARGV[${member}]) end`,
+  `  if was >= 0 and was < day then redis.call("EXPIREAT", KEYS[${index}], math.ceil(was / 1000)) end`,
   "  return 3",
   "end",
+  `if was == -1 then redis.pcall("EXPIREAT", KEYS[${index}], ARGV[${member + 1}]) end`,
 ];
+
+/**
+ * What a contact's write counts: one more who agreed, or one more or one fewer who left, never two of them. Those who
+ * left are counted only among those who had agreed (upsertContact), so somebody new to the first count is in no other.
+ */
+type ContactCount = { agreed: true; left: 0 } | { agreed: false; left: -1 | 0 | 1 };
+
+/** The count of both scripts below: one at the most (ContactCount). */
+const COUNT_ONE =
+  'if ARGV[7] == "1" then redis.call("INCR", KEYS[3]) elseif ARGV[8] == "1" then redis.call("INCR", KEYS[4]) elseif ARGV[8] == "-1" then redis.call("DECR", KEYS[4]) end';
 
 /**
  * A contact's row written only while it and the address's deleted mark hold what was read, with the counts that go
@@ -565,13 +576,13 @@ const writeRowJoined = (index: number, member: number): string[] => [
  * is not looked at), ARGV[5] the SHA-1 of the mark's value as read ("" for none), ARGV[6] "1" to lift it with the
  * write (their own yes, given after the deletion), and the companies' mark with it, in the same step (#4026: a lift
  * sent in a write of its own could be lost, and the next yes no longer finds them deleted), ARGV[7] "1" to count one
- * more who agreed, ARGV[8] "1" or "-1" for one more or one fewer who left; with KEYS[6] (the person's set of stores
+ * more who agreed, or ARGV[8] "1" or "-1" for one more or one fewer who left (ContactCount); with KEYS[6] (the person's set of stores
  * joined, lib/joined-stores.ts) ARGV[9] the store's id to add to it and ARGV[10] the day it ends. Answers 1
  * written, 0 changed (nothing written), 3 refused by Redis (nothing written: writeRowJoined).
  */
 export const CONTACT_WRITE_IF = [
   // Its first line names it, so the tests' Redis (lib/redis-memory.ts) runs the same check in one step.
-  "-- marktmorgen:contact-write-if:v4",
+  "-- marktmorgen:contact-write-if:v5",
   'local cur = redis.call("HGET", KEYS[1], ARGV[1])',
   'local seen = ""',
   "if cur then seen = redis.sha1hex(cur) end",
@@ -588,8 +599,7 @@ export const CONTACT_WRITE_IF = [
   '  redis.call("HDEL", KEYS[2], ARGV[4])',
   '  redis.call("DEL", KEYS[5])',
   "end",
-  'if ARGV[7] == "1" then redis.call("INCR", KEYS[3]) end',
-  'if ARGV[8] == "1" then redis.call("INCR", KEYS[4]) elseif ARGV[8] == "-1" then redis.call("DECR", KEYS[4]) end',
+  COUNT_ONE,
   "return 1",
 ].join("\n");
 
@@ -610,7 +620,7 @@ export const CONTACT_WRITE_IF = [
  * Billed as one EVAL and its calls, at most CONTACT_FENCED_WRITE_CALLS; lib/redis-memory.ts runs the same steps.
  */
 export const CONTACT_FENCED_WRITE_IF = [
-  "-- marktmorgen:contact-fenced-write-if:v6",
+  "-- marktmorgen:contact-fenced-write-if:v7",
   'local ends = redis.call("PEXPIRETIME", KEYS[5])',
   "if ends == -2 then return 2 end",
   'local cur = redis.call("HGET", KEYS[1], ARGV[1])',
@@ -635,8 +645,7 @@ export const CONTACT_FENCED_WRITE_IF = [
   '  redis.call("HDEL", KEYS[2], ARGV[4])',
   '  redis.call("DEL", KEYS[6])',
   "end",
-  'if ARGV[7] == "1" then redis.call("INCR", KEYS[3]) end',
-  'if ARGV[8] == "1" then redis.call("INCR", KEYS[4]) elseif ARGV[8] == "-1" then redis.call("DECR", KEYS[4]) end',
+  COUNT_ONE,
   "return 1",
 ].join("\n");
 
@@ -663,7 +672,7 @@ async function writeContactIf(
   mark: string | null,
   next: Contact,
   lift: boolean,
-  counts: { agreed: boolean; left: -1 | 0 | 1 },
+  counts: ContactCount,
   joined: (string | number)[][],
   room: ContactRoom,
   /** upsertContact's `fence` (never an order's): the write runs CONTACT_FENCED_WRITE_IF, and "gone" is its refusal. */
@@ -709,7 +718,7 @@ async function writeRowIf(
   was: string,
   value: string,
   mark: { print: string; markWas: string; mark: string | null; lift: boolean } | null,
-  counts: { agreed: boolean; left: -1 | 0 | 1 },
+  counts: ContactCount,
   strict = false,
   /** joinedCommands: the person's set of stores joined, added to in the script after its checks. */
   joined: (string | number)[][] = [],

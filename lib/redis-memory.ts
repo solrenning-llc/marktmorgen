@@ -1412,7 +1412,7 @@ export class MemoryRedis {
         // lib/contacts.ts CONTACT_FENCED_WRITE_IF: CONTACT_WRITE_IF (the row and the mark as read) only while its fence exists,
         // a mark lifted only when older than the fence (its second, on this clock); 2 refused by the fence, 0 changed, 1 written, 3 refused by Redis.
         // KEYS[6] the companies' deletion mark, deleted with the lifted print (#4026); KEYS[7] the stores joined.
-        if (key.startsWith("-- marktmorgen:contact-fenced-write-if:v6\n") && ((args[0] === "6" && args.length === 16) || (args[0] === "7" && args.length === 19))) {
+        if (key.startsWith("-- marktmorgen:contact-fenced-write-if:v7\n") && ((args[0] === "6" && args.length === 16) || (args[0] === "7" && args.length === 19))) {
           const withIndex = args[0] === "7";
           const [list, marks, agreedCount, leftCount, fence, companyMark] = args.slice(1, 7);
           const [field, was, value, print, markWas, liftAsked, agreed, leftBy, lifetime, member, day] = args.slice(withIndex ? 8 : 7);
@@ -1438,7 +1438,7 @@ export class MemoryRedis {
           if (lift) { this.run(["HDEL", marks, print]); this.run(["DEL", companyMark]); this.scriptCalls += 2; }
           // Counted before it runs, as Upstash bills a call that fails (review of #5900, A2).
           if (agreed === "1") { this.scriptCalls += 1; this.run(["INCR", agreedCount]); }
-          if (leftBy === "1") { this.scriptCalls += 1; this.run(["INCR", leftCount]); }
+          else if (leftBy === "1") { this.scriptCalls += 1; this.run(["INCR", leftCount]); }
           else if (leftBy === "-1") { this.scriptCalls += 1; this.run(["DECR", leftCount]); }
           return 1;
         }
@@ -1503,7 +1503,7 @@ export class MemoryRedis {
         // lib/contacts.ts CONTACT_WRITE_IF: a contact's row written only while it and the address's deleted mark hold what was read, with its counts.
         // KEYS[5] the companies' deletion mark, deleted with the lifted suppression (#4026). With the person's set of
         // stores joined (KEYS[6], ARGV[9] the store, ARGV[10] its day), added to after the checks and before the row (#5911).
-        if (key.startsWith("-- marktmorgen:contact-write-if:v4\n") && ((args[0] === "5" && args.length === 14) || (args[0] === "6" && args.length === 17))) {
+        if (key.startsWith("-- marktmorgen:contact-write-if:v5\n") && ((args[0] === "5" && args.length === 14) || (args[0] === "6" && args.length === 17))) {
           const withIndex = args[0] === "6";
           const [list, marks, agreedCount, leftCount, companyMark] = args.slice(1, 6);
           const [field, was, value, print, markWas, lift, agreed, left, member, day] = args.slice(withIndex ? 7 : 6);
@@ -1516,7 +1516,7 @@ export class MemoryRedis {
             this.inScript(["DEL", companyMark]);
           }
           if (agreed === "1") this.inScript(["INCR", agreedCount]);
-          if (left === "1") this.inScript(["INCR", leftCount]);
+          else if (left === "1") this.inScript(["INCR", leftCount]);
           else if (left === "-1") this.inScript(["DECR", leftCount]);
           return 1;
         }
@@ -5098,28 +5098,39 @@ export class MemoryRedis {
   }
 
   /**
-   * lib/contacts.ts writeRowJoined: whether the set lets a store go, the store added to those the address joined
-   * (`joined`: its set, the store, its day), the row, then the day, each a pcall. False when one was refused, with the row
-   * put back as it was (not a call of the script's to read it: it was read there before) and the store added taken out.
+   * lib/contacts.ts writeRowJoined: the store put among those the address joined (`joined`: its set, the store, its day)
+   * and the set's end made no sooner than its day, then the row, last. False when Redis refused one of them, with what
+   * came before it put back; a set that never ends is given its day after the row, refused or not.
    */
   private writeRowJoined(list: string, field: string, value: string, joined: [string, string, string] | null): boolean {
-    const cur = this.run(["HGET", list, field]);
+    const [set, store, day] = joined ?? ["", "", "0"];
     let put: unknown = 0;
-    let written = false;
+    let was = 0;
+    let moved = false;
     try {
       if (joined) {
-        this.inScript(["SREM", joined[0], ""]);
-        put = this.inScript(["SADD", joined[0], joined[1]]);
+        this.inScript(["SREM", set, ""]);
+        was = Number(this.inScript(["PEXPIRETIME", set]));
+        put = this.inScript(["SADD", set, store]);
+        if (was !== -1 && was < Number(day) * 1000) {
+          this.inScript(["EXPIREAT", set, day]);
+          moved = true;
+        }
       }
       this.inScript(["HSET", list, field, value]);
-      written = true;
-      if (joined) this.inScript(["EXPIREAT", joined[0], joined[2]]);
-      return true;
     } catch {
-      if (written) this.inScript(typeof cur === "string" ? ["HSET", list, field, cur] : ["HDEL", list, field]);
-      if (joined && put === 1) this.inScript(["SREM", joined[0], joined[1]]);
+      if (put === 1) this.inScript(["SREM", set, store]);
+      if (moved && was >= 0) this.inScript(["EXPIREAT", set, String(Math.ceil(was / 1000))]);
       return false;
     }
+    if (was === -1) {
+      try {
+        this.inScript(["EXPIREAT", set, day]);
+      } catch {
+        // It never ends, and holds the store: the row is found.
+      }
+    }
+    return true;
   }
 
   /**

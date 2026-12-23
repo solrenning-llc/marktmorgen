@@ -300,7 +300,7 @@ async function main() {
     const list = "pre_p6", email = "joiner@example.com", sid = "0123456789abcdef0123456789abcdef";
     let wrote = false;
     redis.pipeline = async (commands: Commands) => {
-      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v4"))) {
+      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v5"))) {
         wrote = true;
         return real(commands);
       }
@@ -314,7 +314,7 @@ async function main() {
     is("P6: a row written is always findable by \"delete me from every store\"", listed, true);
   }
   // P8 (#5911): Redis undoes nothing when it refuses a script's later call, and the row read back was taken for the whole
-  // write. So the store joined comes before the row, in both scripts, and the end of its set and the counts after it.
+  // write. So the store joined and the end of its set come before the row, in both scripts, and the counts after it.
   for (const [n, what, fence] of [[8, "a sign-up"], [9, "a sign-up behind a link", { key: "nl:test:p8-fence", seconds: 3600 }]] as const) {
     const list = `pre_p${n}`, email = `joiner.${n}@example.com`, sid = `${n}123456789abcdef0123456789abcdef`;
     const said = { agreed: true, explicit: true, source: "free", sid, at: new Date().toISOString(), ...(fence ? { fence } : {}) } as const;
@@ -345,6 +345,23 @@ async function main() {
       is(`${what} whose row is refused leaves the stores joined as they were (${listedBefore ? "there" : "not there"} before${letsGo ? "" : ", and none may be taken out"}), and no room taken`,
         [answer, row(list, late), joinedKeys(late).filter((k) => redis.run(["SISMEMBER", k, sid]) === 1), await taken()], ["unknown", null, listedBefore ? [set] : [], room]);
     }
+    // The end of the set refused, and nothing may be taken out of the list (review of this change, N3): no row is
+    // written that no set names once an earlier end comes, or that a set never ending is left with.
+    for (const sooner of [true, false]) {
+      const late = `ends.${n}.${sooner}@example.com`, [, set, end] = joinedCommands(sid, late)[1].map(String), early = Number(end) - 86_400;
+      if (sooner) for (const command of [["SADD", set, sid], ["EXPIREAT", set, early]]) redis.run(command);
+      const before = await taken();
+      redis.run = ((command: (string | number)[]) => {
+        if (command[0] === "EXPIREAT" || (command[0] === "HDEL" && command[1] === leadsKey(list))) throw new Error("NOPERM no permissions to run this command");
+        return run(command);
+      }) as typeof redis.run;
+      const answer = await again(late);
+      redis.run = run;
+      is(`${what} whose stores joined may not be given their end is not written (${sooner ? "they end sooner" : "none before"})`,
+        [answer, row(list, late), redis.run(["PEXPIRETIME", set]), await taken()], ["unknown", null, sooner ? early * 1000 : -2, before]);
+      const then = await again(late);
+      is(`${what} written once they may: its set ends on its day`, [then, row(list, late) !== null, redis.run(["PEXPIRETIME", set])], ["written", true, Number(end) * 1000]);
+    }
   }
   {
     const list = "pre_p10", email = "leaver@example.com";
@@ -364,10 +381,10 @@ async function main() {
   }
   {
     // The stand-in does not run the Lua: the order is read in the text of each script.
-    const order = (script: string) => ["SADD", "HSET", "EXPIREAT", "INCR", "DECR"].map((name) => script.search(new RegExp(`redis\\.p?call\\("${name}"`)));
+    const order = (script: string) => ["SADD", "EXPIREAT", "HSET", "INCR", "DECR"].map((name) => script.search(new RegExp(`redis\\.p?call\\("${name}"`)));
     for (const [name, script] of [["CONTACT_WRITE_IF", CONTACT_WRITE_IF], ["CONTACT_FENCED_WRITE_IF", CONTACT_FENCED_WRITE_IF]] as const) {
       const at = order(script);
-      is(`${name} puts the store joined before the row, and the end of its set and the counts after it`, [at.every((i) => i > 0), at.every((i, n) => n === 0 || i > at[n - 1])], [true, true]);
+      is(`${name} puts the store joined and the end of its set before the row, and the counts after it`, [at.every((i) => i > 0), at.every((i, n) => n === 0 || i > at[n - 1])], [true, true]);
     }
   }
   {

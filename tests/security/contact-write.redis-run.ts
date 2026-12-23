@@ -25,9 +25,11 @@ const now = Date.now(), day = Math.floor(now / 1000) + 86_400;
 /** A mark of a deletion an hour before the fence was given, and one of a deletion an hour after it. */
 const before = String(Math.floor(now / 1000) - 3_600), after = String(Math.floor(now / 1000) + 3_600);
 const fence: Command[] = [["SET", FENCE, "1", "EX", LIFETIME]];
-/** The store joined before, in a set that ends the day this run gives it, or an earlier one, and another store in that one. */
+/** The store joined before, in a set that ends the day this run gives it, an earlier one, a later one or none, and another store in the earlier one. */
 const joined: Command[] = [["SADD", JOINED, STORE], ["EXPIREAT", JOINED, day]];
 const sooner: Command[] = [["SADD", JOINED, STORE], ["EXPIREAT", JOINED, day - 3_600]];
+const later: Command[] = [["SADD", JOINED, STORE], ["EXPIREAT", JOINED, day + 3_600]];
+const never: Command[] = [["SADD", JOINED, STORE]];
 const other: Command[] = [["SADD", JOINED, "f".repeat(32)], ["EXPIREAT", JOINED, day - 3_600]];
 const old: Command[] = [["HSET", LIST, ROW, "old"]];
 
@@ -41,10 +43,10 @@ type Case = {
   row?: string;
   mark?: string;
   lift?: boolean;
-  /** The answer of each script (-1 an error of Redis's), or null where the case is of the fenced one only. */
+  /** The answer of each script (-1 an error of Redis's), or null where the case is of the other one only. */
   plain: number | null;
-  fenced: number;
-  /** An error that leaves the row there, and the store among those joined. */
+  fenced: number | null;
+  /** The row there, and the store among those joined, are read as well. */
   found?: boolean;
 };
 const CASES: Case[] = [
@@ -58,14 +60,20 @@ const CASES: Case[] = [
   { what: "the row refused, the store joined before", there: joined, denied: ["hset"], plain: 3, fenced: 3 },
   { what: "the row refused, the store joined before, in a set that ends sooner", there: sooner, denied: ["hset"], plain: 3, fenced: 3 },
   { what: "the row refused, another store joined before", there: other, denied: ["hset"], plain: 3, fenced: 3 },
-  { what: "the row refused, the store joined before in a set that never ends", there: [["SADD", JOINED, STORE]], denied: ["hset"], plain: 3, fenced: 3 },
+  { what: "the row refused, the store joined before in a set that never ends", there: never, denied: ["hset"], plain: 3, fenced: 3 },
   { what: "the row refused, and nothing may be taken out of the stores joined", denied: ["hset", "srem"], plain: 3, fenced: 3 },
   { what: "nothing may be taken out of the stores joined", denied: ["srem"], plain: 3, fenced: 3 },
+  // Of the plain one only: the fenced script asks first when its fence ends, by the same command.
+  { what: "when the stores joined end may not be asked", denied: ["pexpiretime"], plain: 3, fenced: null },
   { what: "nothing may be added to the stores joined", denied: ["sadd"], plain: 3, fenced: 3 },
   { what: "the stores joined may not be given an end", denied: ["expireat"], plain: 3, fenced: 3 },
   { what: "nor when the row was there", there: [...old, ...other], row: "old", denied: ["expireat"], plain: 3, fenced: 3 },
   { what: "nor when the store was", there: [...old, ...sooner], row: "old", denied: ["expireat"], plain: 3, fenced: 3 },
-  { what: "nor may the new row be taken out", denied: ["expireat", "hdel"], plain: -1, fenced: -1, found: true },
+  { what: "nor may a row be taken out", denied: ["expireat", "hdel"], plain: 3, fenced: 3 },
+  { what: "nor may a row be taken out, and the store was joined in a set that ends sooner", there: sooner, denied: ["expireat", "hdel"], plain: 3, fenced: 3 },
+  { what: "nor when it never ends: it holds the store, and the row is written", there: never, denied: ["expireat"], plain: 1, fenced: 1, found: true },
+  { what: "a store joined before, in a set that ends later", there: later, plain: 1, fenced: 1, found: true },
+  { what: "another store joined before, in a set that never ends", there: [["SADD", JOINED, "f".repeat(32)]], plain: 1, fenced: 1 },
   { what: "the stores joined are a key of another kind", there: [["SET", JOINED, "not a set"]], plain: 3, fenced: 3 },
   { what: "the list is a key of another kind, and there is no row to read", there: [["SADD", LIST, "x"]], plain: -1, fenced: -1 },
   { what: "the fence is gone", there: [["DEL", FENCE]], plain: null, fenced: 2 },

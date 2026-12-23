@@ -121,21 +121,14 @@ export async function releaseStorage(folder: string, id: string, fence?: StoreLi
 }
 
 /**
- * The reservations of these ids (ARGV) taken off the store's list, in one step and with no lock of its own: while
- * somebody holds the list's lock (KEYS[2]) it is theirs to write, so -1 and nothing is read. How many went (0 when they
- * were already gone, or the list is: a store erased meanwhile is never given a list again); -2, and nothing written, for
- * a list that does not read whole: every row is held to what decode and change hold it to (its id, its own; its bytes and
- * its time, here below 10^14 too, the most digits that cjson writes back as they were; its file, of this store's folder
- * and as readVaultPath of lib/vault-rules.ts reads one, with its session, or neither), and no file is on two rows.
+ * Reads the store's list (KEYS[1], as Redis keeps it in raw) whole into rows, or answers -2: every row is held to what
+ * decode and change hold it to (its id, its own; its bytes and its time, here below 10^14 too, the most digits that cjson
+ * writes back as they were; its file, of this store's folder and as readVaultPath of lib/vault-rules.ts reads one, with
+ * its session, or neither), and no file is on two rows.
  */
-const GIVE_BACK = `-- marktmorgen:storage-give-back:v2
-if redis.call("EXISTS", KEYS[2]) == 1 then return -1 end
-local raw = redis.call("GET", KEYS[1])
-if not raw then return 0 end
-local ok, rows = pcall(cjson.decode, raw)
+const WHOLE_LIST = `local ok, rows = pcall(cjson.decode, raw)
 if not ok or string.sub(raw, 1, 1) ~= "[" or #rows > 64 then return -2 end
-local theirs, ids, files, kept, gone = {}, {}, {}, {}, 0
-for i = 1, #ARGV do theirs[ARGV[i]] = true end
+local ids, files = {}, {}
 local hex = string.rep("[0-9a-f]", 16)
 local whose = "^vault/" .. string.sub(KEYS[1], -32) .. "/([A-Za-z0-9_%-]+)/" .. hex .. "%-([A-Za-z0-9%._%-]+)$"
 local function count(n, least) return type(n) == "number" and n >= least and n < 100000000000000 and n % 1 == 0 end
@@ -151,7 +144,46 @@ for i = 1, #rows do
     if not owner or #owner > 40 or #name > 120 then return -2 end
     files[file] = true
   end
-  if theirs[id] then gone = gone + 1 else kept[#kept + 1] = row end
+end`;
+
+/**
+ * The row of one file (ARGV[1]) on the store's list: its reservation's id and its session at the provider; {} when none
+ * is for it, and -2 for a list that does not read whole (WHOLE_LIST), as a row that lost its file may be this one's. Read
+ * inside Redis, so that not the whole list travels for one row.
+ */
+const HELD_BY = `-- marktmorgen:storage-held-by:v1
+local raw = redis.call("GET", KEYS[1])
+if not raw then return {} end
+${WHOLE_LIST}
+for i = 1, #rows do
+  if rows[i]["pathname"] == ARGV[1] then return {rows[i]["id"], rows[i]["uploadId"]} end
+end
+return {}`;
+
+/** What the store's list still holds for one file: its reservation's id and its session; null only when Redis says that nothing is. */
+export async function storageHeldBy(folder: string, pathname: string): Promise<{ id: string; uploadId: string } | null> {
+  const [said] = await redisPipeline([["EVAL", HELD_BY, 1, key(folder), pathname]]);
+  if (Array.isArray(said) && said.length === 0) return null;
+  const [id, uploadId] = Array.isArray(said) && said.length === 2 ? said : [];
+  if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || typeof uploadId !== "string" || !uploadId) throw new Error("storage_unknown");
+  return { id, uploadId };
+}
+
+/**
+ * The reservations of these ids (ARGV) taken off the store's list, in one step and with no lock of its own: while
+ * somebody holds the list's lock (KEYS[2]) it is theirs to write, so -1 and nothing is read. How many went (0 when they
+ * were already gone, or the list is: a store erased meanwhile is never given a list again); -2, and nothing written, for
+ * a list that does not read whole (WHOLE_LIST).
+ */
+const GIVE_BACK = `-- marktmorgen:storage-give-back:v2
+if redis.call("EXISTS", KEYS[2]) == 1 then return -1 end
+local raw = redis.call("GET", KEYS[1])
+if not raw then return 0 end
+${WHOLE_LIST}
+local theirs, kept, gone = {}, {}, 0
+for i = 1, #ARGV do theirs[ARGV[i]] = true end
+for i = 1, #rows do
+  if theirs[rows[i]["id"]] then gone = gone + 1 else kept[#kept + 1] = rows[i] end
 end
 if gone > 0 then redis.call("SET", KEYS[1], gone < #rows and cjson.encode(kept) or "[]") end
 return gone`;

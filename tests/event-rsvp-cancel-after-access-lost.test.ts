@@ -19,6 +19,7 @@ import { POST as rsvpPost } from "@/app/api/store/community/rsvp/route";
 import { freshConfig, memberKey, readConfig, saveConfig, type Member } from "@/lib/community";
 import { createEvent, rsvpNumbers } from "@/lib/community-events";
 import { emailKey, mintPass, passCookieName } from "@/lib/learn";
+import { DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -107,6 +108,27 @@ async function main(): Promise<void> {
 
   part("Taking a place still asks for the workshop");
   is("Ana cannot take one back", (await act(ana, "going")).includes("n=eventlocked"), true);
+
+  part("A member deleted from the store");
+  {
+    await act(ben, "notgoing");
+    const listId = club.listId!;
+    const real = Date.now;
+    const deletedAgo = (seconds: number) => pipeline([["HSET", suppressedKey(listId), suppressionPrint(listId, "ben@rsvplost.example"), Math.floor(real() / 1000) - seconds]]);
+    // Deleted within the window when the request began; a minute goes by before its write, so the print is older by then.
+    await deletedAgo(DELETION_RUN_SECONDS - 30);
+    const through = redis.pipeline;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (String(commands[0]?.[3]).startsWith("nl:data:")) Date.now = () => real() + 60_000;
+      return through(commands);
+    }) as typeof redis.pipeline;
+    is("no place while the deletion may still run, however slow the request", (await act(ben, "going")).includes("n=going"), false);
+    Date.now = real;
+    redis.pipeline = through;
+    is("none is kept", await going(), 0);
+    await deletedAgo(DELETION_RUN_SECONDS + 30);
+    is("back after it, he takes one", (await act(ben, "going")).includes("n=going"), true);
+  }
 
   part("The event's page offers the way to give the place back to a member it locks out");
   {

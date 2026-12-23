@@ -14,6 +14,7 @@ import { memberKey } from "@/lib/community";
 import { openSubmissionDoor, type DoorAsk, type DoorSteps } from "@/lib/submission-store";
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { DELETION_RUN_SECONDS, justErased, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { dataUsed } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -81,6 +82,9 @@ async function main(): Promise<void> {
   part("A print that does not read");
   print("yesterday");
   is("nothing is kept, and none of the three says otherwise", await all(), [["deleted", false], "UnknownReplyError", ["UnknownReplyError", 0]]);
+  const before = (await dataUsed(store))?.used;
+  await come(Date.now());
+  is("the room taken for the place is given back", (await dataUsed(store))?.used, before);
   is("asked by itself, it is unknown", await justErased({ listId, emails: [EMAIL], ranSeconds: 0 }).catch(said), "UnknownReplyError");
   done();
 }

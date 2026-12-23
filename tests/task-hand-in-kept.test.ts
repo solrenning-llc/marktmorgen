@@ -32,8 +32,8 @@ import { answering } from "./security/next-headers";
 import { paidPeriod } from "./billing-period-fixture";
 import { deleted, files, setFailDeletes } from "./buyer-actions-blob";
 import { POST } from "@/app/api/store/course/task/route";
-import { ADD_UNLESS_ERASED } from "@/lib/suppression";
-import { addProduct, claimHandle, ensureStatsId, setProductCourse, setSubscription, storeFolder, storeForEmail, storeRef, type Store } from "@/lib/store";
+import { ADD_UNLESS_ERASED, DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductCourse, setSubscription, storeFolder, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { editCourse, emptyCourse, saveCourse } from "@/lib/course";
 import { emailKey, mintPass, passCookieName, recordEnrollment, storeKey } from "@/lib/learn";
 import { noteTaskUpload, saveTask, submissionOf } from "@/lib/assignment";
@@ -149,6 +149,28 @@ test("control: a hand-in that goes through keeps its file and counts its bytes",
   assert.equal((await submissionOf(w.courseId, w.lessonId, emailKey(BUYER)))?.file?.path, path);
   assert.equal(await counted(w), 1000);
   await everyKeptFileCounted(w, "control");
+});
+
+test("a student deleted while a slow hand-in runs keeps nothing, and one deleted long before hands in", async () => {
+  const w = await world("handinslow", true);
+  const listId = (await ensureListId("handinslow@example.com"))!.listId!;
+  const RealDate = Date.now;
+  const deletedAgo = (seconds: number) => realPipeline([["HSET", suppressedKey(listId), suppressionPrint(listId, BUYER), Math.floor(RealDate() / 1000) - seconds]]);
+  // Deleted within the window when the request began; a minute goes by before its write, so the print is older by then.
+  await deletedAgo(DELETION_RUN_SECONDS - 30);
+  failing(takesWorkRoom(w), async (commands) => {
+    Date.now = () => RealDate() + 60_000;
+    return realPipeline(commands);
+  });
+  try {
+    assert.notEqual((await handIn(w, await uploaded(w))).status, 200);
+  } finally {
+    Date.now = RealDate;
+    redis.pipeline = realPipeline;
+  }
+  assert.equal(await submissionOf(w.courseId, w.lessonId, emailKey(BUYER)), null, "nothing of theirs is kept");
+  await deletedAgo(DELETION_RUN_SECONDS + 30);
+  assert.equal((await handIn(w, await uploaded(w))).status, 200, "a student who came back hands in");
 });
 
 test("the work's write reached Redis but its answer was lost: the kept file stays counted", async () => {

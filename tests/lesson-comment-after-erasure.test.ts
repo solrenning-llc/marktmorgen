@@ -9,7 +9,7 @@
  */
 import { NextRequest } from "next/server";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { editCourse, emptyCourse, saveCourse } from "@/lib/course";
+import { editCourse, emptyCourse, saveCourse, type Course } from "@/lib/course";
 import { readListing } from "@/lib/catalog";
 import { emailKey, recordOpenEnrollment } from "@/lib/learn";
 import { ADD_LESSON_COMMENT, CLAIM_LESSON_NAME, addComment, commenterName, lessonComments } from "@/lib/lesson-comments";
@@ -22,6 +22,13 @@ import { POST } from "@/app/api/store/course/comment/route";
 import { ROOM } from "./data-room";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+
+/** One change of an outline that must go through. */
+function edited(...change: Parameters<typeof editCourse>): Course {
+  const done = editCourse(...change);
+  if (!done.ok) throw new Error(`the outline was not changed: ${done.reason}`);
+  return done.course;
+}
 
 const OWNER = "lesson-owner@example.com";
 const DANA = "dana.gone@example.com";
@@ -36,8 +43,8 @@ async function shop(): Promise<Shop> {
   await ensureStoreId(OWNER);
   const made = await addProduct(OWNER, "Bread course", "", "29", null);
   if (!made.ok) throw new Error("no product");
-  let outline = editCourse(emptyCourse(), { op: "module-add", title: "Start" }).course;
-  outline = editCourse(outline, { op: "lesson-add", moduleId: outline.modules[0].id, title: "One" }).course;
+  let outline = edited(emptyCourse(), { op: "module-add", title: "Start" });
+  outline = edited(outline, { op: "lesson-add", moduleId: outline.modules[0].id, title: "One" });
   await saveCourse(outline, ROOM);
   if (!(await setProductCourse(OWNER, made.product.id, { id: outline.id, lessons: 1 })).ok) throw new Error("not a course");
   const store = (await storeForEmail(OWNER))!;

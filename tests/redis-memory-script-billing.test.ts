@@ -1,6 +1,6 @@
 /**
  * The calls these scripts bill besides the EVAL (issue #5918, item 10), held to the calls a real Redis makes inside
- * them, read from its command statistics below, in the cases listed in RUNS. Upstash bills each call a script makes,
+ * them, read from its command statistics below, in the cases listed in RUNS (and, for item 22, in ORDER_RUNS). Upstash bills each call a script makes,
  * also one that fails, and none after the call that stops it. Before, the stand-in billed some calls together ahead of
  * them, so a script that stopped early billed calls that never ran (ERASED_WITHIN, KEEP_UNLESS_ERASED_LIVE,
  * KEEP_RECEIPT, KEEP_LINK_IF_LIVE, KEEP_OPEN_IF_LIVE, STOCK_BIND); and it refused a key of another kind before billing
@@ -13,6 +13,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { createConnection, createServer } from "node:net";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { LIKE_PRESS } from "@/lib/community";
+import { ORDER_WRITE, ORDER_WRITE_IF_NEW, ORDER_WRITE_IF_SAME, ORDER_WRITE_IF_STORE_LIVE, ORDER_WRITE_ONCE } from "@/lib/order-data";
 import { MemoryRedis } from "@/lib/redis-memory";
 
 const WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of value";
@@ -99,6 +102,59 @@ const RUNS: Run[] = [
   { name: "studio-demo take, bytes of +5", setup: [["HSET", "k", "actions", "0", "bytes", "0", "expiresAt", "9999999999"]], eval: take.map((a, i) => (i === 5 ? "+5" : a)), calls: 3, reply: null, error: INTEGER },
   { name: "studio-demo take, bytes of 5.0", setup: [["HSET", "k", "actions", "0", "bytes", "0", "expiresAt", "9999999999"]], eval: take.map((a, i) => (i === 5 ? "5.0" : a)), calls: 3, reply: null, error: INTEGER },
 ];
+
+// Issue #5918, item 22: ORDER_WRITE, the scripts that hold it and the like that gives a point with it billed none of
+// their calls, or only the fence's two. Each case names the calls Redis makes, in the order it makes them.
+/** An order write's keys and arguments: the room is KEYS[1], and each command names its key, k, l or m. */
+const order = (body: string, commands: string[][], more: { keys?: string[]; before?: string[]; after?: string[] } = {}) => {
+  const keys = ["room", "k", "l", "m", ...(more.keys ?? [])];
+  const said = commands.flatMap(([name, key, ...rest]) => [name, String(keys.indexOf(key) + 1), String(rest.length), ...rest]);
+  return ["EVAL", body, String(keys.length), ...keys, ...(more.before ?? []), String(commands.length), ...said, ...(more.after ?? [])];
+};
+const sha1 = (text: string) => createHash("sha1").update(text).digest("hex");
+const refused = (error: string) => `\u0000order-write-error:${error}`;
+const setnx = ["HSETNX", "k", "f", "v"];
+const press = (token: string, expect: string, point: string) => order(LIKE_PRESS, [["ZINCRBY", "k", "1", "au"]], { keys: ["lock", "likes", "trace", "members"], after: ["au", token, "who", "ref", expect, point] });
+const locked = ["SET", "lock", "tok"];
+const author = ["HSET", "members", "au", JSON.stringify({ k: "au", e: "p", removed: false, muted: false })];
+const ORDER_RUNS: (Run & { made: string })[] = [
+  { name: "ORDER_WRITE, HSETNX makes the key and the field", setup: [], eval: order(ORDER_WRITE, [setnx]), made: "exists type hsetnx hexists hstrlen exists hget hget hset", calls: 9, reply: [208, 1] },
+  { name: "ORDER_WRITE, HSETNX of a field that is there", setup: [["HSET", "k", "f", "old"]], eval: order(ORDER_WRITE, [setnx]), made: "exists type hexists hstrlen hsetnx hexists hstrlen", calls: 7, reply: [0, 0] },
+  { name: "ORDER_WRITE, HSET of a field that is there, a new one, and the first again", setup: [["HSET", "k", "a", "1"]], eval: order(ORDER_WRITE, [["HSET", "k", "a", "1", "b", "2", "a", "3"]]), made: "exists type hexists hstrlen hexists hset hexists hstrlen hexists hstrlen hget hget hset", calls: 13, reply: [96, 1] },
+  { name: "ORDER_WRITE, HINCRBY of a new field, then of the same", setup: [], eval: order(ORDER_WRITE, [["HINCRBY", "k", "f", "1"], ["HINCRBY", "k", "f", "1"]]), made: "exists type hincrby hexists hstrlen type hexists hstrlen hincrby hexists hstrlen exists hget hget hset", calls: 15, reply: [208, 1, 2] },
+  { name: "ORDER_WRITE, SET of a key that is there and INCR of one that is not", setup: [["SET", "k", "x"]], eval: order(ORDER_WRITE, [["SET", "k", "longer"], ["INCR", "l"]]), made: "exists type type strlen set type strlen exists type type incr type strlen exists hget hget hset", calls: 17, reply: [144, "OK", 1] },
+  { name: "ORDER_WRITE, SADD of a member that is there, a new one, and the same again", setup: [["SADD", "k", "a"]], eval: order(ORDER_WRITE, [["SADD", "k", "a", "b", "b"]]), made: "exists type sismember sismember sadd sismember hget hget hset", calls: 9, reply: [96, 1] },
+  { name: "ORDER_WRITE, SADD makes the key, the member twice", setup: [], eval: order(ORDER_WRITE, [["SADD", "k", "a", "a"]]), made: "exists type sadd sismember exists hget hget hset", calls: 8, reply: [208, 1] },
+  { name: "ORDER_WRITE, ZADD of a member that is there, twice", setup: [["ZADD", "k", "1", "a"]], eval: order(ORDER_WRITE, [["ZADD", "k", "2", "a", "3", "a"]]), made: "exists type zscore zadd", calls: 4, reply: [0, 0] },
+  { name: "ORDER_WRITE, HINCRBY, ZINCRBY and SADD with too few words", setup: [["HSET", "k", "f", "1"], ["ZADD", "l", "1", "a"], ["SADD", "m", "a"]], eval: order(ORDER_WRITE, [["HINCRBY", "k"], ["ZINCRBY", "l", "1"], ["SADD", "m"]]), made: "exists type exists type exists type", calls: 6, reply: [0, ...Array(3).fill(refused("ERR Wrong number of args calling Redis command from script"))] },
+  { name: "ORDER_WRITE, ZADD NX of a member that is there and of a new one", setup: [["ZADD", "k", "1", "a"]], eval: order(ORDER_WRITE, [["ZADD", "k", "NX", "2", "a", "3", "b"]]), made: "exists type zscore zscore zadd zscore hget hget hset", calls: 9, reply: [176, 1] },
+  { name: "ORDER_WRITE, ZINCRBY makes the key", setup: [], eval: order(ORDER_WRITE, [["ZINCRBY", "k", "1", "a"]]), made: "exists type zincrby zscore exists hget hget hset", calls: 8, reply: [304, "1"] },
+  { name: "ORDER_WRITE, a list, its time and its end", setup: [], eval: order(ORDER_WRITE, [["RPUSH", "k", "a", "b"], ["EXPIRE", "k", "60"], ["DEL", "k"]]), made: "exists type rpush type expire type del exists hget hget hset", calls: 11, reply: [176, 2, 1, 1] },
+  { name: "ORDER_WRITE, a key of another kind", setup: [["SET", "k", "x"]], eval: order(ORDER_WRITE, [["HSET", "k", "f", "v"]]), made: "exists type hset", calls: 3, reply: [0, refused(WRONGTYPE)] },
+  { name: "ORDER_WRITE, a command it does not run", setup: [], eval: order(ORDER_WRITE, [["GET", "k"]]), made: "", calls: 0, reply: [-1] },
+  { name: "ORDER_WRITE_IF_NEW, the field there", setup: [["HSET", "k", "f", "old"]], eval: order(ORDER_WRITE_IF_NEW, [setnx, ["HSET", "l", "a", "1"]]), made: "type type type hexists", calls: 4, reply: [-2] },
+  { name: "ORDER_WRITE_IF_NEW, a second key of another kind", setup: [["SET", "l", "x"]], eval: order(ORDER_WRITE_IF_NEW, [setnx, ["HSET", "l", "a", "1"]]), made: "type type type", calls: 3, reply: [-1] },
+  { name: "ORDER_WRITE_IF_NEW, a room of another kind", setup: [["SET", "room", "x"]], eval: order(ORDER_WRITE_IF_NEW, [setnx]), made: "type", calls: 1, reply: [-1] },
+  { name: "ORDER_WRITE_IF_NEW, written", setup: [], eval: order(ORDER_WRITE_IF_NEW, [setnx]), made: "type type hexists, then the nine", calls: 12, reply: [208, 1] },
+  { name: "ORDER_WRITE_IF_SAME, the second field changed", setup: [["HSET", "m", "a", "1", "b", "2"]], eval: order(ORDER_WRITE_IF_SAME, [setnx], { before: ["2", "4", "a", sha1("1"), "4", "b", sha1("1")] }), made: "hget hget", calls: 2, reply: [-2] },
+  { name: "ORDER_WRITE_IF_SAME, written", setup: [], eval: order(ORDER_WRITE_IF_SAME, [setnx], { before: ["1", "4", "a", ""] }), made: "hget, then the nine", calls: 10, reply: [208, 1] },
+  { name: "ORDER_WRITE_ONCE, the mark there", setup: [["SET", "k", "old"]], eval: order(ORDER_WRITE_ONCE, [["SET", "k", "v", "NX"]]), made: "get", calls: 1, reply: [-2, "old"] },
+  { name: "ORDER_WRITE_ONCE, written", setup: [], eval: order(ORDER_WRITE_ONCE, [["SET", "k", "v", "NX"]]), made: "get exists type type set type strlen exists hget hget hset", calls: 11, reply: [128, "OK"] },
+  { name: "ORDER_WRITE_ONCE, a command refused, so the mark goes", setup: [["SET", "l", "x"]], eval: order(ORDER_WRITE_ONCE, [["SET", "k", "v", "NX"], ["SADD", "l", "a"]]), made: "get exists type type set type strlen exists type sadd exists hget hget hset del", calls: 15, reply: [128, "OK", refused(WRONGTYPE)] },
+  { name: "ORDER_WRITE_IF_STORE_LIVE, no store", setup: [], eval: order(ORDER_WRITE_IF_STORE_LIVE, [setnx], { keys: ["live", "erasing"], after: ["f"] }), made: "exists", calls: 1, reply: [-3] },
+  { name: "ORDER_WRITE_IF_STORE_LIVE, written", setup: [["SET", "live", "ref"]], eval: order(ORDER_WRITE_IF_STORE_LIVE, [setnx], { keys: ["live", "erasing"], after: ["f"] }), made: "exists hexists, then the nine", calls: 11, reply: [208, 1] },
+  { name: "LIKE_PRESS, the lock another press's", setup: [locked], eval: press("mine", "0", "1"), made: "get", calls: 1, reply: [0] },
+  { name: "LIKE_PRESS, the like changed", setup: [locked, ["SADD", "likes", "who"]], eval: press("tok", "0", "1"), made: "get sismember", calls: 2, reply: [2] },
+  { name: "LIKE_PRESS, liked with no point", setup: [locked], eval: press("tok", "0", "0"), made: "get sismember sadd sadd", calls: 4, reply: [1, 1, 1, 0] },
+  { name: "LIKE_PRESS, liked with a point", setup: [locked, author], eval: press("tok", "0", "1"), made: "get sismember hget, the eight of a ZINCRBY that makes its key, sadd sadd", calls: 13, reply: [1, 1, 1, 304] },
+  { name: "LIKE_PRESS, taken back, one board to lower and one to repair", setup: [locked, ["SADD", "likes", "who"], ["ZADD", "k", "2", "au"], ["ZADD", "l", "-1", "au"]], eval: press("tok", "1", "1"), made: "get sismember zscore zscore zincrby zadd srem srem", calls: 8, reply: [1, 0, 0, 0] },
+];
+for (const { made, name, calls } of ORDER_RUNS) {
+  const then = { "then the nine": 9, "the eight of a ZINCRBY that makes its key": 8 };
+  const named = made.split(", ").reduce((sum, part) => sum + (then[part as keyof typeof then] ?? part.split(" ").filter(Boolean).length), 0);
+  test(`${name}: the calls named are the calls counted`, () => assert.equal(named, calls));
+}
+RUNS.push(...ORDER_RUNS);
 
 for (const one of RUNS) {
   test(`stand-in: ${one.name} bills ${one.calls} call(s) besides the EVAL`, () => {

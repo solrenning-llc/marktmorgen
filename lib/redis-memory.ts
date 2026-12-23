@@ -5395,7 +5395,7 @@ export class MemoryRedis {
     if (!Number.isInteger(n) || n < 1 || keys.length !== n) throw new Error("ERR studio-demo: arguments");
     for (const k of keys) this.live(k);
     const field = (hash: Map<string, string> | undefined, name: string) => hash?.get(name);
-    const digits = (value: string | undefined) => (value === undefined ? null : /^\d{1,15}$/.test(value) ? Number(value) : -1);
+    const digits = (value: string | undefined) => (value === undefined ? null : /^(0|[1-9]\d{0,14})$/.test(value) ? Number(value) : -1);
     const held = this.data.get(keys[0]);
     // Every script but the seed starts with an HMGET of KEYS[1], which Redis runs, bills and refuses on a key of another
     // kind (issue #5918, item 10: the refusal came before that HMGET was billed).
@@ -5404,9 +5404,8 @@ export class MemoryRedis {
       throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
     }
     const hash = held instanceof Map ? held : undefined;
-    // The scripts' writes, run as the Lua runs them, each billed right before it runs: a HINCRBY on a count Redis does not
-    // read as a whole number in 64 bits ("01" passes the scripts' own digits check) is refused there, and here too (issue
-    // #5918, item 11; before, the counts were written straight into the hash and "01" was taken). Each write gets the
+    // The scripts' writes, run as the Lua runs them, each billed right before it runs, so what Redis's HINCRBY refuses is
+    // refused here too (issue #5918, item 11; a count of "01" no longer gets this far, #5931). Each write gets the
     // argument as the Lua passes it, unparsed: an amount the scripts read with tonumber ("010", "+5", "5.0") is refused by
     // the HINCRBY, and one past 2^53 (9223372036854775807) is taken whole, not rounded.
     const call = (command: (string | number)[]) => {

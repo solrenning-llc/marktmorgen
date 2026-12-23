@@ -10,11 +10,12 @@
  * run it belongs to still holds its open attempt; erased, nothing is written.
  * Synthetic in-memory Redis only.
  */
-import { claimAttempts, countRetry, countWaits, forgetPersonCommands, noteRuns, openRuns, personOf, settleAttempts, settleLeftIfRun, type Settled } from "@/lib/flow-runs";
+import { claimAttempts, countRetry, countWaits, forgetPersonCommands, noteRuns, personOf, settleAttempts, settleLeftIfRun, type Settled } from "@/lib/flow-runs";
 import { RUN_KEEP_SECONDS } from "@/lib/flow-limits";
 import { redisPipeline } from "@/lib/redis";
 import { advance, store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { openRuns } from "./open-runs";
 
 const LIST = "l".repeat(16);
 const FLOW = "f".repeat(12);

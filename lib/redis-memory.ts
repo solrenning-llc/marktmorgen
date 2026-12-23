@@ -1092,6 +1092,35 @@ export class MemoryRedis {
           if (n >= Number(below)) return -1;
           return this.run(["INCR", counter]);
         }
+        // lib/flow-runs.ts FLOW_RUN_OPEN: a run opened only while its start is still claimed and its person not deleted.
+        if (key.startsWith("-- marktmorgen:flow-run-open:v1\n") && args[0] === "5" && args.length === 15) {
+          const [, run, log, index, claimKey, erased, claim, print, stamp, within, email, gen, started, keep, person] = args;
+          // Each call billed right before it runs: the TIME only when the mark is a second.
+          const call = (command: (string | number)[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          if (call(["GET", claimKey]) !== claim) return 0;
+          const at = call(["HGET", erased, print]);
+          if (at !== null) {
+            let recent = true;
+            if (/^\d+$/.test(String(at))) {
+              this.scriptCalls += 1;
+              recent = Number(at) >= Math.floor(this.clock() / 1000) - Number(within);
+            }
+            if (recent) {
+              call(["DEL", claimKey]);
+              return 0;
+            }
+          }
+          call(["DEL", run, log]);
+          call(["HSET", run, "email", email, "status", "running", "step", "0", "note", "", "startedAt", stamp, "updatedAt", stamp, "gen", gen]);
+          call(["EXPIRE", run, keep]);
+          call(["RPUSH", log, started]);
+          call(["EXPIRE", log, keep]);
+          call(["ZADD", index, stamp, person]);
+          return 1;
+        }
         // lib/flows.ts FLOW_QUEUED: each claim still pending becomes the 400-day mark and its run is queued, in one step.
         if (key.startsWith("-- marktmorgen:flow-queued:v1\n") && Number(args[0]) >= 3) {
           const keys = args.slice(1, 1 + Number(args[0])), argv = args.slice(1 + Number(args[0]));

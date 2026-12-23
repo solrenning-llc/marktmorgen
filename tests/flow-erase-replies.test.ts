@@ -1,8 +1,9 @@
 import { FlowWriteUnconfirmed, forgetStoreWorkflows, forgetWorkflowPerson, readFlows, removeFlow } from "@/lib/flows";
-import { openRuns, personOf } from "@/lib/flow-runs";
+import { personOf } from "@/lib/flow-runs";
 import type { Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { openRuns } from "./open-runs";
 
 // A workflow's erasure is confirmed reply by reply (Codex M on #3083, proof tests/m-3083-erasure-reply.proof.ts in
 // docs/codex-m-checkpoint-2026-11-06.md): erase() checked only that the pipeline answered a list of the right length,

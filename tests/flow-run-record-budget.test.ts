@@ -19,16 +19,16 @@ is(`the worst record (${worst} bytes) fits the room charged (${RUN_RECORD_CHARS}
 // Every literal field name written on a run's record (the run key in TypeScript, KEYS[1] in its scripts).
 const source = readFileSync("lib/flow-runs.ts", "utf8");
 const written = new Set<string>();
-for (const m of source.matchAll(/redis\.call\("(?:HSET|HSETNX|HINCRBY)", KEYS\[1\],([^)]*)\)/g)) {
-  for (const f of m[1].matchAll(/"([a-zA-Z]+)"\s*,/g)) written.add(f[1]);
-}
-for (const m of source.matchAll(/\["(?:HSET|HSETNX|HINCRBY)", run(?:Key\([^)]*\))?,([^\]]*)\]/g)) {
-  const parts = m[1].split(",").map((p) => p.trim());
+/** The literal names of a write's name and value pairs: a literal value ("running") is no field. */
+const addNames = (list: string): void => {
+  const parts = list.split(",").map((p) => p.trim());
   for (let i = 0; i < parts.length; i += 2) {
     const name = /^"([a-zA-Z]+)"$/.exec(parts[i]);
     if (name) written.add(name[1]);
   }
-}
+};
+for (const m of source.matchAll(/redis\.call\("(?:HSET|HSETNX|HINCRBY)", KEYS\[1\],([^)]*)\)/g)) addNames(m[1]);
+for (const m of source.matchAll(/\["(?:HSET|HSETNX|HINCRBY)", run(?:Key\([^)]*\))?,([^\]]*)\]/g)) addNames(m[1]);
 // The two counters named through ARGV in WAIT_IF_RUN (countWaits: "waits" and "offLooks").
 written.add("waits");
 written.add("offLooks");

@@ -1,8 +1,9 @@
 import { FlowWriteUnconfirmed, forgetWorkflowPerson, readFlows, removeFlow } from "@/lib/flows";
-import { FlowRunUnavailable, openRuns, personOf } from "@/lib/flow-runs";
+import { FlowRunUnavailable, personOf } from "@/lib/flow-runs";
 import type { Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { openRuns } from "./open-runs";
 
 // Removing a workflow erases its runs (purgeFlow). When that erasure cannot be confirmed, the workflow must stay
 // listed, so a later removal, a person's erasure request (forgetWorkflowPerson) or the store's deletion

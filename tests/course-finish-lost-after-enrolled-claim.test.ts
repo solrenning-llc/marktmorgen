@@ -65,7 +65,7 @@ async function main() {
     };
     const queuedFor = async (email: string) => ((await original([["ZRANGEBYSCORE", "nl:mail:flowq", "-inf", "+inf"]]))[0] as string[]).filter((item) => item.endsWith(`|${email}`)).length;
     const ttlOf = async (key: string) => (await original([["TTL", key]]))[0] as number;
-    const isRunRecord = (c: (string | number)[]) => c[0] === "HSET" && String(c[1]).startsWith("nl:wf:run:") && c.includes("running");
+    const isRunRecord = (c: (string | number)[]) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:flow-run-open:v1\n");
     const isQueueing = (c: (string | number)[]) => (c[0] === "ZADD" && c[1] === "nl:mail:flowq") || (c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:flow-queued:v1\n"));
 
     const failures: [string, (c: (string | number)[]) => boolean][] = [

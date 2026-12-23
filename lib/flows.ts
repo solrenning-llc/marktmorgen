@@ -79,6 +79,7 @@ import { readForm } from "@/lib/form-store";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SITE_URL } from "@/lib/site-url";
 import { usedLinkIn } from "@/lib/mail-clicks";
+import { ERASURE_SECONDS } from "@/lib/waitlist";
 import { courseProgress } from "@/lib/learn";
 // As a namespace, so it never clashes with a named import of the same helpers elsewhere in this file.
 import * as exactReply from "@/lib/redis-reply";
@@ -1039,21 +1040,30 @@ async function startFlows(store: Store, flows: Flow[], addresses: string[], list
     // Stamped from the workflow list as read (listReadAt, the second before it was read), which chose step 0: never
     // from this later clock, and never below a layout mark it already holds. A save that moved the steps after that
     // read is then after the stamp, and the run is held instead of sent from the new order (Codex L and X6, #4539).
-    await openRuns(flow.id, fresh, layoutStamp(flow, Math.min(listReadAt, now)));
+    // Only while they were not deleted meanwhile: a deletion's mark is looked for as far back as a deletion may run
+    // (ERASURE_SECONDS) and this start has, since its list, and then its contact, were read.
+    const ran = Math.max(0, Math.ceil(Date.now() / 1000) - listReadAt);
+    const answers = await openRuns(
+      flow.id, store.listId, fresh.map((email) => ({ email, claimKey: enrolledKey(flow.id, email) })),
+      { claim: PENDING_START, erasedWithin: ERASURE_SECONDS + ran }, layoutStamp(flow, Math.min(listReadAt, now)),
+    );
+    const opened = fresh.filter((_, i) => answers[i]);
+    if (opened.length < fresh.length) await giveBackRuns(store.listId, fresh.length - opened.length, now);
+    if (!opened.length) continue;
     // Its place in the queue and its 400-day mark in one atomic step: both or neither. A start whose claim is gone
     // (the person was erased meanwhile) is not queued. Exactly the number queued, from 0 to all, confirms it.
     const member = (address: string) => `${store.listId}|${store.handle}|${flow.id}|0|${address}`;
     const queued = await redisPipeline([[
-      "EVAL", FLOW_QUEUED, 2 + fresh.length, QUEUE, statsKey(flow.id), ...fresh.map((address) => enrolledKey(flow.id, address)),
-      now + flow.steps[0].delayHours * 3600, ENROLLED_KEEP_SECONDS, PENDING_START, ...fresh.map(member),
+      "EVAL", FLOW_QUEUED, 2 + opened.length, QUEUE, statsKey(flow.id), ...opened.map((address) => enrolledKey(flow.id, address)),
+      now + flow.steps[0].delayHours * 3600, ENROLLED_KEEP_SECONDS, PENDING_START, ...opened.map(member),
     ]]).then((replies) => countOf(repliesFor(replies, 1)?.[0]), () => null);
-    if (queued === null || queued < 0 || queued > fresh.length) {
+    if (queued === null || queued < 0 || queued > opened.length) {
       // Not confirmed: the script may still have run, its answer lost. The start is given back, with the day's place,
       // only where it is proven that nothing was queued and the run never moved (firstStepNeverQueued), so the same
       // event starts it again at once instead of after the pending claim lapses. Anywhere else the start stays: a start
       // given back after its step went out would send that step twice (Codex X5 and Codex P on #4307).
-      const never = await firstStepNeverQueued(flow.id, QUEUE, fresh.map((address) => ({ email: address, member: member(address) })));
-      const back = fresh.filter((_, i) => never[i] === true);
+      const never = await firstStepNeverQueued(flow.id, QUEUE, opened.map((address) => ({ email: address, member: member(address) })));
+      const back = opened.filter((_, i) => never[i] === true);
       if (back.length) {
         await redisPipeline(back.map((address) => ["DEL", enrolledKey(flow.id, address)])).catch(() => {});
         await giveBackRuns(store.listId, back.length, now);

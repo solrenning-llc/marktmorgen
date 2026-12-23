@@ -53,6 +53,9 @@ class Redis:
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against the dedicated CI Redis on loopback port 16379")
+    # CI runs this file; the script that opens a workflow's run is run with it.
+    from test_flow_run_open_redis import main as flow_run_open_main
+    flow_run_open_main()
     root = Path(__file__).resolve().parents[1]
     source = (root / "lib/crm.ts").read_text(encoding="utf-8")
     match = re.search(r"export const SAVE_CRM_PIPELINES = `([^`]+)`;", source)

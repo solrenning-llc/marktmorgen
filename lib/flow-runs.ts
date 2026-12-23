@@ -64,7 +64,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { dataBytes } from "@/lib/store-data-rules";
 import { MAX_RUN_EVENTS, MAX_STEPS, RUN_KEEP_SECONDS } from "@/lib/flow-limits";
 
@@ -266,24 +267,54 @@ export async function firstStepNeverQueued(flowId: string, queueKey: string, ent
   });
 }
 
-/** Opens a fresh run for each of these people, at the first step, each with a generation of its own. */
-export async function openRuns(flowId: string, emails: string[], nowSeconds = Math.floor(Date.now() / 1000)): Promise<void> {
-  if (!emails.length) return;
-  const commands: (string | number)[][] = [];
-  for (const email of emails) {
+/**
+ * Opens one person's run, in one step and only while their start is still claimed and they were not deleted from the
+ * store within the last ARGV[4] seconds on Redis's own clock (lib/suppression.ts ERASED_WITHIN). A deletion marks the
+ * person first and then takes their runs and their claim away, so a start already under way never writes their address
+ * back after it (#4773). KEYS the run, its history, the list of runs, the claim and the store's prints; ARGV the
+ * pending claim, the person's print, the second the run is stamped with, the seconds above, the address, the run's
+ * generation, its first event, how long it is kept and the person's key. 1 opened; 0 not, with nothing written and the
+ * claim let go. A mark that is not whole seconds refuses too. Mirrored for tests in lib/redis-memory.ts.
+ */
+export const FLOW_RUN_OPEN = `-- marktmorgen:flow-run-open:v1
+if redis.call("GET", KEYS[4]) ~= ARGV[1] then return 0 end
+local at = redis.call("HGET", KEYS[5], ARGV[2])
+if at and (not string.match(at, "^%d+$") or tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[4])) then
+  redis.call("DEL", KEYS[4])
+  return 0
+end
+redis.call("DEL", KEYS[1], KEYS[2])
+redis.call("HSET", KEYS[1], "email", ARGV[5], "status", "running", "step", 0, "note", "", "startedAt", ARGV[3], "updatedAt", ARGV[3], "gen", ARGV[6])
+redis.call("EXPIRE", KEYS[1], ARGV[8])
+redis.call("RPUSH", KEYS[2], ARGV[7])
+redis.call("EXPIRE", KEYS[2], ARGV[8])
+redis.call("ZADD", KEYS[3], ARGV[3], ARGV[9])
+return 1`;
+
+/**
+ * Opens a fresh run for each of these people, at the first step, each with a generation of its own, and says for each
+ * whether it was opened (FLOW_RUN_OPEN). `claim` is what a start still on its way holds under its key, and
+ * `erasedWithin` how far back a deletion still refuses. An answer that is not known throws.
+ */
+export async function openRuns(
+  flowId: string,
+  listId: string,
+  people: { email: string; claimKey: string }[],
+  fence: { claim: string; erasedWithin: number },
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<boolean[]> {
+  if (!people.length) return [];
+  const started = event({ at: nowSeconds, step: -1, stepId: "", kind: "run", state: "started", note: "Started." });
+  const commands: (string | number)[][] = people.map(({ email, claimKey }) => {
     const person = personOf(email);
-    commands.push(
-      ["DEL", runKey(flowId, person), logKey(flowId, person)],
-      ["HSET", runKey(flowId, person), "email", normaliseEmail(email), "status", "running", "step", 0, "note", "", "startedAt", nowSeconds, "updatedAt", nowSeconds, "gen", newToken()],
-      ["EXPIRE", runKey(flowId, person), RUN_KEEP_SECONDS],
-      ["RPUSH", logKey(flowId, person), event({ at: nowSeconds, step: -1, stepId: "", kind: "run", state: "started", note: "Started." })],
-      ["EXPIRE", logKey(flowId, person), RUN_KEEP_SECONDS],
-      ["ZADD", indexKey(flowId), nowSeconds, person],
-    );
-  }
+    const keys = [runKey(flowId, person), logKey(flowId, person), indexKey(flowId), claimKey, suppressedKey(listId)];
+    return ["EVAL", FLOW_RUN_OPEN, keys.length, ...keys, fence.claim, suppressionPrint(listId, email), nowSeconds, fence.erasedWithin, normaliseEmail(email), newToken(), started, RUN_KEEP_SECONDS, person];
+  });
   // Runs whose records have aged out leave the index too; everything younger stays, so it can be erased.
   commands.push(["ZREMRANGEBYSCORE", indexKey(flowId), 0, nowSeconds - RUN_KEEP_SECONDS], ["EXPIRE", indexKey(flowId), RUN_KEEP_SECONDS]);
-  await redisPipeline(commands);
+  const opened = repliesFor(await redisPipeline(commands), commands.length)?.slice(0, people.length);
+  if (!opened || opened.some((reply) => reply !== 0 && reply !== 1)) throw new UnknownReplyError("opening a workflow run");
+  return opened.map((reply) => reply === 1);
 }
 
 /**

@@ -545,13 +545,47 @@ export async function abortVaultUpload(pathname: string): Promise<boolean | "tri
   return firstControl(pathname, "abort", false, () => cancelAtStore(config, upload), (answer) => answer === true);
 }
 
+/** Where an open upload's own record is kept, for the erasure that deletes it with the rest of what a person sent. */
+export const vaultUploadRecordKey = (pathname: string): string => uploadKey(pathname);
+
+/**
+ * Gives an upload up for a person's erasure, which may be pressed again after any step of it failed. True only once R2
+ * confirmed it. So R2 is asked again until that is written down, whatever other cancel is under way or was never
+ * answered, and these are not counted among the requests one upload may make: a cancel is free at R2, and each press of
+ * the erasure pays for its own commands. The upload's record is what R2 is asked again by, so it stays there: the
+ * erasure deletes it with the door that leads to it (lib/submission-store.ts).
+ *
+ * R2 has no session left once it is canceled, and also once it is finished, and says so by name (404 NoSuchUpload:
+ * docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html, read 23 December 2026). A finish is claimed
+ * before R2 is asked (closeVaultUpload), so with no claim of one, read after R2's answer, the session was canceled. Any
+ * other 404 (a bucket that is not there, after a change of settings) says nothing of the session, and confirms nothing.
+ */
+export async function eraseVaultUpload(pathname: string): Promise<boolean> {
+  const config = vaultConfig();
+  if (!config || !isRedisConfigured()) return false;
+  if (!isVaultPath(pathname)) return true;
+  const before = await readControl(pathname, "abort");
+  if (before?.state === "answered" && before.answer === true) return true;
+  const upload = await readUpload(pathname);
+  if (!upload) return false;
+  const { status, text } = await askToCancel(config, upload);
+  const noSession = upload.uploadId !== "" && status === 404 && tag(text, "Code") === "NoSuchUpload";
+  const canceled = [200, 204].includes(status) || (noSession && (await readControl(pathname, "done")) === null);
+  // Not written down: the record is still there, and pressing again asks R2 again.
+  if (canceled) await answerControl(pathname, "abort", true).catch((error) => console.error("a vault upload's cancel was not written down", error));
+  return canceled;
+}
+
+/** Asks R2 to cancel an upload: its session, or the object of a file sent whole. */
+function askToCancel(config: Config, upload: Upload) {
+  const url = objectUrl(config, upload.pathname);
+  return ask(config, "DELETE", upload.uploadId ? `${url}?uploadId=${encodeURIComponent(upload.uploadId)}` : url);
+}
+
 /** The one cancel of an upload, at the store. */
 async function cancelAtStore(config: Config, upload: Upload): Promise<boolean> {
   const pathname = upload.pathname;
-  const url = upload.uploadId
-    ? `${objectUrl(config, pathname)}?uploadId=${encodeURIComponent(upload.uploadId)}`
-    : objectUrl(config, pathname);
-  const answer = await ask(config, "DELETE", url);
+  const answer = await askToCancel(config, upload);
   // Only R2's own yes confirms it. A missing session (404) may be a finish that won the race: the finished object is
   // its, never canceled here, and its bytes stay held until the finish or the expiry settles them (Codex X6's MEDIUM
   // on #3502: a 404 with the object there was answered as a cancel, and both calls said yes).

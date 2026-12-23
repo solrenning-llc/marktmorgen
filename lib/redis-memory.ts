@@ -4221,6 +4221,24 @@ export class MemoryRedis {
           this.run(["SET", state, next]);
           return 1;
         }
+        // lib/storage-reservations.ts GIVE_BACK: the rows of these files off the store's list, unless its lock is held.
+        if (key.startsWith("-- marktmorgen:storage-give-back:v1\n") && args[0] === "2" && args.length >= 3) {
+          const [, record, lock, ...theirs] = args;
+          if (this.run(["EXISTS", lock]) === 1) return -1;
+          const raw = this.run(["GET", record]);
+          if (raw === null) return 0;
+          let rows: unknown;
+          try {
+            rows = JSON.parse(String(raw));
+          } catch {
+            return -2;
+          }
+          if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== "object")) return -2;
+          // A row with no file yet has no path, and "" names none.
+          const kept = rows.filter((row) => !theirs.includes((row as { pathname: string }).pathname));
+          if (kept.length < rows.length) this.run(["SET", record, JSON.stringify(kept)]);
+          return rows.length - kept.length;
+        }
         if (key.startsWith("-- marktmorgen:store-data:v1\n") && args[0] === "1") return this.storeData(args.slice(1));
         if (key.startsWith("-- marktmorgen:store-for-hit:v1\n") && args[0] === "1" && args.length === 5) return this.storeForHit(args.slice(1));
         if (key.startsWith("-- marktmorgen:order-write:v1\n")) return this.orderWrite(args);

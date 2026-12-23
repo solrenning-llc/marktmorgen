@@ -1782,8 +1782,17 @@ export async function moveBooking(input: {
     // refuses the move, nothing written; a reply in another shape throws and refuses it the same way.
     if (!(await keepLock(lock))) return { ok: false, reason: "error" };
     const own = busy.find((b) => b.session === session && b.hosts && b.claim);
-    // A team booking whose call is no longer a team event: its hosts' claims are let go after the move.
-    if (own && own.hosts && own.claim && !team) letGo.push({ hosts: own.hosts, claims: teamClaims(own.claim, paid, session) });
+    // A team booking whose call is no longer a team event: every claim that it has on its hosts, those of its earlier moves
+    // too, is let go after the move.
+    if (own && own.hosts && own.claim && !team) {
+      try {
+        const held = await readClaims(own.hosts);
+        const moved = own.hosts.flatMap((id) => movesOf(held.get(id) ?? [], callsId, session));
+        letGo.push({ hosts: own.hosts, claims: [...new Set([...teamClaims(own.claim, paid, session), ...moved])] });
+      } catch {
+        return { ok: false, reason: "error" };
+      }
+    }
     // One id for this booking and time: the same move asked again takes what an unknown first try kept as its own, never as
     // another store's time (Codex V's HIGH on #3490).
     const moveClaim = moveClaimId(callsId, session, start);

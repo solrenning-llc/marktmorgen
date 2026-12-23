@@ -11,8 +11,8 @@
  * lib/calls.ts, lib/team-booking.ts, lib/host-claims.ts and lib/call-meetings.ts.
  */
 import { addProduct, claimHandle, ensureStatsId, setProductCall, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import type { Store } from "@/lib/store";
-import { readListing } from "@/lib/catalog";
+import type { Product, Store } from "@/lib/store";
+import { readListing, readProduct } from "@/lib/catalog";
 import { type CallListing, confirmBooking, holdAndCheckout, moveBooking, slotsForMove } from "@/lib/calls";
 import type { CallSetup } from "@/lib/call-setup";
 import { syncMeetings } from "@/lib/call-meetings";
@@ -150,12 +150,12 @@ async function sellable(email: string, at: number): Promise<boolean> {
 const bothSellable = async (at: number) => [await sellable(ANA, at), await sellable(BEN, at)];
 
 const confirm = (session: string, start: number) =>
-  confirmBooking({ store, product: call as Parameters<typeof confirmBooking>[0]["product"], session, start, end: start + HOUR, buyerEmail: "buyer@example.com", buyerTz: NY, origin: ORIGIN });
+  confirmBooking({ store, product: call, session, start, end: start + HOUR, buyerEmail: "buyer@example.com", buyerTz: NY, origin: ORIGIN });
 /** One that a move overtook says so, and is finished by the next. */
 const confirmLate = (session: string, start: number) => confirm(session, start).then(() => "done", (error: Error) => error.message.split(";")[0]);
 /** A booking bought, paid for and, unless told not to, confirmed. */
 async function book(start: number, confirmed = true): Promise<string> {
-  const held = await holdAndCheckout({ store, product: call, start, buyerTz: NY, origin: ORIGIN });
+  const held = await holdAndCheckout({ store, product: (await readProduct(store, call.id)) as Product & { call: CallSetup }, start, buyerTz: NY, origin: ORIGIN });
   if (!held.ok) throw new Error(`no checkout: ${held.reason}`);
   sales.find((s) => s.id === held.session)!.paid = true;
   if (confirmed) await confirm(held.session, start);
@@ -202,6 +202,28 @@ async function main(): Promise<void> {
   is("what it asks of the hosts' lists: the time taken in one step, then for each host kept, and the old one let go", asked, ["claim", "keep", "keep", "let go", "let go"]);
   is("which the cost registry counts, answers lost, for each host", TEAM_MOVE_KEEP_COMMANDS_PER_HOST, CONFIRM_HOST_COMMANDS_MOST + 1);
   is("moved, and back to the time it was bought at", [await move(session, M, M), await times(M)], [[0, 2], [["0"], ["0"]]]);
+
+  session = await fresh(M);
+  sales.find((s) => s.id === session)!.paid = false;
+  is("one that Stripe's list does not show yet moves the same way", [await move(session, M, M + 2 * HOUR), await times(M)], [[2, 1], [["2"], ["2"]]]);
+
+  part("A moved booking counts once for its host when the next call is given to the one with fewer");
+  await writeTeam(store, call.id, { ...team(4), mode: "round_robin" });
+  const hostOf = () => (sales[sales.length - 1].metadata.hosts === hostId(ANA) ? "Ana" : sales[sales.length - 1].metadata.hosts === hostId(BEN) ? "Ben" : "?");
+  for (const left of [false, true]) {
+    await run([["DEL", `nl:callteam:rr:${store.callsId}:${call.id}`]]);
+    session = await fresh(M);
+    const given = [hostOf()];
+    const [entry] = await run([["HGET", `nl:call:busy:${store.callsId}`, session]]);
+    is("control: the first is moved", await move(session, M, M + 2 * HOUR), [2, 1]);
+    if (left) await run([["HSET", `nl:call:busy:${store.callsId}`, "left-by-its-hold", String(entry)]]);
+    for (const at of [M + 4 * HOUR, M + 6 * HOUR]) {
+      await book(at);
+      given.push(hostOf());
+    }
+    is(`one call each, so the third is the first host's again${left ? ", also beside an entry that the hold left in the diary" : ""}`, given, ["Ana", "Ben", "Ana"]);
+  }
+  await writeTeam(store, call.id, team());
 
   part("A move that is surely not written: its hosts never lose the time that was paid for");
   session = await fresh(M);
@@ -271,6 +293,7 @@ async function main(): Promise<void> {
     is(`moved ${what}: the new time is no other store's to sell`, await bothSellable(M + 2 * HOUR), [false, false]);
     await confirmLate(session, M);
     is(`moved ${what}: nor once it is confirmed again`, await bothSellable(M + 2 * HOUR), [false, false]);
+    is(`moved ${what}: and it is claimed once`, (await times(M)).map((own) => own.filter((t) => t === "2").length), [1, 1]);
     is(`moved ${what}: a later move leaves the one time alone`, [await move(session, M, M + 4 * HOUR), await times(M)], [[4, 2], [["4"], ["4"]]]);
   }
 
@@ -288,20 +311,43 @@ async function main(): Promise<void> {
   await refund(session);
   is("control: one never moved", await times(M), [[], []]);
 
+  part("A booking whose call is a team's no more: its move lets every time of its hosts go");
+  session = await fresh(M);
+  await move(session, M, M + 2 * HOUR);
+  fate.move = "never";
+  unread = true;
+  is("control: moved, and then a move that nobody knows to be written", [await move(session, M + 2 * HOUR, M + 4 * HOUR), await times(M)], ["error", [["2", "4"], ["2", "4"]]]);
+  await writeTeam(store, call.id, null);
+  is("moved again: the owner has its time alone, and the other host none", [await move(session, M + 2 * HOUR, M + 6 * HOUR), await times(M)], [[4, 2], [["6"], []]]);
+
   // The owner's own calls had their claim at the new time already (#3490); what a move leaves behind was theirs too.
   part("An ordinary call of the owner's: its own times never refuse it, and none is left behind");
-  await writeTeam(store, call.id, null);
   const owner = async (at: number) => (await times(at))[0];
   session = await fresh(M);
   fate.move = "never";
   unread = true;
   is("a move that nobody knows to be written: refused, and both times are the owner's", [await move(session, M, M + 2 * HOUR), await owner(M)], ["error", ["0", "2"]]);
   is("another time is asked for: moved, and both are let go", [await move(session, M, M + 4 * HOUR), await owner(M)], [[4, 1], ["4"]]);
+  for (const moment of ["diary", "keep"] as Step[]) {
+    session = await fresh(M, false);
+    before[moment] = async () => void (await move(session, M, M + 2 * HOUR));
+    await confirmLate(session, M);
+    await confirmLate(session, M);
+    is(`moved while it is confirmed (${moment}), and confirmed again: its new time is claimed once`, (await owner(M)).filter((t) => t === "2"), ["2"]);
+  }
   session = await fresh(M);
   await setProductCall(ANA, call.id, { ...call.call, weekly: WEEK.map((day) => day.map(([, to]) => [570, to] as [number, number])) });
   store = (await storeForEmail(ANA)) as Store;
   call = (await readListing(store, call.id)) as CallListing;
   is("the creator's hours begin half an hour later now: a time half into the one it has", [await move(session, M, M + HOUR / 2), await owner(M)], [[0.5, 1], ["0.5"]]);
+  session = await book(M + 2.5 * HOUR);
+  fate.move = "never";
+  unread = true;
+  await move(session, M + 2.5 * HOUR, M + 4.5 * HOUR);
+  await setProductCall(ANA, call.id, { ...call.call, weekly: WEEK });
+  store = (await storeForEmail(ANA)) as Store;
+  call = (await readListing(store, call.id)) as CallListing;
+  is("they begin as before: a time half into the one of a move that nobody knows to be written", [await move(session, M + 2.5 * HOUR, M + 4 * HOUR), await owner(M)], [[1.5, 1], ["0.5", "4"]]);
   done();
 }
 

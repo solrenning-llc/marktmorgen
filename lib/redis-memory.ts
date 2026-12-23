@@ -4226,15 +4226,18 @@ export class MemoryRedis {
           this.run(["SET", state, next]);
           return 1;
         }
-        // lib/storage-reservations.ts HELD_BY: the reservation and the session of one file, as the store's list has them.
-        if (key.startsWith("-- marktmorgen:storage-held-by:v1\n") && args[0] === "1" && args.length === 3) {
+        // lib/storage-reservations.ts HELD_BY: the reservation and the session of each of these files, as the store's list has them.
+        if (key.startsWith("-- marktmorgen:storage-held-by:v2\n") && args[0] === "1" && args.length >= 3) {
           this.scriptCalls += 1;
           const raw = this.run(["GET", args[1]]);
           if (raw === null) return [];
           const rows = this.wholeStorageList(args[1], raw);
           if (rows === null) return -2;
-          const one = rows.find((row) => row.pathname === args[2]);
-          return one ? [one.id, one.uploadId] : [];
+          const asked = args.slice(2);
+          return rows.flatMap((row) => {
+            const n = typeof row.pathname === "string" ? asked.lastIndexOf(row.pathname) + 1 : 0;
+            return n > 0 ? [[n, row.id, row.uploadId]] : [];
+          });
         }
         // lib/storage-reservations.ts GIVE_BACK: the reservations of these uploads off the store's list, unless its lock is held, or
         // a row of it does not read whole. Each call is counted before it runs, as Upstash bills one that fails.

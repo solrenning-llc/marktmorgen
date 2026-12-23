@@ -151,26 +151,32 @@ for i = 1, #rows do
 end`;
 
 /**
- * The row of one file (ARGV[1]) on the store's list: its reservation's id and its session at the provider; {} when none
- * is for it, and -2 for a list that does not read whole (WHOLE_LIST), as a row that lost its file may be this one's. Read
- * inside Redis, so that not the whole list travels for one row.
+ * The rows of these files (ARGV) on the store's list: of each, which of them it is for (1 is the first), its reservation's
+ * id and its session at the provider. {} when none is for them, and -2 for a list that does not read whole (WHOLE_LIST), as
+ * a row that lost its file may be one of theirs. Read inside Redis, so that not the whole list travels for a few rows.
  */
-const HELD_BY = `-- marktmorgen:storage-held-by:v1
+const HELD_BY = `-- marktmorgen:storage-held-by:v2
 local raw = redis.call("GET", KEYS[1])
 if not raw then return {} end
 ${WHOLE_LIST}
+local asked, held = {}, {}
+for i = 1, #ARGV do asked[ARGV[i]] = i end
 for i = 1, #rows do
-  if rows[i]["pathname"] == ARGV[1] then return {rows[i]["id"], rows[i]["uploadId"]} end
+  local n = asked[rows[i]["pathname"]]
+  if n then held[#held + 1] = {n, rows[i]["id"], rows[i]["uploadId"]} end
 end
-return {}`;
+return held`;
 
-/** What the store's list still holds for one file: its reservation's id and its session; null only when Redis says that nothing is. */
-export async function storageHeldBy(folder: string, pathname: string): Promise<{ id: string; uploadId: string } | null> {
-  const [said] = await redisPipeline([["EVAL", HELD_BY, 1, key(folder), pathname]]);
-  if (Array.isArray(said) && said.length === 0) return null;
-  const [id, uploadId] = Array.isArray(said) && said.length === 2 ? said : [];
-  if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || typeof uploadId !== "string" || !uploadId) throw new Error("storage_unknown");
-  return { id, uploadId };
+/** What the store's list still holds for these files, each at most once; none only when Redis says that nothing is. */
+export async function storageHeldBy(folder: string, pathnames: readonly string[]): Promise<HeldUpload[]> {
+  const [said] = await redisPipeline([["EVAL", HELD_BY, 1, key(folder), ...pathnames]]);
+  if (!Array.isArray(said)) throw new Error("storage_unknown");
+  return said.map((row: unknown) => {
+    const [n, id, uploadId] = Array.isArray(row) && row.length === 3 ? (row as unknown[]) : [];
+    const pathname = typeof n === "number" ? pathnames[n - 1] : undefined;
+    if (!pathname || typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || typeof uploadId !== "string" || !uploadId) throw new Error("storage_unknown");
+    return { pathname, id, uploadId };
+  });
 }
 
 /**

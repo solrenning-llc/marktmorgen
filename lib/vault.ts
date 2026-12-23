@@ -575,7 +575,7 @@ export async function eraseVaultUpload(pathname: string): Promise<HeldUpload | b
   const parts = readVaultPath(pathname);
   if (!parts) return true;
   const upload = await readUpload(pathname);
-  const row = upload ? null : await storageHeldBy(parts.folder, pathname);
+  const [row] = upload ? [] : await storageHeldBy(parts.folder, [pathname]);
   const uploadId = upload?.uploadId ?? row?.uploadId;
   const answer = uploadId !== undefined && (await askToCancel(config, { pathname, uploadId }));
   const noSession = !answer || saysNoSession(answer);

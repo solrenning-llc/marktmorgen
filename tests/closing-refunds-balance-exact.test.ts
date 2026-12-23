@@ -94,15 +94,21 @@ async function main() {
 
   part("The charge's settlement cost that does not read: unknown, never weighed in another currency");
   const euros = { object: "balance", available: [usd(100_000, "eur")], pending: [] };
-  await refused("bttextamount", euros, { ...healthyCharge, balance_transaction: { amount: "900", currency: "eur" } });
-  await refused("btzero", euros, { ...healthyCharge, balance_transaction: { amount: 0, currency: "eur" } });
-  await refused("btnocur", euros, { ...healthyCharge, balance_transaction: { amount: 900 } });
-  await refused("btupper", euros, { ...healthyCharge, balance_transaction: { amount: 900, currency: "EUR" } });
+  await refused("bttextamount", euros, { ...healthyCharge, balance_transaction: { amount: "900", currency: "eur", source: healthyCharge.id } });
+  await refused("btzero", euros, { ...healthyCharge, balance_transaction: { amount: 0, currency: "eur", source: healthyCharge.id } });
+  await refused("btnocur", euros, { ...healthyCharge, balance_transaction: { amount: 900, source: healthyCharge.id } });
+  await refused("btupper", euros, { ...healthyCharge, balance_transaction: { amount: 900, currency: "EUR", source: healthyCharge.id } });
   await refused("btid", euros, { ...healthyCharge, balance_transaction: "txn_r24balance" });
   const noTransaction: Record<string, unknown> = { ...healthyCharge };
   delete noTransaction.balance_transaction;
   await refused("btmissing", euros, noTransaction);
   await refused("chargecur", { object: "balance", available: [usd(100_000)], pending: [] }, { ...healthyCharge, currency: 840 });
+
+  part("A balance transaction that is not this charge's own (#4727): unknown, never weighed on another payment's figures");
+  await refused("btother", euros, { ...healthyCharge, balance_transaction: { amount: 900, currency: "eur", source: "ch_another" } });
+  await refused("btnosource", euros, { ...healthyCharge, balance_transaction: { amount: 900, currency: "eur" } });
+  await refused("btnullsource", euros, { ...healthyCharge, balance_transaction: { amount: 900, currency: "eur", source: null } });
+  await refused("btnoid", euros, { ...healthyCharge, id: undefined, balance_transaction: { amount: 900, currency: "eur" } });
 
   part("Controls: a confirmed empty balance is short; the healthy paths refund");
   {
@@ -118,11 +124,11 @@ async function main() {
     is("a readable dollar balance that covers it: refunded once", typeof out === "object" ? [out.done.length, out.failed, sent, saved.r] : out, [1, 0, 1, "done"]);
   }
   {
-    const { out, saved, posts: sent } = await run("euro", euros, { ...healthyCharge, balance_transaction: { amount: 900, currency: "eur" } });
+    const { out, saved, posts: sent } = await run("euro", euros, { ...healthyCharge, balance_transaction: { amount: 900, currency: "eur", source: healthyCharge.id } });
     is("a readable euro balance weighed in the currency it settles in: refunded once", typeof out === "object" ? [out.done.length, out.failed, sent, saved.r] : out, [1, 0, 1, "done"]);
   }
   {
-    const { out, saved } = await run("euroshort", { object: "balance", available: [usd(449, "eur")], pending: [] }, { ...healthyCharge, balance_transaction: { amount: 900, currency: "eur" } });
+    const { out, saved } = await run("euroshort", { object: "balance", available: [usd(449, "eur")], pending: [] }, { ...healthyCharge, balance_transaction: { amount: 900, currency: "eur", source: healthyCharge.id } });
     is("a euro balance one cent short of the settled cost (450): final short", typeof out === "object" ? [out.short.length, out.failed, saved.r] : out, [1, 0, "short"]);
   }
   done();

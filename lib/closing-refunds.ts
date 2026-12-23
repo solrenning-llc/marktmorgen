@@ -301,10 +301,12 @@ export async function available(account: string): Promise<Map<string, number>> {
  * Read exactly (CX-123 rule 24; audit R24 round 6, finding 1): a balance
  * transaction that is neither null nor an object with a whole positive amount
  * and a currency (missing, an id Stripe did not expand, an amount that does
- * not read), or a charge whose amount or currency does not read, throws, so
- * the member is tried again; the cost is never weighed in another currency.
+ * not read), one that is not this very charge's own (its `source`, #4727), or
+ * a charge whose amount or currency does not read, throws, so the member is
+ * tried again; the cost is never weighed in another currency or on another
+ * payment's figures.
  */
-export function settledCost(give: number, charge: { amount?: unknown; currency?: unknown; balance_transaction?: unknown }): { cur: string; amount: number } {
+export function settledCost(give: number, charge: { id?: unknown; amount?: unknown; currency?: unknown; balance_transaction?: unknown }): { cur: string; amount: number } {
   const paid = charge.amount;
   if (!Number.isSafeInteger(paid) || (paid as number) <= 0) throw new Error("what this payment's charge took could not be read");
   if (!Object.hasOwn(charge, "balance_transaction")) throw new Error("this payment's charge did not say what it settled as");
@@ -317,6 +319,7 @@ export function settledCost(give: number, charge: { amount?: unknown; currency?:
   if (!row || !Number.isSafeInteger(row.amount) || (row.amount as number) <= 0 || typeof row.currency !== "string" || !CURRENCY.test(row.currency)) {
     throw new Error("what this payment's charge settled as could not be read");
   }
+  if (typeof charge.id !== "string" || !charge.id || idOf(row.source) !== charge.id) throw new Error("Stripe answered with another charge's balance transaction");
   return { cur: row.currency, amount: Math.ceil((give * (row.amount as number)) / (paid as number)) };
 }
 

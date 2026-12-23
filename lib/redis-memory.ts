@@ -3771,13 +3771,28 @@ export class MemoryRedis {
           this.run(["ZADD", set, "XX", next, entry]);
           return 1;
         }
-        if (key.startsWith("-- marktmorgen:form-keep:v1\n") && args[0] === "1" && args.length === 4) {
+        if (key.startsWith("-- marktmorgen:form-keep:v2\n") && (args[0] === "2" || args[0] === "3") && args.length >= Number(args[0]) + 5) {
+          const count = Number(args[0]);
+          const [json, most, form, seconds, ...prints] = args.slice(1 + count);
+          this.scriptCalls += 1;
+          if (this.run(["HEXISTS", args[2], form]) === 0) return -1;
+          if (count === 3) {
+            this.scriptCalls += 1;
+            let timed = false;
+            for (const at of this.run(["HMGET", args[3], ...prints]) as (string | null)[]) {
+              if (at === null) continue;
+              if (!/^\d+$/.test(at)) return -3;
+              if (!timed) this.scriptCalls += 1;
+              timed = true;
+              if (Number(at) >= Math.floor(this.now() / 1000) - Number(seconds)) return -2;
+            }
+          }
           const listKey = args[1];
           this.live(listKey);
           const list = this.list(listKey);
-          list.unshift(args[2]);
+          list.unshift(json);
           const out: string[] = [];
-          while (list.length > Number(args[3])) out.push(list.pop()!);
+          while (list.length > Number(most)) out.push(list.pop()!);
           return out;
         }
         if (key.startsWith("-- marktmorgen:form-forget:v2\n")) {

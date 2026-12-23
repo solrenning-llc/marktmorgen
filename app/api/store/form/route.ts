@@ -5,7 +5,8 @@ import { DataRoomError } from "@/lib/store-data";
 import { originFrom, linkOrigin } from "@/lib/request-origin";
 import { clientAddress, fromAnotherSite, limited, unknownLimit } from "@/lib/request-guard";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
-import { readForm, addResponse, UnconfirmedKeep } from "@/lib/form-store";
+import { readForm, addResponse, namedIn, UnconfirmedKeep } from "@/lib/form-store";
+import { membersFence } from "@/lib/erasure-fence";
 import { enroll } from "@/lib/flows";
 import { FORM_ID, formOpen, outcomeOf, readAnswers, scoreOf, scoreQuery } from "@/lib/forms";
 import { askToJoin } from "@/lib/store-join";
@@ -30,6 +31,8 @@ const PER_HOUR = 20;
  * Nothing typed is ever put in an address this sends anybody to.
  */
 export async function POST(request: NextRequest) {
+  // When this request began: answers are not kept for somebody deleted from the store since (#4459).
+  const startedAt = Date.now();
   const origin = originFrom(request);
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });
   if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) return new Response("Too large", { status: 413 });
@@ -84,6 +87,9 @@ export async function POST(request: NextRequest) {
   const measured = score && score.answered > 0 ? score : null;
 
   try {
+    // Kept only while nobody the answers name is deleted from the store meanwhile (#4459). Asked before anything is
+    // sent: a store with no list to ask throws here (lib/erasure-fence.ts), and "nothing was sent" is then true.
+    const fence = await membersFence(store, namedIn(read.answers), startedAt);
     // The list, only when they checked the box: the email that asks them to confirm, never the list itself.
     let joined = false;
     if (def.offerList && one("consent") === "yes" && read.email) {
@@ -91,7 +97,9 @@ export async function POST(request: NextRequest) {
       const asked = await askToJoin({ store, email: read.email, ip, origin: linkOrigin(request, store), fromForm: true, formId: def.id, formOutcome: outcome?.id, lead }).catch(() => "error" as const);
       joined = asked === "sent";
     }
-    await addResponse(statsId, def.id, { id: randomBytes(16).toString("hex"), at: Math.floor(Date.now() / 1000), page: page?.id ?? "", answers: read.answers, outcome: outcome?.id ?? "", joined, ...(measured ? { score: measured.total, scores: measured.categories } : {}) }, store);
+    const kept = await addResponse(statsId, def.id, { id: randomBytes(16).toString("hex"), at: Math.floor(Date.now() / 1000), page: page?.id ?? "", answers: read.answers, outcome: outcome?.id ?? "", joined, ...(measured ? { score: measured.total, scores: measured.categories } : {}) }, store, fence);
+    // The form, or somebody the answers name, was deleted while this request ran: nothing was kept, and nothing follows.
+    if (kept !== "kept") return back(kept === "gone" ? "closed" : "error");
     // A form is not a return: anybody can type an address into it (Revisor 2, #2287). The person comes back by
     // confirming the sign-up the form asked for (lib/store-join.ts, confirmJoin), by paying or by a copy they asked for.
     // Somebody already on the list: the sequences that start with this form start now (lib/flows.ts checks they may be written to).

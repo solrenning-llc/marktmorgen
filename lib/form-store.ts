@@ -16,7 +16,9 @@
  * its room back. The forms themselves are few and bounded (MAX_FORMS).
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { normaliseEmail } from "@/lib/auth";
 import { type DataStore, giveData, needData, noteData } from "@/lib/store-data";
+import { DELETION_RUN_SECONDS, type MembersFence, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { dataBytes } from "@/lib/store-data-rules";
 import { UnknownReply, exactReplies, plainList } from "@/lib/redis-exact";
 import { type FormDef, type FormResponse, FORM_RESPONSE_ID, FORM_ID, KEPT_RESPONSES, MAX_FORMS, parseForm } from "@/lib/forms";
@@ -173,8 +175,28 @@ export class UnconfirmedKeep extends UnknownReply {
   }
 }
 
-/** One response kept, the newest first, and the ones past ARGV[2] let go, answered: what was really let go. */
-export const KEEP_FORM_RESPONSE = `-- marktmorgen:form-keep:v1
+/**
+ * One response kept, the newest first, and the ones past ARGV[2] let go, answered: what was really let go. Only while
+ * its form is still kept (#4368: a list made again after its form was deleted is one no deletion of a person looks in),
+ * and while nobody it names was deleted from the store in the last ARGV[4] seconds (#4459: the deletion's first step is
+ * the print, on Redis's clock, and it takes the person's responses after it), in one step with the write. KEYS[1] the
+ * form's responses, KEYS[2] the store's forms, KEYS[3] the store's prints, only when the response names somebody;
+ * ARGV[3] the form, ARGV[5..] the prints. Answers -1 for a form that is gone, -2 for a deletion that recent and -3 for
+ * a print that is not whole seconds: nothing written. Billed 1 more (HEXISTS) than before, 1 more (HMGET) for a
+ * response that names somebody and 1 more (TIME) when one of them has a print; lib/redis-memory.ts runs it the same way.
+ */
+export const KEEP_FORM_RESPONSE = `-- marktmorgen:form-keep:v2
+if redis.call("HEXISTS", KEYS[2], ARGV[3]) == 0 then return -1 end
+if KEYS[3] then
+  local now
+  for _, at in ipairs(redis.call("HMGET", KEYS[3], unpack(ARGV, 5))) do
+    if at then
+      if not string.match(at, "^%d+$") then return -3 end
+      now = now or tonumber(redis.call("TIME")[1])
+      if tonumber(at) >= now - tonumber(ARGV[4]) then return -2 end
+    end
+  end
+end
 redis.call("LPUSH", KEYS[1], ARGV[1])
 local out = {}
 while redis.call("LLEN", KEYS[1]) > tonumber(ARGV[2]) do
@@ -188,8 +210,11 @@ return out`;
  * less the oldest that should go), then set right from what the keep really
  * let go, in one script, so a deletion of the person's responses at the same
  * time, or another response, never leaves the room counting less than is kept.
+ *
+ * "gone" when the form was deleted meanwhile and "erased" when somebody the response names was (`fence`,
+ * lib/erasure-fence.ts): nothing was kept, and the room taken for it is given back.
  */
-export async function addResponse(statsId: string, formId: string, response: FormResponse, room: DataStore): Promise<void> {
+export async function addResponse(statsId: string, formId: string, response: FormResponse, room: DataStore, fence: MembersFence | null = null): Promise<"kept" | "gone" | "erased"> {
   const json = JSON.stringify(response);
   const what = "the keeping of a form response";
   const [rawKept, oldest] = exactReplies(await redisPipeline([["LLEN", responsesKey(statsId, formId)], ["LINDEX", responsesKey(statsId, formId), -1]]), 2, what);
@@ -218,12 +243,23 @@ export async function addResponse(statsId: string, formId: string, response: For
   const unconfirmed = async (): Promise<never> => {
     throw new UnconfirmedKeep(what);
   };
+  const keys = [responsesKey(statsId, formId), formsKey(statsId), ...(fence ? [suppressedKey(fence.listId)] : [])];
+  const seconds = DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence?.ranSeconds ?? 0));
+  const prints = fence?.emails.map((email) => suppressionPrint(fence.listId, email)) ?? [];
   let list: unknown[] | null;
+  let refused: unknown;
   try {
-    const [gone] = exactReplies(await redisPipeline([["EVAL", KEEP_FORM_RESPONSE, 1, responsesKey(statsId, formId), json, KEPT_RESPONSES]]), 1, what);
+    const [gone] = exactReplies(await redisPipeline([["EVAL", KEEP_FORM_RESPONSE, keys.length, ...keys, json, KEPT_RESPONSES, formId, seconds, ...prints]]), 1, what);
+    refused = gone;
     list = plainList(gone);
   } catch {
     return unconfirmed();
+  }
+  // Refused in the same step that would have written it: nothing was kept, so all the room held for it goes back.
+  if (refused === -1 || refused === -2 || refused === -3) {
+    await giveData(room, [{ slot: ANSWERS_SLOT(formId), bytes: held }]);
+    if (refused === -3) throw new UnknownReply(`${what} (a print of a deleted person)`);
+    return refused === -1 ? "gone" : "erased";
   }
   if (!list || list.some(raw => parseResponse(raw) === null)) return unconfirmed();
   // Unknown writes retain their reservation; only an exact receipt can release room.
@@ -231,7 +267,15 @@ export async function addResponse(statsId: string, formId: string, response: For
   const off = dataBytes([json], 1) - dropped - held;
   if (off > 0) await noteData(room, [{ slot: ANSWERS_SLOT(formId), bytes: off }]);
   else if (off < 0) await giveData(room, [{ slot: ANSWERS_SLOT(formId), bytes: -off }]);
+  return "kept";
 }
+
+/** The addresses a response names: every answer that is one, as FORGET_FORM_PERSON finds a person's responses. */
+export function namedIn(answers: FormResponse["answers"]): string[] {
+  const named = Object.values(answers).filter((answer): answer is string => typeof answer === "string" && ADDRESS.test(answer.trim()));
+  return [...new Set(named.map(normaliseEmail))];
+}
+const ADDRESS = /^[^\s@]+@[^\s@]+$/;
 
 function parseResponse(raw: unknown): FormResponse | null {
   if (typeof raw !== "string") return null;

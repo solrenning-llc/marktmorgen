@@ -1,4 +1,6 @@
 {
   "@/lib/store-request": "form-identity-binding-world.ts",
-  "@/lib/store": "form-identity-binding-world.ts"
+  "@/lib/store": "form-identity-binding-world.ts",
+  "@/lib/auth": "form-identity-binding-world.ts",
+  "@/lib/store-readings": "form-identity-binding-world.ts"
 }

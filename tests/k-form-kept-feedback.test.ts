@@ -64,7 +64,7 @@ async function main() {
         if (commands + batch.length > 40 || aggregateCommands + batch.length > 120) throw Error('Application command admission exceeded');
         commands += batch.length; aggregateCommands += batch.length;
         if (injections) afterUnknown += batch.length;
-        const keep = batch.length === 1 && batch[0][0] === 'EVAL' && batch[0][1] === KEEP_FORM_RESPONSE && batch[0][2] === 1 && batch[0][3] === answersKey;
+        const keep = batch.length === 1 && batch[0][0] === 'EVAL' && batch[0][1] === KEEP_FORM_RESPONSE && batch[0][2] === 3 && batch[0][3] === answersKey && batch[0][4] === formsKey;
         if (!keep) return native(batch);
         keepDispatches++;
         if (mode === 'not-applied-unknown') { injections++; return [null]; }

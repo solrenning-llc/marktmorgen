@@ -32,7 +32,7 @@ async function main(){
     const confirmed=helper.name==='readForms'?Array.isArray(value)&&value.length===1&&value[0].id===form.id:
      helper.name==='readForm'?(value as {id:string}).id===form.id:
      helper.name==='responseCounts'?(value as Record<string,number>)[form.id]===1:
-     helper.name==='addResponse'?value===undefined&&(await pipeline([['LLEN',key]]))[0]===2:
+     helper.name==='addResponse'?value==='kept'&&(await pipeline([['LLEN',key]]))[0]===2:
      value===true&&(await pipeline([['HGET',`nl:forms:${stats}`,form.id]]))[0]===null;
     // Direct fixture inspection above is outside the application's command count.
     is(helper.name+': healthy stored result confirmed',confirmed,true);

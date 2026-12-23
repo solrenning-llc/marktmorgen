@@ -25,3 +25,7 @@ export async function setSitePages() {
 export async function ensureStatsId() {
   throw new Error('Unexpected creation of store stats');
 }
+/** As lib/auth.ts writes an address down. */
+export function normaliseEmail(email: string) { return email.trim().toLowerCase(); }
+/** No answer is kept here (lib/erasure-fence.ts), so a store's list is never asked for. */
+export async function listForNaming() { throw new Error('no list is asked for here'); }

@@ -12,5 +12,7 @@
   "@/components/picture-viewer": "k-form-public-world.tsx",
   "@/components/store-tracking": "k-form-public-world.tsx",
   "@/components/store-pages-nav": "k-form-public-world.tsx",
-  "@/components/store-beacon": "k-form-public-world.tsx"
+  "@/components/store-beacon": "k-form-public-world.tsx",
+  "@/lib/auth": "k-form-public-world.tsx",
+  "@/lib/store-readings": "k-form-public-world.tsx"
 }

@@ -46,3 +46,7 @@ export function FunnelBeacon() { return null; }
 export default function Link({ href, children, ...props }: { href: string; children?: ReactNode; className?: string }) {
   return <a href={href} {...props}>{children}</a>;
 }
+/** As lib/auth.ts writes an address down. */
+export function normaliseEmail(email: string) { return email.trim().toLowerCase(); }
+/** No answer is kept here (lib/erasure-fence.ts), so a store's list is never asked for. */
+export async function listForNaming() { throw new Error('no list is asked for here'); }

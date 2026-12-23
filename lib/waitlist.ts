@@ -21,7 +21,7 @@ import { HASH_TAKE_ALL, HASH_TAKE_FIELD, takenPairs } from "@/lib/redis-take";
 import { UnknownReply, exactReplies, plainList } from "@/lib/redis-exact";
 import { dataBytes } from "@/lib/store-data-rules";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
-import { NIMBUS_FROM, sendBatchIfRoom, sendEmail } from "@/lib/email";
+import { NIMBUS_FROM, sendBatch, sendEmail } from "@/lib/email";
 import { withinLimit } from "@/lib/request-guard";
 import { fromLine, mailDay, releaseDay, render, reserveDay } from "@/lib/mail";
 import { upsertContact } from "@/lib/contacts";
@@ -796,14 +796,14 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       }
       // A batch tried before goes again as it was, whatever room is left now: part of it may have gone.
       const retried = job.size > 0;
-      const free = retried ? job.size : await launchRoom(store);
-      if (!free) {
+      const free = await launchRoom(store);
+      if (free === null || free < Math.max(1, job.size)) {
         // No room, or not known (null): only the first is said as such, and waits for the next hour.
         if (free === 0) full.add(sid);
-        await waitForRoom(store, sid, pid, member, { ...job, why: free === 0 ? "room" : job.why });
+        await waitForRoom(store, sid, pid, member, { ...job, why: free === null ? job.why : "room" });
         break;
       }
-      const room = Math.min(LAUNCH_BATCH, free);
+      const room = retried ? job.size : Math.min(LAUNCH_BATCH, free);
       const [slice] = await redisPipeline([["LRANGE", sendKey(sid, pid), job.cursor, job.cursor + room - 1]]);
       const emails = Array.isArray(slice) ? (slice as string[]) : [];
       if (!emails.length) break;
@@ -857,22 +857,24 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
         const r = render(sender, words.subject, words.body, null, door);
         return { from: fromLine(sender), to: email, subject: r.subject, text: r.text, html: r.html, replyTo: store.email, headers: r.headers };
       });
-      const outcome = await sendBatchIfRoom(messages, `waitlist:${sid}:${pid}:${job.started}:${job.cursor}`, { by: "store", store, kind: "email" });
+      const outcome = await sendBatch(messages, `waitlist:${sid}:${pid}:${job.started}:${job.cursor}`, { by: "store", store, kind: "email" });
       if (outcome === "retry") {
         await releaseDay(chunk.length, day);
         break;
       }
-      if (outcome === "no_room") {
-        await releaseDay(chunk.length, day);
-        // Never tried before: nothing of it went, and the next run reads the room again. Tried before: part of it may
-        // have gone, so it waits for room for the same people.
-        await waitForRoom(store, sid, pid, member, retried ? { ...job, why: "room" } : { ...job, size: 0 });
-        break;
-      }
       if (outcome === "refused") {
-        // Sent again as it is, it would be refused again: the launch stops, and whoever was not emailed stays on the
-        // waitlist, so the creator can change the note or the address and start it again.
         await releaseDay(chunk.length, day);
+        // sendBatch says the same of two things, and the store's figure tells them apart. Not taken from it (another
+        // email took the room first, or it could not be counted): nothing went now, and the next run reads the room
+        // again, for the same people only if they were tried before.
+        const left = await launchRoom(store);
+        if (left === null || left >= free) {
+          await waitForRoom(store, sid, pid, member, retried ? job : { ...job, size: 0 });
+          break;
+        }
+        // Taken from it: the email service had the batch and will not take it as it is, now or later. The launch
+        // stops, and whoever was not emailed stays on the waitlist, so the creator can change the note or the address
+        // and start it again.
         await stopLaunch(store, sid, pid, member, { ...job, why: "refused" });
         break;
       }

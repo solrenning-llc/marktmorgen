@@ -9,7 +9,6 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, noteTakedown, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { sendBatch, sendBatchIfRoom } from "@/lib/email";
 import { launch, runLaunches, setSoon, waitlistViews } from "@/lib/waitlist";
 import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
 import { takeAllowance } from "@/lib/store-allowance";
@@ -77,7 +76,6 @@ async function launched(n: number, products = 1) {
   return {
     pids,
     pay,
-    current,
     switchOff: (off: boolean) => noteTakedown(owner, null, off),
     spend: async (n: number) => (await takeAllowance(await current(), "email", n)).ok,
     cancel: () => setSubscription(owner, { customerId: `cus_LaunchRoom${id}`, subscriptionId: `sub_LaunchRoom${id}`, active: false, tier: "creator", period: paidPeriod(clock) }),
@@ -285,17 +283,6 @@ async function main(): Promise<void> {
     is("the studio says it ran out of emails", words(view).includes("The waitlist email stopped because your store ran out of emails to send:"), true);
   }
 
-  part("Only Resend, and the store's billing month is not known: \"no_room\" for the caller that asked, refused for the others");
-  {
-    const s = await launched(1);
-    const meter = { by: "store" as const, store: { ...(await s.current()), period: null }, kind: "email" as const };
-    const batch = [{ from: "Harbor <hello@marktmorgen.com>", to: "ana@example.com", subject: "News", text: "Hello.", html: "<p>Hello.</p>" }];
-    is("sendBatchIfRoom: no_room", await sendBatchIfRoom(batch, "waitlist:unknown-month", meter), "no_room");
-    is("sendBatch: refused", await sendBatch(batch, "waitlist:unknown-month", meter), "refused");
-    is("nothing was handed to Resend", batches.length, 0);
-    is("its launch, with its month known, goes", await run(), 1);
-  }
-
   // What production sends with: Amazon takes the store's figure for the whole batch before the first email goes.
   part("Was RED, through Amazon: the store's other emails take the room between two tries");
   {
@@ -318,6 +305,7 @@ async function main(): Promise<void> {
     const t = await launched(30);
     mail.clearCaptured();
     is("who was already written to cannot be read: nothing goes", [await failing("GET", "nl:ses:did:", run), mail.sent.length], [0, 0]);
+    is("nor the figure be taken: still the same people", [await failing("INCRBY", "nl:allow:email:", run), mail.sent.length, (await t.view()).launch?.size], [0, 0, 30]);
     is("control: other emails leave room for ten", await t.spend(STORE - 10), true);
     next(HOUR);
     is("still nothing goes, and it is said as waiting for emails", [await run(), (await t.view()).launch?.why, (await t.view()).launch?.size], [0, "room", 30]);
@@ -325,6 +313,20 @@ async function main(): Promise<void> {
     await t.pay();
     next(HOUR);
     is("then all of them, once", [await run(), mail.sent.map((m) => m.to[0]).sort()], [30, people(30)]);
+
+    part("Through Amazon: neither taking the figure nor reading it afterwards answers: it waits, never stops");
+    const u = await launched(5);
+    mail.clearCaptured();
+    let down = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands.some((c) => c[0] === "INCRBY" && String(c[1]).startsWith("nl:allow:email:"))) down = true;
+      if (down && commands.some((c) => String(c[1]).startsWith("nl:allow:email:"))) throw new Error("synthetic: Redis did not answer");
+      return real(commands);
+    }) as typeof redis.pipeline;
+    is("nothing goes", [await run(), mail.sent.length, down], [0, 0, true]);
+    redis.pipeline = real;
+    is("the launch is still owed to everyone", [(await u.view()).launch?.stopped, u.queued(), u.waiting()], [0, 1, 5]);
+    is("then everyone, once", [await run(), mail.sent.map((m) => m.to[0]).sort()], [5, people(5)]);
   }
 
   done();

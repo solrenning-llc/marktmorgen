@@ -1,10 +1,11 @@
 /**
  * The server checkout keeps a pay-what-you-want Price (nl:pwyw:) only while its store is live: createCheckout
- * (lib/store-checkout.ts) hands pwywPriceId the store-live keeper (setWhileStoreLive). tests/price-cache-erased-store
+ * (lib/store-checkout.ts) hands pwywPriceId the store-live keeper (keepPriceWhileLive). tests/price-cache-erased-store
  * hands that keeper to pwywPriceId itself, so a plain SET put back at the checkout's call stayed green there (LOW from
  * Claude 6 and Codex X6 on #4896 @eec5031598). Here the real createCheckout is driven for a pay-what-you-want product,
  * Stripe stubbed: a live store keeps the Price; a store whose record goes, or whose erasure begins, while Stripe makes
- * it keeps nothing. With the keeper replaced by a plain SET EX, the two erasure cases fail.
+ * it keeps nothing, and no checkout is opened for the buyer to pay an erased store (#5151). With the keeper replaced
+ * by a plain SET EX, or its answer passed over, the two erasure cases fail.
  * Every service and identifier here is a local synthetic stand-in.
  */
 import { addProduct, claimHandle, ensureStatsId, ERASING_KEY, erasingField, ownerKey, setProductLink, setStripeAccount, setSubscription, storeForEmail, storeIdCommand, storeRef, type Store } from "@/lib/store";
@@ -22,6 +23,7 @@ const ACCOUNT = "acct_PwywKeeper01";
 /** What the next price POST does while Stripe is working on it, before it answers. */
 let duringPost: () => Promise<void> = async () => {};
 let made = 0;
+let checkouts = 0;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -33,6 +35,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return Response.json({ id: `price_SyntheticKeep${String(made).padStart(4, "0")}`, object: "price" });
   }
   if (url.pathname === "/v1/checkout/sessions" && method === "POST") {
+    checkouts += 1;
     return Response.json({ id: `cs_test_${"k".repeat(24)}`, url: "https://checkout.stripe.com/c/pay/test" });
   }
   if (method === "GET") return Response.json({ object: "list", data: [], has_more: false });
@@ -55,6 +58,7 @@ async function main(): Promise<void> {
     part(`the server checkout's pay-what-you-want Price, its store ${how === "live" ? "live" : how === "gone" ? "gone during the call" : "being erased during the call"}`);
     redis.clear();
     made = 0;
+    checkouts = 0;
     const owner = `pwyw-keeper-${how}@example.com`;
     const claimed = await claimHandle(owner, `pwyw-keep-${how}`, "Pay what you want shop", "");
     if (!claimed.ok) throw new Error("synthetic store was not made");
@@ -72,10 +76,11 @@ async function main(): Promise<void> {
     duringPost = async () => {};
     is("Stripe's Price was asked for once", made, 1);
     if (how === "live") {
-      is("the checkout opened", opened, "opened");
+      is("the checkout opened", [opened, checkouts], ["opened", 1]);
       is("a live store keeps the Price", kept().length, 1);
     } else {
       is("nothing kept under nl:pwyw:", kept(), []);
+      is("Stripe is asked for no checkout, and the buyer gets none", [checkouts, opened.startsWith("threw: PriceStoreGoneError")], [0, true]);
     }
   }
   done();

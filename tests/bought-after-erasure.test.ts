@@ -82,7 +82,7 @@ async function main(): Promise<void> {
   part("The print read against a purchase's second");
   is("bought before, in the same second or the next: still left out", [NOW - 1, NOW, NOW + 1].map((s) => cameBackSince(String(NOW), s)), [false, false, false]);
   is("bought two seconds after: a new purchase", cameBackSince(String(NOW), NOW + 2), true);
-  is("a purchase or a print that does not read: left out", [cameBackSince(String(NOW), null), cameBackSince(String(NOW), undefined), cameBackSince(String(NOW), Number.NaN), cameBackSince("yes", NOW), cameBackSince("", NOW), cameBackSince("-5", NOW)], Array(6).fill(false));
+  is("a purchase or a print that does not read: left out", [cameBackSince(String(NOW), null), cameBackSince(String(NOW), undefined), cameBackSince(String(NOW), Number.POSITIVE_INFINITY), cameBackSince("yes", NOW), cameBackSince("", NOW), cameBackSince("-5", NOW)], Array(6).fill(false));
 
   part("The booking calendar's real address");
   {

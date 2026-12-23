@@ -1,0 +1,168 @@
+/**
+ * A store that runs again lets its held members go (lib/closing-holds.ts, releaseHolds), and the drafts their hold
+ * kept go on as they were (#4394, Codex G). The subscription is let go first, so when the draft then failed, the next
+ * run found no hold of ours on Stripe, passed the member over, answered done, and the record of the draft was deleted:
+ * the invoice stayed a draft for good and was never collected. A member whose draft still waits is now found by that
+ * record, and the store is done only once the draft went on, or waits for nothing any more.
+ *
+ * Checked against a stand-in for Stripe; nothing real is reached.
+ */
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+import { claimHandle, setStripeAccount, storeFolder, storeForEmail, storeRef } from "@/lib/store";
+import { releaseHolds, workKey } from "@/lib/closing-holds";
+
+process.env.STRIPE_SECRET_KEY = "sk_test_closing_draft_back_only";
+
+const HANDLE = "closing-draft-back";
+const EMAIL = "closing-draft-back@example.com";
+const ENDED_AT = String(Date.UTC(2026, 9, 1, 12));
+const SUB = "sub_ClosingMember01";
+const DRAFT = "in_ClosingDraft001";
+const SECOND = "in_ClosingDraft002";
+
+type Sub = { id: string; status: string; metadata: Record<string, string>; pause_collection: unknown; customer: { email: string } };
+type Invoice = { id: string; object: "invoice"; status: string; auto_advance: boolean };
+let sub: Sub;
+let invoices = new Map<string, Invoice>();
+/** How the next writes of each invoice fail, one a write; an empty list is a write that works. */
+let refusals = new Map<string, ("refused" | "missing" | "outage" | "lost")[]>();
+/** What a read of an invoice answers instead of the invoice. */
+let readAs: unknown;
+let calls: string[] = [];
+let keys: (string | null)[] = [];
+
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(String(input instanceof Request ? input.url : input));
+  const method = init?.method ?? "GET";
+  const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+  const path = url.pathname.replace(/^\/v1/, "");
+  if (url.hostname !== "api.stripe.com") return new Response(null, { status: 404 });
+  if (path === "/subscriptions/search") return json({ object: "search_result", data: [sub], has_more: false, next_page: null });
+  calls.push(`${method} ${path}`);
+  const body = new URLSearchParams(String(init?.body ?? ""));
+  if (method === "POST" && path === `/subscriptions/${SUB}`) {
+    if (body.get("metadata[store_hold]") === "") delete sub.metadata.store_hold;
+    sub.pause_collection = null;
+    return json(sub);
+  }
+  const id = /^\/invoices\/(in_\w+)$/.exec(path)?.[1] ?? "";
+  const invoice = invoices.get(id);
+  if (method === "GET" && id) return readAs !== undefined ? json(readAs) : invoice ? json(invoice) : json({ error: { code: "resource_missing", message: "No such invoice" } }, 404);
+  if (method === "POST" && id) {
+    keys.push(new Headers(init?.headers).get("idempotency-key"));
+    const how = refusals.get(id)?.shift();
+    if (how === "missing" || !invoice) return json({ error: { code: "resource_missing", message: "No such invoice" } }, 404);
+    if (how === "outage") throw new TypeError("fetch failed");
+    if (how === "refused") return json({ error: { code: "invoice_not_editable", message: "Synthetic refusal" } }, 400);
+    invoice.auto_advance = body.get("auto_advance") === "true";
+    if (how === "lost") throw new TypeError("the answer was lost");
+    return json(invoice);
+  }
+  return json({ error: { message: `no stand-in for ${method} ${path}` } }, 404);
+}) as typeof fetch;
+
+async function setup(drafts: string[] = [DRAFT]) {
+  redis.clear();
+  calls = [];
+  keys = [];
+  readAs = undefined;
+  refusals = new Map();
+  sub = { id: SUB, status: "active", metadata: { store: HANDLE, store_hold: ENDED_AT }, pause_collection: { behavior: "void" }, customer: { email: "member@example.com" } };
+  invoices = new Map(drafts.map((id) => [id, { id, object: "invoice", status: "draft", auto_advance: false }]));
+  await claimHandle(EMAIL, HANDLE, "Closing draft back", "");
+  await setStripeAccount(EMAIL, "acct_1ClosingDraftBk", true);
+  const store = (await storeForEmail(EMAIL))!;
+  const folder = await storeFolder(storeRef(store));
+  await redis.pipeline([["HSET", workKey(folder), "calls", 100, `d:${SUB}`, drafts.join(",")]]);
+  const kept = async () => (await redis.pipeline([["HGET", workKey(folder), `d:${SUB}`]]))[0];
+  const run = () => releaseHolds(store, Date.now() + 60_000);
+  return { store, folder, kept, run };
+}
+const advancing = () => [...invoices.values()].map((i) => i.auto_advance);
+
+async function main() {
+  console.error = () => {};
+
+  part("Control: the member is let go and its draft goes on, in one run");
+  {
+    const { run, kept } = await setup();
+    is("done", await run(), { done: true, released: 1, failed: 0 });
+    is("the draft goes on, and its record is gone", [advancing(), await kept()], [[true], null]);
+    is("the subscription first, then the draft", calls, [`POST /subscriptions/${SUB}`, `POST /invoices/${DRAFT}`]);
+  }
+
+  for (const how of ["refused", "outage", "lost"] as const) {
+    part(`Was RED: the draft's write fails after the member was let go (${how})`);
+    const { run, kept } = await setup();
+    refusals.set(DRAFT, [how]);
+    is("the first run is not done", await run(), { done: false, released: 0, failed: 1 });
+    is("the member is let go, and the draft's record is kept", [sub.metadata.store_hold, await kept()], [undefined, DRAFT]);
+    calls = [];
+    is("the next run is done only after the draft went on", [await run(), advancing()], [{ done: true, released: 0, failed: 0 }, [true]]);
+    is("it writes the draft alone, never the member's subscription again", calls, [`POST /invoices/${DRAFT}`]);
+    is("with no key, so Stripe never answers with the first run's result", keys.at(-1), null);
+    is("and the draft's record is gone", await kept(), null);
+  }
+
+  part("A draft that keeps failing keeps the store from being done, day after day");
+  {
+    const { run, kept } = await setup();
+    refusals.set(DRAFT, ["refused", "refused", "refused"]);
+    for (let day = 1; day <= 3; day += 1) is(`day ${day}: not done, the record kept`, [(await run()).done, await kept()], [false, DRAFT]);
+    is("the day it works: done", [(await run()).done, advancing()], [true, [true]]);
+  }
+
+  part("Two drafts, the second one failing");
+  {
+    const { run, kept } = await setup([DRAFT, SECOND]);
+    refusals.set(SECOND, ["refused"]);
+    is("not done", (await run()).done, false);
+    is("then done, both on", [(await run()).done, advancing(), await kept()], [true, [true, true], null]);
+  }
+
+  part("A draft its creator deleted waits for nothing");
+  {
+    const { run, kept } = await setup();
+    refusals.set(DRAFT, ["missing"]);
+    is("done", [await run(), await kept()], [{ done: true, released: 1, failed: 0 }, null]);
+  }
+  for (const status of ["open", "paid", "void", "uncollectible"]) {
+    part(`An invoice already ${status} waits for nothing, whatever its write answers`);
+    const { run, kept } = await setup();
+    invoices.get(DRAFT)!.status = status;
+    refusals.set(DRAFT, ["refused"]);
+    is("done", [(await run()).done, await kept()], [true, null]);
+  }
+  for (const [name, answer] of [["another invoice, paid", { id: SECOND, status: "paid" }], ["no id", { status: "paid" }], ["a status not known", { id: DRAFT, status: "settled" }], ["nothing", null]] as const) {
+    part(`A refused draft whose read answers ${name} is still waiting`);
+    const { run, kept } = await setup();
+    refusals.set(DRAFT, ["refused"]);
+    readAs = answer;
+    is("not done, the record kept", [(await run()).done, await kept()], [false, DRAFT]);
+  }
+
+  part("A member with no hold and no draft waiting is left alone");
+  {
+    const { run, folder } = await setup();
+    delete sub.metadata.store_hold;
+    await redis.pipeline([["HDEL", workKey(folder), `d:${SUB}`]]);
+    is("done, nothing written", [await run(), calls], [{ done: true, released: 0, failed: 0 }, []]);
+  }
+
+  part("The list of waiting drafts not read: nothing is let go on it");
+  {
+    const { run } = await setup();
+    const pipeline = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) => (commands[0][0] === "HKEYS" ? ["OK"] : pipeline(commands))) as typeof redis.pipeline;
+    is("the run stops", await run().then(() => "went on", () => "stopped"), "stopped");
+    redis.pipeline = pipeline;
+    is("nothing written to Stripe", calls, []);
+  }
+  done();
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

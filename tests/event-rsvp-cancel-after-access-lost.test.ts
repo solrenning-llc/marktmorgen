@@ -127,7 +127,7 @@ async function main(): Promise<void> {
     redis.pipeline = through;
     is("none is kept", await going(), 0);
     await deletedAgo(DELETION_RUN_SECONDS + 30);
-    is("back after it, he takes one", (await act(ben, "going")).includes("n=going"), true);
+    is("back after it, a place is taken", (await act(ben, "going")).includes("n=going"), true);
   }
 
   part("The event's page offers the way to give the place back to a member it locks out");

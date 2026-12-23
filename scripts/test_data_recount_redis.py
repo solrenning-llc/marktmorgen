@@ -24,6 +24,9 @@ def script(path, name):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_phone_add_redis import main as phone_add_main
+    phone_add_main()
     root = Path(__file__).resolve().parents[1]
     page = script(root / "lib/data-recount.ts", "RECOUNT_PAGE")
     base = "marktmorgen:integration:recount:" + uuid.uuid4().hex

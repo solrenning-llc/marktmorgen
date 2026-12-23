@@ -154,6 +154,7 @@ import { MAX_FORMS } from "@/lib/forms";
 import { EXPORT_COMMANDS, EXPORT_PAGE_SECONDS, EXPORT_STRIPE_PAGES } from "@/lib/store-export";
 import { PATH_REFUND_PAGES, PATH_SALE_PAGES } from "@/lib/path-facts";
 import { SNS_RECEIPT_COMMANDS_MOST, SNS_RECEIPT_VALUE_BYTES_MOST } from "@/lib/sns-receipt-rules";
+import { ERASED_LOOK_BYTES } from "@/lib/segments";
 import { ALL_TIME_PAGES } from "@/lib/stats";
 import { BOOK_KEPT_SLICE, MAX_PAID_BYTES, PAYPAL_REFUNDS_READ, REFUND_TELL_TRIES_AT_MOST } from "@/lib/paypal-sales";
 import { MAX_ENDPOINTS } from "@/lib/webhook-limits";
@@ -1693,10 +1694,14 @@ export function benefitsRead(pages: number): number {
  * pages of sales, renewals, refunds, disputes and invoice payments read side
  * by side, the longest ALL_TIME_PAGES pages one after another, each waited
  * on at 2 GB (EXPORT_PAGE_SECONDS); and the copy of up to two rows a sale
- * and a renewal read (320 bytes each) written and read back. Counted as
+ * and a renewal read (320 bytes each) written and read back, each row's
+ * person looked up twice among the people the store has deleted
+ * (ERASED_LOOK_BYTES; one HMGET, and the copy's script with one for each
+ * thousand, lib/suppression.ts KEEP_UNLESS_ERASED). Counted as
  * BUYER_LEDGER_UNITS studio requests by a page that reads it, just before.
  */
-export const BUYER_LEDGER_BYTES = 2 * ALL_TIME_PAGES * 100 * 320;
+const BUYER_LEDGER_ROWS = 2 * ALL_TIME_PAGES * 100;
+export const BUYER_LEDGER_BYTES = BUYER_LEDGER_ROWS * 320;
 /**
  * A store's PayPal sales and refunds read for its buyers at the most
  * (lib/paypal-sales.ts, readPayPalSales and readPayPalRefundsWithCoverage;
@@ -1942,7 +1947,7 @@ export const PAYPAL_REFUND_TOLD = { ownNoteReadsPerRefund: 1, tellAgainAfterSeco
  */
 export const BUYER_LEDGER_COPY_SECONDS = 3_600;
 export const BUYER_LEDGER_COPY_KEPT = BUYER_LEDGER_BYTES * DB_BYTE_MONTH * (BUYER_LEDGER_COPY_SECONDS / (30 * 86_400));
-export const BUYER_LEDGER = request("heavy", 8 + TAKE_COMMANDS, 2 * BUYER_LEDGER_BYTES) + ALL_TIME_PAGES * EXPORT_PAGE_SECONDS * MEMORY_SECOND + BUYER_LEDGER_COPY_KEPT;
+export const BUYER_LEDGER = request("heavy", 8 + TAKE_COMMANDS + 2 + Math.ceil(BUYER_LEDGER_ROWS / 1_000), 2 * BUYER_LEDGER_BYTES + BUYER_LEDGER_ROWS * ERASED_LOOK_BYTES) + ALL_TIME_PAGES * EXPORT_PAGE_SECONDS * MEMORY_SECOND + BUYER_LEDGER_COPY_KEPT;
 /**
  * A narrowed email's reading of the store's buyers made by the scheduled job
  * (lib/broadcasts.ts, readNarrowing; the "scheduled-reads" line): one

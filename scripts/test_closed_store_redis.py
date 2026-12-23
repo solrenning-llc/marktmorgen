@@ -28,6 +28,9 @@ from test_contact_erasure_redis import pick_database, serve
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against the dedicated CI Redis on loopback port 16379")
+    # CI runs this file; the script that keeps a copy without anybody deleted (lib/suppression.ts) is run with it.
+    from test_reading_copy_redis import main as reading_copy_main
+    reading_copy_main()
     root = Path(__file__).resolve().parents[1]
     db = pick_database()
     server, client = serve(db)

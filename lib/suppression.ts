@@ -161,17 +161,21 @@ export function wholeErasedReply(reply: unknown, addresses: number): (string | n
  * A copy kept only when nobody it names was deleted from the store, in one
  * step with the write (review of #2111): KEYS[1] the copy, KEYS[2] the
  * store's prints; ARGV[1] the copy, ARGV[2] its seconds, ARGV[3..] the prints
- * of who it names (at least one). One HMGET; any found: the copy goes and
- * their places (1 for ARGV[3]) are answered; otherwise SET, and an empty
- * list. Billed 1 + 2. Used for the readings (lib/store-readings.ts,
- * READING_COPY) and the memberships' cache (lib/membership-numbers.ts);
+ * of who it names (at least one). One HMGET for each thousand of them (Lua
+ * passes a call no more than some eight thousand); any found: the copy goes
+ * and their places (1 for ARGV[3]) are answered; otherwise SET, and an empty
+ * list. Billed 1 + 2, and 1 more for each thousand past the first. Used for the readings (lib/store-readings.ts,
+ * READING_COPY), the memberships' cache (lib/membership-numbers.ts) and the
+ * buyers' copy (lib/segments.ts);
  * lib/redis-memory.ts runs it the same way.
  */
 export const KEEP_UNLESS_ERASED = `-- marktmorgen:reading-copy:v1
-local found = redis.call("HMGET", KEYS[2], unpack(ARGV, 3))
 local gone = {}
-for i = 1, #found do
-  if found[i] then gone[#gone + 1] = i end
+for first = 3, #ARGV, 1000 do
+  local found = redis.call("HMGET", KEYS[2], unpack(ARGV, first, math.min(first + 999, #ARGV)))
+  for i = 1, #found do
+    if found[i] then gone[#gone + 1] = first + i - 3 end
+  end
 end
 if #gone > 0 then
   redis.call("DEL", KEYS[1])

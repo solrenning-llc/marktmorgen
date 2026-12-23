@@ -2692,7 +2692,7 @@ export class MemoryRedis {
         // the places of those who were answered, and the copy gone.
         if (key.startsWith("-- marktmorgen:reading-copy:v1\n") && args[0] === "2" && args.length >= 6) {
           const [, copy, erased, value, seconds, ...prints] = args;
-          this.scriptCalls += 1;
+          this.scriptCalls += Math.ceil(prints.length / 1_000);
           const found = this.run(["HMGET", erased, ...prints]) as unknown[];
           const gone = found.flatMap((one, i) => (one !== null ? [i + 1] : []));
           this.scriptCalls += 1;

@@ -27,6 +27,7 @@ import { importedBuyers, importedWhoKey } from "@/lib/imported-purchases";
 import { IMPORTED_CHANNEL } from "@/lib/channel-names";
 import { randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { keepUnlessErased, suppressedAmong } from "@/lib/suppression";
 import { keptUnder, underText } from "@/lib/read-under";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { normaliseEmail } from "@/lib/auth";
@@ -58,8 +59,8 @@ export type LedgerEntry = { cents: number; last: number; channel: string; orders
 export type Ledger = { buyers: Map<string, LedgerEntry>; partial: boolean; at?: number };
 
 type Row = [string, number, number, string, number];
-/** The cached rows' shape; a reading kept in an older one is read again (3: a sale in another currency counts as a purchase; 4: renewals, refunds and disputes; 5: invoices' payments; 6: each renewal counted as a time they bought). */
-const LEDGER_SHAPE = 6;
+/** The cached rows' shape; a reading kept in an older one is read again (3: a sale in another currency counts as a purchase; 4: renewals, refunds and disputes; 5: invoices' payments; 6: each renewal counted as a time they bought; 7: nobody the store has deleted). */
+const LEDGER_SHAPE = 7;
 /** Pages of a hundred refunds read for the ledger; `partial` when there were more. */
 const TAKEN_BACK_PAGES = 10;
 /** How long the renewals are read for one ledger before the reading stops, partial: inside the email route's minute. */
@@ -91,8 +92,10 @@ export class LedgerNotCounted extends Error {
 export const BUYER_LEDGER_UNITS = 8;
 /** Bytes of the ledger's copy, or of the imported buyers, that one studio request covers when read (tests/plan-cost-registry.ts, LEDGER_MB). */
 export const LEDGER_BYTES_PER_UNIT = 1_000_000;
-/** The most one imported buyer weighs: its address and when it came, read, then written in the copy as a row. */
-export const IMPORTED_BUYER_BYTES = 2 * (254 + 64);
+/** What looking one buyer up among the people the store has deleted weighs: its print sent, its empty slot back, each time it is looked up (once read, once kept). */
+export const ERASED_LOOK_BYTES = 2 * (32 + 16);
+/** The most one imported buyer weighs: its address and when it came, read, then written in the copy as a row; and looked up among the deleted. */
+export const IMPORTED_BUYER_BYTES = 2 * (254 + 64) + ERASED_LOOK_BYTES;
 
 
 /**
@@ -285,9 +288,18 @@ export async function buyerLedger(store: Store, count?: (units: number) => Promi
   for (const email of (importedRead ?? new Map<string, number>()).keys()) {
     if (!out.buyers.has(email)) out.buyers.set(email, { cents: 0, last: 0, channel: IMPORTED_CHANNEL, orders: 0 });
   }
-  if (store.statsId && isRedisConfigured() && !importedMissed) {
+  // Stripe and PayPal keep the purchase of somebody the store has deleted, so each reading finds them again: they are
+  // left out here (#4379), and where the copy is kept, in one step with the write, so somebody deleted while this was
+  // read is never put back in it (their deletion writes their print before it lets the copy go, forgetLedgerCopy).
+  // Who was deleted not read: nothing is answered, never somebody deleted among the buyers.
+  for (const email of await suppressedAmong(store.listId, [...out.buyers.keys()])) out.buyers.delete(email);
+  // A store with no list (from before lists) has nobody to look up, and one given its list by a deletion meanwhile would
+  // not be asked: no copy naming anybody is kept for it.
+  if (store.statsId && isRedisConfigured() && !importedMissed && (store.listId || !out.buyers.size)) {
     const rows: Row[] = [...out.buyers].map(([e, r]) => [e, r.cents, r.last, r.channel, r.orders]);
-    await redisPipeline([["SET", ledgerKey(store.statsId), underText(store, { p: partial, r: rows, t: at, v: LEDGER_SHAPE }), "EX", LEDGER_SECONDS]]).catch(() => {});
+    const text = underText(store, { p: partial, r: rows, t: at, v: LEDGER_SHAPE });
+    if (!store.listId || !rows.length) await redisPipeline([["SET", ledgerKey(store.statsId), text, "EX", LEDGER_SECONDS]]).catch(() => {});
+    else for (const email of await keepUnlessErased(ledgerKey(store.statsId), store.listId, text, LEDGER_SECONDS, rows.map(([e]) => e)).catch(() => [])) out.buyers.delete(email);
   }
   return out;
 }

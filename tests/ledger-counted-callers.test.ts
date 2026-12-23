@@ -103,7 +103,7 @@ async function main(): Promise<void> {
   const shop = await load();
   await upsertContact(shop.listId as string, "ann@example.com", { agreed: true, explicit: true, source: "import" }, ROOM);
   const ledgerKey = `nl:stats:${shop.statsId}:ledger`;
-  const copy = () => redisPipeline([["SET", ledgerKey, underText(shop, { p: false, r: [["ann@example.com", 9000, Date.now(), "direct", 2]], t: Date.now(), v: 6 })]]);
+  const copy = () => redisPipeline([["SET", ledgerKey, underText(shop, { p: false, r: [["ann@example.com", 9000, Date.now(), "direct", 2]], t: Date.now(), v: 7 })]]);
   // The studio's counter of the month running now (a scheduled email may hold in later months' counters too).
   const nowKey = () => redis.keys().find((key) => key.startsWith("nl:allow:studio:") && key.endsWith(`:${windowId(shop)}`))!;
   const keyAt = (ms: number) => nowKey().replace(/:[^:]+$/, `:${windowAt(shop, ms)!.id}`);

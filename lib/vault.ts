@@ -545,6 +545,12 @@ export async function abortVaultUpload(pathname: string): Promise<boolean | "tri
   return firstControl(pathname, "abort", false, () => cancelAtStore(config, upload), (answer) => answer === true);
 }
 
+/** Whether R2 confirmed a cancel of this upload, as it was written down; asked of nobody and counted nowhere. */
+export async function vaultUploadCanceled(pathname: string): Promise<boolean> {
+  const first = await readControl(pathname, "abort");
+  return first?.state === "answered" && first.answer === true;
+}
+
 /** The one cancel of an upload, at the store. */
 async function cancelAtStore(config: Config, upload: Upload): Promise<boolean> {
   const pathname = upload.pathname;

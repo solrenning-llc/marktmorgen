@@ -119,6 +119,47 @@ export async function releaseStorage(folder: string, id: string, fence?: StoreLi
   }, fence);
 }
 
+/**
+ * The rows of these files (ARGV) taken off the store's list, in one step and with no lock of its own: while somebody
+ * holds the list's lock (KEYS[2]) it is theirs to write, so -1 and nothing is read. How many rows went (0 when they were
+ * already gone, or the list is: a store erased meanwhile is never given a list again); -2 for a list that does not parse.
+ */
+const GIVE_BACK = `-- marktmorgen:storage-give-back:v1
+if redis.call("EXISTS", KEYS[2]) == 1 then return -1 end
+local raw = redis.call("GET", KEYS[1])
+if not raw then return 0 end
+local ok, rows = pcall(cjson.decode, raw)
+if not ok or string.sub(raw, 1, 1) ~= "[" then return -2 end
+local theirs, kept, gone = {}, {}, 0
+for i = 1, #ARGV do theirs[ARGV[i]] = true end
+for i = 1, #rows do
+  if type(rows[i]) ~= "table" then return -2 end
+  if theirs[rows[i]["pathname"] or false] then gone = gone + 1 else kept[#kept + 1] = rows[i] end
+end
+if gone > 0 then redis.call("SET", KEYS[1], gone < #rows and cjson.encode(kept) or "[]") end
+return gone`;
+/** How long giveStorageBack waits for its first try's answer to be a yes, and the longest it goes on trying, in milliseconds. */
+const GIVE_BACK_FIRST_MS = 60;
+const GIVE_BACK_MOST_MS = 5_000;
+/** The most times it may send its script in that time (each wait is twice the one before), for what it may cost. */
+export const GIVE_BACK_TRIES = 1 + Math.floor(Math.log2(GIVE_BACK_MOST_MS / GIVE_BACK_FIRST_MS));
+
+/**
+ * Gives back at once what several uploads of a store reserved, by the paths of their files. Call only after the provider
+ * confirmed each cancel. True when Redis says that none of them is on the list any more; false when it did not say so
+ * in time (the lock stayed taken, or no answer could be read). The step is the same however often it is made, so a try
+ * whose answer was lost is made again.
+ */
+export async function giveStorageBack(folder: string, pathnames: readonly string[]): Promise<boolean> {
+  const record = key(folder);
+  for (let tried = 1, wait = GIVE_BACK_FIRST_MS; ; tried += 1, wait *= 2) {
+    const said = await redisPipeline([["EVAL", GIVE_BACK, 2, record, record + ":lock", ...pathnames]]).then((replies) => replies[0], () => null);
+    if (Number.isSafeInteger(said) && (said as number) >= 0) return true;
+    if (said === -2 || tried === GIVE_BACK_TRIES) return false;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+}
+
 /** Provider sessions one cleanup may ask to retire. Each ask is a DELETE and at most a HEAD,
  * each under VAULT_TIMEOUT_MS, so the asks stay well inside the 120-second lease. */
 export const RETIRE_ATTEMPTS = 2;

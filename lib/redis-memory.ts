@@ -2130,6 +2130,23 @@ export class MemoryRedis {
           this.run(["SET", target, value]);
           return 1;
         }
+        // lib/storage-reservations.ts GIVE_BACK: the rows of these files off the store's list, unless its lock is held.
+        if (key.startsWith("-- marktmorgen:storage-give-back:v1\n") && args[0] === "2" && args.length >= 3) {
+          const [, record, lock, ...theirs] = args;
+          if (this.run(["EXISTS", lock]) === 1) return -1;
+          const raw = this.run(["GET", record]);
+          if (raw === null) return 0;
+          let rows: unknown;
+          try {
+            rows = JSON.parse(String(raw));
+          } catch {
+            return -2;
+          }
+          if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== "object")) return -2;
+          const kept = rows.filter((row) => !theirs.includes((row as { pathname?: string }).pathname ?? ""));
+          if (kept.length < rows.length) this.run(["SET", record, JSON.stringify(kept)]);
+          return rows.length - kept.length;
+        }
         // The fenced writes of lib/redis-lock.ts that never fall back: modeled step for step.
         if (key.startsWith("-- marktmorgen:fenced-set:v1\n") && args[0] === "2" && args.length === 5) {
           const [, lock, target, token, value] = args;

@@ -321,6 +321,18 @@ export function refusedJson(reason: Refusal, message = ""): Response {
 }
 
 /**
+ * For a page a provider sends the person back to, which finishes a change of the store's settings (Google, Zoom, Meta,
+ * Discord; issue #3940): what to answer when this session may not make one, or null to go on. A session let in without
+ * its second step waits, as studioAccess has it wait where the trip begins: it may have been locked, or be another
+ * session, since. Asked before the provider's code is spent, so nothing is connected or kept.
+ */
+export async function lockedReturn(session: string, origin: string): Promise<Response | null> {
+  const until = await lockOrUnread(lockedUntil(session));
+  if (until === LOCK_UNREAD) return lockUnreadPage(`${origin}/studio`, "your studio");
+  return until > 0 ? away(origin, "/studio?two-step=locked") : null;
+}
+
+/**
  * Resolves the creator behind a request, or the response to send instead:
  * for the routes that are reached by a form or a link and answer by sending
  * the person somewhere.

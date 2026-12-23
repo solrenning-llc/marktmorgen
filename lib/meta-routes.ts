@@ -15,7 +15,7 @@ import { clientAddress, essentialLimitState } from "@/lib/request-guard";
 import { originFrom } from "@/lib/request-origin";
 import { ensureStatsId, type Store } from "@/lib/store";
 import { integrationPauseWord } from "@/lib/integration-pause";
-import { away, creatorFrom, resolveAccess, studioPath } from "@/lib/studio-route";
+import { away, creatorFrom, lockedReturn, resolveAccess, studioPath } from "@/lib/studio-route";
 import { logTeam } from "@/lib/team";
 import { PERMISSION_WORDS } from "@/lib/team-roles";
 
@@ -63,6 +63,8 @@ export async function finishMetaConnect(request: NextRequest): Promise<Response>
   const params = request.nextUrl.searchParams;
   const taken = await takeMeta(params.get("state") ?? "", { sessionCookie: cookie, email });
   if (!taken) return away(origin, "/studio?metaads=expired#numbers");
+  const locked = await lockedReturn(cookie, origin);
+  if (locked) return locked;
   // Still allowed on that very store, read now.
   const allowed = await resolveAccess(email, { pinned: taken.sid, session: cookie }, "settings");
   if (!allowed.ok) return away(origin, allowed.store ? studioPath(allowed.store, "team=forbidden") : "/studio?team=gone");

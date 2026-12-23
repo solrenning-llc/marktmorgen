@@ -7,6 +7,7 @@ import { GOOGLE_STATE_COOKIE, clearGoogleStateCookie, finishGoogleSignIn, isGoog
 import { finishProvenSignIn } from "@/lib/signin-finish";
 import { clientAddress, withinLimit, unknownLimit } from "@/lib/request-guard";
 import { withPrefill } from "@/lib/handle-prefill";
+import { lockedReturn } from "@/lib/studio-route";
 
 /**
  * Where Google sends the person back after its consent page: the redirect
@@ -20,7 +21,10 @@ export async function GET(request: NextRequest) {
   const state = request.nextUrl.searchParams.get("state") ?? "";
   if (isGoogleSignInState(state)) return googleSignIn(request, state);
   if (isSearchConsoleState(state)) {
-    const email = await emailForSession(request.cookies.get(SESSION_COOKIE)?.value ?? "").catch(() => null);
+    const session = request.cookies.get(SESSION_COOKIE)?.value ?? "";
+    const locked = await lockedReturn(session, originFrom(request));
+    if (locked) return locked;
+    const email = await emailForSession(session).catch(() => null);
     const error = request.nextUrl.searchParams.get("error");
     const result = await finishSearchConsole(state, error ? "" : request.nextUrl.searchParams.get("code") ?? "", email);
     return new Response(null, { status: 303, headers: { Location: `${originFrom(request)}/studio?gsc=${result}#numbers`, "Cache-Control": "no-store" } });

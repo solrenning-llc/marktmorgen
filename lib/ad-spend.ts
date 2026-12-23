@@ -10,7 +10,7 @@
  * marked source "meta", so every figure that uses spend uses both. They
  * cannot be removed one by one: they go with the connection.
  *
- *   nl:stats:<statsId>:spend   hash: <id> → JSON { channel, campaign, cents, from, to }
+ *   nl:stats:<statsId>:spend   hash: <id> → JSON { channel, campaign, cents, from, to, currency }
  *
  * <id> is the add's operation id from the studio (OP: 32 hex characters, kept across the tries of one add, new for a
  * new add), or, for a request without one, 8 hex characters chosen here.
@@ -18,7 +18,7 @@
 import { randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { type AdSpend, MAX_SPEND_ENTRIES, readSpend, type SpendUnread } from "@/lib/ad-spend-rules";
+import { type AdSpend, MAX_SPEND_ENTRIES, inCurrency, readSpend, type SpendUnread } from "@/lib/ad-spend-rules";
 import { metaLines } from "@/lib/meta-ads";
 
 const key = (statsId: string) => `nl:stats:${statsId}:spend`;
@@ -71,7 +71,8 @@ function entryOf(text: string): Omit<AdSpend, "id"> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   const read = readSpend({ channel: v.channel, campaign: v.campaign, cents: v.cents, from: v.from, to: v.to }, Number.MAX_SAFE_INTEGER);
-  return read.ok ? read.spend : null;
+  if (!read.ok) return null;
+  return inCurrency(read.spend, v.currency);
 }
 
 /**
@@ -231,13 +232,15 @@ async function keptOnce(statsId: string, op: string, value: string): Promise<voi
   if (!receipt || (receipt[0] !== 1 && receipt[0] !== 0) || receipt[1] !== 1) throw new UnknownReplyError("writing an ad spend line");
 }
 
+/** Keeps one line, in `input.currency` (the route gives the store's); without one it is kept, and never counted (spendsIn). */
 export async function addSpend(
   statsId: string,
-  input: { channel: unknown; campaign?: unknown; cents: unknown; from: unknown; to: unknown; op?: unknown },
+  input: { channel: unknown; campaign?: unknown; cents: unknown; from: unknown; to: unknown; currency?: string; op?: unknown },
   now = Date.now(),
 ): Promise<({ ok: true } & SpendRead) | { ok: false; reason: "channel" | "amount" | "days" | "unavailable" }> {
   const read = readSpend(input, now);
   if (!read.ok) return read;
+  const spend = inCurrency(read.spend, input.currency);
   if (!isRedisConfigured()) return { ok: false, reason: "unavailable" };
   // What is kept is read exactly before anything is written (Claude 5 on #2924): a list that cannot be read refuses
   // the add, so a refusal always means nothing was saved and the creator is never led to save the same line again.
@@ -247,15 +250,15 @@ export async function addSpend(
   if (op) {
     // An add with the studio's operation id: kept once under it, and not written again once it is kept.
     id = op;
-    if (!before.some((s) => s.id === op)) await keptOnce(statsId, op, JSON.stringify(read.spend));
+    if (!before.some((s) => s.id === op)) await keptOnce(statsId, op, JSON.stringify(spend));
   } else {
     // No operation id (an older page): a fresh id no kept line has, so this add's write and its undoing touch only
     // this add's own line.
     id = randomBytes(4).toString("hex");
     while (before.some((s) => s.id === id)) id = randomBytes(4).toString("hex");
-    if (!(await written(statsId, id, JSON.stringify(read.spend)))) return { ok: false, reason: "unavailable" };
+    if (!(await written(statsId, id, JSON.stringify(spend)))) return { ok: false, reason: "unavailable" };
   }
-  const known = (before.some((s) => s.id === id) ? before : [...before, { id, ...read.spend }]).sort(byDay);
+  const known = (before.some((s) => s.id === id) ? before : [...before, { id, ...spend }]).sort(byDay);
   const keep = known.slice(-MAX_SPEND_ENTRIES);
   const drop = known.slice(0, known.length - keep.length).map((s) => s.id);
   // The line is saved by now: a prune that fails is logged, never answered "not saved" (Claude 5 on #2924, LEVE B).

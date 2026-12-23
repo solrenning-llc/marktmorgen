@@ -45,6 +45,7 @@ const REASONS: Record<string, string> = {
   channel: "Choose where the ad ran.",
   amount: "Type what you spent, more than zero.",
   days: "Check the days: the first before the last, not in the future, and no more than 400 days apart.",
+  currency: "Your store's currency changed. Reload this page, then add it again.",
   // A removal the server could not confirm: the line may still be saved and counted.
   unconfirmed: "We could not confirm this line was removed. It may still count. Try again.",
 };
@@ -267,6 +268,11 @@ export function AdSpendEditor({
   // Saved entries that could not be read, as the server counted them; removed only by their keys, on the creator's word.
   const [unreadable, setUnreadable] = useState(0);
   const money = (cents: number) => formatMoney(cents, currency);
+  // A line kept in another currency is written in its own; one kept before currencies were is only a number, never a
+  // guess (#4704). Neither is counted with this store's money, and the row says so.
+  const written = (spend: AdSpend) => (spend.currency ? formatMoney(spend.cents, spend.currency) : `${formatMoney(spend.cents, currency).replace(/[^\d.,]/g, "")}, currency not saved`);
+  const counts = (spend: AdSpend) => spend.currency === currency.toLowerCase();
+  const others = [...new Set(fromMeta.filter((s) => !counts(s)).map((s) => (s.currency ? s.currency.toUpperCase() : "a currency we did not save")))];
 
   async function send(body: Record<string, unknown>, done: string) {
     setBusy(true);
@@ -334,6 +340,16 @@ export function AdSpendEditor({
           {`${overlap.length === 1 ? "1 line you typed falls" : `${overlap.length} lines you typed fall`} on ${together([...new Set(overlap.map((l) => channelName(l.channel)))])} on days Meta was read. If ${overlap.length === 1 ? "it is" : "they are"} the same ads, remove ${overlap.length === 1 ? "it" : "them"}, or the spend is counted twice.`}
         </p>
       ) : null}
+      {typed.some((spend) => !counts(spend)) ? (
+        <p className="mt-2 text-xs text-ink" role="status">
+          {`Lines marked “not counted” are not in ${currency.toUpperCase()}, or were saved before we kept their currency. To count one, remove it and add it again in ${currency.toUpperCase()}.`}
+        </p>
+      ) : null}
+      {others.length ? (
+        <p className="mt-2 text-xs text-ink" role="status" data-meta-uncounted>
+          {`Some of what Meta reported is in ${together(others)}, so it is not counted with your ${currency.toUpperCase()} sales.`}
+        </p>
+      ) : null}
       {typed.length ? (
         <ul className="mt-2 divide-y divide-line">
           {[...typed].reverse().map((spend) => (
@@ -341,14 +357,15 @@ export function AdSpendEditor({
               <span className="min-w-0">
                 <span className="font-semibold text-ink">{spend.channel}</span>
                 {spend.campaign ? <span className="ml-1.5 text-ink-soft">{spend.campaign}</span> : null}
-                <span className="ml-2 tabular-nums text-ink-soft">{`${money(spend.cents)} · ${shortDay(spend.from)}${spend.to !== spend.from ? ` to ${shortDay(spend.to)}` : ""}`}</span>
+                <span className="ml-2 tabular-nums text-ink-soft">{`${written(spend)} · ${shortDay(spend.from)}${spend.to !== spend.from ? ` to ${shortDay(spend.to)}` : ""}`}</span>
+                {counts(spend) ? null : <span className="ml-2 text-ink" data-spend-uncounted>not counted</span>}
               </span>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm shrink-0"
                 disabled={busy}
                 onClick={() => void send({ action: "remove", id: spend.id }, "Removed.")}
-                aria-label={`Remove ${money(spend.cents)} on ${spend.channel}`}
+                aria-label={`Remove ${written(spend)} on ${spend.channel}`}
               >
                 Remove
               </button>
@@ -361,7 +378,7 @@ export function AdSpendEditor({
         onSubmit={async (event) => {
           event.preventDefault();
           const where = channel === "~other" ? other : channel;
-          const fields = { action: "add", channel: where, campaign, cents: toCents(amount, currency), from, to };
+          const fields = { action: "add", channel: where, campaign, cents: toCents(amount, currency), currency: currency.toLowerCase(), from, to };
           adding.current = addOperation(adding.current, JSON.stringify(fields));
           const ok = await send({ ...fields, op: adding.current.op }, "Added.");
           if (ok) {

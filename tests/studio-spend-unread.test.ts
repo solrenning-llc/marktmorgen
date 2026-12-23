@@ -30,7 +30,7 @@ const spendsForStudio = (adSpend as unknown as { spendsForStudio?: (statsId: str
 
 const today = new Date().toISOString().slice(0, 10);
 const OWNER = "studio-spend-unread@example.com";
-const META_LINE = { id: "meta-0123456789ab", channel: "facebook", campaign: "", cents: 500, from: today, to: today };
+const META_LINE = { id: "meta-0123456789ab", channel: "facebook", campaign: "", cents: 500, currency: "usd", from: today, to: today };
 
 const fixture = (async () => {
   redis.clear();
@@ -38,7 +38,7 @@ const fixture = (async () => {
   await ensureStatsId(OWNER);
   const store = (await storeForEmail(OWNER))!;
   const statsId = store.statsId!;
-  assert.equal((await adSpend.addSpend(statsId, { channel: "instagram", campaign: "", cents: 1200, from: today, to: today })).ok, true);
+  assert.equal((await adSpend.addSpend(statsId, { channel: "instagram", campaign: "", cents: 1200, currency: "usd", from: today, to: today })).ok, true);
   redis.run(["SET", `nl:metaads:conn:${statsId}`, JSON.stringify({ user: "10150000000000009", token: "sealed", accounts: [{ id: "act_111", name: "Harbor Ads", currency: "usd" }], account: "act_111", sid: store.sid, owner: { email: OWNER, handle: store.handle } })]);
   redis.run(["SET", `nl:stats:${statsId}:spend:meta`, JSON.stringify([META_LINE])]);
   const stats = await readStats(store, Date.now());
@@ -84,7 +84,7 @@ test("the studio reads spend with what is unread said: healthy, Meta unread, typ
 
 test("control: with every line read, the figures after ads are shown with the spend", async () => {
   const { data } = await fixture;
-  const html = render(data, [{ id: "abcdef01", channel: "instagram", campaign: "", cents: 1200, from: today, to: today }], null);
+  const html = render(data, [{ id: "abcdef01", channel: "instagram", campaign: "", cents: 1200, currency: "usd", from: today, to: today }], null);
   for (const figure of SPEND_FIGURES) assert.equal(html.includes(figure), true, figure);
   assert.equal(html.includes(NOTICE), false);
 });
@@ -92,7 +92,7 @@ test("control: with every line read, the figures after ads are shown with the sp
 for (const unread of ["meta", "typed"] as const) {
   test(`with ${unread === "meta" ? "Meta's lines" : "a typed entry"} unread, no figure that uses ad spend is shown, and the page says why`, async () => {
     const { data } = await fixture;
-    const html = render(data, unread === "meta" ? [{ id: "abcdef01", channel: "instagram", campaign: "", cents: 1200, from: today, to: today }] : [], unread);
+    const html = render(data, unread === "meta" ? [{ id: "abcdef01", channel: "instagram", campaign: "", cents: 1200, currency: "usd", from: today, to: today }] : [], unread);
     for (const figure of SPEND_FIGURES) assert.equal(html.includes(figure), false, figure);
     assert.equal(html.includes(NOTICE), true, "the notice");
   });

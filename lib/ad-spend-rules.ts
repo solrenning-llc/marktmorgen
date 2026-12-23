@@ -14,7 +14,8 @@
  *
  * An amount that ran over several days is spread evenly over them, and a
  * window is charged the part of it that fell inside. Amounts are in the
- * store's currency, in its smallest unit, like every other figure there.
+ * smallest unit of the currency each entry was kept in, and are set against
+ * the store's money only when that is the numbers' own currency (spendsIn).
  */
 
 export type AdSpend = {
@@ -27,6 +28,11 @@ export type AdSpend = {
   /** First and last day it ran, inclusive (UTC). */
   from: string;
   to: string;
+  /**
+   * The currency the amount is in ("usd"): the store's when it was typed, the ad account's when Meta was read. Absent
+   * on an entry kept before it was recorded (#4704): what it was in is not known, and is never guessed.
+   */
+  currency?: string;
   /** Where it came from when it was not typed: "meta", read from the creator's ad account (lib/meta-ads.ts). */
   source?: "meta";
 };
@@ -40,6 +46,9 @@ export type SpendUnread = "meta" | "typed" | null;
 
 /** What the studio's numbers say where the figures that use ad spend are left out because a part is unread. */
 export const SPEND_FIGURES_UNREAD = "Ad spend could not be read in full just now, so the results after ads are not shown. Reload to try again.";
+
+/** What is said instead of those figures while an entry inside the days shown is not in the numbers' currency (spendsIn). */
+export const SPEND_CURRENCY_DIFFERS = "Some ad spend in these days was saved in another currency, or before we kept its currency. We do not add different currencies together, so the results after ads are not shown.";
 
 export const MAX_SPEND_ENTRIES = 300;
 /** A million in the store's currency, which no single line a creator types should be over. */
@@ -97,6 +106,21 @@ export function spendWithin(entry: Pick<AdSpend, "cents" | "from" | "to">, from:
   // recorded interval then conserves its smallest currency units exactly.
   const before = daysBetween(entry.from, start) - 1;
   return Math.round(entry.cents * (before + inside) / span) - Math.round(entry.cents * before / span);
+}
+
+/** An entry with the currency it is in, three lower-case letters; anything else is no currency, never a guess. */
+export function inCurrency<T extends object>(entry: T, currency: unknown): T & Pick<AdSpend, "currency"> {
+  return typeof currency === "string" && /^[a-z]{3}$/.test(currency) ? { ...entry, currency } : entry;
+}
+
+/**
+ * The entries, to set against money in `currency` between two days, or null while any that fell inside them is not
+ * known to be in it (#4704): a store that sold in dollars and now sells in euros had its $75 of ads taken off its
+ * euros as €75. Leaving that entry out alone would show the ads as less than they cost, so no figure is shown on it.
+ * An entry outside the days counts for nothing there, whatever it is in.
+ */
+export function spendsIn(entries: AdSpend[], currency: string, from: string, to: string): AdSpend[] | null {
+  return entries.every((entry) => entry.currency === currency.toLowerCase() || !spendWithin(entry, from, to)) ? entries : null;
 }
 
 /** What was spent on each channel, and on each campaign, between two days. */

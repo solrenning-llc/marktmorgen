@@ -527,7 +527,7 @@ try {
     is("with its bar", await numbers.getByRole("progressbar").count(), 1);
     const today = new Date().toISOString().slice(0, 10);
     const added = await studio.evaluate(async (day) => {
-      const r = await fetch("/api/store/spend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "add", channel: "instagram", campaign: "", cents: 5000, from: day, to: day }) });
+      const r = await fetch("/api/store/spend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "add", channel: "instagram", campaign: "", cents: 5000, currency: "usd", from: day, to: day }) });
       return r.ok;
     }, today);
     is("an ad's cost is added", added, true);

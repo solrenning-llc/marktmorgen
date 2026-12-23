@@ -37,7 +37,7 @@ const today = new Date().toISOString().slice(0, 10);
 const OWNER = "meta-lines-owner@example.com";
 const connKey = (statsId: string) => `nl:metaads:conn:${statsId}`;
 const linesKey = (statsId: string) => `nl:stats:${statsId}:spend:meta`;
-const META_LINE = { id: "meta-0123456789ab", channel: "facebook", campaign: "", cents: 500, from: today, to: today };
+const META_LINE = { id: "meta-0123456789ab", channel: "facebook", campaign: "", cents: 500, currency: "usd", from: today, to: today };
 
 const fixture = (async () => {
   redis.clear();
@@ -46,7 +46,7 @@ const fixture = (async () => {
   await setSubscription(OWNER, { customerId: "cus_MetaLines01", subscriptionId: "sub_MetaLines01", active: true, tier: "pro", period: paidPeriod() });
   const store = (await storeForEmail(OWNER))!;
   const statsId = store.statsId!;
-  const added = await addSpend(statsId, { channel: "instagram", campaign: "", cents: 1200, from: today, to: today });
+  const added = await addSpend(statsId, { channel: "instagram", campaign: "", cents: 1200, currency: "usd", from: today, to: today });
   assert.equal(added.ok, true);
   redis.run(["SET", connKey(statsId), JSON.stringify({ user: "10150000000000009", token: "sealed", accounts: [{ id: "act_111", name: "Harbor Ads", currency: "usd" }, { id: "act_222", name: "Other", currency: "usd" }], account: "act_111", sid: store.sid, owner: { email: OWNER, handle: store.handle } })]);
   redis.run(["SET", linesKey(statsId), JSON.stringify([META_LINE])]);

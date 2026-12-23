@@ -6,7 +6,8 @@ import { UnknownReplyError } from "@/lib/redis-reply";
 
 /**
  * What the creator spent on ads (lib/ad-spend-rules.ts):
- * `{ action: "add", channel, campaign, cents, from, to }` adds a line,
+ * `{ action: "add", channel, campaign, cents, currency, from, to }` adds a line, refused as "currency" when
+ * `currency`, the one the page showed beside the amount, is not the store's now (a page open while it changed),
  * `{ action: "remove", id }` takes one away, `{ action: "remove-unreadable" }`
  * takes away, by their keys, the kept entries that cannot be read (their
  * amounts unknown, never guessed). For whoever may see the numbers. Answers
@@ -24,8 +25,9 @@ export async function POST(request: NextRequest) {
     const store = guarded.store.statsId ? guarded.store : await ensureStatsId(guarded.ref);
     if (!store?.statsId) return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
     if (body.action === "add") {
+      if (body.currency !== store.currency) return Response.json({ ok: false, error: "currency" }, { status: 409 });
       // `op`: the add's operation id from the studio (components/ad-spend-editor.tsx), so a retried add stays one line.
-      const added = await addSpend(store.statsId, { channel: body.channel, campaign: body.campaign, cents: body.cents, from: body.from, to: body.to, op: body.op });
+      const added = await addSpend(store.statsId, { channel: body.channel, campaign: body.campaign, cents: body.cents, from: body.from, to: body.to, currency: store.currency, op: body.op });
       if (!added.ok) return Response.json({ ok: false, error: added.reason }, { status: added.reason === "unavailable" ? 503 : 400 });
       return Response.json({ ok: true, spends: added.spends, spendsUnread: added.metaUnread }, { headers: { "Cache-Control": "no-store" } });
     }

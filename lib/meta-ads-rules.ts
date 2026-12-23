@@ -17,7 +17,7 @@
  *     is read only when that is the store's currency: no rate is guessed.
  */
 import { createHash } from "node:crypto";
-import { type AdSpend, readSpend } from "@/lib/ad-spend-rules";
+import { type AdSpend, inCurrency, readSpend } from "@/lib/ad-spend-rules";
 import { cleanTag } from "@/lib/source-rules";
 import { decimalsOf } from "@/lib/money";
 
@@ -73,7 +73,7 @@ export function linesFrom(rows: InsightRow[], currency: string): AdSpend[] {
   const out: AdSpend[] = [];
   for (const [id, sum] of sums) {
     const read = readSpend({ channel: sum.channel, campaign: sum.campaign, cents: sum.cents, from: sum.day, to: sum.day }, Number.MAX_SAFE_INTEGER);
-    if (read.ok) out.push({ id, ...read.spend, source: "meta" });
+    if (read.ok) out.push({ id, ...inCurrency(read.spend, currency.toLowerCase()), source: "meta" });
   }
   return out.sort((a, b) => a.from.localeCompare(b.from) || a.id.localeCompare(b.id));
 }
@@ -90,18 +90,18 @@ function mondayOf(day: string): string {
  * replaces every line of those days (Meta's figure for a day can change, and
  * a campaign it no longer reports had nothing spent), the days before stay,
  * and nothing older than KEEP_DAYS before `to` is kept. Days before `from`,
- * which Meta no longer changes, are kept a week to a line for each channel
- * and campaign, so a year of them stays small enough to send to the studio;
+ * which Meta no longer changes, are kept a week to a line for each channel,
+ * campaign and currency, so a year of them stays small enough to send to the studio;
  * a window that starts mid-week is charged its days' share of that week.
  */
 export function mergeLines(kept: AdSpend[], fresh: AdSpend[], from: string, to: string): AdSpend[] {
   const oldest = new Date(Date.parse(`${to}T00:00:00Z`) - KEEP_DAYS * 86_400_000).toISOString().slice(0, 10);
   const before = kept.filter((line) => line.to < from && line.from >= oldest);
-  const weeks = new Map<string, { from: string; to: string; channel: string; campaign: string; cents: number }>();
+  const weeks = new Map<string, { from: string; to: string; channel: string; campaign: string; cents: number; currency?: string }>();
   for (const line of before) {
-    const group = `${mondayOf(line.from)}|${line.channel}|${line.campaign}`;
+    const group = `${mondayOf(line.from)}|${line.channel}|${line.campaign}|${line.currency ?? ""}`;
     const week = weeks.get(group);
-    if (!week) weeks.set(group, { from: line.from, to: line.to, channel: line.channel, campaign: line.campaign, cents: line.cents });
+    if (!week) weeks.set(group, { from: line.from, to: line.to, channel: line.channel, campaign: line.campaign, cents: line.cents, currency: line.currency });
     else {
       week.cents += line.cents;
       if (line.from < week.from) week.from = line.from;
@@ -111,7 +111,7 @@ export function mergeLines(kept: AdSpend[], fresh: AdSpend[], from: string, to: 
   const compact: AdSpend[] = [];
   for (const week of weeks.values()) {
     const read = readSpend(week, Number.MAX_SAFE_INTEGER);
-    if (read.ok) compact.push({ id: lineId(`w${week.from}`, week.channel, week.campaign), ...read.spend, source: "meta" });
+    if (read.ok) compact.push({ id: lineId(`w${week.from}${week.currency ?? ""}`, week.channel, week.campaign), ...inCurrency(read.spend, week.currency), source: "meta" });
   }
   return [...compact, ...fresh].sort((a, b) => a.from.localeCompare(b.from) || a.id.localeCompare(b.id)).slice(-MAX_META_LINES);
 }
@@ -138,7 +138,7 @@ export function parseLines(raw: unknown): AdSpend[] | null {
     if (typeof v.id !== "string" || !/^meta-[0-9a-f]{12}$/.test(v.id)) return null;
     const read = readSpend({ channel: v.channel, campaign: v.campaign, cents: v.cents, from: v.from, to: v.to }, Number.MAX_SAFE_INTEGER);
     if (!read.ok) return null;
-    out.push({ id: v.id, ...read.spend, source: "meta" });
+    out.push({ id: v.id, ...inCurrency(read.spend, v.currency), source: "meta" });
   }
   return out.slice(-MAX_META_LINES);
 }

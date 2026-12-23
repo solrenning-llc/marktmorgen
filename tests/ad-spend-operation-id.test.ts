@@ -21,7 +21,7 @@ import { paidPeriod } from "./billing-period-fixture";
 const SID = "operation-id-test";
 const KEY = (statsId: string) => `nl:stats:${statsId}:spend`;
 const today = new Date().toISOString().slice(0, 10);
-const LINE = { channel: "instagram", campaign: "", cents: 1200, from: today, to: today };
+const LINE = { channel: "instagram", campaign: "", cents: 1200, currency: "usd", from: today, to: today };
 const OP = "0123456789abcdef0123456789abcdef";
 const OTHER_OP = "fedcba9876543210fedcba9876543210";
 

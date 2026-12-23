@@ -10,7 +10,7 @@ import { paidFiguresComplete } from "@/lib/paid-coverage";
 import { formatMoney } from "@/lib/money";
 import { channelName, sourceName } from "@/lib/channel-names";
 import type { StatsNote } from "@/lib/stats-notes";
-import { type AdSpend, SPEND_FIGURES_UNREAD, type SpendUnread, paybackOf, spendBy } from "@/lib/ad-spend-rules";
+import { type AdSpend, SPEND_CURRENCY_DIFFERS, SPEND_FIGURES_UNREAD, type SpendUnread, paybackOf, spendBy, spendsIn } from "@/lib/ad-spend-rules";
 import { channelCashflows, cashflowStatus } from "@/lib/channel-cashflow";
 import { creativeResultsReport } from "@/lib/channel-reports";
 import { ReportDownload } from "@/components/report-download";
@@ -531,8 +531,6 @@ export function StatsPanel({
   const [notes, setNotes] = useState(notesGiven);
   const [spends, setSpends] = useState(spendsGiven);
   const [spendsUnread, setSpendsUnread] = useState<SpendUnread>(spendsUnreadGiven);
-  // The spend the figures use: none while a part is unread, and those figures are left out (Claude 5 on #2924).
-  const spendsKnown = spendsUnread ? null : spends;
   const [all, setAll] = useState<{ state: "idle" | "loading" | "error" } | { state: "ok"; sales: AllTimeSales }>({ state: "idle" });
   const salesKnown = data.sales === "ok";
 
@@ -563,6 +561,9 @@ export function StatsPanel({
   const totals =
     range === "all" && allSales ? { ...data.totals.all, sales: allSales.totals.sales, cents: allSales.totals.cents } : data.totals[range];
   const days = range === "d7" ? data.days.slice(-7) : range === "d30" ? data.days.slice(-30) : data.days;
+  // The spend the figures use: none while a part is unread (Claude 5 on #2924) or while a line inside these days is
+  // not in the numbers' currency (spendsIn), and those figures are left out.
+  const spendsKnown = spendsUnread ? null : days.length ? spendsIn(spends, data.currency ?? "usd", days[0].date, days[days.length - 1].date) : spends;
   const peak = Math.max(1, ...days.map((d) => d.visitors));
   const empty = data.totals.all.views === 0 && data.totals.d90.checkouts === 0 && data.totals.d90.sales === 0;
   const salesNote = !salesKnown
@@ -1141,9 +1142,9 @@ export function StatsPanel({
           </p>
         </div>
       ) : null}
-      {range !== "all" && spendsUnread ? (
+      {range !== "all" && !spendsKnown ? (
         <p className="mt-6 text-sm text-ink" role="status" data-spend-unread>
-          {SPEND_FIGURES_UNREAD}
+          {spendsUnread ? SPEND_FIGURES_UNREAD : `${SPEND_CURRENCY_DIFFERS} Look for “not counted” in what you spent on ads, below.`}
         </p>
       ) : null}
       {range !== "all" && spendsKnown ? (

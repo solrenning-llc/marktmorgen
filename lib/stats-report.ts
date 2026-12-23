@@ -28,7 +28,7 @@ import { type Claimed, claimMark, claimValue, releaseMark } from "@/lib/claim-ma
 import { deriveKey } from "@/lib/secret-box";
 import { formatMoney } from "@/lib/money";
 import { insightsFrom } from "@/lib/insights";
-import type { AdSpend } from "@/lib/ad-spend-rules";
+import { type AdSpend, SPEND_CURRENCY_DIFFERS, spendsIn } from "@/lib/ad-spend-rules";
 import { SITE_URL } from "@/lib/site-url";
 import { goalProgress, moneyByDay, monthTitle } from "@/lib/sales-goal-rules";
 
@@ -673,12 +673,16 @@ export function weeklyMessage(store: Store, data: StatsData, stopUrl: string, sp
     }
   }
 
-  const worth = insightsFrom(data, "d7", spends ?? [], 3);
+  // Set against the week's money only when every line in it is in the same currency (spendsIn).
+  const days = data.days.slice(-7);
+  const counted = spends && days.length ? spendsIn(spends, data.currency ?? "usd", days[0].date, days[days.length - 1].date) : spends;
+  const worth = insightsFrom(data, "d7", counted ?? [], 3);
   if (worth.length) {
     lines.push("", "Worth knowing:");
     for (const item of worth) lines.push(`- ${item.text}`);
   }
   if (spends === null) lines.push("", "Ad spend could not be read this time, so nothing here is set against it.");
+  else if (counted === null) lines.push("", SPEND_CURRENCY_DIFFERS);
 
   lines.push("", `Everything, day by day and channel by channel, is in your studio: ${SITE_URL}/studio`);
   lines.push("", `You get this every Monday while your store has visitors. To stop it: ${stopUrl}`);

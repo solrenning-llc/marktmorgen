@@ -192,7 +192,7 @@ test("finishMeta control: no connection kept before (a confirmed nil) connects",
 
 // ---- 3. an unreadable typed entry --------------------------------------------------------------------------------
 
-const LINE = { channel: "instagram", campaign: "", cents: 1200, from: today, to: today };
+const LINE = { channel: "instagram", campaign: "", cents: 1200, currency: "usd", from: today, to: today };
 async function post(cookie: string, body: Record<string, unknown>): Promise<{ status: number; answer: Record<string, unknown> }> {
   const response = await spendRoute(
     new NextRequest("https://marktmorgen.com/api/store/spend", { method: "POST", headers: { host: "marktmorgen.com", origin: "https://marktmorgen.com", cookie, "content-type": "application/json" }, body: JSON.stringify(body) }),

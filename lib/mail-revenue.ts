@@ -16,6 +16,7 @@
  * (`elsewhere`), never added. A one-click extra taken after such a checkout is not
  * added, and neither is somebody who came back later by themselves.
  */
+import { keptUnder, underText } from "@/lib/read-under";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { STATS_DAYS, campaignViews, readPaidSales } from "@/lib/stats";
 import { MAIL_SOURCE, broadcastCampaigns, flowCampaignPrefix } from "@/lib/mail-links";
@@ -167,14 +168,15 @@ export async function readMailRevenuePaid(
       if (!cached.known) return null;
       if (cached.value !== null) {
         sized?.({ read: Buffer.byteLength(cached.value) });
-        return mailRevenueEvidence(JSON.parse(cached.value));
+        const kept = keptUnder(store, cached.value);
+        if (kept) return mailRevenueEvidence(kept);
       }
     }
     if (beforeStripe && !(await beforeStripe())) return "refused";
     const since = Math.floor(Date.now() / 1000) - STATS_DAYS * 86400;
     const { sales, partial } = await readPaidSales(store, since, PAGES);
     const out: MailRevenue = { by: moneyByCampaign(sales, store.currency), partial };
-    const text = JSON.stringify(out);
+    const text = underText(store, out);
     sized?.({ kept: Buffer.byteLength(text) });
     if (isRedisConfigured()) {
       // Only while the store is live: one erased while Stripe was read gets no copy of its sales back, nor the figure

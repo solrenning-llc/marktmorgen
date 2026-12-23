@@ -1,3 +1,4 @@
+import { readUnder } from "@/lib/read-under";
 import { recoveredFrom, recoveryReport } from "@/lib/payment-recovery-report";
 import { countKey, monthOf, sentKey } from "@/lib/dunning-keys";
 import { ERASING_KEY, type Store, erasingField, storeRef } from "@/lib/store";
@@ -75,7 +76,7 @@ async function main() {
   await original([["HSET", countKey(store.statsId!, monthOf(now)), "failed", String(Number.MAX_SAFE_INTEGER), "cards", "2"]]);
   await refuses("Monthly counter total outside the exact integer range");
   reset([page([])]);
-  await original([["SET", cache, JSON.stringify({ at: Math.floor(now / 1000), currency: "usd", recovered: 0, cents: 0, afterEmail: 0, afterEmailCents: 0, elsewhere: 0, month: { failed: Number.MAX_SAFE_INTEGER, cards: 2 }, complete: true })]]);
+  await original([["SET", cache, JSON.stringify({ at: Math.floor(now / 1000), currency: "usd", recovered: 0, cents: 0, afterEmail: 0, afterEmailCents: 0, elsewhere: 0, month: { failed: Number.MAX_SAFE_INTEGER, cards: 2 }, complete: true, under: readUnder(store) })]]);
   let unsafeCacheRefused = false;
   try { await recoveryReport(store, false, now); } catch { unsafeCacheRefused = true; }
   is("cached monthly counter total outside the exact integer range is refused", unsafeCacheRefused, true);
@@ -83,7 +84,7 @@ async function main() {
   for (const reply of [[], [undefined], [null], ["1"], [2], [true], [1, 0]] as unknown[][]) {
     reset(); fault = { command: "EXISTS", reply }; await refuses("Unknown email receipt " + JSON.stringify(reply));
   }
-  for (const reply of [[], [undefined], [0], [{}], ["{}"], ["broken JSON"], ["[]"]] as unknown[][]) {
+  for (const reply of [[], [undefined], [0], [{}], [JSON.stringify({ under: readUnder(store) })], ["broken JSON"], ["[]"]] as unknown[][]) {
     reset(); fault = { command: "GET", reply }; await refuses("Unknown cached reading " + JSON.stringify(reply), false); is("unknown cached response starts no provider work", reads, 0);
   }
   part("Confirmed zero, amounts, receipts and page cap retain their meaning");

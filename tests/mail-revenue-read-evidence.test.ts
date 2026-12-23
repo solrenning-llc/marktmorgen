@@ -5,6 +5,7 @@ import {
   readMailVisits,
   type MailRevenue,
 } from "@/lib/mail-revenue";
+import { readUnder } from "@/lib/read-under";
 import type { Store } from "@/lib/store";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
@@ -68,7 +69,7 @@ async function main(): Promise<void> {
   is("one confirmed null remains a legitimate cache miss", await paid([null]), { value: "refused", before: 1 });
 
   part("A cached revenue report has exact semantic evidence");
-  const encoded = JSON.stringify(report);
+  const encoded = JSON.stringify({ ...report, under: readUnder(creator) });
   is("one valid cached report is returned", (await paid([encoded])).value, report);
   is("a valid-looking first slot plus an extra slot is unknown", await paid([encoded, null]), { value: null, before: 0 });
   for (const [label, invalid] of [
@@ -78,7 +79,7 @@ async function main(): Promise<void> {
     ["elsewhere is not an integer", { by: { campaign: { sales: 1, cents: 0, elsewhere: "1" } }, partial: false }],
     ["a row has an unknown field", { by: { campaign: { sales: 1, cents: 0, total: 1 } }, partial: false }],
   ] as const) {
-    is(label, await paid([JSON.stringify(invalid)]), { value: null, before: 0 });
+    is(label, await paid([JSON.stringify({ ...invalid, under: readUnder(creator) })]), { value: null, before: 0 });
   }
 
   part("A cached visit count is exact, non-negative and integral");

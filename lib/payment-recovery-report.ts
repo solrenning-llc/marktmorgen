@@ -14,6 +14,7 @@
  * minutes, never on a visit to the store. And the emails the daily job sent
  * this month, counted as it sends them (lib/dunning-keys.ts).
  */
+import { keptUnder, underText } from "@/lib/read-under";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { onAccount } from "@/lib/stripe-account";
 import { ERASING_KEY, erasingField, saleHandles, storeIdCommand, storeRef, type Store } from "@/lib/store";
@@ -150,9 +151,9 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
     if (!Array.isArray(reply) || reply.length !== 1 || (reply[0] !== null && typeof reply[0] !== "string")) throw unknownReport();
     const cached = reply[0];
     if (typeof cached === "string") {
-      const report: unknown = JSON.parse(cached);
-      if (!reportEvidence(report, store, now)) throw unknownReport();
-      return report;
+      const report = keptUnder(store, cached);
+      if (report && !reportEvidence(report, store, now)) throw unknownReport();
+      if (report) return report as RecoveryReport;
     }
   }
   const invoices: Invoice[] = [];
@@ -216,7 +217,7 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
         ERASING_KEY,
         cacheKey(store),
         await erasingField(storeRef(store)),
-        JSON.stringify(report),
+        underText(store, report),
         CACHE_SECONDS,
       ],
     ]).catch(() => {});

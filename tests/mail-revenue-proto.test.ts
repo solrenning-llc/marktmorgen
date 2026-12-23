@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
+import { readUnder } from "@/lib/read-under";
 import { cameFrom } from "@/lib/came-from";
 import { broadcastCampaign, stepCampaign } from "@/lib/mail-links";
 import { broadcastMoney, flowMoney, moneyByCampaign, readMailRevenuePaid, readMailVisits, type MailMoney } from "@/lib/mail-revenue";
@@ -69,7 +70,7 @@ test("a JSON revenue cache keeps own special names, normal totals and currencies
     [broadcastCampaign(ID), { sales: 2, cents: 2900, elsewhere: 1 }],
     [step, { sales: 1, cents: 1100 }],
   ]), partial: true };
-  redis.run(["SET", `nl:stats:${STATS}:mailsales:v2`, JSON.stringify(cached), "EX", 600]);
+  redis.run(["SET", `nl:stats:${STATS}:mailsales:v2`, JSON.stringify({ ...cached, under: readUnder(store) }), "EX", 600]);
   let reads = 0;
   const result = await readMailRevenuePaid(store, async () => { reads += 1; return false; });
   assert.notEqual(result, "refused");

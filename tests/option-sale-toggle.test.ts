@@ -21,6 +21,7 @@ import { NextRequest } from "next/server";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { addOption, addProduct, claimHandle, editOption, ensureStatsId, setOptionOnSale, setProductExtras, setProductLink, setStripeAccount, storeForEmail } from "@/lib/store";
 import { readProduct } from "@/lib/catalog";
+import { underText } from "@/lib/read-under";
 import { sellableOptions } from "@/lib/product-option";
 import { membershipCacheKey, numbersFrom, type Sub } from "@/lib/membership-numbers";
 import { POST } from "@/app/api/store/option/route";
@@ -86,10 +87,10 @@ async function main(): Promise<void> {
   const statsId = (await storeForEmail(OWNER))!.statsId!;
   const sub = (option: string | undefined, status: string): Sub => ({ id: `sub_${status}_${option ?? "own"}`, status, product: pid, ...(option ? { option } : {}), amount: 1000, currency: "usd", interval: "month", count: 1, start: 1, ended: status === "canceled" ? 2 : 0, trialEnd: 0, channel: "direct", canceledAt: 0, cancelCause: "", feedback: "", comment: "" });
   const counted = numbersFrom([sub(basic, "active"), sub(basic, "past_due"), sub(basic, "canceled"), sub(undefined, "active")], "usd", Date.now());
-  redis.run(["SET", membershipCacheKey(statsId), JSON.stringify(counted)]);
+  redis.run(["SET", membershipCacheKey(statsId), underText((await storeForEmail(OWNER))!, counted)]);
   const answered = await post(session, { action: "count", id: pid });
   is("kept reading with options counted: a number per option, 0 only when counted", answered, [200, { ok: true, members: { [basic]: 2, [plus]: 0 } }]);
-  redis.run(["SET", membershipCacheKey(statsId), JSON.stringify({ ...counted, optionsCounted: undefined })]);
+  redis.run(["SET", membershipCacheKey(statsId), underText((await storeForEmail(OWNER))!, { ...counted, optionsCounted: undefined })]);
   is("a kept reading from before options were counted: unknown", (await post(session, { action: "count", id: pid }))[1].members, { [basic]: null, [plus]: null });
   is("an id that is no product is a 404", (await post(session, { action: "count", id: basic }))[0], 404);
 
@@ -184,7 +185,7 @@ async function main(): Promise<void> {
   // What members wrote when leaving is kept with the numbers (lib/membership-numbers.ts), so a real cache runs to
   // hundreds of kilobytes (Codex Z measured 184,454 bytes): the counts are read past them, never in full.
   const wordy = { ...many, leaving: { ...(many.leaving ?? {}), comments: Array.from({ length: 300 }, (_, i) => ({ text: `comment ${i} `.padEnd(300, "x"), at: i })) } };
-  redis.run(["SET", membershipCacheKey(statsId), JSON.stringify(wordy)]);
+  redis.run(["SET", membershipCacheKey(statsId), underText(shop, wordy)]);
   is("the kept reading here is bigger than the bound", JSON.stringify(wordy).length > 50_000, true);
   const sizes: number[] = [];
   redis.pipeline = (async (commands: (string | number)[][]) => {

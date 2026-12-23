@@ -29,6 +29,7 @@
  * that shows them asks Stripe at most once every few minutes.
  */
 import { DISCOUNT_KINDS, type DiscountKind, entryOf } from "@/lib/discount-impact";
+import { keptUnder, underText } from "@/lib/read-under";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { repliesFor } from "@/lib/redis-reply";
 import { normaliseEmail } from "@/lib/auth";
@@ -583,7 +584,7 @@ export function membersOnOption(numbers: Numbers | null, productId: string, opti
 /**
  * The membership numbers already kept for this store, read only if they fit in `maxBytes` (642 [WG2], Codex Z on
  * #2690): one GETRANGE of at most maxBytes + 1 bytes, so nothing past the bound is ever transferred, and never
- * Stripe. Null when nothing is kept, when the reading is bigger than the bound, or when it is not JSON; the caller
+ * Stripe. Null when nothing is kept for this account and currency, when the reading is bigger than the bound, or when it is not JSON; the caller
  * reads its shape exactly (membersOnOption). Unknown, never 0.
  */
 export async function keptNumbersWithin(store: Store, maxBytes: number): Promise<Numbers | null> {
@@ -592,7 +593,7 @@ export async function keptNumbersWithin(store: Store, maxBytes: number): Promise
   const kept: unknown = replies ? replies[0] : null;
   if (typeof kept !== "string" || kept === "" || new TextEncoder().encode(kept).length > maxBytes) return null;
   try {
-    return JSON.parse(kept) as Numbers;
+    return keptUnder(store, kept) as Numbers | null;
   } catch {
     return null;
   }
@@ -710,7 +711,8 @@ async function readMemberships(
     const [cached] = await redisPipeline([["GET", cacheKey(store)]]);
     if (typeof cached === "string") {
       try {
-        return { numbers: JSON.parse(cached) as Numbers, named: null };
+        const kept = keptUnder(store, cached) as Numbers | null;
+        if (kept) return { numbers: kept, named: null };
       } catch {
         // Read again below.
       }
@@ -787,7 +789,7 @@ async function readMemberships(
     console.error("reading invoices for recurring revenue movements failed", store.handle, error);
   }
   if (isRedisConfigured()) {
-    const text = JSON.stringify(numbers);
+    const text = underText(store, numbers);
     const said = numbers.leaving?.recent?.length || numbers.leaving?.comments.length;
     if (store.listId && said && named.length) {
       // Kept only when nobody the words may name was deleted since they were looked up, in one step with the write;

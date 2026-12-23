@@ -28,6 +28,7 @@ import { editCourse, emptyCourse, saveBody, saveCourse } from "@/lib/course";
 import { writeAbout } from "@/lib/product-about";
 import { keepPaths } from "@/lib/next-bought";
 import { membershipCacheKey, numbersFrom } from "@/lib/membership-numbers";
+import { underText } from "@/lib/read-under";
 import { addProduct, claimHandle, ensureStatsId, setProductAbout, setProductCourse, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { redisPipeline } from "@/lib/redis";
 import { store as redis } from "./redis-stub";
@@ -123,7 +124,7 @@ async function main(): Promise<void> {
   delete reading.movements;
   delete reading.byChannel;
   reading.byProduct = [{ product, members: 1, trialing: 0, mrr: 2900 }];
-  await redisPipeline([["SET", membershipCacheKey(store.statsId), JSON.stringify(reading), "EX", 600]]);
+  await redisPipeline([["SET", membershipCacheKey(store.statsId), underText(members, reading), "EX", 600]]);
   const kept = (await membershipsTool(members, charge)) as Record<string, unknown>;
   is("control: the kept reading is read, the product by its title", [(kept.by_product as { product: string }[] | undefined)?.[0]?.product, kept.by_product_named], ["Bread Guide", true]);
   is("recurring revenue by month not read is null, never []", kept.mrr_by_month, null);

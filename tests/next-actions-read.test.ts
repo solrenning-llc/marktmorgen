@@ -18,6 +18,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextActionsPanel } from "@/components/next-actions-panel";
+import { readUnder } from "@/lib/read-under";
 import { nextFactsOf } from "@/lib/next-actions-read";
 import { nextActions, type NextView } from "@/lib/next-actions-rules";
 import type { Numbers } from "@/lib/membership-numbers";
@@ -45,7 +46,7 @@ const shop = (statsId: string, winbackOn = false): Store =>
 const numbers = (over: Partial<Numbers> = {}): Numbers =>
   ({ currency: "usd", mrr: 90_000, paying: 30, trialing: 0, atRisk: 3, atRiskMrr: 4_500, ended30: 2, endedMrr30: 3_000, churn30: 0.05, trialsEnded: 0, trialsConverted: 0, elsewhere: 0, byProduct: [], complete: true, at: AT, ...over }) as Numbers;
 const keep = async (statsId: string, value: unknown) => {
-  await redis.pipeline([["SET", `nl:reading:members:${statsId}`, typeof value === "string" ? value : JSON.stringify(value)]]);
+  await redis.pipeline([["SET", `nl:reading:members:${statsId}`, typeof value === "string" ? value : JSON.stringify({ ...(value as object), under: readUnder(shop(statsId)) })]]);
 };
 
 /** Database commands sent while `work` runs. */

@@ -24,6 +24,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as DraftScreen from "@/components/next-action-draft";
 import { NextActionsPanel } from "@/components/next-actions-panel";
+import { readUnder } from "@/lib/read-under";
 import { DRAFTABLE, MAX_DRAFT_BODY, NEXT_DRAFT_CALL, NEXT_DRAFT_JOBS, draftRequest, fitsDraftCall, isDraftable, readDraft } from "@/lib/next-action-draft-rules";
 import { type DraftDeps, writeNextActionDraft } from "@/lib/next-action-draft";
 import { nextActions, type NextFacts } from "@/lib/next-actions-rules";
@@ -210,7 +211,7 @@ async function routeChecks(): Promise<void> {
   await redis.pipeline([["SET", `nl:reading:members:${statsId}`, "{not json"]]);
   is("a reading that cannot be read: no draft on a guess", await ask({ action: "failed_payments" }), [503, "unknown"]);
   const numbers = { currency: "usd", mrr: 4_500, paying: 3, trialing: 0, atRisk: 3, atRiskMrr: 4_500, ended30: 0, endedMrr30: 0, churn30: null, trialsEnded: 0, trialsConverted: 0, elsewhere: 0, byProduct: [], complete: true, at: AT };
-  await redis.pipeline([["SET", `nl:reading:members:${statsId}`, JSON.stringify({ at: AT, value: numbers })]]);
+  await redis.pipeline([["SET", `nl:reading:members:${statsId}`, JSON.stringify({ at: AT, value: numbers, under: readUnder((await storeForEmail(owner))!) })]]);
   is("on the list, the writing help not set up: off, before anything is counted", await ask({ action: "failed_payments" }), [400, "off"]);
   is("no month's use was taken on any of these", await monthUses(), null);
   is("and nothing reached a supplier", fetched, 0);

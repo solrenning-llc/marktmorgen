@@ -29,6 +29,7 @@
  */
 import { nextUtcMidnight } from "@/lib/local-clock";
 import { HEAVY_READINGS_PER_DAY, READING_FRESH_SECONDS, STORE_READINGS_PER_DAY } from "@/lib/store-reading-rules";
+import { type MoneyStore, keptUnder, underText } from "@/lib/read-under";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { windowCountBy } from "@/lib/window-count";
 import { UnknownReplyError, countOf, replyList, repliesFor } from "@/lib/redis-reply";
@@ -223,10 +224,12 @@ export type ReadingGuard<T> = {
  * anyone (NotRead) gives its unit back. With a `guard` naming people, it is
  * kept by READING_COPY, never over someone deleted since `read` looked. With
  * `accept`, a kept copy it refuses (the earnings of another time zone) is
- * taken as none at all, never shown fresh or stale (review of #3022).
+ * taken as none at all, never shown fresh or stale (review of #3022), and so
+ * is a copy of money read under another Stripe account or currency
+ * (lib/read-under.ts, #4707).
  */
 /** A store as a reading is kept for: a whole one is fenced on its erasure; one given by its statsId alone is not. */
-type ReadingStore = Pick<Store, "statsId"> & Partial<Pick<Store, "email" | "sid" | "extra">>;
+type ReadingStore = Pick<Store, "statsId"> & Partial<Pick<Store, "email" | "sid" | "extra">> & MoneyStore;
 const fenced = (store: ReadingStore): store is Pick<Store, "statsId" | "email" | "sid" | "extra"> =>
   typeof store.email === "string" && typeof store.sid === "string" && typeof store.extra === "boolean";
 
@@ -242,11 +245,13 @@ async function keepCopy(store: ReadingStore, key: string, text: string): Promise
 export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, read: () => Promise<T>, now = Date.now(), fresh = false, guard?: ReadingGuard<T>, accept?: (value: unknown) => boolean): Promise<Kept<T> | null> {
   if (!store.statsId || !isRedisConfigured()) return null;
   const key = copyKey(kind, store.statsId);
+  // Visits are the store's own, whatever account it sells through; every other kind is money, of one account and currency.
+  const copyText = (copy: object) => (kind === "stats" ? JSON.stringify(copy) : underText(store, copy));
   let kept: Kept<T> | null = null;
   try {
     const [raw] = await redisPipeline([["GET", key]]);
     if (typeof raw === "string" && raw) {
-      const parsed = JSON.parse(raw) as { at?: unknown; value?: unknown; unnamed?: unknown };
+      const parsed = (kind === "stats" ? JSON.parse(raw) : keptUnder(store, raw) ?? {}) as { at?: unknown; value?: unknown; unnamed?: unknown };
       if (typeof parsed.at === "number" && parsed.value !== undefined && (!accept || accept(parsed.value))) kept = { value: parsed.value as T, at: parsed.at, stale: false, ...(parsed.unnamed === true ? { unnamed: true } : {}) };
     }
   } catch {
@@ -269,7 +274,7 @@ export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, rea
     if (kept) return { ...kept, stale: true, failed: true };
     throw new ReadingFailed();
   }
-  const text = JSON.stringify({ at: now, value });
+  const text = copyText({ at: now, value });
   if (value === null || value === undefined || Buffer.byteLength(text, "utf8") > READING_COPY_MAX_BYTES) return { value, at: now, stale: false };
   const names = guard ? [...new Set(guard.names(value))] : [];
   if (!guard || !names.length) {
@@ -281,7 +286,7 @@ export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, rea
   // is never one an erasure has to undo.
   if (!guard.listId) {
     const unnamed = guard.without(value, new Set(names));
-    await keepCopy(store, key, JSON.stringify({ at: now, value: unnamed, unnamed: true }));
+    await keepCopy(store, key, copyText({ at: now, value: unnamed, unnamed: true }));
     return { value: unnamed, at: now, stale: false, unnamed: true };
   }
   // Kept only when nobody it names was deleted meanwhile, checked where it is written (READING_COPY). Someone was:
@@ -450,10 +455,10 @@ export async function forgetReadingsPerson(statsId: string | null): Promise<numb
  * The store's kept memberships reading as it is, never read again ("Do this next", 484 [IT1] complement WG, unit 2;
  * lib/next-actions-read.ts): one GET, no supplier, nothing taken from the day's readings, so it is inside the three
  * kept readings KEPT_READINGS_SHAPE already prices for a studio page (lib/read-ceilings.ts). null when no copy is
- * kept (none read yet, or it expired); "unknown" when the database did not answer or the copy is not in its shape,
+ * kept (none read yet, it expired, or it is of another Stripe account or currency); "unknown" when the database did not answer or the copy is not in its shape,
  * never taken for none (CX-123 rule 24).
  */
-export async function keptMembersCopy(store: Pick<Store, "statsId">): Promise<{ at: number; value: Numbers | null } | null | "unknown"> {
+export async function keptMembersCopy(store: Pick<Store, "statsId"> & MoneyStore): Promise<{ at: number; value: Numbers | null } | null | "unknown"> {
   if (!store.statsId || !isRedisConfigured()) return null;
   let replies: unknown;
   try {
@@ -466,7 +471,8 @@ export async function keptMembersCopy(store: Pick<Store, "statsId">): Promise<{ 
   if (raw === null) return null;
   if (typeof raw !== "string" || !raw) return "unknown";
   try {
-    const parsed = JSON.parse(raw) as { at?: unknown; value?: unknown };
+    const parsed = keptUnder(store, raw) as { at?: unknown; value?: unknown } | null;
+    if (!parsed) return null;
     if (typeof parsed.at !== "number" || !Number.isFinite(parsed.at)) return "unknown";
     if (parsed.value === null) return { at: parsed.at, value: null };
     if (!parsed.value || typeof parsed.value !== "object") return "unknown";

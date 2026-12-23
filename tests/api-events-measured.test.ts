@@ -15,6 +15,7 @@
 import { readFileSync } from "node:fs";
 import { GET as eventsRead } from "@/app/api/v1/events/route";
 import { POST as mcp } from "@/app/api/mcp/route";
+import { readUnder } from "@/lib/read-under";
 import { makeKey } from "@/lib/api-keys";
 import { EMAILS_HEADS_WORK, EMAILS_PROBE_WORK, EVENTS_PROBE_MOST, MAIL_REVENUE_BYTES, addWork, apiReadUnits, emailsSizesWork, emailsWork, eventsSentMost, eventsWork, settledUnits } from "@/lib/api-read-rules";
 import { bundleMeta } from "@/lib/bundle-rules";
@@ -294,7 +295,7 @@ async function main(): Promise<void> {
   ]);
   const by: Record<string, { sales: number; cents: number }> = {};
   for (let i = 0; JSON.stringify({ by, partial: false }).length < 172_000; i += 1) by[`b-${String(i).padStart(24, "0")}x${"y".repeat(10)}`] = { sales: 1, cents: 99_999 };
-  await redis.pipeline([["SET", `nl:stats:${store.statsId}:mailsales:v2`, JSON.stringify({ by, partial: false }), "EX", 600]]);
+  await redis.pipeline([["SET", `nl:stats:${store.statsId}:mailsales:v2`, JSON.stringify({ by, partial: false, under: readUnder(store) }), "EX", 600]]);
   const copy = (await keptMailRevenueBytes(store))!;
   // Regra 23: get_emails measures and reads its emails without their bodies, priced as they cross (lib/broadcasts.ts, #3034's siblings),
   // and reads them as listBroadcastsStrict does, so the synthetic record carries every field createBroadcast writes.

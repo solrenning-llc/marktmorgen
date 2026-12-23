@@ -1039,7 +1039,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         a: [
           ...(isDomainsConfigured()
             ? [
-                "Yes, on Studio. In your studio, type the domain you own — shop.yourname.com, or yourname.com — and we show you the two records to add where you bought it: one that sends visitors to your store, and a TXT record that proves the domain is yours, so no other store can use it. When they show up, your store opens on that domain, with its certificate handled for you. Your marktmorgen.com address keeps working too, and if Studio ends, visitors to the domain are sent there.",
+                "Yes, on Studio. In your studio, type the domain you own — shop.yourname.com, or yourname.com — and we show you the two records to add where you bought it: one that sends visitors to your store, and a TXT record that proves the domain is yours, so no other store can use it. When they show up, your store opens on that domain, with its certificate handled for you. Keep both records there: we look for the TXT record every day, and if it is gone we email you, and seven days later your store stops opening on that domain. Your marktmorgen.com address keeps working too, and if Studio ends, visitors to the domain are sent there.",
               ]
             : ["Not yet. It is next on the list, on Studio, and this page will say so on the day it works."]),
         ],

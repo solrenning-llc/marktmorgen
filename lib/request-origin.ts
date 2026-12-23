@@ -73,15 +73,17 @@ export function isPlatformHost(host: string): boolean {
  * follows used that host, the one-time token in it would land on a domain
  * the sender controls the moment they point it somewhere else. So the
  * request's own address is used only when it is this site, or the domain
- * of the very store the link is for; anything else gets this site's own
- * address, where the link works just the same.
+ * of the very store the link is for, seen serving it with its proof in
+ * place (liveAt; lib/domain-watch.ts empties it the day the proof is
+ * gone, since the domain may then be somebody else's); anything else gets
+ * this site's own address, where the link works just the same.
  */
 export function linkOrigin(
   request: NextRequest,
-  store?: { domain: { name: string } | null } | null,
+  store?: { domain: { name: string; liveAt: string } | null } | null,
 ): string {
   const host = requestHost(request);
   if (isPlatformHost(host)) return originFrom(request);
-  if (store?.domain && store.domain.name.toLowerCase() === host) return originFrom(request);
+  if (store?.domain?.liveAt && store.domain.name.toLowerCase() === host) return originFrom(request);
   return SITE_URL;
 }

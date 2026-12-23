@@ -7,7 +7,7 @@ import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { NewTab } from "@/components/new-tab";
 
 type DnsRecord = { type: "A" | "CNAME" | "TXT"; name: string; value: string; why: string };
-type Status = { name: string; live: boolean; records: DnsRecord[] };
+type Status = { name: string; live: boolean; proofGone?: true; records: DnsRecord[] };
 
 const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
@@ -125,9 +125,10 @@ export function DomainEditor({
         </p>
       ) : (
         <p className="mt-2 text-ink-soft">
+          {shown?.proofGone ? "The TXT record that proves this domain is yours is gone. Your store still opens here for a few days, then stops. " : ""}
           Add the record{shown && shown.records.length > 1 ? "s" : ""} below where you bought the domain, in its DNS settings. It
-          usually takes a few minutes to show, and can take up to 48 hours. Then press Check again. The domain is held for your store for three
-          days while you do this.
+          usually takes a few minutes to show, and can take up to 48 hours. Then press Check again.
+          {shown?.proofGone ? "" : " The domain is held for your store for three days while you do this."}
         </p>
       )}
 

@@ -219,6 +219,8 @@ export type DnsRecord = { type: "A" | "CNAME" | "TXT"; name: string; value: stri
 
 export type DomainStatus = {
   name: string;
+  /** The TXT record that proves it was there and is gone (lib/domain-watch.ts): it opens the store for some days more. */
+  proofGone?: true;
   /** Vercel sees the records and has the certificate: the domain serves the store. */
   live: boolean;
   records: DnsRecord[];
@@ -230,6 +232,9 @@ function hostPart(name: string, apex: string): string {
   return name.slice(0, name.length - apex.length - 1);
 }
 
+/** What a domain's status is read from; its `domain` says whether the proof was found gone since. */
+type StatusStore = Pick<Store, "sid" | "handle" | "previousHandles"> & { domain?: { name: string; proofGoneAt?: string } | null };
+
 /**
  * What Vercel sees for a domain, and what is still missing; null when it
  * could not be told. Read as strictly as the checkup (CX-123 rule 24): the
@@ -237,7 +242,7 @@ function hostPart(name: string, apex: string): string {
  * an answer that did not come, or came without Vercel's verdicts, is never
  * read as records that are wrong.
  */
-export async function domainStatus(name: string, store: Pick<Store, "sid" | "handle" | "previousHandles">): Promise<DomainStatus | null> {
+export async function domainStatus(name: string, store: StatusStore): Promise<DomainStatus | null> {
   // "Gone" and not known are the same null here, so the checkup's second request is not made (review of Codex P).
   const read = await readDomain(name, store, false);
   return read === "gone" ? null : read;
@@ -249,11 +254,11 @@ export async function domainStatus(name: string, store: Pick<Store, "sid" | "han
  * the creator, not a failure to read), and null whenever either answer did
  * not come, so a missing answer is never taken for records that are wrong.
  */
-export async function domainCheckup(name: string, store: Pick<Store, "sid" | "handle" | "previousHandles">): Promise<DomainStatus | "gone" | null> {
+export async function domainCheckup(name: string, store: StatusStore): Promise<DomainStatus | "gone" | null> {
   return readDomain(name, store, true);
 }
 
-async function readDomain(name: string, store: Pick<Store, "sid" | "handle" | "previousHandles">, tellGone: boolean): Promise<DomainStatus | "gone" | null> {
+async function readDomain(name: string, store: StatusStore, tellGone: boolean): Promise<DomainStatus | "gone" | null> {
   const project = await vercel("GET", `/v9/projects/${vercelProject()}/domains/${name}`);
   if (project.status === 404) {
     if (!tellGone) return null;
@@ -268,8 +273,9 @@ async function readDomain(name: string, store: Pick<Store, "sid" | "handle" | "p
   // only claimed a domain someone else proved is never told it is set up.
   const holder = await domainHolder(name).catch(() => undefined);
   if (holder === undefined) return null;
-  const proved = typeof holder === "string" && holder !== "" && !holder.startsWith(UNPROVED) && [store.handle, ...(store.previousHandles ?? [])].includes(holder);
-  if (proved === null) return null;
+  const gone = store.domain?.name === name && Boolean(store.domain.proofGoneAt);
+  const holds = typeof holder === "string" && holder !== "" && !holder.startsWith(UNPROVED) && [store.handle, ...(store.previousHandles ?? [])].includes(holder);
+  const proved = holds && !gone;
   const config = await vercel("GET", `/v6/domains/${name}/config?projectIdOrName=${vercelProject()}`);
   // An answer whose verdicts are not there is not read as records that are wrong.
   if (config.status !== 200 || typeof config.body.misconfigured !== "boolean" || typeof project.body.verified !== "boolean") return null;
@@ -307,10 +313,10 @@ async function readDomain(name: string, store: Pick<Store, "sid" | "handle" | "p
       type: "TXT",
       name: hostPart(proof.host, apex),
       value: proof.value,
-      why: "Proves the domain is yours, so no other store can use it. It can stay there.",
+      why: "Proves the domain is yours, so no other store can use it. Keep it there: we look for it every day.",
     });
   }
-  return { name, live: proved && verified && !misconfigured, records };
+  return { name, live: proved && verified && !misconfigured, ...(holds && gone ? { proofGone: true as const } : {}), records };
 }
 
 export type ConnectResult =

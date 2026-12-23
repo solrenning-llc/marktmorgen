@@ -1,6 +1,6 @@
 import { type NextRequest, after } from "next/server";
 import { noticeCreator } from "@/lib/account-notice";
-import { setDomain, storeForEmail } from "@/lib/store";
+import { noteDomain, setDomain, storeForEmail } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import {
   canUseDomain,
@@ -10,7 +10,7 @@ import {
   isDomainsConfigured,
   verifyDomain,
 } from "@/lib/domains";
-import { proveDomain } from "@/lib/domain-proof";
+import { hasProof, proveDomain } from "@/lib/domain-proof";
 import { UnknownReplyError } from "@/lib/redis-reply";
 
 /**
@@ -69,17 +69,22 @@ export async function POST(request: NextRequest) {
       // Our own proof first: the record that says the domain is this store's.
       const proof = await proveDomain(store, store.domain.name);
       if (proof === "taken") return fail("taken", 409);
-      let status = await domainStatus(store.domain.name, store);
+      // The daily check found the record gone (lib/domain-watch.ts): only the record itself, found now, settles that.
+      const back = Boolean(store.domain.proofGoneAt) && (await hasProof(store, store.domain.name)) === true;
+      const seen = back ? { ...store, domain: { ...store.domain, proofGoneAt: undefined } } : store;
+      let status = await domainStatus(store.domain.name, seen);
       // A domain in use elsewhere at Vercel: ask Vercel to look at its TXT record now.
       if (status && !status.live && status.records.some((r) => r.type === "TXT" && !r.name.startsWith("_marktmorgen"))) {
         await verifyDomain(store.domain.name);
-        status = await domainStatus(store.domain.name, store);
+        status = await domainStatus(store.domain.name, seen);
       }
-      if (!status) return fail("unavailable", 502);
-      if (status.live && !store.domain.liveAt) {
-        await setDomain(ref, { ...store.domain, liveAt: new Date().toISOString() });
-      } else if (!status.live && store.domain.liveAt) {
-        await setDomain(ref, { ...store.domain, liveAt: "" });
+      const settled = back ? { proofGoneAt: undefined, proofToldAt: undefined } : {};
+      if (!status) {
+        if (back) await noteDomain(ref, store.domain.name, settled);
+        return fail("unavailable", 502);
+      }
+      if (back || status.live !== Boolean(store.domain.liveAt)) {
+        await noteDomain(ref, store.domain.name, { ...settled, liveAt: status.live ? store.domain.liveAt || new Date().toISOString() : "" });
       }
       return Response.json({ ok: true, status });
     }

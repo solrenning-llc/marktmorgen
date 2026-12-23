@@ -5,7 +5,7 @@
  */
 import { resolveTxt } from "node:dns/promises";
 import { redisPipeline } from "@/lib/redis";
-import { repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { claimMark } from "@/lib/claim-mark";
 import { UNPROVED, UNPROVED_SECONDS, domainHolder, domainKey, proofRecord } from "@/lib/domains";
 import type { Store } from "@/lib/store";
@@ -55,7 +55,7 @@ async function txtRecords(host: string): Promise<string[] | null> {
 }
 
 /** Whether the domain carries this store's own TXT record (proofRecord); null when the DNS could not say. */
-async function hasProof(store: Pick<Store, "sid">, name: string): Promise<boolean | null> {
+export async function hasProof(store: Pick<Store, "sid">, name: string): Promise<boolean | null> {
   const proof = proofRecord(store, name);
   const found = await txtRecords(proof.host);
   return found === null ? null : found.some((value) => value.trim() === proof.value);
@@ -72,6 +72,22 @@ async function swapped(name: string, script: string, from: string, to: string): 
   if (replies && replies[0] === 1) return true;
   if (replies && replies[0] === 0) return false;
   return (await domainHolder(name)) === to;
+}
+
+/**
+ * Turns a proved domain back into this store's claim (#4110), only while the key still holds `holder`: it serves
+ * nothing, and lapses in UNPROVED_SECONDS unless the store's TXT record is found again. Billed 1 + 2.
+ */
+export const UNPROVE = `-- marktmorgen:domain-unprove:v1
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call("SET", KEYS[1], ARGV[2], "EX", ARGV[3])
+return 1`;
+
+/** Whether the domain now serves nothing for `holder`; false when the key changed meanwhile, throws when not known. */
+export async function unprove(name: string, holder: string): Promise<boolean> {
+  const replies = repliesFor(await redisPipeline([["EVAL", UNPROVE, 1, domainKey(name), holder, `${UNPROVED}${holder}`, UNPROVED_SECONDS]]), 1);
+  if (replies?.[0] === 1 || replies?.[0] === 0) return replies[0] === 1;
+  throw new UnknownReplyError("a domain's proof taken back");
 }
 
 export type ProofResult = "proved" | "waiting" | "taken";

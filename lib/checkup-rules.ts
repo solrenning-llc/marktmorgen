@@ -96,7 +96,7 @@ const DOMAIN_FIX: CheckFix = { kind: "studio", href: "/studio#domain", label: "O
  * "resting" when the store is not on Pro, so its pages send visitors to the
  * marktmorgen.com address whatever the records say (Vercel is not asked).
  */
-export function domainCheck(domain: string | null, status: { live: boolean; records: unknown[] } | "gone" | "resting" | null | undefined): Check | null {
+export function domainCheck(domain: string | null, status: { live: boolean; proofGone?: true; records: unknown[] } | "gone" | "resting" | null | undefined): Check | null {
   if (!domain) return null;
   const title = "Your domain";
   if (status === "resting") {
@@ -122,6 +122,16 @@ export function domainCheck(domain: string | null, status: { live: boolean; reco
   }
   // live is Vercel's own verdict on the records (lib/domains.ts); the certificate is not part of it, so it is not claimed.
   if (status.live) return { id: "domain", title, state: "ok", found: `${domain} is set up to show your store.` };
+  if (status.proofGone) {
+    return {
+      id: "domain",
+      title,
+      state: "problem",
+      found: `The TXT record that proves ${domain} is yours is missing.`,
+      ifLeft: `Your store stops opening at ${domain}. Your marktmorgen.com address still works.`,
+      fix: { kind: "studio", href: "/studio#domain", label: "See the record to add" },
+    };
+  }
   return {
     id: "domain",
     title,

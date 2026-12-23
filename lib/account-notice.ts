@@ -30,6 +30,8 @@ export type AccountChange =
   | { kind: "paypal-disconnected" }
   | { kind: "domain-added"; name: string }
   | { kind: "domain-removed"; name: string }
+  | { kind: "domain-proof-gone"; name: string; until: string }
+  | { kind: "domain-unproved"; name: string }
   | { kind: "webhook-added"; where: string }
   | { kind: "webhook-removed"; where: string }
   | { kind: "team-joined"; who: string; role: string }
@@ -80,6 +82,16 @@ export function accountChangeWords(change: AccountChange): { subject: string; li
       return {
         subject: `${change.name} was removed from your store`,
         line: `The domain ${change.name} was removed from your store. Your store is still at its marktmorgen.com address.`,
+      };
+    case "domain-proof-gone":
+      return {
+        subject: `Add the TXT record back for ${change.name}`,
+        line: `We can no longer find the TXT record that proves ${change.name} is yours. Add it back by ${change.until} (UTC), or your store stops opening at ${change.name}. Until then your store opens there as before, and links in emails use your marktmorgen.com address, so nobody else can receive them.`,
+      };
+    case "domain-unproved":
+      return {
+        subject: `Your store no longer opens at ${change.name}`,
+        line: `The TXT record that proves ${change.name} is yours did not come back, so your store no longer opens there. Your store is still at its marktmorgen.com address.`,
       };
     case "webhook-added":
       return {
@@ -172,6 +184,21 @@ export async function noticeCreator(store: Pick<Store, "email" | "handle">, chan
   if (!isSenderConfigured()) return false;
   const { subject, line } = accountChangeWords(change);
   const when = new Date().toISOString().replace("T", " ").slice(0, 16);
+  // Nobody pressed anything here: the creator is told what to do, not to look for an intruder.
+  const todo = change.kind === "domain-proof-gone" || change.kind === "domain-unproved"
+    ? [
+        "To keep the domain: open your studio, copy the TXT record shown under “Your own domain”, add it where you bought the domain, and press “Check again”.",
+        `${SITE_URL}/studio#domain`,
+        "",
+        "If the domain is no longer yours, remove it there.",
+      ]
+    : [
+        "If this was you, there is nothing to do.",
+        "",
+        "If it was not you: log in at",
+        `${SITE_URL}/signin`,
+        "with this email address, choose “Log out of all devices” at the bottom of your studio, put the setting back, and reply to this email so we can help.",
+      ];
   try {
     return await sendEmail({ meter: { by: "company" },
       from: NIMBUS_FROM,
@@ -184,11 +211,7 @@ export async function noticeCreator(store: Pick<Store, "email" | "handle">, chan
         `Store: ${SITE_URL}/@${store.handle}`,
         `When: ${when} UTC`,
         "",
-        "If this was you, there is nothing to do.",
-        "",
-        "If it was not you: log in at",
-        `${SITE_URL}/signin`,
-        "with this email address, choose “Log out of all devices” at the bottom of your studio, put the setting back, and reply to this email so we can help.",
+        ...todo,
         "",
         "Marktmorgen sends this notice every time your Stripe account, your store's currency, your domain, your webhooks, your email platform, your Google Calendar or Zoom connection, or your team changes, and when a new device gets your notifications.",
       ].join("\n"),

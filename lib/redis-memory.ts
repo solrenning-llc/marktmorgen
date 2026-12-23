@@ -581,6 +581,12 @@ export class MemoryRedis {
           call(["SET", target, value]);
           return 1;
         }
+        // lib/domain-proof.ts UNPROVE: a proved domain back to its store's claim, which lapses.
+        if (key.startsWith("-- marktmorgen:domain-unprove:v1\n") && args[0] === "1" && args.length === 5) {
+          if (this.run(["GET", args[1]]) !== args[2]) return 0;
+          this.run(["SET", args[1], args[3], "EX", args[4]]);
+          return 1;
+        }
         // lib/closed-store-data.ts CLOSING_UNHELD: what the walk deletes of what an id a live store may hold names,
         // only while no live store holds it, read in the same step.
         if (key.startsWith("-- marktmorgen:closing-unheld:v1\n")) {

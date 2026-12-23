@@ -328,6 +328,10 @@ export type StoreDomain = {
   addedAt: string;
   /** When we last saw it serving the store; empty until then. */
   liveAt: string;
+  /** Since when the TXT record that proves it is missing (lib/domain-watch.ts); not there while it is found. */
+  proofGoneAt?: string;
+  /** When the creator was emailed about that; the days they have to add it back count from here. */
+  proofToldAt?: string;
 };
 
 function parseDomain(raw: unknown): StoreDomain | null {
@@ -338,6 +342,8 @@ function parseDomain(raw: unknown): StoreDomain | null {
     name: value.name,
     addedAt: typeof value.addedAt === "string" ? value.addedAt : "",
     liveAt: typeof value.liveAt === "string" ? value.liveAt : "",
+    ...(typeof value.proofGoneAt === "string" && value.proofGoneAt ? { proofGoneAt: value.proofGoneAt } : {}),
+    ...(typeof value.proofToldAt === "string" && value.proofToldAt ? { proofToldAt: value.proofToldAt } : {}),
   };
 }
 
@@ -3517,6 +3523,14 @@ export async function setMailSettings(email: string, mail: MailSettings): Promis
 /** Records the store's own domain, or takes it off (null). */
 export async function setDomain(email: string, domain: StoreDomain | null): Promise<Store | null> {
   return patchStore(email, () => ({ domain }));
+}
+
+/**
+ * Writes down what was just found about the domain the store has, only while it still has that domain: the daily check
+ * and the creator's own press can meet, and neither brings back a domain taken off or changed meanwhile.
+ */
+export async function noteDomain(email: string, name: string, found: Partial<Omit<StoreDomain, "name" | "addedAt">>): Promise<Store | null> {
+  return patchStore(email, (store) => (store.domain?.name === name ? { domain: { ...store.domain, ...found } } : null));
 }
 
 /** Gives a store its list, the first time something needs one. */

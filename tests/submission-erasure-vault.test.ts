@@ -22,7 +22,7 @@ import { MAX_SUBMISSIONS_PER_PERSON, MAX_SUBMISSION_BYTES } from "@/lib/submissi
 import { MAX_EMAIL_LENGTH } from "@/lib/auth";
 import { openReservedVault } from "@/lib/vault-storage";
 import { pieceCount } from "@/lib/vault-rules";
-import { GIVE_BACK_TRIES, giveStorageBack } from "@/lib/storage-reservations";
+import { GIVE_BACK_TRIES, giveStorageBack, storageHeldBy } from "@/lib/storage-reservations";
 import { ERASE_SUBMISSIONS } from "@/lib/erasure-rules";
 import { R2_CLASS_B_MICRO_USD_PER_MILLION, UPSTASH_MICRO_USD_PER_MILLION_COMMANDS } from "@/lib/spend-cost-table";
 import { REDIS_TIMEOUT_MS, timed } from "@/lib/fetch-timeout";
@@ -35,6 +35,7 @@ const MOST_PENDING = 64;
 /** What each script sent runs inside itself, which Upstash bills too: read here from its name, the most it can be. */
 const INSIDE: [string, number][] = [
   ["-- marktmorgen:storage-give-back:v2", 3], // EXISTS, GET, SET
+  ["-- marktmorgen:storage-held-by:v1", 1], // GET
   ["-- marktmorgen:store-data", takeDataCommands(MAX_SUBMISSIONS_PER_PERSON) - 1],
 ];
 const COURSE = "c".repeat(32);
@@ -132,42 +133,49 @@ async function main(): Promise<void> {
   /** Whether a pipeline writes down that R2 confirmed a cancel. */
   const writesDown = (list: (string | number)[][]) => list.some((command) => command[0] === "SET" && /^nl:vault:ctl:.*:abort$/.test(String(command[1])) && String(command[2]).includes('"answered"'));
   const givesBack = (list: (string | number)[][]) => list.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:storage-give-back:"));
-  let sent = 0, inside = 0, given = 0, moved = 0, retry = 0;
-  asked = 0;
-  // R2 has none of their sessions any more: each was canceled by a press before this one that Redis wrote nothing of.
-  for (let n = 1; n <= sessions; n += 1) over.add(String(n).padStart(LONGEST_SESSION, "s"));
-  redis.pipeline = (async (list: (string | number)[][]) => {
-    const reply = await send(list);
-    sent += list.length;
-    moved += size(list) + size(reply);
-    for (const command of list) {
-      if (command[0] !== "EVAL") continue;
-      const priced = INSIDE.find(([name]) => String(command[1]).startsWith(name));
-      if (!priced) throw new Error(`a script this test does not price: ${String(command[1]).slice(0, 60)}`);
-      inside += priced[1];
-    }
-    if (givesBack(list)) { given += 1; retry = size(list) + size([-1]); }
-    return reply;
-  }) as typeof redis.pipeline;
-  const files: string[] = [];
-  try { await forget(files); } finally { redis.pipeline = send; }
-  // Each try before it did what it was asked, or found nothing left to do, and its answer was lost: its EVAL, and the
-  // EXISTS and the GET in it. More than one that finds the list's lock taken (its EVAL and the EXISTS).
-  // And R2's answer to each cancel, that it has no such session, which it may bill as a read: counted as one command more,
-  // as the deletion of the file after it is, since the erasure pays in commands, and pressed again it may ask for each once
-  // more (review of #5972).
-  const billed = sent + inside + 3 * (GIVE_BACK_TRIES - 1) + asked;
-  is("control: R2 was asked to cancel each of them, and to delete the file a finish of it may have left, once for this press", asked, 2 * MAX_SUBMISSIONS_PER_PERSON);
-  is("and a read billed by R2 costs no more than a command", R2_CLASS_B_MICRO_USD_PER_MILLION <= UPSTASH_MICRO_USD_PER_MILLION_COMMANDS, true);
-  const all = moved + retry * (GIVE_BACK_TRIES - 1);
-  if (process.env.SHOW) console.error({ sent, inside, billed, moved, all });
   const records = () => redis.keys().filter((name) => name.startsWith("nl:vault:up:")).length;
-  is("no record of an upload of theirs is left at the vault", records(), MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON);
-  is("every file of theirs is handed to the erasure", files.length, MAX_SUBMISSIONS_PER_PERSON);
-  is("the store's list of uploads is changed once for all of them", given, 1);
-  is("and every byte they held is given back, nobody else's", [(await pending()).length, (await theirs()).length], [MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON, 0]);
-  is(`it bills no more commands than it counts (${billed} of ${ERASE_SUBMISSIONS[0]})`, billed <= ERASE_SUBMISSIONS[0], true);
-  is(`nor moves more bytes (${all} of ${ERASE_SUBMISSIONS[1]})`, all <= ERASE_SUBMISSIONS[1], true);
+  // With the record of each upload there, and with none of them, when each session is asked of the store's list.
+  for (const what of ["each record there", "each record gone"]) {
+    if (what === "each record gone") {
+      for (let i = 0; i < MAX_SUBMISSIONS_PER_PERSON; i += 1) await open(i);
+      for (const name of redis.keys()) if (name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_")) redis.run(["DEL", name]);
+    }
+    let sent = 0, inside = 0, given = 0, moved = 0, retry = 0;
+    asked = 0;
+    // R2 has none of their sessions any more: each was canceled by a press before this one that Redis wrote nothing of.
+    for (let n = 1; n <= sessions; n += 1) over.add(String(n).padStart(LONGEST_SESSION, "s"));
+    redis.pipeline = (async (list: (string | number)[][]) => {
+      const reply = await send(list);
+      sent += list.length;
+      moved += size(list) + size(reply);
+      for (const command of list) {
+        if (command[0] !== "EVAL") continue;
+        const priced = INSIDE.find(([name]) => String(command[1]).startsWith(name));
+        if (!priced) throw new Error(`a script this test does not price: ${String(command[1]).slice(0, 60)}`);
+        inside += priced[1];
+      }
+      if (givesBack(list)) { given += 1; retry = size(list) + size([-1]); }
+      return reply;
+    }) as typeof redis.pipeline;
+    const files: string[] = [];
+    try { await forget(files); } finally { redis.pipeline = send; }
+    // Each try before it did what it was asked, or found nothing left to do, and its answer was lost: its EVAL, and the
+    // EXISTS and the GET in it. More than one that finds the list's lock taken (its EVAL and the EXISTS).
+    // And R2's answer to each cancel, that it has no such session, which it may bill as a read: counted as one command more,
+    // as the deletion of the file after it is, since the erasure pays in commands, and pressed again it may ask for each once
+    // more (review of #5972).
+    const billed = sent + inside + 3 * (GIVE_BACK_TRIES - 1) + asked;
+    is(`control: ${what}: R2 was asked to cancel each of them, and to delete the file a finish of it may have left, once for this press`, asked, 2 * MAX_SUBMISSIONS_PER_PERSON);
+    is("and a read billed by R2 costs no more than a command", R2_CLASS_B_MICRO_USD_PER_MILLION <= UPSTASH_MICRO_USD_PER_MILLION_COMMANDS, true);
+    const all = moved + retry * (GIVE_BACK_TRIES - 1);
+    if (process.env.SHOW) console.error(what, { sent, inside, billed, moved, all });
+    is(`${what}: no record of an upload of theirs is left at the vault`, records(), MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON);
+    is("every file of theirs is handed to the erasure", files.length, MAX_SUBMISSIONS_PER_PERSON);
+    is("the store's list of uploads is changed once for all of them", given, 1);
+    is("and every byte they held is given back, nobody else's", [(await pending()).length, (await theirs()).length], [MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON, 0]);
+    is(`${what}: it bills no more commands than it counts (${billed} of ${ERASE_SUBMISSIONS[0]})`, billed <= ERASE_SUBMISSIONS[0], true);
+    is(`nor moves more bytes (${all} of ${ERASE_SUBMISSIONS[1]})`, all <= ERASE_SUBMISSIONS[1], true);
+  }
 
   const left = MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON;
   /** Runs the erasure while the script that gives storage back meets what `meet` does: a reply in its place, or null to let it run. */
@@ -282,16 +290,30 @@ async function main(): Promise<void> {
   await open(0);
   const lapsed = theOpen();
   await send([["DEL", lapsed.record]]);
+  over.add(lapsed.uploadId);
   stored.set(lapsed.pathname, bytes);
-  refuses = asked + 1;
+  refuses = asked + 2;
   is("while a file is there that R2 does not delete, the erasure is not finished", [await outcome(), doorsLeft()], [GIVEN_UP, 1]);
   refuses = 0;
   over.add(null);
   is("nor when R2 has no such bucket", [await outcome(), doorsLeft()], [GIVEN_UP, 1]);
   over.delete(null);
-  is("once it is deleted, it finishes", [await outcome(), stored.size, doorsLeft()], ["done", 0, 0]);
-  // Its bytes stay held for the sweep of expired uploads: its record was what said which reservation was its own (#5986).
-  await send([["SET", PENDING, JSON.stringify((await pending()).filter((row) => row.pathname !== lapsed.pathname))]]);
+  is("once it is deleted, it finishes, and its bytes are given back", [await outcome(), stored.size, doorsLeft(), await theirs()], ["done", 0, 0, []]);
+  // The record ends a moment before the door, which is written after it, and the session may still hold what was sent.
+  await open(0);
+  const ended = theOpen();
+  await send([["DEL", ended.record]]);
+  const whole = String((await send([["GET", PENDING]]))[0]);
+  asked = 0;
+  for (const [what, unread] of [["does not read", "{"], ["says the file's row with no session", JSON.stringify([{ id: "a".repeat(32), bytes: 1, at: 1, pathname: ended.pathname }])]] as const) {
+    await send([["SET", PENDING, unread]]);
+    is(`a session still open, and a list of the store that ${what}: not finished, and nothing asked of R2`, [await outcome(), asked, doorsLeft()], ["storage_unknown", 0, 1]);
+  }
+  await send([["SET", PENDING, whole]]);
+  refuses = asked + 1;
+  is("nor while R2 does not cancel that session", [await outcome(), over.has(ended.uploadId), doorsLeft(), (await theirs()).length], [GIVEN_UP, false, 1, 1]);
+  refuses = 0;
+  is("once that session is canceled, it finishes, and its bytes are given back", [await outcome(), over.has(ended.uploadId), doorsLeft(), await theirs()], ["done", true, 0, []]);
 
   part("A 404 of something else");
   await open(0);
@@ -409,6 +431,21 @@ async function realRedis(binary: string) {
           const line = read.indexOf("\r\n");
           if (line < 0) return;
           const kind = String.fromCharCode(read[0]), first = read.subarray(1, line).toString();
+          // A list of texts, the only one a script of these answers.
+          if (kind === "*") {
+            const texts: string[] = [];
+            let at = line + 2;
+            for (let left = Number(first); left > 0; left -= 1) {
+              const end = read.indexOf("\r\n", at);
+              if (end < 0) return;
+              const size = Number(read.subarray(at + 1, end).toString());
+              if (read.length < end + 2 + size + 2) return;
+              texts.push(read.subarray(end + 2, end + 2 + size).toString());
+              at = end + 2 + size + 2;
+            }
+            socket.off("data", more);
+            return resolve(texts);
+          }
           const length = kind === "$" ? Number(first) : -1;
           if (length >= 0 && read.length < line + 2 + length + 2) return;
           socket.off("data", more);
@@ -427,14 +464,19 @@ async function realRedis(binary: string) {
 
 /** With REDIS_ARITY_SERVER, a real redis-server: the script's own words give what the stand-in of it gives (lib/redis-memory.ts). */
 async function sameOnRedis(): Promise<void> {
-  part("The script on a real Redis");
+  part("The scripts on a real Redis");
   let script = "";
   const send = redis.pipeline.bind(redis);
   redis.pipeline = (async (list: (string | number)[][]) => { if (list[0][0] === "EVAL") script = String(list[0][1]); return send(list); }) as typeof redis.pipeline;
-  try { is("no list, nothing to give back", await giveStorageBack(FOLDER, ["a".repeat(32)]), true); } finally { redis.pipeline = send; }
+  let heldBy = "";
+  try {
+    is("no list, nothing on it", await storageHeldBy(FOLDER, "x"), null);
+    heldBy = script;
+    is("no list, nothing to give back", await giveStorageBack(FOLDER, ["a".repeat(32)]), true);
+  } finally { redis.pipeline = send; }
   const row = (n: number, more: object = {}) => ({ id: String(n).padStart(32, "0"), bytes: 5_497_558_138_880, at: 1_798_000_000_000 + n, ...more });
   const path = (n: number, { folder = FOLDER, owner = "sub_-9Z", name = "x-_.mp4" } = {}) => `vault/${folder}/${owner}/${String(n).padStart(16, "0")}-${name}`;
-  const file = (n: number, more: object = {}) => row(n, { pathname: path(n), uploadId: `s/\u1ebf "${n}"`, ...more });
+  const file = (n: number, more: object = {}) => ({ ...row(n), pathname: path(n), uploadId: `s/\u1ebf "${n}"`, ...more });
   const ids = (...numbers: number[]) => numbers.map((n) => row(n).id);
   const cases: [string, string | null, boolean, string[], number][] = [
     ["theirs go, and a row with no file yet stays", JSON.stringify([file(1), row(2), file(3), file(4)]), false, ids(1, 4), 2],
@@ -468,26 +510,49 @@ async function sameOnRedis(): Promise<void> {
     ["two rows of one id", JSON.stringify([file(1), file(2, { id: file(1).id })]), false, ids(1), -2],
     ["one file on two rows, of two sessions", JSON.stringify([file(1), file(2, { pathname: path(1) })]), false, ids(1), -2],
   ];
+  /** What is on the list for the file of row 2: the list, and the answer. */
+  const lists: [string, string | null, unknown][] = [
+    ["its row, after others", JSON.stringify([row(1), file(3), file(2), file(4)]), [row(2).id, file(2).uploadId]],
+    ["the longest list, its row the last", JSON.stringify([...Array.from({ length: 63 }, (_, n) => file(n + 10)), file(2)]), [row(2).id, file(2).uploadId]],
+    ["rows of others", JSON.stringify([file(1), row(2)]), []],
+    ["an empty list", "[]", []],
+    ["no list", null, []],
+    ["not a list", "not a list", -1],
+    ["an object", "{}", -1],
+    ["a row that is none, before it", JSON.stringify([5, file(2)]), -1],
+    ["its row with no session", JSON.stringify([file(2, { uploadId: undefined })]), [row(2).id]],
+    ["its row with no id", JSON.stringify([file(2, { id: undefined })]), []],
+  ];
   const server = process.env.REDIS_ARITY_SERVER;
-  if (!server) console.log("not run here: the script on a real Redis (REDIS_ARITY_SERVER names no server)");
+  if (!server) console.log("not run here: the scripts on a real Redis (REDIS_ARITY_SERVER names no server)");
   const worlds: [string, (command: (string | number)[]) => Promise<unknown>][] = [["the stand-in", async (command) => (await send([command]))[0]]];
   const real = server ? await realRedis(server) : null;
   if (real) worlds.push(["Redis", real.run]);
+  /** What a script answers, and how many calls it made: what Redis itself says ran, the EVAL and the reset aside; the stand-in counts its own. */
+  const counted = async (run: (typeof worlds)[number][1], command: (string | number)[]): Promise<[unknown, number]> => {
+    const onRedis = run !== worlds[0][1];
+    const calls = redis.scriptCalls;
+    if (onRedis) await run(["CONFIG", "RESETSTAT"]);
+    const answer = await run(command);
+    return [answer, onRedis
+      ? [...String(await run(["INFO", "commandstats"])).matchAll(/cmdstat_(\w+)(?:\|\w+)?:calls=(\d+)/g)].reduce((all, [, name, n]) => all + (["eval", "config"].includes(name) ? 0 : Number(n)), 0)
+      : redis.scriptCalls - calls];
+  };
   try {
     for (const [name, run] of worlds) {
+      for (const [what, before, said] of lists) {
+        const list = `held:${FOLDER}`;
+        await run(["DEL", list]);
+        if (before !== null) await run(["SET", list, before]);
+        const [answer, ran] = await counted(run, ["EVAL", heldBy, 1, list, path(2)]);
+        is(`${name}: the session of a file, ${what}, in one call in the script`, [answer, await run(["GET", list]), ran], [said, before, 1]);
+      }
       for (const [what, before, locked, theirs, said] of cases) {
         const give = `give:${FOLDER}`;
         await run(["DEL", give, "give:lock"]);
         if (before !== null) await run(["SET", give, before]);
         if (locked) await run(["SET", "give:lock", "somebody"]);
-        const onRedis = run !== worlds[0][1];
-        const calls = redis.scriptCalls;
-        if (onRedis) await run(["CONFIG", "RESETSTAT"]);
-        const answer = await run(["EVAL", script, 2, give, "give:lock", ...theirs]);
-        // What Redis itself says ran, the EVAL and the reset aside; the stand-in counts its own.
-        const ran = onRedis
-          ? [...String(await run(["INFO", "commandstats"])).matchAll(/cmdstat_(\w+)(?:\|\w+)?:calls=(\d+)/g)].reduce((all, [, name, n]) => all + (["eval", "config"].includes(name) ? 0 : Number(n)), 0)
-          : redis.scriptCalls - calls;
+        const [answer, ran] = await counted(run, ["EVAL", script, 2, give, "give:lock", ...theirs]);
         is(`${name}: ${what}: every call in the script is counted`, ran, locked ? 1 : said > 0 ? 3 : 2);
         const after = await run(["GET", give]);
         const kept = said > 0 ? (JSON.parse(before!) as { id: string }[]).filter((one) => !theirs.includes(one.id)) : null;

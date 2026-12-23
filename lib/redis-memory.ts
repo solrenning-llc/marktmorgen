@@ -4226,6 +4226,26 @@ export class MemoryRedis {
           this.run(["SET", state, next]);
           return 1;
         }
+        // lib/storage-reservations.ts HELD_BY: the reservation and the session of one file, as the store's list has them.
+        if (key.startsWith("-- marktmorgen:storage-held-by:v1\n") && args[0] === "1" && args.length === 3) {
+          this.scriptCalls += 1;
+          const raw = this.run(["GET", args[1]]);
+          if (raw === null) return [];
+          let rows: unknown;
+          try {
+            rows = JSON.parse(String(raw));
+          } catch {
+            return -1;
+          }
+          if (!Array.isArray(rows)) return -1;
+          for (const row of rows) {
+            if (!row || typeof row !== "object") return -1;
+            const { id, pathname, uploadId } = row as Record<string, unknown>;
+            // A field that is not there ends the answer at it, as Redis ends a table's at the first nil.
+            if (pathname === args[2]) return id === undefined ? [] : uploadId === undefined ? [id] : [id, uploadId];
+          }
+          return [];
+        }
         // lib/storage-reservations.ts GIVE_BACK: the reservations of these ids off the store's list, unless its lock is held, or
         // a row of it does not read whole. Each call is counted before it runs, as Upstash bills one that fails.
         if (key.startsWith("-- marktmorgen:storage-give-back:v2\n") && args[0] === "2" && args.length >= 3) {

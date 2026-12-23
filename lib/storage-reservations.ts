@@ -121,6 +121,30 @@ export async function releaseStorage(folder: string, id: string, fence?: StoreLi
 }
 
 /**
+ * The row of one file (ARGV[1]) on the store's list: its reservation's id and its session at the provider; {} when none
+ * is for it, and -1 for a list that does not read. Read inside Redis, so that not the whole list travels for one row.
+ */
+const HELD_BY = `-- marktmorgen:storage-held-by:v1
+local raw = redis.call("GET", KEYS[1])
+if not raw then return {} end
+local ok, rows = pcall(cjson.decode, raw)
+if not ok or string.sub(raw, 1, 1) ~= "[" then return -1 end
+for i = 1, #rows do
+  if type(rows[i]) ~= "table" then return -1 end
+  if rows[i]["pathname"] == ARGV[1] then return {rows[i]["id"], rows[i]["uploadId"]} end
+end
+return {}`;
+
+/** What the store's list still holds for one file: its reservation's id and its session; null only when Redis says that nothing is. */
+export async function storageHeldBy(folder: string, pathname: string): Promise<{ id: string; uploadId: string } | null> {
+  const [said] = await redisPipeline([["EVAL", HELD_BY, 1, key(folder), pathname]]);
+  if (Array.isArray(said) && said.length === 0) return null;
+  const [id, uploadId] = Array.isArray(said) && said.length === 2 ? said : [];
+  if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || typeof uploadId !== "string" || !uploadId) throw new Error("storage_unknown");
+  return { id, uploadId };
+}
+
+/**
  * The reservations of these ids (ARGV) taken off the store's list, in one step and with no lock of its own: while
  * somebody holds the list's lock (KEYS[2]) it is theirs to write, so -1 and nothing is read. How many went (0 when they
  * were already gone, or the list is: a store erased meanwhile is never given a list again); -2, and nothing written, for

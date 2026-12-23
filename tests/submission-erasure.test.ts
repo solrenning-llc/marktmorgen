@@ -37,6 +37,7 @@ import {
   sweepSubmissions,
 } from "@/lib/submission-store";
 import { ERASE_SUBMISSIONS } from "@/lib/erasure-rules";
+import { GIVE_BACK_TRIES } from "@/lib/storage-reservations";
 import { type DataStore, dataKey } from "@/lib/store-data";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { suppressCommand } from "@/lib/suppression";
@@ -142,9 +143,11 @@ async function main(): Promise<void> {
     const files: string[] = [];
     const measured = await commandsOf(() => forgetSubmissionsPerson(FOLDER, who, files, steps, SHOP));
     is("deleting a person at the cap deletes every one", measured.value, MAX_SUBMISSIONS_PER_PERSON);
-    // Each open upload given up at the real vault reads and deletes its record and gives its reservation back: eight at most.
-    is("and stays inside what the erasure counts for it, every one an open upload at its worst", measured.commands + 8 * MAX_SUBMISSIONS_PER_PERSON <= ERASE_SUBMISSIONS[0], true);
-    is("in bytes too", measured.bytes + 1_024 * MAX_SUBMISSIONS_PER_PERSON <= ERASE_SUBMISSIONS[1], true);
+    // Each open upload given up at the real vault is four commands at most, its own record going with its door; giving
+    // back what they all held is four, and three for each try before whose answer was lost.
+    // tests/submission-erasure-vault.test.ts measures them all, and their bytes, with the real vault.
+    const atTheVault = 4 * MAX_SUBMISSIONS_PER_PERSON + 4 + 3 * (GIVE_BACK_TRIES - 1);
+    is("and stays inside what the erasure counts for it, every one an open upload at its worst", measured.commands + atTheVault <= ERASE_SUBMISSIONS[0], true);
     is("and frees the buyer to send again", (await openSubmissionDoor(ask(who, lesson(199)), steps)).ok, true);
   }
 

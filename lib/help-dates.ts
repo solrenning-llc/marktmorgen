@@ -35,7 +35,7 @@ export const HELP_DATES: Readonly<Record<string, HelpDates>> = {
   "can-i-give-a-countdown-offer-to-people-who-download-my-freebie": { created: "2026-10-13", updated: "2026-10-13", digest: "5d1f635adb2b" },
   "how-do-i-know-if-my-numbers-are-good": { created: "2026-10-13", updated: "2026-10-13", digest: "0b5ab10d14e9" },
   "can-i-make-a-short-link-for-a-post": { created: "2026-10-13", updated: "2026-10-13", digest: "f50d96b1f1f8" },
-  "can-my-numbers-read-what-i-spent-on-meta-ads": { created: "2026-10-13", updated: "2026-10-13", digest: "39494d3b71ab" },
+  "can-my-numbers-read-what-i-spent-on-meta-ads": { created: "2026-10-13", updated: "2026-12-23", digest: "44251ac4ae54" },
   "can-i-give-someone-a-discount-code": { created: "2026-09-20", updated: "2026-11-15", digest: "2137e1b0d42a" },
   "can-my-buyers-pay-with-paypal": { created: "2026-09-18", updated: "2026-11-15", digest: "dc520ecdfcbf" },
   "which-currencies-and-ways-to-pay-can-i-offer": { created: "2026-09-27", updated: "2026-09-28", digest: "484e450503a6" },

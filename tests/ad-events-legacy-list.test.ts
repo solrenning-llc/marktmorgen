@@ -95,7 +95,7 @@ async function main(): Promise<void> {
   redis.clear();
   const world = await makeWorld();
   const statsId = world.store.statsId as string;
-  await setServerToken(statsId, "meta", META_TOKEN);
+  await setServerToken(world.store, "meta", META_TOKEN);
   await setAdsServer(OWNER, ["meta"]);
   await setPixels(OWNER, { ...NO_PIXELS, meta: "123456789012345" });
   unlist();

@@ -11,8 +11,9 @@ import { UnknownReplyError } from "@/lib/redis-reply";
  * sets or clears Meta's test event code. A setting. Answers which platforms
  * have a token, never a token, and writes the same on the store, so a
  * checkout knows whether to keep anything without asking. A setup that
- * cannot be read exactly before the change answers 503 "unavailable" and
- * writes nothing, neither the setup nor the store's list. When the change
+ * cannot be read exactly before the change, or a store erased or being
+ * erased, answers 503 "unavailable" and writes nothing, neither the setup
+ * nor the store's list. When the change
  * was written and reading it back or writing the store's list then fails
  * (an unknown reply or a transport error), it answers 503 "saved_unread":
  * the change is kept, the store's list is left as it was (the studio writes
@@ -27,11 +28,11 @@ export async function POST(request: NextRequest) {
     if (!store?.statsId) return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
     if (typeof body.platform === "string") {
       if (!SERVER_PLATFORMS.includes(body.platform as ServerPlatform)) return Response.json({ ok: false, error: "invalid" }, { status: 400 });
-      const result = await setServerToken(store.statsId, body.platform as ServerPlatform, body.token, { account: body.account });
+      const result = await setServerToken(store, body.platform as ServerPlatform, body.token, { account: body.account });
       if (result === "invalid") return Response.json({ ok: false, error: "token" }, { status: 400 });
       if (result === "account") return Response.json({ ok: false, error: "account" }, { status: 400 });
     } else if ("testCode" in body) {
-      if (!(await setTestCode(store.statsId, body.testCode))) return Response.json({ ok: false, error: "code" }, { status: 400 });
+      if (!(await setTestCode(store, body.testCode))) return Response.json({ ok: false, error: "code" }, { status: 400 });
     } else {
       return Response.json({ ok: false, error: "invalid" }, { status: 400 });
     }

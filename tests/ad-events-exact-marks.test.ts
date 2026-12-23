@@ -68,8 +68,7 @@ async function main(): Promise<void> {
   await claimHandle(OWNER, "marks", "Marks Kitchen", "");
   await ensureStatsId(OWNER);
   await setStripeAccount(OWNER, "acct_1TestMarks00001", true);
-  const statsId = (await storeForEmail(OWNER))!.statsId!;
-  await setServerToken(statsId, "meta", META_TOKEN);
+  await setServerToken((await storeForEmail(OWNER))!, "meta", META_TOKEN);
   await setAdsServer(OWNER, ["meta"]);
   await setPixels(OWNER, { ...NO_PIXELS, meta: "123456789012345" });
   const store = (await storeForEmail(OWNER))!;

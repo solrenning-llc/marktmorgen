@@ -27,6 +27,7 @@ import { importedBuyers, importedWhoKey } from "@/lib/imported-purchases";
 import { IMPORTED_CHANNEL } from "@/lib/channel-names";
 import { randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { keptUnder, underText } from "@/lib/read-under";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { normaliseEmail } from "@/lib/auth";
 import { WHO, type Who, readTags } from "@/lib/contacts";
@@ -170,9 +171,9 @@ export async function buyerLedger(store: Store, count?: (units: number) => Promi
     const [cached] = bytes > 0 ? await redisPipeline([["GETRANGE", ledgerKey(store.statsId), 0, taken.covers - 1]]) : [null];
     if (typeof cached === "string" && cached) {
       try {
-        const kept = JSON.parse(cached) as { c?: string; p?: boolean; r?: Row[]; t?: number; v?: number };
+        const kept = keptUnder(store, cached) as { p?: boolean; r?: Row[]; t?: number; v?: number } | null;
         // A copy without the time it was read (written before it was kept an hour) is read again: what is shown says when.
-        if (kept.c === store.currency && kept.v === LEDGER_SHAPE && Array.isArray(kept.r) && Number.isSafeInteger(kept.t) && (kept.t as number) > 0) {
+        if (kept && kept.v === LEDGER_SHAPE && Array.isArray(kept.r) && Number.isSafeInteger(kept.t) && (kept.t as number) > 0) {
           return { buyers: new Map(kept.r.map(([e, cents, last, channel, orders]) => [e, { cents, last, channel, orders }])), partial: kept.p === true, at: kept.t };
         }
       } catch {
@@ -286,7 +287,7 @@ export async function buyerLedger(store: Store, count?: (units: number) => Promi
   }
   if (store.statsId && isRedisConfigured() && !importedMissed) {
     const rows: Row[] = [...out.buyers].map(([e, r]) => [e, r.cents, r.last, r.channel, r.orders]);
-    await redisPipeline([["SET", ledgerKey(store.statsId), JSON.stringify({ c: store.currency, p: partial, r: rows, t: at, v: LEDGER_SHAPE }), "EX", LEDGER_SECONDS]]).catch(() => {});
+    await redisPipeline([["SET", ledgerKey(store.statsId), underText(store, { p: partial, r: rows, t: at, v: LEDGER_SHAPE }), "EX", LEDGER_SECONDS]]).catch(() => {});
   }
   return out;
 }

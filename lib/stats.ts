@@ -35,6 +35,7 @@ import { type Together, parseTogether, togetherFrom } from "@/lib/also-bought";
 import { keepPaths, pathsFrom } from "@/lib/next-bought";
 import { createHash } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { keptUnder, underText } from "@/lib/read-under";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { onAccount } from "@/lib/stripe-account";
@@ -453,13 +454,17 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
   for (const [field, count] of exactPairs(raw)) tally.add(field, count);
   const window = tally.window(visitors);
   let sales: Today["sales"] = null;
-  if (typeof cached === "string") {
+  // A copy of another Stripe account's sales, or in another currency, is none: read below (lib/read-under.ts).
+  let kept: string | null = cached;
+  if (kept !== null) {
     try {
-      sales = JSON.parse(cached) as Today["sales"];
+      sales = keptUnder(store, kept) as Today["sales"];
+      if (!sales) kept = null;
     } catch {
       sales = null;
     }
-  } else if (readsSales(store)) {
+  }
+  if (kept === null && readsSales(store)) {
     const start = Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000);
     sales = await readPaidSales(store, start, 1)
       .then(({ sales: rows, partial }) => {
@@ -470,7 +475,7 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
       })
       .catch(() => null);
     // Only while the store is live: one erased while its sales were read gets no copy of them back (#5262).
-    if (sales && (await setWhileStoreLive(store, todaySalesKey(statsId, date), JSON.stringify(sales), TODAY_SALES_SECONDS)) === "gone") sales = null;
+    if (sales && (await setWhileStoreLive(store, todaySalesKey(statsId, date), underText(store, sales), TODAY_SALES_SECONDS)) === "gone") sales = null;
   }
   return {
     date,

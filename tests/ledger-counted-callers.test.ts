@@ -20,6 +20,7 @@
  * says how many this needs and how many are left.
  */
 import { readFileSync } from "node:fs";
+import { underText } from "@/lib/read-under";
 import { type Broadcast, EXTRA_READS, LIST_RETRY_SECONDS, NOTE_ROOM, NO_BUYERS_NOTE, PLAN_OFF_NARROWED_NOTE, PLAN_OFF_NOTE, READS_HELD, READ_FAILED_NOTE, READ_GAVE_UP_NOTE, READ_MISSES_ALLOWED, READ_RETRY_SECONDS, advanceBroadcast, planOffPartNote, cancelBroadcast, countTest, createBroadcast, readsSpentNote, studioWaitNote } from "@/lib/broadcasts";
 import { giveAllowanceIn } from "@/lib/store-allowance";
 import { allowanceWindow, opensAgainWords, windowAt, windowId } from "@/lib/allowance-window";
@@ -102,7 +103,7 @@ async function main(): Promise<void> {
   const shop = await load();
   await upsertContact(shop.listId as string, "ann@example.com", { agreed: true, explicit: true, source: "import" }, ROOM);
   const ledgerKey = `nl:stats:${shop.statsId}:ledger`;
-  const copy = () => redisPipeline([["SET", ledgerKey, JSON.stringify({ c: shop.currency, p: false, r: [["ann@example.com", 9000, Date.now(), "direct", 2]], t: Date.now(), v: 6 })]]);
+  const copy = () => redisPipeline([["SET", ledgerKey, underText(shop, { p: false, r: [["ann@example.com", 9000, Date.now(), "direct", 2]], t: Date.now(), v: 6 })]]);
   // The studio's counter of the month running now (a scheduled email may hold in later months' counters too).
   const nowKey = () => redis.keys().find((key) => key.startsWith("nl:allow:studio:") && key.endsWith(`:${windowId(shop)}`))!;
   const keyAt = (ms: number) => nowKey().replace(/:[^:]+$/, `:${windowAt(shop, ms)!.id}`);

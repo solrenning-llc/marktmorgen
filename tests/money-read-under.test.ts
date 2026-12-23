@@ -13,6 +13,8 @@ import { readEarningsYear } from "@/lib/earnings-read";
 import { recoveryReport } from "@/lib/payment-recovery-report";
 import { broadcastCampaigns } from "@/lib/mail-links";
 import { claimHandle, ensureStatsId, setCurrency, setStripeAccount, storeForEmail, type Store } from "@/lib/store";
+import { buyerLedger } from "@/lib/segments";
+import { readToday } from "@/lib/stats";
 import { STORE_READINGS_PER_DAY } from "@/lib/store-reading-rules";
 import { ReadingsUsed, keptMembers, keptMembersCopy, keptSales, keptStats } from "@/lib/store-readings";
 import { done, is, part } from "./check";
@@ -24,11 +26,12 @@ const [A, B] = ["acct_1TestUnderA001", "acct_1TestUnderB001"];
 const EMAIL = "b_under0001";
 const NOW = Date.now();
 const at = Math.floor(NOW / 1000);
+const SALE_AT = at - 3_600;
 let asked: string[] = [];
 
 const rows: Record<string, object[]> = {
   "/v1/checkout/sessions": [{
-    id: "cs_test_under0001", object: "checkout.session", created: at - 3_600, status: "complete", payment_status: "paid", mode: "payment", amount_total: 7_200, currency: "usd",
+    id: "cs_test_under0001", object: "checkout.session", created: SALE_AT, status: "complete", payment_status: "paid", mode: "payment", amount_total: 7_200, currency: "usd",
     customer_details: { email: "buyer@example.com" }, payment_intent: "pi_test_under0001",
     metadata: { store: "under", product: "p1", utm_source: "email", utm_campaign: broadcastCampaigns(EMAIL)[0] },
   }],
@@ -71,6 +74,14 @@ const figures: [string, (store: Store) => Promise<unknown>, [unknown, unknown, u
     const numbers = await keptMembers(store);
     return numbers && [numbers.currency, numbers.mrr];
   }, [["usd", 7_200], ["eur", 0], ["usd", 0]]],
+  ["today's sales", async (store) => {
+    const { sales } = await readToday(store, SALE_AT * 1000);
+    return sales && [sales.sales, sales.cents];
+  }, [[1, 7_200], [0, 0], [0, 0]]],
+  ["what each buyer spent", async (store) => {
+    const { buyers } = await buyerLedger(store);
+    return buyers.get("buyer@example.com")?.cents ?? "no buyer";
+  }, [7_200, 0, "no buyer"]],
   ["the year's earnings", async (store) => {
     const year = (await readEarningsYear(store, "UTC"))?.value;
     return JSON.stringify(year).includes("7200");

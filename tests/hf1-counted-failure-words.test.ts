@@ -108,7 +108,7 @@ async function main(): Promise<void> {
   const route = readFileSync(join(process.cwd(), "app/api/store/outreach/route.ts"), "utf8");
   is(
     "the pitch is saved after the writing job was taken, and a throw there is the route's server_error",
-    [outreach.indexOf("await writePitch(") > 0 && outreach.indexOf('["HSET", key(store.statsId, "pitches"), pitch.id') > outreach.indexOf("await writePitch("), /catch \(error\) \{[\s\S]*?fail\("server_error", 500\)/.test(route)],
+    [outreach.indexOf("await writePitch(") > 0 && outreach.indexOf('"EVAL", PITCH_START_IF_LIVE') > outreach.indexOf("await writePitch("), /catch \(error\) \{[\s\S]*?fail\("server_error", 500\)/.test(route)],
     [true, true],
   );
   const outreachServer = said("components/outreach-studio.tsx", "server_error");

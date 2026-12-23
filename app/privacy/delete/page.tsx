@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 type Params = { searchParams: Promise<{ [key: string]: string | string[] | undefined }> };
 
 const STATUS: Record<string, { tone: "ok" | "error"; text: string }> = {
-  sent: { tone: "ok", text: "If that address is known there, a link to delete it is on its way to it. It works for an hour, and nothing is deleted until you press the button on the page it opens." },
+  sent: { tone: "ok", text: "If that address is known there, look in its inbox for a link to delete it. It can take a few minutes. The link works for an hour, and nothing is deleted until you press the button on the page it opens." },
   email: { tone: "error", text: "That does not look like an email address. Type the one the store has." },
   limited: { tone: "error", text: "Too many tries for now. Wait an hour and ask again." },
   error: { tone: "error", text: "That could not be done just now. Nothing was deleted. Try again in a moment." },
@@ -60,6 +60,8 @@ export default async function DeletePage({ searchParams }: Params) {
   const opensAt = typeof query.opens === "string" && /^\d{4}-\d{2}-\d{2}$/.test(query.opens) ? new Date(`${query.opens}T00:00:00Z`) : null;
   const opensOn = opensAt && !Number.isNaN(opensAt.getTime()) ? opensAt.toLocaleDateString("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" }) : "";
   const handle = typeof query.store === "string" ? query.store.slice(0, 60).toLowerCase() : "";
+  // What the person chose when they asked from that store's form (app/api/privacy/erase/route.ts).
+  const everywhere = query.scope === "all";
   // A store that could not be read just now, or answered in an unknown shape, is said so: the choice of that store
   // alone is never dropped without a word (rule 24).
   let storeUnread = false;
@@ -174,7 +176,7 @@ export default async function DeletePage({ searchParams }: Params) {
                   {status.text}
                   {statusKey === "sent" ? (
                     <>
-                      {" "}No email after an hour? Check your spam folder, then write to{" "}
+                      {" "}If nothing comes, look in the spam folder, then ask again. If it still does not come, write to{" "}
                       <a href="mailto:support@marktmorgen.com" className="underline underline-offset-4">support@marktmorgen.com</a>{" "}
                       from this address and ask us to delete your data. We answer within the time the law requires.
                     </>
@@ -216,11 +218,11 @@ export default async function DeletePage({ searchParams }: Params) {
                   <fieldset className="mt-5">
                     <legend className="field-label">Delete it from</legend>
                     <label className="mt-2 flex items-start gap-2 text-sm">
-                      <input type="radio" name="scope" value="store" defaultChecked className="mt-1" />
+                      <input type="radio" name="scope" value="store" defaultChecked={!everywhere} className="mt-1" />
                       <span>{`${store.name} only`}</span>
                     </label>
                     <label className="mt-2 flex items-start gap-2 text-sm">
-                      <input type="radio" name="scope" value="all" className="mt-1" />
+                      <input type="radio" name="scope" value="all" defaultChecked={everywhere} className="mt-1" />
                       <span>Every store on Marktmorgen I bought from or joined</span>
                     </label>
                   </fieldset>

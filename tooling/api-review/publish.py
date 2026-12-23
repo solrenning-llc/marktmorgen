@@ -5,7 +5,7 @@ review.py writes a run to stdout as one JSON text, {"record": ..., "comments": [
 This program reads that text from a file and posts its comments on the PR the record names, in order, each one as it is,
 with one line before it, that a reader of the PR does not see: which comment of which run it is (mark).
 
-    GITHUB_TOKEN=... python3 -I publish.py --run RUN.json --id ID --pull PULL.json --as LOGIN
+    GITHUB_TOKEN=... python3 -I publish.py --run RUN.json --id ID --pull PULL.json --as LOGIN --state FOLDER
 
 ID is the name whoever started the run gave it: another one for each run, and the same every time this program is started for
 it. Two runs may write the same text, as two that failed the same way before the API answered do: ID tells them apart.
@@ -21,14 +21,19 @@ It posts a run once, and never goes on with one that stopped halfway: GitHub may
 came, so what is missing then is for a person to say. Before the first post it makes RUN.json.begun, beside the run's own
 file (the file itself, when RUN.json is a link to it), where none was. While that is there, every command for that file
 only reads the PR. When the whole run is on it, as LOGIN, the account the token is of, wrote it, in order, with each
-text as it is, to the last character, and no other comment between them, it gives the numbers, as it does after publishing; when not, it says so and
-posts nothing. The program never takes RUN.json.begun away. A copy of RUN.json has none beside it, and is a run not begun: a run is kept in one file,
-with one name (a second one, by a hard link, is refused, and so is a pipe).
+text as it is, to the last character, and no other comment between them, it gives the numbers, as it does after publishing;
+when not, it says so and posts nothing. The program takes RUN.json.begun away only when it posted nothing, because another
+run holds the PR (below). A copy of RUN.json has none beside it, and is a run not begun: a run is kept in one file, with one
+name (a second one, by a hard link, is refused, and so is a pipe).
 
-One run at a time is published from one machine, whatever copy of this program publishes it (alone), so the comments of two
-are never mixed; whoever starts it starts the runs in their order, on one machine.
+The comments of two runs are never mixed on a PR. FOLDER, the same one for every run and every copy of this program, has a
+file for each PR with a run not known to be whole there (held), made before the run's first post and taken away once the
+whole run is read on the PR. While it is there no other run is posted on that PR, nor a copy of the same one, however the
+one that made it ended: a post whose answer never came may still reach the PR after it. Of a run that stopped halfway, a
+person takes the file away, once nothing of the run can still come, and RUN.json.begun too when the run is to be posted
+after all. Whoever starts this program starts the runs in their order, on one machine.
 """
-import argparse, contextlib, errno, hashlib, http.client, json, os, queue, re, socket, stat, sys, threading, time
+import argparse, hashlib, http.client, json, os, queue, re, stat, sys, threading, time
 import urllib.error, urllib.request
 
 API = "https://api.github.com"
@@ -39,8 +44,6 @@ REPLY_BYTES = 64 << 20       # the most of a reply that is read: a page of the l
 PAGE = 50                    # the comments of one page of the PR's list
 READINGS = 5                 # how many times the PR's list is read, at the most, until it is the same twice in a row
 PAUSE = 1.0                  # the seconds before each post, so between any two, of one run or of two: GitHub asks it of a program that writes
-LOCK = "\0marktmorgen-api-review-publish"   # a name of the machine's (an abstract one of Linux, no file) that one process at a time has
-LATE = []                    # the requests given up on, which may still be sent while the program lasts (within)
 COMMENT_MOST = 65_536 - 200  # the most characters of a comment, of the 65,536 GitHub takes, with room for its line
 
 
@@ -55,7 +58,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def within(seconds, work):
-    """What work() gives, or raises; a TimeoutError when it takes longer. It is left running then (LATE), and ends with the
+    """What work() gives, or raises; a TimeoutError when it takes longer. It is left running then, and ends with the
     program: nothing else ends a wait for the machine's own answer of where GitHub is."""
     out = queue.SimpleQueue()
     def run():
@@ -63,7 +66,7 @@ def within(seconds, work):
         except BaseException as e: out.put((None, e))
     threading.Thread(target=run, daemon=True).start()
     try: got, e = out.get(timeout=seconds)
-    except queue.Empty: LATE.append(work); raise TimeoutError from None
+    except queue.Empty: raise TimeoutError from None
     if e is not None: raise e
     return got
 
@@ -182,39 +185,47 @@ def comment_of(said):
     return said["id"], who and who.lower(), text or ""
 
 
-@contextlib.contextmanager
-def alone():
-    """While it lasts, no other process of the machine publishes, with this copy of the program or another; when one does,
-    this one ends before it asks GitHub anything. The name goes with the process, however it ends, and not before it when a
-    request was given up on: that one may still be sent, and must not fall among another run's. A container with a network
-    of its own is another machine here."""
-    with socket.socket(socket.AF_UNIX) as s:
-        try: s.bind(LOCK)
-        except OSError as e:
-            if e.errno != errno.EADDRINUSE: raise
-            raise SystemExit("another run is being published: start this one again after it") from None
-        try: yield
-        finally:
-            if LATE: s.detach()   # only the end of the process closes it now, and no request outlives that
+def held(state, repo, pr):
+    """The name of the file in the folder state that says which run of the PR is not known to be whole there."""
+    return os.path.join(state, f"{repo.replace('/', '--')}--{pr}.posting")
 
 
-@alone()
-def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
+def once(path, text):
+    """Makes the file at path, with text, and says whether it did: one process alone makes it, and never over another file."""
+    try: file = open(path, "x", encoding="utf-8")
+    except FileExistsError: return False
+    with file: file.write(text); file.flush(); os.fsync(file.fileno())
+    return True
+
+
+def publish(comments, sha, repo, pr, login, begun, state, call, sleep=time.sleep):
     """Posts the comments of a run on the PR, as login, and returns the number of each, read there when all are done; of a
     run that is whole there already, posts none. begun is the name of the file made before the first post, always the same
-    for the same run. See the program's own text."""
+    for the same run, and state the folder of held. See the program's own text."""
+    hold, line = held(state, repo, pr), f"{repo} {pr} {sha}\n"
+    def mine():
+        """Whether the PR is held for this run."""
+        try: return kept(hold)[0] == line.encode()
+        except SystemExit: return False
+    def done(ids):
+        if mine(): os.unlink(hold)
+        return ids
     at, first = f"/repos/{repo}/issues/{pr}/comments", mark(sha, 1, 1).split(",")[0]   # how every line of this run begins
     login = login.lower()
     # Its line goes first: after a text that ends inside a block of code, it would be read as part of the block, and seen.
     texts = [f"{mark(sha, n, len(comments))}\n\n{text}" for n, text in enumerate(comments, 1)]
 
     def there():
-        """[the number of each comment of login's on the PR with a line of this run]; whether they are the run, whole. One
-        that is whole with other comments between its own, whoever wrote them, ends the program: a run's record is read
-        right after its review, and no comment can be moved."""
+        """[the number of each comment of login's on the PR with a line of this run]; whether they are the run, whole. A
+        comment that only quotes such a line, further down, is not one of a run that is whole, and counts with those of one
+        that is not. One that is whole with other comments between its own, whoever wrote them, ends the program: a run's
+        record is read right after its review, and no comment can be moved."""
         every = comments_of(call, at)
-        found = [n for n, (_, who, body) in enumerate(every) if who == login and first in body]
-        ids, whole = [every[n][0] for n in found], [every[n][2] for n in found] == texts
+        having = [n for n, (_, who, body) in enumerate(every) if who == login and first in body]
+        own = [n for n in having if every[n][2].startswith(first)]
+        whole = [every[n][2] for n in own] == texts
+        found = own if whole else having
+        ids = [every[n][0] for n in found]
         between = [every[n][0] for n in range(found[0], found[-1]) if n not in found] if whole else []
         need(not between, f"the run is on the PR, with other comments between its own, for a person to see: {ids}, and between them {between}")
         return ids, whole
@@ -223,12 +234,14 @@ def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
     status, reply = call("GET", path)
     need(status == 200, refused("GET", path, status, reply))
     ids, whole = there()
-    if whole: return ids
+    if whole: return done(ids)
     need(not ids, f"the PR has part of this run, or another text of it, for a person to see: {ids}")
-    try: file = open(begun, "x", encoding="utf-8")   # one process alone makes it, and never over another file
-    except FileExistsError: raise SystemExit(f"{begun}: this run was begun and is not on the PR: for a person to see") from None
-    with file: file.write(f"{repo} {pr} {sha}\n"); file.flush(); os.fsync(file.fileno())
-    os.sync()   # its name too is on the disk before the first post
+    need(once(begun, line), f"{begun}: this run was begun and is not on the PR: for a person to see")   # one process alone goes on
+    if not once(hold, line):
+        os.unlink(begun)   # nothing was posted from this file
+        raise SystemExit(f"{hold}: a run of this PR is being published, or stopped halfway: start this one again after it,"
+                         " or once a person took that file away")
+    os.sync()   # the names of both are on the disk too before the first post
     for n, text in enumerate(texts, 1):
         sleep(PAUSE)   # the first one too: another run may have ended just now
         status, reply = call("POST", at, {"body": text})
@@ -237,7 +250,7 @@ def publish(comments, sha, repo, pr, login, begun, call, sleep=time.sleep):
              f"comment {n} is on the PR, and GitHub does not say it is of {login} with its text: none after it was posted")
     ids, whole = there()
     need(whole, f"the run was posted, and is not whole on the PR, for a person to see: {ids}")
-    return ids
+    return done(ids)
 
 
 def main(argv, api=API, repo=REPO):
@@ -246,13 +259,15 @@ def main(argv, api=API, repo=REPO):
     p.add_argument("--id", required=True, help="the name of the run, which no other run has")
     p.add_argument("--pull", required=True, help="the file with what GitHub answered of the PR when the run was started")
     p.add_argument("--as", dest="login", required=True, help="the account the token is of (an App's is NAME[bot])")
+    p.add_argument("--state", required=True, help="the folder, the same for every run, with a file for each PR a run is being posted on")
     args = p.parse_args(argv)
     need(re.fullmatch(r"[A-Za-z0-9_-]+(\[bot\])?", args.login), "--as is the login of an account, or an App's NAME[bot]")
     need(re.fullmatch(r"[A-Za-z0-9._-]{8,200}", args.id), "--id is a run's name: 8 to 200 letters, digits, dots, hyphens or underscores")
+    need(os.path.isdir(args.state), f"--state {args.state} is not a folder")
     call = github(os.environ.get("GITHUB_TOKEN"), api)
     pr, head, comments, sha = read_run(args.run, args.id)
     belongs(args.pull, repo, pr, head)
-    ids = publish(comments, sha, repo, pr, args.login, os.path.realpath(args.run) + ".begun", call)
+    ids = publish(comments, sha, repo, pr, args.login, os.path.realpath(args.run) + ".begun", args.state, call)
     print(json.dumps({"pr": pr, "comments": ids}))
 
 

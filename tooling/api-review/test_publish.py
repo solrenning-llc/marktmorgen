@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The tests of publish.py, against a GitHub of its own on this machine: nothing is sent anywhere else."""
-import contextlib, hashlib, http.server, importlib.util, io, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
+import contextlib, http.server, io, json, os, signal, socket, subprocess, sys, tempfile, threading, time
 from urllib.parse import parse_qs, urlsplit
 
 sys.dont_write_bytecode = True   # nothing is left beside the program
@@ -11,7 +11,6 @@ for name in [n for n in os.environ if n.lower().endswith("_proxy")]: del os.envi
 P.PAUSE, WHOLE = 0.0, P.WHOLE
 ME = "app[bot]"
 TMP = tempfile.TemporaryDirectory()
-REAL, P.LOCK = P.LOCK, "\0publish-test-" + hashlib.sha256(TMP.name.encode()).hexdigest()   # a name of this test's own, so another one can run at the same time
 CHECKS, FAILED, TOKEN = 0, 0, "synthetic-token-of-the-test"
 
 
@@ -80,17 +79,21 @@ def files(run=None, text=None):
 
 
 ID = "run-0001"
-def go(g, paths, token=TOKEN, login=ME, more=(), pull=None, name=ID):
-    """The program run on a run's file: what it printed, or how it ended."""
+def state_of(paths): return os.path.dirname(os.path.realpath(paths[0]))
+def hold(paths): return P.held(state_of(paths), "o/r", 7)
+def go(g, paths, token=TOKEN, login=ME, more=(), pull=None, name=ID, state=None):
+    """The program run on a run's file: what it printed, or how it ended. state: the folder of the PRs' files, the run's own
+    when none is given."""
     out = io.StringIO()
     if token is None: os.environ.pop("GITHUB_TOKEN", None)
     else: os.environ["GITHUB_TOKEN"] = token
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             P.main(["--run", paths[0], "--id", name, "--pull", pull or os.path.join(os.path.dirname(os.path.realpath(paths[0])), "pull.json"),
-                    "--as", login, *more], g.api, "o/r")
+                    "--as", login, "--state", state or state_of(paths), *more], g.api, "o/r")
         return json.loads(out.getvalue())
     except SystemExit as e: return str(e.code)
+    except KeyboardInterrupt: return "interrupted"
     except Exception as e: return f"{type(e).__name__}: {e}"   # never how the program should end
     finally: os.environ.pop("GITHUB_TOKEN", None)
 
@@ -148,8 +151,8 @@ g, run = GitHub(at_post(3, "lost")), files(RUN)
 check("when it is the last one and it is on the PR, the run is whole, and the next time gives its numbers", (go(g, run), again(g, run)), (NO_ANSWER, (ALL, 0)))
 g, run = GitHub(at_post(1, "dropped")), files(RUN); go(g, run); g.comments += [(i, ME, t) for i, t in zip((200, 205, 210), whole())]
 check("so does one that is whole there later, however it came to be", again(g, run), ({"pr": 7, "comments": [200, 205, 210]}, 0))
-g, run = GitHub(at_post(2, "dropped")), files(RUN); go(g, run); g.comments.clear(); os.remove(run[1])
-check("without its comments and that file the run is posted whole", again(g, run), ({"pr": 7, "comments": [110, 115, 120]}, 3))
+g, run = GitHub(at_post(2, "dropped")), files(RUN); go(g, run); g.comments.clear(); os.remove(run[1]); os.remove(hold(run))
+check("without its comments and those two files the run is posted whole", again(g, run), ({"pr": 7, "comments": [110, 115, 120]}, 3))
 LIMIT = "POST /repos/o/r/issues/7/comments: GitHub answered 403 (You have exceeded a secondary rate limit)"
 g, run = GitHub(at_post(2, (403, {"message": "You have exceeded a secondary rate limit"}))), files(RUN)
 check("a refusal of GitHub ends the program with its status and message, and nothing more is posted",
@@ -169,6 +172,14 @@ for name, keeps, of in (("a carriage return in place of a line feed", lambda t: 
     g, run = GitHub(keeps=keeps), files({**RUN, "comments": of})
     check(f"a text that GitHub keeps with its lines ended in another way is not the same: {name}", (go(g, run), posts(g), again(g, run)),
           (f"comment 2 is on the PR, and GitHub does not say it is of {ME} with its text: none after it was posted", 2, (part_of(105, 110), 0)))
+def quote(run): return f"As the run says:\n\n> {marked(2)}"
+for who in (ME, "x"):
+    g, run = GitHub(), files(RUN); go(g, run); g.add(quote(run), who)
+    check(f"a comment that quotes one of a run that is whole is not one of it: by {who}", (again(g, run), os.remove(run[1]), again(g, run)), ((ALL, 0), None, (ALL, 0)))
+g, run = GitHub(), files(RUN); go(g, run); g.add(quote(run)); g.comments.pop(2)
+check("nor does it make a run whole that is not: it is said with the rest", again(g, run), (part_of(105, 110, 120), 0))
+g, run = GitHub(), files(RUN); g.add(quote(run))
+check("and when only such a comment is there, the run is for a person too", again(g, run), (part_of(105), 0))
 def changed(change, begun):
     """What comes of a published run whose comments on the PR change does something to."""
     g, run = GitHub(), files(RUN); go(g, run); change(g.comments)
@@ -240,28 +251,20 @@ g, run, find, went, waited = GitHub(), files(RUN), socket.getaddrinfo, threading
 def finds(*a, **kw):
     """The machine's own answer of where GitHub is, which comes too late, and is then that it is nowhere."""
     waited.append(went.wait(10)); raise OSError("nowhere")
-NAME, P.LOCK = P.LOCK, P.LOCK + "-late"   # this one stays taken until the test ends
 P.WHOLE, socket.getaddrinfo, began = 0.05, finds, time.monotonic()
-try:
-    said = go(g, run), time.monotonic() - began < 5, list(waited), list(g.seen), os.path.exists(run[1])
-    P.WHOLE, socket.getaddrinfo = WHOLE, find; during = go(g, files(RUN)), list(waited), list(g.seen)
-finally: P.WHOLE, socket.getaddrinfo, P.LOCK = WHOLE, find, NAME; P.LATE.clear(); went.set()
+try: said = go(g, run), time.monotonic() - began < 5, list(waited), list(g.seen), os.path.exists(run[1])
+finally: P.WHOLE, socket.getaddrinfo = WHOLE, find; went.set()
 check("a request whose address is not found in time ends the program, however long the machine would look for it", said,
       ("GET /repos/o/r/pulls/7: no answer from GitHub (TimeoutError)", True, [], [], False))
-check("and while its process lasts, so while that request may still be sent, no other run is published", during,
-      ("another run is being published: start this one again after it", [], []))
 run = files(RUN); stuck = """import socket, sys, time
 sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv.pop(1))
 import publish as P
 P.WHOLE, socket.getaddrinfo = 0.05, lambda *a, **kw: time.sleep(60)
-P.LOCK = "\\0" + sys.argv.pop(1); P.main(sys.argv[1:], "http://127.0.0.1:9", "o/r")"""
-try: ended = subprocess.run([sys.executable, "-I", "-c", stuck, os.path.dirname(P.__file__), NAME[1:] + "-stuck", "--run", run[0], "--id", ID, "--pull", os.path.join(os.path.dirname(run[0]), "pull.json"), "--as", ME],
+P.main(sys.argv[1:], "http://127.0.0.1:9", "o/r")"""
+try: ended = subprocess.run([sys.executable, "-I", "-c", stuck, os.path.dirname(P.__file__), "--run", run[0], "--id", ID, "--pull", os.path.join(os.path.dirname(run[0]), "pull.json"), "--as", ME, "--state", state_of(run)],
                             env={"GITHUB_TOKEN": TOKEN}, capture_output=True, text=True, timeout=20)
 except subprocess.TimeoutExpired: ended = None
 check("and its process, whatever the machine is still looking for", ended and (ended.returncode, ended.stderr), (1, "GET /repos/o/r/pulls/7: no answer from GitHub (TimeoutError)\n"))
-P.LOCK = NAME + "-stuck"
-try: check("after which another run is published", go(GitHub(), files(RUN)), ALL)
-finally: P.LOCK = NAME
 check("the longest that a request takes is more than the wait for each part of it", 0 < P.SECONDS < WHOLE < 600, True)
 def cut(status):
     """A GitHub whose replies end before all they say they bring."""
@@ -372,43 +375,90 @@ check("a comment with no text, or of an account that is gone, is read as one", g
 g, run = GitHub(), files(RUN)
 with open(run[1], "w") as f: f.write("notes")
 check("a file that is there is never written over, whatever it is", (again(g, run), read(run[1])), ((BEGUN, 0), "notes"))
+g, run = GitHub(at_post(1, "dropped")), files(RUN); go(g, run); os.remove(hold(run))
+check("a run that was begun, once a person took the PR's file away, holds the PR no more when it is started again", (again(g, run), os.path.exists(hold(run))), ((BEGUN, 0), False))
 for name, named in (("the same name", lambda path: path), ("another name of it, a link", lambda path: os.path.join(files(RUN)[0] + "-link")),
                     ("its name from the folder it is in", os.path.basename)):
     g, run, together, was = GitHub(), files(RUN), [], os.getcwd(); second = named(run[0])
     if second.endswith("-link"): os.symlink(run[0], second)
-    def other(n, m, path):   # the same run, started again on another machine that has the same file, between the reading and the first post of this one
+    def other(n, m, path):   # the same run, started again on another process, between the reading and the first post of this one
         if m == "GET" and "comments" in path and not together:
-            together.append(None); P.LOCK, was = P.LOCK + "-", P.LOCK
-            try: together[0] = go(g, (second,))
-            finally: P.LOCK = was
+            together.append(None); together[0] = go(g, (second,), state=state_of(run))
             return 200, []   # what the PR had when it was read
     g.how = other; os.chdir(os.path.dirname(run[0]))
     try: check(f"two processes never both publish a run, the second given its file by {name}", (again(g, run)[0], together, texts(g)), (BEGUN, [ALL], whole()))
     finally: os.chdir(was)
 
+HELD = "HOLD: a run of this PR is being published, or stopped halfway: start this one again after it, or once a person took that file away"
+def second(g, run, two, name="run-0002"):
+    """How a second run ends, started with the first one's folder, and how many comments it posts."""
+    n, said = posts(g), go(g, two, state=state_of(run), name=name)
+    return (said.replace(hold(run), "HOLD") if type(said) is str else said), posts(g) - n
 g, run, two, sent = GitHub(), files(RUN), files({**RUN, "comments": ["other"]}), []
-def mixed(n, m, path):   # another run, started while this one is published
-    if not sent or m == "POST" and len(sent) < 4: sent.append(None); sent[-1] = go(g, two)
+def mixed(n, m, path):   # another run of the PR, started before each comment of this one
+    if m == "POST" and len(sent) < 3: sent.append(None); sent[-1] = second(g, run, two)[0]
 g.how = mixed
-check("while a run is published, another one is not: it asks GitHub nothing, and can be started again after it",
-      (go(g, run), len(g.seen), sent, os.path.exists(two[1]), texts(g) == whole(), go(g, two)),
-      (ALL, 6, ["another run is being published: start this one again after it"] * 4, False, True, {"pr": 7, "comments": [120]}))
-spec = importlib.util.spec_from_file_location("another", shutil.copy(P.__file__, os.path.join(TMP.name, "another.py")))
-another = importlib.util.module_from_spec(spec); spec.loader.exec_module(another)
-check("what is held then is a name of the machine's, the same in every copy of the program, and no file", (REAL, another.LOCK),
-      ("\0marktmorgen-api-review-publish",) * 2)
+check("while a run is published, another one of its PR is not, and can be started again after it",
+      (go(g, run), sent, os.path.exists(two[1]), texts(g) == whole(), second(g, run, two)),
+      (ALL, [HELD] * 3, False, True, ({"pr": 7, "comments": [120]}, 1)))
+check("and nothing holds the PR once each one is whole on it", [os.path.exists(hold(run)), os.path.exists(hold(two))], [False, False])
+def late(k, how=None):
+    """Two runs of a PR, the kth answer of the first one never coming, and that comment only made after the second one was
+    started, how it was started, and what is on the PR in the end."""
+    came = []
+    def lose(n, m, path):
+        if m == "POST" and posts(g) == k: came.append(marked(k)); return "dropped"
+    g = GitHub(lose); run, two = files(RUN), files({**RUN, "comments": ["other"]})
+    first, then = go(g, run), second(g, run, two); g.add(came[0]); after = second(g, run, two)
+    os.unlink(hold(run)); freed = second(g, run, two)[1]   # a person saw what came of the first
+    return first, then, after, freed, [t.split(", comment ")[0] for t in texts(g)] == [first_line(run)] * k + [first_line(two, "run-0002")]
+def first_line(run, name=ID): return P.mark(sha_of(run, name), 1, 1).split(", comment ")[0]
+check("a run whose answer never came holds its PR after its process ended, so what comes late is among no other run's, until a"
+      " person takes the file away", [late(k) for k in (1, 2, 3)], [(NO_ANSWER, (HELD, 0), (HELD, 0), 1, True)] * 3)
+def interrupted():
+    """A run interrupted while its first comment is being sent: how it ends, and what comes of another one."""
+    g = GitHub(lambda n, m, path: os.kill(os.getpid(), signal.SIGINT) or time.sleep(0.2) if m == "POST" and posts(g) == 1 else None)
+    run, two = files(RUN), files({**RUN, "comments": ["other"]}); ended = go(g, run); return ended, second(g, run, two)
+check("and so does one that is interrupted", interrupted(), ("interrupted", (HELD, 0)))
+g, run = GitHub(at_post(3, "lost")), files(RUN); two = files({**RUN, "comments": ["other"]})
+check("a run that is found whole later no longer holds it", (go(g, run), second(g, run, two), go(g, run), second(g, run, two)),
+      (NO_ANSWER, (HELD, 0), ALL, ({"pr": 7, "comments": [120]}, 1)))
+g, run = GitHub(at_post(1, (403, {"message": "no"}))), files(RUN); go(g, run)
+eight, eighth = files({"record": {"pr": 8, "head": HEAD}, "comments": ["other"]}), GitHub()
+class Eight(Handler):   # what this GitHub has of PR 7 is what it says of PR 8
+    def answer(self, body): self.path = self.path.replace("/8", "/7"); super().answer(body)
+eighth.RequestHandlerClass = Eight
+with open(os.path.join(state_of(eight), "pull.json"), "w") as f: json.dump(pulled(number=8), f)
+check("it holds that PR alone, each repository's own", (go(eighth, eight, state=state_of(run)), P.held("s", "a/b", 7), P.held("s", "a/c", 7), P.held("s", "a/b", 8)),
+      ({"pr": 8, "comments": [105]}, "s/a--b--7.posting", "s/a--c--7.posting", "s/a--b--8.posting"))
+g, run = GitHub(at_post(1, "dropped")), files(RUN); go(g, run); os.remove(run[1])
+said = again(g, run)
+check("a copy of a run that stopped halfway, which nothing says was begun, posts nothing either, and is not begun by it",
+      (said[0].startswith(hold(run)), said[1], os.path.exists(hold(run)), os.path.exists(run[1])), (True, 0, True, False))
+os.remove(hold(run))
+check("once a person took both files away, it is posted", (again(g, run), os.path.exists(hold(run))), ((ALL, 3), False))
+g, run = GitHub(), files(RUN)
+with open(hold(run), "w") as f: f.write("")
+check("a file that holds the PR is never written over, nor taken for the run's own, whatever it has",
+      (go(g, run).replace(hold(run), "HOLD"), read(hold(run)), posts(g), os.path.exists(run[1])), (HELD, "", 0, False))
+g, run = GitHub(), files(RUN); go(g, run)
+with open(hold(run), "w") as f: f.write("another's")
+check("and a whole run leaves another one's there", (go(g, run), read(hold(run))), (ALL, "another's"))
+check("a folder that is not there, or a file in its place, is refused before anything is sent",
+      [(go(g := GitHub(), files(RUN), state=x), g.seen) for x in (none, run[0])],
+      [(f"--state {x} is not a folder", []) for x in (none, run[0])])
 
 order, real, real_all = [], os.fsync, os.sync
 def fsync(n): order.append("disk"); real(n)
-def sync(): order.append(read(run[1]) and "named")
+def sync(): order.append((read(run[1]), read(hold(run))) == (f"o/r 7 {sha_of(run)}\n",) * 2 and "named")
 g, run = GitHub(lambda n, m, path: order.append(m)), files(RUN)
 os.fsync, os.sync = fsync, sync
 try: go(g, run)
 finally: os.fsync, os.sync = real, real_all
-check("that the run was begun is on the disk, under the file's name, before the first post",
-      order, ["GET", "GET", "disk", "named", "POST", "POST", "POST", "GET"])
+check("that the run was begun, and holds the PR, is on the disk, under the names of both files, before the first post",
+      order, ["GET", "GET", "disk", "disk", "named", "POST", "POST", "POST", "GET"])
 slept = []
-P.publish(["a", "b"], "s", "o/r", 7, ME, files(RUN)[1], P.github(TOKEN, GitHub().api), slept.append)
+P.publish(["a", "b"], "s", "o/r", 7, ME, *(lambda run: (run[1], state_of(run)))(files(RUN)), P.github(TOKEN, GitHub().api), slept.append)
 check("the program waits before each post, the first too, which may come right after another run's last", slept, [P.PAUSE] * 2)
 
 TMP.cleanup()

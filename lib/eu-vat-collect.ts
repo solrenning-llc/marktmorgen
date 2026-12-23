@@ -233,12 +233,29 @@ const OPEN_AT_MOST_MS = 25 * 3_600_000;
 const EU_AHEAD_MS = 3 * 3_600_000;
 
 /**
- * The last moment the checkout can be paid, or null when its `expires_at` cannot be read. The VAT is owed at the rate of
- * the day the buyer pays, so a rate is used only while it holds until then (#5835).
+ * The last moment the checkout can be paid, or null when its `expires_at` cannot be read, is past, or is later than
+ * Stripe keeps any open. The VAT is owed at the rate of the day the buyer pays, so a rate is used only while it holds
+ * until then (#5835).
  */
 function lastPayable(expiresAt: string | null, now: Date): number | null {
-  const at = expiresAt === null ? now.getTime() + OPEN_AT_MOST_MS : /^[1-9]\d{0,11}$/.test(expiresAt) ? Number(expiresAt) * 1000 : Number.NaN;
-  return Number.isFinite(at) && at >= now.getTime() ? at : null;
+  const latest = now.getTime() + OPEN_AT_MOST_MS;
+  const at = expiresAt === null ? latest : /^[1-9]\d{0,11}$/.test(expiresAt) ? Number(expiresAt) * 1000 : Number.NaN;
+  return at >= now.getTime() && at <= latest ? at : null;
+}
+
+/**
+ * Refuses a body that carries this VAT unless its rate still holds until the checkout closes. The checkouts ask it right
+ * before each request to Stripe: what was decided on once is sent again, a moment later, when Stripe refuses another part
+ * of the body, and by then it may close at another time.
+ */
+export function vatHoldsUntilClosed(body: URLSearchParams, input: { country: string; now?: Date; rates?: readonly EuVatRate[]; sterlingRates?: readonly HmrcPeriodRate[] }): void {
+  const now = input.now ?? new Date();
+  const closes = lastPayable(body.get("expires_at"), now);
+  if (closes === null) throw new EuVatCollectRefused("when the checkout closes");
+  const holds = input.country === "GB"
+    ? ukVat(100, body.get("line_items[0][price_data][currency]") ?? "", now, input.sterlingRates ?? HMRC_PERIOD_RATES, closes) !== null
+    : !euVatRatesExpired(input.rates ?? EU_VAT_RATES, new Date(closes + EU_AHEAD_MS));
+  if (!holds) throw new EuVatCollectRefused("it can be paid after the rate's last day");
 }
 
 /** Both bodies: every check before anything is written, then applyEuVatLines writes the VAT line and the fee. */

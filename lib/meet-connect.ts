@@ -639,18 +639,21 @@ const hostMember = (host: string) => `${HOST_MEMBER}${host}`;
  * connection is not a use: it only works again through a new consent. Whoever is leaving is taken out first, so of
  * two that leave at once the later one sees neither and gives the grant back.
  *
- * Read FORGET_PASS at a time, stopping at the first use, so an account many stores share is one or two reads.
+ * Read USE_READ at a time in one command, stopping at the first use, so an account many stores share is one read; at
+ * most USE_READS of them, with nobody found by then, past which it is not known.
  */
+const USE_READ = 20;
+const USE_READS = 5;
 async function grantUse(provider: MeetProvider, accountId: string): Promise<"used" | "free" | "unknown"> {
   if (!accountId) return "unknown";
   try {
     const listed = stringList(repliesFor(await redisPipeline([["SMEMBERS", userKey(provider, accountId)]]), 1)?.[0]);
     if (!listed) return "unknown";
-    let unknown = false;
-    for (let at = 0; at < listed.length; at += FORGET_PASS) {
-      const some = listed.slice(at, at + FORGET_PASS);
+    let unknown = listed.length > USE_READ * USE_READS;
+    for (let at = 0; at < Math.min(listed.length, USE_READ * USE_READS); at += USE_READ) {
+      const some = listed.slice(at, at + USE_READ);
       const keys = some.map((m) => (m.startsWith(HOST_MEMBER) ? connKey("", provider, m.slice(HOST_MEMBER.length)) : connKey(m, provider)));
-      const read = repliesFor(await redisPipeline(keys.map((key) => ["GET", key])), keys.length);
+      const read = repliesFor(repliesFor(await redisPipeline([["MGET", ...keys]]), 1)?.[0], keys.length);
       if (!read) return "unknown";
       for (const raw of read) {
         if (raw === null) continue;

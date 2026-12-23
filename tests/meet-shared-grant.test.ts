@@ -14,7 +14,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ProviderAccessNotice } from "@/components/meeting-connections";
 import { accountChangeWords } from "@/lib/account-notice";
-import { FORGET_PASS, type MeetStore, NotConnected, accessFor, disconnectFor, finishConsent, forgetUser } from "@/lib/meet-connect";
+import { type MeetStore, NotConnected, accessFor, disconnectFor, finishConsent, forgetUser } from "@/lib/meet-connect";
 import { claimHandle, ensureStatsId } from "@/lib/store";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
@@ -213,24 +213,32 @@ async function main(): Promise<void> {
     is("one listed there that moved to another account", [await outcome(a, "google"), revoked], [[true, ""], ["acct-1"]]);
     await connect(a, "google", "acct-1");
     revoked = [];
-    await real([["DEL", key], ["SADD", userKey("google", "acct-1"), ...Array.from({ length: FORGET_PASS + 5 }, (_, i) => `gone-${i}`)]]);
-    is("stores that are gone, however many", [await outcome(a, "google"), revoked], [[true, ""], ["acct-1"]]);
+    await real([["DEL", key], ["SADD", userKey("google", "acct-1"), ...Array.from({ length: 99 }, (_, i) => `gone-${i}`)]]);
+    is("stores that are gone", [await outcome(a, "google"), revoked], [[true, ""], ["acct-1"]]);
     await connect(a, "google", "acct-1");
     revoked = [];
-    const last = (await listed("google", "acct-1")).filter((m) => m !== a.statsId).length;
-    is("they are read past one pass", last > FORGET_PASS, true);
-    const members = (await real([["SMEMBERS", userKey("google", "acct-1")]]))[0] as string[];
-    const far = members.filter((m) => m !== a.statsId)[FORGET_PASS + 1];
-    await real([["SET", `nl:meet:conn:${far}:google`, JSON.stringify(kept)]]);
-    is("and one still connected after them counts", [await outcome(a, "google"), revoked], [[false, "shared"], []]);
+    const members = ((await real([["SMEMBERS", userKey("google", "acct-1")]]))[0] as string[]).filter((m) => m !== a.statsId);
+    await real([["SET", `nl:meet:conn:${members[98]}:google`, JSON.stringify(kept)]]);
+    is("and one still connected after them all counts", [await outcome(a, "google"), revoked], [[false, "shared"], []]);
+    await connect(a, "google", "acct-1");
+    await real([["DEL", `nl:meet:conn:${members[98]}:google`], ["SADD", userKey("google", "acct-1"), ...Array.from({ length: 2 }, (_, i) => `gone-${99 + i}`)]]);
+    is("one more than are read: not checked, never given back", [await outcome(a, "google"), revoked], [[false, "unchecked"], []]);
+    await connect(a, "google", "acct-1");
+    await real([["SADD", userKey("google", "acct-1"), ...Array.from({ length: 400 }, (_, i) => `gone-${200 + i}`)]]);
+    let asked = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => { asked += commands.length; return real(commands); }) as typeof redis.pipeline;
+    const said = await outcome(a, "google");
+    redis.pipeline = real as typeof redis.pipeline;
+    is("however many more", [said, revoked], [[false, "unchecked"], []]);
+    is("and the whole disconnect stays within a studio request's commands", asked <= 20, true);
   }
 
   part("What cannot be read keeps the access, and is not said to be somebody else's");
   const unread: [string, (commands: (string | number)[][]) => Promise<unknown[]> | unknown[]][] = [
     ["the index in another shape", (c) => (c[0][0] === "SMEMBERS" ? ["not a list"] : real(c))],
     ["the index not answering", (c) => { if (c[0][0] === "SMEMBERS") throw new Error("synthetic: connection reset"); return real(c); }],
-    ["a connection that does not read", (c) => (c[0][0] === "SMEMBERS" ? [["damaged"]] : c[0][1] === "nl:meet:conn:damaged:google" ? ["{"] : real(c))],
-    ["fewer answers than connections asked for", (c) => (c[0][0] === "SMEMBERS" ? [["one", "two"]] : c.length === 2 && c[0][1] === "nl:meet:conn:one:google" ? [null] : real(c))],
+    ["a connection that does not read", (c) => (c[0][0] === "SMEMBERS" ? [["damaged"]] : c[0][0] === "MGET" ? [["{"]] : real(c))],
+    ["fewer answers than connections asked for", (c) => (c[0][0] === "SMEMBERS" ? [["one", "two"]] : c[0][0] === "MGET" ? [[null]] : real(c))],
   ];
   for (const [what, answer] of unread) {
     const [a] = await world();

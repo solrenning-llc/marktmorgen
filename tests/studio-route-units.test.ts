@@ -14,6 +14,10 @@
  * counts the calls inside the scripts it mirrors call by call (scriptCalls); for the others, the Lua's own worst path is
  * written below (INSIDE), and a script this test does not price fails it. The file store and Meta are played in memory;
  * every store, address and account is synthetic.
+ *
+ * The file's routes are measured again with the store's lock held by another write for the longest a studio write
+ * waits: each taking of the lock sends every try the wait holds (measured, 7), the lock found free only at the last.
+ * The Meta route takes no store lock, and the test holds it to that.
  */
 import { createHash, createHmac } from "node:crypto";
 import { NextRequest } from "next/server";
@@ -132,23 +136,53 @@ const post = (path: string, session: string, body: unknown) =>
   new NextRequest(`https://marktmorgen.com${path}`, { method: "POST", headers: { host: "marktmorgen.com", origin: "https://marktmorgen.com", "content-type": "application/json", cookie: `${SESSION_COOKIE}=${session}` }, body: JSON.stringify(body) });
 const studioTaken = () => redis.keys().filter((k) => k.startsWith("nl:allow:studio:")).reduce((n, k) => n + Number(redis.run(["GET", k]) ?? 0), 0);
 
-/** Runs `send` and answers what it billed: commands sent, calls inside scripts, bytes, and the studio units it took. */
-async function measure(send: () => Promise<Response>): Promise<{ status: number; billed: number; bytes: number; units: number; storeReads: number }> {
+/**
+ * The store's lock held by another write, for the longest a studio write waits (lib/store-lock-wait.ts
+ * STUDIO_STORE_LOCK_WAIT_MS): `refuse` tries of each taking of the lock (lib/redis-lock.ts takeLock) find it held, every
+ * one sent and billed; Infinity for a lock held past the wait. The clock moves only by takeLock's sleeps, each at its
+ * shortest (no jitter), so the wait holds as many tries as it can.
+ */
+type Held = { refuse: number };
+const STORE_LOCK = /^nl:store:lock:/;
+
+/** Runs `send` and answers what it billed: commands sent, calls inside scripts, bytes, the studio units it took, and the tries of each taking of the store's lock. */
+async function measure(send: () => Promise<Response>, held?: Held): Promise<{ status: number; billed: number; bytes: number; units: number; storeReads: number; tries: number[] }> {
   const real = redis.pipeline.bind(redis);
   let sent = 0, inside = 0, bytes = 0, storeReads = 0;
   const calls = redis.scriptCalls;
   const taken = studioTaken();
+  const tries = new Map<string, number>();
+  const clock = { now: Date.now() };
+  const [realNow, realTimeout, realRandom] = [Date.now, globalThis.setTimeout, Math.random];
+  if (held) {
+    Date.now = () => clock.now;
+    Math.random = () => 0;
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      clock.now += ms ?? 0;
+      return realTimeout(fn, 0);
+    }) as typeof setTimeout;
+  }
   redis.pipeline = (async (commands: Command[]) => {
     sent += commands.length;
-    for (const command of commands) {
+    const refused = new Set<number>();
+    commands.forEach((command, at) => {
       if (command[0] === "GET" && String(command[1]).startsWith("nl:store:owner:")) storeReads += 1;
-      if (command[0] !== "EVAL") continue;
+      if (command[0] === "SET" && STORE_LOCK.test(String(command[1])) && command.includes("NX")) {
+        const token = String(command[2]);
+        const n = (tries.get(token) ?? 0) + 1;
+        tries.set(token, n);
+        if (held && n <= held.refuse) refused.add(at);
+      }
+      if (command[0] !== "EVAL") return;
       const head = String(command[1]).split("\n")[0];
       const price = INSIDE[head];
       if (!price) throw new Error(`a script this test does not price: ${head}`);
       inside += price(command);
-    }
-    const reply = await real(commands);
+    });
+    const ran = await real(commands.filter((_, at) => !refused.has(at)));
+    const reply: unknown[] = [];
+    let next = 0;
+    commands.forEach((_, at) => reply.push(refused.has(at) ? null : ran[next++]));
     bytes += JSON.stringify(commands).length + JSON.stringify(reply).length;
     return reply;
   }) as typeof redis.pipeline;
@@ -157,8 +191,21 @@ async function measure(send: () => Promise<Response>): Promise<{ status: number;
     status = (await send()).status;
   } finally {
     redis.pipeline = real;
+    [Date.now, globalThis.setTimeout, Math.random] = [realNow, realTimeout, realRandom];
   }
-  return { status, billed: sent + inside + (redis.scriptCalls - calls) + TAKE_COMMANDS + LOCKED_UNTIL_STAR_COMMANDS, bytes, units: studioTaken() - taken, storeReads };
+  return { status, billed: sent + inside + (redis.scriptCalls - calls) + TAKE_COMMANDS + LOCKED_UNTIL_STAR_COMMANDS, bytes, units: studioTaken() - taken, storeReads, tries: [...tries.values()] };
+}
+
+/**
+ * The most tries one taking of the store's lock makes before it gives up, measured: a lock held past the wait (the
+ * write is refused as busy, nothing written).
+ */
+async function mostTries(send: () => Promise<Response>): Promise<number> {
+  const got = await measure(send, { refuse: Infinity });
+  // The route answers a store busy past the wait as its other failures (500, "server_error"): what this needs is that it was refused.
+  if (got.status === 200) throw new Error("a lock held past the wait was not refused");
+  if (got.tries.length !== 1) throw new Error(`the lock was taken ${got.tries.length} times before giving up`);
+  return got.tries[0];
 }
 
 const OWNER = "studio-route-units@example.com";
@@ -224,6 +271,23 @@ async function main(): Promise<void> {
     }
   }
 
+  part("And with the store's lock held by another write for the longest a studio write waits");
+  for (const detach of [false, true]) {
+    const name = detach ? "taking the stamped file off" : "replacing the stamped file";
+    const send = (world: Awaited<ReturnType<typeof attachWorld>>) => () =>
+      attach(post("/api/store/file/attach", world.session, detach ? { id: world.id, detach: true } : { id: world.id, pathname: world.second, name: "second.pdf" }));
+    const most = await mostTries(send(await attachWorld(detach)));
+    is(`${name}: the wait holds more than one try (${most})`, most > 1, true);
+    const world = await attachWorld(detach);
+    failDeletes = (key) => fails.file(world.first)(key) || fails.copies(world.own)(key);
+    const got = await measure(send(world), { refuse: most - 1 });
+    is(`${name}, both deletions failing, the lock free only at the last try: done`, got.status, 200);
+    is(`${name}: every taking of the lock waited its whole wait`, got.tries.length > 0 && got.tries.every((n) => n === most), true);
+    is(`${name}: takes FILE_ATTACH_UNITS studio requests`, got.units, FILE_ATTACH_UNITS);
+    is(`${name}: bills no more commands than they price, the wait's tries inside (${got.billed} of ${FILE_ATTACH_UNITS * STUDIO_COMMANDS})`, got.billed <= FILE_ATTACH_UNITS * STUDIO_COMMANDS, true);
+    is(`${name}: nor moves more bytes (${got.bytes} of ${FILE_ATTACH_UNITS * STUDIO_BYTES})`, got.bytes <= FILE_ATTACH_UNITS * STUDIO_BYTES, true);
+  }
+
   part("Choosing another Meta ad account stays inside the units it takes (issue #5894)");
   redis.clear();
   await claimHandle(OWNER, "studio-route-units", "Studio Route Units", "");
@@ -239,6 +303,7 @@ async function main(): Promise<void> {
   is("it takes META_ACCOUNT_UNITS studio requests", got.units, META_ACCOUNT_UNITS);
   is(`it bills no more commands than they price (${got.billed} of ${META_ACCOUNT_UNITS * STUDIO_COMMANDS})`, got.billed <= META_ACCOUNT_UNITS * STUDIO_COMMANDS, true);
   is(`nor moves more bytes (${got.bytes} of ${META_ACCOUNT_UNITS * STUDIO_BYTES})`, got.bytes <= META_ACCOUNT_UNITS * STUDIO_BYTES, true);
+  is("it takes no store lock, so no lock's wait is left out", got.tries.length, 0);
 
   done();
 }

@@ -77,8 +77,10 @@ export function isEpub(file: Pick<ProductFile, "contentType" | "name">): boolean
  * before anything is read (guardStoreWrite's `units`; issue #5884). At its worst it replaces or removes a stamped file
  * whose deletion and whose copies' deletion both fail, with two folders of copies already waiting to be deleted: 25
  * commands sent and 15 run inside its scripts, with the take and lockedUntil a studio request carries, 47 in all and
- * about 23 kB, held in tests/studio-route-units.test.ts. One studio request prices 27 commands and 50 kB
- * (tests/plan-cost-registry.ts UNIT_COST.studio); two price 54 and 100 kB.
+ * about 23 kB. The wait for the store's lock is inside: held by another write for the longest a studio write waits
+ * (STUDIO_STORE_LOCK_WAIT_MS), its taking sends 7 tries, 6 more, so 53 in all and about 24 kB, measured with the lock
+ * free only at the last try. Both are held in tests/studio-route-units.test.ts. One studio request prices 27 commands
+ * and 50 kB (tests/plan-cost-registry.ts UNIT_COST.studio); two price 54 and 100 kB, one command of room.
  */
 export const FILE_ATTACH_UNITS = 2;
 

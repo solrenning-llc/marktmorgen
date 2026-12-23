@@ -76,7 +76,8 @@ async function main(): Promise<void> {
   if (!asked.ok) throw new Error("no reminders");
   const reminding = asked.store;
 
-  // The Member State furthest east begins the day after at 21:00 UTC on the table's last day.
+  // When the code stops holding a rate: 21:00 UTC on the table's last day. It takes the Member States' clocks to be three
+  // hours ahead of UTC all year, the most any of them is, in summer time (EU_AHEAD_MS, lib/eu-vat-collect.ts).
   const ends = NativeDate.parse(`${EU_VAT_RATES_VALID_UNTIL}T21:00:00Z`);
   globalThis.Date = TestDate as DateConstructor;
 

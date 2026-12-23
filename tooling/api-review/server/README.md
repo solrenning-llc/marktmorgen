@@ -18,7 +18,7 @@ O aplicativo do GitHub precisa só destas permissões, e só neste repositório:
 
 - `install.sh`: instala tudo e pode ser rodado de novo.
 - `update.sh`: antes de cada passada, traz do `main` o programa e, quando o `package-lock.json` mudou, os pacotes e o navegador que os testes usam. Uma mudança nestes arquivos, incorporada ao `main`, chega ao servidor sozinha; `install.sh`, `openrouter.conf`, `configure.py`, `review.service` e `review.timer` são a exceção: valem quando `install.sh` é rodado de novo.
-- `configure.py`: os limites. Cada execução gasta no máximo US$ 4 (GPT-6.1 Terra) ou US$ 8 (Gemini 4 Neon); o dia inteiro, no máximo US$ 40; e só entram os PRs do dono abertos depois da instalação, dos ramos `claude/`.
+- `configure.py`: os limites. Cada execução gasta no máximo US$ 4 (GPT-6.1 Terra) ou US$ 8 (Gemini 4 Neon); o dia inteiro, no máximo US$ 15; e só entram os PRs do dono abertos depois da instalação, dos ramos `claude/`.
 - `openrouter.conf`: o único lugar que conhece a chave do OpenRouter. O programa que revisa chama a API sem chave, e este proxy, na própria máquina, a acrescenta.
 - `review.service` e `review.timer`: ligam uma passada (`../serve.py`) dois minutos depois do fim da anterior.
 - `selftest.py`: o que `install.sh` experimenta no fim.

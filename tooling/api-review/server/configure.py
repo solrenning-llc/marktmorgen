@@ -6,7 +6,7 @@ installed; installed again, it goes on from the same one. Nothing here is secret
 import json, os, pwd, sys, urllib.request
 
 BRANCHES = ["claude/"]
-DAILY = 40.0            # dollars a day, all the runs; the key's own limit, at OpenRouter, is above it
+DAILY = 15.0            # dollars a day, all the runs; the key's own limit, at OpenRouter, is above it
 OF = {                  # each reviewer: its provider, the most dollars of a run, and the user its tests run as
     # the flex endpoint alone: it costs half, served 98% of the calls measured on 22 December 2026, and review.py waits
     # and asks again when it is busy; the provider's other endpoint has the same name, so review.py takes only one

@@ -1,0 +1,152 @@
+/**
+ * A PayPal bundle hands over what the buyer paid for, not what the bundle holds later (#4351, Codex X5).
+ *
+ * The order kept only the bundle's id. A creator who swapped a product while a buyer was on PayPal's page changed what
+ * that buyer got: an order opened for A and B gave A and C. A card checkout writes the bundle's products on its
+ * session; now a PayPal order keeps them too, and the purchase, the courses, the webhook event and a deleted person's
+ * take-back all read them. Synthetic only: PayPal is a stand-in for fetch, Redis is lib/redis-memory.ts.
+ */
+import { TEST_CONSENT } from "./digital-consent-fixture";
+import { readListing } from "@/lib/catalog";
+import { editCourse, emptyCourse, saveCourse } from "@/lib/course";
+import { importedKey } from "@/lib/imported-purchases";
+import { emailKey, storeKey } from "@/lib/learn";
+import { handOverPayPal } from "@/lib/paypal-delivery";
+import { type Paid, captureOrder, openOrder } from "@/lib/paypal-sales";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, setPayPalSeller, setProductBundle, setProductCourse, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
+import { ownErasureField, suppressedKey } from "@/lib/suppression";
+import { addEndpoint, recentMessages, setSendHooksForTests } from "@/lib/webhooks";
+import { paidPeriod } from "./billing-period-fixture";
+import { ROOM } from "./data-room";
+import { done, is, part } from "./check";
+import { store as redis } from "./redis-stub";
+
+const SELLER = "7KNGBPH2U58GQ";
+const OWNER = "paypal-bundle@example.com";
+process.env.PAYPAL_PARTNER_CLIENT_ID = "AZpartnerClientId0123456789";
+process.env.PAYPAL_PARTNER_SECRET = "EPpartnerSecret0123456789";
+process.env.PAYPAL_PARTNER_MERCHANT_ID = "PARTNERMERCH01";
+process.env.PAYPAL_BN_CODE = "NimbusLabs_SP";
+process.env.RESEND_API_KEY = "re_test_paypal_bundle";
+delete process.env.PAYPAL_ENV;
+
+let made = 0;
+let payer = "";
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(String(input));
+  const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
+  if (url.hostname === "api.resend.com") return json({ id: "e" });
+  if (url.hostname !== "api-m.paypal.com") return json({ object: "list", data: [], has_more: false });
+  if (url.pathname === "/v1/oauth2/token") return json({ access_token: "A21AApartner", token_type: "Bearer", expires_in: 32400 });
+  if (url.pathname === "/v2/checkout/orders" && init?.method === "POST") {
+    made += 1;
+    const id = `5O190127TN36473${String(made).padStart(2, "0")}`;
+    return json({ id, status: "PAYER_ACTION_REQUIRED", links: [{ href: `https://www.paypal.com/checkoutnow?token=${id}`, rel: "payer-action" }] });
+  }
+  const order = /^\/v2\/checkout\/orders\/([A-Z0-9]+)\/capture$/.exec(url.pathname)?.[1];
+  if (order) {
+    const capture = { id: `3C679366HH9089${order.slice(-2)}`, status: "COMPLETED", amount: { currency_code: "USD", value: "49.00" } };
+    return json({ id: order, status: "COMPLETED", payer: { email_address: payer }, purchase_units: [{ payee: { merchant_id: SELLER }, payments: { captures: [capture] } }] }, 201);
+  }
+  return json({ name: "RESOURCE_NOT_FOUND" }, 404);
+}) as typeof fetch;
+setSendHooksForTests({ fetch: { resolve: async () => [{ address: "127.0.0.1", family: 4 }] } });
+console.error = () => {};
+
+async function product(title: string, course: boolean): Promise<string> {
+  const added = await addProduct(OWNER, title, "", "49", null);
+  if (!added.ok) throw new Error("no product");
+  if (!course) {
+    await setProductLink(OWNER, added.product.id, "https://example.com/guide");
+    return added.product.id;
+  }
+  const base = emptyCourse();
+  const edit = editCourse(base, { op: "lesson-add", moduleId: base.modules[0].id, title: "One" });
+  if (!edit.ok) throw new Error("no lesson");
+  await saveCourse(edit.course, ROOM);
+  if (!(await setProductCourse(OWNER, added.product.id, { id: edit.course.id, lessons: 1 })).ok) throw new Error("not a course");
+  return added.product.id;
+}
+
+async function main(): Promise<void> {
+  redis.clear();
+  await claimHandle(OWNER, "paypal-bundle-shop", "Harbor Kitchen", "");
+  await ensureStatsId(OWNER);
+  await ensureListId(OWNER);
+  await setSubscription(OWNER, { customerId: "cus_PayPalBundle1", subscriptionId: "sub_PayPalBundle1", active: true, period: paidPeriod() });
+  await setPayPalSeller(OWNER, SELLER);
+  const [a, b, c] = [await product("Guide", false), await product("Bread course", true), await product("Cake course", true)];
+  const added = await addProduct(OWNER, "The pack", "", "49", null);
+  if (!added.ok) throw new Error("no pack");
+  const pack = added.product.id;
+  const fresh = async () => (await storeForEmail(OWNER))!;
+  const hold = async (items: string[] | null) => {
+    if (!(await setProductBundle(OWNER, pack, items)).ok) throw new Error("the bundle was not changed");
+  };
+  await addEndpoint(await fresh(), "https://hooks.example.net/in", ["sale.completed"]);
+
+  /** Opens an order for `id` as `email`, runs `meanwhile`, then pays it and hands it over. */
+  const buy = async (email: string, id: string, meanwhile: (order: string) => Promise<unknown>): Promise<Paid> => {
+    payer = email;
+    const opened = await openOrder(await fresh(), (await readListing(await fresh(), id))!, "https://marktmorgen.com", { digitalConsent: TEST_CONSENT });
+    if (!opened.ok) throw new Error(`no order: ${opened.reason}`);
+    await meanwhile(opened.order);
+    const paid = await captureOrder(await fresh(), opened.order);
+    if (!paid.ok) throw new Error(`not paid: ${paid.reason}`);
+    await handOverPayPal(await fresh(), paid.paid);
+    return paid.paid;
+  };
+  const statsId = (await fresh()).statsId!;
+  const granted = async (email: string, id = pack) => {
+    const [raw] = await redis.pipeline([["HGET", importedKey(statsId, email), id]]);
+    return raw === null ? "none" : (JSON.parse(String(raw)) as { items: string[] | null }).items;
+  };
+  const courses = async (email: string) => {
+    const [raw] = await redis.pipeline([["HKEYS", `nl:learn:enr:${storeKey(await fresh())}:${emailKey(email)}`]]);
+    return [b, c].filter((id) => (raw as string[]).includes(id));
+  };
+  const told = async (paid: Paid) =>
+    ((await recentMessages(await fresh(), "sale.completed", 50)).find((m) => (m.data as { paypal_order?: string }).paypal_order === paid.order)?.data as { bundle_items?: { id: string }[] | null } | undefined)?.bundle_items?.map((item) => item.id) ?? null;
+
+  part("The bundle changes while the buyer is on PayPal's page");
+  await hold([a, b]);
+  const swapped = await buy("swapped@example.com", pack, () => hold([a, c]));
+  is("the buyer has A and B, never C", await granted("swapped@example.com"), [a, b]);
+  is("they are in B's course and not in C's", await courses("swapped@example.com"), [b]);
+  is("the store's webhooks are told the same", await told(swapped), [a, b]);
+
+  part("The bundle is an ordinary product again by the time the buyer pays");
+  await hold([a, b]);
+  await buy("undone@example.com", pack, async () => {
+    await hold(null);
+    await setProductLink(OWNER, pack, "https://example.com/pack");
+  });
+  is("the buyer still has what they paid for", [await granted("undone@example.com"), await courses("undone@example.com")], [[a, b], [b]]);
+  await setProductLink(OWNER, pack, "");
+
+  part("The person deletes themselves: what is taken back is what was handed over");
+  await hold([a, b]);
+  const erased = await buy("erased@example.com", pack, () => hold([a, c]));
+  is("before it, they are in B's course", await courses("erased@example.com"), [b]);
+  const listId = (await fresh()).listId!;
+  await redis.pipeline([["HSET", suppressedKey(listId), ownErasureField(listId, "erased@example.com"), String(erased.at)]]);
+  await handOverPayPal(await fresh(), erased);
+  is("after it, in none, with no purchase", [await courses("erased@example.com"), await granted("erased@example.com")], [[], "none"]);
+
+  part("Controls");
+  await hold([a, b]);
+  const old = await buy("old@example.com", pack, async (order) => {
+    // An order opened before the products were kept: its record without them.
+    const key = `nl:ppsell:o:${order}`;
+    const [raw] = await redis.pipeline([["GET", key]]);
+    const { b: kept, ...before } = JSON.parse(String(raw)) as Record<string, unknown>;
+    is("the order keeps the bundle's products", kept, [a, b]);
+    await redis.pipeline([["SET", key, JSON.stringify(before)]]);
+    await hold([a, c]);
+  });
+  is("an order opened before they were kept has the bundle as it is now, as before", [await granted("old@example.com"), await told(old)], [[a, c], [a, c]]);
+  const single = await buy("single@example.com", a, async () => undefined);
+  is("a product that is no bundle holds nothing inside", [await granted("single@example.com", a), await told(single), "b" in single], [null, null, false]);
+  done();
+}
+main().catch((error) => { console.log(error); process.exit(1); });

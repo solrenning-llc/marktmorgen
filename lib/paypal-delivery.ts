@@ -13,7 +13,7 @@ import { dropEnrollment, recordOpenEnrollment } from "@/lib/learn";
 import { importedKey } from "@/lib/imported-purchases";
 import { forgetBoughtCommands } from "@/lib/buyer-library";
 import { bondPlace, forgetBondCommand } from "@/lib/affiliate-bond";
-import { PAYPAL_OPEN_ORDER_SECONDS, type Paid, type PayPalReceipt, REFUND_TELL_TRIES_AT_MOST, deliverPayPal, handOverKey, paypalOrdersLeft, paypalPastWatched, readPaidExact, refundSeen, retryCancelNotices, watchPayPal } from "@/lib/paypal-sales";
+import { PAYPAL_OPEN_ORDER_SECONDS, type Paid, type PayPalReceipt, REFUND_TELL_TRIES_AT_MOST, deliverPayPal, handOverKey, insideOrder, paypalOrdersLeft, paypalPastWatched, readPaidExact, refundSeen, retryCancelNotices, watchPayPal } from "@/lib/paypal-sales";
 import { tellCanceled } from "@/lib/paypal-cancel";
 import { storeForHandleExactly } from "@/lib/store-exact";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -340,7 +340,7 @@ async function takeBack(store: Store, paid: Paid, product: Listing, bundled: Map
     if (job === null) throw new UnknownReplyError("a deleted person's purchase, to take back what a PayPal hand-over wrote");
     if (job !== `paypal:${paid.order}`) return;
   }
-  for (const id of [product.id, ...(product.bundle ?? [])]) {
+  for (const id of [product.id, ...(insideOrder(paid, product) ?? [])]) {
     if ((id === product.id ? product : bundled.get(id))?.course) await dropEnrollment(store, paid.email, id, paid.at);
   }
   if (raw === null) {
@@ -436,7 +436,8 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
   let bundled: Map<string, Listing>;
   try {
     product = await readListing(store, paid.product);
-    bundled = new Map(product?.bundle?.length ? (await readListings(store, product.bundle)).map((listing) => [listing.id, listing]) : []);
+    const inside = product && insideOrder(paid, product);
+    bundled = new Map(inside ? (await readListings(store, inside)).map((listing) => [listing.id, listing]) : []);
   } catch (error) {
     // Already in the list since it was written down (settle): this only makes it due at the next sweep (XX: one a
     // concurrent run took out is not put back), and the read's own error is the one thrown, whatever this answers.
@@ -509,7 +510,7 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
     paid_with: "paypal",
     kind: "one_time",
     product: { id: product.id, title: product.title },
-    bundle_items: product.bundle?.length ? product.bundle.map((id) => ({ id, title: null })) : null,
+    bundle_items: insideOrder(paid, product)?.map((id) => ({ id, title: null })) ?? null,
     amount_cents: paid.cents,
     discount_cents: paid.off ?? 0,
     currency: paid.currency,

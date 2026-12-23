@@ -698,6 +698,8 @@ type Opened = {
   via?: { aff: string; rate: number };
   off?: number;
   sale?: number;
+  /** A bundle's products as they were offered (#4351): what the buyer paid for, whatever the bundle holds later. Absent on any other product, and on orders opened before it was kept. */
+  b?: string[];
 };
 
 /** What a visit carried into an order, read by the checkout route. */
@@ -758,6 +760,7 @@ export async function openOrder(store: Store, product: Listing, origin: string, 
       // The yes first, so the cap on kept fields can never leave it out.
       meta: cleanMeta(digital && extras.digitalConsent ? { [CONSENT_META]: consentMetaValue(extras.digitalConsent, "digital"), ...fairNote, ...extras.meta } : { ...fairNote, ...extras.meta }),
       ...(extras.via && /^[a-z0-9]{12}$/.test(extras.via.aff) ? { via: { aff: extras.via.aff, rate: Math.max(0, Math.min(100, Number(extras.via.rate) || 0)) } } : {}),
+      ...(product.bundle?.length ? { b: product.bundle } : {}),
       ...(salePercent > 0 ? { off: Math.max(0, product.priceCents - cents), sale: salePercent } : fairPercent > 0 ? { off: Math.max(0, product.priceCents - cents) } : {}),
     };
     await redisPipeline([["SET", orderKey(order), JSON.stringify(opened), "EX", PAYPAL_OPEN_ORDER_SECONDS]]);
@@ -789,7 +792,18 @@ export type Paid = {
    * refund watch reads the capture as that account, whatever account the store has connected since.
    */
   m?: string;
+  /** The bundle's products the order was opened for (Opened, #4351). */
+  b?: string[];
 };
+/**
+ * The products inside what a PayPal order bought: those its bundle held when the order was opened, as a card checkout
+ * writes them on its session (lib/bundle-rules.ts bundleMeta). An order opened before they were kept has the bundle as
+ * it is now; null for a product that is no bundle.
+ */
+export function insideOrder(paid: Pick<Paid, "b">, product: Pick<Listing, "bundle">): string[] | null {
+  const items = Array.isArray(paid.b) ? paid.b : (product.bundle ?? []);
+  return items.length ? items : null;
+}
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
   /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). */
@@ -1151,6 +1165,7 @@ async function settle(order: string, opened: Opened, captureId: string, email: s
     ...(opened.meta ? { meta: opened.meta } : {}),
     ...(opened.via ? { via: opened.via } : {}),
     ...(opened.off ? { off: opened.off, sale: opened.sale } : {}),
+    ...(opened.b?.length ? { b: opened.b } : {}),
   };
   // The record and every list it belongs in, written in one step (PAYPAL_SETTLE): a paid order is never written down
   // and left in no list, whatever reaches Redis or comes back from it. The answer read exactly (rule 24): 1 written
@@ -1339,7 +1354,7 @@ export async function deliverPayPal(input: {
 }): Promise<boolean> {
   const { store, paid, product, base } = input;
   if (!store.statsId) return false;
-  const items = product.bundle?.length ? product.bundle : null;
+  const items = insideOrder(paid, product);
   await grantImported(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
   if (!store.pastBuyers) await setPastBuyers(storeRef(store));
   for (const id of [product.id, ...(items ?? [])]) await input.recordStart(paid.email, id, paid.at);
@@ -2076,7 +2091,8 @@ export const PAYPAL_REFUNDS_READ = 500;
  * The most one PayPal sale's record weighs as kept, in bytes: its twenty
  * fields of what the visit carried (cleanMeta: a name of 40 letters and a
  * value of 200 characters, each written as a six-byte escape at the worst),
- * and the order, payment, address, product and amounts beside them.
+ * and the order, payment, address, product, amounts and a bundle's twenty
+ * product ids beside them (under 1,100 bytes in all).
  */
 export const MAX_PAID_BYTES = 20 * (40 + 6 + 6 * 200) + 2_000;
 

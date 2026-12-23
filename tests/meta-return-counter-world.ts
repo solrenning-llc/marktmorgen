@@ -34,6 +34,8 @@ export async function emailForSession(){return state.session?fixture.email:null;
 export async function resolveAccess(){state.accessCalls++;return state.access?{ok:true as const,access:{store:fixture,role:'owner' as const}}:{ok:false as const};}
 export const studioPath=(_store:unknown,query='',part='')=>'/studio?'+query+(part?'#'+part:'');
 export const away=(origin:string,path:string)=>new Response(null,{status:303,headers:{Location:new URL(path,origin).href}});
+// This world's sessions are free (tests/provider-return-locked.test.ts tries the lock on the real route).
+export async function lockedReturn():Promise<Response|null>{return null;}
 export const creatorFrom=async()=>{throw new Error('Only callbacks are exercised');};
 export const ensureStatsId=async()=>{throw new Error('Callback must not allocate stats');};
 export const integrationPauseWord=()=>state.paused||null;

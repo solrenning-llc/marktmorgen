@@ -257,6 +257,10 @@ async function main(): Promise<void> {
     pageAs = { data: [...data], has_more: true };
     is(`a page ${name}: not complete, and the place kept stays`, await readOdd(), [false, true, saved]);
   }
+  pageAs = { data: [events[99]], has_more: true };
+  reads = 0;
+  await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, LOST_DISPUTE_PAGES, odd);
+  is("a page that ends where it began is asked for once, never again and again", reads, 1);
   pageAs = null;
   const onward = await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, 1, odd);
   is("the next whole page goes on from where the sweep left off", onward.rows[0].id, events[100].id);

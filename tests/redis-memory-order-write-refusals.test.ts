@@ -5,6 +5,11 @@
  * argument is "ERR Wrong number of args calling Redis command from script", a bad HINCRBY amount is the integer error,
  * and only then comes the whole WRONGTYPE message. With REDIS_ARITY_SERVER naming a Redis 7 server binary, every case
  * also runs on a private real Redis, whose replies must be the ones written here.
+ *
+ * Review of #5943: only the command table's arity is refused in the script's words (A2: HSET k f v orphan passes the
+ * table's -4 and is refused by HSET itself, "ERR wrong number of arguments for 'hset' command"; ZADD refuses a bad
+ * shape as "ERR syntax error"), and HSETNX with no value is refused with nothing changed on a missing key or a hash
+ * (A1). The table the stand-in holds is checked against Redis's own COMMAND INFO.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -19,35 +24,69 @@ const ERROR = "\u0000order-write-error:";
 const ARITY = "ERR Wrong number of args calling Redis command from script";
 const WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of value";
 const INTEGER = "ERR value is not an integer or out of range";
+const SYNTAX = "ERR syntax error";
 
-/** One command written by ORDER_WRITE on a string key "k", and the error it is answered with (nothing is charged). */
-const CASES: [command: string[], error: string][] = [
-  [["HINCRBY", "2", "2", "f", "x"], INTEGER],
-  [["HINCRBY", "2", "1", "f"], ARITY],
-  [["HINCRBY", "2", "2", "f", "1"], WRONGTYPE],
-  [["HSET", "2", "1", "f"], ARITY],
-  [["HSET", "2", "2", "f", "v"], WRONGTYPE],
-  [["HSETNX", "2", "1", "f"], ARITY],
-  [["SADD", "2", "0"], ARITY],
-  [["SADD", "2", "1", "m"], WRONGTYPE],
+/** What key "k" holds before the command: a string, nothing, or a hash with one field. */
+type Start = "string" | "none" | "hash";
+const STARTS: Record<Start, string[][]> = { string: [["SET", "k", "v"]], none: [], hash: [["HSET", "k", "f0", "v0"]] };
+/** One command written by ORDER_WRITE on key "k", and the error it is answered with (nothing is written or charged). */
+const CASES: [start: Start, command: string[], error: string][] = [
+  ["string", ["HINCRBY", "2", "2", "f", "x"], INTEGER],
+  ["string", ["HINCRBY", "2", "1", "f"], ARITY],
+  ["string", ["HINCRBY", "2", "2", "f", "1"], WRONGTYPE],
+  ["string", ["HSET", "2", "1", "f"], ARITY],
+  ["string", ["HSET", "2", "2", "f", "v"], WRONGTYPE],
+  ["string", ["HSETNX", "2", "1", "f"], ARITY],
+  ["string", ["SADD", "2", "0"], ARITY],
+  ["string", ["SADD", "2", "1", "m"], WRONGTYPE],
+  // A1: HSETNX with no value, on a missing key and on a hash.
+  ["none", ["HSETNX", "2", "1", "f"], ARITY],
+  ["hash", ["HSETNX", "2", "1", "f"], ARITY],
+  // A2: past the table's arity, the command's own words.
+  ["none", ["HSET", "2", "3", "f", "v", "orphan"], "ERR wrong number of arguments for 'hset' command"],
+  ["hash", ["HSET", "2", "3", "f", "v", "orphan"], "ERR wrong number of arguments for 'hset' command"],
+  ["none", ["ZADD", "2", "3", "1", "m", "2"], SYNTAX],
+  ["hash", ["ZADD", "2", "3", "1", "m", "2"], SYNTAX],
+  ["hash", ["EXPIRE", "2", "3", "10", "NX", "GT"], "ERR NX and XX, GT or LT options at the same time are not compatible"],
+  // The table's arity, for the other commands of the list.
+  ["hash", ["HDEL", "2", "0"], ARITY],
+  ["hash", ["ZINCRBY", "2", "1", "1"], ARITY],
+  ["none", ["INCRBY", "2", "0"], ARITY],
+  ["none", ["INCR", "2", "1", "extra"], ARITY],
 ];
 
 const evalOf = (command: string[]) => ["EVAL", ORDER_WRITE, "2", "room", "k", "1", ...command];
-const label = (command: string[]) => `${command[0]} with ${command.length - 3} argument(s) after the key`;
+const label = (start: Start, command: string[]) => `${command[0]} with ${command.length - 3} argument(s) after the key, on ${start === "none" ? "a missing key" : `a ${start} key`}`;
 
 /** ORDER_WRITE's reply, {0, error}, as Redis writes it on the wire. */
 const expected = (error: string) => `*2\r\n:0\r\n$${Buffer.byteLength(ERROR + error)}\r\n${ERROR}${error}\r\n`;
 
 test("ORDER_WRITE is read from its file", () => assert.match(ORDER_WRITE, /^-- marktmorgen:order-write:v1\n/));
 
-for (const [command, error] of CASES) {
-  test(`stand-in: ORDER_WRITE, ${label(command)} on a string key, is answered "${error}", and the key is kept`, () => {
+/** Key "k" as it stands, in one comparable text. */
+const kept = (store: MemoryRedis) => {
+  const kind = String(store.run(["TYPE", "k"]));
+  return kind === "string" ? `string ${store.run(["GET", "k"])}` : kind === "hash" ? `hash ${JSON.stringify(store.run(["HGETALL", "k"]))}` : kind;
+};
+const KEPT: Record<Start, string> = { string: "string v", none: "none", hash: `hash ${JSON.stringify(["f0", "v0"])}` };
+
+for (const [start, command, error] of CASES) {
+  test(`stand-in: ORDER_WRITE, ${label(start, command)}, is answered "${error}", and the key is kept`, () => {
     const store = new MemoryRedis();
-    store.run(["SET", "k", "v"]);
+    for (const setup of STARTS[start]) store.run(setup);
     assert.deepEqual(store.run(evalOf(command)), [0, ERROR + error]);
-    assert.equal(store.run(["GET", "k"]), "v");
+    assert.equal(kept(store), KEPT[start]);
   });
 }
+
+/** The arity table the stand-in refuses by, read from its file, to hold against Redis's COMMAND INFO. */
+const TABLE = Object.fromEntries(
+  [...(readFileSync("lib/redis-memory.ts", "utf8").match(/const ORDER_WRITE_ARITY: Record<string, number> = \{([^}]*)\}/)?.[1] ?? "").matchAll(/([A-Z]+): (-?\d+)/g)].map(([, name, n]) => [name, Number(n)]),
+);
+test("the stand-in's arity table names every command ORDER_WRITE may run", () => {
+  const allowed = readFileSync("lib/redis-memory.ts", "utf8").match(/const allowed = new Set\(\[([^\]]*)\]\)/)?.[1].match(/[A-Z]+/g) ?? [];
+  assert.deepEqual(Object.keys(TABLE).sort(), [...allowed].sort());
+});
 
 /** Where the reply that starts at `at` ends, or null while it is not all there. */
 function replyEnd(buffer: Buffer, at: number): number | null {
@@ -115,11 +154,18 @@ test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_AR
         }
       });
     });
-    for (const [command, error] of CASES) {
+    for (const [start, command, error] of CASES) {
       await send(["FLUSHALL"]);
-      await send(["SET", "k", "v"]);
-      assert.equal(await send(evalOf(command)), expected(error), label(command));
-      assert.equal(await send(["GET", "k"]), "$1\r\nv\r\n", `${label(command)}, then GET k`);
+      for (const setup of STARTS[start]) await send(setup);
+      assert.equal(await send(evalOf(command)), expected(error), label(start, command));
+      const kind = await send(["TYPE", "k"]);
+      const after = kind === "+string\r\n" ? await send(["GET", "k"]) : kind === "+hash\r\n" ? await send(["HGETALL", "k"]) : kind;
+      const want = { string: "$1\r\nv\r\n", none: "+none\r\n", hash: "*2\r\n$2\r\nf0\r\n$2\r\nv0\r\n" }[start];
+      assert.equal(after, want, `${label(start, command)}, then k`);
+    }
+    for (const [name, arity] of Object.entries(TABLE)) {
+      const info = await send(["COMMAND", "INFO", name]);
+      assert.match(info, new RegExp(`^\\*1\\r\\n\\*\\d+\\r\\n\\$${name.length}\\r\\n${name.toLowerCase()}\\r\\n:${arity}\\r\\n`), `${name}'s arity`);
     }
   } finally {
     child.kill("SIGTERM");

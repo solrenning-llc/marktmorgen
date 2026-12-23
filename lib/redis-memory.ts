@@ -5179,6 +5179,13 @@ export class MemoryRedis {
         }
         before = new Map(members.map((m) => [m, member(m)]));
       }
+      // Called from a script, Redis checks the command table's arity first and words that refusal its own way; what the
+      // command refuses past it (HSET's orphan value, for one) keeps the command's own words (review of #5943, A2).
+      const arity = ORDER_WRITE_ARITY[name];
+      if (arity > 0 ? 2 + rest.length !== arity : 2 + rest.length < -arity) {
+        replies.push("\u0000order-write-error:ERR Wrong number of args calling Redis command from script");
+        continue;
+      }
       let reply: unknown;
       try {
         // The command itself refuses a key of another kind, after its arity and its values, as Redis does (issue #5918,
@@ -5187,8 +5194,7 @@ export class MemoryRedis {
         if (name === "HSET") reply = (before as Map<string, number | null>).size === 0 ? 0 : [...(before as Map<string, number | null>).values()].filter((v) => v === null).length;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        // Called from a script, Redis words an arity error its own way.
-        replies.push(`\u0000order-write-error:${message.startsWith("ERR wrong number of arguments for ") ? "ERR Wrong number of args calling Redis command from script" : message}`);
+        replies.push(`\u0000order-write-error:${message}`);
         continue;
       }
       replies.push(reply === undefined ? null : reply);
@@ -5739,6 +5745,17 @@ export class MemoryRedis {
     return replies;
   };
 }
+
+/**
+ * The arity of each command ORDER_WRITE (lib/order-data.ts) may run, as Redis 7's command table writes it (COMMAND INFO,
+ * the name counted): exactly that many words when positive, at least that many when negative. A script's call that
+ * does not fit is refused before the command runs, in the script's own words (tests/redis-memory-order-write-refusals.test.ts
+ * holds each against a real Redis 7).
+ */
+const ORDER_WRITE_ARITY: Record<string, number> = {
+  DECR: 2, DECRBY: 3, DEL: -2, EXPIRE: -3, EXPIREAT: -3, HDEL: -3, HINCRBY: 4, HSET: -4, HSETNX: 4, INCR: 2, INCRBY: 3,
+  LPUSH: -3, PEXPIRE: -3, PEXPIREAT: -3, RPUSH: -3, SADD: -3, SET: -3, SREM: -3, ZADD: -4, ZINCRBY: 4, ZREM: -3,
+};
 
 /** A ZREMRANGEBYSCORE bound read as Redis reads it: "-inf", "+inf" or "inf", or a float, each optionally after "(". */
 function scoreBound(raw: unknown): { value: number; open: boolean } {

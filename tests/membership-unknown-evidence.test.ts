@@ -13,10 +13,12 @@
  *     (lib/learn.ts), the community said a definite "no" (lib/community-access.ts)
  *     and the list of purchases showed it ended, with the way to renew
  *     (lib/buyer-orders.ts);
- *   - (a subscription with no readable status or one Stripe does not have was
- *     made unknown here too; that part was taken out when main was merged on
- *     16 November 2026, because tests/money-e2e-buyer-subscriptions.test.ts on
- *     main documents those as ended).
+ *   - a subscription with no readable status, expanded or asked for by its
+ *     id: the order's page and its download said the membership had ended,
+ *     with the way to renew (lib/store-checkout.ts, readOrder; #5181).
+ *
+ * A text that is not one of Stripe's states stays ended, as
+ * tests/money-e2e-buyer-subscriptions.test.ts documents.
  *
  * Now each is unknown: the course door keeps nothing and opens on the next
  * good read, the community says it could not ask, and the list and the
@@ -42,6 +44,7 @@ const DAY = 86_400;
 
 const sessions: Record<string, Record<string, unknown>[]> = {};
 const oneSession: Record<string, Record<string, unknown>> = {};
+const subscriptions: Record<string, Record<string, unknown>> = {};
 
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
@@ -51,6 +54,8 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   if (path === "/checkout/sessions") return list(sessions[url.searchParams.get("customer_details[email]") ?? ""] ?? []);
   const one = /^\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)$/.exec(path);
   if (one) return oneSession[one[1]] ? answer(oneSession[one[1]]) : answer({ error: { message: "no such" } }, 404);
+  const sub = /^\/subscriptions\/(sub_[A-Za-z0-9]+)$/.exec(path);
+  if (sub && subscriptions[sub[1]]) return answer(subscriptions[sub[1]]);
   return list([]);
 }) as typeof fetch;
 
@@ -95,6 +100,9 @@ async function main(): Promise<void> {
   const odd: [string, (id: string) => unknown][] = [
     ["not expanded (its id)", (id) => `sub_${id.slice(8)}`],
     ["null on a paid subscription checkout", () => null],
+    ["with no status", (id) => { const { status, ...rest } = subOf(id, "active"); return status && rest; }],
+    ["with a null status", (id) => subOf(id, null)],
+    ["with a number for a status", (id) => subOf(id, 1)],
   ];
   let n = 0;
   for (const [what, shape] of odd) {
@@ -122,7 +130,26 @@ async function main(): Promise<void> {
     is("the download does not say ended", order.state === "paid" ? order.membership : order.state, "error");
   }
 
+  part("Asked for by its id, and answered with no status");
+  const asked = "cs_test_byid000000000001";
+  const SUB = "sub_ById0000000001";
+  oneSession[asked] = member(asked, notes.product.id, SUB, "byid@example.com");
+  const shown = async () => {
+    const order = await readOrder(store, asked);
+    return order.state === "paid" ? order.membership : order.state;
+  };
+  for (const [status, want] of [[undefined, "error"], [null, "error"], ["canceled", "ended"]] as const) {
+    subscriptions[SUB] = { ...subOf("cs_test_" + SUB.slice(4), status), id: SUB };
+    is(`status ${String(status)}: ${want}`, await shown(), want);
+  }
+
   part("A real end still closes every door, an active one still opens");
+  for (const [status, want] of [["canceled", "ended"], ["active", "live"]] as const) {
+    const id = `cs_test_dl${status}0000000001`;
+    oneSession[id] = member(id, notes.product.id, subOf(id, status), "dl@example.com");
+    const order = await readOrder(store, id);
+    is(`the download, ${status}`, order.state === "paid" ? order.membership : order.state, want);
+  }
   sessions["end@example.com"] = [member("cs_test_end00000000001", club, subOf("cs_test_end00000000001", "canceled"), "end@example.com")];
   is("the community, canceled", await paidForAny(store, "end@example.com", ids), false);
   is("the course, canceled", [...(await paidCourses(store, "end@example.com")).keys()], []);

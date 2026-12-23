@@ -131,9 +131,11 @@ export function soldAMembership(_product: Listing, session: { mode?: unknown; me
 /**
  * Stripe's state for a membership, from the subscription on a checkout —
  * already expanded, or asked for by its id and kept for two minutes. Null
- * only when the input is not a membership reference. Evidence read in an
- * unknown shape throws, so callers report a temporary error rather than an
- * ended membership or a renewal invitation. Its one
+ * when no state could be read: not a membership reference, a subscription
+ * with no readable status, or a store that is gone. Null is never an end, and
+ * its caller answers a temporary error for it (#5181). Evidence read in an
+ * unknown shape throws, for the same answer rather than an ended membership
+ * or a renewal invitation. Its one
  * caller (lib/store-checkout.ts, readOrder) hands it the subscription with
  * its latest invoice expanded; read by its id alone, without that invoice, a
  * past-due membership is ended by the same rule (memberState).

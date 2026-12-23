@@ -1269,7 +1269,10 @@ export async function readOrder(
     try {
       // A paid subscription checkout always has its subscription: none at all is an answer not understood (rule 24).
       if (session.subscription === null || session.subscription === undefined) throw new UnknownReplyError("a checkout's membership");
-      membership = isLive(await membershipStatus(store, session.subscription)) ? "live" : "ended";
+      const status = await membershipStatus(store, session.subscription);
+      // No state read is not an ended membership: nothing says to renew one that may be running (#5181).
+      if (status === null) throw new UnknownReplyError("a membership's state");
+      membership = isLive(status) ? "live" : "ended";
     } catch (error) {
       console.error("reading a membership failed", error);
       return { state: "error" };

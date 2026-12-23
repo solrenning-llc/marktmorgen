@@ -20,10 +20,10 @@ import type { StoreLiveFence } from "@/lib/live-fence";
 import { takeDataCommands } from "@/lib/store-data";
 import { MAX_SUBMISSIONS_PER_PERSON, MAX_SUBMISSION_BYTES } from "@/lib/submission-rules";
 import { MAX_EMAIL_LENGTH } from "@/lib/auth";
-import { eraseVaultUpload } from "@/lib/vault";
+import { eraseVaultUpload, retireExpiredVaultSession } from "@/lib/vault";
 import { openReservedVault } from "@/lib/vault-storage";
 import { pieceCount } from "@/lib/vault-rules";
-import { GIVE_BACK_TRIES, giveStorageBack, storageHeldBy } from "@/lib/storage-reservations";
+import { GIVE_BACK_TRIES, giveStorageBack, retireStorage, storageHeldBy } from "@/lib/storage-reservations";
 import { ERASE_SUBMISSIONS } from "@/lib/erasure-rules";
 import { R2_CLASS_B_MICRO_USD_PER_MILLION, UPSTASH_MICRO_USD_PER_MILLION_COMMANDS } from "@/lib/spend-cost-table";
 import { REDIS_TIMEOUT_MS, timed } from "@/lib/fetch-timeout";
@@ -350,6 +350,25 @@ async function main(): Promise<void> {
   }
   missing = NO_SESSION;
   is("one that names it is", [await outcome(), await theirs()], ["done", []]);
+  // The list's cleanup, at the next upload in the store, with the settings so for a while: it must not take the row, all
+  // that names a session still open once the upload's record is gone, or the erasure takes that session for over
+  // (GPT-6.1 Terra, #6005, A1).
+  await open(0);
+  const strayed = theOpen();
+  await send([["DEL", strayed.record]]);
+  over.add(strayed.uploadId);
+  // One cleanup asks for two sessions at most, from the front of the list, so this one stands alone there meanwhile.
+  const others = (await pending()).filter((row) => row.pathname !== strayed.pathname);
+  await send([["SET", PENDING, JSON.stringify((await pending()).filter((row) => row.pathname === strayed.pathname))]]);
+  const cleanup = () => retireStorage(FOLDER, Date.now() + 1, async (row) => !!row.pathname && !!row.uploadId && retireExpiredVaultSession(row.pathname, row.uploadId));
+  for (const body of ["<Error><Code>NoSuchBucket</Code><Message>NoSuchUpload</Message></Error>", ""]) {
+    missing = body;
+    is(`the cleanup keeps the row of a session that a 404 does not name (${body ? "another bucket" : "no body"})`, [await cleanup(), await theirs()], [false, [strayed.pathname]]);
+  }
+  missing = NO_SESSION;
+  over.delete(strayed.uploadId);
+  is("so, with the settings right again, the erasure asks for that session, and it is canceled", [await outcome(), over.has(strayed.uploadId), await theirs()], ["done", true, []]);
+  await send([["SET", PENDING, JSON.stringify(others)]]);
   // A file sent whole has no session: canceling it deletes its object, which R2 answers 204 to even when there is none.
   await open(0);
   const [sentWhole] = redis.keys().filter((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"));

@@ -579,13 +579,16 @@ export async function eraseVaultUpload(pathname: string): Promise<{ reservation?
   const reservation = upload?.reservation ?? row?.id;
   const uploadId = upload?.uploadId ?? row?.uploadId;
   const answer = uploadId !== undefined && (await askToCancel(config, { pathname, uploadId }));
-  const noSession = !answer || (answer.status === 404 && tag(answer.text, "Code") === "NoSuchUpload");
+  const noSession = !answer || saysNoSession(answer);
   const { status } = noSession ? await askToCancel(config, { pathname, uploadId: "" }) : answer;
   const canceled = [200, 204].includes(status);
   // Written down for the upload's own cancel, which reads it before it asks R2.
   if (canceled) await answerControl(pathname, "abort", true).catch((error) => console.error("a vault upload's cancel was not written down", error));
   return canceled && { reservation };
 }
+
+/** Whether R2 says that it has no such session, by name: any other 404, as of a bucket that is not there, says nothing of it. */
+const saysNoSession = (answer: Answer): boolean => answer.status === 404 && tag(answer.text, "Code") === "NoSuchUpload";
 
 /** Asks R2 to cancel an upload: its session, or the object of a file sent whole (uploadId ""). */
 function askToCancel(config: Config, upload: Pick<Upload, "pathname" | "uploadId">) {
@@ -800,8 +803,9 @@ export async function retireVaultSession(pathname: string, uploadId: string): Pr
  * Retires the session of an upload whose own record has expired (lib/vault-storage.ts). With the record confirmed
  * gone, nothing can be signed or joined for it any more, so a session the provider no longer has (aborted by its own
  * lifecycle rule for incomplete uploads, or already completed) holds nothing beyond what the store measures: whether
- * the object is there (measured with the store's files) or confirmed absent (nothing kept). An unreachable provider
- * or a record that cannot be read keeps every reserved byte.
+ * the object is there (measured with the store's files) or confirmed absent (nothing kept). An unreachable provider,
+ * a record that cannot be read or a 404 that does not name the session keeps every reserved byte: the row is all that
+ * names a session still open, and a person's erasure takes one that is on no row for over (eraseVaultUpload).
  */
 export async function retireExpiredVaultSession(pathname: string, uploadId: string): Promise<boolean> {
   const config = vaultConfig();
@@ -813,6 +817,6 @@ export async function retireExpiredVaultSession(pathname: string, uploadId: stri
   }
   const answer = await ask(config, "DELETE", objectUrl(config, pathname) + "?uploadId=" + encodeURIComponent(uploadId));
   if ([200, 204].includes(answer.status)) return true;
-  if (answer.status !== 404) return false;
+  if (!saysNoSession(answer)) return false;
   return (await headVault(pathname)) !== "unreachable";
 }

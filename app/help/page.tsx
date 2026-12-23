@@ -6,6 +6,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { SiteNav } from "@/components/site-nav-server";
 import { HelpSearch } from "@/components/help-search";
 import { CopyLink } from "@/components/copy-link";
+import { FocusRevealList } from "@/components/focus-reveal-list";
 import { HELP_SECTIONS, answerId } from "@/lib/help-content";
 import { HELP_AREAS } from "@/lib/help-areas";
 import { datedAnswers, helpAnswerPath, helpDay, newestAnswers, recentlyUpdated } from "@/lib/help-pages";
@@ -109,7 +110,7 @@ export default function HelpPage() {
         <div className="container-page grid gap-10 py-14 sm:py-20 lg:grid-cols-[15rem_1fr] lg:gap-16">
           <nav aria-label="Help sections" className="min-w-0 lg:sticky lg:top-24 lg:self-start">
             <p className="text-[0.8125rem] font-semibold uppercase tracking-[0.14em] text-ink-mute">Sections</p>
-            <ul className="mt-3 flex gap-2 overflow-x-auto pb-2 lg:block lg:space-y-1 lg:overflow-visible lg:pb-0">
+            <FocusRevealList className="mt-3 flex gap-2 overflow-x-auto pb-2 lg:block lg:space-y-1 lg:overflow-visible lg:pb-0">
               {HELP_SECTIONS.map((section) => (
                 <li key={section.id} className="shrink-0">
                   <a
@@ -121,7 +122,7 @@ export default function HelpPage() {
                   </a>
                 </li>
               ))}
-            </ul>
+            </FocusRevealList>
           </nav>
 
           <div className="min-w-0 space-y-16">

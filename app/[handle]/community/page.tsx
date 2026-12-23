@@ -33,6 +33,7 @@ import { CommunityComposer, ConfirmDeletes } from "@/components/community-compos
 import { heldOf } from "@/lib/community-approval";
 import { HeldList } from "@/components/community-held";
 import { EmptyState } from "@/components/empty-state";
+import { FocusRevealList } from "@/components/focus-reveal-list";
 
 type Params = {
   params: Promise<{ handle: string }>;
@@ -172,7 +173,7 @@ export default async function CommunityPage({ params, searchParams }: Params) {
 
         <div className="min-w-0">
           <nav aria-label={w.spaces} className="cm-chips -mx-4 mb-5 px-4 lg:hidden">
-            <ul className="flex gap-2">
+            <FocusRevealList className="flex gap-2">
               <li className="shrink-0">
                 <Link href={home} aria-current={!space ? "page" : undefined} className="cm-chip">{w.allPosts}</Link>
               </li>
@@ -181,7 +182,7 @@ export default async function CommunityPage({ params, searchParams }: Params) {
                   <Link href={`${home}?space=${s.id}`} aria-current={space?.id === s.id ? "page" : undefined} className="cm-chip">{s.name}</Link>
                 </li>
               ))}
-            </ul>
+            </FocusRevealList>
           </nav>
 
           {notice ? (

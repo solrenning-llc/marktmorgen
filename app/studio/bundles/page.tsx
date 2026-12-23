@@ -10,6 +10,7 @@ import { StudioStorePin } from "@/components/studio-store-pin";
 import { formatMoney } from "@/lib/money";
 import { MAX_BUNDLE_ITEMS, MIN_BUNDLE_ITEMS, bundleOwnerProblem, deliverableItems, whyNotInBundle, worthWords } from "@/lib/bundle-rules";
 import { BundleEditor, type PickerProduct } from "@/components/bundle-editor";
+import { FocusRevealList } from "@/components/focus-reveal-list";
 import type { Listing } from "@/lib/store";
 
 export const metadata: Metadata = {
@@ -88,7 +89,7 @@ export default async function StudioBundlesPage({ searchParams }: Params) {
           <div className="mt-8 grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,17rem)_minmax(0,1fr)]">
             <nav aria-label="Bundles" className="card min-w-0 p-3 lg:sticky lg:top-24">
               <p className="px-3 pb-2 pt-1 text-xs font-bold uppercase tracking-[0.08em] text-ink-mute">Your bundles</p>
-              <ul className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:thin] lg:block lg:space-y-1 lg:overflow-visible">
+              <FocusRevealList className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:thin] lg:block lg:space-y-1 lg:overflow-visible">
                 <li className="shrink-0 lg:shrink">
                   <Link
                     href={studioPath(store, "new=1", "bundles")}
@@ -119,7 +120,7 @@ export default async function StudioBundlesPage({ searchParams }: Params) {
                     </li>
                   );
                 })}
-              </ul>
+              </FocusRevealList>
             </nav>
 
             <div className="min-w-0 space-y-6">

@@ -9,6 +9,7 @@ import { redirect } from "next/navigation";
 import { studioPath, studioView } from "@/lib/studio-route";
 import { StudioHeader } from "@/components/studio-header";
 import { StudioTrail } from "@/components/breadcrumb";
+import { FocusRevealList } from "@/components/focus-reveal-list";
 import { StudioStorePin } from "@/components/studio-store-pin";
 import { formatMoney } from "@/lib/money";
 import { canBeBumped } from "@/lib/product-extras";
@@ -308,7 +309,7 @@ export default async function StudioFunnelsPage({ searchParams }: Params) {
                   </p>
                 </form>
               ) : null}
-              <ul className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:thin] lg:block lg:space-y-1 lg:overflow-visible">
+              <FocusRevealList className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:thin] lg:block lg:space-y-1 lg:overflow-visible">
                 {listed.map((p) => {
                   const on = p.id === selected?.id;
                   // The one open is read in full; the rest are known to have offers or not.
@@ -334,7 +335,7 @@ export default async function StudioFunnelsPage({ searchParams }: Params) {
                     </li>
                   );
                 })}
-              </ul>
+              </FocusRevealList>
             </nav>
 
             {selected ? (

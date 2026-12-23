@@ -2,6 +2,7 @@
 
 import { useId, useMemo, useState, useSyncExternalStore } from "react";
 import { NewTab } from "@/components/new-tab";
+import { revealFocused } from "@/components/reveal-focus";
 
 const noop = () => () => {};
 
@@ -191,7 +192,7 @@ export function SlotPicker({
             which would push the row of days out of the card. */}
         <fieldset className="min-w-0">
           <legend className="st-label">{words.pickDay}</legend>
-          <div className="mt-3 flex gap-2 overflow-x-auto pb-2" style={{ scrollbarWidth: "thin" }}>
+          <div className="mt-3 flex gap-2 overflow-x-auto pb-2" style={{ scrollbarWidth: "thin" }} onFocus={revealFocused}>
             {days.map((d) => {
               const label = dayLabel(d.starts[0], tz, locale);
               const active = d.key === day.key;

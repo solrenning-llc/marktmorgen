@@ -4,7 +4,8 @@ import type { MembersFence } from "@/lib/suppression";
 
 /**
  * What a member's message is written against, in the room or in private (CHAT_SAY_UNLESS_ERASED, lib/community-chat.ts;
- * DM_SEND_UNLESS_ERASED, lib/community-dm.ts): the store's list of deleted people, the addresses of the members in it and
+ * DM_SEND_UNLESS_ERASED, lib/community-dm.ts), and a device they turn notifications on for (DEVICE_KEEP_UNLESS_ERASED,
+ * lib/community-push.ts): the store's list of deleted people, the addresses of the members in it and
  * how long the request has run. The store was read when the request
  * began, so its copy can say "no list" while an erasure that runs alongside gives the store one first
  * (lib/person-erasure.ts asks ensureListId) and then writes the person's print in it: a copy with no list asks the

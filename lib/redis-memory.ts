@@ -502,6 +502,20 @@ export class MemoryRedis {
           }
           return this.run(["SET", keys[2], argv[1]]);
         }
+        // lib/community-push.ts DEVICE_KEEP_UNLESS_ERASED: a member's device, written only while their print is not that recent
+        // on Redis's clock (this stand-in's); -1 too recent, -2 a print not in whole seconds, nothing written.
+        if (key.startsWith("-- marktmorgen:community-device-unless-erased:v1\n") && args[0] === "2" && args.length === 7) {
+          const [, devices, prints, print, seconds, endpoint, device] = args;
+          this.scriptCalls += 1;
+          const at = this.run(["HGET", prints, print]);
+          if (at !== null && at !== undefined) {
+            if (!/^\d+$/.test(String(at))) return -2;
+            this.scriptCalls += 1;
+            if (Number(at) >= Math.floor(this.now() / 1000) - Number(seconds)) return -1;
+          }
+          this.scriptCalls += 1;
+          return this.run(["HSET", devices, endpoint, device]);
+        }
         // lib/community-chat.ts CHAT_SAY_UNLESS_ERASED: a member's room message, written only while their print is not that
         // recent on Redis's clock (this stand-in's); {-1} too recent, {-2} a print not in whole seconds, nothing written.
         if (key.startsWith("-- marktmorgen:chat-say-unless-erased:v1\n") && args[0] === "2" && args.length === 8) {

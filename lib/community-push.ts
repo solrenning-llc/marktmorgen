@@ -42,6 +42,7 @@ import { type DataStore, giveData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { HASH_TAKE_ALL, takenPairs } from "@/lib/redis-take";
 import { exactReplies } from "@/lib/redis-exact";
+import { DELETION_RUN_SECONDS, type MembersFence, suppressedKey, suppressionPrint } from "@/lib/suppression";
 
 /** Where members' devices are counted in the store's data room (lib/store-data.ts). */
 const DEVICES_SLOT = "cm:ps";
@@ -151,13 +152,34 @@ async function devicesOf(id: string, who: string): Promise<SentDevice[]> {
   return out;
 }
 
-export type AddDeviceResult = "added" | "known" | "full" | "noroom" | "invalid" | "unavailable";
+export type AddDeviceResult = "added" | "known" | "full" | "noroom" | "invalid" | "erased" | "unavailable";
+
+/**
+ * A member's device, written only while that member was not deleted from the store within the last ARGV[2] seconds, in
+ * one step with the write (#4666, Codex L), as their message in the room is (lib/community-chat.ts
+ * CHAT_SAY_UNLESS_ERASED): a deletion writes the person's print first and deletes their devices after it, so a device
+ * asked for before the deletion and written after it never brings the hash back with their browser's address and keys.
+ * KEYS[1] the member's devices, KEYS[2] the store's prints; ARGV[1] the member's print, ARGV[2] the seconds, ARGV[3]
+ * the endpoint, ARGV[4] the device. Answers -1 for a deletion that recent, -2 for a print that is not whole seconds
+ * (unknown), nothing written in either; else the HSET's reply. Billed 1 + 1 (HGET) + 1, and 1 more (TIME) for a member
+ * who has a print; lib/redis-memory.ts runs it the same way.
+ */
+export const DEVICE_KEEP_UNLESS_ERASED = `-- marktmorgen:community-device-unless-erased:v1
+local at = redis.call('HGET', KEYS[2], ARGV[1])
+if at then
+  if not string.match(at, '^%d+$') then return -2 end
+  local now = tonumber(redis.call('TIME')[1])
+  if tonumber(at) >= now - tonumber(ARGV[2]) then return -1 end
+end
+return redis.call('HSET', KEYS[1], ARGV[3], ARGV[4])`;
 
 /**
  * Remembers one device. `raw` is what the browser's own subscription object
  * turns into, checked by lib/web-push.ts against the push services we know.
+ * A member's is written only while they were not just deleted (`fence`,
+ * lib/erasure-fence.ts); the creator has none.
  */
-export async function rememberDevice(id: string, who: string, raw: unknown, room: DataStore): Promise<AddDeviceResult> {
+export async function rememberDevice(id: string, who: string, raw: unknown, room: DataStore, fence: MembersFence | null = null): Promise<AddDeviceResult> {
   const keys = vapidKeys();
   if (!keys) return "unavailable";
   const subscription = readSubscription(raw);
@@ -180,7 +202,18 @@ export async function rememberDevice(id: string, who: string, raw: unknown, room
   // A new device takes room in the store's data room first; one known already is rewritten in its place.
   const grown = dataBytes([subscription.endpoint, value], 1) - (already ? dataBytes([subscription.endpoint, held as string], 1) : 0);
   if (grown > 0 && !(await takeData(room, [{ slot: DEVICES_SLOT, bytes: grown }])).ok) return "noroom";
-  await redisPipeline([["HSET", key, subscription.endpoint, value]]);
+  if (fence) {
+    const print = suppressionPrint(fence.listId, fence.emails[0]);
+    const seconds = DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds));
+    const wrote = repliesFor(await redisPipeline([["EVAL", DEVICE_KEEP_UNLESS_ERASED, 2, key, suppressedKey(fence.listId), print, seconds, subscription.endpoint, value]]), 1)?.[0];
+    // Nothing written, on the script's own word: the room taken above goes back. Any other answer is unknown (rule 24)
+    // and keeps it, for the device may be there.
+    if ((wrote === -1 || wrote === -2) && grown > 0) await giveData(room, [{ slot: DEVICES_SLOT, bytes: grown }]);
+    if (wrote === -1) return "erased";
+    if (wrote !== 0 && wrote !== 1) throw new UnknownReplyError("keeping a member's push device");
+  } else {
+    await redisPipeline([["HSET", key, subscription.endpoint, value]]);
+  }
   if (grown < 0) await giveData(room, [{ slot: DEVICES_SLOT, bytes: -grown }]);
   return already ? "known" : "added";
 }
@@ -190,9 +223,10 @@ export async function rememberDevice(id: string, who: string, raw: unknown, room
  * Silent when the old one is not ours: a browser may report a change for a
  * subscription this community never held.
  */
-export async function renewDevice(id: string, who: string, oldEndpoint: string, raw: unknown, room: DataStore): Promise<void> {
-  const result = await rememberDevice(id, who, raw, room);
+export async function renewDevice(id: string, who: string, oldEndpoint: string, raw: unknown, room: DataStore, fence: MembersFence | null = null): Promise<AddDeviceResult> {
+  const result = await rememberDevice(id, who, raw, room, fence);
   if (result === "added" || result === "known") await forgetDevice(id, who, oldEndpoint, room);
+  return result;
 }
 
 /**

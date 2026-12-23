@@ -3245,7 +3245,7 @@ export const COST_LINES: CostLine[] = [
       // 426 [BX2]: the twelve months of earnings are one of the day's heavy readings, within SALES_READ_SHAPE, kept as the fourth kind (tests/bx2-u2-year-read.test.ts).
       { file: "lib/earnings-read.ts", names: ["readEarningsYear", 'keptReading(store, "earnings"', "EARNINGS_STRIPE_PAGES", "EARNINGS_PAYPAL_SALES", "EARNINGS_PAYPAL_REFUNDS"] },
       { file: "app/api/store/calendar/[token]/route.ts", names: ["listForNaming(store)"] },
-      // A member's message is written only against the store's list (CHAT_SAY_UNLESS_ERASED, DM_SEND_UNLESS_ERASED): a copy with none asks the same
+      // A member's message or device is written only against the store's list (CHAT_SAY_UNLESS_ERASED, DM_SEND_UNLESS_ERASED, DEVICE_KEEP_UNLESS_ERASED): a copy with none asks the same
       // day's try (its SET NX is inside the message's buyer action, line buyer-actions), never a try of its own.
       { file: "lib/erasure-fence.ts", names: ["listForNaming(store, now)"] },
       { file: "lib/read-ceilings.ts", names: ["LIST_MADE_SHAPE", "STORE_LOCK_TRIES"] },

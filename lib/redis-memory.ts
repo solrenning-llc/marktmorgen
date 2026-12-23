@@ -2162,6 +2162,12 @@ export class MemoryRedis {
           this.run(["DEL", lock]);
           return 1;
         }
+        // Storage given back (lib/storage-reservations.ts WRITE_KEPT): only over a list that is still there.
+        if (key.startsWith("-- marktmorgen:fenced-set-kept:v1\n") && args[0] === "2" && args.length === 5) {
+          const [, lock, target, token, value] = args;
+          if (this.run(["GET", lock]) !== token) return 0;
+          return this.run(["SET", target, value, "XX"]) === null ? -1 : 1;
+        }
         if (key.startsWith("-- marktmorgen:fenced-set-new:v1\n") && args[0] === "2" && args.length === 5) {
           const [, lock, target, token, value] = args;
           if (this.run(["GET", lock]) !== token || Number(this.run(["EXISTS", target])) !== 0) return 0;

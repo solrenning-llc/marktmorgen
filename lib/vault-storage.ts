@@ -86,7 +86,19 @@ export async function abortReservedVault(pathname: string, owed?: string[]) {
   return result;
 }
 
-/** Gives back, in one change, what uploads the vault confirmed as given up had reserved. Not confirmed, it throws. */
-export async function giveBackUploads(folder: string, pathnames: readonly string[], fence?: Parameters<typeof releaseUploads>[2]): Promise<void> {
-  await releaseUploads(folder, pathnames, fence).catch(gone);
+/**
+ * Gives back, in one change, what uploads had reserved: the ones the vault just confirmed as given up (`given`), and
+ * those of `others` that are still on the store's list, each once the provider confirms its session is over, however
+ * long ago it was given up (retireExpiredVaultSession). Not all given back, it throws: asked again, it goes on.
+ */
+export async function giveBackUploads(folder: string, given: readonly string[], others: readonly string[] = []): Promise<void> {
+  let held = 0;
+  await releaseUploads(folder, async ({ pathname, uploadId }) => {
+    if (given.includes(pathname)) return true;
+    if (!others.includes(pathname)) return false;
+    const over = await retireExpiredVaultSession(pathname, uploadId);
+    if (!over) held += 1;
+    return over;
+  });
+  if (held > 0) throw new Error("the storage of an upload could not be given back");
 }

@@ -13,6 +13,14 @@ const key = (folder: string) => {
 const RELEASE = '-- marktmorgen:release:v1\nif redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) else return 0 end';
 const WRITE = '-- marktmorgen:fenced-set:v1\nif redis.call("GET", KEYS[1]) == ARGV[1] then redis.call("SET", KEYS[2], ARGV[2]) return 1 else return 0 end';
 /**
+ * The same write, only over a list that is still there: what gives storage back never makes one. Every other write of
+ * the list holds the same lock, so a list gone since it was read under it was deleted, with its store (-1).
+ */
+const WRITE_KEPT = `-- marktmorgen:fenced-set-kept:v1
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+if redis.call("SET", KEYS[2], ARGV[2], "XX") then return 1 end
+return -1`;
+/**
  * The same write, also fenced on the store (lib/live-fence.ts): while its live key is there and its erasing mark is
  * absent, read in the same step. An open whose provider answers after the store's erasure began writes no row back
  * (Codex L-20261120-0141): -1, and nothing is written. A store with an id (ARGV[4] "") is live only while its id key
@@ -57,7 +65,7 @@ function decode(raw: unknown): StorageReservation[] {
   return rows;
 }
 
-async function change<T>(folder: string, work: (rows: StorageReservation[]) => Promise<T>, fence?: StoreLiveFence): Promise<T> {
+async function change<T>(folder: string, work: (rows: StorageReservation[]) => Promise<T>, fence?: StoreLiveFence, kept = false): Promise<T> {
   const record = key(folder);
   // A store from before ids with no statsId cannot be told from its owner's next store: nothing is known, nothing written.
   if (fence && fence.statsId === null) throw new Error("storage_unknown");
@@ -70,7 +78,8 @@ async function change<T>(folder: string, work: (rows: StorageReservation[]) => P
     // No GET/SET fallback: a lost lease must never overwrite another admission.
     const [written] = await redisPipeline([fence
       ? ["EVAL", WRITE_LIVE, 4, held.key, record, fence.live, fence.erasing, held.token, JSON.stringify(rows), fence.field, fence.statsId ?? "", fence.ref]
-      : ["EVAL", WRITE, 2, held.key, record, held.token, JSON.stringify(rows)]]);
+      : ["EVAL", kept ? WRITE_KEPT : WRITE, 2, held.key, record, held.token, JSON.stringify(rows)]]);
+    if (written === -1 && kept) return result;
     if (written === -1 && fence) throw new Error("storage_store_gone");
     if (written === -2 && fence) throw new Error("storage_unknown");
     if (written !== 1) throw new Error("storage_lease_lost");
@@ -119,12 +128,16 @@ export async function releaseStorage(folder: string, id: string, fence?: StoreLi
   }, fence);
 }
 
-/** What the uploads at these paths hold, given back in one change of the list. As above, only for ones that are over. */
-export async function releaseUploads(folder: string, pathnames: readonly string[], fence?: StoreLiveFence): Promise<void> {
-  const over = new Set(pathnames);
+/**
+ * What the uploads that are over hold, given back in one change of the list. `over` says it of each upload on the list,
+ * all asked at once, so that what it asks the provider stays well inside the 120-second lease. No fence of the store is
+ * needed: the list is written only while it is still there, whichever address the store's account has by then.
+ */
+export async function releaseUploads(folder: string, over: (upload: Readonly<{ pathname: string; uploadId: string }>) => Promise<boolean>): Promise<void> {
   await change(folder, async rows => {
-    rows.splice(0, rows.length, ...rows.filter(row => row.pathname === undefined || !over.has(row.pathname)));
-  }, fence);
+    const ended = await Promise.all(rows.map(({ pathname, uploadId }) => pathname !== undefined && uploadId !== undefined && over({ pathname, uploadId })));
+    rows.splice(0, rows.length, ...rows.filter((_, index) => !ended[index]));
+  }, undefined, true);
 }
 
 /** Provider sessions one cleanup may ask to retire. Each ask is a DELETE and at most a HEAD,

@@ -548,15 +548,6 @@ export async function abortVaultUpload(pathname: string, reserved?: (id: string 
   return firstControl(pathname, "abort", false, () => cancelAtStore(config, upload), (answer) => answer === true);
 }
 
-/**
- * Whether the store confirmed the cancel of this upload before (abortVaultUpload), read from what it wrote down, which
- * is kept as long as an upload may last. Nothing is asked of R2 and nothing is counted. A reply that does not read throws.
- */
-export async function vaultCancelKept(pathname: string): Promise<boolean> {
-  const before = isVaultPath(pathname) ? await readControl(pathname, "abort") : null;
-  return before?.state === "answered" && before.answer === true;
-}
-
 /** The one cancel of an upload, at the store. */
 async function cancelAtStore(config: Config, upload: Upload): Promise<boolean> {
   const pathname = upload.pathname;

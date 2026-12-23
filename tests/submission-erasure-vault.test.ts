@@ -10,6 +10,7 @@ import { ERASERS } from "@/lib/person-erasure";
 import { storeFolder, storeRef } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
 import type { StoreLiveFence } from "@/lib/live-fence";
+import { UPLOAD_SECONDS } from "@/lib/vault-rules";
 import { takeDataCommands } from "@/lib/store-data";
 import { MAX_SUBMISSIONS_PER_PERSON, MAX_SUBMISSION_BYTES } from "@/lib/submission-rules";
 import { MAX_EMAIL_LENGTH } from "@/lib/auth";
@@ -27,8 +28,7 @@ const LOCK_TRIES = 4 + Math.ceil((LOCK_WAIT_MS - (20 + 40 + 80 + 160)) / 250) + 
 /** What each script sent runs inside itself, which Upstash bills too: read here from its name, the most it can be. */
 const INSIDE: [string, number][] = [
   ["-- marktmorgen:release:v1", 2], // GET, DEL
-  ["-- marktmorgen:fenced-set:v1", 2], // GET, SET (what it was before the store's fence)
-  ["-- marktmorgen:fenced-set-live:v3", 4], // GET, HGET, GET, SET
+  ["-- marktmorgen:fenced-set-kept:v1", 2], // GET, SET
   ["-- marktmorgen:store-data", takeDataCommands(MAX_SUBMISSIONS_PER_PERSON) - 1],
 ];
 const COURSE = "c".repeat(32);
@@ -51,13 +51,25 @@ let sessions = 0;
 let asked = 0, refuses = 0;
 /** What happens while a cancel is at R2. */
 let atDelete = async () => {};
+/** The sessions R2 no longer has, the files it keeps, and what it answers when asked for a file (0: whether it is there). */
+const over = new Set<string>(), kept = new Set<string>();
+let answers = 0;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   if (init?.method === "POST" && url.searchParams.has("uploads")) {
     sessions += 1;
     return new Response(`<InitiateMultipartUploadResult><UploadId>${String(sessions).padStart(LONGEST_SESSION, "s")}</UploadId></InitiateMultipartUploadResult>`, { status: 200 });
   }
-  if (init?.method === "DELETE") { asked += 1; await atDelete(); return new Response(null, { status: asked === refuses ? 503 : 204 }); }
+  if (init?.method === "DELETE") {
+    asked += 1;
+    await atDelete();
+    if (asked === refuses) return new Response(null, { status: 503 });
+    const session = url.searchParams.get("uploadId")!;
+    const status = over.has(session) ? 404 : 204;
+    over.add(session);
+    return new Response(null, { status });
+  }
+  if (init?.method === "HEAD") return new Response(null, { status: answers || (kept.has(decodeURIComponent(url.pathname)) ? 200 : 404), headers: { "content-length": "5" } });
   throw new Error(`unexpected request ${init?.method} ${url.pathname}`);
 }) as typeof fetch;
 
@@ -73,7 +85,10 @@ const steps: DoorSteps = {
 const eraser = ERASERS.find((one) => one.module === "lib/submission-store.ts")!;
 const forget = (files: string[] = []) => eraser.run({ store: SHOP, learner: WHO } as unknown as Parameters<typeof eraser.run>[0], files, new Set());
 const outcome = () => forget().then(() => "done", (error: Error) => error.message);
-const pending = async () => JSON.parse(String((await redis.pipeline([["GET", PENDING]]))[0] ?? "[]")) as { pathname?: string }[];
+const pending = async () => JSON.parse(String((await redis.pipeline([["GET", PENDING]]))[0] ?? "[]")) as { pathname?: string; uploadId?: string }[];
+/** The uploads of this person that still hold their bytes, by the paths that name their files. */
+const theirs = async () => (await pending()).filter((row) => row.pathname?.includes("/sub_")).map((row) => row.pathname!);
+const idOf = (pathname: string) => /\/sub_([0-9a-f]{32})\//.exec(pathname)![1];
 
 async function main(): Promise<void> {
   part("A person with every upload open, each in its own lesson, in a store whose list of uploads is full");
@@ -99,7 +114,7 @@ async function main(): Promise<void> {
 
   const send = redis.pipeline.bind(redis);
   const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-  let sent = 0, inside = 0, locks = 0, moved = 0, waits = 0;
+  let sent = 0, inside = 0, locks = 0, moved = 0, waits = 0, script = "";
   redis.pipeline = (async (list: (string | number)[][]) => {
     const reply = await send(list);
     sent += list.length;
@@ -107,9 +122,10 @@ async function main(): Promise<void> {
     for (const command of list) {
       if (command[0] === "SET" && command[1] === `${PENDING}:lock`) { locks += 1; waits += (LOCK_TRIES - 1) * (size(list) + size([null])); }
       if (command[0] !== "EVAL") continue;
-      const script = INSIDE.find(([name]) => String(command[1]).startsWith(name));
-      if (!script) throw new Error(`a script this test does not price: ${String(command[1]).slice(0, 60)}`);
-      inside += script[1];
+      const priced = INSIDE.find(([name]) => String(command[1]).startsWith(name));
+      if (!priced) throw new Error(`a script this test does not price: ${String(command[1]).slice(0, 60)}`);
+      inside += priced[1];
+      if (priced[0].includes("fenced-set-kept")) script = String(command[1]);
     }
     return reply;
   }) as typeof redis.pipeline;
@@ -124,6 +140,13 @@ async function main(): Promise<void> {
   is("and every byte they held is given back, nobody else's", (await pending()).length, MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON);
   is(`it bills no more commands than it counts (${billed} of ${ERASE_SUBMISSIONS[0]})`, billed <= ERASE_SUBMISSIONS[0], true);
   is(`nor moves more bytes (${all} of ${ERASE_SUBMISSIONS[1]})`, all <= ERASE_SUBMISSIONS[1], true);
+
+  // This Redis runs a stand-in of the script, by its name (lib/redis-memory.ts): what the script itself says is held here.
+  is("the script that gives them back writes over a list that is there, never a new one", script.split("\n").slice(1), [
+    'if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end',
+    'if redis.call("SET", KEYS[2], ARGV[2], "XX") then return 1 end',
+    "return -1",
+  ]);
 
   part("One upload the provider does not give up");
   for (let i = 0; i < 3; i += 1) await open(i);
@@ -140,26 +163,47 @@ async function main(): Promise<void> {
   for (let i = 0; i < 3; i += 1) await open(i);
   let failing = true;
   redis.pipeline = (async (list: (string | number)[][]) => {
-    if (failing && list.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:fenced-set-live:"))) throw new Error("connection reset");
+    if (failing && list.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:fenced-set-kept:"))) throw new Error("connection reset");
     return send(list);
   }) as typeof redis.pipeline;
-  const theirs = async () => (await pending()).filter((row) => row.pathname?.includes("/sub_")).length;
-  asked = 0;
   try {
     is("the erasure says it is not finished, each time it is pressed", [await outcome(), await outcome()], ["connection reset", "connection reset"]);
-    is("with their bytes, and the names of their files, still on the list", await theirs(), 3);
-    failing = false;
-    is("pressed again once the list can be written, it finishes", await outcome(), "done");
-  } finally { redis.pipeline = send; }
-  is("and nothing of theirs is left there, with each cancel asked of the provider once", [await theirs(), asked], [0, 3]);
+    is("with their bytes, and the names of their files, still on the list", (await theirs()).length, 3);
+  } finally { failing = false; redis.pipeline = send; }
+  // Later than anything an upload's own records keep, the cancel written down among them.
+  const now = Date.now;
+  Date.now = () => now() + (UPLOAD_SECONDS + 60) * 1000;
+  try {
+    answers = 503;
+    is("pressed again a day later while the provider cannot say that they are over, it is still not finished", await outcome(), "the storage of an upload could not be given back");
+    is("and gives nothing back", (await theirs()).length, 3);
+    answers = 0;
+    is("pressed again once the provider says it, it finishes", await outcome(), "done");
+  } finally { Date.now = now; }
+  is("and nothing of theirs is left on the list", await theirs(), []);
 
-  part("An upload still open whose door is gone");
+  part("Uploads whose door is gone, with their bytes still held");
   await open(0);
-  const [mine] = (await pending()).filter((row) => row.pathname?.includes("/sub_")).map((row) => row.pathname!);
-  await send([["DEL", `nl:sub:door:${FOLDER}:${/\/sub_([0-9a-f]{32})\//.exec(mine)![1]}`]]);
+  await open(1);
+  const [mine, sent2] = await theirs();
+  await send([["DEL", `nl:sub:door:${FOLDER}:${idOf(mine)}`, `nl:sub:door:${FOLDER}:${idOf(sent2)}`]]);
+  // The second one was sent whole and its record written, but giving its bytes back failed (lib/vault-storage.ts release).
+  await send([["SET", `nl:sub:rec:${FOLDER}:${idOf(sent2)}`, "{}"]]);
+  over.add((await pending()).find((row) => row.pathname === sent2)!.uploadId!);
+  kept.add(`/sold-files/${sent2}`);
   const handed: string[] = [];
+  asked = 0;
   await forget(handed);
-  is("its file is handed to the erasure, and its bytes stay held, since no cancel of it was confirmed", [handed, await theirs()], [[mine], 1]);
+  is("both files are handed to the erasure, and both give their bytes back", [handed.sort(), await theirs()], [[mine, sent2].sort(), []]);
+  is("each once the provider was asked about its session", asked, 2);
+
+  part("The store's account moves to another address while the uploads are given up");
+  for (let i = 0; i < 3; i += 1) await open(i);
+  atDelete = async () => void (await send([["SET", FENCE.live, "moved@example.com"]]));
+  is("the person's erasure finishes", await outcome(), "done");
+  is("and nothing of theirs is left on the list", await theirs(), []);
+  await send([["SET", FENCE.live, FENCE.ref]]);
+  atDelete = async () => {};
 
   part("The store itself is erased while the uploads are given up");
   for (let i = 0; i < 3; i += 1) await open(i);

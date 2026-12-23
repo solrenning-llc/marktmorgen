@@ -10,6 +10,9 @@ from test_form_opportunity_redis import Redis
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Dedicated loopback CI Redis required")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_picture_place_redis import main as picture_place_main
+    picture_place_main()
     source = (Path(__file__).resolve().parents[1] / "lib/upload-budget.ts").read_text(encoding="utf-8")
     match = re.search(r"export const RESERVE_UPLOAD_BUDGET = `([^`]+)`;", source)
     if not match or "${" in match.group(1):

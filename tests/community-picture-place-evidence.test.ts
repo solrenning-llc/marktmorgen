@@ -1,4 +1,4 @@
-import { takePicturePlace } from "@/lib/community-files";
+import { TAKE_PLACE, TOOK_SECONDS, UNDO_PLACE, takePicturePlace } from "@/lib/community-files";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -21,26 +21,28 @@ async function take(replies: unknown[][], limit = 3): Promise<{ opened: boolean;
 }
 
 async function main(): Promise<void> {
-  part("Only an exact increment reply opens the upload door");
-  is("a confirmed first place opens", await take([[1]]), {
-    opened: true,
-    commands: [["INCR", `nl:cimg:n:${"a".repeat(24)}`]],
-  });
-  is("a confirmed last place opens", (await take([[3]])).opened, true);
+  // Since #4020 the take is one step (TAKE_PLACE) answering 1 taken or 0 not, and a reply not known is undone only by
+  // UNDO_PLACE, which gives a place back only if the take's own mark shows it landed (never a plain DECR).
+  const COUNT = `nl:cimg:n:${"a".repeat(24)}`;
+  const shape = (commands: (string | number)[][]) => commands.map((c) => [c[0], c[1] === TAKE_PLACE ? "TAKE_PLACE" : c[1] === UNDO_PLACE ? "UNDO_PLACE" : c[1], c[3]]);
+  part("Only an exact reply of the take opens the upload door");
+  const first = await take([[1]]);
+  is("a confirmed place opens, in one step", [first.opened, shape(first.commands)], [true, [["EVAL", "TAKE_PLACE", COUNT]]]);
+  is("with its limit and its mark's hour", first.commands[0].slice(5), [3, TOOK_SECONDS]);
   for (const [name, reply] of [
     ["missing", []],
     ["extra", [1, 0]],
     ["null", [null]],
     ["boolean", [false]],
     ["Redis text instead of integer", ["1"]],
-    ["zero", [0]],
+    ["two", [2]],
     ["negative", [-1]],
     ["fractional", [1.5]],
     ["unsafe", [Number.MAX_SAFE_INTEGER + 1]],
   ] as const) {
     const result = await take([reply as unknown as unknown[], [0]]);
-    is(`${name} increment evidence keeps the door closed`, result.opened, false);
-    is(`${name} increment evidence is not compensated without a confirmed count`, result.commands.length, 1);
+    is(`${name} take evidence keeps the door closed`, result.opened, false);
+    is(`${name} take evidence is undone only through its mark, never a plain DECR`, shape(result.commands), [["EVAL", "TAKE_PLACE", COUNT], ["EVAL", "UNDO_PLACE", COUNT]]);
   }
 
   const inherited = Array(1) as unknown[];
@@ -94,14 +96,9 @@ async function main(): Promise<void> {
   decorated.extra = 0;
   is("a decorated reply cannot open the door", (await take([decorated])).opened, false);
 
-  part("Only a confirmed count past the limit is compensated");
-  is("the first confirmed place past the limit is returned", await take([[4], [3]]), {
-    opened: false,
-    commands: [
-      ["INCR", `nl:cimg:n:${"a".repeat(24)}`],
-      ["DECR", `nl:cimg:n:${"a".repeat(24)}`],
-    ],
-  });
+  part("A place refused (all taken) is answered 0, undone inside the take");
+  const full = await take([[0]]);
+  is("refused, and nothing more is sent", [full.opened, shape(full.commands)], [false, [["EVAL", "TAKE_PLACE", COUNT]]]);
 
   done();
 }

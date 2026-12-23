@@ -4324,6 +4324,30 @@ export class MemoryRedis {
           this.run(["ZADD", doors, at, path]);
           return 1;
         }
+        // lib/community-files.ts TAKE_PLACE: the path's mark set (only if none is), the count raised, and past the limit
+        // both undone, in one step (issue #4020).
+        if (key.startsWith("-- marktmorgen:community-picture-place:v1\n") && args[0] === "2" && args.length === 5) {
+          const [, count, mark, limit, seconds] = args;
+          if (this.run(["SET", mark, "1", "NX", "EX", seconds]) !== "OK") return 0;
+          if (Number(this.run(["INCR", count])) <= Number(limit)) return 1;
+          this.run(["DECR", count]);
+          this.run(["DEL", mark]);
+          return 0;
+        }
+        // lib/community-files.ts GIVE_PLACE: a place given back once, by the giving's own mark (issue #4020).
+        if (key.startsWith("-- marktmorgen:community-picture-place-give:v1\n") && args[0] === "2" && args.length === 4) {
+          const [, count, mark, seconds] = args;
+          if (this.run(["SET", mark, "1", "NX", "EX", seconds]) !== "OK") return 0;
+          if (Number(this.run(["DECR", count])) < 0) this.run(["SET", count, "0"]);
+          return 1;
+        }
+        // lib/community-files.ts UNDO_PLACE: a take not confirmed undone only if its mark shows it landed (issue #4020).
+        if (key.startsWith("-- marktmorgen:community-picture-place-undo:v1\n") && args[0] === "2" && args.length === 3) {
+          const [, count, mark] = args;
+          if (this.run(["DEL", mark]) !== 1) return 0;
+          if (Number(this.run(["DECR", count])) < 0) this.run(["SET", count, "0"]);
+          return 1;
+        }
         // lib/community-files.ts TAKE_PICTURE: the member's note becomes the picture's mark, kept with no end, and the
         // path leaves the doors' list, together.
         if (key.startsWith("-- marktmorgen:community-picture-take:v2\n") && args[0] === "2" && args.length === 6) {

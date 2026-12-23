@@ -90,6 +90,42 @@ export const PICTURE_MARK_BYTES = dataBytes([`nl:cimg:${"0".repeat(32)}`, markOf
 const SWEEP_MARGIN_SECONDS = 60 * 60;
 
 const countKey = (folder: string) => `nl:cimg:n:${folder}`;
+/**
+ * The mark of one take of a picture's place (TAKE_PLACE), kept an hour: what tells a take whose reply was not known
+ * apart from one that never landed, so only a take that did is undone (UNDO_PLACE; issues #4020 and #4261). A place
+ * given back marks itself the same way (GIVE_PLACE), so asking twice gives it back once. One for each request, by a random token, so two requests for the same path each count and are undone as before.
+ */
+const tookKey = (folder: string, token: string) => `nl:cimg:took:${folder}:${token}`;
+/** How long a take's mark is kept: long past any request that could still be waiting on its reply. */
+export const TOOK_SECONDS = 60 * 60;
+/**
+ * Takes a place in one step: the take's own mark set for TOOK_SECONDS, the count raised, and past the limit both
+ * undone; 1 taken, 0 not (all taken). KEYS[1] the count, KEYS[2] the mark (a new token, so the NX never refuses a first
+ * take); ARGV[1] the limit, ARGV[2] the mark's seconds. Modelled in lib/redis-memory.ts.
+ */
+export const TAKE_PLACE = `-- marktmorgen:community-picture-place:v1
+if not redis.call('SET', KEYS[2], '1', 'NX', 'EX', tonumber(ARGV[2])) then return 0 end
+if redis.call('INCR', KEYS[1]) <= tonumber(ARGV[1]) then return 1 end
+redis.call('DECR', KEYS[1])
+redis.call('DEL', KEYS[2])
+return 0`;
+/**
+ * Undoes a take whose reply was not known, only if it landed: its mark taken away gives its place back; no mark, no
+ * change. 1 undone, 0 not. KEYS[1] the count, KEYS[2] the mark. Modelled in lib/redis-memory.ts.
+ */
+export const UNDO_PLACE = `-- marktmorgen:community-picture-place-undo:v1
+if redis.call('DEL', KEYS[2]) ~= 1 then return 0 end
+if redis.call('DECR', KEYS[1]) < 0 then redis.call('SET', KEYS[1], 0) end
+return 1`;
+/**
+ * Gives a place back once: the giving's own mark set for TOOK_SECONDS and the count lowered, never under zero; 1. A
+ * mark already there means this same giving landed before: no change; 0. KEYS[1] the count, KEYS[2] the mark; ARGV[1]
+ * the mark's seconds. Modelled in lib/redis-memory.ts.
+ */
+export const GIVE_PLACE = `-- marktmorgen:community-picture-place-give:v1
+if not redis.call('SET', KEYS[2], '1', 'NX', 'EX', tonumber(ARGV[1])) then return 0 end
+if redis.call('DECR', KEYS[1]) < 0 then redis.call('SET', KEYS[1], 0) end
+return 1`;
 const DOORS_KEY = "nl:cimg:doors";
 /**
  * A door whose note could not be confirmed (openCommunityDoor), listed on the doors' list beside the paths: no door
@@ -109,8 +145,9 @@ const folderOf = (path: string) => (/^community\/([0-9a-f]{24})\//.exec(path) ??
 export async function takePicturePlace(path: string, limit: number): Promise<boolean> {
   const folder = folderOf(path);
   if (!folder || !Number.isSafeInteger(limit) || limit <= 0 || !isRedisConfigured()) return false;
+  const took = tookKey(folder, randomBytes(16).toString("hex"));
   try {
-    const reply = await redisPipeline([["INCR", countKey(folder)]]);
+    const reply = await redisPipeline([["EVAL", TAKE_PLACE, 2, countKey(folder), took, limit, TOOK_SECONDS]]);
     if (
       typeof reply !== "object" ||
       reply === null ||
@@ -119,30 +156,46 @@ export async function takePicturePlace(path: string, limit: number): Promise<boo
       Object.getPrototypeOf(reply) !== Array.prototype ||
       reply.length !== 1
     )
-      return false;
+      throw new UnknownReplyError("a community picture's place");
     const keys = Reflect.ownKeys(reply);
-    if (keys.length !== 2 || !keys.includes("0") || !keys.includes("length")) return false;
+    if (keys.length !== 2 || !keys.includes("0") || !keys.includes("length")) throw new UnknownReplyError("a community picture's place");
     const slot = Object.getOwnPropertyDescriptor(reply, "0");
-    if (!slot || !Object.hasOwn(slot, "value")) return false;
+    if (!slot || !Object.hasOwn(slot, "value")) throw new UnknownReplyError("a community picture's place");
+    // Read exactly, without running anything the reply carries (Codex's evidence, tests/community-picture-place-evidence).
     const count = slot.value;
-    if (typeof count !== "number" || !Number.isSafeInteger(count) || count <= 0) return false;
-    if (count <= limit) return true;
-    await redisPipeline([["DECR", countKey(folder)]]);
+    if (count === 1) return true;
+    if (count === 0) return false;
+    throw new UnknownReplyError("a community picture's place");
   } catch (error) {
-    console.error("could not count a community picture", error);
+    // Not known whether it landed (a reply lost or in another shape): undone only if its mark shows it did, so a place
+    // is never kept for good by a take nobody confirmed, nor given back for one that never landed (issue #4020). An
+    // undo that fails too leaves the place counted, as before, and says so: never fewer counted than kept.
+    console.error("could not count a community picture; a take that landed is undone", error);
+    await redisPipeline([["EVAL", UNDO_PLACE, 2, countKey(folder), took]]).catch((undoError: unknown) =>
+      console.error("could not undo a community picture's place whose take was not confirmed; it stays counted", undoError),
+    );
   }
   return false;
 }
 
-/** Gives a picture's place back: it is deleted. Best effort: never throws. */
+/**
+ * Gives a picture's place back: it is deleted. Never throws. An answer that is not known is asked once more with the
+ * same mark (GIVE_PLACE), so the place goes back once, whether or not the first one landed (issue #4020). Neither
+ * known: it stays counted, never fewer counted than kept, and the log says so.
+ */
 async function givePicturePlace(path: string): Promise<void> {
   const folder = folderOf(path);
   if (!folder || !isRedisConfigured()) return;
-  try {
-    const [left] = await redisPipeline([["DECR", countKey(folder)]]);
-    if (Number(left) < 0) await redisPipeline([["SET", countKey(folder), 0]]);
-  } catch (error) {
-    console.error("could not give a community picture's place back", error);
+  const given = tookKey(folder, randomBytes(16).toString("hex"));
+  for (const said of ["could not confirm a community picture's place given back; asked once more", "could not give a community picture's place back; it stays counted"]) {
+    try {
+      const answered = repliesFor(await redisPipeline([["EVAL", GIVE_PLACE, 2, countKey(folder), given, TOOK_SECONDS]]), 1);
+      const landed = answered ? countOf(answered[0]) : null;
+      if (landed === 0 || landed === 1) return;
+      throw new UnknownReplyError("a community picture's place given back");
+    } catch (error) {
+      console.error(said, error);
+    }
   }
 }
 

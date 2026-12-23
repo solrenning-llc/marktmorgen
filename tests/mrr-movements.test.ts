@@ -53,16 +53,26 @@ const subs = [
 const old = (start: number, unit: number, proration = false) => ({ subscription: "sub_ana", amount: proration ? 1500 : unit, quantity: 1, proration, period: { start }, price: { unit_amount: unit, recurring: { interval: "month", interval_count: 1 } } });
 const newer = (start: number, unit: number) => ({ amount: unit, quantity: 1, period: { start }, pricing: { unit_amount_decimal: String(unit) }, parent: { subscription_item_details: { subscription: "sub_ana", proration: false } } });
 const invoices: Invoice[] = [
-  { created: at(2026, 6, 5), lines: { data: [old(at(2026, 6, 5), 2000)] } },
-  { created: at(2026, 7, 5), lines: { data: [old(at(2026, 7, 5), 2000)] } },
-  { created: at(2026, 8, 5), lines: { data: [newer(at(2026, 8, 5), 2000)] } },
-  { created: at(2026, 8, 20), lines: { data: [{ ...old(at(2026, 8, 20), 2000, true), amount: -800 }, old(at(2026, 8, 20), 4000, true)] } },
-  { created: at(2026, 9, 5), lines: { data: [newer(at(2026, 9, 5), 4000)] } },
+  { status: "paid", created: at(2026, 6, 5), lines: { data: [old(at(2026, 6, 5), 2000)] } },
+  { status: "paid", created: at(2026, 7, 5), lines: { data: [old(at(2026, 7, 5), 2000)] } },
+  { status: "paid", created: at(2026, 8, 5), lines: { data: [newer(at(2026, 8, 5), 2000)] } },
+  { status: "paid", created: at(2026, 8, 20), lines: { data: [{ ...old(at(2026, 8, 20), 2000, true), amount: -800 }, old(at(2026, 8, 20), 4000, true)] } },
+  { status: "paid", created: at(2026, 9, 5), lines: { data: [newer(at(2026, 9, 5), 4000)] } },
 ];
 
 part("What each membership was charged at");
 const prices = pricesFrom(invoices, new Map(subs.map((s) => [s.id, s])));
 is("each line read, either shape, a credit left out", prices.get("sub_ana")?.map((e) => e.value), [2000, 2000, 2000, 4000, 4000]);
+
+part("An invoice nobody paid proves no price (#4695)");
+for (const status of ["draft", "open", "uncollectible", "void"]) {
+  // $60 for Ana's $20 membership in July, never paid: not one month of the history moves.
+  const beside = pricesFrom([...invoices, { status, created: at(2026, 7, 20), lines: { data: [old(at(2026, 7, 20), 6000)] } }], new Map(subs.map((s) => [s.id, s])));
+  is(`${status}: every month as without it`, movementsFrom(subs, beside, "usd", NOW), movementsFrom(subs, prices, "usd", NOW));
+  is(`${status}, one that says it has more lines: passed over too`, pricesFrom([...invoices, { status, created: at(2026, 7, 20), customer: "cus_ana", lines: { data: [], has_more: true } }], new Map(subs.map((s) => [s.id, s]))).get("sub_ana"), prices.get("sub_ana"));
+}
+const paidSixty = movementsFrom(subs, pricesFrom([...invoices, { status: "paid", created: at(2026, 7, 20), lines: { data: [old(at(2026, 7, 20), 6000)] } }], new Map(subs.map((s) => [s.id, s]))), "usd", NOW);
+is("paid: July shows it", paidSixty.months.find((m) => m.month === "2026-07")?.expansion, 4000);
 
 part("Month by month");
 const moves = movementsFrom(subs, prices, "usd", NOW);

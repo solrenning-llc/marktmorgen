@@ -86,39 +86,41 @@ const line = (start: number, over: Record<string, unknown> = {}) => ({
   price: { unit_amount: 2000, recurring: { interval: "month", interval_count: 1 } }, ...over,
 });
 const invoicesWith = (july: unknown): Invoice[] => [
-  { created: at(2026, 6, 5), lines: { data: [line(at(2026, 6, 5))] } },
+  { status: "paid", created: at(2026, 6, 5), lines: { data: [line(at(2026, 6, 5))] } },
   july as Invoice,
-  { created: at(2026, 8, 5), lines: { data: [line(at(2026, 8, 5))] } },
+  { status: "paid", created: at(2026, 8, 5), lines: { data: [line(at(2026, 8, 5))] } },
 ];
-const healthyJuly = { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5))] } };
+const healthyJuly = { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5))] } };
 const good = movementsFrom(subs, pricesFrom(invoicesWith(healthyJuly), byId), "usd", NOW_S);
 const july = (m: typeof good) => m.months.find((r) => r.month === "2026-07")!;
 const aug = (m: typeof good) => m.months.find((r) => r.month === "2026-08")!;
 is("healthy: Ana pays all along, nothing moves after June", [july(good).canceled, aug(good).reactivated, aug(good).end], [0, 0, 2000]);
 is(
   "healthy: the newer shape of a line, a credit and an unpriced proration still read",
-  pricesFrom([{ created: at(2026, 7, 5), lines: { data: [
+  pricesFrom([{ status: "paid", created: at(2026, 7, 5), lines: { data: [
     { amount: 2000, quantity: null, period: { start: at(2026, 7, 5) }, pricing: { unit_amount_decimal: "2000" }, parent: { subscription_item_details: { subscription: "sub_ana", proration: false } } },
     { subscription: "sub_ana", amount: -800, period: { start: at(2026, 7, 6) } },
     { subscription: "sub_ana", amount: 300, proration: true, period: { start: at(2026, 7, 7) } },
     { subscription: "sub_other_store", amount: "?" },
-  ] } }, { created: at(2026, 7, 9), lines: null }], byId).get("sub_ana")?.map((e) => e.value),
+  ] } }, { status: "paid", created: at(2026, 7, 9), lines: null }], byId).get("sub_ana")?.map((e) => e.value),
   [2000],
 );
 const unreadJulys: [string, unknown][] = [
-  ["no amount and no price", { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { price: undefined, amount: undefined })] } }],
-  ["an amount that is not a number, no price", { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { price: null, amount: "two thousand" })] } }],
-  ["an amount that is an object", { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { amount: { value: 2000 } })] } }],
-  ["lines that are text", { created: at(2026, 7, 5), lines: { data: "xy" } }],
-  ["lines that are not a list", { created: at(2026, 7, 5), lines: { data: { 0: line(at(2026, 7, 5)) } } }],
-  ["lines with no list", { created: at(2026, 7, 5), lines: {} }],
-  ["a line that is not an object", { created: at(2026, 7, 5), lines: { data: [null] } }],
-  ["a price that is not a number", { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { amount: 0, price: { unit_amount: "abc" } })] } }],
-  ["a decimal price that is not a number", { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { price: null, pricing: { unit_amount_decimal: "abc" } })] } }],
-  ["a quantity that is not a number", { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { quantity: "three" })] } }],
-  ["an interval count that is not a number", { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { price: { unit_amount: 2000, recurring: { interval: "month", interval_count: {} } } })] } }],
-  ["no time at all", { lines: { data: [line(0, { period: null })] } }],
-  ["a time that is not a number", { created: "July", lines: { data: [line(0, { period: { start: "soon" } })] } }],
+  ["no amount and no price", { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { price: undefined, amount: undefined })] } }],
+  ["an amount that is not a number, no price", { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { price: null, amount: "two thousand" })] } }],
+  ["an amount that is an object", { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { amount: { value: 2000 } })] } }],
+  ["lines that are text", { status: "paid", created: at(2026, 7, 5), lines: { data: "xy" } }],
+  ["lines that are not a list", { status: "paid", created: at(2026, 7, 5), lines: { data: { 0: line(at(2026, 7, 5)) } } }],
+  ["lines with no list", { status: "paid", created: at(2026, 7, 5), lines: {} }],
+  ["a line that is not an object", { status: "paid", created: at(2026, 7, 5), lines: { data: [null] } }],
+  ["a price that is not a number", { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { amount: 0, price: { unit_amount: "abc" } })] } }],
+  ["a decimal price that is not a number", { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { price: null, pricing: { unit_amount_decimal: "abc" } })] } }],
+  ["a quantity that is not a number", { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { quantity: "three" })] } }],
+  ["an interval count that is not a number", { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { price: { unit_amount: 2000, recurring: { interval: "month", interval_count: {} } } })] } }],
+  ["no status", { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5))] } }],
+  ["a status Stripe does not document", { status: "settled", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5))] } }],
+  ["no time at all", { status: "paid", lines: { data: [line(0, { period: null })] } }],
+  ["a time that is not a number", { status: "paid", created: "July", lines: { data: [line(0, { period: { start: "soon" } })] } }],
   ["an invoice that is not an object", "in_123"],
 ];
 for (const [label, bad] of unreadJulys) {
@@ -138,9 +140,9 @@ const bea = [{ ...sub("sub_bea", at(2026, 6, 5), 3000), customer: "cus_bea" }];
 const beaById = new Map(bea.map((s) => [s.id, s]));
 const beaLine = (start: number, unit: number, over: Record<string, unknown> = {}) => ({ ...line(start), subscription: "sub_bea", amount: unit, price: { unit_amount: unit, recurring: { interval: "month", interval_count: 1 } }, ...over });
 const beaInvoices = (julyLine: Record<string, unknown>, invoice: Record<string, unknown> = {}): Invoice[] => [
-  { created: at(2026, 6, 5), lines: { data: [beaLine(at(2026, 6, 5), 2000)] } },
-  { created: at(2026, 7, 5), ...invoice, lines: { data: [julyLine] } } as Invoice,
-  { created: at(2026, 8, 5), lines: { data: [beaLine(at(2026, 8, 5), 3000)] } },
+  { status: "paid", created: at(2026, 6, 5), lines: { data: [beaLine(at(2026, 6, 5), 2000)] } },
+  { status: "paid", created: at(2026, 7, 5), ...invoice, lines: { data: [julyLine] } } as Invoice,
+  { status: "paid", created: at(2026, 8, 5), lines: { data: [beaLine(at(2026, 8, 5), 3000)] } },
 ];
 const beaMoves = (invoices: Invoice[]) => {
   try {
@@ -165,7 +167,7 @@ is(
 );
 is(
   "healthy: a line of no membership (null everywhere) is not Bea's and moves nothing",
-  beaMoves([...beaInvoices(beaLine(at(2026, 7, 5), 3000)), { created: at(2026, 7, 9), subscription: null, lines: { data: [{ subscription: null, amount: 500, period: { start: at(2026, 7, 9) } }] } }]),
+  beaMoves([...beaInvoices(beaLine(at(2026, 7, 5), 3000)), { status: "paid", created: at(2026, 7, 9), subscription: null, lines: { data: [{ subscription: null, amount: 500, period: { start: at(2026, 7, 9) } }] } }]),
   moved,
 );
 const unreadRefs: [string, Record<string, unknown>, Record<string, unknown>?][] = [
@@ -243,7 +245,7 @@ for (const [shape, v] of notObjects) {
 const proration = (over: Record<string, unknown>) => beaLine(at(2026, 7, 20), 500, { price: null, ...over });
 const withProration = (over: Record<string, unknown>): Invoice[] => [
   ...beaInvoices(beaLine(at(2026, 7, 5), 3000)),
-  { created: at(2026, 7, 20), lines: { data: [proration(over)] } } as Invoice,
+  { status: "paid", created: at(2026, 7, 20), lines: { data: [proration(over)] } } as Invoice,
 ];
 is("healthy: a proration line without its price (true) is skipped", beaMoves(withProration({ proration: true })), moved);
 is("healthy: a proration line given under its parent (true) is skipped", beaMoves(withProration({ parent: { subscription_item_details: { subscription: "sub_bea", proration: true } } })), moved);
@@ -270,7 +272,7 @@ for (const [shape, v] of [["negative", -1], ["fractional", 1.5]] as [string, unk
 {
   const julyWith = (has_more: unknown): Invoice[] => {
     const [june, , august] = beaInvoices(beaLine(at(2026, 7, 5), 3000));
-    return [june, { created: at(2026, 7, 5), lines: { data: [beaLine(at(2026, 7, 5), 3000)], has_more } } as Invoice, august];
+    return [june, { status: "paid", created: at(2026, 7, 5), lines: { data: [beaLine(at(2026, 7, 5), 3000)], has_more } } as Invoice, august];
   };
   is("healthy: an invoice whose lines say there are no more (false) reads", beaMoves(julyWith(false)), moved);
   is("an invoice whose lines say there are more: refused, never read as all of them", beaMoves(julyWith(true)), "refused");
@@ -290,12 +292,12 @@ for (const [shape, v] of [["0", 0], ["negative", -2], ["fractional", 1.5], ["tex
 {
   const withOther = (other: Record<string, unknown>): Invoice[] => [...beaInvoices(beaLine(at(2026, 7, 5), 3000)), other as Invoice];
   const others = { data: [{ ...line(at(2026, 7, 9)), subscription: "sub_someone_else", amount: 900 }, { ...line(at(2026, 7, 9)), subscription: null, amount: 100 }], has_more: true };
-  is("another business's invoice with more lines: passed over, July still moves", beaMoves(withOther({ created: at(2026, 7, 9), subscription: null, customer: "cus_other", lines: others })), moved);
-  is("an invoice of the member's own subscription with more lines: refused", beaMoves(withOther({ created: at(2026, 7, 9), subscription: "sub_bea", lines: others })), "refused");
-  is("an invoice of the member as customer with more lines: refused", beaMoves(withOther({ created: at(2026, 7, 9), subscription: null, customer: "cus_bea", lines: others })), "refused");
+  is("another business's invoice with more lines: passed over, July still moves", beaMoves(withOther({ status: "paid", created: at(2026, 7, 9), subscription: null, customer: "cus_other", lines: others })), moved);
+  is("an invoice of the member's own subscription with more lines: refused", beaMoves(withOther({ status: "paid", created: at(2026, 7, 9), subscription: "sub_bea", lines: others })), "refused");
+  is("an invoice of the member as customer with more lines: refused", beaMoves(withOther({ status: "paid", created: at(2026, 7, 9), subscription: null, customer: "cus_bea", lines: others })), "refused");
   is(
     "an invoice with a member's line among those given and more to come: refused",
-    beaMoves(withOther({ created: at(2026, 7, 9), subscription: null, customer: "cus_other", lines: { ...others, data: [...others.data, beaLine(at(2026, 7, 9), 3000)] } })),
+    beaMoves(withOther({ status: "paid", created: at(2026, 7, 9), subscription: null, customer: "cus_other", lines: { ...others, data: [...others.data, beaLine(at(2026, 7, 9), 3000)] } })),
     "refused",
   );
 }
@@ -305,7 +307,7 @@ for (const [shape, v] of [["0", 0], ["negative", -2], ["fractional", 1.5], ["tex
 {
   const longOther = (customer: unknown): Invoice[] => [
     ...beaInvoices(beaLine(at(2026, 7, 5), 3000)),
-    { created: at(2026, 7, 9), subscription: null, ...(customer === undefined ? {} : { customer }), lines: { data: [{ ...line(at(2026, 7, 9)), subscription: "sub_someone_else", amount: 900 }], has_more: true } } as Invoice,
+    { status: "paid", created: at(2026, 7, 9), subscription: null, ...(customer === undefined ? {} : { customer }), lines: { data: [{ ...line(at(2026, 7, 9)), subscription: "sub_someone_else", amount: 900 }], has_more: true } } as Invoice,
   ];
   is("an invoice with more lines and no customer: refused, never passed over", beaMoves(longOther(undefined)), "refused");
   is("an invoice with more lines and a null customer: refused", beaMoves(longOther(null)), "refused");

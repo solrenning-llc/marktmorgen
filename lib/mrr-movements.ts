@@ -72,6 +72,7 @@ type Line = {
   parent?: { subscription_item_details?: { subscription?: unknown; proration?: unknown } | null } | null;
 };
 export type Invoice = {
+  status?: unknown;
   created?: unknown;
   subscription?: unknown;
   customer?: unknown;
@@ -129,15 +130,22 @@ const obj = <T,>(v: T, what: string): NonNullable<T> | undefined => {
 /** A line's subscription item details under its `parent`, read exactly as `obj` reads them. */
 const details = (line: Line) => obj(obj(line.parent, "an invoice line's parent")?.subscription_item_details, "an invoice line's subscription details");
 
+/** Every status an invoice can have (docs.stripe.com/api/invoices/object, "status"). */
+const INVOICE_STATUSES = new Set(["draft", "open", "paid", "uncollectible", "void"]);
+
 /**
  * What each membership was charged at, and from when, from its invoices.
  * Either shape Stripe has given a line: the older one with the price on it,
- * and the newer one with the subscription under `parent`.
+ * and the newer one with the subscription under `parent`. Paid invoices only.
  */
 export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<string, Entry[]> {
   const out = new Map<string, Entry[]>();
   for (const invoice of invoices) {
     if (!invoice || typeof invoice !== "object") throw new UnreadInvoiceError("an invoice");
+    // Only a paid invoice proves what a member was charged: a draft, a void one or one never paid changes no month
+    // (#4695). A status Stripe does not document is unknown, never taken for unpaid.
+    if (typeof invoice.status !== "string" || !INVOICE_STATUSES.has(invoice.status)) throw new UnreadInvoiceError("an invoice's status");
+    if (invoice.status !== "paid") continue;
     const fromInvoice = ref(invoice.subscription, "an invoice's subscription") || ref(obj(obj(invoice.parent, "an invoice's parent")?.subscription_details, "an invoice's subscription details")?.subscription, "an invoice's subscription");
     const lines = invoice.lines === undefined || invoice.lines === null ? [] : invoice.lines.data;
     if (!Array.isArray(lines)) throw new UnreadInvoiceError("an invoice's lines");

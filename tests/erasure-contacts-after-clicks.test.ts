@@ -81,7 +81,7 @@ test("the erasure stays incomplete when the link use could not be erased, keeps 
     assert.equal(result.ok, false, "an erasure that may leave the link key is never said done");
     assert.ok(!result.ok && result.reason === "incomplete");
     assert.ok(result.failed.includes("lib/mail-clicks.ts"));
-    assert.ok(result.failed.includes("lib/contacts.ts"), "the list's row waits for the module that reads it");
+    assert.ok(result.waiting.includes("lib/contacts.ts"), "the list's row waits for the module that reads it");
     assert.equal(typeof (await redisPipeline([["HGET", leadsKey(listId), EMAIL]]))[0], "string", "the row, and so the token, is kept for the retry");
     assert.equal(await exists(linkKey), true);
     restore();

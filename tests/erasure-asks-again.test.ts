@@ -125,13 +125,13 @@ async function main(): Promise<void> {
   await joinList(store, cy);
   fails = (command) => command[0] === "SMEMBERS" && String(command[1]).startsWith("nl:erase:files:");
   const files = await erasePerson(store, cy, { kind: "person" });
-  is("their files not read: the row and the library stay, and are said not done", [!files.ok && files.reason === "incomplete" && files.failed, await onList(store, cy), await inLibrary(store, cy)], [["lib/person-erasure.ts#files", "lib/contacts.ts", "lib/buyer-library.ts"], true, true]);
+  is("their files not read: the row and the library stay, and are said not done", [!files.ok && files.reason === "incomplete" && [files.failed, files.waiting], await onList(store, cy), await inLibrary(store, cy)], [[["lib/person-erasure.ts#files"], ["lib/contacts.ts", "lib/buyer-library.ts"]], true, true]);
   fails = (command) => command[0] === "EVAL" && command.includes(leadsKey(store.listId as string));
   const row = await erasePerson(store, cy, { kind: "person" });
-  is("the row not deleted: the library stays", [!row.ok && row.reason === "incomplete" && row.failed, await onList(store, cy), await inLibrary(store, cy)], [["lib/contacts.ts", "lib/buyer-library.ts"], true, true]);
+  is("the row not deleted: the library stays", [!row.ok && row.reason === "incomplete" && [row.failed, row.waiting], await onList(store, cy), await inLibrary(store, cy)], [[["lib/contacts.ts"], ["lib/buyer-library.ts"]], true, true]);
   fails = (command) => command[0] === "SREM" && command[2] === store.sid;
   const library = await erasePerson(store, cy, { kind: "team", who: owner, role: "owner" });
-  is("the library not deleted: it stays, and says so", [!library.ok && library.reason === "incomplete" && library.failed, await onList(store, cy), await inLibrary(store, cy)], [["lib/buyer-library.ts"], false, true]);
+  is("the library not deleted: it stays, and says so", [!library.ok && library.reason === "incomplete" && [library.failed, library.waiting], await onList(store, cy), await inLibrary(store, cy)], [[["lib/buyer-library.ts"], []], false, true]);
   fails = null;
   const all3 = await erasePerson(store, cy, { kind: "team", who: owner, role: "owner" });
   is("tried again, all of it goes", [all3.ok, await onList(store, cy), await inLibrary(store, cy)], [true, false, false]);

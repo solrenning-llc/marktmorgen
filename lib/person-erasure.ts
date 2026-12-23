@@ -248,7 +248,8 @@ export const ERASERS: Eraser[] = [
 export type ErasureResult =
   | { ok: true; parts: ErasedPart[]; records: number; notes: ErasureNote[] }
   | { ok: false; reason: "email" | "unavailable" | "limit"; message?: string }
-  | { ok: false; reason: "incomplete"; parts: ErasedPart[]; failed: string[] };
+  /** `failed` is what could not be deleted; `waiting`, what was left for the next try because of it (`last`, ERASERS). */
+  | { ok: false; reason: "incomplete"; parts: ErasedPart[]; failed: string[]; waiting: string[] };
 
 /** Works out where one person may be found in one store. */
 /**
@@ -406,13 +407,14 @@ export async function erasePerson(
 
   const parts: ErasedPart[] = [];
   const failed: string[] = ownNoted ? [] : ["lib/suppression.ts"];
+  const waiting: string[] = [];
   const files: string[] = [];
   const notes = new Set<ErasureNote>();
   const erase = async (eraser: Eraser) => {
     if (eraser.only && eraser.only !== by.kind) return;
     // What the next deletion link is sent by stays while anything else is still to be deleted (#4601).
     if (eraser.last && failed.length) {
-      failed.push(eraser.module);
+      waiting.push(eraser.module);
       return;
     }
     try {
@@ -468,12 +470,13 @@ export async function erasePerson(
   // the line also stays whole within the log's 200 characters. Never the address.
   if (scope.sid && by.kind === "team") {
     const counted = `${records} ${records === 1 ? "record" : "records"}`;
-    const left = `${failed.length} ${failed.length === 1 ? "part" : "parts"}`;
+    const owed = failed.length + waiting.length;
+    const left = `${owed} ${owed === 1 ? "part" : "parts"}`;
     const what = failed.length
       ? `People: deleting a person is not complete (${counted} deleted; ${left} could not be deleted yet). Delete the same person again to finish.`
       : `People: deleted a person and everything kept about them (${counted})`;
     await logTeam(scope.sid, { who: by.who, role: by.role, what });
   }
-  if (failed.length) return { ok: false, reason: "incomplete", parts, failed };
+  if (failed.length) return { ok: false, reason: "incomplete", parts, failed, waiting };
   return { ok: true, parts, records, notes: [...notes] };
 }

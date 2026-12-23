@@ -31,6 +31,9 @@ const REFUSED = "-ERR value is not an integer or out of range";
 const UNSUPPORTED = "-ERR Unsupported option SOON";
 const NX_AND = "-ERR NX and XX, GT or LT options at the same time are not compatible";
 const GT_AND_LT = "-ERR GT and LT options at the same time are not compatible";
+const INVALID = (name: string) => `-ERR invalid expire time in '${name.toLowerCase()}' command`;
+const MAX = "9223372036854775807";
+const MIN = "-9223372036854775808";
 const DAY = 86_400_000;
 
 /** When a key ends after the command: none, gone, `in` ms from the command's instant, or `at` ms since the epoch. */
@@ -69,6 +72,24 @@ for (const set of [true, false]) {
   CASES.push({ name: `EXPIRE k bad GT LT${where}`, set, command: ["EXPIRE", "k", "bad", "GT", "LT"], reply: GT_AND_LT, endKey: "k", end });
   CASES.push({ name: `EXPIRE k bad NX${where}`, set, command: ["EXPIRE", "k", "bad", "NX"], reply: REFUSED, endKey: "k", end });
   CASES.push({ name: `EXPIRE k bad NX NX${where}`, set, command: ["EXPIRE", "k", "bad", "NX", "NX"], reply: REFUSED, endKey: "k", end });
+}
+// Issue #5934: an end past 64 bits of milliseconds is "invalid expire time", checked before the key is looked at, so on
+// a key that is not there too. PEXPIREAT adds and multiplies nothing, so it takes the whole range.
+for (const set of [true, false]) {
+  const where = set ? "" : ", no key";
+  const end = set ? "none" : "gone";
+  for (const [name, time] of [["EXPIRE", MAX], ["EXPIRE", MIN], ["EXPIRE", "9223372036854775"], ["PEXPIRE", MAX], ["EXPIREAT", MAX], ["EXPIREAT", MIN]] as const) {
+    CASES.push({ name: `${name} k ${time}${where}`, set, command: [name, "k", time], reply: INVALID(name), endKey: "k", end });
+  }
+  CASES.push({ name: `EXPIRE k ${MAX} NX GT${where}: the options first`, set, command: ["EXPIRE", "k", MAX, "NX", "GT"], reply: NX_AND, endKey: "k", end });
+}
+CASES.push({ name: `PEXPIRE k ${MIN}: a time past, the key gone`, set: true, command: ["PEXPIRE", "k", MIN], reply: ":1", endKey: "k", end: "gone" });
+CASES.push({ name: `PEXPIREAT k ${MAX}: the whole range`, set: true, command: ["PEXPIREAT", "k", MAX], reply: ":1", endKey: "k", end: { at: Number(MAX) } });
+CASES.push({ name: "EXPIREAT k 9223372036854775: the most seconds a thousand times holds", set: true, command: ["EXPIREAT", "k", "9223372036854775"], reply: ":1", endKey: "k", end: { at: 9_223_372_036_854_775_000 } });
+// Issue #5934: only the first option Redis does not know is named.
+for (const name of ["EXPIRE", "PEXPIRE", "EXPIREAT", "PEXPIREAT"]) {
+  CASES.push({ name: `${name} k 60 NX SOON`, set: true, command: [name, "k", "60", "NX", "SOON"], reply: UNSUPPORTED, endKey: "k", end: "none" });
+  CASES.push({ name: `${name} k 60 SOON NX LATER`, set: true, command: [name, "k", "60", "SOON", "NX", "LATER"], reply: UNSUPPORTED, endKey: "k", end: "none" });
 }
 // N2 of Gemini: an option given twice is taken, as given once.
 CASES.push({ name: "EXPIRE k 86400 NX NX", set: true, command: ["EXPIRE", "k", "86400", "NX", "NX"], reply: ":1", endKey: "k", end: { in: DAY } });

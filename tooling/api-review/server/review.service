@@ -1,0 +1,14 @@
+[Unit]
+Description=One pass of the reviewers' server (serve.py)
+Wants=network-online.target
+After=network-online.target nginx.service
+
+[Service]
+Type=oneshot
+Environment=HOME=/srv/review/home LANG=C.UTF-8 SSL_CERT_FILE=/srv/review/ca.pem
+ExecStartPre=/bin/bash /srv/review/program/tooling/api-review/server/update.sh
+ExecStart=/usr/bin/python3 -I /srv/review/program/tooling/api-review/serve.py /srv/review/config.json
+TimeoutStartSec=infinity
+# told to stop, serve.py ends its runs, which write what they did and cost; only then is what is left ended
+KillMode=mixed
+TimeoutStopSec=20min

@@ -125,9 +125,18 @@ export async function POST(request: NextRequest) {
       // finds no store (Claude 6's Q5 on #3670). A step not confirmed is told to the owner after it, never as
       // "nothing was deleted".
       let unsure = result.unsure === true;
-      await dropTeam(result.store).catch((error: unknown) => {
-        console.error("dropping a deleted store's team failed", error);
+      // What could not be forgotten now goes in the line the daily closing job tries again, once however many of the
+      // steps below failed (lib/store-forget-retry.ts).
+      const putInLine = async () => {
+        await queueStoreForget(result.store.statsId ?? null, result.store.sid, Date.now(), result.store.community?.id ?? null).catch((queued: unknown) =>
+          console.error("putting a deleted store's team, webhooks, keys, assistant notes and files in line failed", queued),
+        );
+      };
+      // Its team's addresses, invitations and log: nothing else finds them once the record is gone (#4665).
+      await dropTeam(result.store).catch(async (error: unknown) => {
+        console.error("dropping a deleted store's team failed; put in line to try again", error);
         unsure = true;
+        await putInLine();
       });
       // Nothing of a deleted store is kept that could still reach anyone: the
       // sealed key to its email platform, its phones' push addresses, the
@@ -146,11 +155,6 @@ export async function POST(request: NextRequest) {
       // Its files: an empty store still keeps pictures (links, pages, emails, its community's posts) that app/api/image
       // hands to anybody with the address; its record is gone now, so only this and the line find them. A folder not
       // listed puts the store in the line, with its community, which lists every folder again (#4348).
-      const putInLine = async () => {
-        await queueStoreForget(result.store.statsId ?? null, result.store.sid, Date.now(), result.store.community?.id ?? null).catch((queued: unknown) =>
-          console.error("putting a deleted store's webhooks, keys, assistant notes and files in line failed", queued),
-        );
-      };
       await Promise.all([
         forgetStoreFiles(result.store)
           .catch((error: unknown) => {

@@ -1,5 +1,5 @@
 /**
- * A deleted store's webhooks, API keys and assistant notes whose forgetting failed (added
+ * A deleted store's team with its log, webhooks, API keys and assistant notes whose forgetting failed (added
  * 5 November 2026, review of #2556, LEVE 3 of Reviewer 1): never left to a
  * log line. The store's delete (app/api/store/stores) puts it in line, and
  * the daily closing job (app/api/cron/closing) tries it again, at most
@@ -34,7 +34,8 @@
  * MAX_ENDPOINTS told on each of the last three days, lib/webhooks.ts, so
  * 4 × MAX_ENDPOINTS) and revokeAllKeys (4 + MAX_KEYS: the list read, each key's
  * lookup, and the list, its holds and its uses deleted) and forgetMemory (its
- * MEMORY_FORGET_COMMANDS: the assistant's notes, added 5 November 2026), plus at most five for
+ * MEMORY_FORGET_COMMANDS: the assistant's notes, added 5 November 2026) and dropTeam (its TEAM_FORGET_COMMANDS: the
+ * team, its invitations and its log, since #4665), plus at most five for
  * the line itself (four until #4348; now queueStoreForget's two exact reads, given up and files seen to, and its three
  * writes, and a try's end at most four): FORGET_TRY_COMMANDS, its worst (review of #2556 at c6267d1ef). At most FORGET_TRIES tries
  * a deleted store in each round, at most FORGET_PER_RUN stores a day, and only for a store
@@ -64,6 +65,7 @@ import { MAX_KEYS, revokeAllKeys } from "@/lib/api-keys";
 import { MEMORY_FORGET_COMMANDS, forgetMemory } from "@/lib/assistant-memory-store";
 import { OutOfTime, removeDeletedStoreFiles } from "@/lib/deleted-store-files";
 import { COMMUNITY_ID } from "@/lib/community-text";
+import { TEAM_FORGET_COMMANDS, dropTeam } from "@/lib/team";
 
 /** Tries in all, the first one at the delete included: a week of daily runs and one more. */
 export const FORGET_TRIES = 8;
@@ -72,7 +74,7 @@ export const FORGET_LATE_PASSES = 8;
 /** Stores tried again in one run of the closing job. */
 export const FORGET_PER_RUN = 25;
 /** The most Redis commands one try can send (see above). */
-export const FORGET_TRY_COMMANDS = 13 + 2 * LOG_SIZE + 3 * 4 * MAX_ENDPOINTS + 4 + MAX_KEYS + MEMORY_FORGET_COMMANDS + 5;
+export const FORGET_TRY_COMMANDS = 13 + 2 * LOG_SIZE + 3 * 4 * MAX_ENDPOINTS + 4 + MAX_KEYS + MEMORY_FORGET_COMMANDS + TEAM_FORGET_COMMANDS + 5;
 /** Redis commands one monthly owner-report read sends; company cost, not a store allowance. */
 export const STORE_FORGET_MONTH_READ_COMMANDS = 4;
 /** How long a month's counts are kept: past the next yearly look at them. */
@@ -199,7 +201,7 @@ export async function queueUnseenFiles(statsId: string | null, sid: string, now 
 }
 
 /**
- * What one try does: the forgets, each safe to run again (lib/webhooks.ts,
+ * What one try does: the forgets, each safe to run again (lib/team.ts, lib/webhooks.ts,
  * lib/api-keys.ts, lib/assistant-memory-store.ts). The assistant's notes give
  * their room back to the store's data room, which outlives the store.
  */
@@ -209,6 +211,7 @@ export const forgetBoth = async (statsId: string | null, sid: string): Promise<v
   // Independent families must all be attempted, even while one cannot be read.
   // A failed family keeps the overall attempt incomplete and retryable.
   const results = await Promise.allSettled([
+    dropTeam({ sid }),
     forgetStoreWebhooks(statsId),
     revokeAllKeys(sid),
     // A deleted store has no plan: its room is given back as a store without one.
@@ -292,7 +295,7 @@ export async function retryStoreForgets(deadline: number, now = Date.now(), work
       }
       const tries = (entry?.tries ?? FORGET_TRIES - 1) + 1;
       const gaveUp = !known || tries >= FORGET_TRIES;
-      console.error(gaveUp ? "forgetting a deleted store's webhooks, keys and assistant notes was given up" : "forgetting a deleted store's webhooks, keys and assistant notes failed again", error);
+      console.error(gaveUp ? "forgetting a deleted store's team, webhooks, keys and assistant notes was given up" : "forgetting a deleted store's team, webhooks, keys and assistant notes failed again", error);
       // The line keeps the community while it may still walk the files; the given-up record does not (Codex N1,
       // N1-20261119-1017, LOW 2 on #4348): a kept field puts the store back in line with files: false, so the id of a
       // deleted community there would only be kept for good with no use.

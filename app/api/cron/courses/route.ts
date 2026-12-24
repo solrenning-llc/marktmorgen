@@ -34,10 +34,15 @@ const DRIP_MS = 200_000;
 const CUTOFF_MS = 285_000;
 export async function GET(request: NextRequest) {
   // A scheduled job: every store write inside it waits the job's wait, not a person's (lib/store-lock-wait.ts, #5010 row 182).
-  return withCutoff(Date.now() + CUTOFF_MS, () => runStoreJob(() => runJob(request)));
+  return runStoreJob(() => runJob(request));
 }
 
 async function runJob(request: NextRequest) {
+  // Every request is given up inside the time that Vercel gives the job (lib/fetch-timeout.ts).
+  return withCutoff(Date.now() + CUTOFF_MS, () => run(request));
+}
+
+async function run(request: NextRequest) {
   // Vercel sends the secret with every scheduled run, compared here in
   // constant time. Without one set, only a local development server runs the
   // job on request; in production that is a closed door, not an open one.

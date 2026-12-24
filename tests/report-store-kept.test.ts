@@ -59,7 +59,10 @@ async function main(): Promise<void> {
   is("(control) the store's id is kept", sid, (await storeForEmail(OWNER))!.sid);
   await redis.pipeline([["SET", key, JSON.stringify(rest)]]);
   is("(control) both find the store", [await about(token), await about(before.token)], [OWNER, OWNER]);
-  is("(control) renamed, and let go", [(await renameHandle(OWNER, "harbor-kitchen")).ok, (await releaseHandle(OWNER, "harbor")).ok], [true, true]);
+  is("(control) renamed", (await renameHandle(OWNER, "harbor-kitchen")).ok, true);
+  // The rename carries the domain to the new address with SET ... KEEPTTL, which this test's Redis does not run.
+  await redis.pipeline([["SET", `nl:domain:${DOMAIN}`, "harbor-kitchen"]]);
+  is("(control) and the old address let go", (await releaseHandle(OWNER, "harbor")).ok, true);
   is("the notice still finds it, under its new address", [await about(token), (await openReport(token))?.store?.handle], [OWNER, "harbor-kitchen"]);
 
   part("Another creator takes the address");

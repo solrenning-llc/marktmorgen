@@ -26,7 +26,7 @@
  */
 import { BATCH_KEY, WALK_KEY, eraseClosed, markDue } from "@/lib/closed-store-data";
 import { leadsKey } from "@/lib/contacts";
-import { claimHandle, createStore, releaseHandle, renameHandle, setStripeAccount, storeFolder, storeForEmail, storeRef } from "@/lib/store";
+import { claimHandle, createStore, releaseHandle, renameHandle, setStripeAccount, filesFolder, storeForEmail, storeRef } from "@/lib/store";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { closeForErasure } from "./closed-for-erasure";
@@ -107,7 +107,7 @@ async function writeOwn(email: string, handle: string, tag: string): Promise<voi
     ["SET", pauseKey(ref), JSON.stringify({ subscription: `sub_${tag}`, tag })],
     ["SET", pauseLastKey(ref), tag],
     ["ZADD", PAUSE_DUE, Date.now() + 86_400_000, ref],
-    ["SET", folderOwnerKey(await storeFolder(ref)), ref],
+    ["SET", folderOwnerKey(await filesFolder(store)), ref],
     ["SADD", weeklyKey(handle), `${tag}@example.com`],
     ["HSET", leadsKey(store.listId!), `${tag}-buyer@example.com`, JSON.stringify({ agreed: true, t: "" })],
   ]);
@@ -115,7 +115,7 @@ async function writeOwn(email: string, handle: string, tag: string): Promise<voi
 
 /** What is there of what writeOwn wrote: by key, the tag it holds, or null. */
 async function own(email: string, handle: string, listId: string): Promise<Record<string, unknown>> {
-  const folder = await storeFolder(email);
+  const folder = await filesFolder((await storeForEmail(email))!);
   const [pause, last, due, folderOwner, weekly, leads] = await original([
     ["GET", pauseKey(email)],
     ["GET", pauseLastKey(email)],

@@ -6,7 +6,7 @@ import { handleUploadPresigned, type HandleUploadPresignedBody } from "@vercel/b
 import { studioAccess } from "@/lib/studio-route";
 import { PictureDoorFull, pictureDoorHour } from "@/lib/picture-door";
 import { isHeader } from "@/lib/store-link";
-import { imageFolder } from "@/lib/store";
+import { picturesFolder } from "@/lib/store";
 import { IMAGE_CONTENT_TYPES, MAX_IMAGE_BYTES, ownsImagePath } from "@/lib/product-image";
 import { fromAnotherSite, limited } from "@/lib/request-guard";
 import { costPauseCode } from "@/lib/plan-standing";
@@ -71,7 +71,7 @@ export async function POST(request: NextRequest) {
         // A picture on one of the store's own pages (lib/site-page-rules.ts) is part of the public page too.
         const access = await studioAccess(request, (linkId || pageId) && !productId ? "page" : "products");
         if (!access.ok) throw new Error(access.reason === "no_store" ? "none" : access.reason);
-        const { store, ref } = access.access;
+        const { store } = access.access;
 
         if (pageId && !productId) {
           if (!store.sitePages.some((page) => page.id === pageId)) throw new Error("unknown");
@@ -83,7 +83,7 @@ export async function POST(request: NextRequest) {
           // A picture belongs to a product of this store, never to an option.
           throw new Error("unknown");
         }
-        if (!ownsImagePath(pathname, await imageFolder(ref))) throw new Error("invalid");
+        if (!ownsImagePath(pathname, await picturesFolder(store))) throw new Error("invalid");
         // Nothing new is stored while a renewal is unpaid (232 [CA1] unit 4).
         { const paused = costPauseCode(store); if (paused) throw new Error(paused); }
         // A ceiling before the spend (MR; lib/picture-door.ts): the store's doors are counted by the hour before the file

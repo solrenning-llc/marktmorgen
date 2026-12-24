@@ -8,7 +8,7 @@ import { readThanksNote } from "@/lib/thanks-note-store";
 import { NOTE_UNREAD } from "@/lib/thanks-note";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { imageFolder, isFree } from "@/lib/store";
+import { isFree, picturesFolder } from "@/lib/store";
 import { readCards, readListing, readListings } from "@/lib/catalog";
 import { studioPath, studioView } from "@/lib/studio-route";
 import { StudioHeader } from "@/components/studio-header";
@@ -239,7 +239,7 @@ export default async function StudioPagesPage({ searchParams }: Params) {
               }}
               initial={page}
               templateDraft={templateDraft}
-              folder={await imageFolder(view.ref)}
+              folder={await picturesFolder(store)}
               about={about}
               look={store.look}
               storeName={store.name}

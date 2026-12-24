@@ -7,7 +7,7 @@ import { cookies } from "next/headers";
 import { SESSION_COOKIE } from "@/lib/auth";
 import { seesDrafts } from "@/lib/draft-view";
 import { notFound, redirect } from "next/navigation";
-import { normaliseHandle, storeFolder, storeForPage, storeRef } from "@/lib/store";
+import { normaliseHandle, storeForPage, filesFolder } from "@/lib/store";
 import { lookStyle } from "@/lib/store-look";
 import { linkHost } from "@/lib/product-link";
 import { readableSize } from "@/lib/product-file";
@@ -146,7 +146,7 @@ export default async function LessonPage({ params, searchParams }: Params) {
   ]);
   const quizMode = access.state === "open" && access.learner.owner ? "owner" : student && open ? "student" : "visitor";
   // Where this student's file for the assignment is sent (lib/assignment-rules.ts): the upload door checks the name in it.
-  const taskFolderFor = task?.file && quizMode === "student" ? taskFolder(await storeFolder(storeRef(store)), course.id, lesson.id, who) : "";
+  const taskFolderFor = task?.file && quizMode === "student" ? taskFolder(await filesFolder(store), course.id, lesson.id, who) : "";
   // A student sees only the questions their try draws from a bank (lib/quiz.ts).
   const asked = quiz && attempt && quizMode === "student" ? studentQuiz(quiz, course.id, lesson.id, who, attempt) : null;
   // Comments are for the course's students and its creator; a visitor on a

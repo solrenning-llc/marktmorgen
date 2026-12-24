@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { lockRead } from "@/lib/two-step-unknown";
 import { headFile as head } from "@/lib/file-store";
 import { deleteOrSweep } from "@/lib/file-drop";
-import { setProductFile, storeForEmail, storeFolder } from "@/lib/store";
+import { setProductFile, storeForEmail, filesFolder } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { ownsPath, safeFileName, type ProductFile } from "@/lib/product-file";
 import { dropStamped } from "@/lib/pdf-stamp";
@@ -56,7 +56,7 @@ export async function POST(request: NextRequest) {
       // An upload this session finished after another one attached a file first (the "open" check passed while there
       // was none) is deleted, not left held against the store and billed (Codex V on #4022). Only a finished upload
       // never attached, in this item's own folder and not its file (retireFreshUpload): never a path on the client's word.
-      if (pathname && pathname !== deliveredFile(delivery)?.pathname && ownsPath(pathname, await storeFolder(ref), id)) {
+      if (pathname && pathname !== deliveredFile(delivery)?.pathname && ownsPath(pathname, await filesFolder(guarded.store), id)) {
         await retireFreshUpload(pathname).catch((error: unknown) => console.error("a refused upload could not be deleted", error));
       }
       return refusedJson("locked");
@@ -71,7 +71,7 @@ export async function POST(request: NextRequest) {
 
     let file: ProductFile | null = null;
     if (!detach) {
-      const folder = await storeFolder(ref);
+      const folder = await filesFolder(guarded.store);
       if (!ownsPath(pathname, folder, id)) {
         return Response.json({ ok: false, error: "invalid" }, { status: 400 });
       }

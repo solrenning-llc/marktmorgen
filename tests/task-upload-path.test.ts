@@ -330,7 +330,7 @@ async function main(): Promise<void> {
   is("its id comes from crypto.getRandomValues, which older phones have", /crypto\.getRandomValues\(/.test(component) && !/randomUUID/.test(component), true);
   is("a refused upload says what may have happened (taskFileFailed), never a bare try again", /setError\(w\.taskFileFailed\)/.test(component) && !/message\.includes\("full"\)/.test(component), true);
   const page = readFileSync("app/[handle]/course/[product]/[lesson]/page.tsx", "utf8");
-  is("the lesson page gives the student's folder (taskFolder)", /folder=\{taskFolderFor\}/.test(page) && /taskFolder\(await storeFolder\(storeRef\(store\)\), course\.id, lesson\.id, who\)/.test(page), true);
+  is("the lesson page gives the student's folder (taskFolder)", /folder=\{taskFolderFor\}/.test(page) && /taskFolder\(await filesFolder\(store\), course\.id, lesson\.id, who\)/.test(page), true);
   const route = readFileSync("app/api/store/course/task/upload/route.ts", "utf8");
   is("the door no longer replaces the browser's name", /body\.payload\.pathname = /.test(route), false);
   done();

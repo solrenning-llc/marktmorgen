@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { head, issueSignedToken } from "@/lib/blob";
 import { BlobNotFoundError } from "@vercel/blob";
 import { handleUploadPresigned, type HandleUploadPresignedBody } from "@vercel/blob/client";
-import { storeFolder, storeRef } from "@/lib/store";
+import { filesFolder } from "@/lib/store";
 import { storeKey } from "@/lib/learn";
 import { studentOnTask } from "@/lib/assignment-access";
 import { dropTaskDoor, hasRoom, listTaskDoor } from "@/lib/assignment";
@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
     if (!extension) return Response.json({ ok: false, error: "type" }, { status: 400 });
     // Inside the store's own folder: counted with what the store keeps, and gone when its files go. The name is the
     // browser's, checked before anything is spent on it.
-    const folder = taskFolder(await storeFolder(storeRef(on.store)), on.course.id, on.lesson.id, on.who);
+    const folder = taskFolder(await filesFolder(on.store), on.course.id, on.lesson.id, on.who);
     const pathname = body.payload.pathname;
     if (!ownsTaskPath(pathname, folder) || !pathname.endsWith(`.${extension}`)) return Response.json({ ok: false, error: "invalid" }, { status: 400 });
     if (!(await withinLimit("task-upload", on.who, DOORS_PER_HOUR, 3_600))) return Response.json({ ok: false, error: "slow" }, { status: 429 });

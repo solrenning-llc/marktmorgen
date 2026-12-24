@@ -9,8 +9,9 @@
  *   prepared (closeStoreRecord), and from then on its owner may open a first store again under the same address
  *   (lib/store.ts, claimHandle): the new store has the same key, so its keys named by it (nl:pause:<key>,
  *   nl:pause:last:<key>, its place in nl:pause:due) are named exactly as the closed store's were.
- * - its files' folder, which is derived from that key (storeFolder): the new store has the same folder, so its keys
- *   named by it (nl:store:folder-owner:<folder>, its counters) are too.
+ * - its files' folder, which is derived from that key (storeFolder): a new store opened where nothing said whose that
+ *   folder is has the same one, so its keys named by it (nl:store:folder-owner:<folder>, its counters) are too. Where
+ *   it is said, the new store has a folder of its own (filesFolder), and what the old folder names goes.
  * - the addresses it let go of before it closed (releasedHandles), which anyone may claim once their month on the
  *   shelf is over: a store that took one has its own nl:weekly:to:<handle>.
  * - its Stripe account, when no other store of its owner sold through it when it was prepared: its owner's new store
@@ -27,7 +28,7 @@
 import { createHash } from "node:crypto";
 import { BATCH_KEY, WALK_KEY, eraseClosed, markDue } from "@/lib/closed-store-data";
 import { leadsKey } from "@/lib/contacts";
-import { claimHandle, createStore, releaseHandle, renameHandle, setStripeAccount, storeFolder, storeForEmail, storeRef } from "@/lib/store";
+import { claimHandle, createStore, filesFolder, releaseHandle, renameHandle, setStripeAccount, storeFolder, storeForEmail, storeRef } from "@/lib/store";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { closeForErasure } from "./closed-for-erasure";
@@ -108,7 +109,7 @@ async function writeOwn(email: string, handle: string, tag: string): Promise<voi
     ["SET", pauseKey(ref), JSON.stringify({ subscription: `sub_${tag}`, tag })],
     ["SET", pauseLastKey(ref), tag],
     ["ZADD", PAUSE_DUE, Date.now() + 86_400_000, ref],
-    ["SET", folderOwnerKey(await storeFolder(ref)), ref],
+    ["SET", folderOwnerKey(await filesFolder(store)), ref],
     ["SADD", weeklyKey(handle), `${tag}@example.com`],
     ["HSET", leadsKey(store.listId!), `${tag}-buyer@example.com`, JSON.stringify({ agreed: true, t: "" })],
   ]);
@@ -116,7 +117,8 @@ async function writeOwn(email: string, handle: string, tag: string): Promise<voi
 
 /** What is there of what writeOwn wrote: by key, the tag it holds, or null. */
 async function own(email: string, handle: string, listId: string): Promise<Record<string, unknown>> {
-  const folder = await storeFolder(email);
+  const store = await storeForEmail(email);
+  const folder = store ? await filesFolder(store) : await storeFolder(email);
   const [pause, last, due, folderOwner, weekly, leads] = await original([
     ["GET", pauseKey(email)],
     ["GET", pauseLastKey(email)],
@@ -171,14 +173,17 @@ async function main(): Promise<void> {
   }
 
   part("The owner opens a first store again under the same address while the walk runs: its keys are kept");
-  {
+  for (const shared of [false, true]) {
     await fresh();
     const closedList = await closedStore();
     dyingAt("SCAN");
     is("the walk prepares the closed store and stops at its first page", [await outcome(walk), (await original([["HLEN", BATCH_KEY]]))[0]], ["threw", 1]);
+    // Nothing says whose the folder is (no file was put in it, or its note is gone): the new store has the same one.
+    if (shared) await original([["DEL", folderOwnerKey(await storeFolder(OWNER))]]);
     is("its record is gone, so its owner may open a first store again", (await claimHandle(OWNER, "fresh", "Fresh store", "")).ok, true);
     const live = (await storeForEmail(OWNER))!;
-    is("the new store has the closed one's key and folder", [storeRef(live), await storeFolder(storeRef(live))], [OWNER, await storeFolder(OWNER)]);
+    const old = await storeFolder(OWNER);
+    is(`the new store has the closed one's key, and ${shared ? "its folder" : "a folder of its own"}`, [storeRef(live), (await filesFolder(live)) === old], [OWNER, shared]);
     await writeOwn(OWNER, "fresh", "live");
     const report = await run();
     is("the walk carries on and finishes the closed store once", [report, finished], ["done:true begun:0 finished:1", [OWNER]]);
@@ -186,6 +191,7 @@ async function main(): Promise<void> {
     is("the live store keeps its pause, its last pause, its place in line for its pause, its folder's owner, its weekly team and its list",
       await own(OWNER, "fresh", live.listId!),
       { pause: "live", last: "live", due: true, folderOwner: OWNER, weekly: ["live@example.com"], leads: ["live-buyer@example.com"] });
+    is("the closed one's folder is noted as somebody's only while the new store has it", (await original([["GET", folderOwnerKey(old)]]))[0], shared ? OWNER : null);
     is("and it is still there, live", (await storeForEmail(OWNER))?.sid, live.sid);
   }
 

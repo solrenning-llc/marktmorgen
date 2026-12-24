@@ -6,11 +6,11 @@ import { deleteOrSweep } from "@/lib/file-drop";
 import { firstBytes } from "@/lib/uploaded-image";
 import {
   StoreFullError,
-  imageFolder,
   setImageAlt,
   setProductDisplay,
   setProductImage,
   storeForEmail,
+  picturesFolder,
 } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { readListing } from "@/lib/catalog";
@@ -102,16 +102,16 @@ export async function POST(request: NextRequest) {
       // What this product shows now: the only names besides a fresh upload it may be given (picture-door.ts).
       const own = new Set(imagePaths(product?.image));
       const path = text(body.path, 200);
-      if (!ownsImagePath(path, await imageFolder(ref))) {
+      if (!ownsImagePath(path, await picturesFolder(guarded.store))) {
         return Response.json({ ok: false, error: "invalid" }, { status: 400 });
       }
       const sent = body.small && typeof body.small === "object" ? (body.small as Record<string, unknown>) : null;
       const smallPath = sent ? text(sent.path, 200) : "";
-      const smallOwned = smallPath !== "" && smallPath !== path && ownsImagePath(smallPath, await imageFolder(ref));
+      const smallOwned = smallPath !== "" && smallPath !== path && ownsImagePath(smallPath, await picturesFolder(guarded.store));
       // The thumbnail copy (Encanto 5b-2), named and checked exactly as the smaller copy is.
       const sentThumb = body.thumb && typeof body.thumb === "object" ? (body.thumb as Record<string, unknown>) : null;
       const thumbPath = sentThumb ? text(sentThumb.path, 200) : "";
-      const thumbOwned = thumbPath !== "" && thumbPath !== path && thumbPath !== smallPath && ownsImagePath(thumbPath, await imageFolder(ref));
+      const thumbOwned = thumbPath !== "" && thumbPath !== path && thumbPath !== smallPath && ownsImagePath(thumbPath, await picturesFolder(guarded.store));
       fresh = await takePictureDoor([path, ...(smallOwned ? [smallPath] : []), ...(thumbOwned ? [thumbPath] : [])]);
       if (!product) {
         await dropFresh([path, smallPath, thumbPath]);

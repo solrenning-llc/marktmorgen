@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { deleteReview, forgetReviewsPerson, reviewId, saveReview, setReviewPhoto } from "@/lib/reviews";
 import { reviewPhotoPath } from "@/lib/review-photo";
+import { imageFolder } from "@/lib/store";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { dataUsed } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
@@ -155,7 +156,7 @@ for (const [name, mangle] of [
 
 /** A photo on the person's review of P1, as the buyer's own photo is kept (lib/review-photo.ts). */
 async function withPhoto(id1: string): Promise<string> {
-  const path = await reviewPhotoPath("erase-owner@example.test", "image/jpeg");
+  const path = await reviewPhotoPath(await imageFolder("erase-owner@example.test"), "image/jpeg");
   const put = await setReviewPhoto(STATS, P1, id1, { path, width: 1200, height: 900 });
   assert.equal(typeof put, "object");
   return path;

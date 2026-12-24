@@ -15,7 +15,7 @@ import { finishClosed } from "@/lib/plan-closing";
 import { FORGET_TRIES, retryStoreForgets } from "@/lib/store-forget-retry";
 import { hostCalendarKeys } from "@/lib/host-calendar";
 import { hostId } from "@/lib/host-claims";
-import { type Store, addProduct, claimHandle, createStore, ensureListId, ensureStatsId, firstPlaceOf, heldSince, imageFolder, moveAccount, setCommunity, setPhotoId, storeFolder, storeForEmail, storeForId, storeRef } from "@/lib/store";
+import { type Store, addProduct, claimHandle, createStore, ensureListId, ensureStatsId, filesFolder, firstPlaceOf, imageFolder, moveAccount, picturesFolder, setCommunity, setPhotoId, storeFolder, storeForEmail, storeForId } from "@/lib/store";
 import { communityFolder } from "@/lib/community-image";
 import { listFiles } from "@/lib/file-store";
 import { readPhoto, writePhoto } from "@/lib/store-photo";
@@ -160,7 +160,7 @@ async function main(): Promise<void> {
     written.set(picture, Number.NaN);
     const round = await retryStoreForgets(Date.now() + 10_000);
     is("a file whose date does not read stays, and the round is not done", [round.done, [...files.keys()]], [0, [picture]]);
-    put(picture, heldSince(late));
+    put(picture, Date.parse(late.createdAt));
     console.error = quiet;
     const row = String((await one("HVALS", "nl:forget:q") as string[])[0]);
     is("it waits in the daily line, which never names its owner", [row.includes(await imageFolder(OWNER)), row.includes("@")], [true, false]);
@@ -180,15 +180,18 @@ async function main(): Promise<void> {
     const live = await opened("makerlive");
     const guide = `stores/${await storeFolder(OWNER)}/guide.pdf`;
     // The live store's files, written before and up to its move; the next store at the old address is opened after it.
-    put(guide, heldSince(live));
-    put(picture, heldSince(live) + 1);
+    put(guide, Date.parse(live.createdAt));
+    put(picture, Date.parse(live.createdAt) + 1);
     clock += 1_000;
     const moved = await moveAccount(OWNER, NEW);
     if (!moved.ok) throw new Error("not moved");
-    is("the record says when it moved, and the reader gives it back", [(await storeForEmail(NEW))?.movedAt, heldSince(moved.store) > heldSince(live) + 900], [moved.store.movedAt, true]);
+    const at = (await storeForEmail(NEW))!;
+    is("its folders went with it, and the reader gives them back", [at.place, await filesFolder(at), await picturesFolder(at)], [{ files: await storeFolder(OWNER), images: await imageFolder(OWNER) }, await storeFolder(OWNER), await imageFolder(OWNER)]);
     clock += 1_000;
     const next = await opened("makernext");
-    put(upload);
+    const nextUpload = `stores/${await filesFolder(next)}/never-attached.zip`;
+    is("the next store at the old address has folders of its own", [await filesFolder(next), await picturesFolder(next)], [await storeFolder(`#${next.sid}`), await imageFolder(`#${next.sid}`)]);
+    put(nextUpload);
     state.listFailing = when !== "deleted at once";
     console.error = () => {};
     is("the next store at the old address is deleted", (await press(next)).to, "deleted-last");
@@ -197,24 +200,25 @@ async function main(): Promise<void> {
     clock += 1_000;
     if (when !== "deleted at once") is("seen through later", (await retryStoreForgets(Date.now() + 10_000)).done, 1);
     is("its own file is gone, the live store's are not", [...files.keys()].sort(), [picture, guide].sort());
-    // The live store, deleted at its new address: what others wrote there before it came is not its own.
+    // The live store, deleted at its new address: every file it has is in the folders it brought, and what is in the
+    // ones made from the new address is another store's.
     const others = `images/${await imageFolder(NEW)}/before.webp`;
-    const own = `images/${await imageFolder(NEW)}/own.webp`;
-    put(others, moved.store.movedAt! - 1);
+    const own = `images/${await imageFolder(OWNER)}/own.webp`;
+    put(others);
     put(own);
     // Its community's pictures are kept under the community's own id, so they go whatever the time.
     const room = await setCommunity(NEW, true);
     const id = room?.community?.id;
     if (!id) throw new Error("no community");
     const post = `community/${communityFolder(id)}/post.webp`;
-    put(post, moved.store.movedAt! - 1);
+    put(post, Date.parse(live.createdAt) - 1);
     state.listFailing = when !== "deleted at once";
     console.error = () => {};
     is("the live store is deleted as well", (await press((await storeForEmail(NEW))!, undefined, NEW)).to, "deleted-last");
     state.listFailing = false;
     console.error = quiet;
     if (when !== "deleted at once") await retryStoreForgets(Date.now() + 10_000);
-    is("at the address it moved to, only what was written since it came goes, and its community's pictures", [files.has(others), files.has(own), files.has(post)], [true, false, false]);
+    is("everything it kept goes, from before and after its move, and its community's pictures", [...files.keys()], [others]);
   }
 
   part("the other file store says when each file was written too");
@@ -259,7 +263,7 @@ async function main(): Promise<void> {
     garble = undefined;
     is(keysToo ? "a walk that could not forget its keys puts it in line" : "the walk puts its files in line", await one("HLEN", "nl:forget:q"), 1);
     const row = JSON.parse(String((await one("HVALS", "nl:forget:q") as string[])[0])) as { place: unknown };
-    is("with when it opened and when it was deleted", row.place, await firstPlaceOf(OWNER, Date.parse(cut.createdAt), queued.at));
+    is("with when it opened and when it was deleted", row.place, await firstPlaceOf(cut, Date.parse(cut.createdAt), queued.at));
     is("and the line deletes what was left", [(await retryStoreForgets(Date.now() + 10_000)).done, files.size], [1, 0]);
   }
   console.error = quiet;

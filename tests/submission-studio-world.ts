@@ -55,7 +55,7 @@ export function findLesson(_course: unknown, lessonId: string) {
   return lesson ? { lesson, unit: course.modules[0] } : null;
 }
 // lib/store.ts
-export const storeFolder = async () => FOLDER;
+export const filesFolder = async () => FOLDER;
 /** lib/auth.ts normaliseEmail, which lib/suppression.ts (the open's ask whether the buyer was deleted) reads. */
 export const normaliseEmail = (email: string) => email.trim().toLowerCase();
 export const storeRef = () => "owner@example.test";

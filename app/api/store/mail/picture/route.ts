@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { guardStoreWrite } from "@/lib/store-request";
 import { costPauseCode } from "@/lib/plan-standing";
 import { checkMailPicture, keepMailPicture } from "@/lib/mail-pictures";
+import { picturesFolder } from "@/lib/store";
 import { MAX_MAIL_PICTURE_BYTES } from "@/lib/mail-picture-rules";
 
 /** The picture, as text, and room for the words around it. */
@@ -25,7 +26,7 @@ export async function POST(request: NextRequest) {
   const refused = await withinServiceWhy("mail-picture", store.statsId ?? ref, 60, 3_600, store);
   if (refused) return serviceRefusedJson(refused, "slow");
   try {
-    const kept = await keepMailPicture(ref, checked);
+    const kept = await keepMailPicture(await picturesFolder(store), checked);
     return Response.json({ ok: true, ...kept });
   } catch (error) {
     console.error("keeping an email's picture failed", error);

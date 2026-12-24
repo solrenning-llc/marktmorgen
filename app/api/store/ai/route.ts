@@ -20,7 +20,7 @@ import { readPageFacts } from "@/lib/page-facts-read";
 import { readDepth, reachShares } from "@/lib/page-depth";
 import { LANGUAGES, isLanguage } from "@/lib/store-language";
 import { readStats } from "@/lib/stats";
-import { isFree } from "@/lib/store";
+import { isFree, picturesFolder } from "@/lib/store";
 import { idsOfKind, productIds, readListing, readListings } from "@/lib/catalog";
 import { DEFAULT_SEQUENCE_DRAFT, MAX_SEQUENCE_PRODUCTS, SEQUENCE_DRAFT_COUNTS } from "@/lib/sequence-draft";
 import { storeBase } from "@/lib/purchase-email";
@@ -32,7 +32,6 @@ import { formatMoney } from "@/lib/money";
 import { AI_PER_MINUTE, EMAIL_GOALS, type EmailGoal, MAX_AI_NOTES, type ProductKind } from "@/lib/ai-rules";
 import { get } from "@/lib/blob";
 import { imageType, ownsImagePath } from "@/lib/product-image";
-import { imageFolder } from "@/lib/store";
 import { findLesson, readBody, readCourse } from "@/lib/course";
 import { DEFAULT_QUIZ_DRAFT, QUIZ_DRAFT_COUNTS } from "@/lib/quiz-draft";
 import { funnelType } from "@/lib/funnel-types";
@@ -241,7 +240,7 @@ export async function POST(request: NextRequest) {
     const product = sitePage ? { title: sitePage.title } : await readListing(store, text(body.product, 40));
     if (!product) return fail("unknown", 404);
     const path = text(body.path, 200);
-    const folder = await imageFolder(guarded.ref);
+    const folder = await picturesFolder(guarded.store);
     if (!path || !ownsImagePath(path, folder)) return fail("invalid");
     // Read only once the month's job is taken (lib/ai.ts, describePicture): a store with no allowance left never
     // spends a paid file-store read on a request it is then refused.

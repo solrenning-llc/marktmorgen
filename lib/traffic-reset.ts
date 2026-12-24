@@ -28,7 +28,7 @@ import { randomBytes } from "node:crypto";
 import { allowanceWindow } from "@/lib/allowance-window";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { repliesFor } from "@/lib/redis-reply";
-import { type Store, storeFolder, storeRef } from "@/lib/store";
+import { type Store, filesFolder } from "@/lib/store";
 import { countKey, partsKey } from "@/lib/traffic";
 import { PARTS_PER_VISIT } from "@/lib/traffic-rules";
 
@@ -94,7 +94,7 @@ export async function resetVisits(input: { store: Store; to: number; now?: numbe
   if (!Number.isSafeInteger(to) || to < 0) return { ok: false, reason: "invalid" };
   const window = allowanceWindow(store, now);
   if (!window || !isRedisConfigured()) return { ok: false, reason: "no-window" };
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   if (!FOLDER_PATTERN.test(folder)) return { ok: false, reason: "unknown" };
   const key = countKey(folder, window.id);
   const room = partsKey(folder, window.id);

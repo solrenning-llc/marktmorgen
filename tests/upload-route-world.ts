@@ -7,7 +7,7 @@ export function resetWorld(){state.auth=true;state.owns=true;state.lessonOwned=t
 export async function guardStoreWrite(request:Request){return state.auth?{ok:true,ref:'owner@example.test',body:await request.json()}:{ok:false,response:Response.json({ok:false,error:'signed_out'},{status:401})};}
 export async function studioAccess(){return state.auth?{ok:true,access:{store:state.store,ref:'owner@example.test'}}:{ok:false,reason:'signed_out'};}
 export const storeForEmail=async()=>state.store;
-export const storeFolder=async()=>FOLDER;
+export const filesFolder = async () => FOLDER;
 export const storeRef=()=>'owner@example.test';
 // What lib/store-live-cache.ts reads to build the route's store fence (Codex L-20261120-0141); the world's own
 // openReservedVault stands in for the open, so the fence is only carried.

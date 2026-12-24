@@ -65,7 +65,6 @@ import {
   editOption,
   editProduct,
   editStoreLink,
-  imageFolder,
   setPhotoId,
   setProductAbout,
   setProductCall,
@@ -82,10 +81,11 @@ import {
   setPostCount,
   setStripeAccount,
   setSubscription,
-  storeFolder,
   storeForEmail,
   updateDetails,
   updateLook,
+  filesFolder,
+  picturesFolder,
 } from "@/lib/store";
 import { canSellProduct } from "@/lib/store-checkout";
 import { parsePage } from "@/lib/sales-page";
@@ -524,7 +524,7 @@ async function ensureProduct(store: Store, pending: string[]): Promise<{ store: 
 
 /** Each price's own file, in the store's own folder, attached the way an upload is. */
 async function ensureFiles(store: Store, product: Listing, deps: SeedDeps, pending: string[]): Promise<Store> {
-  const folder = await storeFolder(REF);
+  const folder = await filesFolder(store);
   // Whose folder it is, as an upload from the studio notes it (lib/delivery.ts).
   await rememberFolderOwner(folder, REF);
   for (const want of DEMO_PRODUCT.options) {
@@ -575,7 +575,7 @@ async function ensureImage(
   try {
     let image: ProductImage | null = have ? { ...have, alt: want.alt } : null;
     if (!image) {
-      const folder = await imageFolder(REF);
+      const folder = await picturesFolder(store);
       const fetched = async (query: string) => {
         const bytes = await deps.fetchBytes(`${PHOTOS}${want.id}?${query}`);
         const type = sniffPhotoType(bytes);
@@ -756,7 +756,7 @@ async function ensureExtra(store: Store, want: DemoExtra, mark: Mark, deps: Seed
   if (!product) return store;
 
   // Its own PDF, in the store's own folder, attached the way an upload is.
-  const folder = await storeFolder(REF);
+  const folder = await filesFolder(store);
   await rememberFolderOwner(folder, REF);
   const bytes = getDemoFile(want.file);
   const pathname = `${fileFolder(folder, product.id)}${sha(bytes).slice(0, 20)}.pdf`;

@@ -3,7 +3,7 @@ import { BlobNotFoundError } from "@vercel/blob";
 import { DataRoomError } from "@/lib/store-data";
 import { cookies } from "next/headers";
 import { originFrom } from "@/lib/request-origin";
-import { ensureListId, storeFolder, storeRef } from "@/lib/store";
+import { ensureListId, storeRef, filesFolder } from "@/lib/store";
 import { storeKey } from "@/lib/learn";
 import { readCourse, findLesson } from "@/lib/course";
 import { readListing } from "@/lib/catalog";
@@ -83,7 +83,7 @@ export async function POST(request: NextRequest) {
         if (before?.file && asked.path === before.file.path) {
           file = before.file;
         } else {
-          const folder = taskFolder(await storeFolder(storeRef(store)), course.id, lesson.id, who);
+          const folder = taskFolder(await filesFolder(store), course.id, lesson.id, who);
           // A path in this student's own folder.
           if (!ownsTaskPath(asked.path, folder)) return no("invalid");
           const path = asked.path;

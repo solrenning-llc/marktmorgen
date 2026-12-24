@@ -14,7 +14,7 @@
  */
 import { NextRequest } from "next/server";
 import { POST as hitRoute } from "@/app/api/store/hit/route";
-import { HIT_FIELDS_MAX_BYTES, HIT_FIELD_MAX_BYTES, HIT_TEXT_FIELDS, STORE_FOR_HIT, type Store, claimHandle, ownerKey, storeFolder, storeForHandle, storeForHit } from "@/lib/store";
+import { HIT_FIELDS_MAX_BYTES, HIT_FIELD_MAX_BYTES, HIT_TEXT_FIELDS, STORE_FOR_HIT, type Store, claimHandle, imageFolder, moveAccount, ownerKey, storeFolder, storeForHandle, storeForHit } from "@/lib/store";
 import { countAffiliateClick, countHit, countVisit, isStorePeople } from "@/lib/visit";
 import { productIdFor } from "@/lib/catalog";
 import { visitsIn } from "@/lib/traffic";
@@ -120,6 +120,7 @@ async function checks(): Promise<void> {
     allowanceAnchor: { subscriptionId: "sub_Fields123456", start: 1_789_000_000_000, end: 1_790_000_000_000 },
     affiliates: { enabled: true, percent: 30, days: 30, rates: { abcdef123: 10 } },
     extra: true,
+    place: { files: "a".repeat(32), images: "b".repeat(24) },
     links: [
       { id: "nolabel", title: "", url: "https://example.com/a" },
       { id: "head", title: "A heading", url: "", header: true },
@@ -133,7 +134,7 @@ async function checks(): Promise<void> {
 
   part("A count reads the same fields as the whole record has");
   const read = (await storeForHit("fields"))!;
-  const fields = [...HIT_TEXT_FIELDS, "extra", "subscriptionActive", "trialEnds", "period", "allowanceAnchor"] as const;
+  const fields = [...HIT_TEXT_FIELDS, "extra", "subscriptionActive", "trialEnds", "period", "allowanceAnchor", "place"] as const;
   for (const field of fields) is(`${field} is the record's`, (read.store as Record<string, unknown>)[field], (full as Record<string, unknown>)[field]);
   is("the programme is on, as in the record", read.store.affiliates.enabled, full.affiliates.enabled);
 
@@ -182,6 +183,14 @@ async function checks(): Promise<void> {
   is("an old product the whole reader drops (no title) is not known either", untitled.counted?.productKnown, productIdFor(untitled.whole, "legacyP") === "legacyP");
   redis.run(["SET", recordKey, JSON.stringify(rich)]);
 
+  part("The folders a store names, which its visits are counted under");
+  const none = await recordWith({ place: undefined });
+  is("a store that names none reads as before", [none.whole.place, none.counted?.store.place], [undefined, undefined]);
+  for (const [what, place] of [["null", null], ["a text", "x"], ["one missing", { files: "a".repeat(32) }], ["too long", { files: "a".repeat(33), images: "b".repeat(24) }], ["not a folder's name", { files: "z".repeat(32), images: "b".repeat(24) }]] as const) {
+    const odd = await recordWith({ place });
+    is(`named in a shape that does not read (${what}): no count, as no store is read whole`, [odd.whole, odd.counted], [null, null]);
+  }
+
   part("The bound holds at the longest escapes");
   const control = "\u0001".repeat(HIT_FIELD_MAX_BYTES);
   const worst = { ...rich, ...Object.fromEntries(HIT_TEXT_FIELDS.map((field) => [field, control])), allowanceAnchor: { subscriptionId: control, start: 1, end: 2 } };
@@ -190,6 +199,17 @@ async function checks(): Promise<void> {
   is("every text field at its longest, every byte escaped: under HIT_FIELDS_MAX_BYTES", Buffer.byteLength(longest) <= HIT_FIELDS_MAX_BYTES, true);
   is("and it is near the bound, so the bound is not loose", Buffer.byteLength(longest) > HIT_FIELDS_MAX_BYTES - 1_024, true);
   redis.run(["SET", recordKey, JSON.stringify(rich)]);
+
+  part("A store that moved to another address is counted where its visits were");
+  const MOVER = "mover@example.com";
+  await claimHandle(MOVER, "mover", "Mover", "");
+  const old = await storeFolder(MOVER);
+  if (!(await moveAccount(MOVER, "moved@example.com")).ok) throw new Error("not moved");
+  const moved = (await storeForHandle("mover"))!;
+  is("its folders went with it", moved.place, { files: old, images: await imageFolder(MOVER) });
+  await hit({ h: "mover", k: "v", r: "", u: "", m: "", g: "" });
+  const at = allowanceWindow(moved, Date.now())!.id;
+  is("the visit is counted there, and none under the new address", [await visitsIn(old, at), await visitsIn(await storeFolder("moved@example.com"), at)], [1, 0]);
 
   part("What a count does with the store reads only the fields the script answers");
   const allowed = new Set<string>([...fields, "affiliates"]);

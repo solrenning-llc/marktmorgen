@@ -4,7 +4,7 @@ import { jsonAccess } from "@/lib/studio-route";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { readListingExactly } from "@/lib/catalog";
 import { findLesson, readCourse } from "@/lib/course";
-import { type Store, storeFolder, storeRef } from "@/lib/store";
+import { type Store, filesFolder } from "@/lib/store";
 import { takeAllowance } from "@/lib/store-allowance";
 import { readSubmissionReply, readSubmissionSetup } from "@/lib/submission-rules";
 import { SUBMISSION_LIST_UNITS, SUBMISSION_REPLY_UNITS, readReviewCursor, readSetupFor, replySubmission, reviewCursorText, reviewList, saveSetupFor } from "@/lib/submission-store";
@@ -55,7 +55,7 @@ export async function GET(request: NextRequest) {
       const refused = await takeMore(access.store, SUBMISSION_LIST_UNITS);
       if (refused) return refused;
       const cursor = params.has("before") ? readReviewCursor(params.get("before")) : null;
-      const page = await reviewList(await storeFolder(storeRef(access.store)), found.courseId, Math.floor(Date.now() / 1000), cursor ?? undefined);
+      const page = await reviewList(await filesFolder(access.store), found.courseId, Math.floor(Date.now() / 1000), cursor ?? undefined);
       return json({
         ok: true,
         next: page.next ? reviewCursorText(page.next) : null,
@@ -120,7 +120,7 @@ export async function POST(request: NextRequest) {
       const refused = await takeMore(store, SUBMISSION_REPLY_UNITS);
       if (refused) return refused;
       const done = await replySubmission(
-        { data: store, folder: await storeFolder(storeRef(store)), courseId: found.courseId, id: text(body.submission, 40), reply: read.reply },
+        { data: store, folder: await filesFolder(store), courseId: found.courseId, id: text(body.submission, 40), reply: read.reply },
         Math.floor(Date.now() / 1000),
       );
       if (!done.ok) return no(done.reason === "state" ? "reviewed" : done.reason, done.reason === "gone" ? 404 : done.reason === "too_long" ? 400 : 409);

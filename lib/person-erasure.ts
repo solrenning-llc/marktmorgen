@@ -41,7 +41,7 @@
  */
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { type Store, ensureListId, ensureStatsId, storeFolder, storeRef } from "@/lib/store";
+import { type Store, ensureListId, ensureStatsId, storeRef, filesFolder } from "@/lib/store";
 import { readKindExact } from "@/lib/catalog";
 import { readCoursesExact } from "@/lib/course";
 import { emailKey, forgetLearnerPerson, learnerProbes, storeKey } from "@/lib/learn";
@@ -163,7 +163,7 @@ export const ERASERS: Eraser[] = [
     },
   },
   // Files they sent for review (750 [CD1]): open uploads given up, records deleted, files deleted with the rest below.
-  { module: "lib/submission-store.ts", run: async (s, files) => forgetSubmissionsPerson(await storeFolder(storeRef(s.store)), s.learner, files, undefined, s.store) },
+  { module: "lib/submission-store.ts", run: async (s, files) => forgetSubmissionsPerson(await filesFolder(s.store), s.learner, files, undefined, s.store) },
   { module: "lib/certificate.ts", run: (s) => forgetCertificatesPerson(s.courses.map((c) => c.courseId), s.email, s.store) },
   {
     module: "lib/lesson-comments.ts",

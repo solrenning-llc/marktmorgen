@@ -7,7 +7,7 @@ export async function redisPipeline(commands: unknown): Promise<unknown[]> {
   world.reads++; if(world.throws)throw Error('unavailable'); return world.results;
 }
 export const storeRef = (_store: unknown) => 'synthetic-owner';
-export const storeFolder = async (_ref: string) => world.folder;
+export const filesFolder = async (_store: unknown) => world.folder;
 export const rememberFolderOwner = async (..._args: unknown[]) => {};
 export const deriveKey = (_name: string) => null;
 export const monthKey = (date = new Date()) => date.toISOString().slice(0,7);

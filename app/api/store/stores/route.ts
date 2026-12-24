@@ -5,7 +5,7 @@ import { forgetStoreReadings } from "@/lib/store-readings";
 import { away, creatorFrom, storeCookie } from "@/lib/studio-route";
 import { limited } from "@/lib/request-guard";
 import { forgetStoreWorkflows } from "@/lib/flows";
-import { type Store, type FirstPlace, deleteStore, firstPlaceOf, heldSince, imageFolder, storeFolder, storeRef } from "@/lib/store";
+import { type FirstPlace, type Store, deleteStore, firstPlaceOf, filesFolder, picturesFolder } from "@/lib/store";
 import { deleteFile, listFiles } from "@/lib/file-store";
 import { isVaultConfigured } from "@/lib/vault";
 import { communityFolder } from "@/lib/community-image";
@@ -38,10 +38,9 @@ import { forgetMemory } from "@/lib/assistant-memory-store";
  * deleted-store-files (tests/plan-cost-registry.ts).
  */
 async function forgetStoreFiles(store: Store, first: FirstPlace | null): Promise<boolean> {
-  const ref = storeRef(store);
-  const folder = await storeFolder(ref);
+  const folder = await filesFolder(store);
   const prefixes = [
-    `images/${await imageFolder(ref)}/`,
+    `images/${await picturesFolder(store)}/`,
     `stores/${folder}/`,
     ...(isVaultConfigured() ? [`vault/${folder}/`] : []),
     ...(store.community ? [`community/${communityFolder(store.community.id)}/`] : []),
@@ -148,7 +147,7 @@ export async function POST(request: NextRequest) {
       // Its files: an empty store still keeps pictures (links, pages, emails, its community's posts) that app/api/image
       // hands to anybody with the address; its record is gone now, so only this and the line find them. A folder not
       // listed puts the store in the line, with its community, which lists every folder again (#4348).
-      const place = result.store.extra ? null : await firstPlaceOf(ref, heldSince(result.store), Date.now());
+      const place = result.store.extra ? null : await firstPlaceOf(result.store, Date.parse(result.store.createdAt), Date.now());
       const putInLine = async () => {
         await queueStoreForget(result.store.statsId ?? null, result.store.sid, Date.now(), result.store.community?.id ?? null, place).catch((queued: unknown) =>
           console.error("putting a deleted store's webhooks, keys, assistant notes and files in line failed", queued),

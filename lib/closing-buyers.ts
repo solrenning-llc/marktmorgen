@@ -35,7 +35,7 @@ import { onAccount } from "@/lib/stripe-account";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { textCountOf } from "@/lib/redis-count";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
-import { type Store, saleHandles, storeFolder, storeRef } from "@/lib/store";
+import { type Store, saleHandles, filesFolder } from "@/lib/store";
 import { paypalOrderKeys } from "@/lib/paypal-sales";
 import { importedBuyers } from "@/lib/imported-purchases";
 import { storeBase } from "@/lib/purchase-email";
@@ -257,7 +257,7 @@ function searchPageOf(reply: unknown): { rows: Record<string, unknown>[]; next: 
 export async function tellBuyers(store: Store, endedAt: number, day: number, after: string, until: number, pagesRead = 0, maxPages = Number.POSITIVE_INFINITY): Promise<Told> {
   const postal = companyPostal();
   if (!postal) return { done: false, after, pages: pagesRead, sent: 0, untold: 0, blocked: "postal" };
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   const out: Told = { done: false, after: CURSOR.test(after) ? after : "", pages: pagesRead, sent: 0, untold: 0 };
   const members = new Map<string, string>();
   for (const paid of (await paidPeriods(store)).values()) {
@@ -368,7 +368,7 @@ export async function tellBuyers(store: Store, endedAt: number, day: number, aft
 /** The short email to everyone told, once the plan runs again; true when all of it went (or there was nobody). */
 export async function tellStaysOpen(store: Store, until: number): Promise<boolean> {
   if (!isRedisConfigured()) return false;
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   const postal = companyPostal();
   const base = storeBase(store);
   for (let round = 0; round < 1_000; round += 1) {
@@ -402,7 +402,7 @@ export async function tellStaysOpen(store: Store, until: number): Promise<boolea
  */
 export async function toldOf(store: Store, email: string): Promise<{ toldAt: number } | null> {
   if (!isRedisConfigured()) return null;
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   const mark = markOf(repliesFor(await redisPipeline([["HGET", toldKey(folder), normaliseEmail(email)]]), 1)?.[0]);
   // Unknown is never "not yet": it fails the whole copy (lib/person-copy.ts, copyPerson), as any read that fails does.
   if (mark === null) throw new UnknownReplyError("an entry of a closing's told list");
@@ -442,7 +442,7 @@ export async function tellRefundShort(
   const out = { sent: 0, untold: 0, uncredited: 0, ok: true };
   if (!short.length) return out;
   if (!postal) return { ...out, ok: false };
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   // Every member's mark is read before any credit is taken: one that cannot
   // be read (audit SG2, CX-123 rule 24) is not known to be paid for or not,
   // so nothing is taken or sent this round, and it is tried again.

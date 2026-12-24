@@ -117,7 +117,7 @@ const OWNER = "owner@example.com";
 const OTHER = "other@example.com";
 const PAUSE_DUE = "nl:pause:due";
 const weeklyKey = (handle: string) => `nl:weekly:to:${handle}`;
-const isScript = (name: string) => (k: string) => k.startsWith(`-- marktmorgen:${name}:v1\n`);
+const isScript = (name: string) => (k: string) => /^:v[0-9]+\n/.test(k.slice(`-- marktmorgen:${name}`.length)) && k.startsWith(`-- marktmorgen:${name}`);
 const isOwnerRecord = (k: string) => k.startsWith("nl:store:owner:");
 
 /** A clean database and an idle walk that ran long ago. */
@@ -192,6 +192,8 @@ async function main(): Promise<void> {
     is("the walk prepares the closed store and stops at its first page", [await run(), (await original([["HLEN", BATCH_KEY]]))[0]], ["threw", 1]);
     let opened = false;
     after("GET", isOwnerRecord, async () => {
+      // With nothing left to say whose the folder is, the new store has the closed one's (lib/store.ts claimHandle).
+      await original([["DEL", `nl:store:folder-owner:${await storeFolder(OWNER)}`]]);
       opened = (await claimHandle(OWNER, "fresh", "Fresh store", "")).ok;
       await original([["ZADD", PAUSE_DUE, Date.now() + 86_400_000, OWNER], ["SET", `nl:pause:${OWNER}`, "live"], ["SET", `nl:store:folder-owner:${await storeFolder(OWNER)}`, OWNER]]);
     });

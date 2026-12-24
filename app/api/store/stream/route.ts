@@ -8,7 +8,7 @@ import { rememberFolderOwner } from "@/lib/delivery";
 import { MAX_FILE_BYTES, safeFileName } from "@/lib/product-file";
 import { costPauseCode, storageRefusal, standingOf } from "@/lib/plan-standing";
 import { fits, storageBrakeFor, storageUsed } from "@/lib/storage-quota";
-import { storeFolder, storeForEmail } from "@/lib/store";
+import { storeForEmail, filesFolder } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { isStreamConfigured, openUpload } from "@/lib/stream";
 import { VIDEO_RECORD_BYTES } from "@/lib/stream-rules";
@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
     // Nothing new is stored while a renewal is unpaid (232 [CA1] unit 4).
     { const paused = costPauseCode(store); if (paused) return Response.json({ ok: false, error: paused }, { status: 409 }); }
     if (!(await reserveStoreUpload(store, bytes, "stream"))) return Response.json({ ok: false, error: "off" }, { status: 404 });
-    const folder = await storeFolder(ref);
+    const folder = await filesFolder(guarded.store);
     const refused = await withinServiceWhy("stream-door", folder, DOORS_PER_HOUR, 3600, store);
     if (refused) return serviceRefusedJson(refused, "slow_down");
     // What a store may keep goes by where it stands with its plan (lib/plan-standing.ts).

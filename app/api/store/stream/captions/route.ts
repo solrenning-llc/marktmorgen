@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 import { MAX_CAPTION_BYTES } from "@/lib/captions";
 import { readKind } from "@/lib/catalog";
 import { ITEM_ID_PATTERN, findLesson, readCourses } from "@/lib/course";
-import { storeFolder, storeForEmail } from "@/lib/store";
+import { storeForEmail, filesFolder } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { dropCaption, isStreamConfigured } from "@/lib/stream";
 import { addStoreCaption } from "@/lib/store-caption";
@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
     const courses = await readCourses(courseIds);
     const found = [...courses.values()].map((course) => findLesson(course, lessonId)).find((hit) => hit !== null);
     const pathname = found?.lesson.video?.pathname ?? "";
-    const folder = await storeFolder(ref);
+    const folder = await filesFolder(guarded.store);
     if (readStreamPath(pathname)?.folder !== folder) return Response.json({ ok: false, error: "unknown" }, { status: 404 });
     const refused = await withinServiceWhy("stream-captions", folder, CHANGES_PER_HOUR, 3600, store);
     if (refused) return serviceRefusedJson(refused, "slow_down");

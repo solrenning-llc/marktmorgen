@@ -74,7 +74,7 @@ import { readAllListings } from "@/lib/catalog";
 import { readCourses } from "@/lib/course";
 import { readFlows } from "@/lib/flows";
 import { FINAL_INDEX, finalScoreOf } from "@/lib/closing-holds";
-import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, firstPlaceOf, handleLeadsToStore, heldSince, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
+import { type FirstPlace, type Store, MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, firstPlaceOf, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef, filesFolder } from "@/lib/store";
 import { domainKey } from "@/lib/domains";
 import { dropTeam, memberStoresExact, readTeam } from "@/lib/team";
 import { hostCalendarKeys } from "@/lib/host-calendar";
@@ -147,8 +147,8 @@ export type Batched = {
    * store stays in the batch, set aside, until each is known (Claude 4 on #3660).
    */
   calendars?: string[];
-  /** Since when an account's first store, deleted, was kept under its key (ms; lib/store.ts heldSince): its files are those written from then to `at`. */
-  since?: number;
+  /** Where an account's first store, deleted, kept its files, and since when (lib/store.ts firstPlaceOf): its record is gone when they are asked for. */
+  place?: FirstPlace;
   /** Its last mark was written (ms; finishStores): it stays in the batch only for `calendars`, and is not told again. */
   finished?: number;
   /**
@@ -216,7 +216,7 @@ export async function marksOf(store: Store): Promise<{ marks: string[]; files: {
 
 /** The ids the store record itself names: its own (store, stats, list, calls, catalog, community, files' folder, photo) and every id-like word in it. */
 async function recordIds(store: Store): Promise<string[]> {
-  const own = [store.sid, store.statsId, store.listId, store.callsId, store.catalog?.id, store.community?.id, await storeFolder(storeRef(store)), store.photoId];
+  const own = [store.sid, store.statsId, store.listId, store.callsId, store.catalog?.id, store.community?.id, await filesFolder(store), store.photoId];
   return [...own.filter((id): id is string => typeof id === "string" && id.length >= 6), ...idsIn(JSON.stringify(store))];
 }
 
@@ -792,7 +792,7 @@ export async function queueDeleted(store: Store, now = Date.now()): Promise<Batc
     deleted: true,
     queued: true,
     // Its owner's own calendar goes with the last store they serve, decided once this one is walked (decideCalendars).
-    ...(store.extra ? {} : { calendars: [store.email], since: heldSince(store) }),
+    ...(store.extra ? {} : { calendars: [store.email], place: await firstPlaceOf(store, Date.parse(store.createdAt), now) }),
     ...(store.community?.id ? { community: store.community.id } : {}),
   };
   const written = repliesFor(await redisPipeline([["HSET", BATCH_KEY, ref, JSON.stringify(entry)]]), 1)?.[0];
@@ -862,8 +862,8 @@ async function admitDeleted(entries: Map<string, Batched>, raws: Map<string, str
       sure = false;
       continue;
     }
-    const first = ref === entry.email ? await firstPlaceOf(ref, entry.since ?? Number.NaN, entry.at) : null;
-    if (!standing || (first && standing.sid !== entry.sid)) {
+    const first = entry.place ?? null;
+    if (!standing || (ref === entry.email && standing.sid !== entry.sid)) {
       let settled: boolean;
       try {
         settled = await settleDeletedStore({ ref, sid: entry.sid, email: entry.email, holds: entry.holds ?? [entry.handle] });
@@ -951,7 +951,7 @@ export function ownerOfKey(key: string, rule: Closing, owners: Owners): string |
 /**
  * An id of a closing store that a live store may hold now (rule 30): its key, when it is its owner's address (an
  * account's first store), and the folder derived from it (storeFolder), which a first store its owner opens again
- * under the same address has too (lib/store.ts, claimHandle, once the closed store's record is gone); an address it
+ * under the same address may have too (lib/store.ts, filesFolder, claimHandle), held only by one that has it; an address it
  * let go of or held, which another store may claim once its month on the shelf is over; its Stripe account, which
  * another store of its owner may sell through since it was prepared. A key or a list's member named only by such an
  * id is not proven to be the closing store's: it goes only when no live store holds the id, read exactly at the page
@@ -960,7 +960,7 @@ export function ownerOfKey(key: string, rule: Closing, owners: Owners): string |
  * closed store had let go of lost its weekly team, and a store that connected the closed one's account lost its
  * account's records.
  */
-type Held = { kind: "key" | "address" | "account"; id: string; email: string };
+type Held = { kind: "key" | "folder" | "address" | "account"; id: string; email: string };
 
 /** The ids of the batch's stores a live store may hold, and whether one does. */
 type Reuse = { held: Map<string, Held>; live: (held: Held, page: Map<string, boolean>) => Promise<boolean> };
@@ -1034,6 +1034,12 @@ async function ownsAnother(email: string, sid: string): Promise<boolean> {
   return false;
 }
 
+/** Whether the first store under this address now has this folder, read exactly (lib/store.ts filesFolder). */
+async function folderHeld(email: string, folder: string): Promise<boolean> {
+  const store = await storeUnder(email, "whether a live store has a closing store's folder (GET)");
+  return store !== null && (await filesFolder(store)) === folder;
+}
+
 /** Whether a store of this owner sells through this Stripe account now, read exactly: its first store and every other store of its account. */
 async function accountHeld(email: string, account: string): Promise<boolean> {
   const first = await storeUnder(email, "whether the owner's first store sells through a closing store's account (GET)");
@@ -1064,9 +1070,9 @@ async function reuseOf(batch: Map<string, Batched>): Promise<Reuse> {
   const held = new Map<string, Held>();
   for (const entry of batch.values()) {
     if (entry.ref === entry.email) {
-      const key: Held = { kind: "key", id: entry.ref, email: entry.email };
-      held.set(entry.ref, key);
-      held.set(await storeFolder(entry.ref), key);
+      held.set(entry.ref, { kind: "key", id: entry.ref, email: entry.email });
+      const folder = await storeFolder(entry.ref);
+      held.set(folder, { kind: "folder", id: folder, email: entry.email });
     }
     for (const handle of entry.handles) held.set(handle, { kind: "address", id: handle, email: entry.email });
     for (const mark of entry.marks) if (STRIPE_ACCOUNT_PATTERN.test(mark)) held.set(mark, { kind: "account", id: mark, email: entry.email });
@@ -1079,6 +1085,7 @@ async function reuseOf(batch: Map<string, Batched>): Promise<Reuse> {
       if (liveForRun.has(tag)) return true;
       if (page.has(tag)) return page.get(tag)!;
       const yes = one.kind === "key" ? (await storeUnder(one.id, "whether a live store holds a closing store's key (GET)")) !== null
+        : one.kind === "folder" ? await folderHeld(one.email, one.id)
         : one.kind === "address" ? await addressHeld(one.id)
         : await accountHeld(one.email, one.id);
       page.set(tag, yes);
@@ -1091,11 +1098,13 @@ async function reuseOf(batch: Map<string, Batched>): Promise<Reuse> {
 /**
  * What the walk deletes of what an id a live store may hold names, done only while no live store holds it, read in
  * the same step (rule 30, Codex M on #3156). KEYS: what says who holds the id (`checks` of them), then what changes.
- * ARGV: the id's kind, `checks`, the Stripe account (its kind "account"), the account's other stores as the walk read
+ * ARGV: the id's kind, `checks`, the Stripe account or the folder (their kinds), the account's other stores as the walk read
  * them (`known` of them), then the change: DEL, which deletes every key after the checks in one command, or SREM, ZREM
  * or HDEL, which take the members that follow out of the one key after the checks in one command.
  *
  *   - "key", a store's key (an account's first store): held while a record is kept under it (KEYS[1]), whatever it holds.
+ *   - "folder", the one made from that key: held while the record kept under the key (KEYS[1]) names no folders of its
+ *     own, or names this one.
  *   - "address": held while its key (KEYS[1]) leads to a store, as handleLeadsToStore (lib/store.ts) reads it.
  *   - "account": held while the owner's first store (KEYS[1]) or one of their other stores (KEYS[3...]) sells through
  *     it; the set of their other stores (KEYS[2]) must be exactly the one read, or -2 and nothing is done.
@@ -1103,12 +1112,19 @@ async function reuseOf(batch: Map<string, Batched>): Promise<Reuse> {
  * 1 done; 0 held, nothing done; -1 a change it does not make or a record that does not read; -2 the owner's stores
  * changed since they were read. A key of another type than its check reads makes the script fail, and nothing is done.
  */
-const CLOSING_UNHELD = `-- marktmorgen:closing-unheld:v1
+const CLOSING_UNHELD = `-- marktmorgen:closing-unheld:v2
 local kind, checks, known = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[4])
 local op = ARGV[5 + known]
 if not ((op == "DEL" and #KEYS > checks) or ((op == "SREM" or op == "ZREM" or op == "HDEL") and #KEYS == checks + 1 and #ARGV > 5 + known)) then return -1 end
 if kind == "key" then
   if redis.call("EXISTS", KEYS[1]) == 1 then return 0 end
+elseif kind == "folder" then
+  local raw = redis.call("GET", KEYS[1])
+  if raw then
+    local ok, record = pcall(cjson.decode, raw)
+    if not ok or type(record) ~= "table" then return -1 end
+    if type(record.place) ~= "table" or record.place.files == ARGV[3] then return 0 end
+  end
 elseif kind == "address" then
   local holder = redis.call("GET", KEYS[1])
   if holder and holder ~= "" and string.sub(holder, 1, 9) ~= "released:" then return 0 end
@@ -1154,6 +1170,7 @@ async function unlessHeld(one: Held, change: Unheld): Promise<boolean> {
   let checks: string[];
   let known: string[] = [];
   if (one.kind === "key") checks = [ownerKeyOf(one.id)];
+  else if (one.kind === "folder") checks = [ownerKeyOf(one.email)];
   else if (one.kind === "address") checks = [storeHandleKey(one.id)];
   else {
     const replies = repliesFor(await redisPipeline([["SMEMBERS", accountStoresKey(one.email)]]), 1);
@@ -1166,7 +1183,7 @@ async function unlessHeld(one: Held, change: Unheld): Promise<boolean> {
   const targets = change.op === "DEL" ? change.keys : [change.key];
   const replies = repliesFor(await redisPipeline([[
     "EVAL", CLOSING_UNHELD, checks.length + targets.length, ...checks, ...targets,
-    one.kind, checks.length, one.kind === "account" ? one.id : "", known.length, ...known, change.op, ...(change.op === "DEL" ? [] : change.members),
+    one.kind, checks.length, one.kind === "account" || one.kind === "folder" ? one.id : "", known.length, ...known, change.op, ...(change.op === "DEL" ? [] : change.members),
   ]]), 1);
   const answer = replies?.[0];
   if (answer === 1) return true;

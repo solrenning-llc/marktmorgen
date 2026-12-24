@@ -25,7 +25,7 @@
  * given to. What the store wrote to or about the person (a note, a reply,
  * feedback on their work) is in, because it is data about them.
  */
-import { type Store, storeFolder, storeRef } from "@/lib/store";
+import { type Store, filesFolder } from "@/lib/store";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { type ErasureScope } from "@/lib/erasure-rules";
@@ -427,7 +427,7 @@ export const COPIERS: Readonly<Record<string, Copier>> = {
   "lib/submission-store.ts": async (s) => {
     // Named by the course's product as the other course records are; a course since deleted by its own id.
     const productOf = new Map(s.courses.map((c) => [c.courseId, c.productId]));
-    return submissionsCopyOf(await storeFolder(storeRef(s.store)), s.learner, (courseId) => productOf.get(courseId) ?? null);
+    return submissionsCopyOf(await filesFolder(s.store), s.learner, (courseId) => productOf.get(courseId) ?? null);
   },
   // Withdrawn ones too: the erasure deletes them, so they are kept about the person.
   "lib/certificate.ts": async (s) => certificatesOf(s.courses.map((c) => c.courseId), s.email),

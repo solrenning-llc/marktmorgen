@@ -2,7 +2,7 @@ import { withinStore } from "@/lib/metered-limits";
 import { type NextRequest, after } from "next/server";
 import { originFrom } from "@/lib/request-origin";
 import { dropReviewQuote, refreshStoreQuotes } from "@/lib/store-quotes";
-import { ensureStatsId, normaliseHandle, setReviewed, storeForHandle, storeRef } from "@/lib/store";
+import { ensureStatsId, normaliseHandle, setReviewed, storeForHandle, storeRef, picturesFolder } from "@/lib/store";
 import { clientAddress, fromAnotherSite, limited, withinLimit, unknownLimit } from "@/lib/request-guard";
 import { type Door, doorFields, openDoor, readDoor, reviewPagePath } from "@/lib/review-proof";
 import { MAX_REVIEW_PHOTO_BYTES, type ReviewPhoto, deleteReview, markOneRefunded, readRating, readReview, reviewId, saveReview, setReviewPhoto } from "@/lib/reviews";
@@ -160,7 +160,7 @@ export async function POST(request: NextRequest) {
     let photoFailed = false;
     if (granted && checked) {
       try {
-        photo = await putReviewPhoto(storeRef(store), checked);
+        photo = await putReviewPhoto(await picturesFolder(store), checked);
       } catch (error) {
         // The slot stays used (the cost side fails closed); the words stay saved; the buyer is told the photo was not added.
         console.error("keeping a review's photo failed", error);

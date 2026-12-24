@@ -8,7 +8,7 @@ import { DataRoomError } from "@/lib/store-data";
 import { MAX_AI_LESSONS, MAX_AI_MODULES } from "@/lib/ai-rules";
 import { headFile as head } from "@/lib/file-store";
 import { deleteOrSweep } from "@/lib/file-drop";
-import { setCourseLessons, setProductCourse, setProductHidden, storeForEmail, storeFolder } from "@/lib/store";
+import { setCourseLessons, setProductCourse, setProductHidden, storeForEmail, filesFolder } from "@/lib/store";
 import { jsonAccess, refusedJson } from "@/lib/studio-route";
 import { lockedFor } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
@@ -485,7 +485,7 @@ export async function POST(request: NextRequest) {
         if (lock) return refusedJson("locked");
         // The file has to sit in this account's folder for this very lesson,
         // and what it is is read from storage, not from the browser.
-        const folder = await storeFolder(ref);
+        const folder = await filesFolder(guarded.store);
         let file: ProductFile;
         if (kind === "video" && isStreamPath(pathname)) {
           // A video sent to the service that keeps it in several sizes

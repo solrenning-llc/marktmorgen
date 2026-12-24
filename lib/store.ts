@@ -263,6 +263,9 @@ export const RELEASE_QUARANTINE_DAYS = 30;
 /** Marks a name that was let go and is not owned by anyone yet. */
 const RELEASED_PREFIX = "released:";
 
+/** Whose a folder is (lib/delivery.ts rememberFolderOwner): the key its store is kept under. */
+const folderOwnerKey = (folder: string) => `nl:store:folder-owner:${folder}`;
+
 /*
  * Prices are held as whole numbers of the store's currency's smallest unit
  * (priceCents is cents for a store in dollars, yen for one in yen), so no
@@ -374,8 +377,8 @@ export type Store = {
    */
   extra: boolean;
   createdAt: string;
-  /** When the store was last moved to another address (ms, moveAccount): the files it had stay in the old one's folder. */
-  movedAt?: number;
+  /** The store's folders when they are not the ones made from its key (filesFolder): hashes, never an address. */
+  place?: StorePlace;
   /** First explicit draft publication observed after activation tracking began; absent for older stores. */
   firstOfferPublishedAt?: string;
   /** True only for stores registered after activation tracking was installed. */
@@ -1032,22 +1035,45 @@ export async function imageFolder(email: string): Promise<string> {
   return (await sha256Hex(`nimbus-images:${email.toLowerCase()}`)).slice(0, 24);
 }
 
-/**
- * Where an account's first store kept its files, and from when to when (ms). The folders are hashes made from its
- * owner's address, so what still has to delete the files of one its owner deleted (lib/store-forget-retry.ts) keeps
- * these and never the address. Other stores have the same folders: the next one the account opens, and one that was
- * there before and moved to another address, which still sells the files it left there (moveAccount). Only the time
- * tells their files apart.
- */
-export type FirstPlace = { files: string; images: string; from: number; to: number };
+/** The two folders of one store: its files' (storeFolder) and its pictures' (imageFolder). */
+export type StorePlace = { files: string; images: string };
 
-export async function firstPlaceOf(email: string, from: number, to: number): Promise<FirstPlace> {
-  return { files: await storeFolder(email), images: await imageFolder(email), from, to };
+type Placed = Pick<Store, "email" | "sid" | "extra" | "place">;
+
+/**
+ * The folder a store's files are in, which also names what is counted and kept by folder: its visits, its orders, its
+ * students' files. The one its record names, or the one made from its key. An account's first store is kept under its
+ * owner's address, and that address can change: the store takes its folders with it (moveAccount), or its files,
+ * its students' files and its month's counts would stay behind under the old address (#6025). Always asked of the
+ * store, never worked out from its address.
+ */
+export async function filesFolder(store: Placed): Promise<string> {
+  return store.place?.files ?? storeFolder(storeRef(store));
 }
 
-/** Since when (ms) a store is kept under its key: its opening, or its last move to another address. NaN when it does not read. */
-export function heldSince(store: Pick<Store, "createdAt" | "movedAt">): number {
-  return Math.max(Date.parse(store.createdAt), store.movedAt ?? 0);
+/** The folder a store's pictures are in, found as filesFolder finds the other. */
+export async function picturesFolder(store: Placed): Promise<string> {
+  return store.place?.images ?? imageFolder(storeRef(store));
+}
+
+/** A record's folders: none, both, or it throws, so the record does not read: its folders are never guessed. */
+export function placeField(value: unknown): { place?: StorePlace } {
+  if (value === undefined) return {};
+  const { files, images } = (value ?? {}) as Partial<Record<keyof StorePlace, unknown>>;
+  if (typeof files !== "string" || !/^[0-9a-f]{32}$/.test(files) || typeof images !== "string" || !/^[0-9a-f]{24}$/.test(images)) throw new Error("a store's folders");
+  return { place: { files, images } };
+}
+
+/**
+ * Where an account's first store kept its files, and from when to when (ms). The folders are hashes, so what still has
+ * to delete the files of one its owner deleted (lib/store-forget-retry.ts) keeps these and never the address. A store
+ * opened at that address before stores named their folders may have the same ones, and one that moved away before
+ * then still sells the files it left there. Only the time tells their files apart.
+ */
+export type FirstPlace = StorePlace & { from: number; to: number };
+
+export async function firstPlaceOf(store: Placed, from: number, to: number): Promise<FirstPlace> {
+  return { files: await filesFolder(store), images: await picturesFolder(store), from, to };
 }
 
 /** A record's held links, and the entries it could not read, kept as they are (lib/takedown-hold.ts). */
@@ -1250,7 +1276,7 @@ function parseStore(raw: unknown): Store | null {
       paypalStoppedAt: Number.isSafeInteger(value.paypalStoppedAt) && (value.paypalStoppedAt as number) > 0 ? (value.paypalStoppedAt as number) : 0,
       paypalPast: parsePayPalSeller(value.paypalPast),
       // Last, where a move writes it: what a broken move left is compared as text (settleDoubledStore).
-      ...(Number.isSafeInteger(value.movedAt) && (value.movedAt as number) > 0 ? { movedAt: value.movedAt as number } : {}),
+      ...placeField(value.place),
     };
   } catch {
     return null;
@@ -1533,10 +1559,12 @@ export const HIT_FIELDS_MAX_BYTES = (HIT_TEXT_FIELDS.length + 1) * HIT_FIELD_MAX
  *   - a product as productIdFor names it (lib/catalog.ts, parseCatalog: the items of a catalog with its own id, or the
  *     old products list of a record from before catalogs; the first of each id, MAX_PRODUCTS at most);
  *   - a period or an anchor that parseStore would not take (a funded or renews of another kind, an anchor that is not
- *     an object) is answered so that parseStore does not take it either.
+ *     an object) is answered so that parseStore does not take it either;
+ *   - the folders a store names (placeField) go with it, as its visits are counted under them: named in another shape,
+ *     the store does not read, and nothing is counted under a folder that is not its own.
  * Modelled by lib/redis-memory.ts.
  */
-export const STORE_FOR_HIT = `-- marktmorgen:store-for-hit:v1
+export const STORE_FOR_HIT = `-- marktmorgen:store-for-hit:v2
 local raw = redis.call('GET', KEYS[1])
 if not raw then return false end
 local bs = string.char(92)
@@ -1568,6 +1596,10 @@ if r.allowanceAnchor ~= nil and r.allowanceAnchor ~= cjson.null then
   else
     out.allowanceAnchor = {subscriptionId = '', start = 0, ['end'] = 0}
   end
+end
+if r.place ~= nil then
+  local function folder(v) if type(v) == 'string' and #v <= 32 and v:match('^%x+$') then return v end return '' end
+  if type(r.place) == 'table' then out.place = {files = folder(r.place.files), images = folder(r.place.images)} else out.place = {files = '', images = ''} end
 end
 out.affiliatesEnabled = type(r.affiliates) == 'table' and r.affiliates.enabled == true
 out.linkKnown = false
@@ -2364,12 +2396,22 @@ export async function claimHandle(
   const existing = await storeForEmail(email);
   if (existing) return { ok: false, reason: "already" };
 
+  // The folders made from this address may be another store's: one that moved to another address, or one deleted here
+  // whose files still go. This store then has its own, made from its id (filesFolder). Read after the address's own
+  // record, which a move deletes only once it has written whose folder it is. Not read, no store is made.
+  const owned = repliesFor(await redisPipeline([["GET", folderOwnerKey(await storeFolder(email))]]), 1);
+  if (!owned || (owned[0] !== null && typeof owned[0] !== "string")) throw new UnknownReplyError("whose a new store's folder is");
+
   const [taken] = await redisPipeline([
     ["SET", handleKey(handle), email.toLowerCase(), "NX"],
   ]);
   if (taken === null) return { ok: false, reason: "taken" };
 
-  const store = await freshStore({ handle, name: rawName, bio: rawBio, email, sid: newListId(), extra: false });
+  const sid = newListId();
+  const store: Store = {
+    ...(await freshStore({ handle, name: rawName, bio: rawBio, email, sid, extra: false })),
+    ...(owned[0] === null ? {} : { place: { files: await storeFolder(extraRef(sid)), images: await imageFolder(extraRef(sid)) } }),
+  };
 
   try {
     await redisPipeline([
@@ -3146,7 +3188,7 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
       if (!record) throw new UnknownReplyError("a doubled store's losing copy");
       const untouched = record[0] === recordJson(left) && (copy
         ? (await copyPrint(left)) === copy
-        : recordJson({ ...a, email: "", movedAt: undefined }) === recordJson({ ...b, email: "", movedAt: undefined }));
+        : recordJson({ ...a, email: "", place: undefined }) === recordJson({ ...b, email: "", place: undefined }));
       if (!untouched) return null;
       const read = repliesFor(await redisPipeline([["SMEMBERS", await accountKey(from)]]), 1);
       // Rule 30: the same exact read as accountStores; an unknown member stops the repair before any write.
@@ -3216,7 +3258,9 @@ export async function moveAccount(
     // made to one of them in the same instant is neither lost nor undone.
     const refs = (await accountStores(from)).filter((other) => other.extra).map(storeRef);
     return withStores(refs, async (others) => {
-      const next: Store = { ...store, email: to, movedAt: Date.now() };
+      // Its folders go with it: they are not worked out from the new address (filesFolder).
+      const place: StorePlace = { files: await filesFolder(store), images: await picturesFolder(store) };
+      const next: Store = { ...store, email: to, place };
       const moved = others.map(({ store: other, held: lock }) => ({ before: other, next: { ...other, email: to }, lock }));
       // The same checks as every other write (guardRecord), before anything is
       // written: each record keeps its catalog and every product in it.
@@ -3259,6 +3303,8 @@ export async function moveAccount(
       if (!(await holdLock(held))) throw new StoreBusyError();
       const handles = [store.handle, ...store.previousHandles];
       await redisPipeline([
+        // Whose folder it is now, before the old address is free: a store opened there never takes this folder (claimHandle).
+        ["SET", folderOwnerKey(place.files), to],
         ...handles.map((handle) => ["SET", handleKey(handle), to]),
         ...(store.sid ? [["SET", storeIdKey(store.sid), to]] : []),
         ...(moved.length ? [["SADD", await accountKey(to), ...moved.map((one) => one.before.sid)]] : []),

@@ -184,7 +184,7 @@ async function main(): Promise<void> {
   part("A buyer's review photo, in the same picture folder");
   const checkedPhoto = checkReviewPhoto(REVIEW_JPEG);
   if (checkedPhoto === "photo") throw new Error("review photo");
-  const photo = await putReviewPhoto(OWNER, checkedPhoto);
+  const photo = await putReviewPhoto(await imageFolder(OWNER), checkedPhoto);
   is("stored in the store's picture folder", photo.path.startsWith(`images/${folder}/`), true);
   is("on product C: refused", await attach(c, photo.path), [400, "in_use"]);
   is("on a link: refused", await linkAttach(linkTwo, photo.path), [400, "in_use"]);

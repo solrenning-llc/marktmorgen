@@ -42,7 +42,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { releaseLock } from "@/lib/redis-lock";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { textCountOf } from "@/lib/redis-count";
-import { type Store, storeFolder, storeForEmail, storeRef } from "@/lib/store";
+import { type Store, storeForEmail, filesFolder } from "@/lib/store";
 import { SMALLEST_LINE_CENTS, canBeCharged, monthBefore } from "@/lib/watch-rules";
 
 /** One thing a store is charged for by use. */
@@ -223,7 +223,7 @@ export async function storeOf(folder: string): Promise<Store | null> {
   const store = await storeForEmail(key);
   // The folder is worked out from the store's key: one that does not come
   // back to this folder is not the store this use belongs to.
-  if (!store || (await storeFolder(storeRef(store))) !== folder) return null;
+  if (!store || (await filesFolder(store)) !== folder) return null;
   return store;
 }
 

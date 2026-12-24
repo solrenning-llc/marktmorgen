@@ -47,7 +47,7 @@ import { alertSpike, spikeMark } from "@/lib/traffic-spike";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { noteReadStore } from "@/lib/page-read";
 import { deriveKey } from "@/lib/secret-box";
-import { type Store, storeFolder, storeRef } from "@/lib/store";
+import { type Store, storeRef, filesFolder } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
 import { PARTS_PER_VISIT, SHARE_BATCH, clientDayShare, publicVisitLimit, requestLimitFor, shareAddress, visitLimitFor, visitorAddress } from "@/lib/traffic-rules";
 
@@ -126,7 +126,7 @@ export async function recordVisit(store: Store, ip: string, now = Date.now()): P
   const window = allowanceWindow(store, now);
   if (!isRedisConfigured() || !window) return false;
   try {
-    return await countOnce(await storeFolder(storeRef(store)), storeRef(store), visitorAddress(ip), now, window, await storeLiveFence(store));
+    return await countOnce(await filesFolder(store), storeRef(store), visitorAddress(ip), now, window, await storeLiveFence(store));
   } catch (error) {
     console.error("could not count a visit to a store", error);
     return false;
@@ -143,7 +143,7 @@ export async function recordListener(store: Store, feed: string, now = Date.now(
   const window = allowanceWindow(store, now);
   if (!isRedisConfigured() || !feed || !window) return false;
   try {
-    return await countOnce(await storeFolder(storeRef(store)), storeRef(store), `feed:${feed}`, now, window, await storeLiveFence(store));
+    return await countOnce(await filesFolder(store), storeRef(store), `feed:${feed}`, now, window, await storeLiveFence(store));
   } catch (error) {
     console.error("could not count a podcast subscriber's day", error);
     return false;
@@ -160,7 +160,7 @@ export async function recordParts(store: Store, parts: number, now = Date.now())
   if (!isRedisConfigured() || !window || !Number.isInteger(parts) || parts <= 0) return null;
   try {
     const owner = storeRef(store);
-    const folder = await storeFolder(owner);
+    const folder = await filesFolder(store);
     if (!FOLDER_PATTERN.test(folder)) return null;
     const [total] = await redisPipeline([["INCRBY", partsKey(folder, window.id), parts]]);
     const held = Number(total);
@@ -294,7 +294,7 @@ async function admitPage(store: Store, now: number, who: "public" | "buyer", sha
     const month = visitLimitFor(store, now / 1000);
     const limit = who === "buyer" ? month : publicVisitLimit(month);
     if (!Number.isSafeInteger(limit) || limit < 0) return none;
-    const folder = await storeFolder(storeRef(store));
+    const folder = await filesFolder(store);
     const traffic = await trafficForAdmission(folder, window.id);
     if (traffic === null || traffic.visits >= limit) return none;
     // The page about to be drawn is one of the window's requests, and one of
@@ -568,7 +568,7 @@ async function connectionShare(store: Store, now: number): Promise<ConnectionSha
     if (!window) return "unknown";
     const client = await askingConnection();
     if (!client) return null;
-    const folder = await storeFolder(storeRef(store));
+    const folder = await filesFolder(store);
     if (!FOLDER_PATTERN.test(folder)) return "unknown";
     const day = new Date(now).toISOString().slice(0, 10);
     // Its own field beside the connection's share for pages, in the same hash and with its expiry: "f:" for copies.
@@ -613,7 +613,7 @@ async function takePublic(store: Store, who: "public" | "buyer", now: number, un
     const window = allowanceWindow(store, now);
     if (!window) return false;
     if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return false;
-    return (await countRequestWhy(await storeFolder(storeRef(store)), store, window, who, now, units, shared ? null : await askingConnection(), giveBack)) === "ok";
+    return (await countRequestWhy(await filesFolder(store), store, window, who, now, units, shared ? null : await askingConnection(), giveBack)) === "ok";
   } catch (error) {
     if (error instanceof UnknownReplyError) throw error;
     return false;
@@ -631,7 +631,7 @@ async function takePublicWhy(store: Store, who: "public" | "buyer", now: number,
     const window = allowanceWindow(store, now);
     if (!window) return "unknown";
     if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return "store";
-    return await countRequestWhy(await storeFolder(storeRef(store)), store, window, who, now, units, shared ? null : await askingConnection(), giveBack);
+    return await countRequestWhy(await filesFolder(store), store, window, who, now, units, shared ? null : await askingConnection(), giveBack);
   } catch {
     // Redis or the store's folder could not be reached: a count that was not made, never room, and never "too many".
     return "unknown";
@@ -675,7 +675,7 @@ async function movePublicRequests(store: Store, by: number, now: number): Promis
   try {
     const window = allowanceWindow(store, now);
     if (!window) return;
-    const folder = await storeFolder(storeRef(store));
+    const folder = await filesFolder(store);
     if (!FOLDER_PATTERN.test(folder)) return;
     const key = requestsKey(folder, window.id);
     const [n] = await redisPipeline([[by < 0 ? "DECRBY" : "INCRBY", key, units]]);

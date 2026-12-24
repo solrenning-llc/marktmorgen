@@ -13,7 +13,6 @@
  */
 import { randomBytes } from "node:crypto";
 import { put } from "@/lib/blob";
-import { imageFolder } from "@/lib/store";
 import { imagePath } from "@/lib/product-image";
 import { imageSize } from "@/lib/image-size";
 import { sniffPhotoType } from "@/lib/store-photo";
@@ -33,9 +32,8 @@ export function checkMailPicture(raw: string): CheckedPicture | "picture" {
   return { bytes, width: size.width, height: size.height };
 }
 
-/** Keeps a checked picture and gives the address an email shows it from. */
-export async function keepMailPicture(ref: string, checked: CheckedPicture): Promise<{ url: string; width: number; height: number }> {
-  const folder = await imageFolder(ref);
+/** Keeps a checked picture in the store's picture folder (lib/store.ts picturesFolder) and gives the address an email shows it from. */
+export async function keepMailPicture(folder: string, checked: CheckedPicture): Promise<{ url: string; width: number; height: number }> {
   const name = randomBytes(16).toString("hex");
   const path = imagePath(folder, name, "image/jpeg");
   await put(path, Buffer.from(checked.bytes), { access: "private", contentType: "image/jpeg", addRandomSuffix: false, allowOverwrite: false });

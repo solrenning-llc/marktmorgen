@@ -1,11 +1,12 @@
 /**
  * What a closing store deletes is what was put in its folders since it came to its address. A person's first store
- * keeps its files in folders named from their address, and moving to another address leaves them there: until 24
+ * keeps its files in folders named from their address, and moving to another address left them there: until 24
  * December 2026 a second first store opened at the old address, whose plan ended, emptied those folders and its place
  * at the video service, and the store that had moved, alive and paid for, lost its files.
  *
  * Synthetic stores, in-memory Redis, file store and video service.
  */
+import { createHash } from "node:crypto";
 import { claimHandle, addProduct, imageFolder, moveAccount, setCommunity, setProductFile, storeFolder, storeForEmail } from "@/lib/store";
 import { communityFolder } from "@/lib/community-image";
 import { listFiles } from "@/lib/file-store";
@@ -74,6 +75,13 @@ async function shared() {
   await film(vault, 1);
   clock += DAY;
   if (!(await moveAccount(OLD, NEW)).ok) throw new Error("not moved");
+  // As a move left it until its folders went with it (tests/moved-store-folders.test.ts): neither store says so, and
+  // the next one at the address is given the same folders.
+  const key = `nl:store:owner:${createHash("sha256").update(`nimbus-store:${NEW}`).digest("hex").slice(0, 40)}`;
+  const { place, ...before } = JSON.parse(String(await one("GET", key))) as Record<string, unknown>;
+  if (!place) throw new Error("the move kept no folders");
+  await one("SET", key, JSON.stringify(before));
+  if ((await one("DEL", `nl:store:folder-owner:${vault}`)) !== 1) throw new Error("the move kept no owner of its folders");
   clock += DAY;
   if (!(await claimHandle(OLD, "nextone", "Next", "")).ok) throw new Error("no next store");
   clock += DAY;

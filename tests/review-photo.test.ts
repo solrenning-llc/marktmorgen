@@ -36,8 +36,8 @@ async function main(): Promise<void> {
   part("What is kept");
   const checked = checkReviewPhoto(jpeg(1200, 900));
   is("a JPEG of 1200 by 900 is kept", typeof checked === "object" ? { w: checked.width, h: checked.height, type: checked.type } : checked, { w: 1200, h: 900, type: "image/jpeg" });
-  const path = await reviewPhotoPath(REF, "image/jpeg");
-  is("in the store's own picture folder, under a new name", path.startsWith(`images/${folder}/`) && path.endsWith(".jpg") && path !== (await reviewPhotoPath(REF, "image/jpeg")), true);
+  const path = await reviewPhotoPath(await imageFolder(REF), "image/jpeg");
+  is("in the store's own picture folder, under a new name", path.startsWith(`images/${folder}/`) && path.endsWith(".jpg") && path !== (await reviewPhotoPath(await imageFolder(REF), "image/jpeg")), true);
   const kept: ReviewPhoto | "photo" = typeof checked === "object" ? { path, width: checked.width, height: checked.height } : checked;
   is("too large a picture is not", checkReviewPhoto(jpeg(2400, 900)), "photo");
   is("nor too small a one", checkReviewPhoto(jpeg(8, 8)), "photo");

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { lockRead } from "@/lib/two-step-unknown";
 import type { NextRequest } from "next/server";
-import { type Store, StoreFullError, appendSitePages, changeSitePages, ensureStatsId, imageFolder, storeForEmailSeen } from "@/lib/store";
+import { type Store, StoreFullError, appendSitePages, changeSitePages, ensureStatsId, storeForEmailSeen, picturesFolder } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { countStudio, refusedJson } from "@/lib/studio-route";
 import { lockedFor } from "@/lib/two-step";
@@ -318,7 +318,7 @@ export async function POST(request: NextRequest) {
       if (lock) return refusedJson("locked");
       const fresh = shown.filter((path) => !before.includes(path));
       if (fresh.length) {
-        const folder = await imageFolder(ref);
+        const folder = await picturesFolder(guarded.store);
         if (fresh.some((path) => !ownsImagePath(path, folder))) return refuse("pictures");
         // Fresh from the picture door or already this page's, never a product's, a link's or another page's picture
         // from the shared folder (lib/sales-page-store.ts, claimNewPictures). Only those this save takes from the door

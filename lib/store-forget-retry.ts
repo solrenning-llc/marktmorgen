@@ -100,7 +100,7 @@ const SID = /^[0-9a-f]{32}$/;
 
 /**
  * `community`: the deleted store's community id, the one folder of its files not made from its id
- * (lib/deleted-store-files.ts); `place`: where an account's first store kept its files, which its id does not say
+ * (lib/deleted-store-files.ts); `place`: where an account's first store kept its files, which its id need not say
  * (lib/store.ts firstPlaceOf: hashes, never the address); `late`: passes of this round the deadline cut off; `files: false`: a round started
  * after one was given up or after its files were seen to (nl:forget:files), which forgets the keys only.
  */

@@ -40,7 +40,7 @@ import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor, scanPage } from "@/lib/redis-reply";
 import { UPSTASH_MICRO_USD_PER_GB_TRANSFER, UPSTASH_MICRO_USD_PER_MILLION_COMMANDS } from "@/lib/spend-cost-table";
 import { PAID_STORAGE_BYTES } from "@/lib/storage-rules";
-import { MAX_STORE_BYTES, STORE_ID_PATTERN, storeFolder } from "@/lib/store";
+import { type StorePlace, MAX_STORE_BYTES, STORE_ID_PATTERN, filesFolder, placeField } from "@/lib/store";
 
 /** Keys one SCAN step looks at (a hint to Redis, which may answer a few more); one command whatever it finds. */
 export const BACKUP_STORES_SCAN_COUNT = 200;
@@ -98,7 +98,7 @@ export function decodeStoresCursor(text: string): string | null {
   return c;
 }
 
-/** One store record, read exactly as the site reads the folder its files go to (storeFolder(storeRef(store))). */
+/** One store record, read exactly as the site reads the folder its files go to (filesFolder(store)). */
 async function roomOf(raw: string): Promise<BackupStoreRoom> {
   let value: unknown;
   try {
@@ -115,8 +115,13 @@ async function roomOf(raw: string): Promise<BackupStoreRoom> {
   const tier = record.tier === undefined ? "creator" : parseTier(record.tier);
   if (tier === null) throw new UnknownReplyError("a store's plan");
   const sid = typeof record.sid === "string" && STORE_ID_PATTERN.test(record.sid) ? record.sid : "";
-  const ref = record.extra === true && sid !== "" ? `#${sid}` : record.email;
-  return { store: await storeFolder(ref), roomBytes: backupRoomBytes(tier) };
+  let place: { place?: StorePlace };
+  try {
+    place = placeField(record.place);
+  } catch {
+    throw new UnknownReplyError("a store record");
+  }
+  return { store: await filesFolder({ email: record.email, sid, extra: record.extra === true, ...place }), roomBytes: backupRoomBytes(tier) };
 }
 
 /**

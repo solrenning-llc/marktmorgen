@@ -85,7 +85,7 @@ import { onBreak, pauseView } from "@/lib/plan-pause";
 import { withLock } from "@/lib/redis-lock";
 import { SITE_URL } from "@/lib/site-url";
 import { storageUsed, storageWords } from "@/lib/storage-quota";
-import { type Store, heldSince, imageFolder, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
+import { type Store, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeForRefExact, storeRef, filesFolder, picturesFolder } from "@/lib/store";
 import { dropAllStreams, dropStream } from "@/lib/stream";
 import { readStreamPath } from "@/lib/stream-rules";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
@@ -736,7 +736,7 @@ export async function closingNews(store: Store, endedAt: number, day: number, un
     console.error("plan-closing: the members who paid past a closing store's day could not be read for its notice", error);
     return null;
   });
-  const counts = await storeFolder(storeRef(store))
+  const counts = await filesFolder(store)
     .then(holdCounts)
     .then(readHoldCounts, (error) => {
       console.error("plan-closing: a closing store's paused memberships could not be read for its notice", error);
@@ -814,11 +814,11 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
     return { files: 0, clean: false };
   }
   if (!store) return { files: 0, clean: true };
-  const folder = await storeFolder(key);
+  const folder = await filesFolder(store);
   const gone: string[] = [];
   let clean = true;
   let others = false;
-  const during: During = { from: heldSince(store), to: Number.MAX_SAFE_INTEGER, other: () => { others = true; } };
+  const during: During = { from: Date.parse(store.createdAt), to: Number.MAX_SAFE_INTEGER, other: () => { others = true; } };
   const failed = (what: string, error: unknown) => {
     clean = false;
     console.error(`removing what a store kept: ${what}`, error);
@@ -906,10 +906,10 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
   // community's posts then show without.
   const pictures = store.community ? `community/${communityFolder(store.community.id)}/` : "";
   // A store that closes takes its pictures with it (product, link and page pictures, email pictures, its buyers'
-  // review photos: images/<imageFolder>/), as the privacy policy says its files go that day (#closed-stores);
+  // review photos: images/<picturesFolder>/), as the privacy policy says its files go that day (#closed-stores);
   // app/api/image serves them to anybody with the address, whether the store is there or not. A store that stays
   // (a plan ended before October 18, 2026) still shows them, so they are kept.
-  const images = closing ? `images/${await imageFolder(key)}/` : "";
+  const images = closing ? `images/${await picturesFolder(store)}/` : "";
   for (const prefix of [`vault/${folder}/`, `stores/${folder}/`, ...(pictures ? [pictures] : []), ...(images ? [images] : [])]) {
     try {
       await removeAll(await hands.list(prefix, prefix === pictures ? undefined : during));
@@ -1211,7 +1211,7 @@ async function closeStore(key: string, now: number, hands: Hands, until: number,
       }
       return { key, state: "removed", note: "its records are deleted by the next walk" };
     }
-    const folderFinal = await storeFolder(storeRef(store));
+    const folderFinal = await filesFolder(store);
     return closingDay(store, key, final, was, finalDay, folderFinal, now, hands, until, saveFinal);
   }
   const endedAt = Date.parse(store.planEndedAt);
@@ -1260,7 +1260,7 @@ async function closeStore(key: string, now: number, hands: Hands, until: number,
   }
   if (!closes && state.fit && now - state.fit < RECHECK_DAYS * DAY_MS) return { key, state: "fits" };
 
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   const held = (await hands.measure(folder)) + (store.community && hands.pictures ? await hands.pictures(store.community.id) : 0);
   if (!closes && held <= keptRoomFor(endedAt)) {
     // It fits, so whatever it was told no longer stands. Should it ever keep

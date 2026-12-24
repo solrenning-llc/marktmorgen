@@ -7,7 +7,7 @@ import {
   type HandleUploadPresignedBody,
 } from "@vercel/blob/client";
 import { studioAccess } from "@/lib/studio-route";
-import { ownsDeliveryId, storeFolder } from "@/lib/store";
+import { ownsDeliveryId, filesFolder } from "@/lib/store";
 import {
   ALLOWED_CONTENT_TYPES,
   MAX_FILE_BYTES,
@@ -118,7 +118,7 @@ export async function POST(request: NextRequest) {
         // Nothing new is stored while a renewal is unpaid (232 [CA1] unit 4).
         { const paused = costPauseCode(store); if (paused) throw new Error(paused); }
         if (!(await reserveStoreUpload(store, MAX_FILE_BYTES, "blob"))) throw new Error("upload_budget_unavailable");
-        const folder = await storeFolder(ref);
+        const folder = await filesFolder(store);
         if (!ownsPath(pathname, folder, productId)) throw new Error("invalid");
 
         /*

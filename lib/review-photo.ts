@@ -9,7 +9,6 @@
  */
 import { randomBytes } from "node:crypto";
 import { del, put } from "@/lib/blob";
-import { imageFolder } from "@/lib/store";
 import { imagePath } from "@/lib/product-image";
 import { imageSize } from "@/lib/image-size";
 import { sniffPhotoType } from "@/lib/store-photo";
@@ -32,17 +31,17 @@ export function checkReviewPhoto(raw: string): CheckedPhoto | PhotoProblem {
   return { bytes, type, width: size.width, height: size.height };
 }
 
-/** Where a checked photo is kept: a new name in the store's own picture folder. */
-export async function reviewPhotoPath(ref: string, type: CheckedPhoto["type"]): Promise<string> {
-  return imagePath(await imageFolder(ref), randomBytes(16).toString("hex"), type);
+/** Where a checked photo is kept: a new name in the store's own picture folder (lib/store.ts picturesFolder). */
+export function reviewPhotoPath(folder: string, type: CheckedPhoto["type"]): string {
+  return imagePath(folder, randomBytes(16).toString("hex"), type);
 }
 
 /**
  * A checked photo, kept: one put to the file store (a paid operation). The review route makes it only once the
  * review's own write granted it a slot (lib/reviews.ts, saveReview, MAX_REVIEW_PHOTOS); throws when the put fails.
  */
-export async function putReviewPhoto(ref: string, checked: CheckedPhoto): Promise<ReviewPhoto> {
-  const path = await reviewPhotoPath(ref, checked.type);
+export async function putReviewPhoto(folder: string, checked: CheckedPhoto): Promise<ReviewPhoto> {
+  const path = reviewPhotoPath(folder, checked.type);
   await put(path, Buffer.from(checked.bytes), { access: "private", contentType: checked.type, addRandomSuffix: false, allowOverwrite: false });
   return { path, width: checked.width, height: checked.height };
 }

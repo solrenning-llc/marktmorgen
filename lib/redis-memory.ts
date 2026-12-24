@@ -583,7 +583,7 @@ export class MemoryRedis {
         }
         // lib/closed-store-data.ts CLOSING_UNHELD: what the walk deletes of what an id a live store may hold names,
         // only while no live store holds it, read in the same step.
-        if (key.startsWith("-- marktmorgen:closing-unheld:v1\n")) {
+        if (key.startsWith("-- marktmorgen:closing-unheld:v2\n")) {
           const count = Number(args[0]);
           const keys = args.slice(1, 1 + count);
           const argv = args.slice(1 + count);
@@ -596,6 +596,19 @@ export class MemoryRedis {
           if (!shape) return -1;
           if (kind === "key") {
             if (this.run(["EXISTS", keys[0]]) === 1) return 0;
+          } else if (kind === "folder") {
+            const raw = this.run(["GET", keys[0]]);
+            if (raw !== null && raw !== undefined) {
+              let record: unknown;
+              try {
+                record = JSON.parse(String(raw));
+              } catch {
+                return -1;
+              }
+              if (!record || typeof record !== "object") return -1;
+              const place = (record as { place?: unknown }).place;
+              if (!place || typeof place !== "object" || (place as { files?: unknown }).files === account) return 0;
+            }
           } else if (kind === "address") {
             const holder = this.run(["GET", keys[0]]);
             if (typeof holder === "string" && holder !== "" && !holder.startsWith("released:")) return 0;
@@ -4263,7 +4276,7 @@ export class MemoryRedis {
           return rows.length - kept.length;
         }
         if (key.startsWith("-- marktmorgen:store-data:v1\n") && args[0] === "1") return this.storeData(args.slice(1));
-        if (key.startsWith("-- marktmorgen:store-for-hit:v1\n") && args[0] === "1" && args.length === 5) return this.storeForHit(args.slice(1));
+        if (key.startsWith("-- marktmorgen:store-for-hit:v2\n") && args[0] === "1" && args.length === 5) return this.storeForHit(args.slice(1));
         if (key.startsWith("-- marktmorgen:order-write:v1\n")) return this.orderWrite(args);
         if (key.startsWith("-- marktmorgen:order-write-if-new:v1\n")) return this.orderWriteIfNew(args);
         // lib/order-data.ts ORDER_WRITE_IF_STORE_LIVE: the ordinary measured write, only while the store id still
@@ -5355,6 +5368,11 @@ export class MemoryRedis {
     if (r.allowanceAnchor !== undefined && r.allowanceAnchor !== null) {
       const a = table(r.allowanceAnchor);
       out.allowanceAnchor = a ? { subscriptionId: str(a.subscriptionId), start: num(a.start), end: num(a.end) } : { subscriptionId: "", start: 0, end: 0 };
+    }
+    if (r.place !== undefined) {
+      const folder = (v: unknown) => (typeof v === "string" && /^[0-9a-fA-F]{1,32}$/.test(v) ? v : "");
+      const place = table(r.place);
+      out.place = { files: folder(place?.files), images: folder(place?.images) };
     }
     out.affiliatesEnabled = table(r.affiliates)?.enabled === true;
     out.linkKnown = false;

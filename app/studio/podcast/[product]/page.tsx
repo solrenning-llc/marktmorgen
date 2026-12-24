@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { storeFolder } from "@/lib/store";
+import { filesFolder } from "@/lib/store";
 import { studioPath, studioView } from "@/lib/studio-route";
 import { StudioHeader } from "@/components/studio-header";
 import { StudioTrail } from "@/components/breadcrumb";
@@ -37,7 +37,7 @@ export default async function StudioPodcastPage({
   const product = await readListing(store, productId);
   if (!product?.podcast) redirect(studioPath(store));
   const podcast = (await readPodcast(product.podcast.id)) ?? { id: product.podcast.id, episodes: [] };
-  const folder = await storeFolder(view.ref);
+  const folder = await filesFolder(store);
   const selling = canSellProduct(store, product);
 
   return (

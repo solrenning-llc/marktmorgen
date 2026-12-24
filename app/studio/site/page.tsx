@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { imageFolder } from "@/lib/store";
+import { picturesFolder } from "@/lib/store";
 import { studioPath, studioView } from "@/lib/studio-route";
 import { StudioHeader } from "@/components/studio-header";
 import { StudioTrail } from "@/components/breadcrumb";
@@ -105,7 +105,7 @@ export default async function StudioSitePage({ searchParams }: Params) {
                         leadsTo: target ? `It opens the page of ${target.title}.` : "It opens your store.",
                       }}
                       initial={page}
-                      folder={await imageFolder(view.ref)}
+                      folder={await picturesFolder(store)}
                       about=""
                       look={store.look}
                       storeName={store.name}

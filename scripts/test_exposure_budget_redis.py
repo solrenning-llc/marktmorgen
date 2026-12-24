@@ -120,3 +120,9 @@ if __name__ == '__main__':
     main()
     from test_held_store_redis import main as held_store_checks
     held_store_checks()
+    # CI runs this file; the script that deletes what a closed store kept by its folder is run with it.
+    from test_closing_unheld_redis import main as closing_unheld_checks
+    closing_unheld_checks()
+    # And the script a visit reads its store with.
+    from test_store_for_hit_redis import main as store_for_hit_checks
+    store_for_hit_checks()

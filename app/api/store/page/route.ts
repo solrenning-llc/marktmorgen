@@ -2,7 +2,7 @@ import { fastMoneyOnPage } from "@/lib/terms-check-rules";
 import { pageWords } from "@/lib/page-translate";
 import { templateLeft } from "@/lib/template-text";
 import type { NextRequest } from "next/server";
-import { StoreFullError, imageFolder, isFree, setProductPage } from "@/lib/store";
+import { StoreFullError, isFree, setProductPage, picturesFolder } from "@/lib/store";
 import { productIdFor, readListing } from "@/lib/catalog";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { EMPTY_PAGE, MAX_BLOCKS, type SalesPage, copyOfPage, declareMeasure, oversized, pageProblem, parsePage, picturePaths } from "@/lib/sales-page";
@@ -107,7 +107,7 @@ export async function POST(request: NextRequest) {
     const fresh = shown.filter((path) => !before.includes(path));
     if (fresh.length > 0) {
       if (!store.statsId) return Response.json({ ok: false, error: "server_error" }, { status: 500 });
-      const folder = await imageFolder(guarded.ref);
+      const folder = await picturesFolder(guarded.store);
       const own = new Set(imagePaths(product.image));
       if (fresh.some((path) => !ownsImagePath(path, folder) || own.has(path))) {
         return Response.json({ ok: false, error: "pictures" }, { status: 400 });

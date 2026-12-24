@@ -7,7 +7,7 @@ import { aiOnValue } from "@/lib/ai-on-value";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { storeFolder } from "@/lib/store";
+import { filesFolder } from "@/lib/store";
 import { studioPath, studioView } from "@/lib/studio-route";
 import { StudioHeader } from "@/components/studio-header";
 import { StudioTrail } from "@/components/breadcrumb";
@@ -85,7 +85,7 @@ export default async function StudioCoursePage({
   if (!product?.course) redirect(studioPath(store));
   const course = await readCourse(product.course.id);
   if (!course) redirect(studioPath(store));
-  const folder = await storeFolder(view.ref);
+  const folder = await filesFolder(store);
   // Where each lesson video kept by the video service stands (lib/stream.ts).
   const videoPaths = lessonsInOrder(course).flatMap(({ lesson }) => (lesson.video ? [lesson.video.pathname] : []));
   const streams = await streamStates(videoPaths).catch(() => ({}));

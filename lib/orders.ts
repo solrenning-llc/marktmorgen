@@ -27,7 +27,7 @@ import { rememberFolderOwner } from "@/lib/delivery";
 import { allowanceWindow, calendarWindow } from "@/lib/allowance-window";
 import { shareBps } from "@/lib/platform-share";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { type Store, storeFolder, storeRef } from "@/lib/store";
+import { type Store, storeRef, filesFolder } from "@/lib/store";
 import { canSeal, seal, unseal } from "@/lib/secret-box";
 import { type Admission, countHeldOrders, heldOrdersKey, orderConfirmationAdmission, orderConfirmationHoldKeys } from "@/lib/order-admission";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
@@ -99,7 +99,7 @@ function originalStore(store: Store): Store | null {
   try {
     if (!store || ![Object.prototype,null].includes(Object.getPrototypeOf(store))) return null;
     const out: Record<string,unknown> = Object.create(null);
-    for (const key of ["email","sid","extra","shared","subscriptionActive","subscriptionId","trialEnds","tier","planEndedAt","cycle","period"]) {
+    for (const key of ["email","sid","extra","shared","subscriptionActive","subscriptionId","trialEnds","tier","planEndedAt","cycle","period","place"]) {
       const d = Object.getOwnPropertyDescriptor(store,key);
       if (d && !("value" in d)) return null;
       if (d) out[key]=d.value;
@@ -120,6 +120,11 @@ function originalStore(store: Store): Store | null {
       }
       out.period=period;
     }
+    if (out.place!==undefined) {
+      const files=Object.getOwnPropertyDescriptor(out.place,"files");
+      if (!files || typeof files.value!=="string") return null;
+      out.place={files:files.value};
+    }
     return out as unknown as Store;
   } catch { return null; }
 }
@@ -131,7 +136,7 @@ async function captureConfirmationSnapshot(store: Store, reference: string, admi
     const original = orderConfirmationAdmission(source, admission, reference,accountId);
     if (!original || (accountId!==undefined && original.accountId!==accountId) || !Number.isSafeInteger(now) || now < original.captured) return null;
     const owner = storeRef(source).toLowerCase();
-    const folder = await storeFolder(owner);
+    const folder = await filesFolder(source);
     if (!FOLDER_PATTERN.test(folder) || (original.folder!==null && original.folder!==folder)) return null;
     const snapshot: ConfirmationSnapshot = { version: 1, reference, folder, owner, window: original.window, month: calendarWindow(original.captured).id,
       hour: original.hour, bytes: original.bytes, share:original.share, captured: original.captured, until: original.windowEnd + KEEP_SECONDS * 1000 };
@@ -198,7 +203,7 @@ export async function bindOrderConfirmationPreintent(store: Store, intentToken: 
       original.nonce!==identity.nonce || original.accountId!==identity.accountId || original.bodyDigest!==identity.bodyDigest) return null;
     const snapshot=confirmationSnapshot(JSON.stringify(original.original),preintentReference(identity));
     if(!snapshot || now<snapshot.captured || now>=snapshot.until || snapshot.owner!==confirmationOwner(store) ||
-      snapshot.folder!==await storeFolder(snapshot.owner)) return null;
+      snapshot.folder!==await filesFolder(store)) return null;
     const reference=`checkout:${identity.sessionId}`;
     const bound={...snapshot,reference};
     return {sessionId:identity.sessionId,settlementToken:seal(JSON.stringify(bound),snapshotContext(reference)),
@@ -305,7 +310,7 @@ export async function commitOrderConfirmationSettlement(store: Store, reference:
         !Number.isSafeInteger(paidCents) || paidCents < 0 || !Number.isSafeInteger(now)) return "unknown";
     const opened = unseal(token, snapshotContext(reference));
     const s = opened.ok ? confirmationSnapshot(opened.value, reference) : null;
-    if (!s || now < s.captured || now >= s.until || s.owner !== confirmationOwner(store) || s.folder !== await storeFolder(s.owner)) return "unknown";
+    if (!s || now < s.captured || now >= s.until || s.owner !== confirmationOwner(store) || s.folder !== await filesFolder(store)) return "unknown";
     const count = paidCents > 0 && s.share > 0 ? 0 : 1;
     const receipt = `oc1:${createHash("sha256").update(`${opened.ok ? opened.value : ""}\n${paidCents}`).digest("hex")}`;
     const [open, held] = orderConfirmationHoldKeys(s.folder);
@@ -409,7 +414,7 @@ export async function countOrder(store: Store, reference: string, paidCents: num
     // Covered by its sale's share, it is only marked, so it is never counted later.
     const counted = !coveredByShare(store, paidCents, now / 1000);
     const owner = storeRef(store);
-    const folder = await storeFolder(owner);
+    const folder = await filesFolder(store);
     // Counted in the store's window (lib/allowance-window.ts): a store with no
     // plan's is the calendar month. A paying store's order paid for when its
     // billing window is unknown (its checkout was admitted before) is held,
@@ -473,7 +478,7 @@ export async function ordersIn(folder: string, month = calendarWindow().id): Pro
 export async function storeOrdersThisMonth(store: Store, now = Date.now()): Promise<number | null> {
   const window = allowanceWindow(store, now);
   if (!window) return null;
-  return ordersIn(await storeFolder(storeRef(store)), window.id);
+  return ordersIn(await filesFolder(store), window.id);
 }
 
 /** The stores that had any order counted in a month. */

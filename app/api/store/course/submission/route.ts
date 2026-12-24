@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { fromAnotherSite, limited, withinLimit } from "@/lib/request-guard";
-import { ensureListId, normaliseHandle, storeFolder, storeRef } from "@/lib/store";
+import { ensureListId, normaliseHandle, storeRef, filesFolder } from "@/lib/store";
 import { storeForHandleExactly } from "@/lib/store-exact";
 import { takeBuyerAction, takeBuyerRead } from "@/lib/buyer-actions";
 import { readCourseListing } from "@/lib/catalog";
@@ -74,7 +74,7 @@ export async function POST(request: NextRequest) {
     const access = await courseAccess(store, product, request.cookies);
     const learner = access.learner;
     if (learner?.owner) return no("owner", 403);
-    const folder = await storeFolder(storeRef(store));
+    const folder = await filesFolder(store);
     const who = learner ? emailKey(learner.email) : "";
     const where = { store, folder, courseId: course.id, lessonId: place.lesson.id, who };
     const now = Math.floor(Date.now() / 1000);

@@ -48,7 +48,7 @@ import { StripeListUnreadable } from "@/lib/stripe-list";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { signedOf } from "@/lib/redis-count";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
-import { type Store, saleHandles, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
+import { type Store, saleHandles, storeForRefExact, storeRef, filesFolder } from "@/lib/store";
 import { standingOf } from "@/lib/plan-standing";
 import { normaliseEmail } from "@/lib/auth";
 import { forgetCredit } from "@/lib/closing-credit";
@@ -489,7 +489,7 @@ async function holdRows(account: string, folder: string, rows: Row[], endedAt: n
  * reason to wait.
  */
 export async function holdCharges(store: Store, endedAt: number, until: number): Promise<{ done: boolean; failed: number; over: number }> {
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   const account = store.stripeAccountId;
   let done = true;
   if (account) done = await eachSold(store, folder, "hc", until, (rows) => holdRows(account, folder, rows, endedAt, until));
@@ -499,7 +499,7 @@ export async function holdCharges(store: Store, endedAt: number, until: number):
 
 /** The members not held yet, tried again: read one by one, then held. */
 export async function retryHolds(store: Store, endedAt: number, until: number): Promise<{ failed: number; over: number }> {
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   const account = store.stripeAccountId;
   if (!account) return holdCounts(folder);
   // Never "nobody left to try again" from a reply that said nothing: it throws, and the next run reads it again.
@@ -531,7 +531,7 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
   const out = { done: true, released: 0, failed: 0 };
   const account = store.stripeAccountId;
   if (!account) return out;
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   // Each held member's release was taken from the budget with its hold (STRIPE_CALLS_PER_MEMBER): it is never refused for want of it.
   const reached = await eachSold(store, folder, "rc", until, async (rows) => {
     const todo = rows.filter((sub) => typeof sub.id === "string" && SUB_ID.test(sub.id) && Boolean(sub.metadata?.store_hold) && chargeable(sub));
@@ -602,7 +602,7 @@ export async function paidPeriods(store: Store): Promise<Map<string, PaidPeriod>
   const out = new Map<string, PaidPeriod>();
   if (!isRedisConfigured()) return out;
   const what = "a closing's members' payments (HGETALL)";
-  const replies = repliesFor(await redisPipeline([["HGETALL", paidKey(await storeFolder(storeRef(store)))]]), 1);
+  const replies = repliesFor(await redisPipeline([["HGETALL", paidKey(await filesFolder(store))]]), 1);
   const flat = replies ? stringList(replies[0]) : null;
   if (!flat || flat.length % 2 !== 0) throw new UnknownReplyError(what);
   for (let i = 0; i < flat.length; i += 2) {
@@ -617,7 +617,7 @@ export async function paidPeriods(store: Store): Promise<Map<string, PaidPeriod>
 
 /** Writes back what became of one member's refund. */
 export async function savePaidPeriod(store: Store, sub: string, row: PaidPeriod): Promise<void> {
-  await redisPipeline([["HSET", paidKey(await storeFolder(storeRef(store))), sub, JSON.stringify(row)]]);
+  await redisPipeline([["HSET", paidKey(await filesFolder(store)), sub, JSON.stringify(row)]]);
 }
 
 /** Once the store is closed or runs again: its written-down payments are deleted, and it leaves the line. */
@@ -684,7 +684,7 @@ export async function releaseRestarted(deadline: number, staysOpen: (store: Stor
         out.push({ key, state: "held" });
         continue;
       }
-      await forgetHeld(store, await storeFolder(storeRef(store)));
+      await forgetHeld(store, await filesFolder(store));
       out.push({ key, state: "released" });
     } catch (error) {
       console.error("letting a restarted store's members go again failed; tried again tomorrow", error);
@@ -703,6 +703,6 @@ export async function heldPaymentsOf(store: Store, email: string): Promise<(Paid
   if (!isRedisConfigured()) return [];
   const address = email.trim().toLowerCase();
   // Throws when it cannot be read (rule 24): the person's copy is then not made, never made without their payment.
-  const rows = await paidRows(await storeFolder(storeRef(store)), false);
+  const rows = await paidRows(await filesFolder(store), false);
   return rows.filter(([, row]) => typeof row.e === "string" && row.e.trim().toLowerCase() === address).map(([subscription, row]) => ({ ...row, subscription }));
 }

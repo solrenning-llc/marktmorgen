@@ -42,7 +42,7 @@
  */
 import { storeKeysOf } from "@/lib/delivery";
 import { WINDOW_ID, allowanceWindow, calendarWindow } from "@/lib/allowance-window";
-import { storeFolder, storeForEmail, storeRef } from "@/lib/store";
+import { storeForEmail, filesFolder } from "@/lib/store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { textCountOf } from "@/lib/redis-count";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
@@ -143,7 +143,7 @@ async function windowOfFolder(folder: string, now: number): Promise<string | nul
   try {
     const [key] = await storeKeysOf([folder]);
     const store = key ? await storeForEmail(key) : null;
-    if (store && (await storeFolder(storeRef(store))) === folder) return allowanceWindow(store, now)?.id ?? null;
+    if (store && (await filesFolder(store)) === folder) return allowanceWindow(store, now)?.id ?? null;
   } catch (error) {
     console.error("could not read whose video was watched; measured again soon", error);
     return null;

@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { deleteOrSweep } from "@/lib/file-drop";
-import { StoreFullError, imageFolder, setLinkImage, storeForEmail } from "@/lib/store";
+import { StoreFullError, setLinkImage, storeForEmail, picturesFolder } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { checkedSizes, ownsImagePath } from "@/lib/product-image";
 import { LINK_IMAGE_SIDE, type LinkImage } from "@/lib/store-link";
@@ -47,7 +47,7 @@ export async function POST(request: NextRequest) {
       if (lock instanceof Response) return lock;
       if (lock && link?.image) return refusedJson("locked");
       const path = text(body.path, 200);
-      if (!ownsImagePath(path, await imageFolder(ref))) {
+      if (!ownsImagePath(path, await picturesFolder(guarded.store))) {
         return Response.json({ ok: false, error: "invalid" }, { status: 400 });
       }
       fresh = await takePictureDoor([path]);

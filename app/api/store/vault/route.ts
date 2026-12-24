@@ -9,7 +9,7 @@ import { rememberFolderOwner } from "@/lib/delivery";
 import { ALLOWED_CONTENT_TYPES, MAX_FILE_BYTES, safeFileName } from "@/lib/product-file";
 import { costPauseCode, storageRefusal, standingOf } from "@/lib/plan-standing";
 import { storageBrakeFor } from "@/lib/storage-quota";
-import { ownsDeliveryId, storeFolder, storeForEmail } from "@/lib/store";
+import { ownsDeliveryId, storeForEmail, filesFolder } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { isVaultConfigured, signPieces } from "@/lib/vault";
 import { refusedJson } from "@/lib/studio-route";
@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
   try {
     const store = await storeForEmail(ref);
     if (!store) return fail("none");
-    const folder = await storeFolder(ref);
+    const folder = await filesFolder(guarded.store);
 
     if (action === "open") {
       const ownerId = text(body.ownerId, 40);

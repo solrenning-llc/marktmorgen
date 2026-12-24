@@ -40,7 +40,7 @@ import { redisPipeline } from "@/lib/redis";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { signedOf } from "@/lib/redis-count";
 import { repliesFor } from "@/lib/redis-reply";
-import { type Store, storeFolder, storeRef } from "@/lib/store";
+import { type Store, filesFolder } from "@/lib/store";
 import { type PaidPeriod, REFUNDS_PER_REQUEST, stillToGive, totalsOf, unusedOf } from "@/lib/closing-buyers-rules";
 import { paidPeriods, savePaidPeriod, takeCalls, workKey } from "@/lib/closing-holds";
 import { disputeTakes } from "@/lib/retained-revenue";
@@ -355,7 +355,7 @@ export async function giveBackUnused(
   const account = store.stripeAccountId;
   if (!account) return "unavailable";
   const until = options.until ?? Number.POSITIVE_INFINITY;
-  const folder = await storeFolder(storeRef(store));
+  const folder = await filesFolder(store);
   // One run at a time, on an exact claim (lib/claim-mark.ts, CX-123 rule 24): held by another run, or not known to be
   // ours, is busy and tried again; the lock is let go only while it still holds this run's own value.
   const lock = claimValue();

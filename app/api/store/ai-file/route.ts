@@ -13,7 +13,7 @@ import { deleteFile, headFile } from "@/lib/file-store";
 import { reserveStoreUpload } from "@/lib/upload-budget";
 import { reserveStorage, releaseStorage } from "@/lib/storage-reservations";
 import { storageBrakeFor, storageUsed } from "@/lib/storage-quota";
-import { storeFolder } from "@/lib/store";
+import { filesFolder } from "@/lib/store";
 import { rememberFolderOwner } from "@/lib/delivery";
 
 /**
@@ -118,7 +118,7 @@ export async function POST(request: NextRequest) {
   if (!taken) return fail("expired", 409);
   const brake = storageBrakeFor(standingOf(store), store.tier);
   const io: FileSaveIo = {
-    folder: () => storeFolder(ref),
+    folder: () => filesFolder(store),
     reserveUpload: (size) => reserveStoreUpload(store, size, "r2"),
     reserveRoom: async (folder, size) =>
       (

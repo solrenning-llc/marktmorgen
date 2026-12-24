@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { headFile as head } from "@/lib/file-store";
 import { deleteOrSweep } from "@/lib/file-drop";
-import { setPodcastEpisodes, setProductPodcast, storeFolder, storeForEmail } from "@/lib/store";
+import { setPodcastEpisodes, setProductPodcast, storeForEmail, filesFolder } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { ownsPath } from "@/lib/product-file";
 import { readListing } from "@/lib/catalog";
@@ -59,7 +59,7 @@ export async function POST(request: NextRequest) {
         const pathname = text(body.pathname, 400);
         // In this store's folder for this very product, and what it is is read
         // from storage, not from the browser.
-        if (!ownsPath(pathname, await storeFolder(ref), id)) return fail("invalid");
+        if (!ownsPath(pathname, await filesFolder(guarded.store), id)) return fail("invalid");
         // The product's own file and its other episodes share this folder: none of them is a new episode's audio,
         // so removing this episode later can never delete them.
         if (product.file?.pathname === pathname || podcast.episodes.some((episode) => episode.pathname === pathname)) return fail("in_use");

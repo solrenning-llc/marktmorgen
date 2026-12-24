@@ -8,7 +8,7 @@
  */
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/review/route";
-import { addProduct, claimHandle, ensureStatsId, recordPlanDispute, setStripeAccount, setSubscription, storeForEmail, storeRef } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, recordPlanDispute, setStripeAccount, picturesFolder, setSubscription, storeForEmail } from "@/lib/store";
 import { readReview, reviewId, setReviewPhoto } from "@/lib/reviews";
 import { costsPaused, newCostCode } from "@/lib/plan-standing";
 import { reviewPhotoPath } from "@/lib/review-photo";
@@ -86,7 +86,7 @@ async function main() {
   is("German in the formal register", /\bIhre\b/.test((GIVING_WORDS.de.reviewNotices as Record<string, string>).photoPaused), true);
 
   part("A photo already on the review stays while paused");
-  const earlier = { path: await reviewPhotoPath(storeRef(store), "image/jpeg"), width: 1200, height: 900 };
+  const earlier = { path: await reviewPhotoPath(await picturesFolder(store), "image/jpeg"), width: 1200, height: 900 };
   await setReviewPhoto(store.statsId as string, productId, id, earlier);
   is("a new photo is not added", statusOf(await send({ photo: jpeg(1200, 900) })), "photoPaused");
   is("and the earlier one is still there", (await readReview(store.statsId as string, productId, id))?.photo, earlier);
@@ -102,7 +102,7 @@ async function main() {
   is("an unreadable photo is checked again, and refused", statusOf(await send({ photo: "data:image/jpeg;base64,<not-a-photo>" })), "photo");
 
   part("A plan payment disputed with the bank pauses it the same way");
-  const disputed = await recordPlanDispute(storeRef(store), { id: "du_ReviewPhotoPause1", status: "open", at: Math.floor(Date.now() / 1000), coversUntil: Math.floor(Date.now() / 1000) + 30 * 86_400 });
+  const disputed = await recordPlanDispute(store.email, { id: "du_ReviewPhotoPause1", status: "open", at: Math.floor(Date.now() / 1000), coversUntil: Math.floor(Date.now() / 1000) + 30 * 86_400 });
   is("the dispute is written down", Boolean(disputed), true);
   store = (await storeForEmail(OWNER))!;
   is("costs paused by the dispute", costsPaused(store), true);

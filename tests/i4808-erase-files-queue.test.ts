@@ -11,6 +11,7 @@ import { makeWorld, seedPerson } from "./erasure-world";
 import { erasePerson } from "@/lib/person-erasure";
 import { reviewId, saveReview, setReviewPhoto } from "@/lib/reviews";
 import { reviewPhotoPath } from "@/lib/review-photo";
+import { imageFolder } from "@/lib/store";
 import { normaliseEmail } from "@/lib/auth";
 import { emailKey } from "@/lib/learn";
 
@@ -95,7 +96,7 @@ async function main(): Promise<void> {
   const stats5 = world5.store.statsId as string;
   const saved = await saveReview(stats5, { productId: world5.courseProduct, email: eve, reference: "cs_test_I4808Photo0001", pi: "pi_I4808Photo0001", rating: 5, text: "Synthetic words", name: "Eve" }, world5.store);
   is("a review saved", saved.state, "created");
-  const photo = await reviewPhotoPath("keeper@example.com", "image/jpeg");
+  const photo = await reviewPhotoPath(await imageFolder("keeper@example.com"), "image/jpeg");
   is("with a photo", typeof (await setReviewPhoto(stats5, world5.courseProduct, reviewId(stats5, world5.courseProduct, eve), { path: photo, width: 1200, height: 900 })), "object");
   redis.pipeline = (async (c: Commands) => {
     if (doors(c) || c.some((x) => x[0] === "SADD" && String(x[1]).startsWith("nl:erase:files:"))) throw new Error("synthetic redis failure");

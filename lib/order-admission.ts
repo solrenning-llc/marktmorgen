@@ -41,7 +41,7 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { admitNonPaying } from "@/lib/free-pool";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
-import { type Store, storeFolder, storeRef } from "@/lib/store";
+import { type Store, storeRef, filesFolder } from "@/lib/store";
 import { paidOrdersLimitFor } from "@/lib/order-rules";
 import { dataKey } from "@/lib/store-data";
 import { dataRoomFor, orderDataBytes, MAX_ORDER_ITEMS } from "@/lib/store-data-rules";
@@ -291,7 +291,7 @@ export async function admitOrders(given: Store, n = 1, now = Date.now(), items =
   // Settlement below remains available for checkouts already paid.
   if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return { ok: false, reason: "unavailable" };
   try {
-    const folder = await storeFolder(storeRef(store));
+    const folder = await filesFolder(store);
     const room = dataKey(store);
     if (!room) return { ok: false, reason: "unavailable" };
     // Orders paid while this window was unknown are in it before it is read (rule 30).
@@ -331,7 +331,7 @@ export async function settleAdmitted(store: Store, hour: unknown, n = 1, items =
   const at = typeof hour === "number" ? hour : typeof hour === "string" && /^\d{1,9}$/.test(hour) ? Number(hour) : NaN;
   if (!Number.isSafeInteger(at) || !isRedisConfigured()) return;
   try {
-    const folder = await storeFolder(storeRef(store));
+    const folder = await filesFolder(store);
     await redisPipeline([["EVAL", SETTLE_ADMITTED, 2, openKey(folder), heldKey(folder), String(at), n, n * orderDataBytes(items)]]);
   } catch (error) {
     console.error("could not settle an admitted order", error);
@@ -447,7 +447,7 @@ export async function releaseExpiredHolds(store: Store, rows: readonly ClosedChe
     if (!taken) return 0;
     const giving = ours.filter((row, i) => taken[i] === holdMark(row.hour, store));
     if (!giving.length) return 0;
-    const folder = await storeFolder(storeRef(store));
+    const folder = await filesFolder(store);
     const given = repliesFor(
       await redisPipeline(giving.map((row) => ["EVAL", SETTLE_ADMITTED, 2, openKey(folder), heldKey(folder), String(row.hour), 1, orderDataBytes(1)])),
       giving.length,

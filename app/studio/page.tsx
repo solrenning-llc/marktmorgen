@@ -46,16 +46,16 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 import {
+  type Listing,
+  type Store,
   pricedProducts,
   ensureStatsId,
-  imageFolder,
   isFree,
   setAdsServer,
   setSubscription,
   storeRef,
-  storeFolder,
-  type Listing,
-  type Store,
+  filesFolder,
+  picturesFolder,
 } from "@/lib/store";
 import { KIND, idsOfKind, productCount, readKind, readListings, sellsAny, studioShelf } from "@/lib/catalog";
 import { HandleForm } from "@/components/handle-form";
@@ -955,8 +955,8 @@ export default async function StudioPage({
   const afterRemoval = <T,>(read: () => Promise<T>): Promise<T> => early((removing ?? Promise.resolve(null)).then(read));
   const passkeysLeft = early(Promise.all([removing, mayAdd, liveStep]).then(() => (email ? listPasskeys(email).catch(() => null) : [])));
   const firstReads = {
-    folder: early(store ? storeFolder(ref) : Promise.resolve("")),
-    pictures: early(store ? imageFolder(ref) : Promise.resolve("")),
+    folder: early(store ? filesFolder(store) : Promise.resolve("")),
+    pictures: early(store ? picturesFolder(store) : Promise.resolve("")),
     // An unread allowance is null, said as unknown by every writing help, never as 0 left (rule 24).
     aiLeft: store && aiAvailableFor(store) ? early(aiLeft(store).catch(() => null)) : null,
     live: store?.subscriptionId && isBillingConfigured() ? early(readSubscription(store.subscriptionId)) : null,

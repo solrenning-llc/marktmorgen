@@ -11,8 +11,8 @@
  *   nl:health:<statsId>   JSON Health, ten minutes, never with a person the store deleted (keepCopy)
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, listSlots, repliesFor } from "@/lib/redis-reply";
-import { keepUnlessErased, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
+import { deletionsAmong, keepUnlessErased } from "@/lib/suppression";
 import { listForNaming } from "@/lib/store-readings";
 import { onAccount } from "@/lib/stripe-account";
 import { type Store, saleHandles } from "@/lib/store";
@@ -49,6 +49,8 @@ export type MemberRow = {
   ending: boolean;
   /** Stripe's state: "active", "trialing" or "past_due". */
   status: string;
+  /** When the membership started (seconds): one from after the person's deletion is theirs again. */
+  since: number;
 };
 
 export type Health = {
@@ -217,6 +219,7 @@ async function scoredMembers(store: Store, rows: Raw[], now = Date.now()): Promi
         periodEnd,
         ending,
         status: String(raw.status),
+        since: raw.start_date as number,
       };
     })
     .sort((a, b) => a.score - b.score || b.monthly - a.monthly);
@@ -269,19 +272,19 @@ export async function memberHealth(store: Store, fresh = false, now = Date.now()
 }
 
 /**
- * The members of `members` this store has deleted (lib/suppression.ts prints, written first by a person's erasure),
- * by address, read in one HMGET; null when the reply does not read as one slot a member, each nil or text (rule 24).
+ * When this store deleted each of `members` it has deleted (lib/suppression.ts prints, written first by a person's
+ * erasure), by address, read in one HMGET; null when the reply does not read whole (rule 24).
  * A snapshot without a list id cannot certify no erasures; keepCopy refuses member-bearing copies from it.
  */
-async function erasedOf(store: Store, members: MemberRow[]): Promise<Set<string> | null> {
-  const listId = store.listId;
-  if (!listId || !members.length) return new Set();
-  const prints = members.map((m) => suppressionPrint(listId, m.email));
-  const replies = repliesFor(await redisPipeline([["HMGET", suppressedKey(listId), ...prints]]), 1);
-  const slots = replies ? listSlots(replies[0]) : null;
-  if (!slots || slots.length !== prints.length || slots.some((slot) => slot !== null && typeof slot !== "string")) return null;
-  return new Set(members.filter((_, i) => slots[i] !== null).map((m) => m.email));
-}
+const deletedOf = (store: Store, members: MemberRow[]): Promise<Map<string, number> | null> =>
+  deletionsAmong(store.listId, members.map((m) => m.email)).catch((error: unknown) => {
+    if (error instanceof UnknownReplyError) return null;
+    throw error;
+  });
+
+/** The members left once some were deleted: a membership started after its person's deletion is theirs again. */
+const membersSince = (members: MemberRow[], deleted: ReadonlyMap<string, number>): MemberRow[] =>
+  members.filter((m) => !deleted.has(m.email) || m.since > deleted.get(m.email)!);
 
 /**
  * Keeps the ten-minute copy without anybody this store has deleted (#3967, Codex L): a membership stays on the
@@ -304,9 +307,9 @@ async function keepCopy(snapshot: Store, health: Health): Promise<Health | null>
     if (!listId) return null;
     store = { ...store, listId };
   }
-  const erased = await erasedOf(store, health.members);
-  if (!erased) return null;
-  let copy = erased.size ? { ...health, members: health.members.filter((m) => !erased.has(m.email)) } : health;
+  let deleted = await deletedOf(store, health.members);
+  if (!deleted) return null;
+  let copy = deleted.size ? { ...health, members: membersSince(health.members, deleted) } : health;
   // A person deleted at the commit or just after it is taken out and the copy written again, at most three times;
   // past that, or on prints that do not read, no copy is kept and nothing is answered.
   for (let tries = 0; tries < 3; tries += 1) {
@@ -314,23 +317,27 @@ async function keepCopy(snapshot: Store, health: Health): Promise<Health | null>
       await redisPipeline([["SET", cacheKey(store), JSON.stringify(copy), "EX", CACHE_SECONDS]]);
       return copy;
     }
-    // The pre-read and a later deletion cannot protect the gap after SET. Check and write in one Redis step.
-    const atCommit = await keepUnlessErased(cacheKey(store), store.listId, JSON.stringify(copy), CACHE_SECONDS, copy.members.map((m) => m.email));
+    // The pre-read and a later deletion cannot protect the gap after SET. Check and write in one Redis step. Whoever
+    // came back has a print that the step would find: the read after the write asks about them.
+    const known: ReadonlyMap<string, number> = deleted;
+    const never = [...new Set(copy.members.map((m) => m.email))].filter((email) => !known.has(email));
+    let atCommit = new Set<string>();
+    if (never.length) atCommit = await keepUnlessErased(cacheKey(store), store.listId, JSON.stringify(copy), CACHE_SECONDS, never);
+    else await redisPipeline([["SET", cacheKey(store), JSON.stringify(copy), "EX", CACHE_SECONDS]]);
     if (atCommit.size) {
       copy = { ...copy, members: copy.members.filter((m) => !atCommit.has(m.email)) };
       continue;
     }
-    const after = await erasedOf(store, copy.members).catch(() => null);
+    const after = await deletedOf(store, copy.members).catch(() => null);
     if (after === null) {
       await redisPipeline([["DEL", cacheKey(store)]]);
       return null;
     }
-    if (after.size) {
-      await redisPipeline([["DEL", cacheKey(store)]]);
-      copy = { ...copy, members: copy.members.filter((m) => !after.has(m.email)) };
-      continue;
-    }
-    return copy;
+    const left = membersSince(copy.members, after);
+    if (left.length === copy.members.length) return copy;
+    await redisPipeline([["DEL", cacheKey(store)]]);
+    deleted = after;
+    copy = { ...copy, members: left };
   }
   await redisPipeline([["DEL", cacheKey(store)]]);
   return null;

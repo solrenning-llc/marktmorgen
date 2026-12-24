@@ -1121,6 +1121,20 @@ export function buyersFrom(sales: Sale[], currency: string, now: number): BuyerN
   return { d7: window(cuts.d7).stats, d30: window(cuts.d30).stats, d90: d90.stats, top };
 }
 
+/**
+ * The biggest buyers once some of them are known to be deleted from the store, and when (`deleted`, seconds;
+ * lib/suppression.ts, deletionsAmong): what one of them bought up to that second is not theirs to be named for, and
+ * what they bought since counts as anybody's. Only those of `top`, whose deletion was asked about, are ever named.
+ */
+export function topBuyersSince(sales: Sale[], currency: string, now: number, top: TopBuyer[], deleted: ReadonlyMap<string, number>): TopBuyer[] {
+  const asked = new Set(top.map((row) => row.email));
+  const since = sales.filter((sale) => {
+    const at = deleted.get(buyerOf(sale));
+    return at === undefined || Math.floor(sale.created / 1000) > at;
+  });
+  return buyersFrom(since, currency, now).top.filter((row) => asked.has(row.email));
+}
+
 /** Channel → day → money, in the smallest unit; "direct" for none named. */
 export type ChannelDays = Record<string, Record<string, number>>;
 
@@ -1893,7 +1907,7 @@ export async function readLifeRecord(statsId: string | null): Promise<Map<string
 }
 
 /** Sales in the last STATS_DAYS days, by day, by product, and for each window. */
-export async function readSales(store: Store, now = Date.now()): Promise<SalesStats | null> {
+export async function readSales(store: Store, now = Date.now(), deletedOf?: (emails: string[]) => Promise<ReadonlyMap<string, number>>): Promise<SalesStats | null> {
   if (!readsSales(store)) return null;
   const since = Math.floor(now / 1000) - STATS_DAYS * 86400;
   // Twice as far back for the sales, so each window can be set beside the
@@ -2092,6 +2106,10 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
   }
   out.channelDays = { ...channelDays };
   out.buyers = buyersFrom(read, store.currency, now);
+  if (deletedOf && out.buyers.top.length) {
+    const deleted = await deletedOf(out.buyers.top.map((row) => row.email));
+    if (deleted.size) out.buyers = { ...out.buyers, top: topBuyersSince(read, store.currency, now, out.buyers.top, deleted) };
+  }
   out.buyerChannels = buyerChannelsFrom(read, store.currency, now, readPartial);
   if (disputeRead) {
     // A dispute is credited to the channel of the sale it takes back, as a refund is.

@@ -34,7 +34,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { windowCountBy } from "@/lib/window-count";
 import { UnknownReplyError, countOf, replyList, repliesFor } from "@/lib/redis-reply";
 import { keyFor } from "@/lib/stripe-account";
-import { KEEP_UNLESS_ERASED, suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { KEEP_UNLESS_ERASED, deletionsAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { type Store, ensureListId, storeRef } from "@/lib/store";
 import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { KEEP_UNLESS_ERASED_LIVE, keepUnlessErasedWhileLive } from "@/lib/store-live-copy";
@@ -211,6 +211,11 @@ export type ReadingGuard<T> = {
   listId: string | null | undefined;
   names: (value: T) => string[];
   without: (value: T, gone: Set<string>) => T;
+  /**
+   * Of those named, who had been deleted when `read` looked, and when (seconds): named for what they did since. The
+   * step that keeps the copy would find their print, so they are asked about after it.
+   */
+  back?: () => ReadonlyMap<string, number>;
 };
 
 /**
@@ -294,11 +299,26 @@ export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, rea
   // its reply is not whole (a list of places among the names, nothing else): it fails closed (Codex E on #2111):
   // whatever it may have kept goes, and the reading is shown naming nobody; the next reading is made again.
   const listId = guard.listId;
+  const back = guard.back?.() ?? new Map<string, number>();
+  const returned = names.filter((name) => back.has(name));
+  const never = returned.length ? names.filter((name) => !back.has(name)) : names;
   const closed = async (): Promise<Kept<T>> => {
     await redisPipeline([["DEL", key]]).catch(() => {});
     return { value: guard.without(value, new Set(names)), at: now, stale: false };
   };
   try {
+    if (returned.length) {
+      // Somebody who came back is named only while their deletion is the one `read` saw: the copy is written, and then
+      // they are asked about again. Deleted since, or anybody else deleted meanwhile: nothing is kept.
+      if (!fenced(store)) return await closed();
+      const gone = never.length ? await keepUnlessErasedWhileLive(store, key, listId, text, READING_KEEP_SECONDS, never) : new Set<string>();
+      if (!never.length && (await setWhileStoreLive(store, key, text, READING_KEEP_SECONDS)) !== "kept") return await closed();
+      const now2 = await deletionsAmong(listId, returned);
+      const again = returned.filter((name) => now2.get(name) !== back.get(name));
+      if (!gone.size && !again.length) return { value, at: now, stale: false };
+      await redisPipeline([["DEL", key]]);
+      return { value: guard.without(value, new Set([...gone, ...again])), at: now, stale: false };
+    }
     if (fenced(store)) {
       // The store gone or erasing answers every name: shown naming nobody, nothing kept.
       const gone = await keepUnlessErasedWhileLive(store, key, listId, text, READING_KEEP_SECONDS, names);
@@ -328,20 +348,25 @@ export async function keptStats(store: Store, now = Date.now(), fresh = false): 
  * incomplete for being kept (inbox C4-33 (2)).
  */
 export async function keptSales(store: Store, now = Date.now(), fresh = false): Promise<Kept<SalesStats | null>> {
+  let deleted: ReadonlyMap<string, number> = new Map();
   // Checked again where the copy is written: an erasure between that look and the write is not undone by it (review of #2111).
   const guard: ReadingGuard<SalesStats | null> = {
     listId: store.listId,
     names: (sales) => sales?.buyers?.top.map((b) => b.email) ?? [],
     without: (sales, gone) => (sales?.buyers ? { ...sales, buyers: { ...sales.buyers, top: sales.buyers.top.filter((b) => !gone.has(b.email)) } } : sales),
+    back: () => deleted,
   };
   const kept = await keptReading(store, "sales", async () => {
     // Selling not configured on our side: nothing is called, so the reading's unit is given back (inbox C4-53).
     if (store.stripeAccountId && !keyFor(store.stripeAccountId)) throw new NotRead("selling is not configured");
-    const sales = await readSales(store, now);
-    // A store from before lists has none to keep deleted people's prints in: tried once a day (listForNaming);
-    // with none, the reading is kept and shown naming nobody (keptReading).
-    if (!guard.listId && sales?.buyers?.top.length) guard.listId = await listForNaming(store, now);
-    return withoutErasedBuyers({ listId: guard.listId ?? null }, sales);
+    // Stripe keeps the purchase of somebody the store has deleted, so each reading finds it again: a biggest buyer is
+    // named only for what they bought since (topBuyersSince). One HMGET; not read, the reading fails and nothing is kept.
+    return readSales(store, now, async (emails) => {
+      // A store from before lists has none to keep deleted people's prints in: tried once a day (listForNaming);
+      // with none, the reading is kept and shown naming nobody (keptReading).
+      if (!guard.listId) guard.listId = await listForNaming(store, now);
+      return (deleted = await deletionsAmong(guard.listId, emails));
+    });
   }, now, fresh, guard);
   if (!kept) throw new ReadingsUsed();
   return kept;
@@ -364,21 +389,6 @@ export async function listForNaming(store: Store, now = Date.now()): Promise<str
   const [took] = await redisPipeline([["SET", listTryKey(store.statsId, utcDay(now)), "1", "NX", "EX", 2 * 86_400]]).catch(() => [null]);
   if (took !== "OK") return null;
   return (await ensureListId(storeRef(store)).catch(() => null))?.listId ?? null;
-}
-
-/**
- * The sales with every biggest buyer who deleted their details from the store
- * (their print in nl:erased, lib/suppression.ts) left out: Stripe keeps the
- * purchase, so the next reading would name them again and keep it a day
- * (review of #2111). One HMGET; when it cannot be read, the reading fails and
- * nothing is kept.
- */
-export async function withoutErasedBuyers<T extends { buyers?: { top: { email: string }[] } } | null>(store: Pick<Store, "listId">, sales: T): Promise<T> {
-  const top = sales?.buyers?.top;
-  if (!sales || !top?.length) return sales;
-  const gone = await suppressedAmong(store.listId, top.map((b) => b.email));
-  if (!gone.size) return sales;
-  return { ...sales, buyers: { ...sales.buyers, top: top.filter((b) => !gone.has(b.email)) } };
 }
 
 /**

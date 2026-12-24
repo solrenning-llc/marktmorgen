@@ -13,7 +13,7 @@
 import { normaliseEmail } from "@/lib/auth";
 import { type Store, storeForEmail } from "@/lib/store";
 import { erasePerson } from "@/lib/person-erasure";
-import { keptMembers, keptReading, keptSales, withoutErasedBuyers } from "@/lib/store-readings";
+import { keptMembers, keptReading, keptSales } from "@/lib/store-readings";
 import { CALENDAR_BUILDS_PER_DAY, bookedCalendar, bookedCalendarFeed, ensureFeedToken, newFeedToken, withoutErasedBookers } from "@/lib/calendar-sync";
 import { suppressCommand, suppressedAmong } from "@/lib/suppression";
 import { setStripeAccount } from "@/lib/store";
@@ -175,11 +175,7 @@ async function checks(): Promise<void> {
   is("the calendar feed's copy is among what it forgot", erased.ok ? erased.parts.some((p) => p.module === "lib/calendar-sync.ts") : false, true);
   is("the readings are among what it forgot", erased.ok ? erased.parts.some((p) => p.module === "lib/store-readings.ts") : false, true);
 
-  part("Read again from Stripe, which keeps the purchase and the booking: the person is not named again (review of #2111)");
-  const readAgain = await keptReading(store, "sales", () => withoutErasedBuyers(store, { buyers: { top: sales.biggestBuyers.map((b) => ({ email: b.email, cents: b.cents, orders: 1, last: 0, reference: "" })) } }), Date.now(), true);
-  const keptNow = String(redis.run(["GET", key]) ?? "");
-  is("the next sales reading leaves them out of the biggest buyers, and keeps the others", [JSON.stringify(readAgain?.value).includes(person), keptNow.includes(person), keptNow.includes(other)], [false, false, true]);
-  is("the studio's sales reading goes through it", readFileSync("lib/store-readings.ts", "utf8").includes("return withoutErasedBuyers({ listId: guard.listId ?? null }, sales);"), true);
+  part("Read again from Stripe, which keeps the booking: the person is not named again (review of #2111; the sales below)");
   const calls = [
     { session: "cs_1", start: Date.now() + 86_400_000, end: Date.now() + 90_000_000, product: "p1", email: person, name: "Rhea Reader", moves: 0 },
     { session: "cs_2", start: Date.now() + 2 * 86_400_000, end: Date.now() + 2 * 86_400_000 + 3_600_000, product: "p1", email: other, name: "Otto Other", moves: 0 },
@@ -507,9 +503,11 @@ async function checks(): Promise<void> {
   is("an entry that is neither nothing, text nor a number is refused", oddEntry instanceof Error, true);
   const whole = await suppressedAmong(listed.listId, [erasedA, still, erasedB]);
   is("a whole reply is read as before", [...whole].sort(), [erasedA, erasedB].sort());
-  const top = { buyers: { top: [erasedA, erasedB].map((email) => ({ email, cents: 100, orders: 1, last: 0, reference: "cs_x" })) } };
-  const filtered = await answered(isLookup, ["1"], () => withoutErasedBuyers(listed, top));
-  is("so the sales filter fails rather than keep them", filtered instanceof Error, true);
+  checkouts = [checkout(erasedA, 9_900, 21), checkout(erasedB, 1_900, 22)];
+  freshDay();
+  redis.run(["DEL", key]);
+  const filtered = await answered(isLookup, ["1"], () => keptSales({ ...listed, stripeAccountId: "acct_test_readings_race" } as Store, Date.now(), true));
+  is("so the sales reading fails rather than name them, and nothing is kept", [filtered instanceof Error, redis.run(["GET", key])], [true, null]);
   const booked2 = [erasedA, erasedB].map((email, i) => ({ session: `cs_s${i}`, start: Date.now() + 86_400_000, end: Date.now() + 90_000_000, product: "p1", email, name: "N", moves: 0 }));
   const named2 = await answered(isLookup, "not-an-array", () => withoutErasedBookers(listed, booked2));
   is("and the calendar's fails rather than name them", named2 instanceof Error, true);

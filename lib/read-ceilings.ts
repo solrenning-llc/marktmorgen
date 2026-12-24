@@ -229,7 +229,7 @@ export const STATS_READ_SHAPE: ReadShape = {
 };
 /**
  * The prints of the biggest buyers looked up among the store's deleted people before the reading is kept (one HMGET;
- * withoutErasedBuyers): lib/stats.ts, TOP_BUYERS (10; not imported here, read in an order that would leave it
+ * keptSales): lib/stats.ts, TOP_BUYERS (10; not imported here, read in an order that would leave it
  * unset: tests/read-ceilings.test.ts fails when it moves).
  */
 export const ERASED_LOOKUP_BYTES = 10 * (64 + 64);
@@ -239,9 +239,11 @@ export const ERASED_LOOKUP_BYTES = 10 * (64 + 64);
  * HMGET beside the SET (or DEL) already counted, billed one by one: 2 more.
  */
 export const READING_COPY_EXTRA_COMMANDS = 2;
+/** Biggest buyers who came back after a deletion are asked about once more after the copy is written, and the copy goes when one was deleted again (keptReading, #6018): an HMGET and a DEL. */
+export const READING_BACK_COMMANDS = 2;
 export const SALES_READ_SHAPE: ReadShape = {
-  seconds: 2, cpu: 1, commands: 2 + (1 + TOTALS_PAYPAL_REFUNDS) + READING_COUNT_COMMANDS.heavy + 1 + READING_COPY_EXTRA_COMMANDS + READING_LIVE_FENCE_COMMANDS + LIST_TRY_COMMANDS, outBytes: 0, stripePages: 2 * 20 + 10 + 5 + 3,
-  dbBytes: TOTALS_PAYPAL_SALES * (PAYPAL_SALE_BYTES + 64) + TOTALS_PAYPAL_REFUNDS * (PAYPAL_SALE_BYTES + 64) + READING_COPY_MAX_BYTES + 2 * ERASED_LOOKUP_BYTES,
+  seconds: 2, cpu: 1, commands: 2 + (1 + TOTALS_PAYPAL_REFUNDS) + READING_COUNT_COMMANDS.heavy + 1 + READING_COPY_EXTRA_COMMANDS + READING_BACK_COMMANDS + READING_LIVE_FENCE_COMMANDS + LIST_TRY_COMMANDS, outBytes: 0, stripePages: 2 * 20 + 10 + 5 + 3,
+  dbBytes: TOTALS_PAYPAL_SALES * (PAYPAL_SALE_BYTES + 64) + TOTALS_PAYPAL_REFUNDS * (PAYPAL_SALE_BYTES + 64) + READING_COPY_MAX_BYTES + 3 * ERASED_LOOKUP_BYTES,
 };
 /**
  * Who what members wrote may name, at the most: the comments a reading can

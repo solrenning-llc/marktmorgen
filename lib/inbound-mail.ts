@@ -89,6 +89,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { canonicalEmail } from "@/lib/affiliates";
 import { NIMBUS_FROM, RESEND_BASE, headerText, oneAddress, sendEmail } from "@/lib/email";
 import { creatorDomain } from "@/lib/mail-from";
+import { pageWords } from "@/lib/page-words";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { redisPipeline } from "@/lib/redis";
 import { repliesFor, stringList } from "@/lib/redis-reply";
@@ -234,23 +235,6 @@ export function parseSender(from: string): { name: string; address: string | nul
 
 const escapeHtml = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-/** A page as plain words, for a message that came with no text of its own. */
-function pageToText(html: string): string {
-  return html
-    .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<br\s*\/?>|<\/(p|div|tr|li|h[1-6])>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n\s*\n\s*\n+/g, "\n\n")
-    .trim();
-}
 
 async function read(path: string): Promise<{ status: number; data: unknown }> {
   const response = await timed(RESEND_TIMEOUT_MS, (signal) =>
@@ -720,7 +704,12 @@ export async function forwardInbound(id: string, now = Date.now(), announcedTo?:
   }
   const subject = typeof mail.subject === "string" && mail.subject.trim() ? mail.subject : "(no subject)";
   const html = typeof mail.html === "string" ? mail.html.slice(0, MAX_BODY_CHARS) : "";
-  const text = (typeof mail.text === "string" && mail.text.trim() ? mail.text : pageToText(html)).slice(0, MAX_BODY_CHARS);
+  // The sender's page never goes on from our own address: anyone can write here, and a page dressed as somebody else's
+  // would reach the creator as one of ours. Its words do, each link beside the address it leads to (#4616).
+  const words = pageWords(html).slice(0, MAX_BODY_CHARS);
+  // Escaped, words can be longer than the page they came from: cut again, never inside a reference or a line break.
+  const page = escapeHtml(words).replaceAll("\n", "<br>").slice(0, MAX_BODY_CHARS).replace(/[&<][^&<>;]{0,5}$/, "");
+  const text = (typeof mail.text === "string" && mail.text.trim() ? mail.text : words).slice(0, MAX_BODY_CHARS);
 
   // Our own support: counted before its files are fetched or it is sent.
   let charge: Charge | undefined;
@@ -750,6 +739,7 @@ export async function forwardInbound(id: string, now = Date.now(), announcedTo?:
   const lines = [
     `From: ${who}`,
     `To: ${written.join(", ") || ours}`,
+    "Written by someone outside Marktmorgen. Check where a link goes before you open it.",
     // A creator has no way into the sender's dashboard, so is not pointed at it.
     ...(attached.left.length ? [`${creator ? "Not attached, too large to send on" : "Not attached (see Resend, Emails, Receiving)"}: ${attached.left.join(", ")}`] : []),
     // Files past the one page read: said plainly, never left out in silence.
@@ -773,11 +763,12 @@ export async function forwardInbound(id: string, now = Date.now(), announcedTo?:
     to: creator ? creator.email : target,
     subject,
     text: `${lines.join("\n")}\n\n${text}`,
-    ...(html
+    ...(words
       ? {
-          html: `<div style="font:13px/1.5 system-ui,sans-serif;color:#555;border-bottom:1px solid #ddd;padding:0 0 8px;margin:0 0 12px">${lines
+          // Our lines are in US English whatever language the sender wrote in, and say so (WCAG 3.1.2, #4635).
+          html: `<div lang="en-US" style="font:14px/1.5 system-ui,sans-serif;color:#555;border-bottom:1px solid #ddd;padding:0 0 8px;margin:0 0 12px">${lines
             .map(escapeHtml)
-            .join("<br>")}</div>${html}`,
+            .join("<br>")}</div><div style="font:16px/1.5 system-ui,sans-serif;max-width:40rem;overflow-wrap:anywhere">${page}</div>`,
         }
       : {}),
     replyTo,

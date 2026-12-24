@@ -52,13 +52,13 @@ async function main(): Promise<void> {
   part("Control: Resend says there are no more files");
   const [plain, whole] = await forwardWith({ object: "list", has_more: false, data: [file(1)] });
   is("sent, with its one file", [plain, whole?.attachments?.map((a) => a.filename)], ["sent", ["scan-1.pdf"]]);
-  is("and no line about more files", header(whole), ["From: jane@example.com", "To: support@marktmorgen.com"]);
+  is("and no line about more files", header(whole), ["From: jane@example.com", "To: support@marktmorgen.com", "Written by someone outside Marktmorgen. Check where a link goes before you open it."]);
 
   part("Resend says more files exist than the page it sent");
   const hundred = Array.from({ length: 100 }, (_, n) => file(n + 1));
   const [outcome, mail] = await forwardWith({ object: "list", has_more: true, data: hundred });
   is("the message still goes on, with the files it could attach", [outcome, mail?.attachments?.length], ["sent", 100]);
-  is("and the text says more files were sent than could be attached", header(mail), ["From: jane@example.com", "To: support@marktmorgen.com", MORE]);
+  is("and the text says more files were sent than could be attached", header(mail), ["From: jane@example.com", "To: support@marktmorgen.com", "Written by someone outside Marktmorgen. Check where a link goes before you open it.", MORE]);
   is("the page says so too", (mail?.html ?? "").includes(MORE), true);
 
   part("A page longer than the 100 asked for: the rest are not dropped quietly");

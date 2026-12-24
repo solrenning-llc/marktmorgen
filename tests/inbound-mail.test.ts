@@ -77,7 +77,7 @@ const MAILS: Record<string, unknown> = {
     reply_to: ["Sam at work <sam@work.example.org>"],
     subject: "",
     text: null,
-    html: "<div>Only a page<br>two lines &amp; a sign</div>",
+    html: `<div>Only a page<br>two lines &amp; a sign</div><form action="https://evil.example"><p>&lt;b&gt;</p><a href="https://evil.example/in" style="color:red">Stripe</a><img src="https://t.example/p.gif"></form>`,
     headers: {},
   },
   // Written to another site that receives through the same Resend account.
@@ -200,8 +200,8 @@ async function main(): Promise<void> {
   is("from the site's own address, in the writer's name", mail?.from, '"Jane Doe via Marktmorgen" <support@marktmorgen.com>');
   is("to the inbox, and a reply goes to the writer", [mail?.to, mail?.reply_to], [["inbox@example.net"], "jane@example.com"]);
   is("the subject is kept", mail?.subject, "Refund for my order");
-  is("the text says who wrote, to which address, and what was left out", mail?.text, "From: Jane Doe <jane@example.com>\nTo: support@marktmorgen.com\nNot attached (see Resend, Emails, Receiving): elsewhere.png, huge.zip\n\nHello, I bought the guide twice.");
-  is("the page is kept under the same lines", [mail?.html?.includes("From: Jane Doe &lt;jane@example.com&gt;"), mail?.html?.endsWith("<p>Hello, I bought the guide <b>twice</b>.</p>")], [true, true]);
+  is("the text says who wrote, to which address, and what was left out", mail?.text, "From: Jane Doe <jane@example.com>\nTo: support@marktmorgen.com\nWritten by someone outside Marktmorgen. Check where a link goes before you open it.\nNot attached (see Resend, Emails, Receiving): elsewhere.png, huge.zip\n\nHello, I bought the guide twice.");
+  is("the page's words go under the same lines, and nothing of the page itself", [mail?.html?.includes("From: Jane Doe &lt;jane@example.com&gt;"), mail?.html?.endsWith(">Hello, I bought the guide twice.</div>"), /<p>|<b>/.test(mail?.html ?? "")], [true, true, false]);
   is("the file from Resend's host is attached, the others are not", mail?.attachments, [{ filename: "receipt.pdf", content: Buffer.from("hello").toString("base64") }]);
   is("marked as sent on, with a key that makes a repeat a no-op", [mail?.headers, sent[0]?.key], [{ "X-Marktmorgen-Forwarded": "1" }, `inbound-${A}`]);
 
@@ -222,7 +222,16 @@ async function main(): Promise<void> {
   await POST(announce(C));
   const page = sent[1]?.body;
   is("the name, the reply address and a subject", [page?.from, page?.reply_to, page?.subject], ['"Sam via Marktmorgen" <support@marktmorgen.com>', "sam@work.example.org", "(no subject)"]);
-  is("the page is read out as text", page?.text, "From: Sam <sam@example.org>\nTo: hello@marktmorgen.com\n\nOnly a page\ntwo lines & a sign");
+  is("the page sent on is our own lines, marked as US English, and the words, escaped: no link, form, picture or style of the sender's", [
+    page?.html?.startsWith('<div lang="en-US" '),
+    page?.html?.endsWith(">Only a page<br>two lines &amp; a sign<br><br>&lt;b&gt;<br>Stripe (https://evil.example/in)</div>"),
+    /<(?:a|form|img|p|b)\b|color:red|t\.example/.test(page?.html ?? ""),
+  ], [true, true, false]);
+  (MAILS[C] as { html: string }).html = `a${"&".repeat(400_000)}`;
+  await POST(announce(C, { id: "msg_c_again" }));
+  const long = (sent.pop()?.body.html ?? "").split('overflow-wrap:anywhere">')[1] ?? "";
+  is("words that grow when escaped go on no longer than a page could, and never half a reference", [long.length <= 400_000 + "</div>".length, /^a(?:&amp;)+<\/div>$/.test(long)], [true, true]);
+  is("the page is read out as text", page?.text, "From: Sam <sam@example.org>\nTo: hello@marktmorgen.com\nWritten by someone outside Marktmorgen. Check where a link goes before you open it.\n\nOnly a page\ntwo lines & a sign\n\n<b>\nStripe (https://evil.example/in)");
   is("no files: none sent", page?.attachments, undefined);
 
   part("A message written to another site of ours");
@@ -230,7 +239,7 @@ async function main(): Promise<void> {
   const theirs = sent[2]?.body;
   is("sent on to the same inbox", [(await elsewhere.json()).result, theirs?.to], ["sent", ["inbox@example.net"]]);
   is("from this site's own address, naming the domain it was written to", theirs?.from, '"Ana via hazelsong.com" <support@marktmorgen.com>');
-  is("and the text says which address", theirs?.text, "From: Ana <ana@example.org>\nTo: support@hazelsong.com\n\nWhere do I paste the code?");
+  is("and the text says which address", theirs?.text, "From: Ana <ana@example.org>\nTo: support@hazelsong.com\nWritten by someone outside Marktmorgen. Check where a link goes before you open it.\n\nWhere do I paste the code?");
 
   part("When the provider confirms rate-limit non-acceptance");
   const retryId = newMailLike(A);
@@ -255,7 +264,7 @@ async function main(): Promise<void> {
   is("it goes to the creator, and to nobody else", [(await answer.json()).result, theirsNow?.to], ["sent", ["ana@example.org"]]);
   is("from the store's own address, in the writer's name", theirsNow?.from, '"Lee via Harbor Kitchen" <harborkitchen@mail.marktmorgen.com>');
   is("a reply goes to the writer", theirsNow?.reply_to, "lee@example.org");
-  is("and the text says who wrote, and to which address", theirsNow?.text, "From: Lee <lee@example.org>\nTo: harborkitchen@mail.marktmorgen.com\n\nIs the pie still on?");
+  is("and the text says who wrote, and to which address", theirsNow?.text, "From: Lee <lee@example.org>\nTo: harborkitchen@mail.marktmorgen.com\nWritten by someone outside Marktmorgen. Check where a link goes before you open it.\n\nIs the pie still on?");
   is("sent with the site's key, which may send from every domain of the account", sent[5]?.auth, "Bearer re_test_sending_only");
   process.env.RESEND_CREATORS_API_KEY = "re_test_creators_domain_only";
   await POST(announce(newMailLike(E), { id: "msg_own_key" }));

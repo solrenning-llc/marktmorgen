@@ -36,7 +36,7 @@ async function main(){
   is(`${fault}: local token is gone but refused provider grant remains`,[(await raw([["GET",KEY]]))[0],active,requests],[null,true,1]);
   const retry=await disconnectHostGoogle({statsId:SID},EMAIL);
   console.log("G_HOST_RETRY",JSON.stringify({fault,first,retry,active,requests}));
-  is(`${fault}: healthy retry preserves the unconfirmed-provider warning`,retry,{providerAccessRemoved:false});
+  is(`${fault}: healthy retry preserves the unconfirmed-provider warning, and says nothing was left here to ask with`,retry,{providerAccessRemoved:false,grantKept:"gone"});
  }
  done();
 }

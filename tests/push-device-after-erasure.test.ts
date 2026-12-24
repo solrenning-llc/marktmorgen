@@ -11,7 +11,7 @@ import { createECDH, randomBytes } from "node:crypto";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/community/push/route";
 import { type Member, freshConfig, memberKey, readConfig, saveConfig } from "@/lib/community";
-import { deviceCount } from "@/lib/community-push";
+import { deviceCount, rememberDevice } from "@/lib/community-push";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { mintPass, passCookieName } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
@@ -128,11 +128,30 @@ async function main(): Promise<void> {
   const renewed = phone();
   is("and renewed in its place", [await press(back.cookie, { action: "renew", old: second.endpoint, subscription: renewed }), await deviceCount(id, ana.key)], [[200, "kept"], 1]);
 
+  part("How recent a deletion refuses");
+  const deleted = (secondsAgo: number) => pipeline([["HSET", `nl:erased:${club.listId}`, print, Math.floor(Date.now() / 1000) - secondsAgo]]);
+  const keep = (ranSeconds: number) => rememberDevice(id, ana.key, phone(), club, { listId: club.listId as string, emails: [ana.email], ranSeconds });
+  const held = await roomTaken();
+  await deleted(14 * 60);
+  is("fourteen minutes ago is refused: that deletion may still be running", await keep(0), "erased");
+  await deleted(16 * 60);
+  is("sixteen is too, for a request that has run two", await keep(120), "erased");
+  is("nothing written, nothing counted", [await deviceCount(id, ana.key), await roomTaken()], [1, held]);
+  is("sixteen, for a request that just began, is kept", [await keep(0), await deviceCount(id, ana.key)], ["added", 2]);
+
+  part("An answer nobody knows from the write is never taken as kept");
+  redis.pipeline = (async (commands: Command[]) => (commands[0][0] === "EVAL" && String(commands[0][1]).startsWith("-- marktmorgen:community-device-unless-erased:") ? [7] : pipeline(commands))) as typeof redis.pipeline;
+  try {
+    is("it fails, and says nothing was kept", await keep(0).then(() => "kept", () => "failed"), "failed");
+  } finally {
+    redis.pipeline = pipeline;
+  }
+
   part("A print that is not a time: unknown, so nothing is written and its room goes back");
   await pipeline([["HSET", `nl:erased:${club.listId}`, print, "soon"]]);
   const before = await roomTaken();
   is("refused as a failure, not as kept", await press(back.cookie, { action: "on", subscription: phone() }).then(() => "answered", () => "failed"), "failed");
-  is("nothing written, nothing counted", [await deviceCount(id, ana.key), await roomTaken()], [1, before]);
+  is("nothing written, nothing counted", [await deviceCount(id, ana.key), await roomTaken()], [2, before]);
   done();
 }
 

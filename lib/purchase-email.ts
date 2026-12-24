@@ -132,11 +132,13 @@ async function firstToGiveRoomBack(sessionId: string): Promise<boolean> {
  * A confirmation's place, taken with a value only this pass writes (lib/claim-mark.ts), so "is it ours?" has an answer
  * even when Redis's reply to the taking was lost or odd: the key is read back (#5677). Before, any reply but null was
  * taken as ours, and the pass wrote over, or deleted, a place another pass held. Null: ours, go on; otherwise what the
- * pass answers. "failed" with nothing touched only when the reading back does not read either; the next pass tries.
+ * pass answers. "failed" with nothing touched only when the reading back does not read either; the next pass tries. An
+ * offer has no next pass (lib/upsell.ts settles it once): there, as when its email is refused, no email goes, and what
+ * was bought stays on the thanks page and in the buyer's orders.
  */
 async function takeTurn(key: string, turn: string): Promise<"already" | "failed" | null> {
   const claimed = await claimMark(key, SENDING_MARK_SECONDS, turn);
-  if (claimed === "unknown") console.error("whether a confirmation's place was taken is not known; the next pass tries again");
+  if (claimed === "unknown") console.error("whether a confirmation's place was taken is not known; nothing was sent by this pass");
   return claimed === "ours" ? null : claimed === "taken" ? "already" : "failed";
 }
 
@@ -144,7 +146,9 @@ async function takeTurn(key: string, turn: string): Promise<"already" | "failed"
 const TAKEN = /^(?:sent|sending|\d{13,16}\.\d{9})$/;
 /**
  * Whether the first read of the key says it was sent, or is being. A reply that is neither that nor null is not known:
- * never "already", which would send nothing (#5682); taking the turn, right before the email, reads the key exactly.
+ * never "already", which would send nothing (#5682). The four confirmations that take a turn go on: taking it, right
+ * before the email, reads the key exactly. A gift, a purchase for several and a package of calls take none here, so
+ * they end as failed and the next pass reads the key again (confirmOnce).
  */
 const takenBefore = (mark: unknown): boolean => typeof mark === "string" && TAKEN.test(mark);
 
@@ -691,6 +695,8 @@ async function confirmOnce(
   const listings = await listingsNamed(store, session.metadata);
   // The products it hands over, a bundle's each, for what it keeps (lib/store-data-rules.ts).
   read.items = listings.reduce((n, product) => n + (isBundle(product) ? (product.bundle?.length ?? 1) : 1), 0) || 1;
+  // The three below keep "sent" at the key and take no turn on it, so a read that does not say is asked again next time.
+  if (mark !== null && (session.metadata?.gift || session.metadata?.group || session.metadata?.kind === "package")) return "failed";
   // Bought for somebody else: handed to them, and the buyer gets a receipt
   // that says so (lib/gifts.ts), instead of the usual confirmation.
   if (session.metadata?.gift) return confirmGift(store, session, key);

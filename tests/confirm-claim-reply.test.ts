@@ -191,6 +191,20 @@ async function main(): Promise<void> {
     refuse = null;
     is("control: refused within the turn: failed, and the key is let go", [freed.outcome, await kept(freed.key)], ["failed", [null, false]]);
   }
+
+  part("A gift, a purchase for several and a package of calls take no turn: a first read that does not say is asked again");
+  for (const [name, metadata] of Object.entries<Record<string, string>>({ gift: { gift: "g1" }, group: { group: "g1" }, package: { kind: "package" } })) {
+    const sid = id();
+    const run = () => confirmPurchase(store, sid, checkout(sid, { product: made.product.id, ...metadata }));
+    for (const reply of [1, true, {}, "QUEUED", []]) {
+      first = { reply };
+      is(`${name}, answered ${said(reply)}: failed, so the next pass tries`, [await run(), first], ["failed", null]);
+    }
+    first = { reply: "sent" };
+    is(`${name}, "sent" is already`, await run(), "already");
+    // Nothing at the key: it goes on, to the record each keeps of its own (none here, which a package says by throwing).
+    is(`${name}, nothing there goes on`, await run().catch(() => "went on"), name === "package" ? "went on" : "skip");
+  }
   done();
 }
 

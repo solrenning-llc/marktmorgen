@@ -226,6 +226,45 @@ async function main(): Promise<void> {
     is(`and that request too stays within ${envelope}`, beyond.measured <= envelope, true);
   }
 
+  part("A press that also changes the store's record, which notes whether sales are heard, fits one studio request (#6029)");
+  {
+    // As billed: a script is itself and every call in its text (an upper bound). What the request takes, one of the
+    // day's few, and its session are among the commands sent, so nothing is added to them.
+    const billedOf = (sent: Batch) => sent.reduce((sum, c) => sum + (c[0] === "EVAL" ? 1 + (String(c[1]).match(/redis\.call\(/g) ?? []).length : 1), 0);
+    const unit = 20 + TAKE_COMMANDS + LOCKED_UNTIL_STAR_COMMANDS;
+    await storeFor("primary");
+    const session = await openSession(OWNER);
+    const press = async (body: Record<string, unknown>) => {
+      const sent: Batch = [];
+      redis.pipeline = (async (batch: Batch) => {
+        sent.push(...batch);
+        return original(batch);
+      }) as typeof redis.pipeline;
+      const held = (nextServer as unknown as { afterTasks: unknown[] }).afterTasks;
+      held.length = 0;
+      try {
+        const response = await phoneRoute(new NextRequest("https://marktmorgen.com/api/store/phone", {
+          method: "POST",
+          headers: { "content-type": "application/json", "user-agent": "Synthetic phone", cookie: `${SESSION_COOKIE}=${session}` },
+          body: JSON.stringify(body),
+        }));
+        if (response.status !== 200) throw new Error(`answered ${response.status}`);
+        for (const task of held.splice(0)) if (typeof task === "function") await (task as () => unknown)();
+        const noted = sent.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:fenced-set:"));
+        return { noted, commands: billedOf(sent), id: ((await response.json()) as { id?: string }).id ?? "" };
+      } finally {
+        redis.pipeline = original;
+      }
+    };
+    const added = await press({ action: "add", subscription, events: ["sale"] });
+    const off = await press({ action: "events", id: added.id, events: ["report"] });
+    const on = await press({ action: "events", id: added.id, events: ["report", "sale"] });
+    const removed = await press({ action: "remove", id: added.id });
+    for (const [name, one] of Object.entries({ added, off, on, removed })) {
+      is(`${name}: the record changes, ${one.commands} commands, within ${unit}`, [one.noted, one.commands <= unit], [true, true]);
+    }
+  }
+
   done();
 }
 

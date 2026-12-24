@@ -284,8 +284,8 @@ export const PHONE_ADD_TRY_COMMANDS = 5;
 /**
  * A registration's tries (the other changes of the list keep four): two keep the studio's whole request that adds a
  * device inside one studio unit's commands with the fence's two more a try (tests/phone-registration-store-erasure.test.ts
- * measures it for a device that hears no sales; the first that does, or the last that did, also changes the store's
- * record, setPhoneSales, which is not in that measure: #6029). A registration that loses to two other changes of the same list in a row throws, as one that lost four
+ * measures it, and the presses that also change the store's record, setPhoneSales). A registration that loses to two
+ * other changes of the same list in a row throws, as one that lost four
  * did before: nothing of it is written, and the studio says it did not work.
  */
 export const PHONE_ADD_TRIES = 2;

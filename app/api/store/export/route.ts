@@ -42,20 +42,21 @@ export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   const what = params.get("what") ?? "";
   // Sales and the whole store carry buyers' addresses; visits and sources are only counts.
-  const creator = await creatorFrom(request, what === "sales" || what === "store" ? "export" : "stats");
+  const plain = (status: number, body: string) =>
+    new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  // Once a plan has ended, the store's one whole file is the owner's (issue #4081): the terms and the studio promise it
+  // to them before the closing day. A teammate with "export" is refused before anything is counted: neither the ten
+  // minutes' files below nor the few requests a day that the owner leaves and pays with, which a download is counted
+  // on (lib/studio-route.ts takeEssential). A refused press never makes the owner wait (#4138, item 9).
+  const creator = await creatorFrom(request, what === "sales" || what === "store" ? "export" : "stats", {
+    refuse: ({ store, role }) =>
+      what === "store" && role !== "owner" && standingOf(store) === "ended"
+        ? plain(403, "After a plan ends, only the store's owner can download the whole store's file. Your list, sales and numbers can still be downloaded one by one from the studio.")
+        : null,
+  });
   if (creator instanceof Response) return creator;
   const { store } = creator;
   const range = params.get("range") ?? "";
-  const plain = (status: number, body: string) =>
-    new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
-
-  // Once a plan has ended, the store's one whole file is the owner's (issue #4081): the terms and the studio promise it
-  // to them before the closing day. A teammate with "export" is refused before anything is counted, the ten minutes'
-  // files below as well: a refused press never makes the owner wait (#4138, item 9).
-  const ended = what === "store" && standingOf(store) === "ended";
-  if (ended && creator.role !== "owner") {
-    return plain(403, "After a plan ends, only the store's owner can download the whole store's file. Your list, sales and numbers can still be downloaded one by one from the studio.");
-  }
 
   if (isRedisConfigured() && store.statsId) {
     const key = `nl:rl:export:${store.statsId}`;
@@ -87,7 +88,7 @@ export async function GET(request: NextRequest) {
     // has ended, the store has ENDED_STORE_EXPORTS of its own before it closes, counted for that
     // ending and never taken from a figure or the share of stores that pay nothing, so it is
     // never refused for want of room (priced with its closing, tests/plan-cost-registry.ts).
-    if (ended) {
+    if (standingOf(store) === "ended") {
       if (!isRedisConfigured() || !store.statsId) return plain(503, "Your store's file could not be made just now. Try again in a minute.");
       const endedAt = Date.parse(store.planEndedAt) || 0;
       const key = `nl:rl:export:${store.statsId}:ended:${endedAt}`;

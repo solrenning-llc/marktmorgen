@@ -8,7 +8,8 @@
  * owner before the closing day. Any teammate with the "export" permission (an
  * Admin) could take it first, and the owner was then refused (429). And each
  * refused press still counted among the store's files of ten minutes, so the
- * owner could be asked to wait (#4138, item 9). Now, once
+ * owner could be asked to wait, and as one of the store's ESSENTIAL_PER_DAY
+ * requests of the day, the ones the owner leaves and pays with (#4138, item 9). Now, once
  * the plan has ended, a teammate is refused (403) before anything is counted,
  * and the owner's one download stays theirs. While the plan runs, a teammate
  * with "export" downloads as before.
@@ -22,6 +23,7 @@ import type { Store } from "@/lib/store";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { ENDED_STORE_EXPORTS } from "@/lib/plan-closing-rules";
 import { standingOf } from "@/lib/plan-standing";
+import { ESSENTIAL_PER_DAY } from "@/lib/studio-allowance-rules";
 import { putMember } from "@/lib/team";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -78,6 +80,16 @@ async function main(): Promise<void> {
 
   const sales = await exportStore(a.store, a.admin, "sales");
   is("the sales alone are still the Admin's to download, as the refusal says (no payment account here, so none)", [sales.status, sales.body], [400, "Connect Stripe or PayPal first: sales are read from them."]);
+
+  part("(a2) As many refused presses as the store has requests of the day leave the owner every one of them");
+  const b = await aStore(true);
+  const kept = () => redis.keys().filter((key) => key.startsWith("nl:rl:") || key.startsWith("nl:team:log:")).sort();
+  const quiet = kept();
+  const refused: number[] = [];
+  for (let i = 0; i < ESSENTIAL_PER_DAY; i += 1) refused.push((await exportStore(b.store, b.admin)).status);
+  is("each is refused with the same words' status", refused.every((status) => status === 403), true);
+  is("nothing is counted and nothing logged for them", kept(), quiet);
+  is("the owner's file then comes at the first press", (await exportStore(b.store, b.owner)).status, 200);
 
   part("(b) The owner then downloads the store's one file");
   const byOwner = await exportStore(a.store, a.owner);

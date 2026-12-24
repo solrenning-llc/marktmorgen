@@ -59,6 +59,7 @@
  *   nl:2fa:setup:<hash>   a secret being set up, 10 minutes, tied to the session
  *   nl:2fa:hold:<hash>    a login that has passed the emailed link and waits
  *                         for its code, 10 minutes, tied to a cookie of that browser
+ *   nl:2fa:hold:<hash>:tries how many codes that login has tried, as long as it waits
  *   nl:2fa:rescue:<hash>  a link sent to the recovery address, 15 minutes, spent once
  *   nl:2fa:locked:<hash>  a session opened without the second step: until when it is locked, and when it
  *                         opened; kept as long as the session can last
@@ -72,7 +73,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { type Held, deleteIfHeldOnly, setIfHeldOnly, withLock } from "@/lib/redis-lock";
-import { essentialLimitState, withinLimit } from "@/lib/request-guard";
+import { essentialLimitState } from "@/lib/request-guard";
 import { LOCKED_LIST } from "@/lib/locked-words";
 import { seal, unseal } from "@/lib/secret-box";
 import { SITE_URL } from "@/lib/site-url";
@@ -185,6 +186,8 @@ async function deleteHeld(held: Held, keys: string[]): Promise<boolean> {
 }
 
 const holdKey = (token: string) => `nl:2fa:hold:${sha(`nimbus-2fa-hold:${token}`).slice(0, 40)}`;
+/** The codes a waiting login has tried: its own key, so each try is counted in one step (#4590). */
+const triesKey = (token: string) => `${holdKey(token)}:tries`;
 const context = (email: string) => `two-step|${normaliseEmail(email)}`;
 // Not bound to the address, so a move of the sign-in address keeps them; each code is random enough on its own.
 const codeHash = (code: string) => sha(`nimbus-2fa-code:${code.toLowerCase().replace(/[^a-z0-9]/g, "")}`);
@@ -949,7 +952,10 @@ export type CodeCheck = "app" | "recovery" | "wrong" | "unreadable" | "limited";
 async function checkHeld(held: Held, email: string, typed: string, now: number): Promise<{ check: CodeCheck; left?: number; generation?: string }> {
   const record = await read(email);
   if (!record) return { check: "wrong" };
-  if (!(await withinLimit("two-step", normaliseEmail(email), CODES_PER_HOUR, 60 * 60))) return { check: "limited" };
+  // A guess that could not be counted is not judged (#4600): it throws, and the person is told to try again.
+  const room = await essentialLimitState("two-step", normaliseEmail(email), CODES_PER_HOUR, 60 * 60);
+  if (room === "unknown") throw new UnknownReplyError("the codes tried in the last hour");
+  if (room === "exceeded") return { check: "limited" };
   const cleaned = typed.trim();
   if (/^\d[\d\s]{4,8}$/.test(cleaned)) {
     const opened = unseal(record.s, context(email));
@@ -1045,10 +1051,15 @@ export async function finishSignIn(token: string, typed: string, now = Date.now(
     hold = {};
   }
   if (typeof hold.e !== "string") return { ok: false, reason: "expired" };
-  // The count of wrong codes, read only as the whole number this code writes (Claude 5 on #2896): any other shape
-  // spends the wait, never counts from zero again.
+  // The wrong codes a wait from before they had their own key was left with, read only as a whole number (Claude 5 on
+  // #2896): any other shape spends the wait, never counts from zero again.
   const tries = typeof hold.n === "number" && Number.isSafeInteger(hold.n) && hold.n >= 0 ? hold.n : TRIES;
-  if (tries >= TRIES) {
+  // Counted before the code is judged (#4590): codes sent at once were each judged on the same count, and then
+  // counted as one. The wait lasts HOLD_SECONDS from its last try, never made again once it was spent.
+  const counted = repliesFor(await redisPipeline([["INCR", triesKey(token)], ["EXPIRE", triesKey(token), HOLD_SECONDS], ["EXPIRE", key, HOLD_SECONDS]]), 3);
+  const count = countOf(counted?.[0]);
+  if (count === null) throw new UnknownReplyError("the codes a waiting login has tried");
+  if (tries + count > TRIES) {
     await redisPipeline([["DEL", key]]);
     return { ok: false, reason: "expired" };
   }
@@ -1066,7 +1077,8 @@ export async function finishSignIn(token: string, typed: string, now = Date.now(
     await endRecoveryAccess(hold.e);
     return { ok: true, email: hold.e, how: checked, byGoogle: hold.g === 1, generation };
   }
-  if (checked === "wrong") await redisPipeline([["SET", key, JSON.stringify({ e: hold.e, n: tries + 1, ...(hold.v === 1 ? { v: 1 } : {}), ...(hold.g === 1 ? { g: 1 } : {}) }), "EX", HOLD_SECONDS]]);
+  // Not judged: it is not one of the five.
+  if (checked !== "wrong") await redisPipeline([["INCRBY", triesKey(token), -1], ["EXPIRE", triesKey(token), HOLD_SECONDS]]).catch(() => undefined);
   return { ok: false, reason: checked };
 }
 

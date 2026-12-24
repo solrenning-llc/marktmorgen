@@ -15,7 +15,7 @@ import { idsOfKind, readTitles } from "@/lib/catalog";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { PLANS_ON_SALE } from "@/lib/opening";
-import { countStudio, studioPath, studioView } from "@/lib/studio-route";
+import { countStudio, studioPath, studioView, viewMay } from "@/lib/studio-route";
 import { StudioHeader } from "@/components/studio-header";
 import { StudioTrail } from "@/components/breadcrumb";
 import { StudioStorePin } from "@/components/studio-store-pin";
@@ -61,7 +61,7 @@ export const metadata: Metadata = {
 export default async function StudioEmailPage({ searchParams }: Params) {
   const query = await searchParams;
   // Which store, and whether this person's role there has "draft" (lib/studio-route.ts).
-  const found = await studioView(await cookies(), typeof query.store === "string" ? query.store : undefined, "draft");
+  const found = await studioView(await cookies(), typeof query.store === "string" ? query.store : undefined, "draft", { lock: true });
   if (!found.ok) {
     if (found.reason === "signed_out") redirect("/signin");
     redirect(found.store ? studioPath(found.store, "team=forbidden") : "/studio");
@@ -376,10 +376,10 @@ export default async function StudioEmailPage({ searchParams }: Params) {
               maxActive: activeFlowLimit(store),
               dailyRuns: dailyRunLimit(store),
               runsToday: await runsToday(store.listId),
-              held: can(role, "send") ? ((await listHeld(store.listId, 500).catch(() => null))?.length ?? null) : null,
+              held: viewMay(view, "send") ? ((await listHeld(store.listId, 500).catch(() => null))?.length ?? null) : null,
             }}
             switchedOff={Boolean(store.suspended)}
-            assignees={can(role, "send") ? [store.email.toLowerCase(), ...(await readTeam(store.sid).catch(() => ({ members: [] as { email: string; role: Parameters<typeof can>[0] }[] }))).members.filter((m) => can(m.role, "orders")).map((m) => m.email.toLowerCase())] : []}
+            assignees={viewMay(view, "send") ? [store.email.toLowerCase(), ...(await readTeam(store.sid).catch(() => ({ members: [] as { email: string; role: Parameters<typeof can>[0] }[] }))).members.filter((m) => can(m.role, "orders")).map((m) => m.email.toLowerCase())] : []}
           />
           {can(role, "send") ? (
             <AutomationDraftBox ai={ai} />

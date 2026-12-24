@@ -3,7 +3,8 @@ import { visiblePipelines } from "@/lib/pipeline-access-rules";
 import { readPipelineAccess } from "@/lib/pipeline-access";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { studioPath, studioView } from "@/lib/studio-route";
+import { FORM_ANSWERS_LOCKED } from "@/lib/locked-words";
+import { studioPath, studioView, viewMay } from "@/lib/studio-route";
 import { StudioHeader } from "@/components/studio-header";
 import { StudioTrail } from "@/components/breadcrumb";
 import { StudioStorePin } from "@/components/studio-store-pin";
@@ -30,18 +31,19 @@ const SHOWN = MAX_CONVERTIBLE_FORM_RESPONSES;
  * The store's forms, surveys and quizzes (lib/forms.ts), and their answers.
  * Making them is part of the public page ("page"); their answers are shown
  * only to a role that may also download the store's files ("export"), since
- * they can hold people's addresses and words.
+ * they can hold people's addresses and words, and never to a login let in
+ * without its second step.
  */
 export default async function StudioFormsPage({ searchParams }: Params) {
   const query = await searchParams;
-  const found = await studioView(await cookies(), typeof query.store === "string" ? query.store : undefined, "page");
+  const found = await studioView(await cookies(), typeof query.store === "string" ? query.store : undefined, "page", { lock: true });
   if (!found.ok) {
     if (found.reason === "signed_out") redirect("/signin");
     redirect(found.store ? studioPath(found.store, "team=forbidden") : "/studio");
   }
   const { view } = found;
   const { store } = view;
-  const reads = can(view.role, "export");
+  const reads = viewMay(view, "export");
   const loadedForms = await readForms(store.statsId).catch(() => null);
   const forms = loadedForms ?? [];
   const canCreateDeals = reads && can(view.role, "orders") && forms.length > 0;
@@ -92,7 +94,7 @@ export default async function StudioFormsPage({ searchParams }: Params) {
           {loadedForms === null ? <p role="status" className="notice notice-warn mt-6">Forms could not be read right now. Reload before creating or changing a form.</p> : <div className="mt-8">
             <FormsEditor key={sid} existingDealsAvailable={reviewData.available} existingDeals={existingDeals} currency={store.currency} dealAssignees={dealAssignees} sid={sid} dealStages={dealStages} saved={saved} products={products} exportBase={`/api/store/forms/export?${sid ? `store=${sid}&` : ""}id=`} />
           </div>}
-          {!reads && forms.length ? <p className="mt-4 text-sm text-ink-soft">Your role does not see the answers: they can hold people&apos;s addresses and words.</p> : null}
+          {!reads && forms.length ? <p className="mt-4 text-sm text-ink-soft">{can(view.role, "export") ? FORM_ANSWERS_LOCKED : "Your role does not see the answers: they can hold people\u2019s addresses and words."}</p> : null}
         </main>
       </StudioStorePin>
     </div>

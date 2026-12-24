@@ -365,7 +365,16 @@ export type StudioView = Access & {
   stores: { store: Store; role: Role }[];
   /** How many stores this person owns. */
   owned: number;
+  /**
+   * Whether this login came in without the second step, or that could not be read, on a page that asked
+   * (`options.lock`): the page then draws nothing that a locked permission covers (viewMay).
+   */
+  locked: boolean;
 };
+
+/** Whether this view may show what a permission covers: the role has it, and the login is not held back from it. */
+export const viewMay = (view: Pick<StudioView, "role" | "locked">, permission: Permission): boolean =>
+  can(view.role, permission) && !(view.locked && lockedOut(permission));
 
 /**
  * The same questions for a studio page: `?store=` first, then the switcher's
@@ -377,7 +386,8 @@ export async function studioView(
   cookies: CookieJar,
   asked: string | undefined,
   need: Need | null,
-  options: { count?: boolean } = {},
+  /** `lock`: the page itself is open to a locked login but shows, to some roles, what a locked permission covers. */
+  options: { count?: boolean; lock?: boolean } = {},
 ): Promise<
   | { ok: true; view: StudioView; fellBack: boolean }
   | { ok: false; reason: Refusal; email: string | null; store?: Store }
@@ -395,6 +405,8 @@ export async function studioView(
     if (until === LOCK_UNREAD) redirect(`/studio?two-step=${LOCK_UNREAD_MARK}`);
     if (until > 0) redirect("/studio?two-step=locked");
   }
+  // Not read is held back too, never free: the page still opens, without that part.
+  const lock = options.lock ? await lockOrUnread(lockedUntil(session)) : 0;
 
   const pinned = typeof asked === "string" && STORE_ID_PATTERN.test(asked) ? asked : null;
   let result = await resolveAccess(email, { pinned, remembered: cookies.get(STORE_COOKIE)?.value ?? null, session }, need);
@@ -427,7 +439,7 @@ export async function studioView(
     ...owned.map((store) => ({ store: store.sid === access.store.sid ? access.store : store, role: "owner" as Role })),
     ...member.map((m) => ({ store: m.store, role: m.role as Role })),
   ];
-  return { ok: true, view: { ...access, stores, owned: owned.length }, fellBack };
+  return { ok: true, view: { ...access, stores, owned: owned.length, locked: lock === LOCK_UNREAD || lock > 0 }, fellBack };
 }
 
 /**

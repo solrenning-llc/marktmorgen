@@ -71,6 +71,7 @@ const member = (id: string, product: string, subscription: unknown, email: strin
   customer: "cus_TestMember001",
   customer_details: { email },
   amount_total: 1500,
+  currency: "usd",
   metadata: { store: "coachclub", product },
   payment_intent: null,
   subscription,

@@ -217,11 +217,12 @@ async function main(): Promise<void> {
   part("The weekly email to the team");
   await setWeeklyTeam("harbor", ["Ana@Example.com", "ben@example.com"]);
   is("kept as addresses", await weeklyTeam("harbor"), ["ana@example.com", "ben@example.com"]);
-  const anaToken = weeklyMemberToken("harbor", "ana@example.com");
+  const harbor = { sid: "a".repeat(32), handle: "harbor" };
+  const anaToken = weeklyMemberToken(harbor, "ana@example.com");
   is("a member's link is theirs alone", [
-    weeklyMemberTokenOk("harbor", "ana@example.com", anaToken),
-    weeklyMemberTokenOk("harbor", "ben@example.com", anaToken),
-    weeklyMemberTokenOk("harbor", "ana@example.com", weeklyToken("harbor")),
+    weeklyMemberTokenOk(harbor, "ana@example.com", anaToken),
+    weeklyMemberTokenOk(harbor, "ben@example.com", anaToken),
+    weeklyMemberTokenOk(harbor, "ana@example.com", weeklyToken(harbor)),
   ], [true, false, false]);
   await leaveWeeklyTeam("harbor", "ana@example.com");
   is("and stops only their copy", await weeklyTeam("harbor"), ["ben@example.com"]);

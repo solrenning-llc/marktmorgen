@@ -20,7 +20,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import StudioNotificationsPage from "@/app/studio/notifications/page";
 import * as panelModule from "@/components/notify-prefs-panel";
-import { claimHandle, ensureStatsId, ensureStoreId } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail } from "@/lib/store";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { setWeeklyOff } from "@/lib/stats-report";
 import { cookieValues } from "./meeting-withdrawal-page-world";
@@ -46,7 +46,7 @@ async function main(): Promise<void> {
   part("The weekly stop link: on, off, or unknown");
   const running = await draw();
   is("known off: no stop notice, no restart button", [running.includes(RESTART), UNKNOWN.test(running)], [false, false]);
-  await setWeeklyOff("notifypageharbor", true);
+  await setWeeklyOff((await storeForEmail(OWNER))!, true);
   const stopped = await draw();
   is("known on: said, with the way to undo it", [stopped.includes(RESTART), stopped.includes("All of these alert emails are stopped")], [true, true]);
 
@@ -71,7 +71,7 @@ async function main(): Promise<void> {
 
   // Claude 7's LEVE on #3013 @2f6a0ef013: a SISMEMBER that answers in an unreadable shape (no throw) is unknown too,
   // never drawn as "stopped for sure". weeklyOff reads it as stopped for the jobs; the page must not say it as fact.
-  await setWeeklyOff("notifypageharbor", false);
+  await setWeeklyOff((await storeForEmail(OWNER))!, false);
   (redis as { pipeline: typeof redis.pipeline }).pipeline = (async (commands: unknown[][]) => {
     if (commands.some((c) => c[0] === "SISMEMBER" && String(c[1]).includes("weekly"))) return ["not-a-count"] as never;
     return real(commands as never);

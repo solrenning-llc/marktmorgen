@@ -7,13 +7,12 @@ import { visitedFolders } from "@/lib/traffic";
 import { monthKey } from "@/lib/delivery";
 import { storeOf } from "@/lib/usage-billing";
 import { standingOf } from "@/lib/plan-standing";
-import { SITE_URL } from "@/lib/site-url";
-import { EMAIL_KEY_HOLDS_MS, firstTryOf, noteSeen, readNumbers, readSeen, releaseWeek, sendPart, tryPeriodAgain, weekClaim, weekOf, weekPeriod, weeklyMessage, weeklyOffState, weeklyToken } from "@/lib/stats-report";
+import { EMAIL_KEY_HOLDS_MS, firstTryOf, noteSeen, readNumbers, readSeen, releaseWeek, sendPart, tryPeriodAgain, weekClaim, weekOf, weekPeriod, weeklyMessage, weeklyOffState, weeklyStopUrl } from "@/lib/stats-report";
 import { weeklySummary } from "@/lib/numbers-ask";
 import { aiAvailableFor } from "@/lib/ai";
 import { spendsForReport } from "@/lib/ad-spend";
 import { recordSample } from "@/lib/benchmarks";
-import { weeklyMemberToken, weeklyTeam } from "@/lib/stats-report";
+import { weeklyMemberStopUrl, weeklyTeam } from "@/lib/stats-report";
 import { readTeamMembers } from "@/lib/team";
 import { can } from "@/lib/team-roles";
 import { UNKNOWN_SALES_GOAL_CENTS, readSalesGoal, withGoalAvailability } from "@/lib/sales-goal";
@@ -101,7 +100,7 @@ async function runJob(request: NextRequest) {
         continue;
       }
       // Stopped, not stopped, or unknown (null): unknown sends no email, as before, but is never kept as decided.
-      const offState = await weeklyOffState(store.handle);
+      const offState = await weeklyOffState(store);
       const emailOff = offState !== false;
       // An address that could not be read is not "no channel" (rule 24): nothing is claimed, so a later run sends the email and the post together.
       const chat = await chatAddress(store.statsId).catch(() => undefined);
@@ -144,10 +143,9 @@ async function runJob(request: NextRequest) {
       const { data, spends, copies } = read;
       // Its rates, for the ranges stores its size are set beside (lib/benchmarks.ts): read here anyway.
       await recordSample(store, data);
-      const token = weeklyToken(store.handle);
-      const stopUrl = `${SITE_URL}/api/store/weekly?h=${encodeURIComponent(store.handle)}&t=${encodeURIComponent(token)}`;
+      const stopUrl = weeklyStopUrl(store);
       const goal = (await readSalesGoal(store.statsId, store.currency).catch(() => ({ cents: UNKNOWN_SALES_GOAL_CENTS }))).cents;
-      const message = withGoalAvailability(token ? weeklyMessage(store, data, stopUrl, spends, goal) : null, goal);
+      const message = withGoalAvailability(stopUrl ? weeklyMessage(store, data, stopUrl, spends, goal) : null, goal);
       if (!message) {
         out.quiet += 1;
         decided.push(folder);
@@ -189,7 +187,7 @@ async function runJob(request: NextRequest) {
           // the team in a role that sees the numbers, each with their own stop link:
           // only with the owner's own, so a week tried again never sends them twice.
           for (const email of copies) {
-            const own = `${SITE_URL}/api/store/weekly?h=${encodeURIComponent(store.handle)}&e=${encodeURIComponent(email)}&t=${encodeURIComponent(weeklyMemberToken(store.handle, email))}`;
+            const own = weeklyMemberStopUrl(store, email);
             const text = message.text.replace(stopUrl, own).replace("You get this every Monday while your store has visitors.", `You get this because the owner of @${store.handle} added you.`);
             await sendEmail({ meter: { by: "company" }, from: NIMBUS_FROM, to: email, subject: message.subject, text, headers: { "List-Unsubscribe": `<${own}>` } }).catch(() => false);
           }

@@ -7,8 +7,7 @@ import { visitedFolders } from "@/lib/traffic";
 import { monthKey } from "@/lib/delivery";
 import { storeOf } from "@/lib/usage-billing";
 import { standingOf } from "@/lib/plan-standing";
-import { SITE_URL } from "@/lib/site-url";
-import { EMAIL_KEY_HOLDS_MS, lastMonthOf, monthClaim, monthPeriod, monthlyMessage, noteSeen, readNumbers, readSeen, releaseMonth, sendPart, tryPeriodAgain, weeklyOffState, weeklyToken } from "@/lib/stats-report";
+import { EMAIL_KEY_HOLDS_MS, lastMonthOf, monthClaim, monthPeriod, monthlyMessage, noteSeen, readNumbers, readSeen, releaseMonth, sendPart, tryPeriodAgain, weeklyOffState, weeklyStopUrl } from "@/lib/stats-report";
 import { UNKNOWN_SALES_GOAL_CENTS, goalForMonth, readSalesGoal, withGoalAvailability } from "@/lib/sales-goal";
 import { chatAddress, forChat, postToChat } from "@/lib/chat-summary";
 import { runStoreJob } from "@/lib/store-lock-wait";
@@ -90,7 +89,7 @@ async function runJob(request: NextRequest) {
           continue;
         }
         // Stopped, not stopped, or unknown (null): unknown sends no email, as before, but is never kept as decided.
-        const offState = await weeklyOffState(store.handle);
+        const offState = await weeklyOffState(store);
         const emailOff = offState !== false;
         // An address that could not be read is not "no channel" (rule 24): nothing is claimed, so a later run sends the email and the post together.
         const chat = await chatAddress(store.statsId).catch(() => undefined);
@@ -123,12 +122,11 @@ async function runJob(request: NextRequest) {
           out.failed += 1;
           continue;
         }
-        const token = weeklyToken(store.handle);
-        const stopUrl = `${SITE_URL}/api/store/weekly?h=${encodeURIComponent(store.handle)}&t=${encodeURIComponent(token)}`;
+        const stopUrl = weeklyStopUrl(store);
         // Only a goal set by the month being reported is measured: one set on the 1st is for the month ahead.
         const kept = await readSalesGoal(store.statsId, store.currency).catch(() => ({ cents: UNKNOWN_SALES_GOAL_CENTS, since: "" }));
         const goal = goalForMonth(kept, month);
-        const message = withGoalAvailability(token ? monthlyMessage(store, data, month, stopUrl, goal) : null, goal);
+        const message = withGoalAvailability(stopUrl ? monthlyMessage(store, data, month, stopUrl, goal) : null, goal);
         if (!message) {
           out.quiet += 1;
           decided.push(folder);

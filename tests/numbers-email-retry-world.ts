@@ -4,6 +4,8 @@
 export * from "./numbers-email-claim-world";
 
 export const retry = {
+  /** The one-press stop link each email went with, in the order they went. */
+  stopLinks: [] as [to: string, link: string][],
   /** Whether the provider takes an email to this address. */
   sendOk: (to: string): boolean => Boolean(to),
   mails: [] as string[],
@@ -30,6 +32,7 @@ export const retry = {
 export function resetRetry(): void {
   retry.sendOk = () => true;
   retry.mails.length = 0;
+  retry.stopLinks.length = 0;
   retry.keys.length = 0;
   retry.chat = "none";
   retry.postOk = true;
@@ -45,7 +48,8 @@ export function resetRetry(): void {
 const DAY_MS = 86_400_000;
 const firstUnder = new Map<string, number>();
 
-export async function sendEmail(message: { to: string; subject: string; idempotencyKey?: string }): Promise<boolean> {
+export async function sendEmail(message: { to: string; subject: string; idempotencyKey?: string; headers?: Record<string, string> }): Promise<boolean> {
+  retry.stopLinks.push([message.to, message.headers?.["List-Unsubscribe"]?.slice(1, -1) ?? ""]);
   retry.mails.push(message.to);
   retry.keys.push(message.idempotencyKey);
   const key = message.idempotencyKey;

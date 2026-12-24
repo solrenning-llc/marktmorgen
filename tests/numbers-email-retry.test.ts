@@ -7,6 +7,7 @@ import { control } from "./numbers-email-claim-world";
 import { resetRetry, retry } from "./numbers-email-retry-world";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { weeklyMemberStopUrl, weeklyStopUrl } from "@/lib/stats-report";
 
 // Rule 24 (CX-123) after the claim, on the numbers-email crons. A store's week or month is claimed before
 // anything is sent, so a summary that did not go (the provider refused the email, the channel refused the post)
@@ -61,6 +62,8 @@ async function main(): Promise<void> {
   let body = await run(weekly, "/api/cron/weekly");
   is("sent, nothing failed", [body.ok, body.sent, body.failed], [true, 1, 0]);
   is("owner, member, one post", [owner(), member(), retry.posts.length], [1, 1, 1]);
+  const own = { handle: "fixture-store", sid: "f".repeat(32) };
+  is("each with their own stop link", retry.stopLinks, [["owner@example.test", weeklyStopUrl(own)], ["member@example.test", weeklyMemberStopUrl(own, "member@example.test")]]);
   is("the week stays claimed", held("nl:weekly:sent:"), true);
   commands.length = 0;
   body = await run(weekly, "/api/cron/weekly");
@@ -129,7 +132,7 @@ async function main(): Promise<void> {
 
   part("Weekly: emails stopped, a post whose outcome is unknown is not posted again");
   reset();
-  redis.run(["SADD", "nl:weekly:off", "fixture-store"]);
+  redis.run(["SADD", "nl:weekly:off", "f".repeat(32)]);
   retry.chat = "channel";
   retry.postUnknown = true;
   body = await run(weekly, "/api/cron/weekly");
@@ -144,7 +147,7 @@ async function main(): Promise<void> {
 
   part("Weekly: emails stopped, the post refused, is tried again by a later run");
   reset();
-  redis.run(["SADD", "nl:weekly:off", "fixture-store"]);
+  redis.run(["SADD", "nl:weekly:off", "f".repeat(32)]);
   retry.chat = "channel";
   retry.postOk = false;
   body = await run(weekly, "/api/cron/weekly");

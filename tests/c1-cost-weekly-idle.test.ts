@@ -87,7 +87,8 @@ async function main(): Promise<void> {
           failOnce = false;
           throw new Error("synthetic lost SET NX");
         }
-        if (failOnce && lost === "stop" && verb === "SISMEMBER" && String(batch[0]?.[2]) === "store9000") {
+        // The stores are read in turn, store9000 first: the stop is kept under the store's own id, the same for all in this world.
+        if (failOnce && lost === "stop" && verb === "SISMEMBER" && batch[0]?.[1] === "nl:weekly:off") {
           failOnce = false;
           return ["not a count"];
         }

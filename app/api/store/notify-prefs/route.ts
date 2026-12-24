@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
   if (guarded.role !== "owner") return Response.json({ ok: false, error: "owner_only" }, { status: 403, headers: NO_STORE });
   try {
     if (guarded.body.restart === true) {
-      await setWeeklyOff(guarded.store.handle, false);
+      await setWeeklyOff(guarded.store, false);
       return Response.json({ ok: true, restarted: true }, { headers: NO_STORE });
     }
     const result = await setAlertEmailsOff(guarded.ref, guarded.body.off);

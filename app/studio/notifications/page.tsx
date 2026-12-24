@@ -44,7 +44,7 @@ export default async function StudioNotificationsPage({ searchParams }: Params) 
   // Unknown (the read failed, or its reply was unreadable) is its own state, never "not stopped" and never "stopped
   // for sure" (Claude 7's LEVE on #3013): the panel then says it could not check and still offers the restart
   // (SREM is idempotent). weeklyOff would read an unreadable reply as stopped, which is right for a job, not for a page.
-  const stopped: boolean | null = await weeklyOffState(store.handle).catch(() => null);
+  const stopped: boolean | null = await weeklyOffState(store).catch(() => null);
   const standing = standingOf(store);
   const takesPayments = Boolean(store.stripeAccountId) && (standing === "paid" || standing === "trial");
 

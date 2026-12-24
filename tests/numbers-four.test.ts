@@ -341,9 +341,9 @@ async function main(): Promise<void> {
   is("a store with no plan is not written to", await checkQuiet(store, NOW), "skipped");
   await setSubscription(OWNER, { customerId: "cus_Quiet00001", subscriptionId: "sub_Quiet00001", active: true, period: paidPeriod() });
   store = (await storeForEmail(OWNER))!;
-  await setWeeklyOff("harbor", true);
+  await setWeeklyOff(store, true);
   is("nor one whose creator stopped the emails", await checkQuiet(store, NOW), "skipped");
-  await setWeeklyOff("harbor", false);
+  await setWeeklyOff(store, false);
   is("written to once its sales have stopped", await checkQuiet(store, NOW + 3_600_000), "sent");
   is("saying so, and what to look at", [emails.length, emails[0]?.to, /no sales in 9 days/.test(emails[0]?.subject ?? ""), /Stripe dashboard/.test(emails[0]?.text ?? "")], [1, OWNER, true, true]);
   is("looked at once a day", await checkQuiet(store, NOW + 3_600_000), "seen");

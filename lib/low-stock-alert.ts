@@ -27,7 +27,7 @@ import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { LOW_STOCK_DUE, noteUnitsLeft, lowStockOf, setLowStock, unitsSeenRestore, wouldCrossLow, type LowStock } from "@/lib/low-stock";
 import { alertCreator } from "@/lib/phone-alerts";
 import { SITE_URL } from "@/lib/site-url";
-import { weeklyOffState, weeklyToken } from "@/lib/stats-report";
+import { weeklyOffState, weeklyStopUrl } from "@/lib/stats-report";
 import type { Listing, Store } from "@/lib/store";
 import { type ExactStore, storeForIdExactly } from "@/lib/store-exact";
 import { readListing } from "@/lib/catalog";
@@ -117,7 +117,7 @@ export async function tellLowStock(store: Store, product: { id: string; title: s
   // so with no phone told nothing is spent and the next check says it (Claude 5 on #3725, MEDIUM 1).
   let stopped: boolean | null = false;
   if (isSenderConfigured()) {
-    stopped = await weeklyOffState(store.handle).catch((error: unknown) => {
+    stopped = await weeklyOffState(store).catch((error: unknown) => {
       console.error("low-stock: whether the creator stopped the emails could not be read", error);
       return null;
     });
@@ -131,7 +131,7 @@ export async function tellLowStock(store: Store, product: { id: string; title: s
   let emailed = false;
   if (isSenderConfigured() && stopped === false) {
     emailTried = true;
-    const stopUrl = `${SITE_URL}/api/store/weekly?h=${encodeURIComponent(store.handle)}&t=${encodeURIComponent(weeklyToken(store.handle))}`;
+    const stopUrl = weeklyStopUrl(store);
     emailed = await sendEmail({
       // The store's own emails, taken before it goes (Claude 1 and Claude 3 on #3725): one that does not fit is not sent.
       meter: { by: "store", store, kind: "email" },

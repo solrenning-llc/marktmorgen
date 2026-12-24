@@ -217,15 +217,15 @@ async function main(): Promise<void> {
   is("an unknown one refused", (await post({ off: ["nope"] })).body, { ok: false, error: "invalid" });
   is("nothing changed by the refusals", (await storeForEmail(OWNER))!.alertEmailsOff, ["traffic", "refunds"]);
   is("owner only, past the settings permission", readFileSync("app/api/store/notify-prefs/route.ts", "utf8").includes('if (guarded.role !== "owner") return Response.json({ ok: false, error: "owner_only" }'), true);
-  await setWeeklyOff("notifyharbor", true);
+  await setWeeklyOff((await storeForEmail(OWNER))!, true);
   const restarted = await post({ restart: true });
-  is("the weekly stop link undone from the page", [restarted.body, await weeklyOff("notifyharbor")], [{ ok: true, restarted: true }, false]);
+  is("the weekly stop link undone from the page", [restarted.body, await weeklyOff((await storeForEmail(OWNER))!)], [{ ok: true, restarted: true }, false]);
 
   part("The studio page");
   const page = readFileSync("app/studio/notifications/page.tsx", "utf8");
   const panel = readFileSync("components/notify-prefs-panel.tsx", "utf8");
   is("the page is the owner's, and shows the store's own choice", page.includes('if (access.role !== "owner") redirect(') && page.includes("store.alertEmailsOff"), true);
-  is("it says when the stop link holds, with a way to undo it", page.includes("weeklyOffState(store.handle)") && panel.includes("Start these emails again"), true);
+  is("it says when the stop link holds, with a way to undo it", page.includes("weeklyOffState(store)") && panel.includes("Start these emails again"), true);
   is("it says when the store does not take payments yet", page.includes("These alerts start once your store takes payments"), true);
   is("a breadcrumb says where the owner is", page.includes('aria-label="Breadcrumb"') && page.includes('aria-current="page"'), true);
   is("nothing is disabled while saving, so focus stays", !panel.includes("disabled=") && panel.includes("aria-busy={busy}"), true);

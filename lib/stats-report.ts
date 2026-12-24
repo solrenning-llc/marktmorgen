@@ -278,17 +278,32 @@ export function weekOf(now = Date.now()): string {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - back)).toISOString().slice(0, 10);
 }
 
-/** The token in a weekly email's stop link: the store's handle, signed with a key only this deployment has. */
-export function weeklyToken(handle: string): string {
+/** What a stop link is signed for: the store by its own id, never by its address alone, which another store can take later (#4598). */
+export type StopStore = Pick<Store, "sid" | "handle">;
+
+function signed(what: string): string {
   const key = deriveKey("weekly-report");
-  if (!key) return "";
-  return createHmac("sha256", key).update(`weekly|${handle}`).digest("base64url").slice(0, 32);
+  return key ? createHmac("sha256", key).update(what).digest("base64url").slice(0, 32) : "";
 }
 
-export function weeklyTokenOk(handle: string, token: string): boolean {
-  const want = weeklyToken(handle);
+function same(want: string, token: string): boolean {
   if (!want || token.length !== want.length) return false;
   return timingSafeEqual(Buffer.from(want), Buffer.from(token));
+}
+
+/** The token in a weekly email's stop link, signed with a key only this deployment has. "" for a store with no id of its own yet. */
+export function weeklyToken(store: StopStore): string {
+  return store.sid ? signed(`weekly|${store.sid}|${store.handle}`) : "";
+}
+
+export function weeklyTokenOk(store: StopStore, token: string): boolean {
+  return same(weeklyToken(store), token);
+}
+
+/** The link that stops a store's numbers emails, or "" when none can be signed. */
+export function weeklyStopUrl(store: StopStore): string {
+  const token = weeklyToken(store);
+  return token ? `${SITE_URL}/api/store/weekly?${new URLSearchParams({ h: store.handle, s: store.sid, t: token })}` : "";
 }
 
 /**
@@ -297,18 +312,20 @@ export function weeklyTokenOk(handle: string, token: string): boolean {
  * (CX-123 rule 24): an unknown answer is never "not stopped", so no numbers
  * email goes on it this time, and it is said in the log. Sweep A6 (Claude 5).
  */
-export async function weeklyOff(handle: string): Promise<boolean> {
-  return (await weeklyOffState(handle)) !== false;
+export async function weeklyOff(store: Pick<Store, "sid">): Promise<boolean> {
+  return (await weeklyOffState(store)) !== false;
 }
 
 /**
  * Whether the numbers emails are stopped: true, false, or null when the answer is unknown. The weekly and monthly
  * jobs use it so an unknown answer is never kept as decided for the period (review of #4169); weeklyOff reads null as
- * stopped, as before.
+ * stopped, as before. The stop is kept under the store's own id: it goes along when the store changes its address, and
+ * is never found by another store that takes the old one (#4598). A store with no id yet has no link, so no email.
  */
-export async function weeklyOffState(handle: string): Promise<boolean | null> {
+export async function weeklyOffState(store: Pick<Store, "sid">): Promise<boolean | null> {
   if (!isRedisConfigured()) return false;
-  const replies = repliesFor(await redisPipeline([["SISMEMBER", OFF, handle]]), 1);
+  if (!store.sid) return true;
+  const replies = repliesFor(await redisPipeline([["SISMEMBER", OFF, store.sid]]), 1);
   const member = replies ? countOf(replies[0]) : null;
   if (member === 0) return false;
   if (member === 1) return true;
@@ -316,9 +333,10 @@ export async function weeklyOffState(handle: string): Promise<boolean | null> {
   return null;
 }
 
-export async function setWeeklyOff(handle: string, off: boolean): Promise<void> {
+export async function setWeeklyOff(store: Pick<Store, "sid">, off: boolean): Promise<void> {
   if (!isRedisConfigured()) return;
-  confirmedWrite(await redisPipeline([[off ? "SADD" : "SREM", OFF, handle]]), [1], "the weekly email's stop");
+  if (!store.sid) throw new Error("a store with no id of its own has no numbers emails to stop");
+  confirmedWrite(await redisPipeline([[off ? "SADD" : "SREM", OFF, store.sid]]), [1], "the weekly email's stop");
 }
 
 /**
@@ -366,17 +384,18 @@ export async function leaveWeeklyTeam(handle: string, email: string): Promise<vo
   confirmedWrite(await redisPipeline([["SREM", teamKey(handle), email.trim().toLowerCase()]]), [1], "a team member's weekly email stop");
 }
 
-/** A team member's own stop link token: the store and their address, signed. */
-export function weeklyMemberToken(handle: string, email: string): string {
-  const key = deriveKey("weekly-report");
-  if (!key) return "";
-  return createHmac("sha256", key).update(`weekly|${handle}|${email.trim().toLowerCase()}`).digest("base64url").slice(0, 32);
+/** A team member's own stop link token: the store, by its own id as in weeklyToken, and their address, signed. */
+export function weeklyMemberToken(store: StopStore, email: string): string {
+  return store.sid ? signed(`weekly|${store.sid}|${store.handle}|${email.trim().toLowerCase()}`) : "";
 }
 
-export function weeklyMemberTokenOk(handle: string, email: string, token: string): boolean {
-  const want = weeklyMemberToken(handle, email);
-  if (!want || token.length !== want.length) return false;
-  return timingSafeEqual(Buffer.from(want), Buffer.from(token));
+export function weeklyMemberTokenOk(store: StopStore, email: string, token: string): boolean {
+  return same(weeklyMemberToken(store, email), token);
+}
+
+/** The link that stops one team member's copy. */
+export function weeklyMemberStopUrl(store: StopStore, email: string): string {
+  return `${SITE_URL}/api/store/weekly?${new URLSearchParams({ h: store.handle, s: store.sid, e: email, t: weeklyMemberToken(store, email) })}`;
 }
 
 /**
@@ -845,7 +864,7 @@ export async function maybeBusyAlert(store: Store, today: number, now = Date.now
   if (!isRedisConfigured() || !isSenderConfigured()) return false;
   const standing = standingOf(store);
   if (standing !== "paid" && standing !== "trial") return false;
-  if (await weeklyOff(store.handle)) return false;
+  if (await weeklyOff(store)) return false;
   const verdict = isBusy(today, await viewsBefore(store, 14, now));
   if (!verdict.busy) return false;
   const day = new Date(now).toISOString().slice(0, 10);
@@ -858,8 +877,7 @@ export async function maybeBusyAlert(store: Store, today: number, now = Date.now
     return [];
   });
   const top = sources.filter((s) => s.name !== "direct")[0];
-  const token = weeklyToken(store.handle);
-  const stopUrl = `${SITE_URL}/api/store/weekly?h=${encodeURIComponent(store.handle)}&t=${encodeURIComponent(token)}`;
+  const stopUrl = weeklyStopUrl(store);
   const lines = [
     `${store.name} is having a busy day: ${today.toLocaleString("en-US")} visits to your store page so far today${
       verdict.times >= 2 ? `, about ${verdict.times} times a usual day` : ", more than any day in the last two weeks"

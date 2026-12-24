@@ -81,12 +81,13 @@ async function main(): Promise<void> {
   is("a week with nobody is not written about", weeklyMessage(store, quiet, "x"), null);
   is("a week starts on its Monday", [weekOf(Date.UTC(2026, 9, 12)), weekOf(Date.UTC(2026, 9, 18, 23))], ["2026-10-12", "2026-10-12"]);
   is("claimed once a week", [await claimWeek("harbor", NOW), await claimWeek("harbor", NOW)], [true, false]);
-  const token = weeklyToken("harbor");
-  is("the stop link is the store's own", [weeklyTokenOk("harbor", token), weeklyTokenOk("other", token), weeklyTokenOk("harbor", "nope")], [true, false, false]);
-  await setWeeklyOff("harbor", true);
-  const off = await weeklyOff("harbor");
-  await setWeeklyOff("harbor", false);
-  is("stopped, and started again", [off, await weeklyOff("harbor")], [true, false]);
+  const own = { sid: "a".repeat(32), handle: "harbor" };
+  const token = weeklyToken(own);
+  is("the stop link is the store's own", [weeklyTokenOk(own, token), weeklyTokenOk({ ...own, handle: "other" }, token), weeklyTokenOk({ ...own, sid: "b".repeat(32) }, token), weeklyTokenOk(own, "nope")], [true, false, false, false]);
+  await setWeeklyOff(own, true);
+  const off = await weeklyOff(own);
+  await setWeeklyOff(own, false);
+  is("stopped, and started again", [off, await weeklyOff(own)], [true, false]);
 
   done();
 }

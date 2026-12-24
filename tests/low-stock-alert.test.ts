@@ -70,14 +70,14 @@ async function main(): Promise<void> {
   is("two emails", emails.length, 2);
 
   part("Stopped with the numbers emails: no email");
-  await setWeeklyOff(store.handle, true);
+  await setWeeklyOff(store, true);
   await tellLowStock(store, product, 20, now + 2 * DAY);
   // No phone answered and the emails are stopped: nobody was told, so never "told" (cloud J's LOW on #3725); the
   // crossing stays spent, since the stop is the creator's own choice.
   is("crossed, with the emails stopped and no phone: not said as told", await tellLowStock(store, product, 4, now + 2 * DAY), "no");
   is("no email", emails.length, 2);
   is("and the crossing is spent: not again the same day", await tellLowStock(store, product, 4, now + 2 * DAY), "no");
-  await setWeeklyOff(store.handle, false);
+  await setWeeklyOff(store, false);
 
   part("Unknown never sends");
   is("a count that cannot be read", await tellLowStock(store, product, "4", now + 3 * DAY), "unknown");

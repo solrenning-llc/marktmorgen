@@ -48,7 +48,7 @@ import { formatMoney } from "@/lib/money";
 import type { Store } from "@/lib/store";
 import { standingOf } from "@/lib/plan-standing";
 import { type DayStats, type SalesStats, readSales, readStats } from "@/lib/stats";
-import { weeklyOff, weeklyToken } from "@/lib/stats-report";
+import { weeklyOff, weeklyStopUrl } from "@/lib/stats-report";
 import { alertCreator } from "@/lib/phone-alerts";
 import { chatAddress, postToChat } from "@/lib/chat-summary";
 import { goalProgress, goalMoneyByDay, monthTitle } from "@/lib/sales-goal-rules";
@@ -227,7 +227,7 @@ export async function checkAlerts(store: Store, now = Date.now()): Promise<Alert
   // A damaged choice holds every optional email (keptOff -> null); it is said here so it is seen (Claude 7's LEVE on #3013).
   if (store.alertEmailsOff === null) console.error(`store-alerts: the alert email choice of ${store.handle} cannot be read; optional alert emails are held until the owner saves it again`);
   // The stop link is read only when some alert is one the creator wants by email (alertEmailsOff).
-  const emailing = isSenderConfigured() && alerts.some((alert) => wantsAlertEmail(store.alertEmailsOff, alert.kind)) && !(await weeklyOff(store.handle));
+  const emailing = isSenderConfigured() && alerts.some((alert) => wantsAlertEmail(store.alertEmailsOff, alert.kind)) && !(await weeklyOff(store));
   const chat = store.chatSales ? await chatAddress(store.statsId).catch(() => null) : null;
   let said = 0;
   for (const alert of alerts) {
@@ -243,7 +243,7 @@ export async function checkAlerts(store: Store, now = Date.now()): Promise<Alert
     );
     if (chat) await postToChat(chat, [alert.title, ...alert.lines].join("\n")).catch(() => false);
     if (emailing && wantsAlertEmail(store.alertEmailsOff, alert.kind)) {
-      const stopUrl = `${SITE_URL}/api/store/weekly?h=${encodeURIComponent(store.handle)}&t=${encodeURIComponent(weeklyToken(store.handle))}`;
+      const stopUrl = weeklyStopUrl(store);
       await sendEmail({ meter: { by: "company" },
         from: NIMBUS_FROM,
         to: store.email,

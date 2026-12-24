@@ -8,7 +8,8 @@
  */
 import { NextRequest } from "next/server";
 import { POST as weeklyRoute } from "@/app/api/store/weekly/route";
-import { setWeeklyOff, setWeeklyTeam, weeklyMemberToken, weeklyOff, weeklyTeam, weeklyToken } from "@/lib/stats-report";
+import { setWeeklyOff, setWeeklyTeam, weeklyMemberStopUrl, weeklyOff, weeklyStopUrl, weeklyTeam } from "@/lib/stats-report";
+import { type Store, claimHandle, ensureStoreId, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -33,8 +34,9 @@ async function press(url: string, form?: Record<string, string>): Promise<{ stat
   }
 }
 
-const ownerUrl = () => `https://marktmorgen.com/api/store/weekly?h=${HANDLE}&t=${encodeURIComponent(weeklyToken(HANDLE))}`;
-const memberUrl = () => `https://marktmorgen.com/api/store/weekly?h=${HANDLE}&e=${encodeURIComponent(MEMBER)}&t=${encodeURIComponent(weeklyMemberToken(HANDLE, MEMBER))}`;
+let store: Store;
+const ownerUrl = () => weeklyStopUrl(store);
+const memberUrl = () => weeklyMemberStopUrl(store, MEMBER);
 const saysStopped = (page: string) => page.includes("<h1>Stopped</h1>");
 
 /** Shapes that are not a confirmed SADD/SREM of one member: each whole pipeline answer as it came back. */
@@ -56,25 +58,28 @@ async function main() {
   part("controls: a confirmed stop and start are said as before");
   redis.clear();
   redis.pipeline = real;
+  await claimHandle("owner@example.com", HANDLE, "Harbor", "");
+  await ensureStoreId("owner@example.com");
+  store = (await storeForEmail("owner@example.com"))!;
   let pressed = await press(ownerUrl(), { do: "off" });
   is("healthy stop: 200", pressed.status, 200);
   is("healthy stop: says Stopped", saysStopped(pressed.page), true);
-  is("healthy stop: the store is stopped", await weeklyOff(HANDLE), true);
+  is("healthy stop: the store is stopped", await weeklyOff(store), true);
   pressed = await press(ownerUrl(), { do: "off" });
   is("stop pressed again (SADD answers 0, already stopped): still Stopped", saysStopped(pressed.page), true);
   pressed = await press(ownerUrl(), { do: "on" });
   is("healthy start: 200 and On again", [pressed.status, pressed.page.includes("On again")], [200, true]);
-  is("healthy start: the store is not stopped", await weeklyOff(HANDLE), false);
+  is("healthy start: the store is not stopped", await weeklyOff(store), false);
 
   part("the creator's stop: an unknown answer is never said as Stopped");
   for (const [name, whole] of UNKNOWN) {
     redis.pipeline = real;
-    await setWeeklyOff(HANDLE, false);
+    await setWeeklyOff(store, false);
     answer("SADD", whole);
     pressed = await press(ownerUrl(), { do: "off" });
     redis.pipeline = real;
     // Nothing confirmed the stop, so the store is still not stopped and its emails would still go.
-    is(`${name}: the store is still not stopped`, await weeklyOff(HANDLE), false);
+    is(`${name}: the store is still not stopped`, await weeklyOff(store), false);
     is(`${name}: not said as Stopped`, saysStopped(pressed.page), false);
     is(`${name}: answered as a page that was not done (503)`, pressed.status, 503);
   }
@@ -82,7 +87,7 @@ async function main() {
   part("starting again: an unknown answer is never said as On again");
   for (const [name, whole] of UNKNOWN) {
     redis.pipeline = real;
-    await setWeeklyOff(HANDLE, true);
+    await setWeeklyOff(store, true);
     answer("SREM", whole);
     pressed = await press(ownerUrl(), { do: "on" });
     redis.pipeline = real;

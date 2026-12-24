@@ -205,13 +205,13 @@ async function numbers(): Promise<void> {
   ];
 
   part("Numbers emails: the stop read exactly");
-  await setWeeklyOff(store.handle, true);
-  is("stopped (1): off", await weeklyOff(store.handle), true);
-  await setWeeklyOff(store.handle, false);
-  is("not stopped (0): on", await weeklyOff(store.handle), false);
+  await setWeeklyOff(store, true);
+  is("stopped (1): off", await weeklyOff(store), true);
+  await setWeeklyOff(store, false);
+  is("not stopped (0): on", await weeklyOff(store), false);
   for (const [label, reply] of STOP_MALFORMED) {
     inject = one("SISMEMBER", reply);
-    is(`the stop answered ${label}: never read as "not stopped"`, await weeklyOff(store.handle), true);
+    is(`the stop answered ${label}: never read as "not stopped"`, await weeklyOff(store), true);
     inject = null;
   }
 
@@ -242,7 +242,7 @@ async function numbers(): Promise<void> {
     is(`the day claimed already, answered ${label}: nothing`, await busy(), { said: false, emails: 0 });
     inject = null;
   }
-  await setWeeklyOff(store.handle, true);
+  await setWeeklyOff(store, true);
   for (const [label, reply] of STOP_MALFORMED) {
     await pipeline([["DEL", `nl:busy:${new Date().toISOString().slice(0, 10)}:${store.handle}`]]);
     inject = one("SISMEMBER", reply);

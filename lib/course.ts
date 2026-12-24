@@ -310,11 +310,14 @@ function parseModule(raw: unknown): CourseModule | null {
   if (!raw || typeof raw !== "object") return null;
   const value = raw as Record<string, unknown>;
   if (typeof value.id !== "string" || !ITEM_ID_PATTERN.test(value.id)) return null;
-  const drip = Number(value.dripDays);
+  // Only what this file writes: a wait that does not read makes the course unread (parseCourse), never a module open at
+  // once. A module kept with none has no wait.
+  const drip = value.dripDays ?? 0;
+  if (typeof drip !== "number" || !Number.isInteger(drip) || drip < 0 || drip > MAX_DRIP_DAYS) throw new UnknownReplyError("a module's wait");
   return {
     id: value.id,
     title: cleanTitle(value.title, "Untitled module"),
-    dripDays: Number.isInteger(drip) && drip >= 0 && drip <= MAX_DRIP_DAYS ? drip : 0,
+    dripDays: drip,
     lessons: Array.isArray(value.lessons)
       ? value.lessons.map(parseLesson).filter((l): l is Lesson => l !== null)
       : [],

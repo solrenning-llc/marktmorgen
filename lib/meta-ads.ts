@@ -638,14 +638,12 @@ export async function finishMeta(input: {
   const keys = [connKey(input.statsId), readKey(input.statsId), STORES_KEY, userKey(user), goneKey(user), fence.live, fence.erasing];
   const replies = repliesFor(await redisPipeline([["EVAL", FINISH_UNLESS_GONE, keys.length, ...keys, JSON.stringify(connection), input.startedAt - GONE_MARGIN_MS, input.statsId, fence.field, fence.statsId, fence.ref]]), 1);
   const kept = replies ? countOf(replies[0]) : null;
-  // The store's erasure began, or it is gone or moved, while Meta answered: nothing is kept. Its Meta permission is not
-  // given back here: the same login may still serve another store (#4159 owns that), and nothing of it was kept.
-  if (kept === 2) return { ok: false, error: "closed" };
-  if (kept !== 0 && kept !== 1) throw new UnknownReplyError("keeping a Meta connection only while its store is live and its user was not deleted since");
-  if (kept === 0) {
-    // Deleted since the flow began: nothing is kept, and the permission this flow was holding goes back to Meta.
-    await call("DELETE", "/me/permissions", {}, token).catch(() => ({}));
-    return { ok: false, error: "removed" };
+  if (kept !== 0 && kept !== 1 && kept !== 2) throw new UnknownReplyError("keeping a Meta connection only while its store is live and its user was not deleted since");
+  if (kept !== 1) {
+    // Deleted since the flow began (0), or the store's erasure began, or it is gone or moved, while Meta answered (2):
+    // nothing is kept, and the permission this flow was holding goes back to Meta unless a store here uses that login.
+    if ((await grantStillUsed(user)) === "free") await call("DELETE", "/me/permissions", {}, token).catch(() => ({}));
+    return { ok: false, error: kept === 2 ? "closed" : "removed" };
   }
   // Due now: the daily pass's mark no longer holds (readMetaDue). Moved on once the connection is kept, never before,
   // so a pass that reads the new generation already finds the store.
@@ -766,7 +764,13 @@ export async function disconnectMeta(statsId: string): Promise<MetaDisconnected 
   if (!c) return false;
   // Forgotten here whatever Meta says: a give-back that fails must not keep a connection the creator ended.
   // Forgotten first, so of two stores on one login disconnecting at once, the later one sees neither and gives it back.
-  confirmDeleted(await forget(statsId, c.user), 5, "a Meta connection's deletion");
+  // An answer that was lost is asked for once more while the token is still in hand: the first try may have deleted
+  // it, and a creator who tried again later would find nothing here to give back with.
+  const forgotten = await forget(statsId, c.user).catch((error) => {
+    console.error("forgetting a Meta connection was not answered; asked once more", error);
+    return forget(statsId, c.user);
+  });
+  confirmDeleted(forgotten, 5, "a Meta connection's deletion");
   const account = c.accounts.find((a) => a.id === c.account) ?? null;
   const use = await grantStillUsed(c.user);
   if (use === "used") return { account, metaAccess: "kept" };

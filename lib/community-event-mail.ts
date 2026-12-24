@@ -20,7 +20,8 @@
  * is read again when its moment comes: a reminder planned for a start the
  * event has since moved away from, or for an event since cancelled, is
  * dropped; and who gets it is decided batch by batch as it goes out — still
- * coming, not taken out, and, for a reminder, still let into the community
+ * coming, not taken out, not taken off the store's list for a bounce, a spam
+ * complaint or a refusal, and, for a reminder, still let into the community
  * and the event (lib/community-access.ts), so a member whose membership
  * lapsed is not reminded of an event they can no longer open. The emails
  * never carry the way in: they point at the event's page, which shows it

@@ -34,13 +34,15 @@
  * key: an unknown never counts as "not sent". Never dropped: an address leaves the list
  * only after its batch was sent; a refusal, an answer out of shape or a
  * spent figure keeps everything where it is and the product is looked at
- * again RESTOCK_WAIT_MS later. Somebody who left meanwhile (an exact nil) is
+ * again RESTOCK_WAIT_MS later. Somebody who left meanwhile (an exact nil), or
+ * whom the store's list took off for a bounce, a complaint or a refusal, is
  * skipped. Anything that cannot be read is unknown, never "nobody" (rule 24).
  */
 import { readListing } from "@/lib/catalog";
 import { speech } from "@/lib/buyer-words";
 import { type StockAlertWords, stockAlertWords } from "@/lib/buyer-words/stock-alert";
 import { type BatchMessage, sendBatch, sendEmail } from "@/lib/email";
+import { takenOffList } from "@/lib/list-taken-off";
 import { type Door, fromLine, mailDay, releaseDay, render, reserveDay } from "@/lib/mail";
 import { productSegment } from "@/lib/product-slug";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -265,12 +267,15 @@ async function readJob(sid: string, pid: string): Promise<Job | null> {
 async function sendJob(store: Store, product: Listing, job: Job, deps: RestockDeps): Promise<Turn> {
   const sid = store.statsId!;
   const leaves = await stillWaiting(store, product.id, job.emails);
-  const going = job.emails.flatMap((email, i) => {
-    const leave = leaves[i];
-    return leave ? [{ email, leave }] : [];
-  });
   // An outcome unknown long enough is taken as sent: the service may have written to them, so nobody is written to again.
   const settled = job.unknownSince !== undefined && Date.now() - job.unknownSince >= UNKNOWN_SETTLED_MS;
+  // Nor to an address the store's list took off for a hard bounce, a spam complaint or a refusal (lib/list-taken-off.ts):
+  // passed over, and off this list with its batch. A row that does not read throws, and the product waits.
+  const off = store.listId && !settled ? await takenOffList(store.listId, job.emails) : [];
+  const going = job.emails.flatMap((email, i) => {
+    const leave = leaves[i];
+    return leave && !off[i] ? [{ email, leave }] : [];
+  });
   if (going.length && !settled) {
     const day = mailDay();
     if (!(await reserveDay(going.length, day))) return { sent: 0, next: "later" };

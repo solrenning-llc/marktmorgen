@@ -2624,6 +2624,8 @@ export const COST_LINES: CostLine[] = [
       // the list took off for a bounce, a complaint or a refusal is passed over: far inside what the batch's emails cost at
       // PER_EMAIL, and an address passed over takes no email (#4638).
       { file: "lib/waitlist.ts", names: ["takenOffList(store.listId", "LAUNCH_BATCH"] },
+      // So does a back-in-stock batch (RESTOCK_BATCH fields at most).
+      { file: "lib/stock-alert-send.ts", names: ["takenOffList(store.listId", "RESTOCK_BATCH"] },
       { file: "lib/list-taken-off.ts", names: ["takenOffList", "HMGET"] },
       // A card notice to a member (lib/payment-recovery.ts, noticeCards) whose link's SET Redis did not answer with exactly "OK" sends
       // nothing and removes the link, in case it landed, with one DEL (lib/card-update.ts, cardLink; Claude 7's MÉDIO on #2985): one

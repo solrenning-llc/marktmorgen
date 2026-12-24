@@ -1564,7 +1564,9 @@ export async function takeBackClicks(listId: string, email: string): Promise<voi
  * Takes an address off a list because the sender said so: it bounced for
  * good, its owner marked an email as spam, or the email service refused the
  * address itself. Counted with those who left, and kept as firmly — an
- * import never puts it back.
+ * import never puts it back. One that had already left is marked too, and
+ * counted as nothing: the store's other bulk email reads the mark
+ * (lib/list-taken-off.ts). An address not on the list has nowhere to be marked.
  *
  * True when this took somebody off who could be written to until now; false
  * when the list does not hold the address, or it had already left.
@@ -1583,12 +1585,13 @@ export async function stopWriting(listId: string, rawEmail: string, why: "bounce
     // sender's notice is not dropped while the address keeps being written to; thrown, it is heard again.
     if (!replies || (raw !== null && typeof raw !== "string")) throw new UnknownReplyError("a contact's row before it is taken off");
     const contact = parseContact(raw);
-    if (!contact || contact.unsub || typeof raw !== "string") return false;
+    if (!contact || contact.gone || typeof raw !== "string") return false;
     const { clicks: _left, ...kept } = contact;
     void _left;
-    const next: Contact = { ...kept, unsub: true, unsubAt: new Date().toISOString(), gone: why };
+    const next: Contact = { ...kept, unsub: true, unsubAt: (contact.unsub && contact.unsubAt) || new Date().toISOString(), gone: why };
     const [written] = await casWrite(key, [{ email, value: JSON.stringify(next), was: sha1(raw) }]);
     if (!written) continue;
+    if (contact.unsub) return false;
     if (contact.agreed) await redisPipeline([["INCR", unsubKey(listId)]]);
     return contact.agreed;
   }

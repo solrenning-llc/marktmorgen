@@ -1,6 +1,6 @@
 /**
  * Whether the store's list took addresses off for good, read for the store's other bulk email. Its own small module,
- * beside lib/contact-rules.ts, so a sender that only reads a row (community mail, waitlist launches) does not
+ * beside lib/contact-rules.ts, so a sender that only reads a row (community mail, waitlist launches, back in stock) does not
  * pull in lib/contacts.ts, and with it sign-in and email.
  */
 import { redisPipeline } from "@/lib/redis";
@@ -14,8 +14,10 @@ const TAKEN_OFF = new Set(["bounced", "complained", "refused"]);
  * `gone`, written by lib/contacts.ts stopWriting): such an address is never sent a store's bulk email of another kind
  * either, so a person who marked the store's mail as spam is not written to again and a dead address stops being
  * tried. Used by community announcements (lib/community-mail.ts), community event emails (lib/community-event-mail.ts,
- * #4639) and waitlist launches (lib/waitlist.ts, #4638). An address not on
- * the list is not taken off. A plain unsubscribe is not read here: each of those emails has a stop link of its own.
+ * #4639), waitlist launches (lib/waitlist.ts, #4638) and back-in-stock emails (lib/stock-alert-send.ts). An address
+ * not on the list is not taken off: a bounce or a complaint of one is kept nowhere. A plain unsubscribe is not read
+ * here: each of those emails has a stop link of its own, but the notice that an event somebody is going to was moved
+ * or called off.
  * One HMGET of the list's rows, read exactly (rule 24): a reply or a row in no known shape throws UnknownReplyError,
  * so the caller's batch waits, never read as "not on the list".
  */

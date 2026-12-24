@@ -14,6 +14,7 @@ import { STOCK_ALERT_DUE, askStockAlert, confirmStockAlert, dueMember, forgetSto
 import { RESTOCK_BATCH, RESTOCK_RUN_PRODUCTS, RESTOCK_WAIT_MS, type RestockDeps, runRestocks } from "@/lib/stock-alert-send";
 import { readListing } from "@/lib/catalog";
 import { stockLeft } from "@/lib/stock";
+import { leadsKey } from "@/lib/contact-rules";
 import { storeForIdExactly } from "@/lib/store-exact";
 import { sendBatch, type BatchMessage, type EmailMeter } from "@/lib/email";
 import { STOCK_ALERT_WORDS } from "@/lib/buyer-words/stock-alert";
@@ -269,6 +270,36 @@ async function main(): Promise<void> {
   await runRestocks(Date.now() + 30_000, { ...real, send: afterErase.send });
   is("nothing asked of the email service for nobody", afterErase.calls.length, 0);
   is("the batch is gone", redis.run(["EXISTS", `${listKey}:job`]), 0);
+
+  part("Whom the store's list took off is passed over, and off this list with the batch");
+  const row = (email: string, contact: object | string) => redis.run(["HSET", leadsKey(store.listId!), email, typeof contact === "string" ? contact : JSON.stringify({ at: "2026-11-01T00:00:00.000Z", agreed: true, sources: [], ...contact })]);
+  const offList = ["bounced", "complained", "refused"] as const;
+  for (const why of offList) {
+    await place(`${why}@example.com`);
+    row(`${why}@example.com`, { unsub: true, gone: why });
+  }
+  await place("left@example.com");
+  row("left@example.com", { unsub: true });
+  await place("on@example.com");
+  row("on@example.com", {});
+  await place("nowhere@example.com");
+  makeDue();
+  row("on@example.com", "{unreadable");
+  const unread = sender("sent");
+  is("a list row that does not read: nobody is written to, and the batch waits", [await runRestocks(Date.now() + 30_000, { ...real, send: unread.send }), unread.calls.length, redis.run(["EXISTS", `${listKey}:job`]), Number(due()) > Date.now()], [0, 0, 1, true]);
+  row("on@example.com", {});
+  makeDue();
+  const kept = sender("sent");
+  is("three emails", await runRestocks(Date.now() + 30_000, { ...real, send: kept.send }), 3);
+  is("to who only unsubscribed, who is on the list and who never was", kept.calls.flatMap((c) => c.messages.map((m) => m.to)).sort(), ["left@example.com", "nowhere@example.com", "on@example.com"]);
+  is("and nobody of the batch is left waiting", [...offList, "left", "on", "nowhere"].map((who) => redis.run(["HEXISTS", listKey, `${who}@example.com`])), [0, 0, 0, 0, 0, 0]);
+  await place("settled@example.com");
+  row("settled@example.com", "{unreadable");
+  redis.run(["SET", `${listKey}:job`, JSON.stringify({ at: 1, emails: ["settled@example.com"], unknownSince: 1 })]);
+  makeDue();
+  const none = sender("sent");
+  await runRestocks(Date.now() + 30_000, { ...real, send: none.send });
+  is("a batch already taken as sent needs no list row to end", [none.calls.length, redis.run(["EXISTS", `${listKey}:job`]), redis.run(["HEXISTS", listKey, "settled@example.com"])], [0, 0, 0]);
 
   part("Ceilings: a batch at most per product each run, and RESTOCK_RUN_PRODUCTS products");
   redis.run(["DEL", listKey]);

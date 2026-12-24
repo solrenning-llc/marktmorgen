@@ -15,7 +15,7 @@
  * Synthetic list; one reply injected per case.
  */
 import { store as redis } from "./redis-stub";
-import { audience, leadsKey, stopWriting } from "@/lib/contacts";
+import { audience, leadsKey, stopWriting, unsubKey } from "@/lib/contacts";
 import { done, is, part } from "./check";
 
 type Command = (string | number)[];
@@ -50,6 +50,13 @@ async function main(): Promise<void> {
   part("Control: replies as Redis gives them");
   reset();
   is("a complaint takes the address off and says it could be written to until now", [await stopWriting(LIST, A, "complained"), unsub(A)], [true, true]);
+  const left = JSON.stringify({ ...JSON.parse(contact("ab".repeat(20))), unsub: true, unsubAt: "2026-11-01T00:00:00.000Z" });
+  redis.run(["HSET", leadsKey(LIST), A, left]);
+  const count = redis.run(["GET", unsubKey(LIST)]);
+  is("a complaint of somebody who had already left is marked too, counted as nothing", [await stopWriting(LIST, A, "complained"), JSON.parse(String(redis.run(["HGET", leadsKey(LIST), A]))), redis.run(["GET", unsubKey(LIST)])], [false, { ...JSON.parse(left), gone: "complained" }, count]);
+  const marked = redis.run(["HGET", leadsKey(LIST), A]);
+  is("and a later notice changes nothing", [await stopWriting(LIST, A, "bounced"), redis.run(["HGET", leadsKey(LIST), A])], [false, marked]);
+  is("an address not on the list has nowhere to be marked", [await stopWriting(LIST, "nobody@example.com", "complained"), redis.run(["HEXISTS", leadsKey(LIST), "nobody@example.com"])], [false, 0]);
   reset();
   is("an email goes to everyone on the list", (await audience(LIST)).sort(), [A, B]);
 

@@ -576,6 +576,9 @@ export async function eraseVaultUpload(pathname: string): Promise<{ reservation?
   if (!parts) return {};
   const upload = await readUpload(pathname);
   const row = upload ? null : await storageHeldBy(parts.folder, pathname);
+  // A session R2 can never have given, on the list, is unknown as in the record (readUpload): asked of R2 it would be
+  // "no such session", and the one still open would be taken for over.
+  if (row && !UPLOAD_ID.test(row.uploadId)) throw new UnknownReplyError("the session of an upload under way");
   const reservation = upload?.reservation ?? row?.id;
   const uploadId = upload?.uploadId ?? row?.uploadId;
   const answer = uploadId !== undefined && (await askToCancel(config, { pathname, uploadId }));

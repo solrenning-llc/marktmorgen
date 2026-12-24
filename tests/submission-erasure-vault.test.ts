@@ -369,6 +369,16 @@ async function main(): Promise<void> {
   over.delete(strayed.uploadId);
   is("so, with the settings right again, the erasure asks for that session, and it is canceled", [await outcome(), over.has(strayed.uploadId), await theirs()], ["done", true, []]);
   await send([["SET", PENDING, JSON.stringify(others)]]);
+  // A row whose session is written in no shape R2 gives (Gemini 4 Neon, #6005): it names none, so nothing is asked by it.
+  await open(0);
+  const bent = theOpen();
+  await send([["DEL", bent.record]]);
+  const good = (await send([["GET", PENDING]]))[0] as string;
+  await send([["SET", PENDING, JSON.stringify((await pending()).map((row) => (row.pathname === bent.pathname ? { ...row, uploadId: "bad id" } : row)))]]);
+  asked = 0;
+  is("a row whose session does not read confirms nothing, and the store is not asked", [(await outcome()) === "done", over.has(bent.uploadId), (await theirs()).length, asked], [false, false, 1, 0]);
+  await send([["SET", PENDING, good]]);
+  is("once it reads, that session is canceled", [await outcome(), over.has(bent.uploadId), await theirs()], ["done", true, []]);
   // A file sent whole has no session: canceling it deletes its object, which R2 answers 204 to even when there is none.
   await open(0);
   const [sentWhole] = redis.keys().filter((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"));

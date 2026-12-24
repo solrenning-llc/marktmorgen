@@ -19,6 +19,22 @@ def script(path, name):
     return match.group(1)
 
 
+# The commands ORDER_WRITE_IF_KEY runs inside to note one buyer, at their most: with the script itself and the orders
+# page's two reads before it, lib/buyer-orders-rules.ts ORDERS_IMPORTED_COMMANDS.
+NOTE_INSIDE_MOST = 10
+
+
+def inside(redis, run):
+    """What `run` answers, and the commands the server ran for it besides the EVAL itself (Upstash bills each of them)."""
+    def total():
+        stats = re.findall(r"cmdstat_([\w|]+):calls=(\d+)", redis.command("INFO", "commandstats"))
+        return sum(int(calls) for name, calls in stats if name not in ("eval", "info"))
+
+    before = total()
+    answer = run()
+    return answer, total() - before
+
+
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
@@ -206,12 +222,17 @@ def main():
         assert run_if_key() == [-3]
         assert redis.command("EXISTS", brought) == 0 and held() == before
         redis.command("HSET", grants, "p_guide", "{}")
-        wrote = run_if_key()
+        wrote, first = inside(redis, run_if_key)
         assert wrote[1:] == [1] and wrote[0] > 0, wrote
         assert held() == (before[0] + wrote[0], before[1] + wrote[0]) and redis.command("HGET", brought, "buyer@example.com") == "1700000000"
-        assert run_if_key() == [0, 0]
-        redis.command("DEL", grants)
+        again, noted = inside(redis, run_if_key)
+        assert again == [0, 0], again
         redis.command("HDEL", brought, "buyer@example.com")
+        redis.command("HSET", brought, "other@example.com", "1")
+        wrote, beside = inside(redis, run_if_key)
+        assert wrote[1:] == [1], wrote
+        assert max(first, noted, beside) == NOTE_INSIDE_MOST, (first, noted, beside)
+        redis.command("DEL", grants, brought)
         before = held()
         assert run_if_key() == [-3] and redis.command("EXISTS", brought) == 0 and held() == before
         print("PASS: written while a key is there: charged as any write; once the key is gone, nothing")

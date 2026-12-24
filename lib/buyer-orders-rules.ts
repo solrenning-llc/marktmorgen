@@ -50,11 +50,13 @@ export const ORDERS_LISTING_COMMANDS = 5;
 /** Commands a pre-order's reading makes: its entry, and whether and when it ships. */
 export const ORDERS_PREORDER_COMMANDS = 3;
 /**
- * Commands the purchases brought over or given make besides their entries: how many there are, the record read, and
- * its first reading noted (a script and its count), with the check in that script that the address's grants are still
- * kept (lib/order-data.ts ORDER_WRITE_IF_KEY's EXISTS, #3945; tests/imported-backfill-erasure.test.ts holds it).
+ * Commands the purchases brought over or given make besides their entries, at their most: how many there are, the
+ * record read, and the address noted as brought over the first time it is read (lib/order-data.ts ORDER_WRITE_IF_KEY,
+ * #3945): the script, and the ten commands it runs when it writes, the check that the grants are still kept included.
+ * scripts/test_order_data_redis.py counts the ten on a real Redis, and tests/imported-backfill-erasure.test.ts holds
+ * this figure to that count.
  */
-export const ORDERS_IMPORTED_COMMANDS = 5;
+export const ORDERS_IMPORTED_COMMANDS = 13;
 /**
  * One entry of what was brought over or given, read with the address's whole
  * record, counted in commands: a product id and its { at, job, items, option },

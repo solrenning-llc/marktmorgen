@@ -6,6 +6,7 @@
  * lib/order-data.ts). Controls: a person not deleted is noted once, with the time they were brought; a person
  * already noted keeps their first time. Every store, person and identifier here is a synthetic stand-in.
  */
+import { readFileSync } from "node:fs";
 import { claimHandle, ensureStatsId, setPastBuyers, storeForEmail, type Store } from "@/lib/store";
 import { forgetImportedPerson, importedBuyers, importedFor, importedKey, importedRowsFor, importedWhoKey } from "@/lib/imported-purchases";
 import { dataKey } from "@/lib/store-data";
@@ -124,7 +125,9 @@ async function main(): Promise<void> {
     is("ORDER_WRITE_IF_KEY runs one redis.call more than ORDER_WRITE, the EXISTS of the grants", calls(ORDER_WRITE_IF_KEY) - calls(ORDER_WRITE), 1);
     // scripts/test_order_data_redis.py runs these same lines on a real Redis.
     is("its lines are the one check, then ORDER_WRITE's", ORDER_WRITE_IF_KEY.split("\n").slice(1).join("\n"), `if redis.call('EXISTS', KEYS[#KEYS]) ~= 1 then return {-3} end\n${ORDER_WRITE.slice(ORDER_WRITE.indexOf("\n") + 1)}`);
-    is("the orders page counts it: the HLEN, the record, the note's script and count, and the fence", ORDERS_IMPORTED_COMMANDS, 5);
+    // What the script runs inside is counted on a real Redis there, by name in the server's own statistics.
+    const inside = Number(/^NOTE_INSIDE_MOST = (\d+)$/m.exec(readFileSync("scripts/test_order_data_redis.py", "utf8"))?.[1]);
+    is("the orders page counts it whole: the HLEN, the record, the note's script and all it runs", ORDERS_IMPORTED_COMMANDS, 2 + 1 + inside);
   }
 
   done();

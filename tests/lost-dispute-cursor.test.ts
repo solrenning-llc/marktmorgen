@@ -40,6 +40,8 @@ let eventsOn = true;
 let eventsDown = false;
 /** A page given as it is, in place of the events. */
 let pageAs: { data: unknown[]; has_more: boolean } | null = null;
+/** The same, only for the page after the first two hundred events. */
+let pageAfter: { data: unknown[]; has_more: boolean } | null = null;
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
   if (url.pathname === "/v1/checkout/sessions" && url.searchParams.get("payment_intent")) lookedUp.add(String(url.searchParams.get("payment_intent")));
@@ -58,6 +60,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   reads += 1;
   if (pageAs) return new Response(JSON.stringify({ object: "list", ...pageAs }));
   const after = url.searchParams.get("starting_after");
+  if (pageAfter && after === events[199].id) return new Response(JSON.stringify({ object: "list", ...pageAfter }));
   const from = after ? events.findIndex((e) => e.id === after) + 1 : 0;
   const limit = Number(url.searchParams.get("limit") ?? 10);
   const data = events.slice(from, from + limit);
@@ -255,7 +258,9 @@ async function main(): Promise<void> {
     ["whose last id is too short to go on from", [{ ...events[100], id: "evt_1" }]],
   ] as const) {
     pageAs = { data: [...data], has_more: true };
-    is(`a page ${name}: not complete, and the place kept stays`, await readOdd(), [false, true, saved]);
+    is(`a page ${name}: not complete, and the place that led there is let go`, await readOdd(), [false, true, null]);
+    pageAs = null;
+    is("the next run starts from the newest, and keeps its place again", await readOdd(), [false, false, saved]);
   }
   pageAs = { data: [events[99]], has_more: true };
   reads = 0;
@@ -264,6 +269,12 @@ async function main(): Promise<void> {
   pageAs = null;
   const onward = await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, 1, odd);
   is("the next whole page goes on from where the sweep left off", onward.rows[0].id, events[100].id);
+  pageAfter = { data: [], has_more: true };
+  const further = await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, LOST_DISPUTE_PAGES, odd);
+  await further.commit();
+  pageAfter = null;
+  is("stopped on a later page: the place this run came to is kept", [further.complete, String((await redis.pipeline([["GET", odd]]))[0]).split("|")[1]], [false, events[199].id]);
+  await redis.pipeline([["SET", odd, saved as string]]);
   pageAs = { data: [], has_more: false };
   is("an empty page with no more is the end: complete, and the place is let go", await readOdd(), [true, true, null]);
   pageAs = null;

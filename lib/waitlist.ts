@@ -444,7 +444,7 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
     // Its growth counted before it is written (countEntryGrowth): a count not confirmed writes nothing, and the press
     // is said not done, so it is pressed again.
     const grown = await countEntryGrowth(store, grant.s, grant.p, grant.e, raw as string, next);
-    if (grown === null) return { ok: false };
+    if (grown === null) return { ok: false, reason: "busy" };
     const [written] = await redisPipeline([["EVAL", WAIT_CONFIRM, 2, tokenKey(token), listKey(grant.s, grant.p), grant.e, next, raw as string]]);
     // Written: a shrink goes back; an exact 0: what was counted goes back; anything else may have landed: it stays.
     await settleEntryWrite(store, grant.p, grown, written);
@@ -453,7 +453,8 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
       break;
     }
   }
-  if (!entry) return { ok: false };
+  // The place changed under every try: the link is as it was, so it is pressed again (#6001).
+  if (!entry) return { ok: false, reason: "busy" };
   // A confirmed place: they came back on their own, so the CRM may keep fields about them again (lib/crm.ts, personReturned; C3-125).
   // When they asked for the place (seconds), not when the link was used: an old link used again is not a return (Codex D, #2287).
   await personReturned(store.statsId, grant.e, entry.at * 1000);

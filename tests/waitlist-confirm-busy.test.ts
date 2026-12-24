@@ -2,6 +2,7 @@
  * A waitlist confirmation refused because the store's public requests ran out (WAIT_CONFIRM_UNITS, #4404) never
  * tells the buyer their link expired (review of #4404, Claude 4 cloud AD, LEVE; VR item 2: nothing untrue shown to a
  * customer): the page asks them to press it again later, and "This link has expired" is kept for a link that is gone. A
+ * press whose count is not answered, or whose place changed under every try, says the same (#6001). A
  * press whose sign-up to the list Redis refused, or answered in another shape (reviews of #5996), says the same: it
  * claims neither that the spot is confirmed or not, nor that the link works, since none of it may be known. The spot
  * counts as the store's lead once, on the press that confirmed it, or, for somebody deleted from the store before they
@@ -60,6 +61,61 @@ async function main(): Promise<void> {
     const refused = await confirmSpot(token, grant ? await storeForHandle(grant.h) : null);
     is("the press is refused for want of a request, said as busy", refused, { ok: false, reason: "busy" });
     is("(control) the link still works after it", (await readWaitToken(token)) !== null, true);
+  }
+
+  part("A press whose count is not answered, or whose place changes under every try, says to press again (#6001)");
+  {
+    const press = async (link: string) => {
+      const form = new FormData();
+      form.set("token", link);
+      const answer = await POST(new NextRequest("https://marktmorgen.com/api/store/waitlist/confirm", { method: "POST", body: form }));
+      return new URL(String(answer.headers.get("location"))).searchParams.get("status");
+    };
+    const realNow = Date.now;
+    Date.now = () => realNow() + 32 * 86_400_000;
+    const list = `nl:wl:${store.statsId}:${product.id}`;
+    const place = (email: string) => redis.run(["HGET", list, email]) as string;
+    let changes = 0;
+    // The room is kept in rounded sizes: these two addresses are of a length whose place grows by one size when confirmed.
+    const cases = [
+      { name: "the count refused", email: "c0@example.com", writes: 0, before: (first: string) => {
+        if (first.startsWith("-- marktmorgen:store-data:")) throw new Error("the count did not answer");
+      } },
+      { name: "the count answered in another shape", email: "c1@example.com", writes: 0, before: (first: string) => (first.startsWith("-- marktmorgen:store-data:") ? ["?"] : undefined) },
+      { name: "the place changed under every try", email: "wait-moving@example.com", writes: 3, before: (first: string, email: string) => {
+        if (first.startsWith("-- marktmorgen:waitlist-confirm:")) redis.run(["HSET", list, email, JSON.stringify({ ...JSON.parse(place(email)), at: 1_790_000_000 + ++changes })]);
+      } },
+    ];
+    for (const { name, email, writes, before } of cases) {
+      is(`(control) ${name}: they join`, await joinWaitlist({ store, product, email, consent: false, ip: "4.4.4.8", origin: "https://marktmorgen.com" }), "sent");
+      const link = sent[sent.length - 1].match(/token=([0-9a-f]{48})/)?.[1] ?? "";
+      const real = redis.pipeline.bind(redis);
+      let tries = 0;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const first = String(commands[0]?.[1]);
+        if (first.startsWith("-- marktmorgen:waitlist-confirm:")) tries += 1;
+        return before(first, email) ?? real(commands);
+      }) as typeof redis.pipeline;
+      const status = await press(link);
+      redis.pipeline = real;
+      is(`${name}: the page says to press again, never that the link expired`, status, "busy");
+      is(`${name}: the place is not confirmed`, [tries, JSON.parse(place(email)).ok], [writes, 0]);
+      is(`${name}: the next press confirms it`, [await press(link), JSON.parse(place(email)).ok > 0], ["confirmed", true]);
+    }
+    is("(control) a place deleted while the link was pressed is said as expired", await (async () => {
+      const email = "wait-gone@example.com";
+      await joinWaitlist({ store, product, email, consent: false, ip: "4.4.4.9", origin: "https://marktmorgen.com" });
+      const link = sent[sent.length - 1].match(/token=([0-9a-f]{48})/)?.[1] ?? "";
+      const real = redis.pipeline.bind(redis);
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (String(commands[0]?.[1]).startsWith("-- marktmorgen:waitlist-confirm:")) redis.run(["HDEL", list, email]);
+        return real(commands);
+      }) as typeof redis.pipeline;
+      const status = await press(link);
+      redis.pipeline = real;
+      return status;
+    })(), "expired");
+    Date.now = realNow;
   }
 
   part("A link that is gone is still said as expired");

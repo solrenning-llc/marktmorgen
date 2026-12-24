@@ -20,6 +20,6 @@ for (const problem of ["__proto__", "toString", "unknown", null, 1, {}]) {
   is("unrecognized problem uses readable fallback", !answer.ok && typeof answer.message === "string" && answer.message.includes("Try again"), true);
 }
 const limited = reportAnswer(false, {ok: false, error: "limited"});
-is("rate limit preserves its next step", !limited.ok && limited.message.includes("last hour"), true);
+is("rate limit preserves its next step", !limited.ok && limited.message.includes("Try again later"), true);
 is("success metadata is allowed", reportAnswer(true, {ok: true, requestId: "synthetic"}).ok, true);
 done();

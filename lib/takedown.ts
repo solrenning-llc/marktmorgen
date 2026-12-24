@@ -49,12 +49,15 @@ const tokenKey = (token: string) => `nl:report:t:${sha(`nimbus-takedown:${token}
 export type Report = ReportInput & { id: string; at: string; handle: string };
 
 /**
- * The most notices the form takes from everybody together in 24 hours (issue #4037): each is one company email and one
+ * The most notices the form takes from everybody together in one 24-hour window, which opens with its first (issue #4037): each is one company email and one
  * record kept 400 days, and the count per network alone let many networks multiply both without end. Counted after the
- * network's own five an hour, so one network spends at most those, and before anything is written or sent. Far above
+ * network's own five an hour and REPORTS_PER_NETWORK_DAY a day, so no one network can close the form to the others, and
+ * before anything is written or sent; a try whose email then fails counts too, as its record is kept. Far above
  * what a day of real notices brings; past it the sender is given the support address, which stays open.
  */
 export const REPORTS_PER_DAY = 100;
+/** The most of them one network sends in its own 24-hour window. */
+export const REPORTS_PER_NETWORK_DAY = 10;
 
 export type FileResult = "sent" | "limited" | "full" | "error";
 
@@ -62,6 +65,7 @@ export type FileResult = "sent" | "limited" | "full" | "error";
 export async function fileReport(input: ReportInput, ip: string, origin: string): Promise<FileResult> {
   if (!isRedisConfigured() || !isSenderConfigured()) return "error";
   if (!(await withinLimit("report", ip, 5, 3_600))) return "limited";
+  if (!(await withinLimit("report-network-day", ip, REPORTS_PER_NETWORK_DAY, 86_400))) return "limited";
   const room = await essentialLimitState("report-day", "everybody", REPORTS_PER_DAY, 86_400);
   // A count that cannot be read is never room: nothing is sent, and the sender is told so.
   if (room !== "within") return room === "exceeded" ? "full" : "error";

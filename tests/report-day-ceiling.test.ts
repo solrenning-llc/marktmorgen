@@ -11,7 +11,7 @@
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/report/route";
 import { reportAnswer } from "@/lib/report-response";
-import { REPORTS_PER_DAY } from "@/lib/takedown";
+import { REPORTS_PER_DAY, REPORTS_PER_NETWORK_DAY } from "@/lib/takedown";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
 
@@ -43,10 +43,20 @@ async function main(): Promise<void> {
   part("One network spends no more of the day than its own five");
   for (let i = 0; i < 40; i += 1) await file("203.0.113.9");
   is("five sent", [sent, kept()], [5, 5]);
+  const hours = () => redis.keys().filter((key) => key.startsWith("nl:rl:report:"));
+  is("(setup) the hour's own count", hours().length, 1);
+  for (let hour = 0; hour < 23; hour += 1) {
+    redis.run(["DEL", ...hours()]);
+    for (let i = 0; i < 6; i += 1) await file("203.0.113.9");
+  }
+  is("and ten in a whole day, however many hours it tries", [sent, kept(), REPORTS_PER_NETWORK_DAY], [10, 10, 10]);
+  const its = redis.keys().filter((key) => key.startsWith("nl:rl:report-network-day:"));
+  const left = Number(redis.run(["TTL", its[0]]));
+  is("on one count of a whole day", [its.length, left > 86_000, left <= 86_400], [1, true, true]);
 
   part("Many networks together stop at the day's ceiling");
   let last = { status: 0, body: null as unknown };
-  for (let i = 0; i < REPORTS_PER_DAY; i += 1) last = await file(`10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`);
+  for (let i = 0; i <= REPORTS_PER_DAY - REPORTS_PER_NETWORK_DAY; i += 1) last = await file(`10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`);
   is("as many emails and records as the ceiling, and no more", [sent, kept()], [REPORTS_PER_DAY, REPORTS_PER_DAY]);
   is("the ones past it are refused", [last.status, last.body], [429, { ok: false, error: "full" }]);
   const said = reportAnswer(false, last.body);
@@ -54,7 +64,7 @@ async function main(): Promise<void> {
   is("and that differs from one network's own limit", !said.ok && said.message !== (reportAnswer(false, { ok: false, error: "limited" }) as { message: string }).message, true);
 
   part("A day later it takes notices again");
-  const day = redis.keys().filter((key) => key.startsWith("nl:rl:") && Number(redis.run(["GET", key])) > REPORTS_PER_DAY);
+  const day = redis.keys().filter((key) => key.startsWith("nl:rl:report-day:"));
   is("one count, that ends within the day", [day.length, Number(redis.run(["TTL", day[0]])) <= 86_400, Number(redis.run(["TTL", day[0]])) > 0], [1, true, true]);
   redis.run(["DEL", day[0]]);
   is("sent", (await file("198.51.100.1")).status, 200);
@@ -64,8 +74,8 @@ async function main(): Promise<void> {
   const real = redis.pipeline.bind(redis);
   let counts = 0;
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    // The second count of a notice is the day's: the first is its network's.
-    if (commands.some((c) => c[0] === "INCR") && ++counts === 2) return ["not a count", 1];
+    // The third count of a notice is everybody's day: the first two are its network's hour and day.
+    if (commands.some((c) => c[0] === "INCR") && ++counts === 3) return ["not a count", 1];
     return real(commands);
   }) as typeof redis.pipeline;
   const unread = await file("198.51.100.2");

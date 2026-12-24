@@ -224,6 +224,58 @@ async function main(): Promise<void> {
     is("already, never added, and nobody emailed", [after?.state, after?.counts.added, after?.counts.already, sentTo("retried@example.com", before)], ["done", 0, 1, 0]);
   }
 
+  part("Was RED (read before review): the same again with no room left in the store: nothing is asked for it, and the import ends");
+  {
+    const id = await purchases(store, OWNER, "retried@example.com");
+    const failure = failOnce((c) => {
+      if (c[0] !== "EVAL" || !String(c[1]).startsWith("-- marktmorgen:grant-unless-erased")) return false;
+      redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store)]);
+      return true;
+    });
+    let after;
+    try {
+      after = await run(id);
+    } finally {
+      restore();
+      redis.run(["HSET", dataKey(store)!, "#", 1000]);
+    }
+    is("done, already", [failure.fired(), after?.state, after?.counts.added, after?.counts.already], [true, "done", 0, 1]);
+  }
+
+  part("Was RED (read before review): the store fills up after some buyers were given: they are still emailed, and then it ends as failed");
+  {
+    const before = emails.length;
+    const people = ["filled0@example.com", "filled1@example.com", "filled2@example.com"];
+    const job = await startImport(store, OWNER, "purchases", { expected: people.length, file: "orders.csv", email: true });
+    if (!job.ok) throw new Error(`purchases not started: ${job.reason}`);
+    const id = job.job.id;
+    const row = (email: string, i: number) => [String(i + 2), email, "The Guide", "Paid"];
+    // Two batches, so two steps: two buyers, then one.
+    await addRows(store, id, people.slice(0, 2).map(row));
+    await addRows(store, id, [row(people[2], 2)]);
+    await finishUpload(store, id);
+    const pipeline = redis.pipeline;
+    let left: unknown = null;
+    redis.pipeline = async (list: (string | number)[][]) => {
+      const replies = await original(list);
+      // The first step's buyers are in the line: no room for the next one's.
+      if (list.some(queues(id)) && left === null) {
+        redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store)]);
+        left = "full";
+      }
+      return replies;
+    };
+    let after;
+    try {
+      for (let i = 0; i < 10 && (!after || !["done", "failed"].includes(after.state)); i += 1) after = await runImport(id, Date.now() + 30_000);
+    } finally {
+      redis.pipeline = pipeline;
+      redis.run(["HSET", dataKey(store)!, "#", 1000]);
+    }
+    is("the ones given are emailed, the last one not brought in", [after?.counts.added, after?.counts.mailed, sentTo("filled0@example.com", before), sentTo(people[people.length - 1], before)], [2, 2, 1, 0]);
+    is("it ends as failed, saying why, and leaves nothing behind", [after?.state, Boolean(after?.reason), Boolean(after?.finishedAt), redis.run(["SISMEMBER", "nl:imports:active", id]), redis.run(["EXISTS", `nl:import:${id}:rows`]), redis.run(["EXISTS", `nl:import:${id}:mail`])], ["failed", true, true, 0, 0, 0]);
+  }
+
   part("Members: the step fails after the invitation, before it is queued, and is done again");
   {
     const before = emails.length;
@@ -403,6 +455,51 @@ async function main(): Promise<void> {
     const id = await members(store, OWNER, "member@example.com", renews);
     const after = await run(id);
     is("already, never added, and nobody emailed", [after?.state, after?.counts.added, after?.counts.already, sentTo("member@example.com", before)], ["done", 0, 1, 0]);
+  }
+
+  part("Members: another import's, this import's own and a new one, all in a step done again");
+  {
+    const before = emails.length;
+    monthUnused(store.sid);
+    const people = ["member@example.com", "mixed-own@example.com", "mixed-new@example.com"];
+    const job = await startImport(store, OWNER, "members", { expected: 3, file: "patrons.csv", stopped: true });
+    if (!job.ok) throw new Error(`members not started: ${job.reason}`);
+    const id = job.job.id;
+    await addRows(store, id, people.map((email, i) => [String(i + 2), email, "The Inner Circle", renews, ""]));
+    await finishUpload(store, id);
+    const failure = failOnce((c) => {
+      if (!queues(id)(c)) return false;
+      // As if the failed try had not come to the last one.
+      redis.run(["HDEL", `nl:mv:${store.statsId}`, inviteField(people[2], club.product.id)]);
+      return true;
+    });
+    let after;
+    try {
+      after = await run(id);
+      is("the step failed and was done again", failure.fired(), true);
+    } finally {
+      restore();
+    }
+    is("only the other import's is already", [after?.state, after?.counts.added, after?.counts.already, people.map((email) => sentTo(email, before))], ["done", 2, 1, [0, 1, 1]]);
+  }
+
+  part("Was RED (read before review), members: the same, the step done again with no room left in the store");
+  {
+    const before = emails.length;
+    const id = await members(store, OWNER, "member@example.com", renews);
+    const failure = failOnce((c) => {
+      if (c[0] !== "EVAL" || !String(c[1]).startsWith("-- marktmorgen:invite-unless-erased")) return false;
+      redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store)]);
+      return true;
+    });
+    let after;
+    try {
+      after = await run(id);
+    } finally {
+      restore();
+      redis.run(["HSET", dataKey(store)!, "#", 1000]);
+    }
+    is("done, already, and nobody emailed", [failure.fired(), after?.state, after?.counts.added, after?.counts.already, sentTo("member@example.com", before)], [true, "done", 0, 1, 0]);
   }
   // The cost line these reads are priced on (tests/plan-cost-registry.ts "imports"): every step at RETRY_OWN_READ_COMMANDS
   // and RETRY_OWN_READ_BYTES, each record at most a row's IMPORT_WORST_BYTES_PER_ROW. Measured on the two retries that

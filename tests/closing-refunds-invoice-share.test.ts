@@ -21,7 +21,8 @@ const OTHER = "in_closeshareother";
 const A = "pi_closesharea1";
 const B = "pi_closeshareb1";
 
-type Refund = { pi: string; amount: number; inv: string | null; status: string };
+/** `mark`: the metadata field that names its invoice, a closing refund's unless said. */
+type Refund = { pi: string; amount: number; inv: string | null; status: string; mark?: string };
 /** `share`: what it paid toward this invoice; a list is one row of the invoice for each. */
 type Charge = { amount: number; share?: unknown; dispute?: { amount: number; status: string } };
 let charges = new Map<string, Charge>();
@@ -66,7 +67,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (path === "/refunds") {
     const pi = url.searchParams.get("payment_intent");
-    const data = made.flatMap((r, i) => (r.pi === pi ? [{ id: `re_closeshare${i + 1}`, object: "refund", amount: r.amount, currency: "usd", payment_intent: r.pi, status: r.status, metadata: r.inv ? { closing_refund: r.inv } : {} }] : []) as Record<string, unknown>[]);
+    const data = made.flatMap((r, i) => (r.pi === pi ? [{ id: `re_closeshare${i + 1}`, object: "refund", amount: r.amount, currency: "usd", payment_intent: r.pi, status: r.status, metadata: r.inv ? { [r.mark ?? "closing_refund"]: r.inv } : {} }] : []) as Record<string, unknown>[]);
     if (extraRow) data.push({ ...extraRow, payment_intent: pi });
     return Response.json({ object: "list", has_more: false, data });
   }
@@ -127,7 +128,9 @@ async function main() {
   run = await closing({ ...unnamed, made: [...unnamed.made] });
   is("before the closing day nothing is sent and the member stays to be reconciled", [posts, run.saved.r ?? null, run.out.failed, run.waiting], [[], null, 1, 1]);
   run = await closing({ ...unnamed, made: [...unnamed.made], final: true });
-  is("on it, the member is told it was not made, so the closing can end", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount), run.waiting], [[], "over", 5000, [5000], 0]);
+  is("on it, the $45 owed either way is sent and the member is told of the $5 in doubt, so the closing can end", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount), run.waiting], [[[A, 500], [B, 4000]], "over", 500, [500], 0]);
+  run = await closing({ charges: [unnamed.charges[1], unnamed.charges[0]], made: [...unnamed.made], final: true });
+  is("the first payment gives all that is certain, and nothing is read again for the rest", [posts, chargeReads, run.saved.want], [[[B, 4500]], 2, 500]);
   run = await closing({ charges: unnamed.charges, made: [refund(A, 8000, null)] });
   is("a charge given back whole gave this invoice's part back too", [posts, run.saved.back], [[[B, 4000]], 4000]);
   run = await closing({ charges: unnamed.charges, made: [refund(A, 400, INVOICE), refund(A, 300, null)] });
@@ -153,7 +156,15 @@ async function main() {
     is("a refund that names neither is not guessed", [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
   }
   run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 300, null)] });
-  is("and on the closing day the member is told", [posts, run.saved.r, run.out.unmade.map((u) => u.amount)], [[], "over", [1000]]);
+  is("and on the closing day the $7 owed either way is sent and the member is told of the $3", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount), run.waiting], [[[A, 700]], "over", 300, [300], 0]);
+  run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 1200, null)] });
+  is("with nothing owed either way, nothing is sent and the member is told of it all", [posts, run.saved.r, run.saved.want], [[], "over", 1000]);
+  run = await closing({ final: true, charges: [[A, { amount: 8000, share: 5000 }], [B, { amount: 5000, share: 5000 }]], made: [refund(B, 5000, INVOICE, "pending"), refund(A, 300, null)], tot: 12_000 });
+  is("beside one of ours still pending, the rest in doubt is said too", [posts, run.saved.r, run.saved.want], [[[A, 700]], "over", 300]);
+
+  part("Was RED (read before review): a canceled plan's late refund names its own invoice too");
+  run = await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]], made: [{ ...refund(A, 1000, OTHER), mark: "plan_late_refund" }] });
+  is("it is the other invoice's, and the member has their $10 back", [posts, run.saved.r], [[[A, 1000]], "done"]);
 
   part("The other invoice's refund still pending is the other invoice's all the same");
   for (const counted of [true, false]) {
@@ -173,7 +184,7 @@ async function main() {
   part("The other invoice was given more than its part: too little left for this one's");
   for (const final of [false, true]) {
     run = await closing({ tot: 2000, final, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 7500, OTHER)] });
-    is(final ? "on the closing day the member is told, and the closing can end" : "nothing Stripe would refuse is asked", [posts, run.saved.r ?? null, run.out.unmade.map((u) => u.amount), run.waiting], final ? [[], "over", [1000], 0] : [[], null, [], 1]);
+    is(final ? "on the closing day the member is told, and the closing can end" : "nothing Stripe would refuse is asked", [posts, run.saved.r ?? null, run.out.unmade.map((u) => u.amount), run.waiting], final ? [[[A, 500]], "over", [500], 0] : [[], null, [], 1]);
   }
   run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]], made: [refund(A, 7500, OTHER)] });
   is("in two payments, A gives what it has left and B the rest", [posts, run.saved.r], [[[A, 500], [B, 4500]], "done"]);
@@ -181,12 +192,12 @@ async function main() {
   is("just enough left is enough", [posts, run.saved.r], [[[A, 1000]], "done"]);
   pendingCounted = false;
   run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 7500, OTHER, "pending")] });
-  is("the same while the charge does not count it yet", [posts, run.saved.r], [[], "over"]);
+  is("the same while the charge does not count it yet", [posts, run.saved.r], [[[A, 500]], "over"]);
   run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]], made: [refund(A, 7500, OTHER, "pending")] });
   is("and in two payments", [posts, run.saved.r], [[[A, 500], [B, 4500]], "done"]);
   pendingCounted = true;
   run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]], made: [refund(A, 400, INVOICE), refund(A, 6800, null)] });
-  is("ours is counted as ours only: the member is told the $46 still owed", [posts, run.saved.r, run.saved.want], [[], "over", 4600]);
+  is("ours is counted as ours only: B gives the $40 owed either way, and the member is told of the $6", [posts, run.saved.r, run.saved.want], [[[B, 4000]], "over", 600]);
 
   part("A refund on a shared payment that does not read");
   extraRow = { id: "re_closeshareodd", object: "refund", amount: 300, currency: "usd", status: "brand_new_state", metadata: {} };
@@ -208,11 +219,11 @@ async function main() {
 
   part("How much of what a charge gave back was this invoice's");
   const of = (amount: number, gone: number, share: number, own: number, elsewhere: number) => Object.values(goneOfShare({ amount, gone }, share, own, elsewhere));
-  is("only this invoice's: all of it, even more than its amount", [of(100, 30, 100, 0, 0), of(100, 130, 100, 0, 0)], [[30, true], [130, true]]);
-  is("shared: nothing, ours, the other's", [of(100, 0, 20, 0, 0), of(100, 10, 20, 10, 0), of(100, 50, 20, 0, 50)], [[0, true], [10, true], [0, true]]);
-  is("shared, not named: unknown while either could hold it", [of(100, 10, 20, 0, 0), of(100, 85, 20, 0, 0)], [[0, false], [5, false]]);
-  is("known once the other's part is full, or this one's is", [of(100, 90, 20, 0, 80), of(100, 60, 20, 20, 0), of(100, 100, 20, 0, 0)], [[10, true], [20, true], [20, true]]);
-  is("more given back under this invoice than its part (before this fix) is all counted", of(80, 50, 10, 50, 0), [50, true]);
+  is("only this invoice's: all of it, even more than its amount", [of(100, 30, 100, 0, 0), of(100, 130, 100, 0, 0)], [[30, 30, true], [130, 130, true]]);
+  is("shared: nothing, ours, the other's", [of(100, 0, 20, 0, 0), of(100, 10, 20, 10, 0), of(100, 50, 20, 0, 50)], [[0, 0, true], [10, 10, true], [0, 0, true]]);
+  is("shared, not named: unknown while either could hold it", [of(100, 10, 20, 0, 0), of(100, 85, 20, 0, 0)], [[0, 10, false], [5, 20, false]]);
+  is("known once the other's part is full, or this one's is", [of(100, 90, 20, 0, 80), of(100, 60, 20, 20, 0), of(100, 100, 20, 0, 0)], [[10, 10, true], [20, 20, true], [20, 20, true]]);
+  is("more given back under this invoice than its part (before this fix) is all counted", of(80, 50, 10, 50, 0), [50, 50, true]);
   console.error = quiet;
   done();
 }

@@ -113,7 +113,8 @@ export function failedRefunds(list: unknown, intent: string, invoice: string, cu
 
 /**
  * What this charge gave back that is not ours under this invoice (#4451), from the whole list priorRefund just read:
- * `elsewhere`, under other invoices' closing refunds, and `loose`, with no invoice named. A refund still pending is
+ * `elsewhere`, under other invoices' closing refunds or a canceled plan's late ones (lib/plan-late-refunds.ts), and
+ * `loose`, with no invoice named. A refund still pending is
  * counted as one that went through: it is made, and whose it is does not wait for the bank. A failed one is not. Null
  * when a row does not read as a refund of this payment, so nothing is worked out from a part of them.
  */
@@ -121,7 +122,8 @@ function givenBeside(list: unknown, intent: string, invoice: string, currency: s
   const sums = { elsewhere: 0, loose: 0 };
   for (const item of objectOf(list)?.data as unknown[]) {
     const row = objectOf(item);
-    const named = objectOf(row?.metadata)?.closing_refund;
+    const meta = objectOf(row?.metadata);
+    const named = meta?.closing_refund ?? meta?.plan_late_refund;
     if (named === invoice) continue;
     const amount = row?.amount as number;
     const state = refundState(row, intent, amount, currency);
@@ -136,14 +138,15 @@ function givenBeside(list: unknown, intent: string, invoice: string, currency: s
  * this invoice: all of it. One that also paid another: ours made under this invoice, and of the rest only what can be
  * told. What was refunded with no invoice named could be either one's, so it reads as this invoice's only when the
  * other invoice's part cannot hold it, and as the other's only when this one's part has no room left. In between, the
- * two are not known apart: `sure` is false, and nothing is given back on a guess. `gone` is then the least it can be.
+ * two are not known apart: `sure` is false, and nothing is given back on a guess. `gone` is then the least it can be,
+ * and `most` the most.
  */
-export function goneOfShare(charge: { amount: number; gone: number }, share: number, own: number, elsewhere: number): { gone: number; sure: boolean } {
-  if (share >= charge.amount) return { gone: charge.gone, sure: true };
+export function goneOfShare(charge: { amount: number; gone: number }, share: number, own: number, elsewhere: number): { gone: number; most: number; sure: boolean } {
+  if (share >= charge.amount) return { gone: charge.gone, most: charge.gone, sure: true };
   const rest = Math.max(0, Math.min(charge.amount, charge.gone) - own - elsewhere);
   const least = Math.max(0, rest - Math.max(0, charge.amount - share - elsewhere));
   const most = Math.min(rest, Math.max(0, share - own));
-  return { gone: own + least, sure: least === most };
+  return { gone: own + least, most: own + most, sure: least === most };
 }
 
 export function refundState(refund: unknown, intent: string, amount: number, currency: string): "done" | "pending" | "failed" | "unknown" {
@@ -458,8 +461,10 @@ export async function giveBackUnused(
 
     /**
      * What a charge shared with another invoice gave back or lost cannot be told apart between the two (#4451), or it
-     * has less left than its part still owes (the other invoice was given more than its own): nothing is sent on a guess. Before the closing day the member stays to be reconciled. On it, it is final, and the
-     * member is told honestly that it was not made automatically, with the most still owed and the creator's contact.
+     * has less left than its part still owes (the other invoice was given more than its own): nothing is sent on a
+     * guess. Before the closing day the member stays to be reconciled. On it, it is final: what is owed however that
+     * is told apart is sent first, and the member is told honestly that the rest was not made automatically, with the
+     * most still owed and the creator's contact.
      */
     const unclear = async (row: UnusedRow, settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>, left: number) => {
       if (options.final) {
@@ -486,7 +491,7 @@ export async function giveBackUnused(
      *
      * A charge that also paid another invoice (#4451) is asked for no more than its part of this one, and only what was
      * given back of that part is taken off. When a refund or a dispute on it cannot be told apart between the two,
-     * nothing is sent (goneOfShare).
+     * nothing is sent (goneOfShare) before the closing day, and on it only what is owed either way.
      */
     const giveSplit = async (
       row: UnusedRow,
@@ -495,7 +500,7 @@ export async function giveBackUnused(
       shares: Map<string, number>,
       ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
     ) => {
-      type Read = { intent: string; charge: Record<string, unknown>; refunded: number; gone: number; sure: boolean; room: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
+      type Read = { intent: string; charge: Record<string, unknown>; refunded: number; gone: number; most: number; sure: boolean; room: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
       const readAll = async (): Promise<Read[]> => {
         const reads: Read[] = [];
         for (const intent of intents) {
@@ -514,11 +519,11 @@ export async function giveBackUnused(
           const beside = besideOf(list, intent, row, share < amount);
           // The charge's own figure may not count a pending refund yet, so never less than its list of refunds says.
           const refunded = Math.max(charge.amount_refunded as number, own + beside.elsewhere + beside.loose);
-          const { gone, sure } = goneOfShare({ amount, gone: refunded + away }, share, own, beside.elsewhere);
+          const { gone, most, sure } = goneOfShare({ amount, gone: refunded + away }, share, own, beside.elsewhere);
           // What can still go back through it: one refund of ours per charge under this invoice, none on a disputed
           // charge (Stripe refuses it), and never past its part of this invoice or what the charge has left.
-          const room = prior || charge.disputed === true ? 0 : Math.max(0, Math.min(share - gone, amount - refunded));
-          reads.push({ intent, charge, refunded, gone, sure, room, prior, failures });
+          const room = prior || charge.disputed === true ? 0 : Math.max(0, Math.min(share - most, amount - refunded));
+          reads.push({ intent, charge, refunded, gone, most, sure, room, prior, failures });
         }
         return reads;
       };
@@ -526,21 +531,25 @@ export async function giveBackUnused(
       let given = 0;
       let pending = false;
       let left = 0;
+      let doubt = false;
       let disputed = false;
+      const owed = (gone: number) => Math.min(stillToGive(row.unused, gone), Math.max(0, (row.paid.tot ?? row.paid.amt) - gone));
       for (let round = 0; ; round += 1) {
         const charges = await readAll();
         given = charges.reduce((sum, c) => sum + (c.prior?.amount ?? 0), 0);
         pending = pending || charges.some((c) => c.prior?.state === "pending");
         disputed = charges.some((c) => c.charge.disputed === true);
-        const gone = charges.reduce((sum, c) => sum + c.gone, 0);
-        left = Math.min(stillToGive(row.unused, gone), Math.max(0, (row.paid.tot ?? row.paid.amt) - gone));
-        if (left > 0 && charges.some((c) => !c.sure)) {
+        left = owed(charges.reduce((sum, c) => sum + c.gone, 0));
+        doubt = left > 0 && charges.some((c) => !c.sure);
+        if (doubt && !ops.final) {
           await unclear(row, ops.settle, left);
           return;
         }
-        const next = left > 0 && round < intents.length ? charges.find((c) => c.room > 0) : undefined;
+        // Owed whichever invoice the doubtful part was: all of it, unless there is a doubt.
+        const certain = owed(charges.reduce((sum, c) => sum + c.most, 0));
+        const next = certain > 0 && round < intents.length ? charges.find((c) => c.room > 0) : undefined;
         if (!next) break;
-        const give = Math.min(left, next.room);
+        const give = Math.min(certain, next.room);
         const cost = settledCost(give, next.charge);
         if ((funds.get(cost.cur) ?? 0) < cost.amount) {
           await ops.short(left);
@@ -589,7 +598,7 @@ export async function giveBackUnused(
         if (state === "pending") pending = true;
         // Nothing more to give, or no other charge to give it through: settled on what was just made, without reading
         // everything once more.
-        if (give >= left || !charges.some((c) => c !== next && c.room > 0)) {
+        if (give >= certain || !charges.some((c) => c !== next && c.room > 0)) {
           given += give;
           left -= give;
           break;
@@ -601,7 +610,7 @@ export async function giveBackUnused(
       // Even a full payment list can leave an unpaid part: a partial dispute does not make the rest of its charge
       // refundable, and the other charges may not cover what is left. Keep trying before closing, then report only
       // the unpaid remainder through the existing notice for refunds that could not be made automatically.
-      if (left > 0 && !pending) {
+      if (left > 0 && (!pending || doubt)) {
         if (ops.final) {
           await ops.settle("over", left);
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
@@ -749,21 +758,24 @@ export async function giveBackUnused(
         const beside = besideOf(made, intent, row, share < amount);
         // The charge's own figure may not count a pending refund yet, so never less than its list of refunds says.
         const held = Math.max(charge.amount_refunded as number, beside.elsewhere + beside.loose);
-        const { gone: refunded, sure } = goneOfShare({ amount, gone: held }, share, 0, beside.elsewhere);
-        const give = Math.min(stillToGive(row.unused, refunded), Math.max(0, (row.paid.tot ?? row.paid.amt) - refunded));
+        const { gone, most, sure } = goneOfShare({ amount, gone: held }, share, 0, beside.elsewhere);
+        const owed = (gone: number) => Math.min(stillToGive(row.unused, gone), Math.max(0, (row.paid.tot ?? row.paid.amt) - gone));
+        const due = owed(gone);
+        // On the closing day, what is owed whichever invoice the doubtful part was, within what the payment has left.
+        const give = sure && due <= amount - held ? due : options.final ? Math.max(0, Math.min(owed(most), amount - held)) : 0;
         // Asked for more than the payment has left, Stripe refuses every time, and the closing would never end.
-        if (give > 0 && (!sure || give > amount - held)) {
-          await unclear(row, settle, give);
+        if (due > 0 && give <= 0) {
+          await unclear(row, settle, due);
           continue;
         }
-        if (give <= 0) {
+        if (due <= 0) {
           await settle("none");
           out.none += 1;
           continue;
         }
         const cost = settledCost(give, charge);
         if ((funds.get(cost.cur) ?? 0) < cost.amount) {
-          await short(give);
+          await short(due);
           continue;
         }
         let refund: Record<string, unknown>;
@@ -779,7 +791,7 @@ export async function giveBackUnused(
           );
         } catch (error) {
           if (error instanceof StripeError && error.code === "balance_insufficient") {
-            await short(give);
+            await short(due);
             continue;
           }
           if (error instanceof StripeError && (error.code === "charge_disputed" || error.code === "refund_disputed_payment")) {
@@ -807,10 +819,10 @@ export async function giveBackUnused(
           // final and goes the same way as one not made automatically (Revisor 1 on #2699): the member is told
           // honestly, with what is left to give and the creator's contact, and the closing can finish.
           if (options.final) {
-            // What is left is what was just tried: the unused part less every refund the charge already carries,
+            // What is left is what was just tried (or more, in doubt): the unused part less every refund the charge already carries,
             // the creator's own included, never the unused part less only what this closing gave back.
-            await settle("over", give);
-            out.unmade.push({ sub: row.sub, amount: give, cur: row.paid.cur, email: row.paid.e });
+            await settle("over", due);
+            out.unmade.push({ sub: row.sub, amount: due, cur: row.paid.cur, email: row.paid.e });
           } else {
             console.error("a closing refund was refused by Stripe; the member stays to be reconciled");
             out.failed += 1;
@@ -819,7 +831,10 @@ export async function giveBackUnused(
         }
         funds.set(cost.cur, (funds.get(cost.cur) ?? 0) - cost.amount);
         // Pending for want of funds is Stripe holding it on the creator's account until they come: made, never Marktmorgen's.
-        if (state === "pending") {
+        if (due > give) {
+          await settle("over", due - give);
+          out.unmade.push({ sub: row.sub, amount: due - give, cur: row.paid.cur, email: row.paid.e });
+        } else if (state === "pending") {
           await settle("pending", give);
           out.pending += 1;
         } else {

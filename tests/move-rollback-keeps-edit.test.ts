@@ -4,12 +4,16 @@
  * saved at the new address in between was deleted with it. The copy now goes only while it is still exactly what the
  * move wrote (lib/redis-lock.ts DELETE_IF_SAME); otherwise it stays, and the move is stopped as before.
  *
+ * The other store is taken back as well, also when its own write landed and only the answer was lost. One that is not
+ * known to be back keeps the copy there, so that the move is repaired: with its record naming the new address and the
+ * account back at the old one, no list of the account had it.
+ *
  * And the copy's own write, refused with its answer lost, was said as "taken" and left the copy at the new address.
  *
  * Synthetic accounts only; the in-memory Redis.
  */
 import { createHash } from "node:crypto";
-import { claimHandle, createStore, moveAccount, storeForEmail } from "@/lib/store";
+import { accountStores, claimHandle, createStore, moveAccount, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -42,10 +46,19 @@ async function move(from: string, to: string, hook: (batch: Batch) => Promise<un
 }
 const names = async (from: string, to: string) => [(await storeForEmail(from))?.name ?? null, (await storeForEmail(to))?.name ?? null];
 
+/** A change saved to the store at this address. */
+const edited = async (address: string) => {
+  const [text] = await real([["GET", ownerKey(address)]]);
+  await real([["SET", ownerKey(address), JSON.stringify({ ...(JSON.parse(String(text)) as object), name: "Edited there" })]]);
+};
+
+/** Whether this writes the record of the account's other store. */
+const writesOther = (batch: Batch, from: string, to: string) =>
+  batch.length === 1 && batch[0][0] === "EVAL" && String(batch[0][1]).includes("fenced-set") && ![ownerKey(from), ownerKey(to)].includes(String(batch[0][4]));
+
 /** Refuses the write of the account's other store, after `before` ran. */
 const otherRefused = (from: string, to: string, before: () => Promise<void>) => async (batch: Batch) => {
-  const script = batch.length === 1 && batch[0][0] === "EVAL" && String(batch[0][1]).includes("fenced-set");
-  if (!script || [ownerKey(from), ownerKey(to)].includes(String(batch[0][4]))) return undefined;
+  if (!writesOther(batch, from, to)) return undefined;
   await before();
   return [0];
 };
@@ -66,11 +79,7 @@ async function main(): Promise<void> {
   part("A change saved at the new address in between is kept, never deleted");
   {
     const { from, to } = await account();
-    const edit = async () => {
-      const [text] = await real([["GET", ownerKey(to)]]);
-      await real([["SET", ownerKey(to), JSON.stringify({ ...(JSON.parse(String(text)) as object), name: "Edited there" })]]);
-    };
-    is("the edit and the old record are both there, for the repair", [await move(from, to, otherRefused(from, to, edit)), await names(from, to)], ["StoreBusyError", ["First", "Edited there"]]);
+    is("the edit and the old record are both there, for the repair", [await move(from, to, otherRefused(from, to, () => edited(to))), await names(from, to)], ["StoreBusyError", ["First", "Edited there"]]);
     is("and it is said in the log", logged.filter((line) => line.includes("copy was not taken back")).length, 1);
   }
 
@@ -120,6 +129,72 @@ async function main(): Promise<void> {
       return undefined;
     };
     is("its own copy left there, not taken back: busy, never taken", [await move(from, to, lostTwice), await names(from, to)], ["StoreBusyError", ["First", "First"]]);
+  }
+  {
+    const { from, to } = await account();
+    const lostEdited = async (batch: Batch) => {
+      if (!isWrite(batch, ownerKey(to))) return undefined;
+      await real(batch);
+      await edited(to);
+      throw new Error("connection lost");
+    };
+    is("this same store, changed there before it was taken back: kept on both for the repair, never another's", [await move(from, to, lostEdited), await names(from, to)], ["StoreBusyError", ["First", "Edited there"]]);
+  }
+  {
+    const { from, to } = await account();
+    const damaged = async (batch: Batch) => {
+      if (!isWrite(batch, ownerKey(to))) return undefined;
+      await real([["SET", ownerKey(to), "{"]]);
+      return undefined;
+    };
+    is("a record there that does not read: unknown, never taken", [await move(from, to, damaged), await names(from, to)], ["UnknownReplyError", ["First", null]]);
+  }
+
+  part("The other store's own write, landed with its answer lost");
+  {
+    const { from, to } = await account();
+    let writes = 0;
+    const landed = async (batch: Batch) => {
+      if (!writesOther(batch, from, to)) return undefined;
+      writes += 1;
+      const answer = await real(batch);
+      if (writes === 1) throw new Error("connection lost");
+      return answer;
+    };
+    is("it is taken back too", [await move(from, to, landed), await names(from, to), (await accountStores(from)).map((s) => s.name).sort()], ["StoreBusyError", ["First", null], ["First", "Other"]]);
+  }
+  {
+    // Two other stores: the first one written cannot be taken back, the second one can.
+    const { from, to } = await account();
+    if (!(await createStore(from, `thirdshop${shops}`, "Third", "")).ok) throw new Error("no third store");
+    const order: string[] = [];
+    const uneven = async (batch: Batch) => {
+      if (!writesOther(batch, from, to)) return undefined;
+      const key = String(batch[0][4]);
+      const again = order.includes(key);
+      order.push(key);
+      if (order.length === 1) return undefined;
+      if (!again) return [0];
+      if (key === order[0]) throw new Error("connection lost");
+      return undefined;
+    };
+    is("one of two not taken back is enough to keep the copy", [await move(from, to, uneven), await names(from, to), new Set(order).size], ["StoreBusyError", ["First", "First"], 2]);
+  }
+  for (const then of ["its record is read at the new address", "nor can it be read"]) {
+    const { from, to } = await account();
+    const before = logged.length;
+    let writes = 0;
+    let otherKey = "";
+    const stuck = async (batch: Batch) => {
+      if (otherKey && then === "nor can it be read" && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === otherKey) return [7];
+      if (!writesOther(batch, from, to)) return undefined;
+      otherKey = String(batch[0][4]);
+      writes += 1;
+      if (writes === 1) await real(batch);
+      throw new Error("connection lost");
+    };
+    is(`not taken back, ${then}: the copy stays, so the move waits for a repair`, [await move(from, to, stuck), await names(from, to)], ["StoreBusyError", ["First", "First"]]);
+    is("and it is said in the log", logged.slice(before).filter((line) => line.includes("were not all taken back")).length, 1);
   }
   done();
 }

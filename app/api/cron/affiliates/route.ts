@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { cronAllowed } from "@/lib/request-guard";
-import { isRedisConfigured } from "@/lib/redis";
+import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { isSenderConfigured } from "@/lib/email";
 import { sendPaydayEmails } from "@/lib/affiliate-payday";
@@ -12,6 +13,13 @@ import { runStoreJob } from "@/lib/store-lock-wait";
 
 /** Long enough to walk every store, short enough to end before the platform does. */
 const RUN_MS = 50_000;
+
+/** The most of a run one store's sweep of idle affiliates takes, its creator's Stripe account waited on: a slow one never keeps the stores after it waiting day after day. */
+const IDLE_STORE_MS = 15_000;
+
+/** Where the last sweep of idle affiliates stopped: "<cursor>|<stores of its page done>", from the start with none. */
+const IDLE_CURSOR_KEY = "nl:aff:idle:cursor";
+const IDLE_PLACE = /^(0|[1-9]\d{0,19})\|(0|[1-9]\d{0,5})$/;
 
 /** The platform stops the function past this, so RUN_MS stays under it. */
 export const maxDuration = 60;
@@ -53,7 +61,7 @@ async function runJob(request: NextRequest) {
     const settled = await settleAllPayPal(started + RUN_MS / 3);
     const counts = await sendPaydayEmails(started + RUN_MS);
     // Only with what the payday left: a payment day is never cut short for this, which can wait for tomorrow.
-    const idle = counts.complete ? await idleAll(started + RUN_MS) : { warned: 0, removed: 0, complete: false, failed: 0 };
+    const idle = counts.complete ? await idleAll(started + RUN_MS) : { warned: 0, removed: 0, complete: false, failed: 0, waiting: 0 };
     // A store whose sweep failed is a failed run, said as the weekly and monthly jobs say it (#4092): its counts kept.
     if (idle.failed > 0) {
       return Response.json({ ok: false, error: "failed", settled, ...counts, idle }, { status: 500, headers: { "Cache-Control": "no-store" } });
@@ -68,31 +76,49 @@ async function runJob(request: NextRequest) {
 }
 
 /**
- * Every store that asked for idle affiliates to be removed, until the deadline; the rest wait for tomorrow. A store
- * whose sweep throws is counted in `failed` and the others are still swept; the walk is complete only when every
- * store was swept (#4092), never when one was only logged.
+ * Every store that asked for idle affiliates to be removed, from where the last run stopped until the deadline, each
+ * for IDLE_STORE_MS at the most; the next run goes on from there, and starts again once the last store was reached. A
+ * store whose sweep throws is counted in `failed`, one left with somebody to look at again in `waiting`, and the
+ * others are still swept; the walk is complete only when it reached the last store with neither (#4092), never when
+ * one was only logged.
  */
-async function idleAll(deadline: number): Promise<{ warned: number; removed: number; complete: boolean; failed: number }> {
-  const out = { warned: 0, removed: 0, complete: false, failed: 0 };
-  let cursor = "0";
+async function idleAll(deadline: number): Promise<{ warned: number; removed: number; complete: boolean; failed: number; waiting: number }> {
+  const out = { warned: 0, removed: 0, complete: false, failed: 0, waiting: 0 };
+  // Read exactly: a place that does not read throws, and is not written over with one counted from the start (rule 24).
+  const read = repliesFor(await redisPipeline([["GET", IDLE_CURSOR_KEY]]), 1);
+  const saved = read ? read[0] : undefined;
+  const place = saved === null ? ["", "0", "0"] : typeof saved === "string" ? IDLE_PLACE.exec(saved) : null;
+  if (!place) throw new UnknownReplyError("where the last sweep of idle affiliates stopped");
+  let cursor = place[1];
+  let skip = Number(place[2]);
+  // Kept before each store it sweeps, so a run the platform cuts short goes on too.
+  const keep = async (at: string, stores: number) => {
+    const wrote = repliesFor(await redisPipeline([["SET", IDLE_CURSOR_KEY, `${at}|${stores}`]]), 1);
+    if (!wrote || wrote[0] !== "OK") throw new UnknownReplyError("where the sweep of idle affiliates stopped");
+  };
   for (let step = 0; step < 10_000; step += 1) {
     if (Date.now() >= deadline) return out;
     const { stores, next } = await storesAfter(cursor);
-    for (const store of stores) {
-      if (readIdleDays(store.affiliates.idle) === 0) continue;
+    for (const [index, store] of stores.entries()) {
+      if (index < skip || readIdleDays(store.affiliates.idle) === 0) continue;
       if (Date.now() >= deadline) return out;
+      // Past this store before it is swept: one that never ends its turn is not the first of every run.
+      await keep(cursor, index + 1);
       try {
-        const done = await idleSweep(store, Date.now(), deadline);
+        const done = await idleSweep(store, Date.now(), Math.min(deadline, Date.now() + IDLE_STORE_MS));
         out.warned += done.warned;
         out.removed += done.removed;
+        if (done.waiting) out.waiting += 1;
       } catch (error) {
         out.failed += 1;
         console.error("sweeping idle affiliates failed", error);
       }
     }
+    skip = 0;
     cursor = next;
+    await keep(cursor, 0);
     if (cursor === "0") break;
   }
-  out.complete = out.failed === 0;
+  out.complete = out.failed === 0 && out.waiting === 0;
   return out;
 }

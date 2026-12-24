@@ -13,14 +13,14 @@
  * Synthetic data, Stripe and PayPal stand-ins.
  */
 import * as rules from "@/lib/api-read-rules";
-import { BOOK_INVOICES_KEPT_BYTES } from "@/lib/api-read-rules";
-import { readBook } from "@/lib/affiliates";
+import { API_UNIT_BYTES, BOOK_INVOICES_KEPT_BYTES, IDLE_INVOICES_STUDIO_UNITS } from "@/lib/api-read-rules";
+import { INVOICE_PAGES, readBook } from "@/lib/affiliates";
 import { affiliates as apiAffiliates } from "@/lib/api-read";
 import { affiliatesTool } from "@/lib/mcp-tools";
 import { connectPayPal, payWithPayPal, unsettledBook } from "@/lib/paypal-payouts";
 import { takeAllowance } from "@/lib/store-allowance";
 import type { Store } from "@/lib/store";
-import { UNIT_COST, perMegabyte, request } from "./plan-cost-registry";
+import { UNIT_COST, perMegabyte, request, stripePage } from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
 import { markLive } from "./live-store";
 import { done, is, part } from "./check";
@@ -112,6 +112,10 @@ async function main(): Promise<void> {
   const cost = request("heavy", 5, kept) + perMegabyte(kept);
   is("a whole number of studio requests, at least one", Number.isSafeInteger(units) && units >= 1, true);
   is("worth at least the five commands and both megabytes at a heavy request's price", units * UNIT_COST.studio >= cost, true);
+  // The daily sweep of idle affiliates has no request of the studio's to pay for the pages of Stripe it waits on.
+  is("the idle sweep's cover those and the pages of invoices", IDLE_INVOICES_STUDIO_UNITS * UNIT_COST.studio >= cost + INVOICE_PAGES * stripePage(), true);
+  const again = API_UNIT_BYTES;
+  is("and one more covers a megabyte of the book read again", UNIT_COST.studio >= request("heavy", 4, again) - request("heavy", 0) + perMegabyte(again), true);
 
   part("A studio or payout reading takes them before it reads, and reads whole");
   const before = await left(store);

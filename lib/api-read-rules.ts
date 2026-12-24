@@ -200,13 +200,19 @@ export const BOOK_INVOICES_KEPT_LINES = 5_000;
 /**
  * The studio requests a reading of the book that was not counted ahead takes before it reads and writes back those
  * kept invoices (lib/affiliates.ts, readBook): the studio's affiliates page, its spreadsheet, the payout file and its
- * confirmation, the PayPal press, payday and the PayPal settling; and the daily sweep of idle affiliates (idleSweep),
- * when it would warn or remove somebody. Five commands (the GET, and the write back as one
+ * confirmation, the PayPal press, payday and the PayPal settling. Five commands (the GET, and the write back as one
  * script of four, fenced by the store's erasure: lib/affiliates.ts keepIfLive, lib/store-live-cache.ts setWhileStoreLive) and BOOK_INVOICES_KEPT_BYTES each way
  * at a heavy request's price, held in tests/affiliate-kept-invoices-counted.test.ts. The API and MCP readers count
  * them in bookWork, and the affiliate's own page in affiliatePageCost (AFFILIATE_KEPT_INVOICES_UNITS).
  */
 export const KEPT_INVOICES_STUDIO_UNITS = 4;
+/**
+ * The studio requests the daily sweep of idle affiliates (lib/affiliates.ts, idleSweep) takes before it reads the
+ * store's paid invoices, when it would warn or remove somebody: those kept (above), and the INVOICE_PAGES pages of the
+ * creator's Stripe account it may wait on, which no request of the studio's pays for here. One more is taken for every
+ * API_UNIT_BYTES of the book it then reads again. Held in tests/affiliate-kept-invoices-counted.test.ts.
+ */
+export const IDLE_INVOICES_STUDIO_UNITS = 10;
 
 /**
  * A refund kept on a sale's, a share's or a lead's record when it was read on its own account (lib/affiliates.ts,

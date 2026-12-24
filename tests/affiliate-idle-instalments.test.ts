@@ -18,12 +18,15 @@
  *     is not removed, since every later instalment would then drop out of every payout;
  *   - an instalment counts for the month's goals and for who invited the affiliate, and one whose payment cannot be
  *     told may be owed: nobody it concerns is removed;
- *   - the reading takes the store's studio requests first, as readBook's does: with no room, nobody is removed.
+ *   - an invoice already written down as a sale is counted once, as the sale says it;
+ *   - the reading takes the store's studio requests first (IDLE_INVOICES_STUDIO_UNITS): with no room, or no time for
+ *     one page, nobody is removed, and what was not looked at is said (`waiting`); a reading that fails throws;
+ *   - a sale made while Stripe answers, or between the last reading and the removal, keeps its affiliate.
  */
 import { NO_AFFILIATES, parseAffiliateSetting } from "@/lib/affiliate-setting";
-import { idleSweep, readAffiliate } from "@/lib/affiliates";
+import { AFFILIATE_SWAP_BOOK, idleSweep, readAffiliate } from "@/lib/affiliates";
 import { claimHandle, ensureStatsId, setAffiliateSetting, setStripeAccount, storeForEmail } from "@/lib/store";
-import { KEPT_INVOICES_STUDIO_UNITS } from "@/lib/api-read-rules";
+import { IDLE_INVOICES_STUDIO_UNITS } from "@/lib/api-read-rules";
 import { takeAllowance } from "@/lib/store-allowance";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -39,6 +42,8 @@ const PLANNER = "a1b2c3d4e5f6";
 
 let invoicesDown = false;
 let invoicesAsked = 0;
+/** Done once, as the invoices are asked for: what another request writes meanwhile. */
+let meanwhile: (() => Promise<unknown>) | null = null;
 /** A 2xx invoice page in a shape not known: never "complete, no instalments". */
 let invoicesMalformed: unknown = null;
 /** Invoices of other synthetic stores, answered with the first store's (each store reads only its own handle's). */
@@ -48,6 +53,9 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (url.pathname === "/v1/invoices") {
     invoicesAsked += 1;
+    const now = meanwhile;
+    meanwhile = null;
+    await now?.();
     if (invoicesDown) return answer({ error: { message: "down" } }, 500);
     if (invoicesMalformed !== null) return answer(invoicesMalformed);
     // One instalment of a plan sold through the affiliate's link: $100 paid, 30% of it theirs.
@@ -108,7 +116,8 @@ async function main(): Promise<void> {
 
   part("The invoices unreadable: not known, so nobody is removed");
   invoicesDown = true;
-  is("nothing done", await idleSweep(store, ms(420)), { warned: 0, removed: 0 });
+  const failed = async (work: Promise<unknown>) => work.then(() => false, () => true);
+  is("the sweep fails, never says it was done", await failed(idleSweep(store, ms(420))), true);
   is("still approved", await status(), "approved");
   invoicesDown = false;
 
@@ -121,7 +130,7 @@ async function main(): Promise<void> {
     ["more pages, but the last row has no id to go on from", { object: "list", data: [{ object: "invoice" }], has_more: true }],
   ] as const) {
     invoicesMalformed = page;
-    is(`${what}: nothing done`, await idleSweep(store, ms(420)), { warned: 0, removed: 0 });
+    is(`${what}: the sweep fails`, await failed(idleSweep(store, ms(420))), true);
     is(`${what}: still approved`, await status(), "approved");
   }
   invoicesMalformed = null;
@@ -169,6 +178,8 @@ async function main(): Promise<void> {
   /** A store with a plan's invoices, one affiliate warned and past the date, `paid` written down as paid to them. */
   const quiet = async (handle: string, id: string, paid: number, setting: Record<string, unknown> = {}, by?: { id: string; percent: number }) => {
     const owner = `${handle}@example.com`;
+    // More stores here than the month's places for those that pay nothing (lib/free-pool.ts): each of these holds one.
+    for (const key of redis.keys()) if (key.startsWith("nl:free:n:")) await redis.pipeline([["DEL", key]]);
     await claimHandle(owner, handle, handle, "");
     await ensureStatsId(owner);
     await setStripeAccount(owner, `acct_1Test${handle}`, true);
@@ -187,7 +198,7 @@ async function main(): Promise<void> {
 
   part("The month's goal that instalments reached is owed too");
   const GOAL = "2a2b2c2d2e2f";
-  moreInvoices.push(instalment("goalhouse", GOAL, "Goal1", 100), instalment("goalhouse", GOAL, "Goal2", 101));
+  moreInvoices.push(instalment("goalhouse", GOAL, "Goal1", 100), instalment("goalhouse", GOAL, "Goal2", 100));
   const goals = await quiet("goalhouse", GOAL, 6_000, { bonuses: [{ sales: 2, cents: 2_500 }] });
   is("the shares paid, the bonus not: nobody removed", [await idleSweep(goals, ms(414)), await left(goals, GOAL)], [{ warned: 0, removed: 0 }, "approved"]);
   await redis.pipeline([["HSET", `nl:aff:${goals.statsId}:payouts`, "po_goal2", JSON.stringify({ id: "po_goal2", aff: GOAL, cents: 2_500, currency: "usd", date: "2026-10-01", reference: "cash", at: 1 })]]);
@@ -211,14 +222,93 @@ async function main(): Promise<void> {
   const HALF = "8a8b8c8d8e8f";
   moreInvoices.push({ ...instalment("halfhouse", HALF, "Half1", 100), total_taxes: "none" });
   const half = await quiet("halfhouse", HALF, 0);
-  is("nothing done", [await idleSweep(half, ms(414)), await left(half, HALF)], [{ warned: 0, removed: 0 }, "approved"]);
+  is("nothing done, and said", [await idleSweep(half, ms(414)), await left(half, HALF)], [{ warned: 0, removed: 0, waiting: true }, "approved"]);
+
+  /** An instalment's sale line, as approving it or its first payment writes it: the invoice's id, $100, 30%. */
+  const sale = (aff: string, ref: string, day: number, over: Record<string, unknown> = {}) =>
+    JSON.stringify({ ref, pi: `pi_${ref}`, aff, at: T0 + day * DAY, product: "prod02", base: 10_000, total: 10_000, currency: "usd", rate: 30, how: "click", ...over });
+
+  part("An invoice already written down as a sale is counted once, as the sale says it");
+  const TWICE = "9a9b9c9d9e9f";
+  moreInvoices.push(instalment("twicehouse", TWICE, "Twice1", 100));
+  const twice = await quiet("twicehouse", TWICE, 3_000);
+  await redis.pipeline([["HSET", `nl:aff:${twice.statsId}:sales`, "in_Twice1", sale(TWICE, "in_Twice1", 100)]]);
+  is("its one commission paid: removed", [await idleSweep(twice, ms(414)), await left(twice, TWICE)], [{ warned: 0, removed: 1 }, "removed"]);
+  const OWN = "9a9b9c9d9e8f";
+  moreInvoices.push(instalment("ownhouse", OWN, "Own1", 380));
+  const own = await quiet("ownhouse", OWN, 0);
+  await redis.pipeline([["HSET", `nl:aff:${own.statsId}:sales`, "in_Own1", sale(OWN, "in_Own1", 380, { self: true })]]);
+  is("written down as their own purchase: neither owed nor activity", await idleSweep(own, ms(414)), { warned: 0, removed: 1 });
 
   part("No studio requests left for the reading: not known, so nobody is removed, and Stripe is not asked");
   const SPENT = "7a7b7c7d7e7f";
   const spent = await quiet("spenthouse", SPENT, 0);
-  while ((await takeAllowance(spent, "studio", KEPT_INVOICES_STUDIO_UNITS)).ok);
+  const room = async () => {
+    const taken = await takeAllowance(spent, "studio", 1);
+    if (!taken.ok || typeof taken.left !== "number") throw new Error("the studio figure could not be read");
+    return taken.left;
+  };
+  const had = await room();
   invoicesAsked = 0;
-  is("nothing done", [await idleSweep(spent, ms(414)), await left(spent, SPENT), invoicesAsked], [{ warned: 0, removed: 0 }, "approved", 0]);
+  is("no time left for one page: nothing done, nothing taken, nothing asked", [await idleSweep(spent, ms(414), Date.now() + 900), had - (await room()) - 1, invoicesAsked], [{ warned: 0, removed: 0, waiting: true }, 0, 0]);
+  await takeAllowance(spent, "studio", (await room()) - IDLE_INVOICES_STUDIO_UNITS);
+  is("room for the pages, none for the book read again: nothing done", [await idleSweep(spent, ms(414)), await left(spent, SPENT), invoicesAsked], [{ warned: 0, removed: 0, waiting: true }, "approved", 0]);
+
+  part("What the reading takes: the invoices' requests, and one for the book read again");
+  const COUNTED = "7a7b7c7d7e8f";
+  const counted = await quiet("counthouse", COUNTED, 0);
+  const before = await takeAllowance(counted, "studio", 1);
+  await idleSweep(counted, ms(414));
+  const after = await takeAllowance(counted, "studio", 1);
+  is("taken once", before.ok && after.ok ? Number(before.left) - Number(after.left) - 1 : null, IDLE_INVOICES_STUDIO_UNITS + 1);
+
+  part("A sale made while Stripe answers keeps its affiliate");
+  const LATE = "ba1b2c3d4e5f";
+  const late = await quiet("latehouse", LATE, 0);
+  meanwhile = () => redis.pipeline([["HSET", `nl:aff:${late.statsId}:sales`, "pi_late", sale(LATE, "pi_late", 414)]]);
+  is("read before anybody is judged: nobody removed", [await idleSweep(late, ms(414)), await left(late, LATE)], [{ warned: 0, removed: 0 }, "approved"]);
+
+  part("A sale, a lead or a payment written between the reading and the removal");
+  const real = redis.pipeline.bind(redis);
+  for (const [what, hash, id] of [["a sale", "sales", "ca1b2c3d4e01"], ["a lead", "leads", "ca1b2c3d4e02"], ["a payment", "payouts", "ca1b2c3d4e03"]] as const) {
+    const race = await quiet(`race${hash}`, id, 0);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "EVAL" && commands[0][1] === AFFILIATE_SWAP_BOOK) {
+        redis.pipeline = real;
+        await real([["HSET", `nl:aff:${race.statsId}:${hash}`, "written_now", "{}"]]);
+      }
+      return real(commands);
+    }) as typeof redis.pipeline;
+    is(`${what}: nobody removed, the store looked at again`, [await idleSweep(race, ms(414)), await left(race, id), redis.pipeline === real], [{ warned: 0, removed: 0, waiting: true }, "approved", true]);
+    redis.pipeline = real;
+    await real([["DEL", `nl:aff:${race.statsId}:${hash}`]]);
+    is(`control, without ${what}: removed`, await idleSweep(race, ms(414)), { warned: 0, removed: 1 });
+  }
+  const decided = await quiet("racedecided", "ca1b2c3d4e05", 0);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const key = `nl:aff:${decided.statsId}:people`;
+    if (commands.length === 1 && commands[0][0] === "HGET" && commands[0][1] === key) {
+      redis.pipeline = real;
+      const [raw] = await real([["HGET", key, "ca1b2c3d4e05"]]);
+      const was = JSON.parse(String(raw)) as { decidedAt: number };
+      await real([["HSET", key, "ca1b2c3d4e05", JSON.stringify({ ...was, decidedAt: was.decidedAt + 1 })]]);
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  is("approved again just before their record is read: not removed", [await idleSweep(decided, ms(414)), await left(decided, "ca1b2c3d4e05"), redis.pipeline === real], [{ warned: 0, removed: 0 }, "approved", true]);
+  redis.pipeline = real;
+  const shared = await quiet("raceshare", "ca1b2c3d4e04", 0);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0]?.[0] === "EVAL" && commands[0][1] === AFFILIATE_SWAP_BOOK) {
+      redis.pipeline = real;
+      const key = `nl:aff:${shared.statsId}:people`;
+      const [raw] = await real([["HGET", key, "ca1b2c3d4e04"]]);
+      await real([["HSET", key, "ca1b2c3d4e04", JSON.stringify({ ...JSON.parse(String(raw)), note: "changed" })]]);
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  is("their own record changed meanwhile: not written over", [await idleSweep(shared, ms(414)), (await readAffiliate(shared, "ca1b2c3d4e04"))?.note], [{ warned: 0, removed: 0 }, "changed"]);
+  redis.pipeline = real;
 
   done();
 }

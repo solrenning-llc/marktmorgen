@@ -1703,9 +1703,10 @@ export default function PrivacyPage() {
           or Zoom to cancel the token, so that access ends on their side too,
           and delete the connection and its tokens. When another store, or a
           team member&apos;s own calendar, is connected to the same Google or Zoom
-          account, or we cannot check that none is, we leave that access on
-          for it, say so on the screen, and cancel it when the last one
-          disconnects. If Google or Zoom does not
+          account, we leave that access on for it, say so on the screen, and
+          cancel it when the last one disconnects. When we cannot check that
+          none is, we leave the access on, say so, and tell the creator how
+          to remove it. If Google or Zoom does not
           confirm that our access ended, we say so on the screen and tell the
           creator how to remove our app in their Google or Zoom account
           themselves. Meetings already made

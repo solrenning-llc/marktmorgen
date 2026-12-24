@@ -115,6 +115,38 @@ async function main(): Promise<void> {
     const both = await Promise.all([outcome(c, provider), outcome(d, provider)]);
     is("the access ends, and nothing is left behind", [live.has("acct-1"), both.some((o) => o[0] === true), await listed(provider, "acct-1")], [false, true, []]);
 
+    for (const [what, command] of [["leaving the index", "SREM"], ["being deleted", "DEL"]] as const) {
+      part(`${provider}: a disconnect whose answer was lost at ${what}`);
+      const [m, n] = await world();
+      await connect(m, provider, "acct-1");
+      await connect(n, provider, "acct-1");
+      let lost = false;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        // The steps before the one that is lost land; the store's lock is let go by a script, not by one of these.
+        const at = lost ? -1 : commands.findIndex((c) => c[0] === command && String(c[1]).startsWith("nl:meet:"));
+        if (at < 0) return real(commands);
+        lost = true;
+        await real(commands.slice(0, command === "DEL" ? at : at + 1));
+        throw new Error("synthetic: the answer was lost");
+      }) as typeof redis.pipeline;
+      is("it is said as failed", await outcome(m, provider).then(() => "done", () => "failed"), "failed");
+      redis.pipeline = real as typeof redis.pipeline;
+      const still = await works(m, provider);
+      is("a connection that is still there is still listed", still ? (await listed(provider, "acct-1")).includes(m.statsId!) : "gone", command === "DEL" ? true : "gone");
+      is("the other store leaves: the access goes back only when nobody works on it", [await outcome(n, provider), await works(m, provider)], [still ? [false, "shared"] : [true, ""], still]);
+      is("asked again", await outcome(m, provider), still ? [true, ""] : [false, "gone"]);
+    }
+
+    part(`${provider}: the only one leaves, and its deletion is not made`);
+    const [only] = await world();
+    await connect(only, provider, "acct-1");
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands.some((c) => c[0] === "DEL" && String(c[1]).startsWith("nl:meet:conn:"))) throw new Error("synthetic: connection reset");
+      return real(commands);
+    }) as typeof redis.pipeline;
+    is("its access was given back before: nothing is lost with its tokens", [await outcome(only, provider).then(() => "done", () => "failed"), revoked], ["failed", ["acct-1"]]);
+    redis.pipeline = real as typeof redis.pipeline;
+
     part(`${provider}: one store connects again with another account`);
     const [e, f] = await world();
     await connect(e, provider, "acct-1");
@@ -219,16 +251,23 @@ async function main(): Promise<void> {
     revoked = [];
     const members = ((await real([["SMEMBERS", userKey("google", "acct-1")]]))[0] as string[]).filter((m) => m !== a.statsId);
     await real([["SET", `nl:meet:conn:${members[98]}:google`, JSON.stringify(kept)]]);
-    is("and one still connected after them all counts", [await outcome(a, "google"), revoked], [[false, "shared"], []]);
+    const counted = async () => {
+      let asked = -redis.scriptCalls;
+      redis.pipeline = (async (commands: (string | number)[][]) => { asked += commands.length; return real(commands); }) as typeof redis.pipeline;
+      const said = await outcome(a, "google");
+      redis.pipeline = real as typeof redis.pipeline;
+      asked += redis.scriptCalls;
+      return { said, asked };
+    };
+    const last = await counted();
+    is("and one still connected after them all counts", [last.said, revoked], [[false, "shared"], []]);
+    is("looked for twice, that disconnect stays within a studio request's commands", last.asked <= 20 ? true : last.asked, true);
     await connect(a, "google", "acct-1");
     await real([["DEL", `nl:meet:conn:${members[98]}:google`], ["SADD", userKey("google", "acct-1"), ...Array.from({ length: 2 }, (_, i) => `gone-${99 + i}`)]]);
     is("one more than are read: not checked, never given back", [await outcome(a, "google"), revoked], [[false, "unchecked"], []]);
     await connect(a, "google", "acct-1");
     await real([["SADD", userKey("google", "acct-1"), ...Array.from({ length: 400 }, (_, i) => `gone-${200 + i}`)]]);
-    let asked = 0;
-    redis.pipeline = (async (commands: (string | number)[][]) => { asked += commands.length; return real(commands); }) as typeof redis.pipeline;
-    const said = await outcome(a, "google");
-    redis.pipeline = real as typeof redis.pipeline;
+    const { said, asked } = await counted();
     is("however many more", [said, revoked], [[false, "unchecked"], []]);
     is("and the whole disconnect stays within a studio request's commands", asked <= 20, true);
   }
@@ -285,9 +324,10 @@ async function main(): Promise<void> {
     is(`${provider}: kept for another one: that, and nothing to do`, [/Another store/.test(line("shared")), /You can remove it yourself|did not confirm|given back/.test(line("shared"))], [true, false]);
     is(`${provider}: not checked: that, and how to remove it`, [/could not check/.test(line("unchecked")), /You can remove it yourself/.test(line("unchecked")), /did not confirm|given back/.test(line("unchecked"))], [true, true, false]);
   }
-  const drawn = (kept: "shared" | "unchecked" | null) => renderToStaticMarkup(createElement(ProviderAccessNotice, { provider: "zoom", kept }));
+  const drawn = (kept: "shared" | "unchecked" | "gone" | null) => renderToStaticMarkup(createElement(ProviderAccessNotice, { provider: "zoom", kept }));
   is("on the screen, kept for another one: that, and no way to remove it", [/Another store/.test(drawn("shared")), /marketplace|did not confirm/.test(drawn("shared"))], [true, false]);
   is("not checked: that, and the way to remove it", [/could not check/.test(drawn("unchecked")), /marketplace/.test(drawn("unchecked")), /did not confirm/.test(drawn("unchecked"))], [true, true, false]);
+  is("nothing connected any more: that, what removing it does, and how", [/is not connected here/.test(drawn("gone")), /every store/.test(drawn("gone")), /marketplace/.test(drawn("gone")), /did not confirm|left our access on/.test(drawn("gone"))], [true, true, true, false]);
   is("not confirmed by the provider: as before", [/did not confirm/.test(drawn(null)), /marketplace/.test(drawn(null))], [true, true]);
   for (const route of ["app/api/integrations/meetings/route.ts", "app/api/store/host-calendar/route.ts"]) is(`${route} passes it on`, readFileSync(route, "utf8").includes("...(grantKept ? { grantKept } : {})"), true);
   done();

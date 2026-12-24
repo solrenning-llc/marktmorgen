@@ -73,10 +73,10 @@ export async function POST(request: NextRequest) {
     const { view: was, providerAccessRemoved, grantKept } = await disconnectFor(store.statsId, provider);
     // Forgotten here either way; when the provider did not confirm it took the access back in this request, the page
     // and the email say so. Nothing there counts as not confirmed: an earlier try may have stopped after forgetting it,
-    // its answer lost, and the retry has nothing to ask the provider (G review 5815599962).
+    // its answer lost, and the retry has nothing to ask the provider (G review 5815599962): said as "gone".
     // Access kept because another store or team calendar uses the account (issue #4011) is said as that.
     const unconfirmed = providerAccessRemoved === false;
-    if (was) after(() => noticeCreator(store, { kind: "meeting-disconnected", name: ACCOUNT_NAMES[provider], account: was.account, ...(unconfirmed ? { provider, providerAccessRemoved: false as const } : {}), ...(grantKept ? { grantKept } : {}) }));
+    if (was) after(() => noticeCreator(store, { kind: "meeting-disconnected", name: ACCOUNT_NAMES[provider], account: was.account, ...(unconfirmed ? { provider, providerAccessRemoved: false as const } : {}), ...(grantKept && grantKept !== "gone" ? { grantKept } : {}) }));
     return Response.json({ ok: true, view: await meetView(store.statsId, store), ...(providerAccessRemoved === false ? { providerAccessRemoved: false } : {}), ...(grantKept ? { grantKept } : {}) });
   } catch (error) {
     console.error("disconnecting a meeting account failed", error);

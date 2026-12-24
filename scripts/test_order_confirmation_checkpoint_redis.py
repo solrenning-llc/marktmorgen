@@ -231,3 +231,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # CI runs this file; the script that keeps a free copy's emailed link is run with it.
+    from test_free_claim_redis import main as free_claim_checks
+    free_claim_checks()

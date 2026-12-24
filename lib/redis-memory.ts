@@ -654,6 +654,29 @@ export class MemoryRedis {
           return this.run(["EVAL", "-- marktmorgen:path-forget:v1\n", "4", room, target, boardKey, mapKey, month, sid]);
         }
 
+        // lib/free.ts KEEP_CLAIM: an emailed link's claim kept with its note unless its person was just deleted.
+        if (key.startsWith("-- marktmorgen:free-claim-keep:v1\n") && ((args[0] === "2" && args.length === 10) || (args[0] === "3" && args.length === 11))) {
+          const count = Number(args[0]);
+          const [claim, prints, notes] = args.slice(1, 1 + count);
+          const [json, life, seconds, print, score, before, notesLife] = args.slice(1 + count);
+          const call = (command: (string | number)[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          const at = call(["HGET", prints, print]);
+          if (typeof at === "string") {
+            if (!/^\d+$/.test(at)) return -2;
+            this.scriptCalls += 1;
+            if (Number(at) >= Math.floor(this.now() / 1000) - Number(seconds)) return -1;
+          }
+          call(["SET", claim, json, "EX", life]);
+          if (notes) {
+            call(["ZADD", notes, score, claim]);
+            call(["ZREMRANGEBYSCORE", notes, "-inf", before]);
+            call(["EXPIRE", notes, notesLife]);
+          }
+          return 1;
+        }
         // lib/community-events.ts KEEP_RSVP_IF_NOT_ERASED: an RSVP is admitted only while its person is not erased.
         if (key.startsWith("-- marktmorgen:event-rsvp-add:v1\n") && args[0] === "2" && args.length === 6) {
           const [, list, erased, member, print, mark] = args;

@@ -52,7 +52,8 @@ import {
   unsubKey,
   plainRead,
 } from "@/lib/contacts";
-import { noteForErasure } from "@/lib/erasure-index";
+import { INDEX_SECONDS, notesKey } from "@/lib/erasure-index";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { personReturned } from "@/lib/crm";
 import { contactOpen } from "@/lib/store-contact";
 
@@ -186,6 +187,44 @@ export type Claim = {
   a?: string;
 };
 
+/** How long a deletion of a person may still be running after its first step, its print: lib/waitlist.ts ERASURE_SECONDS, longer than any function may run. */
+const DELETION_SECONDS = 15 * 60;
+
+/**
+ * An emailed link's claim kept with its note (lib/erasure-index.ts noteForErasure), only while its person was not
+ * deleted from the store in the last ARGV[3] seconds, on Redis's clock (#4683): a deletion writes its print first and
+ * then takes what is noted, so a request that began before it leaves no address behind. KEYS: the claim, the store's
+ * prints and, for a store that keeps notes, the person's; ARGV: the claim, its seconds, the fence's seconds, the print,
+ * then the note's time, the time notes are let go before, and their seconds. 1 kept, -1 deleted that recently, -2 a
+ * print that is not whole seconds: nothing written. Billed 1 + 6.
+ */
+export const KEEP_CLAIM = `-- marktmorgen:free-claim-keep:v1
+local at = redis.call("HGET", KEYS[2], ARGV[4])
+if at then
+  if not string.match(at, "^%d+$") then return -2 end
+  if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[3]) then return -1 end
+end
+redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
+if KEYS[3] then
+  redis.call("ZADD", KEYS[3], ARGV[5], KEYS[1])
+  redis.call("ZREMRANGEBYSCORE", KEYS[3], "-inf", ARGV[6])
+  redis.call("EXPIRE", KEYS[3], ARGV[7])
+end
+return 1`;
+
+/**
+ * Whether the claim was kept; false when its person's deletion may still be running. Throws when that is not known.
+ * `listId` is the store's: one with no list gives nothing (canGiveProduct).
+ */
+async function keepClaim(listId: string, statsId: string | null, claimed: string, claim: Claim, startedAt: number): Promise<boolean> {
+  const now = Date.now();
+  const keys = [claimed, suppressedKey(listId), ...(statsId ? [notesKey(statsId, claim.e)] : [])];
+  const seconds = DELETION_SECONDS + Math.max(0, Math.ceil((now - startedAt) / 1000));
+  const reply = repliesFor(await redisPipeline([["EVAL", KEEP_CLAIM, keys.length, ...keys, JSON.stringify(claim), CLAIM_TTL_SECONDS, seconds, suppressionPrint(listId, claim.e), now, now - INDEX_SECONDS * 1000, INDEX_SECONDS]]), 1)?.[0];
+  if (reply !== 1 && reply !== -1) throw new UnknownReplyError("the keeping of a free copy's link");
+  return reply === 1;
+}
+
 /**
  * Sends a free copy to the address typed.
  *
@@ -205,6 +244,7 @@ export async function requestCopy(input: {
   /** The affiliate a claim would be credited to once the link is used (lib/affiliate-leads.ts leadAffiliate). */
   lead?: string | null;
 }): Promise<RequestResult> {
+  const startedAt = Date.now();
   const { store, product, consent, ip, origin } = input;
   const raw = input.email.trim();
   if (!raw || raw.length > MAX_EMAIL_LENGTH || !EMAIL_PATTERN.test(raw)) {
@@ -240,7 +280,10 @@ export async function requestCopy(input: {
     ...(input.lead && /^[0-9a-f]{12}$/.test(input.lead) ? { a: input.lead } : {}),
   };
   const claimed = await claimKey(token);
-  await redisPipeline([["SET", claimed, JSON.stringify(claim), "EX", CLAIM_TTL_SECONDS], ...noteForErasure(store.statsId, email, claimed)]);
+  if (!(await keepClaim(store.listId as string, store.statsId, claimed, claim, startedAt))) {
+    await settleAdmitted(store, admitted.hour);
+    return "error";
+  }
 
   const name = store.name;
   const g = givingWords(store.language);

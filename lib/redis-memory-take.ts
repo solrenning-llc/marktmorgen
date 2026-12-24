@@ -153,6 +153,15 @@ export const TAKE_SCRIPTS: Readonly<Record<string, TakeScript>> = {
     run(["EXPIRE", month, seconds]);
     return [1, done];
   },
+  // lib/stats-report.ts WEEKLY_COPIES_IF_LIVE: who gets the weekly email, replaced only while the store is live; 1 kept,
+  // 0 gone or erasing.
+  "weekly-copies-live:v1": (run, [live, erasing, copies, ...before], [field, ref, ...emails]) => {
+    if (run(["HGET", erasing, field]) !== null) return 0;
+    if (run(["GET", live]) !== ref) return 0;
+    run(["DEL", copies, ...before]);
+    if (emails.length) run(["SADD", copies, ...emails]);
+    return 1;
+  },
   "zset-take-count:v1": (run, [zset]) => {
     const n = Number(run(["ZCARD", zset])) || 0;
     run(["DEL", zset]);

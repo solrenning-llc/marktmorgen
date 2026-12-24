@@ -22,6 +22,7 @@ import { type Ranked, type StatsData, readSales, readsSales, readStats, sourcesT
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { standingOf } from "@/lib/plan-standing";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { summaryAdmission, type SummaryClaim } from "@/lib/summary-live";
 import { type Claimed, claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
@@ -381,13 +382,36 @@ export async function weeklyTeam(store: TeamStore): Promise<string[]> {
   return members.sort();
 }
 
-export async function setWeeklyTeam(store: TeamStore, emails: string[]): Promise<void> {
-  if (!isRedisConfigured()) return;
+/**
+ * Who gets the weekly email, replaced only while the store is live, in one step (Codex L-20261121-0144): the rule of
+ * lib/live-fence.ts for a store with an id, which every store with a team has. The studio reads the store and its team
+ * first, and a store whose erasure began in between must not get its team's addresses written back after the closing
+ * deleted them. KEYS: the store's id key, the erasing hash, the list, then every key the list was at; ARGV: the store's
+ * erasing field, its ref, then the addresses. 1 kept; 0 erasing or gone, nothing changed. Billed as the EVAL, HGET, GET,
+ * DEL and, with anyone chosen, SADD.
+ */
+export const WEEKLY_COPIES_IF_LIVE = `-- marktmorgen:weekly-copies-live:v1
+if redis.call("HGET", KEYS[2], ARGV[1]) then return 0 end
+if redis.call("GET", KEYS[1]) ~= ARGV[2] then return 0 end
+redis.call("DEL", unpack(KEYS, 3))
+if #ARGV > 2 then redis.call("SADD", KEYS[3], unpack(ARGV, 3)) end
+return 1`;
+
+/**
+ * Replaces who on the team gets the weekly email: "kept"; "gone" when the store is erased or being erased, and then
+ * nothing is written. Any other answer throws (CX-123 rule 24): never said as kept.
+ */
+export async function setWeeklyTeam(store: TeamStore & Pick<Store, "email" | "extra" | "statsId">, emails: string[]): Promise<"kept" | "gone"> {
+  if (!isRedisConfigured()) return "kept";
   if (!store.sid) throw new Error("a store with no id of its own has no team");
   const clean = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))].slice(0, MAX_WEEKLY_TEAM);
   const keys = teamKeys(store);
-  const replies = await redisPipeline([["DEL", ...keys], ...(clean.length ? [["SADD", copiesKey(store.sid), ...clean]] : [])]);
-  confirmedWrite(replies, clean.length ? [keys.length, clean.length] : [keys.length], "who gets the weekly email");
+  const fence = await storeLiveFence(store);
+  const replies = await redisPipeline([["EVAL", WEEKLY_COPIES_IF_LIVE, 2 + keys.length, fence.live, fence.erasing, ...keys, fence.field, fence.ref, ...clean]]);
+  const answer = repliesFor(replies, 1)?.[0];
+  if (answer === 1) return "kept";
+  if (answer === 0) return "gone";
+  throw new UnknownReplyError("who gets the weekly email");
 }
 
 /**

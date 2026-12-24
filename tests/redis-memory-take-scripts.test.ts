@@ -111,6 +111,13 @@ const CASES: Record<string, Case[]> = {
     { what: "a store still in line", setup: [["HSET", "k:q", "st|s1", "{}"], ["HSET", "k:month", "done", "2"]], keys: ["k:q", "k:month"], argv: ["st|s1", 3600] },
     { what: "a store no longer in line", setup: [["HSET", "k:q", "st|s2", "{}"]], keys: ["k:q", "k:month"], argv: ["st|s1", 3600] },
   ],
+  "weekly-copies-live:v1": [
+    { what: "a live store: the list replaced, and the ones from before gone", setup: [["SET", "k:id", "ref"], ["SADD", "k:copies", "old@x.test"], ["SADD", "k:to", "older@x.test"]], keys: ["k:id", "k:erasing", "k:copies", "k:to"], argv: ["f", "ref", "a@x.test", "b@x.test"] },
+    { what: "a live store: nobody chosen", setup: [["SET", "k:id", "ref"], ["SADD", "k:copies", "old@x.test"]], keys: ["k:id", "k:erasing", "k:copies", "k:to"], argv: ["f", "ref"] },
+    { what: "a store being erased", setup: [["SET", "k:id", "ref"], ["HSET", "k:erasing", "f", "1"], ["SADD", "k:copies", "old@x.test"]], keys: ["k:id", "k:erasing", "k:copies", "k:to"], argv: ["f", "ref", "a@x.test"] },
+    { what: "a store that is gone", setup: [], keys: ["k:id", "k:erasing", "k:copies", "k:to"], argv: ["f", "ref", "a@x.test"] },
+    { what: "an id key that leads elsewhere", setup: [["SET", "k:id", "other"], ["SADD", "k:copies", "old@x.test"]], keys: ["k:id", "k:erasing", "k:copies", "k:to"], argv: ["f", "ref", "a@x.test"] },
+  ],
   "zset-take-count:v1": [
     { what: "a sorted set", setup: [["ZADD", "k:z", 1, "a", 2, "b"]], keys: ["k:z"], argv: [] },
     { what: "no sorted set", setup: [], keys: ["k:z"], argv: [] },

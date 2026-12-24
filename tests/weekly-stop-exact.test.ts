@@ -117,7 +117,7 @@ async function main() {
   await setWeeklyTeam(team, [MEMBER]);
   is("healthy set: kept", await weeklyTeam(team), [MEMBER]);
   await setWeeklyTeam(team, []);
-  is("healthy empty set (DEL alone): nobody", await weeklyTeam(team), []);
+  is("healthy empty set: nobody", await weeklyTeam(team), []);
   await setWeeklyTeam(team, [MEMBER]);
   for (const whole of [[], [null], [[MEMBER], []], [[MEMBER, null]], [MEMBER]]) {
     answer("SUNION", whole);
@@ -126,20 +126,18 @@ async function main() {
   }
   const TEAM_UNKNOWN: [string, unknown][] = [
     ["no reply at all", []],
-    ["one reply for two commands", [1]],
-    ["three replies for two commands", [1, 1, 1]],
-    ["DEL answered null", [null, 1]],
-    ["DEL answered a string", ["1", 1]],
-    ["DEL answered three for two keys", [3, 1]],
-    ["SADD answered undefined", [1, undefined]],
-    ["SADD answered an object", [1, {}]],
-    ["SADD answered minus one", [1, -1]],
-    ["SADD answered two for one member", [1, 2]],
+    ["two replies for one command", [1, 1]],
+    ["null", [null]],
+    ["undefined", [undefined]],
+    ["a string", ["1"]],
+    ["an object", [{}]],
+    ["minus one", [-1]],
+    ["two", [2]],
   ];
   for (const [name, whole] of TEAM_UNKNOWN) {
     redis.pipeline = real;
     await setWeeklyTeam(team, [MEMBER]);
-    answer("DEL", whole);
+    answer("EVAL", whole);
     let refused = false;
     try {
       await setWeeklyTeam(team, ["ben@example.com"]);

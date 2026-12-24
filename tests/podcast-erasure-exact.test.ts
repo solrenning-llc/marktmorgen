@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
-import { feedToken, feedsOf, forgetPodcastPerson, readFeedToken } from "@/lib/podcast-access";
+import { FORGET_FEEDS, feedToken, feedsOf, forgetPodcastPerson, readFeedToken } from "@/lib/podcast-access";
 import { erasePerson } from "@/lib/person-erasure";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
@@ -42,7 +42,7 @@ async function world(products = 1) {
 const isIndexGet = (commands: (string | number)[][]) =>
   commands.length > 0 && commands.every((c) => c[0] === "GET" && String(c[1]).startsWith("nl:pod:by:"));
 const isFeedDel = (commands: (string | number)[][]) =>
-  commands.length === 1 && commands[0][0] === "DEL" && String(commands[0][1]).startsWith("nl:pod:by:");
+  commands.length === 1 && commands[0][0] === "EVAL" && commands[0][1] === FORGET_FEEDS;
 const grants = () => redis.keys().filter((k) => k.startsWith("nl:pod:t:")).length;
 
 function answer(when: (commands: (string | number)[][]) => boolean, reply: () => unknown) {
@@ -88,7 +88,7 @@ for (const [label, reply] of unknownTokens) test(`erasure with the feed tokens a
   assert.equal(await readFeedToken(token), null, "the retry deletes the grant with the erased address");
 });
 
-for (const [label, reply] of [["no reply", () => []], ["a string", () => ["1"]], ["a negative", () => [-1]], ["a fraction", () => [1.5]]] as const) {
+for (const [label, reply] of [["no reply", () => []], ["a string", () => ["1"]], ["a negative", () => [-2]], ["a fraction", () => [1.5]]] as const) {
   test(`erasure with the DEL answered as ${label}: not counted as done`, async () => {
     const { ids, store } = await world();
     await feedToken(await store(), ids[0], "cleo@example.test");
@@ -96,6 +96,33 @@ for (const [label, reply] of [["no reply", () => []], ["a string", () => ["1"]],
     try {
       await assert.rejects(forgetPodcastPerson(await store(), ids, "cleo@example.test"), UnknownReplyError);
     } finally { redis.pipeline = original; }
+  });
+}
+
+for (const [label, had] of [["had no feed", false], ["had a feed, deleted and made again", true]] as const) {
+  test(`a feed made between the read and the deletion, for a listener who ${label}: nothing is deleted, and the next deletion finds it`, async () => {
+    const { ids, store } = await world(2);
+    const email = "hana@example.test";
+    const shop = await store();
+    if (had) await feedToken(shop, ids[0], email);
+    let made: string | null = null;
+    let raced = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!raced && isFeedDel(commands)) {
+        raced = true;
+        redis.pipeline = original;
+        if (had) await forgetPodcastPerson(shop, ids, email);
+        made = await feedToken(shop, ids[0], email);
+      }
+      return original(commands);
+    }) as Pipeline;
+    try {
+      await assert.rejects(forgetPodcastPerson(shop, ids, email), /changed while it was being deleted/);
+    } finally { redis.pipeline = original; }
+    assert.ok(made, "control: a feed was made in between");
+    assert.deepEqual([grants(), (await feedsOf(shop, ids, email)).length], [1, 1], "its grant and the index that leads to it both stay");
+    assert.equal(await forgetPodcastPerson(shop, ids, email), 2);
+    assert.equal(grants(), 0, "no grant holding the address is left");
   });
 }
 

@@ -169,11 +169,12 @@ export const ERASE_PER: Record<keyof ErasureSize, [number, number]> = {
   // REMOVED_COURSE_RECORD_BYTES (lib/removed-courses.ts, 15,442) at most, counted at 16,000; held by
   // tests/erasure-dropped-list-budget.test.ts.
   droppedRecords: [1, 16_000],
-  // A noted podcast product (#4471, lib/podcast-access.ts): the GET of the person's index for it, and its index's and
-  // cached answer's names in the deletion's DEL; its member in the set read (an id of at most 80 bytes), its index's
-  // name in a SCAN page (at most 204 bytes) and the index's reply (a 48-character token): counted at 1,000 bytes. A
+  // A noted podcast product (#4471, lib/podcast-access.ts): the GET of the person's index for it, and in the deletion's
+  // script (FORGET_FEEDS: its EVAL, an MGET and a DEL for up to a thousand keys, counted here for each product) its
+  // index's and cached answer's names and the index's token; its member in the set read (an id of at most 80 bytes),
+  // its index's name in a SCAN page (at most 204 bytes) and the index's reply (a 48-character token): counted at 1,000 bytes. A
   // product still in the catalog is counted here too, over what it costs.
-  podcastProducts: [1, 1_000],
+  podcastProducts: [3, 1_000],
   // Members stay inside Redis; only two counts return. Their commands are counted by batches below.
   checkoutAsks: [0, 0],
   // A waitlist mark read (#4462, Claude 7 MÉDIO 4 and 8): its member in the SMEMBERS reply (a product id, 64 bytes at

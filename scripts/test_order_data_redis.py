@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import uuid
 from test_form_opportunity_redis import Redis
+import test_podcast_forget_redis
 
 
 def script(path, name):
@@ -205,3 +206,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # A person's podcast feeds deleted in one step, on the same server: this file is one the CI already runs.
+    test_podcast_forget_redis.main()

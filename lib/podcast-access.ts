@@ -257,6 +257,26 @@ export async function sendFeedLink(input: { store: Store; product: Listing; emai
 }
 
 /**
+ * Deletes a person's feed indexes, the grants they lead to and their cached answers in one step, and only while every
+ * index is still as it was read: a feed made in between would lose its index and keep its grant, which holds the
+ * address, with nothing leading to it. KEYS: the index of each product, then the rest; ARGV: what each index held, ""
+ * for none. -1: one changed, nothing deleted; else how many keys were. In parts of a thousand, below what one command
+ * takes from a script.
+ */
+export const FORGET_FEEDS = `-- marktmorgen:podcast-forget:v1
+for at = 1, #ARGV, 1000 do
+  local held = redis.call("MGET", unpack(KEYS, at, math.min(at + 999, #ARGV)))
+  for i = 1, #held do
+    if (held[i] or "") ~= ARGV[at + i - 1] then return -1 end
+  end
+end
+local gone = 0
+for at = 1, #KEYS, 1000 do
+  gone = gone + redis.call("DEL", unpack(KEYS, at, math.min(at + 999, #KEYS)))
+end
+return gone`;
+
+/**
  * Deletes one person's private feeds in this store (lib/person-erasure.ts):
  * the feed's address stops working in their podcast app. A buyer who still
  * holds the podcast asks for a new one, as on a new device.
@@ -268,9 +288,11 @@ export async function forgetPodcastPerson(store: Store, catalogIds: string[], em
   if (!productIds.length) return 0;
   // Read exactly before anything is deleted (CX-123 rule 24): the index is the only way back to the grant that holds
   // the address, so on an unknown read both stay, the step throws and the erasure says it is not finished.
-  const held = (await indexedTokens(sid, productIds, email)).filter((t): t is string => t !== null);
-  const keys = [...productIds.flatMap((p) => [byKey(sid, p, email), okKey(sid, p, email)]), ...held.map(tokenKey)];
-  const reply = repliesFor(await redisPipeline([["DEL", ...keys]]), 1);
+  const tokens = await indexedTokens(sid, productIds, email);
+  const held = tokens.filter((t): t is string => t !== null);
+  const keys = [...productIds.map((p) => byKey(sid, p, email)), ...productIds.map((p) => okKey(sid, p, email)), ...held.map(tokenKey)];
+  const reply = repliesFor(await redisPipeline([["EVAL", FORGET_FEEDS, keys.length, ...keys, ...tokens.map((t) => t ?? "")]]), 1);
+  if (reply?.[0] === -1) throw new Error("a person's podcast feed changed while it was being deleted; nothing was deleted, and the deletion is tried again");
   const gone = reply ? countOf(reply[0]) : null;
   // A DEL deletes at most the distinct keys it names: a larger count is no evidence of this command, so it is unknown
   // and the erasure stays not finished (rule 24; Codex V, #4791).

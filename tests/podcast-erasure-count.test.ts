@@ -3,7 +3,7 @@
 // of distinct keys in that command. Anything else is unknown evidence, so the step throws and the erasure stays not
 // finished (rule 24). Synthetic data, in-memory Redis.
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail, type Store } from "@/lib/store";
-import { feedToken, forgetPodcastPerson } from "@/lib/podcast-access";
+import { FORGET_FEEDS, feedToken, forgetPodcastPerson } from "@/lib/podcast-access";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -34,8 +34,8 @@ async function eraseAnswering(answer: unknown): Promise<{ outcome: string; keys:
   let keys = 0;
   redis.pipeline = (async (commands: Command[]) => {
     const answers = await original(commands);
-    if (commands.length === 1 && commands[0][0] === "DEL") {
-      keys = new Set(commands[0].slice(1)).size;
+    if (commands.length === 1 && commands[0][0] === "EVAL" && commands[0][1] === FORGET_FEEDS) {
+      keys = new Set(commands[0].slice(3, 3 + Number(commands[0][2]))).size;
       if (answer !== undefined) return [answer];
     }
     return answers;
@@ -75,7 +75,7 @@ async function main(): Promise<void> {
   is("and returns 0", none.gone, 0);
 
   part("Replies that are not a count stay unknown");
-  for (const [name, answer] of [["a negative", -1], ["a fraction", 1.5], ["a string", "2"], ["null", null]] as const) {
+  for (const [name, answer] of [["a negative", -2], ["a fraction", 1.5], ["a string", "2"], ["null", null]] as const) {
     const odd = await eraseAnswering(answer);
     is(`${name} throws UnknownReplyError`, odd.outcome, "UnknownReplyError");
   }

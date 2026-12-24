@@ -137,7 +137,7 @@ async function openAgain(n: number, later = 0): Promise<string> {
 test("a file joined at the wrong size is deleted and refused, and its reserved bytes are given back", async () => {
   const pathname = await sent(900, 7);
   const closed = await closeReservedVault(pathname, ["a".repeat(32)]);
-  assert.deepEqual(closed, { ok: false, reason: "invalid" });
+  assert.deepEqual(closed, { ok: false, reason: "invalid", over: true }, "refused, and said to be over with nothing kept (#5988)");
   assert.equal(kept(900), 0, "the wrong-size file was deleted");
   assert.equal(await vaultReservationId(pathname), undefined, "the upload record is gone, so nothing can close it again");
   assert.equal(await openAgain(900), "opened", "nothing is stored or open, so a new upload of the same size fits at once");
@@ -168,6 +168,15 @@ test("control: a wrong-size file that could not be confirmed deleted keeps its r
     globalThis.fetch = realFetch;
   }
   assert.notEqual(await openAgain(902), "opened", "not confirmed absent: its bytes are kept, never given back on a guess");
+});
+
+test("control: a wrong-size file whose record is not known to be gone keeps its reservation, and is not said to be over", async () => {
+  const pathname = await sent(905, 7);
+  // The reads of the reservation and of the upload are healthy; the one after the refusal is in another shape.
+  recordReads.push(undefined, undefined, () => []);
+  assert.deepEqual(await closeReservedVault(pathname, ["a".repeat(32)]), { ok: false, reason: "invalid" });
+  assert.equal(recordReads.length, 0, "that read was asked");
+  assert.notEqual(await openAgain(905), "opened", "its bytes are kept, never given back on a guess");
 });
 
 test("control: a file joined at its size is kept and its reservation settled once", async () => {

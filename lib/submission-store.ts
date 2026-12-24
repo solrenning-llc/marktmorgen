@@ -787,13 +787,17 @@ export async function closeSubmissionDoor(
     await putBackSubmissionDoor(door, pathname, nowSeconds);
     throw new UnknownReplyError("a submission file put on the sweep's list");
   }
-  const closed = await steps.closeReservedVault(pathname, etags);
-  if (!closed.ok) {
-    await putBackSubmissionDoor(door, pathname, nowSeconds);
-    return { ok: false, reason: closed.reason };
-  }
   const place: Place = { folder: door.folder, courseId: door.courseId, lessonId: door.lessonId, who: door.who, id: door.id };
   const settle = () => settleBuyerRoom(where.data, place, nowSeconds);
+  const closed = await steps.closeReservedVault(pathname, etags);
+  if (!closed.ok) {
+    // Over at the vault with nothing kept (a file of the wrong size, deleted with its record): it can be neither closed
+    // nor given up again, so the door stays gone, and the buyer's place, entry and room come back now, not a day later
+    // (#5988). The file's line on the sweep's list costs it one delete, as an upload never completed does.
+    if (closed.over) await givePlace(place, pathname).then(settle, () => undefined);
+    else await putBackSubmissionDoor(door, pathname, nowSeconds);
+    return { ok: false, reason: closed.reason };
+  }
   const drop = async () => {
     const gone = await steps.deleteVault([pathname]).catch(() => false);
     if (gone) {

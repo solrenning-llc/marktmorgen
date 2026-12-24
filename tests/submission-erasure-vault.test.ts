@@ -64,6 +64,8 @@ let arrives = 0;
 const over = new Set<string | null>();
 const NO_SESSION = '<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchUpload</Code><Message>The specified multipart upload does not exist.</Message></Error>';
 let missing = NO_SESSION;
+/** Whether R2 does not answer whether it has a file that it does not have. */
+let silent = false;
 /** What happens while a cancel is at R2. */
 let atDelete = async () => {};
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -78,7 +80,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     stored.set(path, arrives);
     return new Response("<CompleteMultipartUploadResult/>", { status: 200 });
   }
-  if (init?.method === "HEAD") return stored.has(path) ? new Response(null, { headers: { "content-length": String(stored.get(path)), "content-type": TYPE } }) : new Response(null, { status: 404 });
+  if (init?.method === "HEAD") return stored.has(path) ? new Response(null, { headers: { "content-length": String(stored.get(path)), "content-type": TYPE } }) : new Response(null, { status: silent ? 503 : 404 });
   if (init?.method === "DELETE") {
     asked += 1;
     await atDelete();
@@ -283,10 +285,13 @@ async function main(): Promise<void> {
   const wrong = theOpen().pathname;
   arrives = 5;
   const tags = Array(pieceCount(bytes)).fill("0".repeat(32));
+  // Its deletion not confirmed to the close, which then leaves the door (#5988).
+  silent = true;
   is("control: a file of another size is refused, and what is left of it is the door", [
     await closeSubmissionDoor({ store: SHOP, data: SHOP, folder: FOLDER, courseId: COURSE, lessonId: "lesson0000ab", who: WHO, note: "" } as Parameters<typeof closeSubmissionDoor>[0], wrong, tags, Math.floor(Date.now() / 1000), steps),
     stored.has(wrong), records(), doorsLeft(),
   ], [{ ok: false, reason: "invalid" }, false, kept, 1]);
+  silent = false;
   is("the person's erasure finishes", [await outcome(), doorsLeft(), await theirs()], ["done", 0, []]);
   await open(0);
   const lapsed = theOpen();

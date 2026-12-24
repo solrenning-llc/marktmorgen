@@ -1,6 +1,6 @@
 import { reserveStorage, bindStorage, releaseStorage, retireStorage } from "@/lib/storage-reservations";
 import { storageUsedToday, type StorageUse } from "@/lib/storage-quota";
-import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
+import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultReservationId, vaultUploadThere, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault, type ClosedUpload } from "@/lib/vault";
 import { readVaultPath, UPLOAD_SECONDS } from "@/lib/vault-rules";
 
 /**
@@ -59,19 +59,29 @@ async function release(pathname: string, id: string | undefined) {
  * as absent (a 404). Anything else, a read that cannot be told or a store that does not answer, is false.
  */
 async function deadUpload(pathname: string): Promise<boolean> {
-  const record = await vaultReservationId(pathname).then((id) => id === undefined, () => false);
-  return record && (await headVault(pathname).catch(() => "unreachable" as const)) === null;
+  const there = await vaultUploadThere(pathname).catch(() => true);
+  return !there && (await headVault(pathname).catch(() => "unreachable" as const)) === null;
 }
-export async function closeReservedVault(pathname: string, etags: string[]) {
+/**
+ * Closes an upload, and gives back what it reserved. `over` on a refusal: the upload is confirmed to be gone with nothing
+ * kept (deadUpload), so nothing can close it or give it up any more, and what its opener holds for it can be let go
+ * (lib/submission-store.ts closeSubmissionDoor, #5988).
+ */
+export async function closeReservedVault(pathname: string, etags: string[]): Promise<ClosedUpload & { over?: true }> {
   const id = await vaultReservationId(pathname);
   const result = await closeVaultUpload(pathname, etags);
-  if (result.ok) await release(pathname, id);
+  if (result.ok) {
+    await release(pathname, id);
+    return result;
+  }
   // A file joined at the wrong size is deleted with its upload record (closeVaultUpload): nothing can close, cancel
   // or retire it after that, so its reservation is given back here (#4283). Only when both are confirmed: the record
   // read back as gone and the object as absent. A refusal with the record still there (a wrong part count, a
   // provider's refusal) keeps the upload open and its bytes held, and an answer that cannot be read gives nothing back.
-  else if (id && result.reason === "invalid" && (await deadUpload(pathname))) await release(pathname, id);
-  return result;
+  // Asked too when the record was gone before this close: an earlier one deleted both and could not confirm it.
+  if (result.reason !== "invalid" || !(await deadUpload(pathname))) return result;
+  await release(pathname, id);
+  return { ...result, over: true };
 }
 /**
  * Gives an upload up, and gives back what it reserved. With `owed`, for a person's erasure (eraseVaultUpload), that is

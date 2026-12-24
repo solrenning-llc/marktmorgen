@@ -148,7 +148,7 @@ export async function POST(request: NextRequest) {
     if (!(await takeBuyerAction(store))) return no("resting", 503);
     const closed = await closeSubmissionDoor({ ...where, data: store, note: body.note }, pathname, etags, now);
     if (!closed.ok) {
-      // The vault's refusals (lib/vault.ts, as app/api/store/vault/route.ts answers them): the upload is still open.
+      // The vault's refusals (lib/vault.ts, as app/api/store/vault/route.ts answers them): the upload is still open, or over with its file deleted for its size (closeSubmissionDoor).
       if (closed.reason === "tries") return no("upload_tries", 409);
       if (closed.reason === "busy") return no("upload_busy", 409);
       const status = { unknown: 404, invalid: 400, unavailable: 503, off: 404, note: 400, full: 409 }[closed.reason];

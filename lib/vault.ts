@@ -448,7 +448,7 @@ function piecesListed(bytes: number, etags: string[]): boolean {
   return etags.length === pieceCount(bytes) && etags.every((etag) => /^"?[0-9a-fA-F]{32}(-\d{1,5})?"?$/.test(etag));
 }
 
-type ClosedUpload = { ok: true; file: StoredFile } | { ok: false; reason: "unknown" | "invalid" | "unavailable" | "off" | "tries" | "busy" };
+export type ClosedUpload = { ok: true; file: StoredFile } | { ok: false; reason: "unknown" | "invalid" | "unavailable" | "off" | "tries" | "busy" };
 
 /** A first finish's written-down answer, held to the only shapes joinAndMeasure gives; anything else is unknown. */
 function closedAnswer(pathname: string, control: Control): ClosedUpload {
@@ -789,6 +789,11 @@ export async function vaultHeld(folder: string): Promise<number | null> {
 
 export async function vaultReservationId(pathname: string): Promise<string | undefined> {
   return (await readUpload(pathname))?.reservation;
+}
+
+/** Whether an upload's record is there, whatever it reserved. Throws when Redis does not say. */
+export async function vaultUploadThere(pathname: string): Promise<boolean> {
+  return (await readUpload(pathname)) !== null;
 }
 
 /** Cancels a known multipart session even after the short-lived upload record expires. */

@@ -64,7 +64,7 @@ import { createHash } from "node:crypto";
 import { onAccount } from "@/lib/stripe-account";
 import { ownField, plainObject, readStripePage } from "@/lib/stripe-list";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, scanPage, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor, scanPage, stringList } from "@/lib/redis-reply";
 import { type FencedChange, type Held as LockHeld, LockBusyError, applyIfHeld, holdLock, withLock } from "@/lib/redis-lock";
 import { CLOSING, type Closing, closingFamilyOf } from "@/lib/data-families";
 import { CLAIM_PAGES, CLAIMS_LEFT_DAYS, DEL_BATCH, FOLLOW_BATCH, RENEWALS_AT_ONCE, closesStore } from "@/lib/plan-closing-rules";
@@ -1473,11 +1473,15 @@ async function pruneIndex(key: string, owners: Owners, reuse: Reuse, page: Map<s
       guarded.set(heldTag(claim.held), group);
     }
   }
+  let taken = 0;
   for (let i = 0; i < gone.length; i += 200) {
-    const some = gone.slice(i, i + 200);
-    await redisPipeline([[op, key, ...some]]);
+    const command = [op, key, ...gone.slice(i, i + 200)];
+    // Said to be gone only on a count this removal can give (rule 24, #4518), as del reads a DEL: anything else stops the
+    // page, which the next run walks again. One gone on its own since it was read is counted by nobody.
+    const count = countWithin(repliesFor(await redisPipeline([command]), 1)?.[0], command);
+    if (count === null) throw new UnknownReplyError(`the closing walk's ${op} of a company list's members`);
+    taken += count;
   }
-  let taken = gone.length;
   for (const { held, members } of guarded.values()) {
     for (let i = 0; i < members.length; i += 200) {
       const some = members.slice(i, i + 200);

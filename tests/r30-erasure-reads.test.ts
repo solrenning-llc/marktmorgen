@@ -19,7 +19,7 @@
  * 10,000 at a command, as before, until it ends, within the same member ceiling as a set's walk. A SUNION whose
  * pipeline throws (a key of another kind, WRONGTYPE) still reads each key on its own, by its kind.
  */
-import { BATCH_KEY, WALK_KEY, eraseClosed, type Batched } from "@/lib/closed-store-data";
+import { BATCH_KEY, WALK_KEY, eraseClosed, walkPage, type Batched } from "@/lib/closed-store-data";
 import { leadsKey } from "@/lib/contacts";
 import { tokenKey as chatTokenKey } from "@/lib/inbox";
 import { certKey } from "@/lib/certificate";
@@ -283,6 +283,25 @@ async function main(): Promise<void> {
       reply === TWO_REPLIES || (await leftBehind()).includes("its contacts"),
     ], ["unknown", [], true, true]);
     is(`${name}: the next exact run erases and finishes`, [await outcome(walk), finished, await leftBehind()], ["done:true finished:1", [entry.ref], []]);
+  }
+
+  part("Issue #4518: a company list's members are gone only on an answer their removal can give (pruneIndex)");
+  for (const [name, reply] of [["no reply", NO_REPLY], ["two replies", TWO_REPLIES], ["null", null], ["text", "OK"], ["a negative count", -1], ["a count past the members asked", 2]] as const) {
+    await closingWorld();
+    answering("SREM", () => reply);
+    is(`${name}: unknown, and the store stays in the batch, not finished`, [await outcome(walk), finished, (await leftBehind()).includes("its batch entry")], ["unknown", [], true]);
+    is(`${name}: the next run, whose replies read, takes the member out and finishes the store`, [await outcome(walk), finished, await leftBehind()], ["done:true finished:1", [entry.ref], []]);
+  }
+  {
+    await closingWorld();
+    const said: number[] = [];
+    for (const answer of [undefined, 0]) {
+      await original([["SADD", INDEX, OURS]]);
+      if (answer !== undefined) answering("SREM", () => answer);
+      said.push((await walkPage([INDEX], new Map([[entry.ref, entry]]), { byMark: new Map([[LIST, entry.ref]]), byHandle: new Map(), byRef: new Map() })).pruned);
+      redis.pipeline = original;
+    }
+    is("what was taken out is what the database says was: one, and none for a member already gone", said, [1, 0]);
   }
 
   done();

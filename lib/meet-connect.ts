@@ -62,7 +62,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import * as exactReply from "@/lib/redis-reply";
-import { type Held, LockBusyError, withLock } from "@/lib/redis-lock";
+import { type Held, LockBusyError, holdLock, withLock } from "@/lib/redis-lock";
 import { WRITE_LIVE } from "@/lib/storage-reservations";
 import { pushWhileStoreLive, storeLiveFence } from "@/lib/store-live-cache";
 import type { StoreLiveFence } from "@/lib/live-fence";
@@ -620,9 +620,32 @@ function grantToken(statsId: string, provider: MeetProvider, sealed: { refresh: 
   return provider === "zoom" ? open("access") : open("refresh") || open("access");
 }
 
-/** Gives a connection's grant back: true only when the provider confirmed it (lib/meet-providers.ts revoke). */
-async function giveBack(statsId: string, c: Connection, host = ""): Promise<boolean> {
-  const token = grantToken(statsId, c.provider, c, host);
+/**
+ * The refresh token to renew a Zoom connection with before its grant is given back, or "" when that is not needed or it
+ * does not open. Zoom ends a grant from a live access token only, and one lasts an hour: hardly ever still live when
+ * somebody disconnects.
+ */
+function renewalFirst(statsId: string, c: Connection, host = ""): string {
+  if (c.provider !== "zoom" || c.expires > Date.now() + 60_000) return "";
+  const refresh = unseal(c.refresh, context(statsId, c.provider, "refresh", host));
+  return refresh.ok ? refresh.value : "";
+}
+
+/**
+ * Gives a connection's grant back: true only when the provider confirmed it (lib/meet-providers.ts revoke). A Zoom
+ * token that ran out is renewed first; when that fails, the one kept is still tried. `keep` makes the caller's lock
+ * last after the renewal.
+ */
+async function giveBack(statsId: string, c: Connection, host = "", keep?: () => Promise<unknown>): Promise<boolean> {
+  let token = grantToken(statsId, c.provider, c, host);
+  const refresh = renewalFirst(statsId, c, host);
+  if (refresh) {
+    token = await refreshTokens(c.provider, refresh).then(
+      (tokens) => tokens.access,
+      (error) => (console.error("renewing a meeting connection to give its access back failed", error), token),
+    );
+    await keep?.().catch(() => {});
+  }
   return token ? await revoke(c.provider, token) : false;
 }
 
@@ -675,9 +698,9 @@ async function grantUse(provider: MeetProvider, accountId: string, leaving = "")
 const keptFor = (use: "used" | "unknown" | "unread"): GrantKept => (use === "used" ? "shared" : "unchecked");
 
 /** Gives a connection's grant back unless its account is still used here: whether the provider confirmed it, or why it was kept. */
-async function giveBackUnlessUsed(statsId: string, c: Connection, host = "", leaving = ""): Promise<boolean | GrantKept> {
+async function giveBackUnlessUsed(statsId: string, c: Connection, host = "", leaving = "", keep?: () => Promise<unknown>): Promise<boolean | GrantKept> {
   const use = await grantUse(c.provider, c.account.id, leaving);
-  return use === "free" ? await giveBack(statsId, c, host) : keptFor(use);
+  return use === "free" ? await giveBack(statsId, c, host, keep) : keptFor(use);
 }
 
 /**
@@ -757,7 +780,7 @@ export async function disconnect(statsId: string, provider: MeetProvider, host =
 export async function disconnectFor(statsId: string, provider: MeetProvider, host = ""): Promise<DisconnectOutcome> {
   // Under the renewal lock: a renewal under way finishes first, and none can
   // write the connection back after it is gone.
-  return withLock(refreshLockKey(statsId, provider, host), 20, 9_000, async (): Promise<DisconnectOutcome> => {
+  return withLock(refreshLockKey(statsId, provider, host), 20, 9_000, async (held: Held): Promise<DisconnectOutcome> => {
     const read = repliesFor(await redisPipeline([["GET", connKey(statsId, provider, host)]]), 1);
     if (!read || (read[0] !== null && typeof read[0] !== "string")) throw new UnknownReplyError("a meeting connection");
     if (read[0] === null) return { view: null, providerAccessRemoved: false, grantKept: "gone" };
@@ -787,7 +810,7 @@ export async function disconnectFor(statsId: string, provider: MeetProvider, hos
     // leave a connection the creator asked to end. One the provider did not
     // confirm is said in the answer, never taken as given back.
     const giving = (leaving: string) =>
-      giveBackUnlessUsed(statsId, c, host, leaving).catch((error) => {
+      giveBackUnlessUsed(statsId, c, host, leaving, () => holdLock(held)).catch((error) => {
         console.error("giving a meeting connection back failed", error);
         return false;
       });
@@ -840,10 +863,10 @@ export async function giveBackForClosing(statsId: string, hold: ClosingHold): Pr
     let given = false;
     try {
       let token = left.token;
-      // Zoom ends a grant from a live access token only, and a closed store's ran out long ago: a new one is asked for first.
-      const refresh = c && provider === "zoom" && c.expires <= Date.now() + 60_000 ? unseal(c.refresh, context(statsId, provider, "refresh")) : null;
-      if (refresh?.ok) {
-        token = (await refreshTokens(provider, refresh.value)).access;
+      // A closed store's Zoom token ran out long ago: a new one is asked for first.
+      const refresh = c ? renewalFirst(statsId, c) : "";
+      if (refresh) {
+        token = (await refreshTokens(provider, refresh)).access;
         // The token kept here stopped working with that: with the lock gone, the new one is let go before stopping.
         await hold.keep().catch(async (lost) => {
           await revoke(provider, token).catch(() => false);

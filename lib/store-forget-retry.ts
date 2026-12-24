@@ -29,7 +29,7 @@
  *                                     lib/data-families.ts), after which no round of the walk starts for it
  *
  * Its cost is Redis commands only, no supplier: each try runs
- * forgetStoreWebhooks (two pipelines: 13 + 2 × LOG_SIZE commands, and 3 more
+ * forgetStoreWebhooks (three pipelines: 13 + 2 × LOG_SIZE commands, and 3 more
  * for each endpoint it names: the MAX_ENDPOINTS configured and up to
  * MAX_ENDPOINTS told on each of the last three days, lib/webhooks.ts, so
  * 4 × MAX_ENDPOINTS) and revokeAllKeys (4 + MAX_KEYS: the list read, each key's

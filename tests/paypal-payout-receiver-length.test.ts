@@ -111,7 +111,7 @@ async function main(): Promise<void> {
     const component = readFileSync("components/paypal-payouts.tsx", "utf8");
     is("and shows it instead of \"nobody is owed\"", [/\) : leftOutNote \? null : \(\s*<p[^>]*>Nobody is owed/.test(component), /\{leftOutNote \? <p[^>]*>\{leftOutNote\}<\/p> : null\}/.test(component)], [true, true]);
     const payday = readFileSync("lib/affiliate-payday.ts", "utf8");
-    is("the payday run passes the count left out to the email", /autoPayEmail\(paid, book\.currency, paypalLeftOut\(book, away\)\)/.test(payday), true);
+    is("the payday run passes the count left out to the email", /autoPayEmail\(paid, book\.currency, paypalLeftOut\(book, away\), due\.past\)/.test(payday), true);
   }
 
   part("Paying with PayPal");

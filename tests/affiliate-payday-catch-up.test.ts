@@ -4,7 +4,7 @@
  * sendPaydayEmails handled a store only when its payday was today's date. The run stops at its deadline, and a page
  * of stores that does not read threw out of the loop, so a store the run did not reach on its payday got no payday
  * email and, with auto-pay, no pay, and the next day its payday was no longer today: it waited a whole month. A store
- * is now due on its payday and the PAYDAY_CATCH_UP_DAYS days after it in the same month, while the month's claim
+ * is now due on its payday and the PAYDAY_CATCH_UP_DAYS days after it, while the claim of that payday's month
  * (claimMonth) is not taken, so nothing is ever sent twice; and a page that does not read ends the run as not
  * complete instead of throwing.
  *
@@ -22,6 +22,7 @@ import { claimHandle, ensureStatsId, setAffiliateSetting, setStripeAccount, stor
 import { connectPayPal, onTheirWay, payableLines, setAutoPay } from "@/lib/paypal-payouts";
 import { readBook } from "@/lib/affiliates";
 import { forceAllowance } from "@/lib/store-allowance";
+import { PAYPAL_PRESSES_UNTAKEN } from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -31,6 +32,8 @@ process.env.STRIPE_SECRET_KEY = "sk_test_payday_catch_up_only";
 process.env.RESEND_API_KEY = "re_test_a_stand_in_key_for_tests_only";
 
 const sent: string[] = [];
+/** What each of them says. */
+const texts: string[] = [];
 const CLIENT = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
 const SECRET = "EFGHijklMNOPqrstUVWXyz0123456789abcd";
 /** Every batch PayPal was asked to make: each is a press that reached PayPal. */
@@ -49,7 +52,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return new Response(JSON.stringify({ name: "RESOURCE_NOT_FOUND" }), { status: 404 });
   }
   if (url.hostname === "api.resend.com") {
-    sent.push(String((JSON.parse(String(init?.body ?? "{}")) as { subject?: string }).subject));
+    const mail = JSON.parse(String(init?.body ?? "{}")) as { subject?: string; text?: string };
+    sent.push(String(mail.subject));
+    texts.push(String(mail.text));
     return new Response(JSON.stringify({ id: `email_${sent.length}` }));
   }
   return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
@@ -62,6 +67,7 @@ const T0 = Math.floor(NOW.getTime() / 1000) - 400 * DAY;
 async function storeWithPayday(day: number): Promise<void> {
   redis.clear();
   sent.length = 0;
+  texts.length = 0;
   presses = 0;
   await claimHandle(OWNER, "paydaystore", "Payday Store", "");
   await ensureStatsId(OWNER);
@@ -93,6 +99,38 @@ async function main(): Promise<void> {
   is("a payday past the catch-up days is not sent this late", (await run()).sent, 0);
   await storeWithPayday(16);
   is("a payday later this month is not sent early", (await run()).sent, 0);
+
+  part("A payday at the end of a month, missed: the next month's first days still keep it (#6015)");
+  const at = (iso: string) => {
+    mock.timers.setTime(Date.parse(iso));
+    return sendPaydayEmails(Date.now() + 20_000, new Date(Date.now()));
+  };
+  mock.timers.setTime(Date.parse("2027-02-28T14:00:00Z"));
+  await storeWithPayday(28);
+  is("March 1: the payday email of February 28 goes", [(await at("2027-03-01T14:00:00Z")).sent, sent.length], [1, 1]);
+  is("and says the payday is past, never that today is the 28th", [texts[0].includes("Your last payday was the 28th, the day you told your affiliates you pay them."), texts[0].includes("Today is")], [true, false]);
+  is("March 2: not again, under February's claim", [(await at("2027-03-02T14:00:00Z")).sent, sent.length], [0, 1]);
+  is("March 28: that month's own payday goes, and says today", [(await at("2027-03-28T14:00:00Z")).sent, texts[1]?.includes("Today is the 28th")], [1, true]);
+  await storeWithPayday(28);
+  is("(control) March 3 is the last day of the three", (await at("2027-03-03T14:00:00Z")).sent, 1);
+  await storeWithPayday(28);
+  is("(control) March 4 waits for March 28", (await at("2027-03-04T14:00:00Z")).sent, 0);
+  await storeWithPayday(28);
+  is("sent on its day, February 28", (await at("2027-02-28T14:00:00Z")).sent, 1);
+  is("never again on March 1", (await at("2027-03-01T14:00:00Z")).sent, 0);
+  await storeWithPayday(28);
+  is("from one year to the next: December 28 kept on December 31, not on January 1", [(await at("2027-01-01T14:00:00Z")).sent, (await at("2026-12-31T14:00:00Z")).sent], [0, 1]);
+  mock.timers.setTime(Date.parse("2027-02-28T14:00:00Z"));
+  await storeWithPayday(28);
+  const late28 = (await storeForEmail(OWNER))!;
+  await connectPayPal(late28, CLIENT, SECRET);
+  await setAutoPay(late28, true);
+  await at("2027-03-01T14:00:00Z");
+  await at("2027-03-02T14:00:00Z");
+  is("a store that pays by itself: one press, and its email says which payday it is about", [presses, texts.length, texts[0].includes("This is about your last affiliate payday")], [1, 1, true]);
+  await at("2027-03-28T14:00:00Z");
+  is("March's own payday is the second press of the month, the most there can be", [presses, texts[1].includes("It is your affiliate payday")], [PAYPAL_PRESSES_UNTAKEN, true]);
+  mock.timers.setTime(NOW.getTime());
 
   part("A page of stores that does not read ends the run as not complete");
   await storeWithPayday(15);

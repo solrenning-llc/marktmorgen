@@ -48,7 +48,7 @@ const MAX_STEPS = 10_000;
 export type PaydayCounts = {
   /** Stores looked at. */
   seen: number;
-  /** Stores whose payday is today and who had somebody to pay. */
+  /** Stores whose payday is due (paydayDue). */
   due: number;
   /** Emails that went out. */
   sent: number;
@@ -115,6 +115,8 @@ async function sendAndKeep(store: Store & { statsId: string }, month: string, me
 export function paydayEmail(input: {
   storeName: string;
   payday: number;
+  /** The payday was one of the last days: the run did not reach the store on it. */
+  past?: boolean;
   people: number;
   totalCents: number;
   currency: string;
@@ -141,7 +143,7 @@ export function paydayEmail(input: {
   const lines = [
     "Hello,",
     "",
-    `Today is the ${ordinal(input.payday)}, the day you told your affiliates you pay them. ${who} can be paid ${amount}.`,
+    `${input.past ? `Your last payday was the ${ordinal(input.payday)}` : `Today is the ${ordinal(input.payday)}`}, the day you told your affiliates you pay them. ${who} can be paid ${amount}.`,
     "",
     // Past the ceiling no batch file is made (unsettledBook): never told to download one (review of #3378 by Claude 2).
     // Nor with a paid invoice left out with its commission not known (Codex X5 and Claude 1 cloud on #3378).
@@ -206,8 +208,9 @@ export function paydayEmail(input: {
   return { subject: `${amount} to pay your affiliates today`, text: lines.join("\n") };
 }
 
-/** The payday email of a store that pays by itself: what PayPal was asked to send, or why not. */
-export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, currency: string, leftOut = 0): { subject: string; text: string } {
+/** The payday email of a store that pays by itself: what PayPal was asked to send, or why not; `past` as paydayEmail's. */
+export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, currency: string, leftOut = 0, past = false): { subject: string; text: string } {
+  const day = past ? "This is about your last affiliate payday" : "It is your affiliate payday";
   const studio = `${SITE_URL}/studio/affiliates`;
   // Anyone owed whose address PayPal cannot take (Claude 7 on #4318) is named, so the creator is never told that
   // nobody is owed, nor left to think everyone was paid.
@@ -218,7 +221,7 @@ export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, cu
       text: [
         "Hello,",
         "",
-        "It is your affiliate payday, and nothing was sent through PayPal. Nothing left your PayPal.",
+        `${day}, and nothing was sent through PayPal. Nothing left your PayPal.`,
         ...outside,
         studio,
         "",
@@ -234,7 +237,7 @@ export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, cu
       text: [
         "Hello,",
         "",
-        `It is your affiliate payday, and you asked us to pay by ourselves. ${amount} went to ${who} from your own PayPal, in PayPal batch ${paid.batch}.`,
+        `${day}, and you asked us to pay by ourselves. ${amount} went to ${who} from your own PayPal, in PayPal batch ${paid.batch}.`,
         "",
         "Each payment shows as paid on your affiliate page, and on the affiliate's own page, as soon as PayPal confirms it. Anyone PayPal cannot pay stays owed, to be paid again. The money went from your PayPal to theirs; it never passed through us.",
         ...outside,
@@ -250,7 +253,7 @@ export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, cu
       text: [
         "Hello,",
         "",
-        "It is your affiliate payday, and you asked us to pay by ourselves. We sent the batch to PayPal, but PayPal's answer did not reach us, so we do not know whether it was paid.",
+        `${day}, and you asked us to pay by ourselves. We sent the batch to PayPal, but PayPal's answer did not reach us, so we do not know whether it was paid.`,
         "",
         "Nobody in it will be paid again by us while this is not known: they show as on their way on your affiliate page. Look at your PayPal activity to see whether the payment went.",
         studio,
@@ -265,7 +268,7 @@ export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, cu
       text: [
         "Hello,",
         "",
-        "It is your affiliate payday, and you asked us to pay by ourselves. Nobody was paid just now. But we could not confirm that this payment was cleared from our records, so our daily check may still send it from your PayPal, to the same people for the same amounts.",
+        `${day}, and you asked us to pay by ourselves. Nobody was paid just now. But we could not confirm that this payment was cleared from our records, so our daily check may still send it from your PayPal, to the same people for the same amounts.`,
         "",
         "Until then, they show as on their way on your affiliate page. Do not pay them another way, or they could be paid twice.",
         studio,
@@ -292,7 +295,7 @@ export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, cu
     text: [
       "Hello,",
       "",
-      `It is your affiliate payday, and nothing was sent: ${why[paid.reason] ?? why.error}. Nothing left your PayPal.`,
+      `${day}, and nothing was sent: ${why[paid.reason] ?? why.error}. Nothing left your PayPal.`,
       "",
       // No batch is offered on a book its confirmation would refuse (unsettledBook, review of #3378 by Claude 2, HIGH).
       paid.reason === "invoices_ceiling" || paid.reason === "invoices_unlinked"
@@ -308,20 +311,28 @@ export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, cu
 }
 
 /**
- * How many days after its payday a store is still due, in the same month (#4620): the daily run stops at its
- * deadline, so a store it did not reach on its payday is kept on the next days instead of waiting a whole month. The
- * month's claim (claimMonth) still lets only one run send, so nothing goes twice.
+ * How many days after its payday a store is still due (#4620), also when they fall in the next month (#6015): the
+ * daily run stops at its deadline, so a store it did not reach on its payday is kept on the next days instead of waiting
+ * a whole month. The claim is of the month the payday was in (paydayDue, claimMonth), and still lets only one run send,
+ * so nothing goes twice.
  */
 export const PAYDAY_CATCH_UP_DAYS = 3;
 
-/** Whether a store's payday is today or was at most PAYDAY_CATCH_UP_DAYS days ago in this month. */
-export function paydayDue(payday: number, dayOfMonth: number): boolean {
-  return payday >= 1 && dayOfMonth >= payday && dayOfMonth - payday <= PAYDAY_CATCH_UP_DAYS;
+/** The payday that is due: one today, or the last one, at most PAYDAY_CATCH_UP_DAYS days ago; its month, and whether it is past. Null when none is. */
+export function paydayDue(payday: number, now: Date): { month: string; past: boolean } | null {
+  if (payday < 1) return null;
+  for (let back = 0; back <= PAYDAY_CATCH_UP_DAYS; back += 1) {
+    const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - back));
+    if (day.getUTCDate() === payday) return { month: monthOf(day), past: back > 0 };
+  }
+  return null;
 }
 
 /** One store, if its payday is due (paydayDue) and anybody is owed. True when sent; "failed" when its auto-pay paid nobody by an error. */
-async function payday(store: Store, month: string, dayOfMonth: number): Promise<boolean | "failed"> {
-  if (!affiliatesOn(store) || !paydayDue(store.affiliates.payday, dayOfMonth)) return false;
+async function payday(store: Store, now: Date): Promise<boolean | "failed"> {
+  const due = affiliatesOn(store) ? paydayDue(store.affiliates.payday, now) : null;
+  if (!due) return false;
+  const { month } = due;
   if (!store.statsId || !store.email) return false;
   const book = await readBook(store);
   // Anyone with a PayPal payment already on its way is not due again.
@@ -366,7 +377,7 @@ async function payday(store: Store, month: string, dayOfMonth: number): Promise<
     // batch and on the studio's own press, never dropped.
     if (!(await keepMonth(live, month))) throw new UnknownReplyError("a store's payday month, kept before its auto-pay");
     const paid = await payWithPayPal(store);
-    const { subject, text } = autoPayEmail(paid, book.currency, paypalLeftOut(book, away));
+    const { subject, text } = autoPayEmail(paid, book.currency, paypalLeftOut(book, away), due.past);
     const outcome = await sendEmailOutcome({ meter: { by: "store", store: store, kind: "email" }, from: NIMBUS_FROM, to: store.email, subject, text, idempotencyKey: `aff-payday-${store.statsId}-${month}` });
     // A press that answered "error" paid nobody because something was not known (a link read inside the press, the
     // lock, Redis or PayPal before the batch was written): not a business reason like "not connected" or "nothing".
@@ -379,6 +390,7 @@ async function payday(store: Store, month: string, dayOfMonth: number): Promise<
   const { subject, text } = paydayEmail({
     storeName: store.name,
     payday: store.affiliates.payday,
+    past: due.past,
     people: lines.length,
     totalCents: batchTotal(lines),
     currency: book.currency,
@@ -409,8 +421,6 @@ async function payday(store: Store, month: string, dayOfMonth: number): Promise<
 export async function sendPaydayEmails(deadline: number, now = new Date()): Promise<PaydayCounts> {
   const counts: PaydayCounts = { seen: 0, due: 0, sent: 0, failed: 0, complete: false };
   if (!isRedisConfigured() || !isSenderConfigured()) return counts;
-  const month = monthOf(now);
-  const dayOfMonth = now.getUTCDate();
   let cursor = "0";
   for (let step = 0; step < MAX_STEPS; step += 1) {
     if (Date.now() >= deadline) return counts;
@@ -426,10 +436,10 @@ export async function sendPaydayEmails(deadline: number, now = new Date()): Prom
     const { stores, next } = page;
     for (const store of stores) {
       counts.seen += 1;
-      if (!paydayDue(store.affiliates.payday, dayOfMonth)) continue;
+      if (!paydayDue(store.affiliates.payday, now)) continue;
       counts.due += 1;
       try {
-        const done = await payday(store, month, dayOfMonth);
+        const done = await payday(store, now);
         if (done === "failed") counts.failed += 1;
         else if (done) counts.sent += 1;
       } catch (error) {

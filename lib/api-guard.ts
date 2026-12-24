@@ -36,8 +36,9 @@ export const KEY_PAUSED_WORDS: Readonly<Record<PauseWhy, string>> = {
   unrecorded: "This key is paused: nobody is recorded as its maker (keys made before November 4, 2026), and after a change on the store's team (someone leaving, a role changed, or two-step login asked of everyone) such a key waits for the owner. The store's owner can turn it back on under API keys in the studio.",
 };
 
-export function apiError(status: number, error: string, message: string, extra: Record<string, string> = {}): Response {
-  return Response.json({ error, message }, { status, headers: { ...headers, ...extra } });
+/** A refusal: `extra` are headers, and `more` is said beside the error in the answer itself. */
+export function apiError(status: number, error: string, message: string, extra: Record<string, string> = {}, more: Record<string, string> = {}): Response {
+  return Response.json({ ...more, error, message }, { status, headers: { ...headers, ...extra } });
 }
 
 export function apiOk(body: unknown): Response {

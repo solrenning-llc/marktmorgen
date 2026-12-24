@@ -35,7 +35,8 @@ const MESSAGES: Record<string, string> = {
   live: "Stripe made this code live right away, and we could not switch it off. Reload this page, then switch it off in your list of live codes.",
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
-  unconfirmed: "Stripe did not confirm whether the code was made. Press “Refresh discount codes” and look for it before you try again.",
+  unconfirmed: "Stripe did not confirm whether the code was made. Load your discount codes again and look for it before you try again.",
+  unscheduled: "Stripe did not confirm the code, so it was not scheduled. If Stripe made it, it is switched off and buyers cannot use it. Schedule it again.",
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

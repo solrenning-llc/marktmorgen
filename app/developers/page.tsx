@@ -591,9 +591,9 @@ export default function DevelopersPage() {
           <code className="font-mono">message</code>; the same letters twice give 409 <code className="font-mono">taken</code>.
           If Stripe does not confirm whether it made the code, the answer is 502{" "}
           <code className="font-mono">unconfirmed</code>: read your codes with GET before you try again.
-          A code Stripe made is always answered with the code. If your checkout&apos;s code box could not be switched on just
-          then, the answer also says <code className="font-mono">{`"checkout_box": "not_switched_on"`}</code>; making or
-          switching off any code switches it again.
+          A code Stripe confirms is always answered with the code. If your checkout&apos;s code box could not be switched on
+          just then, either answer also says <code className="font-mono">{`"checkout_box": "not_switched_on"`}</code>. The
+          next code you make, or switch off, tries it again.
         </Endpoint>
         <Endpoint method="DELETE" path="/api/v1/codes?id=promo_…">
           Switches one of your store&apos;s codes off. Stripe never deletes a code that may be on a receipt, so it stays in

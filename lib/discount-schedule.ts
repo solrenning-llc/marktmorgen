@@ -185,8 +185,8 @@ async function tellStep(statsId: string, id: string, read: string, next: string,
 export type Scheduled =
   | { ok: true; code: DiscountCode }
   /** "live": Stripe made the code live at once and did not confirm it off; it is kept as failed for the studio to show. */
-  /** "unconfirmed": Stripe did not say whether it made the code, asked for switched off (#3969). */
-  | { ok: false; reason: "busy" | "full" | "taken" | "stripe" | "unknown" | "live" | "unconfirmed" };
+  /** "unscheduled": Stripe did not say whether it made the code, asked for switched off (#3969); no start is kept. */
+  | { ok: false; reason: "busy" | "full" | "taken" | "stripe" | "unknown" | "live" | "unscheduled" };
 
 /**
  * Makes a code that starts and ends at set times: switched off on the
@@ -212,7 +212,7 @@ export async function scheduleCode(shop: Shop, asked: CodeAsked, window: Schedul
     if (held >= MAX_SCHEDULED_CODES) return { ok: false, reason: "full" };
 
     const made = await createCode(account, asked.code, asked.off, asked.maxRedemptions, asked.minimum, { expiresAt: window.end });
-    if (!made.ok) return { ok: false, reason: made.reason === "unknown" ? "unconfirmed" : made.reason };
+    if (!made.ok) return { ok: false, reason: made.reason === "unknown" ? "unscheduled" : made.reason };
     // Made live, or under an id this file cannot keep: never left live by mistake.
     if (made.code.active !== false || !PROMO_ID.test(made.code.id)) {
       // Asked twice: a stop Stripe answers in an unclear way is tried once more at once.

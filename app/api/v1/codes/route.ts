@@ -56,8 +56,8 @@ export async function POST(request: Request) {
     if (!made.ok && made.reason === "unknown") {
       // It may be live (issue #3969): the checkout shows its code box, which takes nothing off by itself, and the
       // caller is sent to look, never to try again.
-      await codeBoxSet(storeRef(store), true);
-      return apiError(502, "unconfirmed", "Stripe did not confirm whether the code was made. Read your codes with GET /api/v1/codes before you try again.");
+      const boxOn = await codeBoxSet(storeRef(store), true);
+      return apiError(502, "unconfirmed", "Stripe did not confirm whether the code was made. Read your codes with GET /api/v1/codes before you try again.", {}, boxOn ? {} : { checkout_box: "not_switched_on" });
     }
     if (!made.ok) {
       return made.reason === "taken"
@@ -66,7 +66,7 @@ export async function POST(request: Request) {
     }
     // Stripe made the code: from here it is answered as made, whatever happens to the second write (issue #4076). A
     // checkout code box that could not be switched on is said so, never "could not be made" (a retry would only meet
-    // 409 taken); making or switching off any code later switches it again.
+    // 409 taken); the next code made, or one switched off, tries it again.
     const boxOn = await codeBoxSet(storeRef(store), true);
     return apiOk({ data: codeOut(made.code), ...(boxOn ? {} : { checkout_box: "not_switched_on" }) });
   } catch (error) {
@@ -107,7 +107,7 @@ export async function DELETE(request: Request) {
     // "No live code" only from a list read to its end; a page with more behind it leaves the box as it was.
     const live = after.codes.some((c) => c.active);
     // Switched off on Stripe already (issue #4294): a code box that could not be written is said beside the codes,
-    // never as 502 "could not be switched off"; the next code made or switched off writes it again.
+    // never as 502 "could not be switched off"; the next code made, or one switched off, tries it again.
     const boxSet = !(live || after.complete) || (await codeBoxSet(storeRef(store), live));
     return apiOk({ data: after.codes.map(codeOut), has_more: !after.complete, ...(boxSet ? {} : { checkout_box: "not_updated" }) });
   } catch (error) {

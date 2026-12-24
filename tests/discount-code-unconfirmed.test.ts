@@ -106,6 +106,7 @@ async function main(): Promise<void> {
     storeIs = "fine";
     return discountRoute(new NextRequest("https://marktmorgen.com/api/store/discount", { method: "POST", headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${session}` }, body: String(init.body) }));
   };
+  const route = studio;
   const ask = async (body: unknown) => told(await studio!({ body: JSON.stringify(body) }));
   const add = (code: string) => ({ action: "add", code, kind: "percent", percent: "20" });
   const fresh = async () => {
@@ -123,7 +124,12 @@ async function main(): Promise<void> {
     fault = how;
     const viaApi = await api({ code: "MAYBE20", percent: 20 });
     is(`${how}, API: not confirmed, sent to look first`, [viaApi.status, viaApi.body.error, /GET \/api\/v1\/codes before you try again/.test(String(viaApi.body.message))], [502, "unconfirmed", true]);
-    is(`${how}, API: the code box is shown`, [promos.length, await box()], [1, true]);
+    is(`${how}, API: the code box is shown, and nothing is said of it`, [promos.length, await box(), "checkout_box" in viaApi.body], [1, true, false]);
+    await fresh();
+    fault = how;
+    breakAt = { on: "made", as: "down" };
+    const unboxed = await api({ code: "MAYBE20", percent: 20 });
+    is(`${how}, API: the code box could not be switched on either, and it says so`, [unboxed.status, unboxed.body.error, unboxed.body.checkout_box, await box()], [502, "unconfirmed", "not_switched_on", false]);
     await fresh();
     fault = how;
     const viaStudio = await ask(add("MAYBE20"));
@@ -132,7 +138,11 @@ async function main(): Promise<void> {
     await fresh();
     fault = how;
     const now = Math.floor(Date.now() / 1000);
-    is(`${how}, scheduled: not confirmed`, await scheduleCode((await storeForEmail(OWNER))!, { code: "LATER20", off: { kind: "percent", percent: 20 }, maxRedemptions: null, minimum: null }, { start: now + 3600, end: now + 7200 }, now), { ok: false, reason: "unconfirmed" });
+    is(`${how}, scheduled: not confirmed`, await scheduleCode((await storeForEmail(OWNER))!, { code: "LATER20", off: { kind: "percent", percent: 20 }, maxRedemptions: null, minimum: null }, { start: now + 3600, end: now + 7200 }, now), { ok: false, reason: "unscheduled" });
+    await fresh();
+    fault = how;
+    const planned = await ask({ ...add("LATER20"), action: "schedule", start: now + 3600, end: now + 7200 });
+    is(`${how}, scheduled in the studio: not scheduled, and nothing is kept to start it`, [planned.status, planned.body.error, promos.map((p) => p.active), (await ask({ action: "list" })).body.schedules], [502, "unscheduled", [false], []]);
   }
 
   part("Controls: a code Stripe refused, or was never asked for, is said as not made and changes nothing");
@@ -206,7 +216,11 @@ async function main(): Promise<void> {
   const form = find(screen.tree(), (h) => h.type === "form")[0] as Host;
   (form.props!.onSubmit as (e: unknown) => void)({ preventDefault() {} });
   for (let i = 0; i < 40; i += 1) await screen.settle();
-  is("a code Stripe did not confirm", [promos.map((p) => p.code), alerts()], [["MAYBE20"], ["Stripe did not confirm whether the code was made. Press “Refresh discount codes” and look for it before you try again."]]);
+  is("a code Stripe did not confirm", [promos.map((p) => p.code), alerts()], [["MAYBE20"], ["Stripe did not confirm whether the code was made. Load your discount codes again and look for it before you try again."]]);
+  studio = async () => Response.json({ ok: false, error: "unscheduled" }, { status: 502 });
+  await press(button(/Refresh discount codes/));
+  is("a scheduled code Stripe did not confirm: it was not scheduled, and what to do", alerts(), ["Stripe did not confirm the code, so it was not scheduled. If Stripe made it, it is switched off and buyers cannot use it. Schedule it again."]);
+  studio = route;
   fault = "none";
   await press(button(/Refresh discount codes/));
   is("looking for it finds it, with the box on", [texts(screen.tree()).includes("MAYBE20"), alerts(), await box()], [true, [], true]);

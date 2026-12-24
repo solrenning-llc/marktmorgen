@@ -86,7 +86,7 @@ async function main(): Promise<void> {
   is("a date reads, and none kept is none", [1_800_000_000, 1_800_000_000.5, undefined, null].map((at) => parseCourse(from(at))?.startsAt), [1_800_000_000, 1_800_000_000, null, null]);
 
   part("The daily job keeps such a course on its list");
-  is("read exactly: never as gone", /sendDripEmails\(storeForHandleExact, \(id\) => readCourseExact\(/.test(readFileSync("app/api/cron/courses/route.ts", "utf8")), true);
+  is("read exactly: never as gone", /sendDripEmails\([^\n]*storeForHandleExact[^\n]*, \(id\) => readCourseExact\(/.test(readFileSync("app/api/cron/courses/route.ts", "utf8")), true);
   done();
 }
 

@@ -74,7 +74,7 @@ Continuam sem mudança:
 
 1. **Stripe, taxa da plataforma em cobrança direta fora dos EUA.** `docs/eu-vat-official-sources-2026-11-13.md`, seção 6, registra como NÃO CONFERIDO se uma plataforma Connect dos EUA pode cobrar `application_fee_amount` em cobrança direta nas contas Standard de criadores do Reino Unido, do EEE e do Canadá. Isso é condição técnica deste desenho. É conferido só em fonte oficial datada. Nenhum agente contata a Stripe; perguntar é decisão do dono.
 2. **Câmbio.** A taxa da plataforma chega em dólar, e o IVA é pago em euro ou libra. "Custos de receber esse IVA" incluem a conversão, a variação do câmbio entre a venda e a declaração (com teto) e as tarifas de transferência, cada um com fonte. Desconhecido reprova.
-3. **Taxa do Stripe Tax.** Continua sem resposta a pergunta de 20/10/2026 (SR5). Se o cálculo usar o Stripe Tax, vale a leitura menos favorável de `lib/receiving-costs.ts`.
+3. **Taxa do Stripe Tax.** Continua sem resposta a pergunta de 20/10/2026 (SR5). Se o cálculo usar o Stripe Tax, vale a leitura menos favorável de `lib/receiving-costs.ts`. **(Histórico: a Stripe respondeu em 25/11/2026. A taxa é cobrada da conta conectada que ativar o Stripe Tax; ver SR5 em AGENTS.md. O cálculo de margem não mudou.)**
 4. **Bens físicos.** Faltam ler, com data:
    - na UE: o art. 14a da Diretiva, o art. 5b do Regulamento 282/2011, o IOSS e o intermediário (custo real), o Union OSS, o GPSR (Regulamento (UE) 2023/988) para marketplaces e os registros de embalagens (por exemplo, LUCID na Alemanha e o identificador único na França);
    - no Reino Unido: as regras de online marketplace para remessas de até £135 e para bens já no país, e a segurança de produtos.
@@ -111,7 +111,7 @@ Ainda sem resposta oficial; perguntar à Stripe é decisão do dono, e nenhum ag
 1. Uma plataforma dos EUA (LLC de Delaware com sócio único residente no Brasil) pode conectar contas Standard (contrato completo, painel da Stripe) no Reino Unido, no EEE e no Canadá e cobrar `application_fee_amount` em cobranças diretas nelas?
 2. Em que moeda a taxa fica no saldo da plataforma? A plataforma pode manter saldo e fazer saque em euro e libra? Qual é a tarifa de conversão?
 3. Há restrição a usar a taxa da plataforma para receber o IVA ou o sales tax que a plataforma deve como fornecedora presumida ou "marketplace facilitator"? O Stripe Tax calcula o imposto da plataforma numa cobrança direta?
-4. Continua sem resposta a pergunta de 20/10/2026 sobre quem paga a tarifa do Stripe Tax em cobranças diretas (SR5).
+4. Continua sem resposta a pergunta de 20/10/2026 sobre quem paga a tarifa do Stripe Tax em cobranças diretas (SR5). **(Histórico: a Stripe respondeu em 25/11/2026. A taxa é cobrada da conta conectada que ativar o Stripe Tax; ver SR5 em AGENTS.md. O cálculo de margem não mudou.)**
 
 **Pergunta enviada.** O dono mandou as quatro perguntas acima à Stripe Support em 19/11/2026, às 22h03 (Fortaleza), no fio "Re: Connect platform eligibility for international accounts". A tela que ele mostrou ao Claude 4 confirma o envio. A resposta está pendente; quando chegar, é gravada aqui ponto por ponto, com data e prova, e nada vira confirmação antes disso.
 

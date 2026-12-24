@@ -138,7 +138,9 @@ Rounding: integer cents; every fee, reserve and tax rounded up as lib/receiving-
 fee rounded down; break-even rounded up to 0.01%; margins rounded to the nearest percent.
 
 Two readings for the marketplace fee, because who bears the Stripe fee, disputes and the Stripe Tax
-fee on direct charges is not confirmed (SR5: Stripe Tax question still unanswered):
+fee on direct charges was not confirmed when this was written (SR5: Stripe Tax question still unanswered).
+**Since then (history above):** Stripe answered on November 25, 2026 that the connected account that turns Stripe Tax on
+pays its fee (SR5 in AGENTS.md). The two readings and their figures are kept as they were:
 
 - **Reading A (most onerous):** Marktmorgen bears every receiving cost of the whole sale.
 - **Reading B (structure of a direct charge):** fee, disputes and refunds sit on the seller's account;

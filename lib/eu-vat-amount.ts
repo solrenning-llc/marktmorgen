@@ -12,8 +12,9 @@
  * past it no rate is given, so no EU sale is collected on a table nobody read again. A country with no valid record
  * is no sale (vatOnTop answers null), never a default rate. Only the standard rate is modelled. Since 789 [IV1] step 3,
  * unit 4, an e-publication (Directive annex III, point 6, which a Member State may tax at a reduced rate) or a product
- * not classified either way is not collected at it: lib/eu-vat-collect.ts refuses the sale until a sourced reduced-rate
- * record exists, because the TX policy forbids picking the reading with more tax by default.
+ * not classified either way is never collected at it: until a sourced reduced-rate record exists, lib/eu-vat-collect.ts
+ * collects nothing on it and consumerGate (lib/eu-vat-gate.ts) decides: refused to an EU or UK buyer, while a free
+ * product or a live service goes on. The TX policy forbids picking the reading with more tax by default.
  *
  * Amount. Directive 2006/112/EC art. 73: the taxable amount is everything the consumer pays for the supply, here the
  * price before VAT. The VAT is price × rate, rounded half up to the currency's smallest unit (one rounding per sale, on

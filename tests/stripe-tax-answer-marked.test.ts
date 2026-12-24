@@ -1,0 +1,43 @@
+/**
+ * What was written before an answer came says that it came (#5567, #5568, #5847). Stripe answered on November 25, 2026
+ * who pays the Stripe Tax fee on a creator's direct charge (SR5 in AGENTS.md), and the owner decided who bears the
+ * processing fee on the VAT part (IV (j) and (k)). A passage kept as history carries a mark beside it; a comment in the
+ * code says what the code does. The owner's own requests, quoted word for word, are left as they were and not read here.
+ */
+import { readFileSync } from "node:fs";
+import { done, is, part } from "./check";
+
+const paragraphs = (file: string) => readFileSync(file, "utf8").split(/\r?\n/);
+/** The one line of `file` that starts with `start`, with the `after` lines below it. */
+const passage = (file: string, start: string, after = 0): string => {
+  const lines = paragraphs(file);
+  const at = lines.flatMap((line, i) => (line.startsWith(start) ? [i] : []));
+  return at.length === 1 ? lines.slice(at[0], at[0] + 1 + after).join("\n") : `${at.length} passages`;
+};
+const comment = (file: string): string => {
+  const text = readFileSync(file, "utf8");
+  return text.slice(0, text.indexOf("*/")).replace(/\n \* ?/g, " ");
+};
+
+part("History that says the question is unanswered also says when it was answered");
+const DECISION = "docs/eu-uk-us-tax-collection-decision-2026-11-19.md";
+for (const [file, start, after] of [
+  ["docs/codex-queue.md", "- Quem paga o quê: o Stripe Tax e as faturas do Stripe", 0],
+  ["docs/codex-queue.md", "   - Quem paga o quê, mostrado ao criador antes de ligar: a taxa do Stripe Tax", 0],
+  [DECISION, "3. **Taxa do Stripe Tax.**", 0],
+  [DECISION, "4. Continua sem resposta a pergunta de 20/10/2026", 0],
+  ["docs/paid-themes-study.md", "fee on direct charges", 2],
+] as const) {
+  const said = passage(file, start, after);
+  is(`${file}: "${start.trim().slice(0, 50)}"`, [/sem resposta|unanswered/.test(said), /respondeu em 25\/11\/2026|answered on November 25, 2026/.test(said)], [true, true]);
+}
+
+part("The code's comments say what is decided and what the code does");
+const cost = comment("lib/eu-vat-collection-cost.ts");
+is("who bears the processing fee on the VAT is decided, not the owner's question",
+  [cost.includes("owner's question"), cost.includes("OWNER-20261121-1529-ART9A-PENDING-DECISIONS"), cost.includes("worst case still counts it")], [false, true, true]);
+is("the EU checkout is asked by the checkout routes", [comment("lib/eu-vat-checkout.ts").includes("nothing calls it yet"), readFileSync("lib/eu-vat-collect.ts", "utf8").includes("euCheckout({")], [false, true]);
+const amount = comment("lib/eu-vat-amount.ts");
+is("a product with no reduced rate is never collected on, which is not always a refusal", [amount.includes("refuses the sale until"), amount.includes("a free product or a live service goes on")], [false, true]);
+is("the rate table's test does not call the table empty", readFileSync("tests/eu-vat-amount.test.ts", "utf8").includes("starts empty"), false);
+done();

@@ -13,9 +13,10 @@
  *   - the refund and dispute reserves on the VAT (REFUND_RESERVE_BPS, DISPUTE_RESERVE_BPS).
  * Never in the fee: the processing fee on the VAT part of the charge (processingCents, the dearer provider's percentages,
  * no fixed fee, which the charge pays once, VAT or not). In a direct charge Stripe already takes it from the creator's
- * account, so putting it in the fee would charge the creator twice (coordinator, 21/11/2026 06:20 UTC). Whether the
- * creator bears it or Marktmorgen gives it back is the owner's question; until then Marktmorgen's worst case counts it,
- * as if it gave it back (worstCaseCents).
+ * account, so putting it in the fee would charge the creator twice (coordinator, 21/11/2026 06:20 UTC). The creator
+ * bears it (owner, OWNER-20261121-1529-ART9A-PENDING-DECISIONS, item 2, and OWNER-20261122-0022-CODEX-LIST-VAT-COSTS;
+ * AGENTS.md IV (j) and (k)). Marktmorgen's worst case still counts it, as if it gave it back (worstCaseCents), until the
+ * Terms, the pricing page and the sale's statement say so and are published (IV (j), item 2 (e)).
  * The fixed costs (the OSS, IOSS and UK VAT registrations and filings, the import intermediary) are not per sale: they
  * belong to the LLC's fixed costs (FX275). Unknown is never zero: an unread currency, an amount that is not a whole cent
  * count, an unreadable clock or no allowance in force each answer null. Pure: no IO.

@@ -9,6 +9,7 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/account/copy/route";
 import { ACCOUNT_COPIES_PER_DAY, accountCopy } from "@/lib/account-copy";
 import { SESSION_COOKIE, noteSignIn, openSession, sessionKeyOf } from "@/lib/auth";
+import { RESPONSES_KEY } from "@/lib/creator-research-store";
 import { hostId } from "@/lib/host-claims";
 import { PERSON_DATA } from "@/lib/person-data";
 import { claimHandle, createStore, storeForEmail } from "@/lib/store";
@@ -57,6 +58,8 @@ async function main(): Promise<void> {
   const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 40);
   await pipe([
     ["SET", `nl:pk:${sha(`nimbus-passkeys:${WHO}`)}`, JSON.stringify([passkey])],
+    ["SET", `nl:2fa:${sha(`nimbus-2fa:${WHO}`)}`, JSON.stringify({ s: "SEALED-SECRET", since: Date.UTC(2026, 10, 1), codes: ["a".repeat(64), "b".repeat(64)], last: -1, backup: "old-way@example.test" })],
+    ["LPUSH", RESPONSES_KEY, JSON.stringify({ id: "answer-1", createdAt: "2026-11-01T00:00:00.000Z", name: "Maker", email: WHO, country: "US", problem: "Too many tools" })],
     ["SET", `nl:hostcal:cfg:${hostId(WHO)}`, JSON.stringify({ email: WHO, source: "ics", read: ["family"], write: "work", ics: "SEALED-LINK", icsAddedAt: "2026-11-01T00:00:00.000Z" })],
     ["SET", `nl:hostcal:good:${hostId(WHO)}`, JSON.stringify({ at: 1, source: "ics", busy: [[1_000, 2_000]] })],
   ]);
@@ -65,12 +68,13 @@ async function main(): Promise<void> {
   const answered = await ask(session);
   is("a file, for nobody else to keep", [answered.status, answered.to, answered.type], [200, "", 'attachment; filename="marktmorgen-account.json"']);
   const file = JSON.parse(answered.body) as Awaited<ReturnType<typeof accountCopy>>;
-  is("the address, the way back and where they are logged in", [file.email, file.login.recoveryAddress, file.login.devicesLoggedInNow, file.login.browsersRemembered, file.login.twoStep], [WHO, "way-back@example.test", 2, 1, { on: false }]);
+  is("the address, the way back and where they are logged in", [file.email, file.login.recoveryAddress, file.login.devicesLoggedInNow, file.login.browsersRemembered, file.login.twoStep], [WHO, "way-back@example.test", 2, 1, { on: true, since: "2026-11-01T00:00:00.000Z", recoveryCodesLeft: 2 }]);
   is("their passkey, as the policy lists it", file.login.passkeys, [{ name: "My laptop", addedAt: passkey.createdAt, lastUsedAt: passkey.lastUsedAt, connections: ["internal"], synced: true, publicKey: "PUBLIC-HALF", timesUsed: 4 }]);
   is("the stores they own and the one they help run", [file.storesYouOwn.map((s) => s.address), file.storesYouHelpRun], [[`${SITE}/@makerhome`, `${SITE}/@makertwo`], [{ name: "Boss Shop", address: `${SITE}/@bossshop`, role: "Editor" }]]);
   is("their calendar, with its times", file.yourCalendarForCalls, { source: "ics", calendarsRead: ["family"], calendarWrittenTo: "work", privateLinkAddedAt: "2026-11-01T00:00:00.000Z", busyTimesLastRead: [{ from: "1970-01-01T00:00:01.000Z", to: "1970-01-01T00:00:02.000Z" }] });
   is("what was offered to them", file.partnershipsOfferedToYou.map((o) => [o.store, o.products]), [["Boss Shop", ["A guide"]]]);
-  is("nothing that lets somebody in: no session, no private link", [answered.body.includes(session), answered.body.includes("SEALED-LINK")], [false, false]);
+  is("what they told our research", file.answersToOurCreatorResearch.map((answer) => [answer.name, answer.problem]), [["Maker", "Too many tools"]]);
+  is("nothing that lets somebody in: no session, no app secret, no recovery code, no private link", [session, "SEALED-SECRET", "a".repeat(64), "SEALED-LINK"].filter((secret) => answered.body.includes(secret)), []);
   is("and the file says what it leaves out, and where that is", file.notInThisFile.length >= 4, true);
   // Run out by itself: Redis drops the session, and its name stays in the account's set.
   await pipe([["DEL", await sessionKeyOf(gone)]]);

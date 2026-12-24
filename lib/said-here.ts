@@ -4,8 +4,8 @@
  * `?billing=on`), and an address can be typed or sent by anybody: read alone, it told a creator that a refund or a
  * payment change had happened when nothing had.
  *
- * So the redirect signs the outcome (lib/studio-route.ts away): the store it names, the outcomes and an hour until
- * which it may be shown, under a key only this deployment has. A page shows the outcome only with that signature, for
+ * So the redirect signs the outcome (lib/studio-route.ts away): the store it names, the outcomes and the second until
+ * which they may be shown, under a key only this deployment has. A page shows the outcome only with that signature, for
  * the same store, before that time. The signature is made only by a route that just acted on that store for somebody
  * allowed to, so what it says is true for whoever opens it. Without it the page shows no outcome and goes on reading
  * the store's real state. Nothing is stored for it.

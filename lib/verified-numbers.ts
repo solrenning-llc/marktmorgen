@@ -29,6 +29,7 @@ import { type Store, storesAfter } from "@/lib/store";
 import type { StatsData } from "@/lib/stats";
 import { paidFiguresComplete } from "@/lib/paid-coverage";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 
 export type VerifiedWindow = { visitors: number; views: number; checkouts: number; sales: number | null; cents: number | null };
 
@@ -132,9 +133,11 @@ export async function refreshVerified(store: Store, now = Date.now()): Promise<V
   if (!data) return null;
   const titles = await readTitles(store).catch(() => new Map<string, string>());
   const record = verifiedFrom(data, titles, now);
-  // Kept only when Redis said OK: another reply leaves the record unknown, never counted as kept (CX-123 rule 24).
-  const kept = repliesFor(await redisPipeline([["SET", key(store.statsId), JSON.stringify(record), "EX", KEEP_SECONDS]]), 1);
-  if (kept?.[0] !== "OK") throw new UnknownReplyError("keeping the shared numbers");
+  // Kept only while the store is live: one erased while its numbers were read gets no record back (#5269). Another reply
+  // leaves the record unknown, never counted as kept (CX-123 rule 24).
+  const kept = await setWhileStoreLive(store, key(store.statsId), JSON.stringify(record), KEEP_SECONDS);
+  if (kept === "gone") return null;
+  if (kept !== "kept") throw new UnknownReplyError("keeping the shared numbers");
   return record;
 }
 
@@ -183,8 +186,8 @@ export async function sendVerified(deadline: number): Promise<{ stores: number }
       if (Date.now() >= deadline) break;
       if (usesVerified(store)) {
         try {
-          await refreshVerified(store);
-          counts.stores += 1;
+          // Null: its numbers could not be read, or it was erased meanwhile. Neither is a store updated.
+          if (await refreshVerified(store)) counts.stores += 1;
         } catch (error) {
           console.error("reading the shared numbers failed", store.handle, error);
         }

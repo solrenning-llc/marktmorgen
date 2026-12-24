@@ -698,7 +698,7 @@ type Opened = {
   via?: { aff: string; rate: number };
   off?: number;
   sale?: number;
-  /** A bundle's products as they were offered (#4351): what the buyer paid for, whatever the bundle holds later. Absent on any other product, and on orders opened before it was kept. */
+  /** A bundle's products as they were offered (#4351): what the buyer paid for, whatever the bundle holds later. Empty for a product that is no bundle, whatever it becomes; absent only on orders opened before it was kept. */
   b?: string[];
 };
 
@@ -760,7 +760,7 @@ export async function openOrder(store: Store, product: Listing, origin: string, 
       // The yes first, so the cap on kept fields can never leave it out.
       meta: cleanMeta(digital && extras.digitalConsent ? { [CONSENT_META]: consentMetaValue(extras.digitalConsent, "digital"), ...fairNote, ...extras.meta } : { ...fairNote, ...extras.meta }),
       ...(extras.via && /^[a-z0-9]{12}$/.test(extras.via.aff) ? { via: { aff: extras.via.aff, rate: Math.max(0, Math.min(100, Number(extras.via.rate) || 0)) } } : {}),
-      ...(product.bundle?.length ? { b: product.bundle } : {}),
+      b: product.bundle ?? [],
       ...(salePercent > 0 ? { off: Math.max(0, product.priceCents - cents), sale: salePercent } : fairPercent > 0 ? { off: Math.max(0, product.priceCents - cents) } : {}),
     };
     await redisPipeline([["SET", orderKey(order), JSON.stringify(opened), "EX", PAYPAL_OPEN_ORDER_SECONDS]]);
@@ -792,7 +792,7 @@ export type Paid = {
    * refund watch reads the capture as that account, whatever account the store has connected since.
    */
   m?: string;
-  /** The bundle's products the order was opened for (Opened, #4351). */
+  /** The products inside what the order was opened for (Opened, #4351). */
   b?: string[];
 };
 /**
@@ -1165,7 +1165,7 @@ async function settle(order: string, opened: Opened, captureId: string, email: s
     ...(opened.meta ? { meta: opened.meta } : {}),
     ...(opened.via ? { via: opened.via } : {}),
     ...(opened.off ? { off: opened.off, sale: opened.sale } : {}),
-    ...(opened.b?.length ? { b: opened.b } : {}),
+    ...(opened.b ? { b: opened.b } : {}),
   };
   // The record and every list it belongs in, written in one step (PAYPAL_SETTLE): a paid order is never written down
   // and left in no list, whatever reaches Redis or comes back from it. The answer read exactly (rule 24): 1 written
@@ -1979,17 +1979,28 @@ export async function watchPayPal(
       return true;
     };
     if (kept) {
+      // What the payment that stands bought, not what this one did: the bundle may have changed between the two. A
+      // record from before the products were kept has the ones on the purchase, as before.
+      const keptItems = kept.b ?? items;
+      try {
+        // Only when it is the one other payment: a third may have bought what this one does not hold.
+        for (const id of others.length === 1 ? items : []) if (id !== kept.product && !keptItems.includes(id)) await dropStart(paid.email, id);
+      } catch (error) {
+        console.error("taking away a course only a refunded PayPal payment held failed; looked at again in an hour", error);
+        await watchAt(now + 3600, order).catch(() => undefined);
+        continue;
+      }
       // Its course back too (an HSETNX), in case an earlier pass took it away before this payment was seen.
       if (on.restoreStart) {
         try {
-          for (const id of [kept.product, ...items]) await on.restoreStart(kept.email, id, kept.at);
+          for (const id of [kept.product, ...keptItems]) await on.restoreStart(kept.email, id, kept.at);
         } catch (error) {
           console.error("giving a kept PayPal purchase its course back failed; looked at again in an hour", error);
           await watchAt(now + 3600, order).catch(() => undefined);
           continue;
         }
       }
-      await leaveWatch(["HSET", importedKey(statsId, paid.email), paid.product, JSON.stringify({ at: kept.at, job: `paypal:${kept.order}`, items: items.length ? items : null })]);
+      await leaveWatch(["HSET", importedKey(statsId, paid.email), paid.product, JSON.stringify({ at: kept.at, job: `paypal:${kept.order}`, items: keptItems.length ? keptItems : null })]);
       continue;
     }
     // The course first, then the purchase and the watch (Codex G on #2781; rule 30): a course removal that fails keeps

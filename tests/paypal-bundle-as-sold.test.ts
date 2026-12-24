@@ -11,7 +11,7 @@ import { readListing } from "@/lib/catalog";
 import { editCourse, emptyCourse, saveCourse } from "@/lib/course";
 import { importedKey } from "@/lib/imported-purchases";
 import { emailKey, storeKey } from "@/lib/learn";
-import { handOverPayPal } from "@/lib/paypal-delivery";
+import { handOverPayPal, sweepPayPal } from "@/lib/paypal-delivery";
 import { type Paid, captureOrder, openOrder } from "@/lib/paypal-sales";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setPayPalSeller, setProductBundle, setProductCourse, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
 import { ownErasureField, suppressedKey } from "@/lib/suppression";
@@ -32,6 +32,8 @@ delete process.env.PAYPAL_ENV;
 
 let made = 0;
 let payer = "";
+/** The captures PayPal says were given back in full. */
+const refunded = new Set<string>();
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
@@ -48,6 +50,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const capture = { id: `3C679366HH9089${order.slice(-2)}`, status: "COMPLETED", amount: { currency_code: "USD", value: "49.00" } };
     return json({ id: order, status: "COMPLETED", payer: { email_address: payer }, purchase_units: [{ payee: { merchant_id: SELLER }, payments: { captures: [capture] } }] }, 201);
   }
+  const capture = /^\/v2\/payments\/captures\/([A-Z0-9]+)$/.exec(url.pathname)?.[1];
+  if (capture) return json({ id: capture, status: refunded.has(capture) ? "REFUNDED" : "COMPLETED", amount: { currency_code: "USD", value: "49.00" } });
   return json({ name: "RESOURCE_NOT_FOUND" }, 404);
 }) as typeof fetch;
 setSendHooksForTests({ fetch: { resolve: async () => [{ address: "127.0.0.1", family: 4 }] } });
@@ -133,6 +137,69 @@ async function main(): Promise<void> {
   await handOverPayPal(await fresh(), erased);
   is("after it, in none, with no purchase", [await courses("erased@example.com"), await granted("erased@example.com")], [[], "none"]);
 
+  part("Bought twice, the bundle changed in between, and the first one is refunded");
+  /** A payment refunded in full, and looked at now. */
+  const giveBack = async (paid: Paid) => {
+    refunded.add(paid.capture);
+    await redis.pipeline([["ZADD", `nl:ppsell:watch:${statsId}`, "0", paid.order]]);
+    await sweepPayPal(await fresh(), Date.now() + 10_000);
+  };
+  const has = async (email: string) => [await granted(email), await courses(email)];
+  const twice = async (email: string) => {
+    await hold([a, b]);
+    const first = await buy(email, pack, async () => undefined);
+    await hold([a, c]);
+    return [first, await buy(email, pack, async () => undefined)];
+  };
+  const [first, second] = await twice("twice@example.com");
+  is("before the refund, the purchase is the first one's", await granted("twice@example.com"), [a, b]);
+  const working = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((command) => command[0] === "HDEL" && command[2] === b)) throw new Error("synthetic");
+    return working(commands);
+  }) as typeof redis.pipeline;
+  await giveBack(first);
+  redis.pipeline = working;
+  is("a course that could not be taken away changes nothing yet", await has("twice@example.com"), [[a, b], [b, c]]);
+  await giveBack(first);
+  is("the buyer has what the one that stands bought, and only its course", await has("twice@example.com"), [[a, c], [c]]);
+  await giveBack(second);
+  is("that one refunded too, they have none of it", await has("twice@example.com"), ["none", []]);
+
+  part("Bought three times: nothing another payment may hold is taken away");
+  const [one] = await twice("thrice@example.com");
+  await hold([a, b]);
+  await buy("thrice@example.com", pack, async () => undefined);
+  await giveBack(one);
+  is("both courses stay", await courses("thrice@example.com"), [b, c]);
+
+  part("Bought twice, the one that stands from before the products were kept");
+  await hold([a, b]);
+  const kept = await buy("before@example.com", pack, async () => undefined);
+  const unkept = await buy("before@example.com", pack, async (order) => {
+    const [raw] = await redis.pipeline([["GET", `nl:ppsell:o:${order}`]]);
+    await redis.pipeline([["SET", `nl:ppsell:o:${order}`, JSON.stringify({ ...(JSON.parse(String(raw)) as object), b: undefined })]]);
+  });
+  is("its record has no list", "b" in unkept, false);
+  let taken = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    taken += commands.filter((command) => command[0] === "HDEL" && command[2] === b).length;
+    return working(commands);
+  }) as typeof redis.pipeline;
+  await giveBack(kept);
+  redis.pipeline = working;
+  is("the purchase stays as it was", await has("before@example.com"), [[a, b], [b]]);
+  is("a course both hold is never taken away and given again, which would move its start", taken, 0);
+
+  part("An ordinary product that becomes a bundle while the buyer is on PayPal's page");
+  await hold(null);
+  await setProductLink(OWNER, pack, "https://example.com/pack");
+  const grown = await buy("grown@example.com", pack, async () => {
+    await setProductLink(OWNER, pack, "");
+    await hold([a, b]);
+  });
+  is("the buyer has the product they paid for, with nothing more inside", [await granted("grown@example.com"), await courses("grown@example.com"), await told(grown)], [null, [], null]);
+
   part("Controls");
   await hold([a, b]);
   const old = await buy("old@example.com", pack, async (order) => {
@@ -146,7 +213,7 @@ async function main(): Promise<void> {
   });
   is("an order opened before they were kept has the bundle as it is now, as before", [await granted("old@example.com"), await told(old)], [[a, c], [a, c]]);
   const single = await buy("single@example.com", a, async () => undefined);
-  is("a product that is no bundle holds nothing inside", [await granted("single@example.com", a), await told(single), "b" in single], [null, null, false]);
+  is("a product that is no bundle holds nothing inside", [await granted("single@example.com", a), await told(single), single.b], [null, null, []]);
   done();
 }
 main().catch((error) => { console.log(error); process.exit(1); });

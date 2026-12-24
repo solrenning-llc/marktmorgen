@@ -37,7 +37,7 @@ export default function PlatformIndex() {
     <div className="flex min-h-screen flex-col bg-paper text-ink">
       <RevealOnScroll />
       <SiteNav />
-      <main id="content" className="flex-1">
+      <main id="content" className="words-measure flex-1">
         <section className="surface-dawn border-b border-line">
           <div className="container-page py-14 sm:py-20">
             <p className="eyebrow nb-fade-up">How it works</p>

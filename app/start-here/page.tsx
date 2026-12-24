@@ -23,7 +23,7 @@ export default function StartHerePage() {
       <main id="content" tabIndex={-1} className="mx-auto max-w-6xl px-4 pb-20 pt-8 sm:px-8">
         <header className="max-w-3xl">
           <h1 className="t-h1">Where should I start?</h1>
-          <p className="mt-3 text-lg">Three short questions about what you sell. The answer shows the pages to read, the template to start from and the plan that has it.</p>
+          <p className="mt-3 max-w-[46ch] text-lg">Three short questions about what you sell. The answer shows the pages to read, the template to start from and the plan that has it.</p>
           <p className="mt-2">No email needed. Your answers stay in this browser: they are not sent or kept.</p>
         </header>
         <StartQuiz facts={quizFacts()} />

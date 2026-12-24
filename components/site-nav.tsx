@@ -366,7 +366,7 @@ export function SiteNav({ opening }: { opening: NavOpening }) {
         // A named region, so its words are inside a landmark (AX274 Part A; axe "region"). It stays outside the
         // sticky header below so that it scrolls away while the menu stays (tests/public-header-targets.test.ts).
         <section aria-label="What is built today" className="bg-ink text-white" data-preview-bar="">
-          <p className="container-page py-2.5 text-center text-[0.8125rem] leading-normal sm:text-sm">
+          <p className="mx-auto max-w-[50ch] px-4 py-2.5 text-center text-[0.8125rem] leading-normal sm:text-sm">
             {PREVIEW_LINE}{" "}
             <Link prefetch={false} href={PREVIEW_LINK.href} className="whitespace-nowrap font-semibold underline underline-offset-2">
               {PREVIEW_LINK.label}

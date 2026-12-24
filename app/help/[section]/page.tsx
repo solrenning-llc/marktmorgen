@@ -49,7 +49,7 @@ export default async function HelpSectionPage({ params }: Params) {
               <Link href={helpAnswerPath(section.id, answerId(item.q))} className="inline-flex min-h-11 items-center font-semibold text-ink underline underline-offset-4 hover:text-violet-deep">
                 {item.q}
               </Link>
-              <p className="mt-1 max-w-[80ch] text-ink-soft">{answerSummary(item.a)}</p>
+              <p className="mt-1 max-w-[46ch] text-ink-soft">{answerSummary(item.a)}</p>
             </li>
           ))}
         </ul>

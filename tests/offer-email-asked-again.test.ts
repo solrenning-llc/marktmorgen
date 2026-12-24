@@ -203,7 +203,7 @@ async function main(): Promise<void> {
   part("An answer that is not known may have been a yes: never asked again");
   for (const answer of [500, "lost"] as const) {
     await taken(answer);
-    is(`${answer}: nothing is left waiting, and its mark is kept`, [await waiting(), redis.run(["GET", `nl:confirm:${String(made[made.length - 1].id)}`])], [[], "sent"]);
+    is(`${answer}: nothing is left waiting, and its mark is kept`, [await waiting(), redis.run(["GET", `nl:confirm:${String(made[made.length - 1].id)}`])], [[], "unknown"]);
     mailAnswer = 200;
     await passing(3 * DAY, 30 * 60_000);
     is(`${answer}: asked once`, [asked.length, await waiting()], [1, []]);
@@ -239,6 +239,40 @@ async function main(): Promise<void> {
   await passing(7 * 60 * 60_000, 5 * 60_000);
   is("then sent", [asked.length, emails, await waiting()], [2, 1, []]);
 
+  part("The email's mark is left at \"sending\": asked again once that mark has ended, never let go on it");
+  const mark = () => `nl:confirm:${String(made[made.length - 1].id)}`;
+  /** Runs `work` with every write of the email's mark that `which` picks not answered: before it lands, or after. */
+  const losing = async (which: string, landed: boolean, times: number, work: () => Promise<unknown>) => {
+    const whole = redis.pipeline.bind(redis);
+    let lost = 0;
+    redis.pipeline = async (list: (string | number)[][]) => {
+      const hit = lost < times && list.length === 1 && list[0][0] === which && String(list[0][1]).startsWith("nl:confirm:pi_") && (which !== "SET" || list[0].includes(landed ? "NX" : "sent"));
+      if (!hit) return whole(list);
+      lost += 1;
+      if (landed) await whole(list);
+      throw new Error("the database did not answer (synthetic)");
+    };
+    await work();
+    redis.pipeline = whole;
+    return lost;
+  };
+  for (const [name, which, landed, times, answer, first] of [
+    ["refused, and the mark was not let go", "DEL", false, 2, 422, 1],
+    ["the mark was taken and its answer lost, nothing sent", "SET", true, 1, 200, 0],
+  ] as const) {
+    is(`${name}: (control)`, [await losing(which, landed, times, () => taken(answer)), asked.length, emails, redis.run(["GET", mark()])], [times, first, 0, "sending"]);
+    mailAnswer = 200;
+    await passing(12 * 60_000, 60_000);
+    is(`${name}: at its first look, still waiting`, [emails, (await waiting()).length], [0, 1]);
+    redis.advance(16 * 60_000);
+    await passing(3 * 60 * 60_000);
+    is(`${name}: then it goes, once`, [emails, await waiting()], [1, []]);
+  }
+  is("a mark let go at the second try", [await losing("DEL", false, 1, () => taken(422)), redis.run(["GET", mark()])], [1, null]);
+  is("taken, and its mark not written: (control)", [await losing("SET", false, 2, () => taken(200)), emails, redis.run(["GET", mark()])], [2, 1, "sending"]);
+  is("nothing is left waiting, so it cannot go twice", await waiting(), []);
+
+  part("The product is gone");
   await taken(422);
   mailAnswer = 200;
   await removeProduct(OWNER, upsell);

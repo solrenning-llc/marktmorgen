@@ -216,14 +216,15 @@ async function creditAgain(store: Store, session: string, slot: string): Promise
 }
 
 /**
- * A paid offer whose confirmation email was refused, nothing sent (confirmOffer, "failed"): kept in the job's list as
+ * A paid offer whose confirmation email was refused, nothing sent (confirmOffer, "failed"), or is held by an ask that
+ * may have stopped half way ("sending"): kept in the job's list as
  * `<member>|mail:<when the offer began>`, and asked for again as that offer's own looks would have been
  * (nextLookUnsettled), so an offer's looks, waiting and then for its email, stay inside OFFER_WATCH_LOOKS_MOST (#6030).
  */
 const MAIL_MARK = /^mail:(\d{13})$/;
 const mailMember = (handle: string, session: string, slot: string, at: number) => `${pendingMember(handle, session, slot)}|mail:${at}`;
 
-/** Sends a paid offer's confirmation, and answers whether it is to be asked for again: only when it is known not to have gone. */
+/** Sends a paid offer's confirmation, and answers whether it is to be asked for again: only when it is not known to have gone, nor that it may have. */
 async function mailOffer(store: Store, session: string, target: Listing, pi: Record<string, unknown>, email: string): Promise<boolean> {
   const reference = typeof pi.id === "string" ? pi.id : "";
   const { amountCents, currency } = chargedExactly(pi);
@@ -232,7 +233,8 @@ async function mailOffer(store: Store, session: string, target: Listing, pi: Rec
   const items = listed.length ? (await contentsOf(store, listed).catch(() => null))?.items : undefined;
   const metadata = (pi.metadata as Record<string, string> | null) ?? null;
   try {
-    return (await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata })) === "failed";
+    const outcome = await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata });
+    return outcome === "failed" || outcome === "sending";
   } catch (error) {
     // Its own mark, and the provider's key for it, keep a second ask from being a second email.
     console.error("sending an offer's confirmation failed", error);

@@ -287,7 +287,7 @@ const en = {
   reference: (id: string) => `Reference: ${id}`,
   openItAt: (url: string) => `Open it: ${url}`,
   offerThreeDays: (ordersUrl: string, email: string, store: string) =>
-    `That page has it, beside what you bought first, for the next 3 days. After that it is not lost: open ${ordersUrl}, type ${email}, and a link to everything you bought from ${store} is emailed to you, at any time.`,
+    `That page has it, beside what you bought first, for 3 days after your purchase. After that it is not lost: open ${ordersUrl}, type ${email}, and a link to everything you bought from ${store} is emailed to you, at any time.`,
   /** On top of a confirmation sent again at the store's request. */
   copyNote: (store: string) => `${store} asked us to send you this again. It is a copy of your confirmation.`,
 
@@ -543,7 +543,7 @@ const es: OrdersWords = {
   reference: (id) => `Referencia: ${id}`,
   openItAt: (url) => `Ábrelo: ${url}`,
   offerThreeDays: (ordersUrl, email, store) =>
-    `Esa página lo tiene, junto a lo que compraste primero, durante los próximos 3 días. Después no se pierde: abre ${ordersUrl}, escribe ${email} y te enviaremos por email un enlace a todo lo que le compraste a ${store}, en cualquier momento.`,
+    `Esa página lo tiene, junto a lo que compraste primero, durante los 3 días siguientes a tu compra. Después no se pierde: abre ${ordersUrl}, escribe ${email} y te enviaremos por email un enlace a todo lo que le compraste a ${store}, en cualquier momento.`,
   copyNote: (store) => `${store} nos pidió que te enviáramos esto de nuevo. Es una copia de tu confirmación.`,
 
   downloadProblems: {
@@ -792,7 +792,7 @@ const fr: OrdersWords = {
   reference: (id) => `Référence${S}: ${id}`,
   openItAt: (url) => `L'ouvrir${S}: ${url}`,
   offerThreeDays: (ordersUrl, email, store) =>
-    `Cette page le contient, à côté de votre premier achat, pendant les 3${S}prochains jours. Ensuite, rien n'est perdu${S}: ouvrez ${ordersUrl}, saisissez ${email}, et un lien vers tout ce que vous avez acheté chez ${store} vous est envoyé par e-mail, à tout moment.`,
+    `Cette page le contient, à côté de votre premier achat, pendant les 3${S}jours qui suivent votre paiement. Ensuite, rien n'est perdu${S}: ouvrez ${ordersUrl}, saisissez ${email}, et un lien vers tout ce que vous avez acheté chez ${store} vous est envoyé par e-mail, à tout moment.`,
   copyNote: (store) => `${store} nous a demandé de vous renvoyer ceci. C'est une copie de votre confirmation.`,
 
   downloadProblems: {
@@ -1042,7 +1042,7 @@ const de: OrdersWords = {
   reference: (id) => `Referenz: ${id}`,
   openItAt: (url) => `Öffnen: ${url}`,
   offerThreeDays: (ordersUrl, email, store) =>
-    `Auf dieser Seite finden Sie es neben Ihrem ersten Kauf für die nächsten 3 Tage. Danach ist nichts verloren: Öffnen Sie ${ordersUrl}, geben Sie ${email} ein, und ein Link zu allem, was Sie bei ${store} gekauft haben, wird Ihnen jederzeit per E-Mail geschickt.`,
+    `Auf dieser Seite finden Sie es neben Ihrem ersten Kauf, 3 Tage lang ab Ihrer Zahlung. Danach ist nichts verloren: Öffnen Sie ${ordersUrl}, geben Sie ${email} ein, und ein Link zu allem, was Sie bei ${store} gekauft haben, wird Ihnen jederzeit per E-Mail geschickt.`,
   copyNote: (store) => `${store} hat uns gebeten, Ihnen dies erneut zu senden. Es ist eine Kopie Ihrer Bestätigung.`,
 
   downloadProblems: {
@@ -1296,7 +1296,7 @@ const it: OrdersWords = {
   reference: (id) => `Riferimento: ${id}`,
   openItAt: (url) => `Aprilo: ${url}`,
   offerThreeDays: (ordersUrl, email, store) =>
-    `Quella pagina lo contiene, accanto a ciò che hai acquistato prima, per i prossimi 3 giorni. Dopo non va perso: apri ${ordersUrl}, inserisci ${email} e ti verrà inviato via email un link a tutto ciò che hai acquistato da ${store}, in qualsiasi momento.`,
+    `Quella pagina lo contiene, accanto a ciò che hai acquistato prima, per i 3 giorni successivi all'acquisto. Dopo non va perso: apri ${ordersUrl}, inserisci ${email} e ti verrà inviato via email un link a tutto ciò che hai acquistato da ${store}, in qualsiasi momento.`,
   copyNote: (store) => `${store} ci ha chiesto di inviarti di nuovo questa email. È una copia della tua conferma.`,
 
   downloadProblems: {
@@ -1545,7 +1545,7 @@ const nl: OrdersWords = {
   reference: (id) => `Referentie: ${id}`,
   openItAt: (url) => `Openen: ${url}`,
   offerThreeDays: (ordersUrl, email, store) =>
-    `Op die pagina staat het de komende 3 dagen, naast wat je eerst kocht. Daarna is het niet kwijt: open ${ordersUrl}, vul ${email} in en je krijgt op elk moment een link gemaild naar alles wat je bij ${store} hebt gekocht.`,
+    `Op die pagina staat het tot 3 dagen na je aankoop, naast wat je eerst kocht. Daarna is het niet kwijt: open ${ordersUrl}, vul ${email} in en je krijgt op elk moment een link gemaild naar alles wat je bij ${store} hebt gekocht.`,
   copyNote: (store) => `${store} heeft ons gevraagd je dit opnieuw te sturen. Het is een kopie van je bevestiging.`,
 
   downloadProblems: {
@@ -1795,7 +1795,7 @@ const pt: OrdersWords = {
   reference: (id) => `Referência: ${id}`,
   openItAt: (url) => `Abrir: ${url}`,
   offerThreeDays: (ordersUrl, email, store) =>
-    `Essa página tem-no, ao lado do que comprou primeiro, durante os próximos 3 dias. Depois disso não se perde: abra ${ordersUrl}, introduza ${email} e é-lhe enviada por email uma ligação para tudo o que comprou a ${store}, a qualquer momento.`,
+    `Essa página tem-no, ao lado do que comprou primeiro, durante os 3 dias seguintes à compra. Depois disso não se perde: abra ${ordersUrl}, introduza ${email} e é-lhe enviada por email uma ligação para tudo o que comprou a ${store}, a qualquer momento.`,
   copyNote: (store) => `${store} pediu-nos que lhe enviássemos isto novamente. É uma cópia da sua confirmação.`,
 
   downloadProblems: {

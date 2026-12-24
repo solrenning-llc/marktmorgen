@@ -884,6 +884,8 @@ export function offerConfirmationFor(store: Store, offer: TakenOffer, key: SaleK
     "",
     words.openItAt(`${base}/thanks?session_id=${offer.parent}`),
     "",
+    // The same words whenever it goes: asked again days later (lib/upsell.ts, mailAgain), it is still true, and still
+    // the email that its idempotency key names.
     words.offerThreeDays(`${base}/orders`, offer.email, name),
     // The fixed sentence (queue item 307 EC1), when what was added lasts.
     ...(deliversDigitally(offer.product) ? ["", closingAccessLine()] : []),
@@ -906,13 +908,15 @@ export function offerConfirmationFor(store: Store, offer: TakenOffer, key: SaleK
  * Its license key is given here if nothing gave it yet: the same key the
  * thanks page and the list of purchases show, because a sale only gets one.
  * "failed" is a known refusal, nothing taken: its mark is let go, and the job asks again (lib/upsell.ts, mailAgain).
- * "unknown" may have gone (a server error, or its answer lost): its mark stays, and it is never sent a second time.
+ * "unknown" may have gone (a server error, or its answer lost): it is never sent a second time, and its mark says so.
+ * That mark is not "sent", which is what a right of withdrawal ends on (lib/withdrawal.ts, withConfirmations).
+ * "sending": another ask has it now, or one stopped half way, whose mark ends by itself (SENDING_MARK_SECONDS).
  */
-export async function confirmOffer(store: Store, offer: TakenOffer): Promise<ConfirmOutcome | "unknown"> {
+export async function confirmOffer(store: Store, offer: TakenOffer): Promise<ConfirmOutcome | "unknown" | "sending"> {
   if (!canConfirm(store) || !INTENT_ID_PATTERN.test(offer.reference) || !offer.email) return "skip";
   const mark = confirmationKey(offer.reference);
   const [seen] = await redisPipeline([["GET", mark]]);
-  if (seen) return "already";
+  if (seen) return seen === "sending" ? "sending" : "already";
   let key: SaleKey | null = null;
   if (activeKeys(offer.product)) {
     try {
@@ -937,7 +941,7 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   const letter = offerConfirmationFor(store, offer, key, keys);
   if (!letter) return "skip";
   const [claimed] = await redisPipeline([["SET", mark, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
-  if (claimed === null) return "already";
+  if (claimed === null) return "sending";
   let outcome: SendOutcome = "refused";
   try {
     outcome = await sendEmailOutcome({ meter: { by: "order", store }, tags: stopTags(store),
@@ -949,7 +953,9 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
       idempotencyKey: `nimbus-confirm:${offer.reference}`,
     });
   } finally {
-    await redisPipeline(outcome === "refused" ? [["DEL", mark]] : [["SET", mark, "sent", "EX", SENT_MARK_SECONDS]]);
+    const settled = outcome === "refused" ? ["DEL", mark] : ["SET", mark, outcome === "sent" ? "sent" : "unknown", "EX", SENT_MARK_SECONDS];
+    // What became of the email is known: a mark that is not written, tried twice, does not have it asked for again.
+    await redisPipeline([settled]).catch(() => redisPipeline([settled])).catch((error) => console.error("marking an offer's email failed", error));
   }
   // Counted by the caller, which knows it was paid, whether or not this email went (lib/upsell.ts, afterPaid).
   return outcome === "refused" ? "failed" : outcome === "sent" ? "sent" : "unknown";

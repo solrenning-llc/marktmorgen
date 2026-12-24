@@ -28,7 +28,11 @@ let charges = new Map<string, Charge>();
 let made: Refund[] = [];
 let posts: [string, number][] = [];
 let chargeReads = 0;
-const refunded = (pi: string) => made.filter((r) => r.pi === pi && r.status !== "failed").reduce((sum, r) => sum + r.amount, 0);
+/** Whether the charge's own figure counts a refund still pending; a refund is read right either way. */
+let pendingCounted = true;
+/** One more row on every list of refunds. */
+let extraRow: Record<string, unknown> | null = null;
+const refunded = (pi: string) => made.filter((r) => r.pi === pi && r.status !== "failed" && (pendingCounted || r.status !== "pending")).reduce((sum, r) => sum + r.amount, 0);
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -62,7 +66,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (path === "/refunds") {
     const pi = url.searchParams.get("payment_intent");
-    const data = made.flatMap((r, i) => (r.pi === pi ? [{ id: `re_closeshare${i + 1}`, object: "refund", amount: r.amount, currency: "usd", payment_intent: r.pi, status: r.status, metadata: r.inv ? { closing_refund: r.inv } : {} }] : []));
+    const data = made.flatMap((r, i) => (r.pi === pi ? [{ id: `re_closeshare${i + 1}`, object: "refund", amount: r.amount, currency: "usd", payment_intent: r.pi, status: r.status, metadata: r.inv ? { closing_refund: r.inv } : {} }] : []) as Record<string, unknown>[]);
+    if (extraRow) data.push({ ...extraRow, payment_intent: pi });
     return Response.json({ object: "list", has_more: false, data });
   }
   return Response.json({ error: { message: "unexpected synthetic request" } }, { status: 404 });
@@ -149,6 +154,49 @@ async function main() {
   }
   run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 300, null)] });
   is("and on the closing day the member is told", [posts, run.saved.r, run.out.unmade.map((u) => u.amount)], [[], "over", [1000]]);
+
+  part("The other invoice's refund still pending is the other invoice's all the same");
+  for (const counted of [true, false]) {
+    pendingCounted = counted;
+    const how = counted ? "counted by the charge" : "not counted yet";
+    run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 1000, OTHER, "pending")] });
+    is(`${how}: the member has their $10 back`, [posts, run.saved.r, run.out.unmade.length], [[[A, 1000]], "done", 0]);
+    run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]], made: [refund(A, 3500, OTHER, "pending")] });
+    is(`${how}, an invoice paid in two payments: the $50 goes back`, [posts, run.saved.r], [[[A, 1000], [B, 4000]], "done"]);
+    run = await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 1000, OTHER, "pending"), refund(A, 300, null, "pending")] });
+    is(`${how}, beside one that names no invoice: not guessed`, [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
+    run = await closing({ charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]], made: [refund(A, 1000, OTHER, "pending"), refund(A, 300, null, "pending")] });
+    is(`${how}, the same in two payments`, [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
+  }
+  pendingCounted = true;
+
+  part("The other invoice was given more than its part: too little left for this one's");
+  for (const final of [false, true]) {
+    run = await closing({ tot: 2000, final, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 7500, OTHER)] });
+    is(final ? "on the closing day the member is told, and the closing can end" : "nothing Stripe would refuse is asked", [posts, run.saved.r ?? null, run.out.unmade.map((u) => u.amount), run.waiting], final ? [[], "over", [1000], 0] : [[], null, [], 1]);
+  }
+  run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]], made: [refund(A, 7500, OTHER)] });
+  is("in two payments, A gives what it has left and B the rest", [posts, run.saved.r], [[[A, 500], [B, 4500]], "done"]);
+  run = await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 7000, OTHER)] });
+  is("just enough left is enough", [posts, run.saved.r], [[[A, 1000]], "done"]);
+  pendingCounted = false;
+  run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 7500, OTHER, "pending")] });
+  is("the same while the charge does not count it yet", [posts, run.saved.r], [[], "over"]);
+  run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]], made: [refund(A, 7500, OTHER, "pending")] });
+  is("and in two payments", [posts, run.saved.r], [[[A, 500], [B, 4500]], "done"]);
+  pendingCounted = true;
+  run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]], made: [refund(A, 400, INVOICE), refund(A, 6800, null)] });
+  is("ours is counted as ours only: the member is told the $46 still owed", [posts, run.saved.r, run.saved.want], [[], "over", 4600]);
+
+  part("A refund on a shared payment that does not read");
+  extraRow = { id: "re_closeshareodd", object: "refund", amount: 300, currency: "usd", status: "brand_new_state", metadata: {} };
+  run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]] });
+  is("nothing is sent, and the member is tried again, on the closing day too", [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
+  run = await closing({ charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]] });
+  is("nor in two payments", [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
+  run = await closing({ tot: 2000, charges: [[A, { amount: 2000, share: 2000 }]] });
+  is("on a payment of this invoice alone the charge's own figure is enough, as before", [posts, run.saved.r], [[[A, 1000]], "done"]);
+  extraRow = null;
 
   part("Controls");
   run = await closing({ tot: 2000, charges: [[A, { amount: 2000, share: 2000 }]], made: [refund(A, 300, null)] });

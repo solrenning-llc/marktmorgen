@@ -2,6 +2,13 @@ import { type Store, storeForIdExact } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
 import type { MembersFence } from "@/lib/suppression";
 
+/** The store has no list of deleted people to ask today: nothing was written, and a route answers 503 (limitUnknownResponse). */
+export class NoDeletedList extends Error {
+  constructor() {
+    super("what somebody wrote has no list of deleted people to be written against");
+  }
+}
+
 /** Times a store whose list another request may be making is read again. */
 const LIST_LOOKS = 3;
 /** Between two looks, in milliseconds: a list is one locked write of the record. */
@@ -30,6 +37,6 @@ export async function membersFence(store: Store, emails: string[], startedAt: nu
     if (look) await new Promise((resolve) => setTimeout(resolve, LIST_LOOK_WAIT_MS));
     listId = (await storeForIdExact(store.sid))?.listId ?? null;
   }
-  if (!listId) throw new Error("what somebody wrote has no list of deleted people to be written against");
+  if (!listId) throw new NoDeletedList();
   return { listId, emails: named, ranSeconds: (Date.now() - startedAt) / 1000 };
 }

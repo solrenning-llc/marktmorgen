@@ -96,3 +96,6 @@ export const alertCreator = async () => false;
 export function reset(): void {
   db.clear(); commandsSeen.length = 0; sent.length = 0; readReply = null; reserved.length = 0; released.length = 0; tokenWriteFails = false; rsvpUnknown = false; seesSpace = () => true; postSpace = null;
 }
+/** What lib/auth.ts, reached through the store's courses, asks of lib/email.ts: no mail of its own goes in these tests. */
+export const NIMBUS_FROM = "Marktmorgen <hello@example.com>";
+export async function sendEmail() { throw new Error("no sign-in mail goes in this world"); }

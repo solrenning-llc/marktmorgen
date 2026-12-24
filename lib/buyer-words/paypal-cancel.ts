@@ -29,6 +29,11 @@ const en = {
   pageBody: (days: number) => `PayPal did not confirm the payment within ${days} days, so this order was canceled and nothing was handed over.`,
   pagePending: (store: string) =>
     `If PayPal shows the payment as completed later, the money went to the PayPal account of ${store}, not to Marktmorgen. Write to ${store} for a refund, or open a dispute in your PayPal account.`,
+  /** The payment confirmed after the store took the product down (lib/paypal-cancel.ts, tellProductGone). */
+  goneSubject: (store: string) => `Your PayPal payment to ${store}: the product is no longer available`,
+  goneHeading: "The product you paid for is no longer available",
+  gone: (store: string, money: string) => `PayPal confirmed your payment of ${money} to ${store} after ${store} had taken the product down, so you did not get it.`,
+  goneRefund: (store: string) => `Marktmorgen never holds your money: PayPal paid it straight into the PayPal account of ${store}. Write to ${store} for a refund, or open a dispute in your PayPal account.`,
 };
 
 export type PayPalCancelWords = typeof en;
@@ -47,6 +52,10 @@ const es: PayPalCancelWords = {
   pageBody: (days) => `PayPal no confirmó el pago en ${days} días, así que este pedido se ha cancelado y no se ha entregado nada.`,
   pagePending: (store) =>
     `Si PayPal muestra el pago como completado más adelante, el dinero fue a la cuenta de PayPal de ${store}, no a Marktmorgen. Escribe a ${store} para pedir un reembolso, o abre una disputa en tu cuenta de PayPal.`,
+  goneSubject: (store) => `Tu pago de PayPal a ${store}: el producto ya no está disponible`,
+  goneHeading: "El producto que pagaste ya no está disponible",
+  gone: (store, money) => `PayPal confirmó tu pago de ${money} a ${store} cuando ${store} ya había retirado el producto, así que no lo has recibido.`,
+  goneRefund: (store) => `Marktmorgen nunca guarda tu dinero: PayPal lo pagó directamente en la cuenta de PayPal de ${store}. Escribe a ${store} para pedir un reembolso, o abre una disputa en tu cuenta de PayPal.`,
 };
 
 const fr: PayPalCancelWords = {
@@ -63,6 +72,10 @@ const fr: PayPalCancelWords = {
   pageBody: (days) => `PayPal n'a pas confirmé le paiement dans un délai de ${days} jours, cette commande a donc été annulée et rien n'a été remis.`,
   pagePending: (store) =>
     `Si PayPal indique plus tard que le paiement est finalisé, l'argent est allé sur le compte PayPal de ${store}, pas à Marktmorgen. Écrivez à ${store} pour demander un remboursement, ou ouvrez un litige dans votre compte PayPal.`,
+  goneSubject: (store) => `Votre paiement PayPal à ${store}${S}: le produit n'est plus disponible`,
+  goneHeading: "Le produit que vous avez payé n'est plus disponible",
+  gone: (store, money) => `PayPal a confirmé votre paiement de ${money} à ${store} alors que ${store} avait déjà retiré le produit, vous ne l'avez donc pas reçu.`,
+  goneRefund: (store) => `Marktmorgen ne détient jamais votre argent${S}: PayPal l'a versé directement sur le compte PayPal de ${store}. Écrivez à ${store} pour demander un remboursement, ou ouvrez un litige dans votre compte PayPal.`,
 };
 
 const de: PayPalCancelWords = {
@@ -79,6 +92,10 @@ const de: PayPalCancelWords = {
   pageBody: (days) => `PayPal hat die Zahlung nicht innerhalb von ${days} Tagen bestätigt, daher wurde diese Bestellung storniert und nichts übergeben.`,
   pagePending: (store) =>
     `Wenn PayPal die Zahlung später als abgeschlossen anzeigt, ging das Geld auf das PayPal-Konto von ${store}, nicht an Marktmorgen. Schreiben Sie ${store} wegen einer Erstattung, oder eröffnen Sie einen Konflikt in Ihrem PayPal-Konto.`,
+  goneSubject: (store) => `Ihre PayPal-Zahlung an ${store}: Das Produkt ist nicht mehr verfügbar`,
+  goneHeading: "Das Produkt, das Sie bezahlt haben, ist nicht mehr verfügbar",
+  gone: (store, money) => `PayPal hat Ihre Zahlung von ${money} an ${store} erst bestätigt, als ${store} das Produkt schon entfernt hatte. Sie haben es daher nicht erhalten.`,
+  goneRefund: (store) => `Marktmorgen verwahrt nie Ihr Geld: PayPal hat es direkt auf das PayPal-Konto von ${store} gezahlt. Schreiben Sie ${store} wegen einer Erstattung, oder eröffnen Sie einen Konflikt in Ihrem PayPal-Konto.`,
 };
 
 const it: PayPalCancelWords = {
@@ -95,6 +112,10 @@ const it: PayPalCancelWords = {
   pageBody: (days) => `PayPal non ha confermato il pagamento entro ${days} giorni, quindi questo ordine è stato annullato e non è stato consegnato nulla.`,
   pagePending: (store) =>
     `Se PayPal mostra più avanti il pagamento come completato, il denaro è andato sul conto PayPal di ${store}, non a Marktmorgen. Scrivi a ${store} per un rimborso, oppure apri una contestazione nel tuo conto PayPal.`,
+  goneSubject: (store) => `Il tuo pagamento PayPal a ${store}: il prodotto non è più disponibile`,
+  goneHeading: "Il prodotto che hai pagato non è più disponibile",
+  gone: (store, money) => `PayPal ha confermato il tuo pagamento di ${money} a ${store} quando ${store} aveva già rimosso il prodotto, quindi non lo hai ricevuto.`,
+  goneRefund: (store) => `Marktmorgen non trattiene mai il tuo denaro: PayPal lo ha versato direttamente sul conto PayPal di ${store}. Scrivi a ${store} per un rimborso, oppure apri una contestazione nel tuo conto PayPal.`,
 };
 
 const nl: PayPalCancelWords = {
@@ -111,6 +132,10 @@ const nl: PayPalCancelWords = {
   pageBody: (days) => `PayPal heeft de betaling niet binnen ${days} dagen bevestigd, dus deze bestelling is geannuleerd en er is niets geleverd.`,
   pagePending: (store) =>
     `Als PayPal de betaling later als voltooid toont, is het geld naar de PayPal-rekening van ${store} gegaan, niet naar Marktmorgen. Schrijf ${store} voor een terugbetaling, of open een geschil in je PayPal-rekening.`,
+  goneSubject: (store) => `Je PayPal-betaling aan ${store}: het product is niet meer beschikbaar`,
+  goneHeading: "Het product dat je hebt betaald, is niet meer beschikbaar",
+  gone: (store, money) => `PayPal bevestigde je betaling van ${money} aan ${store} toen ${store} het product al had weggehaald. Je hebt het dus niet gekregen.`,
+  goneRefund: (store) => `Marktmorgen bewaart nooit je geld: PayPal heeft het rechtstreeks op de PayPal-rekening van ${store} gezet. Schrijf ${store} voor een terugbetaling, of open een geschil in je PayPal-rekening.`,
 };
 
 const pt: PayPalCancelWords = {
@@ -127,6 +152,10 @@ const pt: PayPalCancelWords = {
   pageBody: (days) => `O PayPal não confirmou o pagamento no prazo de ${days} dias, por isso esta encomenda foi cancelada e nada foi entregue.`,
   pagePending: (store) =>
     `Se o PayPal mostrar mais tarde o pagamento como concluído, o dinheiro foi para a conta PayPal de ${store}, não para a Marktmorgen. Escreva a ${store} para pedir um reembolso, ou abra um litígio na sua conta PayPal.`,
+  goneSubject: (store) => `O seu pagamento PayPal a ${store}: o produto já não está disponível`,
+  goneHeading: "O produto que pagou já não está disponível",
+  gone: (store, money) => `O PayPal confirmou o seu pagamento de ${money} a ${store} quando ${store} já tinha retirado o produto, por isso não o recebeu.`,
+  goneRefund: (store) => `A Marktmorgen nunca guarda o seu dinheiro: o PayPal pagou-o diretamente na conta PayPal de ${store}. Escreva a ${store} para pedir um reembolso, ou abra um litígio na sua conta PayPal.`,
 };
 
 export const PAYPAL_CANCEL_WORDS: Record<LanguageCode, PayPalCancelWords> = { en, es, fr, de, it, nl, pt };

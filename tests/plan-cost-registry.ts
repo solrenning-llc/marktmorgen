@@ -1752,7 +1752,9 @@ export const PAYPAL_LEDGER = request("heavy", 6, PAYPAL_LEDGER_BYTES);
  *   changed since its read takes nothing back and the order stays owed (part O).
  *   The kept receipt is at most RECEIPT_MAIL_BYTES (lib/paypal-delivery.ts), written once and read back by each try; its key is priced as the
  *   order's in tests/store-data-registry.ts (nl:ppsell:mail:). The guarded Resend ledger's own EVALs are lib/resend-fallback-budget's.
- *   PAYPAL_RECEIPT_RETRY_COMMANDS is their product: the most one order's receipt retries send.
+ *   PAYPAL_RECEIPT_RETRY_COMMANDS is their product: the most one order's receipt retries send. An order whose product the
+ *   store took down has no receipt: its two notices (toldGone) are tried in the same window with fewer commands a try
+ *   (tests/paypal-gone-told.test.ts), and are the order's emails as a canceled one's two are.
  * Why the retry is the five-minute job's, not a plan's: NOT_A_COST.HAND_OVER_BATCH.
  */
 export const PAYPAL_HAND_OVER_RETRY = { listCommandsPerSale: 2, listReadsPerStoreRun: 1, ordersPerStoreRun: 25, ownCommandsPerOrderTried: 4, receiptTriesPerOrder: 12, commandsPerReceiptTry: 76, takeBackCommands: 22 } as const;

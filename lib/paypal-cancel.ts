@@ -17,7 +17,7 @@
 import { readListing } from "@/lib/catalog";
 import { NIMBUS_FROM, sendEmailOutcome } from "@/lib/email";
 import { formatMoney } from "@/lib/money";
-import type { CanceledOrder, TellOutcomes, TellWho } from "@/lib/paypal-sales";
+import type { CanceledOrder, Paid, TellOutcomes, TellWho } from "@/lib/paypal-sales";
 import { PENDING_GIVE_UP_SECONDS } from "@/lib/paypal-sales";
 import { paypalCancelWords } from "@/lib/buyer-words/paypal-cancel";
 import { fromStore, storeBase } from "@/lib/purchase-email";
@@ -138,4 +138,54 @@ export async function tellCanceled(store: Store, canceled: CanceledOrder, who: T
     }).catch(() => "refused" as const);
   }
   return told;
+}
+
+/** What the buyer is told of a payment confirmed after the store took the product down, in the store's language. Pure. */
+export function goneBuyerNotice(input: { language: unknown; storeName: string; money: string; order: string }): Notice {
+  const { storeName, money, order } = input;
+  const w = paypalCancelWords(input.language);
+  return {
+    subject: w.goneSubject(storeName).slice(0, 200),
+    heading: w.goneHeading,
+    paragraphs: [w.gone(storeName, money), w.goneRefund(storeName), w.orderLine(order, money), w.questions(storeName)],
+  };
+}
+
+/** What the creator is told of it. Pure. */
+export function goneCreatorNotice(input: { money: string; order: string }): Notice {
+  const { money, order } = input;
+  return {
+    subject: "Please refund a PayPal payment: its product was removed",
+    heading: "Please refund a PayPal payment",
+    paragraphs: [
+      `PayPal confirmed a buyer's payment of ${money} to your PayPal account after you had removed the product from your store. The buyer did not get anything for it.`,
+      `Please refund it in PayPal. Look for this PayPal order: ${order}.`,
+      "We email the buyer to say so, and that they can write to you for a refund.",
+      "Questions? Reply to this email to reach Marktmorgen support.",
+    ],
+  };
+}
+
+/**
+ * Tells one side of a payment that completed when the store no longer had the product (lib/paypal-delivery.ts,
+ * handOver): the two emails of an order that gets no receipt, as a canceled one's are. False only when the sender
+ * certainly refused it, so it is tried again; each goes under its own idempotency key.
+ */
+export async function tellProductGone(store: Store, paid: Pick<Paid, "order" | "email" | "cents" | "currency">, who: "buyer" | "creator"): Promise<boolean> {
+  const locale = LANGUAGES[parseLanguage(store.language)].locale;
+  const buyer = who === "buyer";
+  const notice = buyer
+    ? goneBuyerNotice({ language: store.language, storeName: store.name, money: formatMoney(paid.cents, paid.currency, locale), order: paid.order })
+    : goneCreatorNotice({ money: formatMoney(paid.cents, paid.currency, "en-US"), order: paid.order });
+  const outcome = await sendEmailOutcome({
+    meter: { by: "order", store },
+    from: buyer ? fromStore(store) : NIMBUS_FROM,
+    to: buyer ? paid.email : store.email,
+    replyTo: buyer ? store.email : SUPPORT,
+    subject: notice.subject,
+    text: noticeText(notice),
+    html: buyer ? noticeHtml(notice, locale) : noticeHtml(notice),
+    idempotencyKey: `nimbus-paypal-gone${buyer ? "" : "-creator"}:${paid.order}`,
+  }).catch(() => "refused" as const);
+  return outcome !== "refused";
 }

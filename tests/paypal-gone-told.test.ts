@@ -1,0 +1,214 @@
+/**
+ * A payment PayPal confirms after the store took the product down (lib/paypal-delivery.ts, toldGone). Before, the order
+ * left the list with a line in the log: the buyer had paid, got nothing and was told by the page that it was "being
+ * handed over", and the creator was never asked to refund it. Real stores, sweep and page; PayPal and the sender are
+ * stand-ins in memory.
+ */
+import { renderToReadableStream } from "react-dom/server";
+import ThanksPage from "@/app/[handle]/thanks/page";
+import { TEST_CONSENT } from "./digital-consent-fixture";
+import { addProduct, claimHandle, ensureStatsId, removeProduct, setLanguage, setPayPalSeller, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
+import { readListing } from "@/lib/catalog";
+import { captureOrder, handOverKey, openOrder } from "@/lib/paypal-sales";
+import { deletionListId, sweepPayPal } from "@/lib/paypal-delivery";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { thanksWords } from "@/lib/buyer-words/thanks";
+import { PAYPAL_CANCEL_WORDS } from "@/lib/buyer-words/paypal-cancel";
+import { goneBuyerNotice } from "@/lib/paypal-cancel";
+import { answering } from "./security/next-headers";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+import { paidPeriod } from "./billing-period-fixture";
+import { PAYPAL_HAND_OVER_RETRY } from "./plan-cost-registry";
+
+const SELLER = "7KNGBPH2U58GQ";
+const orders = new Map<string, Record<string, unknown>>();
+const emails: { to: string[]; subject: string; text: string; html?: string }[] = [];
+let captureWith: (order: string) => Record<string, unknown> = () => ({});
+let made = 0;
+/** Every address the sender was asked for, and those it refuses now. */
+const asked: string[] = [];
+const refuses = new Set<string>();
+const keys: string[] = [];
+const orderId = (n: number) => `7E190127TN36471${String(n).padStart(2, "0")}`;
+
+function pending(order: string, email: string | null): Record<string, unknown> {
+  return {
+    id: order,
+    status: "COMPLETED",
+    ...(email ? { payer: { email_address: email } } : {}),
+    purchase_units: [{ payee: { merchant_id: SELLER }, payments: { captures: [{ id: `5C679366HH9087${order.slice(-2)}`, status: "PENDING", amount: { currency_code: "USD", value: "49.00" } }] } }],
+  };
+}
+
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(String(input));
+  const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
+  if (url.hostname === "api.resend.com") {
+    const mail = JSON.parse(String(init?.body)) as (typeof emails)[number];
+    asked.push(mail.to[0]);
+    keys.push(new Headers(init?.headers).get("idempotency-key") ?? "");
+    if (refuses.has(mail.to[0])) return json({ name: "validation_error" }, 422);
+    emails.push(mail);
+    return json({ id: `e${emails.length}` });
+  }
+  if (url.hostname !== "api-m.paypal.com") return json({ error: "unexpected" }, 404);
+  const method = init?.method ?? "GET";
+  if (url.pathname === "/v1/oauth2/token") return json({ access_token: "A21AApartner", token_type: "Bearer", expires_in: 32400 });
+  if (url.pathname === "/v2/checkout/orders" && method === "POST") {
+    made += 1;
+    const id = orderId(made);
+    orders.set(id, { id, status: "PAYER_ACTION_REQUIRED" });
+    return json({ id, status: "PAYER_ACTION_REQUIRED", links: [{ href: `https://www.paypal.com/checkoutnow?token=${id}`, rel: "payer-action" }] });
+  }
+  const capture = /^\/v2\/checkout\/orders\/([A-Z0-9]+)\/capture$/.exec(url.pathname)?.[1];
+  if (capture && method === "POST") {
+    const body = captureWith(capture);
+    orders.set(capture, body);
+    return json(body, 201);
+  }
+  const read = /^\/v2\/checkout\/orders\/([A-Z0-9]+)$/.exec(url.pathname)?.[1];
+  if (read && method === "GET") return orders.has(read) ? json(orders.get(read)) : json({ name: "RESOURCE_NOT_FOUND" }, 404);
+  return json({ name: "RESOURCE_NOT_FOUND" }, 404);
+}) as typeof fetch;
+
+async function page(order: string): Promise<string> {
+  answering(new Request(`https://marktmorgen.com/@harbor/thanks?paypal=${order}`, { headers: { "x-forwarded-for": "203.0.113.9" } }));
+  const outer = (await ThanksPage({ params: Promise.resolve({ handle: "@harbor" }), searchParams: Promise.resolve({ paypal: order }) })) as { type: (p: unknown) => Promise<unknown>; props: unknown };
+  const tree = await outer.type(outer.props);
+  const stream = await renderToReadableStream(tree as React.ReactElement, { onError: () => {} });
+  await stream.allReady;
+  return new Response(stream).text();
+}
+
+const to = (address: string) => emails.filter((e) => e.to.includes(address));
+const KEY = "re_test_paypal_sales";
+
+const realNow = Date.now.bind(Date);
+let ahead = 0;
+Date.now = () => realNow() + ahead;
+
+async function main(): Promise<void> {
+  redis.clear();
+  console.error = () => {};
+  delete process.env.PAYPAL_ENV;
+  process.env.RESEND_API_KEY = KEY;
+  process.env.STRIPE_SECRET_KEY = "sk_test_synthetic_only";
+  process.env.PAYPAL_PARTNER_CLIENT_ID = "AZpartnerClientId0123456789";
+  process.env.PAYPAL_PARTNER_SECRET = "EPpartnerSecret0123456789";
+  process.env.PAYPAL_PARTNER_MERCHANT_ID = "PARTNERMERCH01";
+  process.env.PAYPAL_BN_CODE = "NimbusLabs_SP";
+
+  part("Every language says everything English says");
+  for (const code of Object.keys(PAYPAL_CANCEL_WORDS)) {
+    const notice = goneBuyerNotice({ language: code, storeName: "Shop9", money: "Money9", order: "Order9" });
+    const text = [notice.subject, notice.heading, ...notice.paragraphs].join("\n");
+    is(`${code}: the store, the money and the order are placed`, [notice.paragraphs.length, ["Shop9", "Money9", "Order9", "Marktmorgen"].every((v) => text.includes(v)), code === "en" || notice.heading !== PAYPAL_CANCEL_WORDS.en.goneHeading], [4, true, true]);
+  }
+
+  const OWNER = "owner@example.com";
+  await claimHandle(OWNER, "harbor", "Harbor Kitchen", "");
+  await ensureStatsId(OWNER);
+  await setSubscription(OWNER, { customerId: "cus_Owner00001", subscriptionId: "sub_Owner00001", active: true, period: paidPeriod() });
+  await setPayPalSeller(OWNER, SELLER);
+  await setLanguage(OWNER, "de");
+  const fresh = async () => (await storeForEmail(OWNER))!;
+  const statsId = (await fresh()).statsId!;
+  captureWith = (order) => pending(order, `buyer${Number(order.slice(-2))}@example.com`);
+  /** An order PayPal holds, its product taken down, then confirmed by PayPal: owed its hand-over at the next sweep. */
+  const confirmed = async (options: { keeps?: boolean } = {}) => {
+    const added = await addProduct(OWNER, "Sourdough Guide", "", "49", null);
+    if (!added.ok) throw new Error("no product");
+    await setProductLink(OWNER, added.product.id, "https://example.com/guide");
+    const store = await fresh();
+    const opened = await openOrder(store, (await readListing(store, added.product.id))!, "https://marktmorgen.com", { digitalConsent: TEST_CONSENT });
+    if (!opened.ok) throw new Error(`no order: ${opened.reason}`);
+    const { order } = opened;
+    const held = await captureOrder(store, order);
+    if (held.ok || held.reason !== "pending") throw new Error("not held");
+    if (!options.keeps) await removeProduct(OWNER, added.product.id);
+    const body = orders.get(order) as { purchase_units: { payments: { captures: { status: string }[] } }[] };
+    body.purchase_units[0].payments.captures[0].status = "COMPLETED";
+    return { order, id: added.product.id, buyer: `buyer${Number(order.slice(-2))}@example.com` };
+  };
+  let most = 0;
+  const sweep = async (hours = 1) => {
+    ahead += hours * 3_600_000;
+    asked.length = 0;
+    // As the five-minute job does: a store whose sweep throws is swept again the next time (lib/checkout-sweep.ts).
+    const was = redis.pipeline;
+    let sent = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => ((sent += commands.length), was.call(redis, commands))) as typeof redis.pipeline;
+    await sweepPayPal(await fresh(), Date.now() + 10_000).catch(() => undefined);
+    redis.pipeline = was;
+    most = Math.max(most, sent);
+    return [...asked].sort();
+  };
+  const owed = async (order: string) => ((await redis.pipeline([["ZSCORE", handOverKey(statsId), order]]))[0] === null ? "" : "owed");
+
+  part("PayPal confirms the payment after the product was removed");
+  const one = await confirmed();
+  is("the buyer and the creator are each told once, and the order leaves the list", [await sweep(), await owed(one.order)], [[one.buyer, OWNER], ""]);
+  is("each under a key of its own, which names the order", [new Set(keys).size, keys.every((key) => key.includes(one.order))], [2, true]);
+  is("no sweep after it says it again", [await sweep(), await sweep(24)], [[], []]);
+  const [mine] = to(one.buyer);
+  const [theirs] = to(OWNER);
+  is("the buyer's is in the store's language: what happened, the money, the order, who to ask", [mine.subject, mine.text.includes("49"), mine.text.includes(one.order), mine.text.includes("Harbor Kitchen"), mine.html?.includes('<html lang="de')], [PAYPAL_CANCEL_WORDS.de.goneSubject("Harbor Kitchen"), true, true, true, true]);
+  is("the creator's asks for the refund and names the order", [theirs.subject, theirs.text.includes(one.order), theirs.text.includes("$49")], ["Please refund a PayPal payment: its product was removed", true, true]);
+  const html = await page(one.order);
+  is("the page says so in German, and never that it is being handed over", [html.includes(PAYPAL_CANCEL_WORDS.de.goneHeading), html.includes(thanksWords("de").ppHandingOver)], [true, false]);
+
+  is("the whole sweep sends fewer commands than one try of a receipt is priced at", most > 0 && most <= PAYPAL_HAND_OVER_RETRY.commandsPerReceiptTry, true);
+
+  part("(control) The product is there: handed over, nobody is told it is gone");
+  const kept = await confirmed({ keeps: true });
+  emails.length = 0;
+  await sweep();
+  is("a receipt and no refund notice", [to(kept.buyer).length, to(OWNER).filter((e) => e.subject.startsWith("Please refund")).length], [1, 0]);
+  is("the page shows the purchase", (await page(kept.order)).includes(PAYPAL_CANCEL_WORDS.de.goneHeading), false);
+
+  part("The sender refuses one of the two");
+  for (const side of ["buyer", "creator"] as const) {
+    const again = await confirmed();
+    emails.length = 0;
+    refuses.add(side === "buyer" ? again.buyer : OWNER);
+    await sweep();
+    is(`${side}: the other one is told, and the order stays`, [to(again.buyer).length, to(OWNER).length, await owed(again.order)], side === "buyer" ? [0, 1, "owed"] : [1, 0, "owed"]);
+    refuses.clear();
+    await sweep(5);
+    is(`${side}: told later, the other not twice, and the order leaves`, [to(again.buyer).length, to(OWNER).length, await owed(again.order)], [1, 1, ""]);
+  }
+  const never = await confirmed();
+  refuses.add(never.buyer);
+  await sweep();
+  for (let n = 0; n < 5; n += 1) await sweep(5);
+  is("refused for the whole window: no longer tried", [await owed(never.order), await sweep(5)], ["", []]);
+  refuses.clear();
+
+  part("Nobody is told what is not so");
+  const bought = await confirmed({ keeps: true });
+  refuses.add(bought.buyer);
+  await sweep();
+  is("(handed over, its receipt refused: still on the list)", await owed(bought.order), "owed");
+  await removeProduct(OWNER, bought.id);
+  refuses.clear();
+  is("the product removed after the hand-over: no notice, and the order leaves", [await sweep(5), await owed(bought.order)], [[], ""]);
+  is("and the page never says the buyer did not get it", (await page(bought.order)).includes(PAYPAL_CANCEL_WORDS.de.goneHeading), false);
+  const left = await confirmed();
+  const store = await fresh();
+  const listId = await deletionListId(store);
+  await redis.pipeline([["HSET", suppressedKey(listId), suppressionPrint(listId, left.buyer), String(Math.floor(Date.now() / 1000) + 7_200)]]);
+  is("a buyer deleted from the store is not written to; the creator still is", await sweep(), [OWNER]);
+  const real = redis.pipeline.bind(redis);
+  const unread = await confirmed();
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands.length === 1 && commands[0][0] === "HGET" && String(commands[0][1]).startsWith("nl:imp:buy:") ? [["odd"]] : real(commands))) as typeof redis.pipeline;
+  is("whether it was handed over is not known: nobody is told, and the order stays", [await sweep(), await owed(unread.order)], [[], "owed"]);
+  redis.pipeline = real;
+  is("known later: both are told", [await sweep(), await owed(unread.order)], [[unread.buyer, OWNER], ""]);
+  done();
+}
+
+void main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

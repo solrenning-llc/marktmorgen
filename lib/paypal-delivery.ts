@@ -14,7 +14,8 @@ import { importedKey } from "@/lib/imported-purchases";
 import { forgetBoughtCommands } from "@/lib/buyer-library";
 import { bondPlace, forgetBondCommand } from "@/lib/affiliate-bond";
 import { PAYPAL_OPEN_ORDER_SECONDS, type Paid, type PayPalReceipt, REFUND_TELL_TRIES_AT_MOST, deliverPayPal, handOverKey, paypalOrdersLeft, paypalPastWatched, readPaidExact, refundSeen, retryCancelNotices, watchPayPal } from "@/lib/paypal-sales";
-import { tellCanceled } from "@/lib/paypal-cancel";
+import { tellCanceled, tellProductGone } from "@/lib/paypal-cancel";
+import { paypalHandedOver } from "@/lib/paypal-handed";
 import { storeForHandleExactly } from "@/lib/store-exact";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
@@ -408,6 +409,35 @@ async function creditAgain(store: Store, order: string): Promise<boolean> {
 }
 
 /**
+ * A payment PayPal confirmed after the store took the product down (one it held for days, or one removed at the very
+ * moment it was paid): there is nothing to hand over, so the creator is asked to refund it and the buyer is told, once
+ * each (lib/paypal-cancel.ts). True when there is nothing left to tell. False when the sender refused one of them: the
+ * order stays on the list, due again as a refused receipt is and only inside its window (receiptMayGo), and the one
+ * already accepted is not sent twice under its key. Nobody is told of an order an earlier try handed over before the
+ * product went, nor of one PayPal took back; a buyer deleted from the store since paying is not written to. Throws while one
+ * of those reads is unknown, and the order stays on the list.
+ */
+async function toldGone(store: Store, paid: Paid): Promise<boolean> {
+  if (!isRedisConfigured()) return true;
+  const handed = await paypalHandedOver(paid);
+  if (handed === "unknown") throw new UnknownReplyError("whether a PayPal order was handed over before its product went");
+  if (handed !== false) return true;
+  const now = Math.floor(Date.now() / 1000);
+  const window = await receiptMayGo(paid, now);
+  if (!window.go) {
+    console.error("a PayPal payment for a removed product could not be told within its window; no longer tried", store.handle, paid.order);
+    return true;
+  }
+  const erased = await erasedSincePaid(await deletionListId(store), paid);
+  const creator = await tellProductGone(store, paid, "creator");
+  const buyer = erased || (await tellProductGone(store, paid, "buyer"));
+  if (creator && buyer) return true;
+  const due = receiptDue(window.firstAt, now) - HAND_OVER_GRACE_SECONDS;
+  await redisPipeline([["ZADD", handOverKey(store.statsId!), "XX", String(due), paid.order]]).catch(() => undefined);
+  return false;
+}
+
+/**
  * Gives the buyer what they paid for and emails the receipt. False when the product is gone (Redis answered that
  * its record is not there). Everything it hands over is read first, a bundle's products too; a read that is
  * unknown throws before anything is handed over, and the order is kept for the sweep to hand over, never taken
@@ -422,8 +452,8 @@ export async function handOverPayPal(store: Store, paid: Paid): Promise<boolean>
 }
 
 /**
- * handOverPayPal, saying whether the order left the list handed over, its product gone, or its receipt or its webhook
- * event still owed. A "sale.completed" emitEvent could not record (it throws so its caller tries again: its once-only
+ * handOverPayPal, saying whether the order left the list handed over, its product gone (toldGone), or its receipt, its
+ * webhook event or the notices of a product gone still owed. A "sale.completed" emitEvent could not record (it throws so its caller tries again: its once-only
  * mark unknown, or its deliveries not written) keeps the order on the list as a receipt not accepted does, due again at
  * receiptDue and only inside RECEIPT_RETRY_SECONDS after the receipt's first try (issue #3937). A receipt already
  * accepted is noted so (markReceiptSent) and not asked of the sender again; the event's id is made from the order, so
@@ -445,7 +475,9 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
   }
   if (!product) {
     console.error("a PayPal purchase named a product the store no longer has", store.handle, paid.order);
-    if (store.statsId) await handedOver(store.statsId, paid.order);
+    if (!store.statsId) return "gone";
+    if (!(await toldGone(store, paid))) return "owed";
+    await handedOver(store.statsId, paid.order);
     return "gone";
   }
   // The person deleted from the store at their own request at or after the payment (erasedSincePaid, own): nothing of

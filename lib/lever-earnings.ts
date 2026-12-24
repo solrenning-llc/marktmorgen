@@ -19,9 +19,10 @@ import { formatMoney } from "@/lib/money";
  *     its payment does not say it followed a "No", so it is counted here.
  *   - Bundle: a paid Checkout Session whose own product is a bundle
  *     (metadata `bundle`), at its whole amount_total (tax and any order bump on
- *     the same order included). A cart (metadata `cart` = "yes") of several products holding a
- *     bundle in any position is one order counted as "left": its total also pays
- *     for the cart's other products (#4737).
+ *     the same order included). In a cart (metadata `cart` = "yes") of several
+ *     products, whose total also pays for the others, a bundle in any position
+ *     is counted at its own price there, before tax, under the bumps' rule for
+ *     a discount (#4737, cartBundleCents).
  *   - A cart's products after its first are written under the bump keys, and are
  *     never an order bump (#4736).
  *   - Downsell, checkout recovery, next offer: not recognizable. The reminder
@@ -52,6 +53,35 @@ export const LEVER_CURRENCIES_MAX = 4;
 
 const CODE = /^[a-z]{3}$/;
 const exact = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** What a product under a bump key was charged (`<key>_cents`, whole cents), or null when it does not read. */
+function keptPrice(meta: Record<string, string>, key: string): number | null {
+  const text = meta[`${key}_cents`];
+  return typeof text === "string" && /^\d{1,12}$/.test(text) ? Number(text) : null;
+}
+
+/**
+ * What the bundles of a cart were charged, before tax: each later one at its kept price (the cart's own deal already in
+ * it), the first one at the rest of the subtotal (`amount_subtotal`: the products alone, before codes, shipping and
+ * tax), as lib/affiliates.ts orderLines splits the same order. Null with a discount, whose share of each product is not
+ * kept, and when any of it does not read or does not add up.
+ */
+function cartBundleCents(row: Record<string, unknown>, keys: readonly string[], first: boolean, later: readonly string[]): number | null {
+  const meta = row.metadata as Record<string, string>;
+  const discount = (row.total_details as { amount_discount?: unknown } | null | undefined)?.amount_discount;
+  const whole = first ? row.amount_subtotal : row.amount_total;
+  if (discount !== 0 || !exact(row.amount_total) || !exact(whole) || whole > row.amount_total) return null;
+  let others = 0;
+  let cents = 0;
+  for (const key of keys) {
+    const price = keptPrice(meta, key);
+    if (price === null) return null;
+    others += price;
+    if (later.includes(key)) cents += price;
+  }
+  if (others > whole) return null;
+  return first ? cents + whole - others : cents;
+}
 
 export function leverEarnings(sales: readonly PaidRecord[], currency: string, partial: boolean, now = Date.now()): LeverReading {
   const end = new Date(now);
@@ -99,13 +129,14 @@ export function leverEarnings(sales: readonly PaidRecord[], currency: string, pa
     }
     const total = exact(row.amount_total) ? row.amount_total : null;
     // A cart (lib/cart-checkout.ts) writes its products after the first under the same bump keys and a bundle's list
-    // under its position's key (bundle, bump_bundle, ...): its extra products are no order bump (#4736), and a bundle in
-    // it, in any position, makes it one Bundle order without an amount, since the total also pays for the other
-    // products and the record does not split it (#4737).
+    // under its position's key (bundle, bump_bundle, ...): its extra products are no order bump (#4736), and the bundles
+    // in it, in any position, make it one Bundle order at their own prices there (#4737).
     // A cart of one product has no such key, and is read as that product's own checkout.
     const bumps = bumpsFromMeta(meta);
     if (meta.cart === "yes" && bumps.length) {
-      if ((["bundle", ...BUMP_KEYS.map((key) => `${key}_bundle` as const)] as const).some((slot) => bundleFromMeta(meta, slot).length)) add("bundle", code, null);
+      const first = bundleFromMeta(meta, "bundle").length > 0;
+      const later = BUMP_KEYS.filter((key) => bundleFromMeta(meta, `${key}_bundle`).length > 0);
+      if (first || later.length) add("bundle", code, cartBundleCents(row, bumps.map((bump) => bump.key), first, later));
       continue;
     }
     if (bumps.length) {
@@ -113,8 +144,7 @@ export function leverEarnings(sales: readonly PaidRecord[], currency: string, pa
       let cents: number | null = discount === 0 && total !== null ? 0 : null;
       for (const bump of bumps) {
         if (cents === null) break;
-        const text = meta[`${bump.key}_cents`];
-        const price = typeof text === "string" && /^\d{1,12}$/.test(text) ? Number(text) : null;
+        const price = keptPrice(meta, bump.key);
         cents = price === null ? null : cents + price;
       }
       add("bump", code, cents !== null && total !== null && cents <= total ? cents : null);
@@ -142,7 +172,7 @@ const HOW: Record<LeverKey, string> = {
   bump: "Counted from each order bump's own price on paid checkouts, before tax. An order with a discount is not counted, because the bump's discounted share is not recorded. Products added to a cart are not order bumps.",
   upsell: "Counted from each one-click offer paid after checkout, as charged. Downsells are paid the same way and are included here.",
   downsell: "A downsell is paid like an upsell and its payment does not say it followed a No, so it is counted under Upsell.",
-  bundle: "Counted from each whole paid order for a bundle, as charged, including tax and any order bump on the same order. A cart with a bundle and other products is counted as an order without an amount, because its total also pays for those products.",
+  bundle: "Counted from each whole paid order for a bundle, as charged, including tax and any order bump on the same order. In a cart with other products, a bundle is counted at its own price, before tax. A cart like that with a discount is not counted, because the bundle's discounted share is not recorded.",
   recovery: "A reminder links to your product page, and the order placed from there is not tagged, so it cannot be told apart from other orders.",
   next: "The next offer links to your product page, and the order placed from there is not tagged, so it cannot be told apart from other orders.",
 };

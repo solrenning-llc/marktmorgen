@@ -471,12 +471,14 @@ export function emailsSizesWork(broadcasts: number, bytes: number): ReadWork {
 export const EMAILS_PROBE_WORK: ReadWork = { commands: 3, bytes: 0, sent: 0, stripePages: 0, roundTrips: 1 };
 /**
  * And when what they sold is not kept: every page of sales, the PayPal sales
- * counted first, kept again. The copy kept is known only once it is made, so
- * it is set aside at MAIL_REVENUE_BYTES and settled at its size (`keptBytes`).
+ * counted first, kept again by a script of four commands while the store is
+ * live (lib/live-fence.ts, STORE_KEEP_LIVE_COMMANDS). The copy kept is known
+ * only once it is made, so it is set aside at MAIL_REVENUE_BYTES and settled
+ * at its size (`keptBytes`).
  */
 export function mailRevenueColdWork(paypalSales: number, keptBytes = MAIL_REVENUE_BYTES): ReadWork {
   const paypal = Math.min(paypalSales, 10 * 100);
-  return { commands: 3, bytes: paypal * PAYPAL_PAID_BYTES + keptBytes, sent: 0, stripePages: MAIL_REVENUE_PAGES, roundTrips: 2 };
+  return { commands: 6, bytes: paypal * PAYPAL_PAID_BYTES + keptBytes, sent: 0, stripePages: MAIL_REVENUE_PAGES, roundTrips: 2 };
 }
 
 // ---------------------------------------------------------------- what buyers bought next

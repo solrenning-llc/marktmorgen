@@ -6,6 +6,8 @@
  * waits: nothing is written, and no figure is handed on. A live store keeps every copy, and a copy that could not be
  * kept loses nothing. Every service and identifier here is a local synthetic stand-in.
  */
+import { mailRevenueColdWork } from "@/lib/api-read-rules";
+import { STORE_KEEP_LIVE_COMMANDS } from "@/lib/live-fence";
 import { readMailRevenue, readMailVisits } from "@/lib/mail-revenue";
 import { chargeableCurrencies } from "@/lib/payment-methods";
 import { ERASING_KEY, claimHandle, ensureStatsId, erasingField, ownerKey, setStripeAccount, storeForEmail, storeIdCommand, storeRef, type Store } from "@/lib/store";
@@ -37,10 +39,13 @@ globalThis.fetch = (async (input: string | URL | Request) => {
 const real = redis.pipeline.bind(redis);
 /** The visits are read from the store's own daily counts: the erasure lands with them. */
 let onCounts = false;
-/** The fence answers neither yes nor no. */
-let unknownFence = false;
+/** The fence answers neither yes nor no, or its request is lost. */
+let unknownFence: "" | "no answer" | "lost" = "";
 redis.pipeline = (async (batch: (string | number)[][]) => {
-  if (unknownFence && String(batch[0]?.[1]).includes("marktmorgen:store-cache-live")) return [-1];
+  if (unknownFence && String(batch[0]?.[1]).includes("marktmorgen:store-cache-live")) {
+    if (unknownFence === "lost") throw new Error("Synthetic: Redis timed out");
+    return [-1];
+  }
   const replies = await real(batch);
   if (onCounts && !["GET", "EVAL"].includes(String(batch[0]?.[0]))) await meanwhile();
   return replies;
@@ -77,12 +82,16 @@ async function main(): Promise<void> {
       is(`the store's erasure ${when} meanwhile: nothing kept, no figure`, [during, kept(), got], [null, 0, null]);
     }
     const store = await shop();
-    unknownFence = true;
-    is("whether it is live is not known: nothing kept, the figure read is shown", [await read(store), kept()], [figure, 0]);
-    unknownFence = false;
+    for (const how of ["no answer", "lost"] as const) {
+      unknownFence = how;
+      is(`whether it is live is not known (${how}): nothing kept, the figure read is shown`, [await read(store), kept()], [figure, 0]);
+    }
+    unknownFence = "";
     is("a live store: read, and kept", [await read(store), kept()], [figure, 1]);
     onCounts = false;
   }
+  part("What a cold reading of the emails' sales counts for the API");
+  is("the two PayPal reads and the fenced write", mailRevenueColdWork(0).commands, 2 + STORE_KEEP_LIVE_COMMANDS);
   done();
 }
 

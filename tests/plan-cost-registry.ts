@@ -84,7 +84,7 @@ import { VISITS_INCLUDED } from "@/lib/traffic-rules";
 import { DELIVERY_WRITE_MAX_BYTES } from "@/lib/webhook-limits";
 import { ORDERS_INCLUDED } from "@/lib/order-rules";
 import { MAX_MAIL_PICTURE_BYTES } from "@/lib/mail-picture-rules";
-import { MAX_REVIEW_PHOTOS, MAX_REVIEW_PHOTO_BYTES } from "@/lib/review-summary";
+import { MAX_REVIEW_PHOTOS, MAX_REVIEW_PHOTO_BYTES, REVIEW_PHOTO_WINDOWS_A_YEAR } from "@/lib/review-summary";
 import { CONTACT_COMMANDS_MOST, CONTACT_READ_BYTES } from "@/lib/contacts";
 import { MAX_CART } from "@/lib/cart-rules";
 import { AUTOMATIC_AI_STORE_MICRO_USD } from "@/lib/ai-spend-policy";
@@ -3473,18 +3473,22 @@ export const COST_LINES: CostLine[] = [
   {
     id: "review-photos",
     feature: "Buyers' review photos, kept for as long as their review is (issue #4180)",
-    // A review comes with a paid order (app/api/store/review/route.ts reads its proof), and keeps at most
-    // MAX_REVIEW_PHOTOS, each at most MAX_REVIEW_PHOTO_BYTES; one replaced or taken off is deleted after the write. So at
-    // most every order of the window's photos, kept for the first year: twelve months of them in its dearest month. Not
-    // measured by the storage brake (images/<imageFolder>/, lib/storage-quota.ts).
-    monthlyUsd: (tier) => ((ORDERS_INCLUDED[tier] * 12 * MAX_REVIEW_PHOTOS * MAX_REVIEW_PHOTO_BYTES) / GB) * STORAGE_PER_GB,
+    // An order may hold many products, each with a review of its own, so the photos are bounded by a count of their own:
+    // takeReviewPhoto lets a store put ORDERS_INCLUDED x MAX_REVIEW_PHOTOS in a window of 30 days, each at most
+    // MAX_REVIEW_PHOTO_BYTES; one replaced or taken off is deleted after the write, and still counts. All of the first
+    // year's windows kept, in its dearest month, with one window's puts at the SDK's most tries. Not measured by the
+    // storage brake (images/<imageFolder>/, lib/storage-quota.ts).
+    monthlyUsd: (tier) => {
+      const photos = ORDERS_INCLUDED[tier] * MAX_REVIEW_PHOTOS;
+      return ((photos * REVIEW_PHOTO_WINDOWS_A_YEAR * MAX_REVIEW_PHOTO_BYTES) / GB) * STORAGE_PER_GB + photos * BLOB_PUT_TRIES * BLOB_ADVANCED_OP;
+    },
     sources: [
-      { file: "lib/review-summary.ts", names: ["MAX_REVIEW_PHOTOS", "MAX_REVIEW_PHOTO_BYTES"] },
-      { file: "lib/review-photo.ts", names: ["putReviewPhoto", "dropReviewPhoto"] },
-      { file: "app/api/store/review/route.ts", names: ["putReviewPhoto(storeRef(store), checked)"] },
+      { file: "lib/review-summary.ts", names: ["MAX_REVIEW_PHOTOS", "MAX_REVIEW_PHOTO_BYTES", "REVIEW_PHOTO_WINDOWS_A_YEAR"] },
+      { file: "lib/review-photo.ts", names: ["takeReviewPhoto", "withinEssentialLimit(\"review-photos\"", "putReviewPhoto", "dropReviewPhoto"] },
+      { file: "app/api/store/review/route.ts", names: ["takeReviewPhoto(statsId, store.tier)", "putReviewPhoto(storeRef(store), checked)"] },
       { file: "lib/order-rules.ts", names: ["ORDERS_INCLUDED"] },
     ],
-    basis: "Every order of every month with its review's photos at their largest, all kept the first year, at the dearest store a file may be in.",
+    basis: "Every photo a store may put in every window of its first year, at its largest and all kept, at the dearest store a file may be in, and one window's puts, each at the most tries the file store's SDK makes.",
   },
   {
     id: "community-pictures",
@@ -4436,7 +4440,7 @@ export const SCOPES: Record<string, ScopeClass> = {
   "discord-join": PUBLIC, download: PUBLIC, "orders-bundle": PUBLIC, "orders-older": PUBLIC, "form-ip": PUBLIC, heard: PUBLIC, "join-ip": PUBLIC, "manage-card": PUBLIC, "manage-card-back": PUBLIC,
   "manage-leave": PUBLIC, "manage-open": PUBLIC, "move-open": PUBLIC, "podcast-link-ip": PUBLIC, review: PUBLIC, "review-view": PUBLIC,
   "store-search": PUBLIC, "thanks-view": PUBLIC, "tier-switch": PUBLIC, tip: PUBLIC, "pay-request": PUBLIC, "pay-request-view": PUBLIC, "agreement-sign": PUBLIC, "agreement-view": PUBLIC, "waitlist-ip": PUBLIC, "welcome-open": PUBLIC,
-  "course-start-order": BURST("public-requests"), "review-order": BURST("public-requests"), "join-address": BURST("public-requests"),
+  "course-start-order": BURST("public-requests"), "review-order": BURST("public-requests"), "review-photos": line("review-photos"), "join-address": BURST("public-requests"),
   "waitlist-address": BURST("public-requests"), "numbers-link": BURST("public-requests"), preview: BURST("public-requests"),
   // "Email me when it's back" (623 [SZ7]): asking and confirming are public requests; its confirmation and restock emails are the store's own, taken before they go.
   "stock-alert-ip": PUBLIC, "stock-alert-link": PUBLIC, "stock-alert-address": BURST("public-requests"),

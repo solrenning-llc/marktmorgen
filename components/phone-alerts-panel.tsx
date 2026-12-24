@@ -28,6 +28,7 @@ const MESSAGES: Record<string, string> = {
   none: "This account has no store yet.",
   signed_out: "Your session ended. Log in again.",
   unavailable: "Notifications are not set up on this deployment, so nothing was saved.",
+  gone: "Your store changed or was closed while we were saving, so nothing was saved. Reload the page.",
   invalid: "This browser gave a subscription we cannot send to. Try again, or use another browser.",
   full: `That is ${MAX_DEVICES} devices, as many as one person can have on a store. Remove one below first.`,
   missing: "That device is no longer there. Reload the page.",

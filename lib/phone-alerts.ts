@@ -284,7 +284,8 @@ export const PHONE_ADD_TRY_COMMANDS = 5;
 /**
  * A registration's tries (the other changes of the list keep four): two keep the studio's whole request that adds a
  * device inside one studio unit's commands with the fence's two more a try (tests/phone-registration-store-erasure.test.ts
- * measures it). A registration that loses to two other changes of the same list in a row throws, as one that lost four
+ * measures it for a device that hears no sales; the first that does, or the last that did, also changes the store's
+ * record, setPhoneSales, which is not in that measure: #6029). A registration that loses to two other changes of the same list in a row throws, as one that lost four
  * did before: nothing of it is written, and the studio says it did not work.
  */
 export const PHONE_ADD_TRIES = 2;
@@ -668,7 +669,7 @@ export async function phoneView(store: Store, who: string, role: Role): Promise<
   };
 }
 
-export type AddResult = { ok: true; id: string; created: boolean; label: string; view: PhoneView | null } | { ok: false; reason: "invalid" | "full" | "unavailable" };
+export type AddResult = { ok: true; id: string; created: boolean; label: string; view: PhoneView | null } | { ok: false; reason: "invalid" | "full" | "unavailable" | "gone" };
 
 /**
  * Keeps a device's subscription, as one of this person's devices. The same
@@ -734,7 +735,7 @@ export async function addDevice(
     return { ...config, devices: [...config.devices, fresh] };
   }, fence);
   // The store is gone or being erased: nothing was written, whatever the last try decided.
-  if (changed === STORE_GONE) return { ok: false, reason: "unavailable" };
+  if (changed === STORE_GONE) return { ok: false, reason: "gone" };
   const done = outcome as { id: string; created: boolean; label: string } | "full";
   if (done === "full") return { ok: false, reason: "full" };
   // Written down: it is added, and the owner is told of it (the route), even when the view cannot be read just now

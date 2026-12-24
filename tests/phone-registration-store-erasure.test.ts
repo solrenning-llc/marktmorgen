@@ -10,7 +10,7 @@
  * The registration now writes through ADD_DEVICE_IF_LIVE (lib/phone-alerts.ts): the store's fence (the identity rule
  * of lib/live-fence.ts store-keep-live:v1, built by lib/store-live-cache.ts storeLiveFence) read in the same step as
  * the compare-and-set. A store being erased, erased, whose id key now names another ref, or (from before ids) whose
- * record now carries another statsId gets nothing written, and the registration answers "unavailable" (the route's
+ * record now carries another statsId gets nothing written, and the registration answers "gone" (the route's
  * 503). A live store registers as before, kept with no expiry as before.
  *
  * The studio's whole request that adds a device (POST /api/store/phone, action add) is measured against the studio
@@ -108,7 +108,7 @@ async function main(): Promise<void> {
         }
         is("the race was reached", erased, true);
         is("no endpoint, keys or teammate address is written after the erasure", redis.run(["GET", cfg]), null);
-        is("the registration answers unavailable", result, { ok: false, reason: "unavailable" });
+        is("the registration answers that the store is gone", result, { ok: false, reason: "gone" });
       }
     }
 
@@ -145,7 +145,7 @@ async function main(): Promise<void> {
     }
     is("the race was reached", replaced, true);
     is("nothing is written under the old store's list", redis.run(["GET", cfg]), null);
-    is("the registration answers unavailable", result, { ok: false, reason: "unavailable" });
+    is("the registration answers that the store is gone", result, { ok: false, reason: "gone" });
   }
 
   part("Two devices added at once on a live store: both are kept (the fenced write still compares the list)");

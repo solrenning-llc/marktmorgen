@@ -10,7 +10,7 @@ import { GET, POST } from "@/app/api/store/weekly/route";
 import { eraseClosed, queueDeleted } from "@/lib/closed-store-data";
 import { finishClosed } from "@/lib/plan-closing";
 import { setWeeklyOff, setWeeklyTeam, weeklyMemberStopUrl, weeklyMemberToken, weeklyOff, weeklyOffState, weeklyStopUrl, weeklyTeam, weeklyToken } from "@/lib/stats-report";
-import { type Store, claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, renameHandle, storeForEmail, storeForHandle, storeRef } from "@/lib/store";
+import { type Store, claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, releaseHandle, renameHandle, storeForEmail, storeForHandle, storeRef } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -81,8 +81,12 @@ async function main(): Promise<void> {
   is("started and stopped again from the old link", [(await press(before, "on")).status, await weeklyOff(first), (await press(before)).status, await weeklyOff(first)], [200, false, 200, true]);
   await setWeeklyTeam(first.handle, [MEMBER]);
   is("a team member's old link stops the copy they get now", [title((await press(memberBefore)).page), await weeklyTeam(first.handle)], ["Stopped", []]);
+  await setWeeklyTeam("harbor", [MEMBER]);
+  await press(memberBefore);
+  is("and the copy the old address would send if the store went back to it", await weeklyTeam("harbor"), []);
 
   part("Another store takes the old address: the old links are not its own");
+  is("(control) the first store lets it go", (await releaseHandle(FIRST, "harbor")).ok, true);
   await release("harbor");
   const second = await storeAt(SECOND, "harbor");
   await setWeeklyTeam("harbor", [MEMBER]);
@@ -107,6 +111,21 @@ async function main(): Promise<void> {
   is("the walk takes its stop out, and only its own", await redis.pipeline([["SMEMBERS", OFF]]), [[second.sid]]);
   is("its links say there is nothing to stop", [title((await press(link)).page), title((await press(link, "on")).page), title((await press(memberLink)).page)], ["Nothing to stop", "Nothing to stop", "Nothing to stop"]);
   is("and nothing is written", await redis.pipeline([["SMEMBERS", OFF]]), [[second.sid]]);
+
+  part("A store deleted while its link's button is being answered");
+  await createStore(FIRST, "harbor-three", "Harbor Three", "");
+  const three = (await storeForHandle("harbor-three"))!;
+  const lastLink = weeklyStopUrl(three);
+  const whole = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0]?.[0] === "SADD" && commands[0]?.[1] === OFF) {
+      redis.pipeline = whole;
+      is("(control) deleted before the stop is written", (await deleteStore(storeRef(three), queueDeleted)).ok, true);
+    }
+    return whole(commands);
+  }) as typeof redis.pipeline;
+  is("there is nothing to stop", title((await press(lastLink)).page), "Nothing to stop");
+  is("and nothing of it stays", await redis.pipeline([["SISMEMBER", OFF, three.sid]]), [0]);
 
   part("A store that cannot be read is not a store that is gone; one with no id of its own is not written to");
   const real = redis.pipeline.bind(redis);

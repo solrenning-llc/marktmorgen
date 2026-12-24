@@ -70,10 +70,10 @@ export async function POST(request: NextRequest) {
   const member = readMember(request);
   if (member) {
     try {
-      // Who gets the copies is kept by the store's address: the one it has now, whatever it was when the email went.
+      // Who gets the copies is kept by the store's address: they come off the list of every address it has or had.
       const store = await storeForIdExact(member.sid);
       if (!store) return storeGone();
-      await leaveWeeklyTeam(store.handle, member.email);
+      await leaveWeeklyTeam(store, member.email);
     } catch (error) {
       console.error("stopping a team member's weekly email could not be confirmed", error);
       return notConfirmed("your copy of the weekly email stopped");
@@ -87,6 +87,11 @@ export async function POST(request: NextRequest) {
   try {
     if (!(await storeForIdExact(asked.sid))) return storeGone();
     await setWeeklyOff(asked, off);
+    // Deleted between the two: what stopping wrote would stay with nothing left to delete it.
+    if (off && !(await storeForIdExact(asked.sid))) {
+      await setWeeklyOff(asked, false);
+      return storeGone();
+    }
   } catch (error) {
     console.error("stopping or starting the weekly email could not be confirmed", error);
     return notConfirmed(off ? "these emails stopped" : "these emails started again");

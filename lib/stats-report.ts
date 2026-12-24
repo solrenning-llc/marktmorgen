@@ -379,9 +379,14 @@ export async function setWeeklyTeam(handle: string, emails: string[]): Promise<v
   confirmedWrite(replies, clean.length ? [1, clean.length] : [1], "who gets the weekly email");
 }
 
-export async function leaveWeeklyTeam(handle: string, email: string): Promise<void> {
+/**
+ * Takes a team member off the copies at every address the store has or had: the list is kept by address and stays
+ * where it was when the store changes address, so one left behind would send again if the store went back to it.
+ */
+export async function leaveWeeklyTeam(store: Pick<Store, "handle" | "previousHandles">, email: string): Promise<void> {
   if (!isRedisConfigured()) return;
-  confirmedWrite(await redisPipeline([["SREM", teamKey(handle), email.trim().toLowerCase()]]), [1], "a team member's weekly email stop");
+  const handles = [...new Set([store.handle, ...store.previousHandles])];
+  confirmedWrite(await redisPipeline(handles.map((handle) => ["SREM", teamKey(handle), email.trim().toLowerCase()])), handles.map(() => 1), "a team member's weekly email stop");
 }
 
 /** A team member's own stop link token: the store, by its own id as in weeklyToken, and their address, signed. */

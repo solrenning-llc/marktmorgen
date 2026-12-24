@@ -224,7 +224,7 @@ async function main(): Promise<void> {
     weeklyMemberTokenOk(harbor, "ben@example.com", anaToken),
     weeklyMemberTokenOk(harbor, "ana@example.com", weeklyToken(harbor)),
   ], [true, false, false]);
-  await leaveWeeklyTeam("harbor", "ana@example.com");
+  await leaveWeeklyTeam({ handle: "harbor", previousHandles: [] }, "ana@example.com");
   is("and stops only their copy", await weeklyTeam("harbor"), ["ben@example.com"]);
 
   done();

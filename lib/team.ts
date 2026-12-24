@@ -897,6 +897,15 @@ export async function peekInvite(token: string): Promise<{ store: Store; email: 
 
 const isOn = (team: Pick<Team, "members">, email: string) => team.members.some((m) => m.email === email);
 
+/** Whether a move whose save was not answered is known to have been made: the record, read again under the team's lock, and the new address's index. */
+async function landedAt(sid: string, before: string, after: string): Promise<boolean> {
+  const kept = await readTeam(sid).catch(() => null);
+  if (!kept || isOn(kept, before) || !isOn(kept, after)) return false;
+  const entry = ["SADD", indexKey(after), sid];
+  const replies = repliesFor(await redisPipeline([entry]).catch(() => null), 1);
+  return replies !== null && countWithin(replies[0], entry) !== null;
+}
+
 export type JoinResult =
   | { ok: true; store: Store; member: Member }
   | { ok: false; reason: "expired" | "joined" | "gone" | "full" | "owner" };
@@ -997,7 +1006,7 @@ export async function dropTeam(store: Store, apply: (commands: (string | number)
  *
  *   - a list of stores or a store read in an unknown shape (rule 24) is never read as "nothing there": the first
  *     throws UnknownReplyError, so nothing is said as carried and the move's clean-up runs; the second keeps that
- *     store as stayed;
+ *     store as stayed, as does a team that is busy, unread or not saved. Only that store stays: the others are carried;
  *   - when the new address already has the store (it is on the team, or owns it), the old address's place is not
  *     carried but taken off, through removeMember as any teammate taken off is. The new address keeps the role the
  *     store's owner gave it, not the higher of the two: that is the owner's own choice for the address now on the
@@ -1033,7 +1042,7 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
     }
     const store = found;
     const owns = normaliseEmail(store.email) === after;
-    const outcome = await withTeam(sid, async (): Promise<{ moved: Role } | { taken: Role; kept: Role } | null> => {
+    const carry = async (): Promise<{ moved: Role } | { taken: Role; kept: Role } | null> => {
       const team = await readTeam(sid);
       const mine = team.members.find((m) => m.email === before);
       if (!mine) return null;
@@ -1067,6 +1076,12 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
       try {
         await saveTeam(sid, { members: team.members.map((m) => (m.email === before ? { ...m, email: after } : m)), invites: team.invites }, after);
       } catch (error) {
+        // The write may have landed with its answer lost: a record that names the new address and not the old one, with
+        // the new address's index known to have the store, is the move made. Anything else, unknown too, is not saved.
+        if (await landedAt(sid, before, after)) {
+          await forgetPipelineAccess(store, before).catch((late) => console.error("forgetting the old address's pipeline access failed", late));
+          return { moved: mine.role };
+        }
         // Not saved: the keys go back to the old address with the membership.
         const { movedMaker } = await import("@/lib/api-key-pause");
         await movedMaker(sid, after, before).catch((back: unknown) => console.error("moving a teammate's API keys back to their old address failed", back));
@@ -1076,7 +1091,17 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
       // someone who joins on the old address at once and is restricted never has that restriction deleted.
       await forgetPipelineAccess(store, before).catch((error) => console.error("forgetting the old address's pipeline access failed", error));
       return { moved: mine.role };
-    });
+    };
+    let outcome: Awaited<ReturnType<typeof carry>>;
+    try {
+      outcome = await withTeam(sid, carry);
+    } catch (error) {
+      // Trouble with one team (busy, unread, not saved) is that team's: its place stays, and the next ones are carried.
+      // Thrown, it stopped them all, and the move's clean-up (dropMemberships) took the address off every one of them.
+      console.error("carrying a place on a team failed; it stays on the old address", error);
+      stayed.push(sid);
+      continue;
+    }
     if (!outcome) continue;
     if ("taken" in outcome) {
       try {

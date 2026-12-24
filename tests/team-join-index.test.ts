@@ -207,7 +207,7 @@ async function main(): Promise<void> {
   is("asked again: on it, and found", [await putMember(store, HELPER, "editor"), await standing(store)], [true, ON]);
   const NEW = "newaddress@joinindex.example";
   once((c) => isIndex(c), async () => { throw new Error("down"); });
-  is("moving to a new address, the index failing: the place stays whole on the old one", [await moveMemberships(HELPER, NEW).then(() => "moved", () => "failed"), await standing(store), (await memberStores(NEW)).length], ["failed", ON, 0]);
+  is("moving to a new address, the index failing: the place stays whole on the old one", [await moveMemberships(HELPER, NEW).then(() => "moved", () => "failed"), await standing(store), (await memberStores(NEW)).length], ["moved", ON, 0]);
   calm();
   is("moved again: the new address has the place and finds it", [await moveMemberships(HELPER, NEW), (await readTeam(store.sid)).members.map((m) => m.email), (await memberStores(NEW)).length, (await memberStores(HELPER)).length], [[], [NEW], 1, 0]);
   done();

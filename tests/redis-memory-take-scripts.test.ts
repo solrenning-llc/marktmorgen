@@ -23,6 +23,12 @@ const CASES: Record<string, Case[]> = {
     { what: "an id key holding another ref", setup: [["SET", "k:id", "ref2"], ["SET", "k:about", "old"]], keys: ["k:id", "k:erasing", "k:about"], argv: ["f1", "0", "", "new", "ref1"] },
     { what: "an erasing store", setup: [["SET", "k:id", "ref1"], ["HSET", "k:erasing", "f1", "1"]], keys: ["k:id", "k:erasing", "k:about"], argv: ["f1", "0", "", "new", "ref1"] },
   ],
+  "announcement-hold:v1": [
+    { what: "the first place", setup: [], keys: ["k:held"], argv: ["a", 2, 600] },
+    { what: "the last place", setup: [["SADD", "k:held", "b"]], keys: ["k:held"], argv: ["a", 2, 600] },
+    { what: "a place already held, with the others full", setup: [["SADD", "k:held", "a", "b"]], keys: ["k:held"], argv: ["a", 2, 600] },
+    { what: "no place left", setup: [["SADD", "k:held", "b", "c"]], keys: ["k:held"], argv: ["a", 2, 600] },
+  ],
   "card-open-live:v1": [
     { what: "a live store", setup: [["SET", "k:id", "s1"]], keys: ["k:id", "k:erasing", "k:open"], argv: ["f1", "sess", 600] },
     { what: "no store", setup: [], keys: ["k:id", "k:erasing", "k:open"], argv: ["f1", "sess", 600] },

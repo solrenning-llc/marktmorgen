@@ -236,3 +236,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # A held community announcement's place (lib/community-mail.ts), run by CI from here.
+    from test_announcement_hold_redis import main as announcement_hold
+    announcement_hold()

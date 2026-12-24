@@ -312,8 +312,8 @@ async function locked<T>(statsId: string, productId: string, work: () => Promise
   }
 }
 
-/** Counts a product's numbers again from its reviews, and keeps them. */
-async function recount(statsId: string, productId: string): Promise<Summary> {
+/** A product's numbers counted from its reviews, and the command that keeps them; `without` leaves one review out. */
+async function counting(statsId: string, productId: string, without = ""): Promise<{ summary: Summary; keep: (string | number)[] }> {
   // Read exactly (rule 24): a reply cut short or of another shape throws before the summary is written, never an
   // empty-looking list that deleted the product's stars and count.
   const flat = stringList(repliesFor(await redisPipeline([["HGETALL", productKey(statsId, productId)]]), 1)?.[0]);
@@ -321,12 +321,16 @@ async function recount(statsId: string, productId: string): Promise<Summary> {
   const reviews: Review[] = [];
   for (let i = 1; i < flat.length; i += 2) {
     const review = parseReview(flat[i]);
-    if (review) reviews.push(review);
+    if (review && review.id !== without) reviews.push(review);
   }
   const summary = summarise(reviews);
-  await redisPipeline([
-    reviews.length ? ["HSET", summaryKey(statsId), productId, JSON.stringify(summary)] : ["HDEL", summaryKey(statsId), productId],
-  ]);
+  return { summary, keep: reviews.length ? ["HSET", summaryKey(statsId), productId, JSON.stringify(summary)] : ["HDEL", summaryKey(statsId), productId] };
+}
+
+/** Counts a product's numbers again from its reviews, and keeps them. */
+async function recount(statsId: string, productId: string): Promise<Summary> {
+  const { summary, keep } = await counting(statsId, productId);
+  await redisPipeline([keep]);
   return summary;
 }
 
@@ -580,8 +584,12 @@ export async function deleteReview(statsId: string, productId: string, id: strin
     const keepHide = gone.hidden && !forget;
     // Counted before it is written, never refused (a deletion always goes): more room counted than used, never less.
     if (keepHide) await noteData(room, [{ slot: REVIEWS_SLOT(productId), bytes: hideMarkBytes(id) }]);
+    // Its stars leave the average in the same request. Counted after it, a count that failed left them on the product's
+    // page until another review changed: pressed again, the deletion finds no review and counts nothing.
+    const { keep } = await counting(statsId, productId, id);
     const deletion: (string | number)[][] = [
       ["HDEL", productKey(statsId, productId), id],
+      keep,
       ["ZREM", visibleKey(statsId, productId), id],
       ["ZREM", allKey(statsId), `${productId}|${id}`],
       ["ZREM", newKey(statsId), `${productId}|${id}`],
@@ -606,7 +614,7 @@ export async function deleteReview(statsId: string, productId: string, id: strin
       removed = again !== null && again[0] === null;
     }
     if (removed) went?.(gone);
-    await recount(statsId, productId);
+    if (replies === null) await recount(statsId, productId);
     if (!removed) throw new UnknownReplyError(what);
     return "deleted" as const;
   });

@@ -21,7 +21,7 @@
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/review/route";
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { dropReviews, forgetReviewsPerson, parseReview, readReview, reviewId } from "@/lib/reviews";
+import { dropReviews, forgetReviewsPerson, parseReview, readReview, reviewId, summaryOf } from "@/lib/reviews";
 import * as summaryRules from "@/lib/review-summary";
 import * as reviewPhoto from "@/lib/review-photo";
 import { sweepTaskUploads } from "@/lib/assignment";
@@ -264,9 +264,34 @@ async function main() {
   const gone = await withPhoto();
   is("deleted, the answer lost: said as deleted", await losing(writes("HDEL"), true, async () => statusOf(await send(gone.session, { action: "delete", confirm: "yes" }))), "deleted");
   is("and its photo is deleted", [await kept(gone.id), files.has(gone.path)], [null, false]);
+  const count = async () => (await summaryOf(statsId, productId)).count;
+  const counts = (commands: (string | number)[][]) => commands.some((c) => c[0] === "HGETALL" && c[1] === reviewsKey);
+  const drop = async (session: string) => statusOf(await send(session, { action: "delete", confirm: "yes" }));
   const uncounted = await withPhoto();
-  is("deleted, the stars not counted again: the buyer is told to try again", await losing((commands) => commands.some((c) => c[0] === "HGETALL" && c[1] === reviewsKey), false, async () => statusOf(await send(uncounted.session, { action: "delete", confirm: "yes" }))), "error");
-  is("and its photo is deleted all the same", [await kept(uncounted.id), files.has(uncounted.path)], [null, false]);
+  const others = await count();
+  is("the other reviews not read: the buyer is told to try again", await losing(counts, false, () => drop(uncounted.session)), "error");
+  is("and nothing changed: the review, its photo and its stars", [(await kept(uncounted.id))?.photo?.path, files.has(uncounted.path), await count()], [uncounted.path, true, others]);
+  is("pressed again, the review goes with its photo and its stars", [await drop(uncounted.session), await kept(uncounted.id), files.has(uncounted.path), await count()], ["deleted", null, false, others - 1]);
+  const half = await withPhoto();
+  let sent = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (sent && counts(commands)) throw new Error("no answer (test)");
+    if (!writes("HDEL")(commands)) return real(commands);
+    sent = true;
+    await real(commands);
+    throw new Error("no answer (test)");
+  }) as typeof redis.pipeline;
+  const told = await drop(half.session);
+  redis.pipeline = real;
+  is("deleted, its answer lost and nothing counted after it: told to try again, and its photo and its stars are gone", [told, await kept(half.id), files.has(half.path), await count()], ["error", null, false, others - 1]);
+  const part2 = await withPhoto();
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (!writes("HDEL")(commands)) return real(commands);
+    redis.pipeline = real;
+    await real(commands.filter((c) => !(String(c[1]).startsWith("nl:rev") && c[2] === productId)));
+    throw new Error("no answer (test)");
+  }) as typeof redis.pipeline;
+  is("deleted without its stars, which are counted again", [await drop(part2.session), await count()], ["deleted", others - 1]);
   const still = await withPhoto();
   is("not deleted: the buyer is told to try again", await losing(writes("HDEL"), false, async () => statusOf(await send(still.session, { action: "delete", confirm: "yes" }))), "error");
   is("and the review keeps its photo", [(await kept(still.id))?.photo?.path, files.has(still.path)], [still.path, true]);

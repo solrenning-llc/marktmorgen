@@ -81,6 +81,8 @@ const JOB_SECONDS = LAUNCH_HOLD_SECONDS;
 const HOLD_LAST_STRETCH = 7 * 86_400;
 /** The first part of an hour, or of a UTC day, in which launches waiting for room are looked at: two runs of the job. */
 const WAITING_LOOK_SECONDS = 600;
+/** Launches' records read in one MGET (batchesTried). */
+const JOBS_AT_ONCE = 200;
 /**
  * How long a batch may be tried again under its key: less than the day Resend keeps one, and than the two days of the
  * marks of whom Amazon took (lib/ses.ts, DID_SECONDS). Past it, sending could write to the same person twice.
@@ -716,25 +718,48 @@ async function launchRoom(store: Store): Promise<number | null> {
 
 /**
  * Takes one batch's emails from the store's own figure, and writes down that they were, with who the batch is: once,
- * for every try of it, so a retry asks for no room and takes nothing more. False when nothing may be sent now.
+ * for every try of it, so a retry asks for no room and takes nothing more. False when nothing may be sent now, and null
+ * when it is not known whether that was written down: the record is then left as it is for the next run to read.
  */
-async function takeBatch(store: Store, sid: string, pid: string, job: LaunchJob, size: number, emails: number): Promise<boolean> {
+async function takeBatch(store: Store, sid: string, pid: string, job: LaunchJob, size: number, emails: number): Promise<boolean | null> {
   const at = Date.now();
   const { period, tier, statsId } = store;
   // As the emails' own meter asks (lib/email.ts, meterCohortReady): a funded month's resources are reserved first.
   if (period?.funded === true && (!tier || !(await reservePaidResourceWindow({ ...store, tier, statsId: statsId ?? null })))) return false;
   if (emails > 0 && !(await takeAllowance(store, "email", emails, at)).ok) return false;
-  const next = JSON.stringify({ ...job, size, taken: now() });
+  const next = JSON.stringify({ ...job, size, taken: now(), why: "" });
   const [set] = repliesFor(await redisPipeline([["SET", jobKey(sid, pid), next, "EX", JOB_SECONDS]]).catch(() => null), 1) ?? [];
   if (set !== "OK") {
     // Not known to be written: the next run goes by what is there. Given back only when the record is known to say
     // nothing of it, so no batch is ever sent that the figure does not hold.
     const [kept] = repliesFor(await redisPipeline([["GET", jobKey(sid, pid)]]).catch(() => null), 1) ?? [];
-    if (typeof kept === "string" && kept !== next && emails > 0) await giveAllowance(store, "email", emails, at);
-    if (kept !== next) return false;
+    if (typeof kept !== "string") return null;
+    if (kept !== next) {
+      if (emails > 0) await giveAllowance(store, "email", emails, at);
+      return false;
+    }
   }
   Object.assign(job, JSON.parse(next) as LaunchJob);
   return true;
+}
+
+/**
+ * The launches with a batch tried and not yet confirmed, read all at once (one MGET for each JOBS_AT_ONCE) for a run
+ * that would pass some by. One whose record does not read counts as such a launch: it is looked at on its own.
+ */
+async function batchesTried(members: string[]): Promise<Set<string>> {
+  const tried = new Set<string>();
+  for (let from = 0; from < members.length; from += JOBS_AT_ONCE) {
+    const lot = members.slice(from, from + JOBS_AT_ONCE);
+    const keys = lot.map((member) => jobKey(member.split("|")[0], member.split("|")[1]));
+    const records = repliesFor(repliesFor(await redisPipeline([["MGET", ...keys]]).catch(() => null), 1)?.[0], lot.length);
+    lot.forEach((member, i) => {
+      const record = records?.[i];
+      const job = typeof record === "string" ? parseJob(record) : null;
+      if (!job || job.size > 0) tried.add(member);
+    });
+  }
+  return tried;
 }
 
 /**
@@ -750,7 +775,9 @@ async function takeBatch(store: Store, sid: string, pid: string, job: LaunchJob,
  * over, and then the waitlist was deleted. Launches wait for as long as a
  * month, so they are not read through every five minutes: one waiting is
  * looked at in the first minutes of each hour, and once a store is found
- * with no room its other launches are passed by until the day's first run.
+ * with no room its other launches are passed by until the day's first run,
+ * except one with a batch tried before (batchesTried): its emails are taken
+ * already, and it has SURE_SECONDS to go again.
  */
 export async function runLaunches(load: (handle: string) => Promise<Store | null>, readProduct: (store: Store, id: string) => Promise<Listing | null>, deadline: number): Promise<number> {
   if (!isRedisConfigured()) return 0;
@@ -760,10 +787,12 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
   const startsDay = now() % 86_400 < WAITING_LOOK_SECONDS;
   /** The stores found in this run with no room for their emails. */
   const full = new Set<string>();
-  for (const member of Array.isArray(members) ? (members as string[]) : []) {
+  const queue = Array.isArray(members) ? (members as string[]) : [];
+  let tried: Set<string> | null = null;
+  for (const member of queue) {
     if (Date.now() > deadline) break;
     const [sid, pid] = member.split("|");
-    if (full.has(sid) && !startsDay) continue;
+    if (full.has(sid) && !startsDay && !(tried ??= await batchesTried(queue)).has(member)) continue;
     // Only an exact answer that the launch is gone takes it off the queue
     // (rule 24). A read that came back in another shape holds it where it is:
     // nothing reserved, nothing sent, the cursor left, tried again next run.
@@ -872,9 +901,11 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       if (!(await reserveDay(chunk.length, day))) break;
       // Taken and written before anything goes, so the next try is of these same people even if this run ends here.
       // Not taken (another email took the room first, or it could not be counted): the next run reads the room again.
-      if (!retried && !(await takeBatch(store, sid, pid, job, emails.length, chunk.length))) {
+      const took = retried || (await takeBatch(store, sid, pid, job, emails.length, chunk.length));
+      if (!took) {
         await releaseDay(chunk.length, day);
-        await waitForRoom(store, sid, pid, member, job);
+        // Not known whether the batch was written down: writing over it here could lose what it took.
+        if (took === false) await waitForRoom(store, sid, pid, member, job);
         break;
       }
       const messages = chunk.map(([email, entry]) => {

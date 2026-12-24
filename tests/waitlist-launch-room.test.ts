@@ -75,6 +75,7 @@ async function launched(n: number, products = 1) {
   batches.length = 0;
   answer = 200;
   return {
+    sid,
     pids,
     pay,
     switchOff: (off: boolean) => noteTakedown(owner, null, off),
@@ -249,9 +250,10 @@ async function main(): Promise<void> {
     // 45 are left: a batch of them that the service takes only later.
     answer = 429;
     await run();
-    is("tried, not taken: still said as waiting", [batches.length, (await s.view()).launch?.why], [2, "room"]);
+    is("tried, not taken by the service: its emails are taken, so it is not waiting for them any more", [batches.length, (await s.view()).launch?.why], [2, ""]);
+    clock += 30 * 60_000;
     answer = 200;
-    await run();
+    is("and it goes at the next run, not at the next hour's", await run(), 45);
     is("gone", [wrote().length - 45, (await s.view()).launch?.finished !== 0], [120, true]);
     const t = await launched(STORE + 150);
     await run();
@@ -310,13 +312,44 @@ async function main(): Promise<void> {
     is("only the first launch reached was sent", kept.map((l) => l.sent).sort((a, b) => a - b), [0, 0, STORE]);
     await counted();
     const middle = await counted();
-    is("in the middle of an hour, only the queue and a launch's record are read", middle.filter((c) => c !== "GET job" && !c.startsWith("SMEMBERS")), []);
+    is("in the middle of an hour, only the queue, a launch's record and one look at the others' are read", middle.filter((c) => c !== "GET job" && !c.startsWith("SMEMBERS")), ["MGET job"]);
     is("one record read, not three", middle.filter((c) => c === "GET job").length, 1);
     next(HOUR);
     is("at the start of an hour, the first is looked at whole and the store's others are passed by", (await counted()).filter((c) => c === "GET job").length, 1);
     next(DAY);
     const first = await counted();
     is("in the day's first run every launch is looked at and its record renewed", [first.filter((c) => c === "GET job").length, first.filter((c) => c === "EXPIRE job").length], [3, 3]);
+  }
+
+  part("A batch tried before goes again though another of the store's launches finds no room");
+  {
+    // Past the day's first runs, which look at every launch.
+    clock += 3 * HOUR;
+    const s = await launched(5, 2);
+    const first = `nl:wl:${s.sid}:${s.pids[0]}`;
+    const kept = String(redis.run(["HGET", first, people(1)[0]]));
+    redis.run(["HSET", first, people(1)[0], "{cut"]);
+    answer = 429;
+    await run();
+    is("control: one launch made no batch, the other tried one", [(await s.view()).launch?.size, (await s.view(s.pids[1])).launch?.size], [0, 5]);
+    redis.run(["HSET", first, people(1)[0], kept]);
+    is("control: the store's other emails take what is left", await s.spend(STORE - 5), true);
+    // More launches queued between the two than one look reads together (the stand-in answers a set in the order it was made).
+    redis.run(["SREM", "nl:wl:jobs", `${s.sid}|${s.pids[1]}`]);
+    redis.run(["SADD", "nl:wl:jobs", ...Array.from({ length: 250 }, (_, i) => `nobody${i}|p`), `${s.sid}|${s.pids[1]}`]);
+    [answer, batches.length] = [200, 0];
+    clock += 5 * 60_000;
+    is("the one with no room waits, and the one tried before goes", [await run(), wrote(), (await s.view()).launch?.why], [5, people(5), "room"]);
+    // The look at the others does not answer: each is read on its own, none is passed by.
+    const t = await launched(5, 2);
+    redis.run(["HSET", `nl:wl:${t.sid}:${t.pids[0]}`, people(1)[0], "{cut"]);
+    answer = 429;
+    await run();
+    redis.run(["HSET", `nl:wl:${t.sid}:${t.pids[0]}`, people(1)[0], kept]);
+    await t.spend(STORE - 5);
+    [answer, batches.length] = [200, 0];
+    clock += 5 * 60_000;
+    is("the same when the records cannot be read together", [await failing("MGET", "nl:wl:", run), wrote()], [5, people(5)]);
   }
 
   part("Held as long as a switched-off store's launch, then it stops and says why");
@@ -416,6 +449,26 @@ async function main(): Promise<void> {
     is("not written: nothing goes", [await run(), mail.sent.length, (await y.view()).launch?.size], [0, 0, 0]);
     redis.pipeline = real;
     is("and the store has all its emails", [await y.spend(STORE), await y.spend(1)], [true, false]);
+
+    part("Written, and neither that answer nor the look at it comes back: left as it is");
+    const z = await launched(5);
+    mail.clearCaptured();
+    let silent = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (silent) {
+        silent = false;
+        throw new Error("synthetic: Redis did not answer");
+      }
+      const replies = await real(commands);
+      if (commands[0][0] === "SET" && String(commands[0][2]).includes('"size":5')) {
+        silent = true;
+        throw new Error("synthetic: Redis did not answer");
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    is("nothing goes now, and the record still says the batch was taken", [await run(), mail.sent.length, (await z.view()).launch?.size], [0, 0, 5]);
+    redis.pipeline = real;
+    is("the next run sends it, and it was taken once", [await run(), mail.sent.length, await z.spend(STORE - 5), await z.spend(1)], [5, 5, true, false]);
 
     part("Through Amazon: neither taking the figure nor reading it afterward answers: it waits, never stops");
     const u = await launched(5);

@@ -11,11 +11,18 @@
  * removal, made from a session that holds the second step, calls the day
  * off and logs out the browsers let in without it, as Cancel does.
  *
+ * A two-step record made on 13 October 2026, before the address had a key of
+ * its own, kept it on itself (`backup`). Taking the address away or replacing
+ * it takes that one off too: left there, it was read as the recovery address
+ * again, and a link to it turned two-step login off (#3951).
+ *
  * Synthetic accounts, Redis stand-in, emails caught here.
  */
+import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { openSession } from "@/lib/auth";
 import { RESET_DAYS, enterLocked, finishSetup, holdSignIn, lockedUntil, resetIfDue, sendRescue, spendRescue, startSetup, twoStepOn, twoStepStatus } from "@/lib/two-step";
+import { UnknownReplyError } from "@/lib/redis-reply";
 import { recoveryAddress, sendLostEmailLink, spendLostEmailLink } from "@/lib/recovery-address";
 import { base32Decode, codeAt, STEP_SECONDS } from "@/lib/totp";
 import { POST as recoveryRoute } from "@/app/api/auth/recovery-address/route";
@@ -122,6 +129,62 @@ async function main(): Promise<void> {
   const rescue = linkTo("fay-backup@example.org", "signin/rescue");
   is("the owner takes the address away", await recovery(fay.owner, { action: "remove" }), "ok");
   is("the rescue link mailed there before turns nothing off", [await spendRescue(rescue), await twoStepOn(FAY)], [null, true]);
+
+  part("An address kept by an old two-step record goes too");
+  const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+  const recordKey = (email: string) => `nl:2fa:${sha(`nimbus-2fa:${email}`).slice(0, 40)}`;
+  const addressKey = (email: string) => `nl:auth:rec:${sha(`nimbus-rec:${email}`).slice(0, 40)}`;
+  /** The account as it was before the address had a key of its own: the address is on the record, or on both when `both`. */
+  const old = async (email: string, kept: string, both = false) => {
+    const [raw] = await redis.pipeline([["GET", recordKey(email)]]);
+    await redis.pipeline([["SET", recordKey(email), JSON.stringify({ ...(JSON.parse(String(raw)) as object), backup: kept })], ...(both ? [] : [["DEL", addressKey(email)]])]);
+  };
+  const record = async (email: string) => JSON.parse(String((await redis.pipeline([["GET", recordKey(email)]]))[0])) as { s: string; codes: string[]; backup: string };
+  const told = (to: string) => mails.filter((m) => m.to === to && m.subject === "This is no longer the recovery address of a Marktmorgen account").length;
+
+  const HAL = "hal-old@example.com";
+  const hal = await attacked(HAL, "hal-backup@example.org");
+  await old(HAL, "hal-backup@example.org");
+  const before = await record(HAL);
+  is("the address on the record is the one in use", (await twoStepStatus(HAL)).backup !== "", true);
+  await sendRescue(await holdSignIn(HAL), ORIGIN);
+  const halLink = linkTo("hal-backup@example.org", "signin/rescue");
+  is("the owner takes the address away", await recovery(hal.owner, { action: "remove" }), "ok");
+  is("none is in use any more, and that address is told once", [(await twoStepStatus(HAL)).backup, told("hal-backup@example.org")], ["", 1]);
+  is("a link mailed there before turns nothing off, and none is mailed now", [await spendRescue(halLink), await sendRescue(await holdSignIn(HAL), ORIGIN), await twoStepOn(HAL)], [null, "none", true]);
+  const after = await record(HAL);
+  is("the app and the recovery codes are as they were", [after.s, after.codes], [before.s, before.codes]);
+
+  const IVY = "ivy-old@example.com";
+  const ivy = await attacked(IVY, "ivy-backup@example.org");
+  await old(IVY, "ivy-backup@example.org");
+  await recovery(ivy.owner, { action: "start", address: "ivy-new@example.org" });
+  is("replaced by a new address", await recovery(ivy.owner, { action: "confirm", code: codeTo("ivy-new@example.org") }), "ok");
+  is("the old one is told once and is off the record", [told("ivy-backup@example.org"), (await record(IVY)).backup], [1, ""]);
+  is("the new one, taken away, leaves none", [await recovery(ivy.owner, { action: "remove" }), (await twoStepStatus(IVY)).backup, told("ivy-new@example.org")], ["ok", "", 1]);
+
+  const JOY = "joy-old@example.com";
+  const joy = await attacked(JOY, "joy-now@example.org");
+  await old(JOY, "joy-first@example.org", true);
+  is("with a newer one in use, both go", [await recovery(joy.owner, { action: "remove" }), (await twoStepStatus(JOY)).backup, (await record(JOY)).backup], ["ok", "", ""]);
+  is("the one that was in use is told", [told("joy-now@example.org"), told("joy-first@example.org")], [1, 0]);
+
+  const KAI = "kai-old@example.com";
+  const kai = await attacked(KAI, "kai-backup@example.org");
+  await old(KAI, "kai-backup@example.org");
+  const pipeline = redis.pipeline.bind(redis);
+  // The database does not take the write that takes the address off the record.
+  await recovery(kai.owner, { action: "start", address: "kai-new@example.org" });
+  let armed = true;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (armed && commands.some((c) => c[0] === "EVAL" && c.includes(recordKey(KAI)) && c.some((v) => typeof v === "string" && v.includes('"backup":""')))) throw new UnknownReplyError("the record");
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  is("when it cannot be taken off, removing is not said as done and nobody is told", [await recovery(kai.owner, { action: "remove" }), told("kai-backup@example.org"), (await record(KAI)).backup], ["server_error", 0, "kai-backup@example.org"]);
+  is("a new address is still kept, since it is the one read first", [await recovery(kai.owner, { action: "confirm", code: codeTo("kai-new@example.org") }), await recoveryAddress(KAI)], ["ok", "kai-new@example.org"]);
+  armed = false;
+  is("asked again, removing takes both", [await recovery(kai.owner, { action: "remove" }), (await twoStepStatus(KAI)).backup], ["ok", ""]);
+  redis.pipeline = pipeline;
 
   part("A link to the address still kept works as before");
   const GUS = "gus-kept@example.com";

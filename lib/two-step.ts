@@ -316,6 +316,21 @@ async function backupOf(email: string, record: TwoStep): Promise<string> {
   return (await recoveryAddress(email)) || record.backup;
 }
 
+/**
+ * Takes the recovery address a record from before kept on itself off that record, and says which it was ("" when
+ * there was none). For an owner who removes or replaces the recovery address (lib/recovery-address.ts): left there,
+ * backupOf would go on giving it, and with it a link that turns two-step login off (#3951). Throws when Redis did
+ * not confirm it, so nobody is told it went.
+ */
+export async function forgetOldBackup(email: string): Promise<string> {
+  return withTwoStep(email, async (held) => {
+    const record = await read(email);
+    if (!record || !record.backup) return "";
+    if (!(await writeHeld(held, email, { ...record, backup: "" }))) throw new UnknownReplyError("forgetting an old recovery address");
+    return record.backup;
+  });
+}
+
 /** The same for an address, read whether or not two-step login is on: what lib/passkeys.ts tells as well. */
 export async function recoveryAddressOf(email: string): Promise<string> {
   const record = await read(email);

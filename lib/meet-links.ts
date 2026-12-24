@@ -333,6 +333,11 @@ async function perform(record: MeetRecord, store: StoreRef): Promise<MeetRecord>
   const when = { start: record.start, end: record.end, tz: record.tz };
   switch (record.todo) {
     case "patch":
+      // Somebody taken off its guest list whose removal had no answer before this move failed too: off it first.
+      if (record.provider === "google" && record.added.some((guest) => !record.guests.includes(guest))) {
+        await googleGuests(access.token, record.id, record.guests, record.added, calendar);
+        record = { ...record, added: record.guests };
+      }
       if (record.provider === "google") await googleMove(access.token, record.id, when, calendar);
       else await zoomMove(access.token, record.id, when);
       return { ...record, todo: "", tries: 0, next: 0, error: "" };
@@ -375,7 +380,7 @@ export async function moveMeeting(store: StoreRef, scope: string, start: number,
   });
 }
 
-/** A buyer no longer in a group's time (moved away, or refunded): taken off the guest list. */
+/** A buyer no longer in a group's time (moved away, or refunded), or a host no longer on the team: taken off the guest list. */
 export async function leaveMeeting(store: StoreRef, scope: string, guest: string | null): Promise<MeetRecord | null> {
   if (!guest) return null;
   const who = guest.trim().toLowerCase();
@@ -391,7 +396,7 @@ export async function leaveMeeting(store: StoreRef, scope: string, guest: string
       return { ...left, added: guests };
     } catch (error) {
       const words = problemWords(error, "google");
-      await logProblem(record.statsId, "google", `Taking a buyer off "${record.title}"`, words);
+      await logProblem(record.statsId, "google", `Taking a guest off "${record.title}"`, words);
       return nextTry({ ...left, todo: record.todo === "" ? "guests" : record.todo, tries: 0, error: words }, Date.now());
     }
   }).catch((error) => {
@@ -589,6 +594,8 @@ export async function callMoved(input: {
   start: number;
   end: number;
   email: string | null;
+  /** Hosts of the booking no longer on the store's team: taken off its guest list before it moves, so none is shown the new time. */
+  former?: string[];
 }): Promise<void> {
   const { store, product, session } = input;
   if (!store.callsId) return;
@@ -596,6 +603,7 @@ export async function callMoved(input: {
   const one = callScope(store.callsId, { group: false, session, product: product.id, start: input.from.start });
   const [own] = await readRecords([one]);
   if (own) {
+    for (const host of input.former ?? []) await leaveMeeting(store, one, host);
     await moveMeeting(store, one, input.start, input.end, setup.tz);
     return;
   }

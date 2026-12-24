@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { membersFence } from "@/lib/erasure-fence";
+import { NoDeletedList, membersFence } from "@/lib/erasure-fence";
 import { DataRoomError } from "@/lib/store-data";
 import { DATA_FULL_BUYER_WORDS } from "@/lib/store-data-rules";
 import { cookies } from "next/headers";
@@ -9,7 +9,7 @@ import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { ITEM_ID_PATTERN, findLesson, isOpen, readCourse } from "@/lib/course";
 import { courseAccess, emailKey, markLesson } from "@/lib/learn";
 import { heldBack, passedForGate } from "@/lib/quiz";
-import { limited } from "@/lib/request-guard";
+import { limitUnknownResponse, limited } from "@/lib/request-guard";
 import { readCourseListing } from "@/lib/catalog";
 import { noteIfFinished } from "@/lib/course-finish";
 import { restingAway, takeBuyerAction } from "@/lib/buyer-actions";
@@ -69,6 +69,8 @@ export async function POST(request: NextRequest) {
     } catch (error) {
       // No room in the store's data room: the lesson stays as it was (lib/store-data.ts).
       if (error instanceof DataRoomError) return new Response(DATA_FULL_BUYER_WORDS, { status: 409, headers: { "Cache-Control": "no-store" } });
+      // No list of deleted people to ask: the lesson stays as it was, and it can be pressed again (lib/erasure-fence.ts).
+      if (error instanceof NoDeletedList) return limitUnknownResponse();
       throw error;
     }
     // The last lesson done starts what finishing the course starts (lib/course-finish.ts).

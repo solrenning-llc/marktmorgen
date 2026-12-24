@@ -10,7 +10,7 @@ import { POST as welcomeRoute } from "@/app/api/store/welcome-offer/route";
 import { POST as saveRoute } from "@/app/api/store/save-offer/route";
 import { POST as comeBackRoute } from "@/app/api/store/come-back/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { addProduct, claimHandle, clearStripeAccount, ensureStatsId, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
+import { addProduct, claimHandle, clearStripeAccount, ensureStatsId, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -118,6 +118,43 @@ async function main(): Promise<void> {
   const welcomed = (await welcome())!;
   held.set(`${B}:${welcomed}`, { ...held.get(`${B}:${welcomed}`), duration: "forever" });
   is("the welcome offer's, no longer for once", (await welcome()) !== welcomed, true);
+
+  part("Another account is connected while Stripe is asked: nothing is saved with the other account's coupon");
+  const swapWhen = (ask: (method: string) => boolean) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const answer = await real(input, init);
+      if (String(input).includes("/v1/coupons") && ask(init?.method ?? "GET")) {
+        globalThis.fetch = real;
+        await clearStripeAccount(OWNER);
+        await setStripeAccount(OWNER, A, true);
+      }
+      return answer;
+    }) as typeof fetch;
+  };
+  const offers = async () => {
+    const store = (await storeForEmail(OWNER))!;
+    return [store.welcomeOffer, store.save, store.winback];
+  };
+  const kept = await offers();
+  const saves: [string, () => Promise<{ status: number; body: Record<string, unknown> }>][] = [
+    ["welcome", () => post(welcomeRoute, "welcome-offer", { percent: 25, hours: 48, product: paid.product.id })],
+    ["stay", () => post(saveRoute, "save-offer", { percent: 20, months: 2 })],
+    ["come-back", () => post(comeBackRoute, "come-back", { percent: 30, months: 1, days: 7, address: "1 Harbor Way, Portland, OR 97201" })],
+  ];
+  for (const [name, save] of saves) {
+    swapWhen((method) => method === "GET");
+    const answer = await save();
+    is(`${name}: refused, and asked to try again`, [answer.status, answer.body.error], [400, "server_error"]);
+    is("every offer is as it was", await offers(), kept);
+    await clearStripeAccount(OWNER);
+    await setStripeAccount(OWNER, B, true);
+  }
+  swapWhen((method) => method === "POST");
+  const anew = await post(saveRoute, "save-offer", { percent: 30, months: 2 });
+  is("a new coupon made on the account that went: refused too", [anew.status, anew.body.error, await offers()], [400, "server_error", kept]);
+  await clearStripeAccount(OWNER);
+  await setStripeAccount(OWNER, B, true);
 
   part("Stripe does not answer the read: refused, and nothing is made or changed");
   const before = [await welcome(), await stay(), await comeBack(), made.length];

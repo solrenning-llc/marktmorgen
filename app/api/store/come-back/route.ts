@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
     // The same offer keeps its coupon only while the account connected now holds it with those terms (#4703).
     const same = store.winback.percent === percent && store.winback.months === months && store.winback.coupon && (await couponStillFits(store, store.winback.coupon, percent, months));
     const coupon = same ? store.winback.coupon : await makeSaveCoupon(store, percent, months, "win-back");
-    const result = await setWinBack(guarded.ref, { percent, months, days, coupon, address });
+    const result = await setWinBack(guarded.ref, { percent, months, days, coupon, address }, store.stripeAccountId);
     if (!result.ok) return fail(result.reason);
     return Response.json({ ok: true, winback: result.store.winback });
   } catch (error) {

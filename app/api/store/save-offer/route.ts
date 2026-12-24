@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
     // The same offer keeps its coupon only while the account connected now holds it with those terms (#4703).
     const same = store.save.percent === percent && store.save.months === months && store.save.coupon && (await couponStillFits(store, store.save.coupon, percent, months));
     const coupon = same ? store.save.coupon : await makeSaveCoupon(store, percent, months);
-    const result = await setSaveOffer(guarded.ref, { percent, months, coupon });
+    const result = await setSaveOffer(guarded.ref, { percent, months, coupon }, store.stripeAccountId);
     if (!result.ok) return Response.json({ ok: false, error: result.reason }, { status: 400 });
     return Response.json({ ok: true, save: result.store.save });
   } catch (error) {

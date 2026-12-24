@@ -3641,13 +3641,30 @@ export async function setRecovery(
   return next ? { ok: true, store: next } : { ok: false, reason: "none" };
 }
 
+type OfferSaved = { ok: true; store: Store } | { ok: false; reason: "none" | "server_error" };
+
+/**
+ * Saves an offer whose coupon was made, or read, on the Stripe account `account`: only while that account is still the
+ * store's. One connected meanwhile does not hold that coupon, so its checkout would fail (#4703): nothing is changed, and
+ * the creator is asked to save again. Null for an offer that carries no coupon.
+ */
+async function saveOnAccount(email: string, account: string | null, change: () => Partial<Store>): Promise<OfferSaved> {
+  let moved = false;
+  const next = await patchStore(email, (current) => {
+    moved = account !== null && current.stripeAccountId !== account;
+    return moved ? null : change();
+  });
+  if (!next) return { ok: false, reason: "none" };
+  return moved ? { ok: false, reason: "server_error" } : { ok: true, store: next };
+}
+
 /** Saves the offer made to members on their way out, or takes it away. */
 export async function setSaveOffer(
   email: string,
   save: SaveOffer,
-): Promise<{ ok: true; store: Store } | { ok: false; reason: "none" }> {
-  const next = await patchStore(email, () => ({ save: parseSaveOffer(save) }));
-  return next ? { ok: true, store: next } : { ok: false, reason: "none" };
+  account: string | null = null,
+): Promise<OfferSaved> {
+  return saveOnAccount(email, account, () => ({ save: parseSaveOffer(save) }));
 }
 
 /** Saves how many months members may pause for, 0 to switch it off. */
@@ -3750,17 +3767,17 @@ export async function setDunning(email: string, raw: unknown): Promise<{ ok: tru
 export async function setWinBack(
   email: string,
   winback: WinBack,
-): Promise<{ ok: true; store: Store } | { ok: false; reason: "none" }> {
-  const next = await patchStore(email, () => ({ winback: parseWinBack(winback) }));
-  return next ? { ok: true, store: next } : { ok: false, reason: "none" };
+  account: string | null = null,
+): Promise<OfferSaved> {
+  return saveOnAccount(email, account, () => ({ winback: parseWinBack(winback) }));
 }
 
 export async function setWelcomeOffer(
   email: string,
   offer: WelcomeOffer,
-): Promise<{ ok: true; store: Store } | { ok: false; reason: "none" }> {
-  const next = await patchStore(email, () => ({ welcomeOffer: parseWelcomeOffer(offer) }));
-  return next ? { ok: true, store: next } : { ok: false, reason: "none" };
+  account: string | null = null,
+): Promise<OfferSaved> {
+  return saveOnAccount(email, account, () => ({ welcomeOffer: parseWelcomeOffer(offer) }));
 }
 
 export async function setInboxSetting(

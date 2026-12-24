@@ -4,7 +4,8 @@
  * A coupon lives on the Stripe account that made it. A store that disconnected one account and connected another
  * still has the old coupon's id in its welcome, stay and come-back offers, and a checkout on the new account refuses
  * it ("No such coupon"). So a stored coupon is kept only when Stripe, on the account connected now, answers it as a
- * valid coupon of exactly the offer's terms; otherwise the route makes a coupon there before it saves the offer.
+ * valid coupon of exactly the offer's terms; otherwise the route makes a coupon there before it saves the offer. The
+ * offer is then saved only while that account is still the store's (lib/store.ts saveOnAccount).
  *
  * Apart from the routes so the three of them read it the same way.
  */

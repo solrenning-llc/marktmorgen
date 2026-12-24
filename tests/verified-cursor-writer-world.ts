@@ -24,5 +24,6 @@ export async function storesAfter(cursor: string): Promise<{ stores: never[]; ne
   await new Promise((resolve) => setTimeout(resolve, world.delayMs));
   return { stores: [], next: world.next };
 }
+export async function setWhileStoreLive(): Promise<never> { throw new Error("No record should be kept in this test"); }
 export async function readFullNumbers(): Promise<never> { throw new Error("No store should be refreshed in this test"); }
 export async function readTitles(): Promise<never> { throw new Error("No product should be read in this test"); }

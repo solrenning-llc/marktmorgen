@@ -57,7 +57,29 @@ let configKey = "";
 let fail: "before" | "setup" | "after" | null = null;
 let setupRead = false;
 const pipeline = redis.pipeline.bind(redis);
+/**
+ * The setup's own write (#4457), fenced by its store: "applied" makes it, then loses its reply (the transport throws),
+ * "not-applied" throws before making it, "dark" makes it, loses its reply and then fails the read back too, "odd" makes
+ * it and answers what does not read, "gone" is refused by the fence, "blind" makes it, loses its reply and then reads back what does not read.
+ */
+let lost: "applied" | "not-applied" | "dark" | "odd" | "blind" | "gone" | null = null;
+let darkReads: false | "throws" | "odd" = false;
 redis.pipeline = (async (commands: (string | number)[][]) => {
+  if (darkReads && commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === configKey) {
+    if (darkReads === "odd") return [...(await pipeline(commands)), "extra"];
+    throw new Error("Redis answered 500");
+  }
+  if (lost && commands.length === 1 && String(commands[0][1]).startsWith("-- marktmorgen:store-keep-live:v1") && commands[0].includes(configKey)) {
+    const how = lost;
+    lost = null;
+    if (how === "not-applied") throw new Error("Redis answered 500");
+    if (how === "gone") return [0];
+    const applied = await pipeline(commands);
+    if (how === "odd") return [null];
+    if (how === "dark" || how === "blind") darkReads = how === "dark" ? "throws" : "odd";
+    void applied;
+    throw new Error("the reply was lost");
+  }
   const isSetupRead = commands.length === 2 && commands[0][0] === "GET" && commands[0][1] === configKey;
   if (fail === "setup" && isSetupRead) throw new Error("Redis answered 500");
   if (fail === "before" && commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === configKey) throw new Error("Redis answered 500");
@@ -190,6 +212,34 @@ async function main(): Promise<void> {
   fail = null;
   is("and nothing was written then", JSON.parse(String(await kept())).testCode, "TEST337");
   is("healthy: the route answers ok and keeps the tokens", [await post({ testCode: "TEST444" }), (await serverSetup(statsId)).on], [[200, "ok"], { meta: true, tiktok: true, google: true, pinterest: true }]);
+
+  part("the setup's write kept, its reply lost (#4457): said as it is, the store's list written from it");
+  await setAdsServer(OWNER, ["meta", "tiktok", "google", "pinterest"]);
+  lost = "applied";
+  is("a test code written, its reply lost: answered ok", await post({ testCode: "TEST601" }), [200, "ok"]);
+  is("and the code is kept", JSON.parse(String(await kept())).testCode, "TEST601");
+  lost = "applied";
+  is("a removal written, its reply lost: answered ok", await post({ platform: "tiktok", token: "" }), [200, "ok"]);
+  is("and the store's list follows the setup", await adsServer(), ["meta", "google", "pinterest"]);
+  lost = "applied";
+  is("a token written, its reply lost: answered ok", await post({ platform: "tiktok", token: TOKENS.tiktok }), [200, "ok"]);
+  is("and the store's list has it again", await adsServer(), ["meta", "tiktok", "google", "pinterest"]);
+  lost = "odd";
+  is("a write whose answer does not read, yet made: answered ok", await post({ testCode: "TEST602" }), [200, "ok"]);
+  is("and that code is kept", JSON.parse(String(await kept())).testCode, "TEST602");
+  lost = "not-applied";
+  // The write may still be on its way when the setup is read back: never "did not save".
+  is("a write that failed before it was made: 503 unconfirmed, neither saved nor not", await post({ testCode: "TEST603" }), [503, "unconfirmed"]);
+  is("and the code kept is the one before", JSON.parse(String(await kept())).testCode, "TEST602");
+  lost = "dark";
+  is("a write whose reply and read back are both lost: 503 unconfirmed, neither saved nor not", await post({ testCode: "TEST604" }), [503, "unconfirmed"]);
+  darkReads = false;
+  lost = "blind";
+  is("a write whose reply is lost and whose read back does not read: 503 unconfirmed", await post({ testCode: "TEST605" }), [503, "unconfirmed"]);
+  darkReads = false;
+  lost = "gone";
+  is("a write its store's fence refused, the store being erased: 503 unavailable, certainly not saved", await post({ testCode: "TEST606" }), [503, "unavailable"]);
+  is("the editor says it could not confirm", readFileSync("components/server-events-editor.tsx", "utf8").includes('answer.error === "unconfirmed"'), true);
 
   part("confirmed absence: nothing kept yet is an empty setup");
   await claimHandle("adconfig-fresh@example.com", "adconfigfresh", "Ad Config Fresh", "");

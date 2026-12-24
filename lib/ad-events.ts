@@ -223,12 +223,38 @@ export async function serverSetup(statsId: string | null): Promise<ServerSetup> 
 type SetupStore = Pick<Store, "email" | "sid" | "extra" | "statsId">;
 
 /**
+ * Whether a change to the setup was kept is not known (#4457): the write's answer was lost or did not read, and the
+ * setup read back does not hold it. It may still be on its way, so the route says neither "saved" nor "did not save"
+ * (503 "unconfirmed").
+ */
+export class SetupWriteUnconfirmed extends Error {
+  constructor() {
+    super("the server conversions' setup write could not be confirmed");
+    this.name = "SetupWriteUnconfirmed";
+  }
+}
+
+/**
  * Keeps the setup only while the store is live, in one step with the write: a store erased while the studio's change
- * was on its way gets no token of its back (#5195). Any answer but "kept" throws, so nothing is said to be saved.
+ * was on its way gets no token of its back (#5195). "gone" is certain, nothing was written, and throws. A lost answer,
+ * or one that does not read, does not say (#4457): the setup is read back, and the very bytes written there mean the
+ * change was kept. Anything else there does not mean it was not, since a write whose answer was lost can land after the
+ * read back, so it throws SetupWriteUnconfirmed.
  */
 async function keepSetup(store: SetupStore, statsId: string, stored: Stored): Promise<void> {
-  const kept = await keepIfStoreLive(await storeLiveFence(store), configKey(statsId), JSON.stringify(stored));
-  if (kept !== "kept") throw new UnknownReplyError("the server conversions' setup, kept while its store is live");
+  const written = JSON.stringify(stored);
+  const fence = await storeLiveFence(store);
+  const said = await keepIfStoreLive(fence, configKey(statsId), written).catch((error: unknown) => {
+    console.error("writing the server conversions' setup did not answer", error);
+    return "unknown" as const;
+  });
+  if (said === "kept") return;
+  if (said === "gone") throw new UnknownReplyError("the server conversions' setup, kept while its store is live");
+  const replies = await redisPipeline([["GET", configKey(statsId)]]).catch((error: unknown) => {
+    console.error("reading the server conversions' setup back after its write failed", error);
+    return null;
+  });
+  if (repliesFor(replies, 1)?.[0] !== written) throw new SetupWriteUnconfirmed();
 }
 
 /** The store's statsId; one with none has no setup to change. */

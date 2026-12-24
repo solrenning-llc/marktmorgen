@@ -204,6 +204,13 @@ export async function hostCalendarCopy(email: string): Promise<HostCalendarCopy 
   return { source: config?.source ?? "none", read: config?.read ?? [], write: config?.write ?? "", privateLinkAddedAt: config?.icsAddedAt ?? "", busy: (good?.busy ?? []).map(([start, end]) => [start, end]) };
 }
 
+/** Forgets a person's own calendar for calls, when their account is deleted (lib/account-erasure.ts). Throws unless Redis answered the delete. */
+export async function forgetHostCalendar(email: string): Promise<void> {
+  const keys = hostCalendarKeys(hostId(email));
+  const gone = countOf(repliesFor(await redisPipeline([["DEL", ...keys]]), 1)?.[0]);
+  if (gone === null || gone > keys.length) throw new UnknownReplyError("forgetting a person's calendar for calls");
+}
+
 /** Forgets a host's last reading and last failure, only on a count Redis answered for it. */
 async function forgetReadings(host: string): Promise<void> {
   const [gone] = repliesFor(await redisPipeline([["DEL", goodKey(host), errKey(host)]]), 1) ?? [];

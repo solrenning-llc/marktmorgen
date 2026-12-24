@@ -1898,6 +1898,7 @@
   ],
   "apiRouteSources": [
     "app/api/account/copy/route.ts",
+    "app/api/account/delete/route.ts",
     "app/api/affiliate/route.ts",
     "app/api/auth/callback/route.ts",
     "app/api/auth/code/route.ts",

@@ -17,7 +17,7 @@ import { newAddressProblem, normaliseHandle } from "@/lib/store";
 import { ForgetInboxDrafts } from "@/components/forget-inbox-drafts";
 
 /** Somebody who came back to a store they have: by Log in, or sent here to log in again. */
-const RETURNING_STATUSES = new Set(["reauth", "reauth-key", "out", "out-everywhere", "out-everywhere-unknown", "login-unknown"]);
+const RETURNING_STATUSES = new Set(["reauth", "reauth-key", "out", "out-everywhere", "out-everywhere-unknown", "account-deleted", "login-unknown"]);
 function isReturning(params: { [key: string]: string | string[] | undefined }): boolean {
   return params.to === "login" || (typeof params.status === "string" && RETURNING_STATUSES.has(params.status));
 }
@@ -189,6 +189,7 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
 const TOASTS: Record<string, string> = {
   out: "You're logged out.",
   "out-everywhere": "You're logged out of all devices.",
+  "account-deleted": "Your account was deleted.",
 };
 
 export default async function SignInPage({

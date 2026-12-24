@@ -1098,6 +1098,12 @@ export async function loggedInWhere(email: string): Promise<{ sessions: number; 
   return { sessions: open.filter((there) => there === 1).length, browsers };
 }
 
+/** Forgets the browsers an account was logged in from, when the account is deleted (lib/account-erasure.ts). Throws unless Redis answered the delete. */
+export async function forgetBrowsersSeen(email: string): Promise<void> {
+  const gone = repliesFor(await redisPipeline([["DEL", await devicesKey(email)]]), 1)?.[0];
+  if (gone !== 0 && gone !== 1) throw new UnknownReplyError("forgetting the browsers of an account");
+}
+
 /** How a session was opened, for the email that tells the creator about it. */
 export type SignInWay = "link" | "code" | "passkey" | "invitation" | "google";
 

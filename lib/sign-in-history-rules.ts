@@ -286,7 +286,7 @@ export const LOCKED_NOTE = [
   'It cannot use "Sign out everywhere" or "Log out of other devices".',
   "It cannot add or remove a passkey or change two-step login.",
   "It cannot change your recovery address or your sign-in address.",
-  "It cannot download a copy of what your account keeps.",
+  "It cannot download a copy of what your account keeps, or delete your account.",
   "Everything else in your studio is open to it.",
 ] as const;
 

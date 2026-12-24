@@ -4323,6 +4323,7 @@ export const NOT_A_COST: Record<string, string> = {
   UPDATE_HELD_PER_RUN: "Held product updates one run of the mail job puts back in the queue at most (lib/product-updates.ts, advanceUpdates): one ZRANGEBYSCORE with this LIMIT, then one SADD and one ZREM; the rest wait for the next run. The cost of each held send is UPDATE_HELD_LOOK_SECONDS's.",
   VERCEL_CPU_MICRO_USD_PER_HOUR: "A rate, not a cap.",
   ACCOUNT_COPIES_PER_DAY: "How many copies of their own account's data a person may ask for in a day (lib/account-copy.ts): an abuse guard per account. A copy is a few dozen Redis reads, no email and no model call: a company cost per creator account, never a store's use.",
+  ACCOUNT_DELETES_PER_DAY: "How many times a day a person may ask for their own account to be deleted (lib/account-erasure.ts): an abuse guard per account. A deletion is a few dozen Redis commands and at most two emails of the company's, once in an account's life: never a store's use.",
   ASKS_PER_TEN_MINUTES: "A burst limit under ANSWERS_MONTHLY (line ai).",
   STORE_ASKS_PER_MINUTE: "A burst limit under ANSWERS_MONTHLY (line ai).",
   CALENDAR_ADDS_PER_TEN_MINUTES: "A burst limit per store on calendar adds, each one of the store's studio requests (line studio) that reads one remote calendar (R27): it only refuses, before the read.",
@@ -4363,6 +4364,8 @@ const METERED_EMAIL = guard("Per connection or person; the email it sends is tak
 export const SCOPES: Record<string, ScopeClass> = {
   // A creator's copy of what their own account keeps (lib/account-copy.ts): ACCOUNT_COPIES_PER_DAY a day an account.
   "account-copy": ACCOUNT,
+  // And its deletion (lib/account-erasure.ts), with the one or two emails that tell the person.
+  "account-delete": ACCOUNT,
   // Counted in a line.
   "import-preview": line("clickfunnels"), "import-preview-month": line("clickfunnels"), "import-preview-buyers-month": line("clickfunnels"),
   "import-cf-page": line("clickfunnels"), "import-cf-page-month": line("clickfunnels"), "import-cf-plan": line("clickfunnels"),
@@ -4464,6 +4467,7 @@ export const EMAIL_SITES: Record<string, string[]> = {
   // The receipt of a creator's withdrawal from their plan (EU art. 11a, 588 [KB9] unit 3), tried at most PLAN_WITHDRAW_ACK_SENDS (3) times, and a note to support tried at most PLAN_WITHDRAW_SUPPORT_TRIES (3) times, each counted before it is made: the company's.
   "lib/plan-withdrawal.ts": COMPANY, "lib/help-support.ts": COMPANY,
   "app/api/cron/mail-check/route.ts": COMPANY, "app/api/cron/monthly/route.ts": COMPANY, "app/api/cron/stripe-check/route.ts": COMPANY,
+  "lib/account-erasure.ts": COMPANY,
   "app/api/cron/usage/route.ts": COMPANY, "app/api/cron/weekly/route.ts": COMPANY, "lib/account-notice.ts": COMPANY, "lib/auth.ts": COMPANY,
   "lib/billing-reminders.ts": COMPANY, "lib/passkeys.ts": COMPANY, "lib/plan-closing.ts": COMPANY, "lib/closing-buyers.ts": COMPANY, "lib/closing-plan-guard.ts": COMPANY, "lib/plan-refund-flow.ts": COMPANY, "lib/plan-pause.ts": COMPANY,
   // The end of a move of the sign-in address: at most MOVE_END_EMAILS (2) company emails a move (app/api/auth/move

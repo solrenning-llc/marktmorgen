@@ -117,6 +117,7 @@ const ACCOUNT_LOCKS: Record<string, RegExp> = {
   "app/api/auth/recovery-address/route.ts": /\bchange your recovery address\b/,
   "app/api/store/address/route.ts": /\byour sign-in address\b/,
   "app/api/account/copy/route.ts": /\bdownload a copy of what your account keeps\b/,
+  "app/api/account/delete/route.ts": /\bdelete your account\b/,
   // The operator's own Search Console connection is a site setting; the note's "settings" covers it.
   "app/api/operator/search-console/route.ts": /\bsettings\b/,
 };

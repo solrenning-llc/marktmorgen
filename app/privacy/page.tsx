@@ -2446,7 +2446,15 @@ export default function PrivacyPage() {
           <Link href="/account/data" className="text-black underline underline-offset-2 hover:no-underline">
             marktmorgen.com/account/data
           </Link>
-          . You do not have to ask anybody.
+          , and delete the account there. You do not have to ask anybody. A
+          store you own goes first, from its studio, and so does your place on
+          another store&apos;s team. Deleting the account ends every open
+          session and deletes your passkeys, two-step login, recovery address,
+          the browsers we remember, your own calendar for calls, partnerships
+          offered to you and your answers to our research. Our invoices to you
+          stay, because tax law makes us keep them. So do the lines about you
+          in the activity log of a store you helped run, until that store is
+          deleted, and one-way counts that stop misuse, for at most 32 days.
         </p>
         <p>
           If you are in the European Economic Area or the United Kingdom, where

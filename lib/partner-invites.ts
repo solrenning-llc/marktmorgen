@@ -140,6 +140,12 @@ export async function waitingOne(email: string, id: string): Promise<PartnerInvi
   return parseInvite(raw);
 }
 
+/** Forgets every offer waiting for a person, when their account is deleted (lib/account-erasure.ts). Throws unless Redis answered the delete. */
+export async function forgetOffers(email: string): Promise<void> {
+  const gone = repliesFor(await redisPipeline([["DEL", inviteKey(email)]]), 1)?.[0];
+  if (gone !== 0 && gone !== 1) throw new UnknownReplyError("forgetting the partnerships offered to a creator");
+}
+
 /** Takes an offer out, whichever way it was answered. */
 export async function answerInvite(email: string, id: string): Promise<boolean> {
   if (!isRedisConfigured() || !INVITE_ID.test(id)) return false;

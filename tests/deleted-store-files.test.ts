@@ -122,7 +122,7 @@ async function main(): Promise<void> {
   // Since the merge of main (16 November 2026), the delete's first try at the files is main's own forgetStoreFiles
   // (with its daily sweep for a delete that fails); a folder it could not list puts the store in this line.
   is("the studio's delete deletes the files on its first try, and puts the community in line when a folder is not listed", [
-    route.includes("forgetStoreFiles(result.store)"),
+    route.includes("forgetStoreFiles(result.store, place)"),
     route.includes("listedAll = false;"),
     // Since Claude 6's MEDIUM on 8a05d01969, every folder listed is noted (lib/store-forget-retry.ts), not passed over.
     route.replace(/\s+/g, " ").includes(".then((listedAll) => listedAll ? noteStoreFilesForgotten(result.store.sid).catch("),

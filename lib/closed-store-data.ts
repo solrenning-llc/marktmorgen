@@ -74,7 +74,7 @@ import { readAllListings } from "@/lib/catalog";
 import { readCourses } from "@/lib/course";
 import { readFlows } from "@/lib/flows";
 import { FINAL_INDEX, finalScoreOf } from "@/lib/closing-holds";
-import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, firstPlaceOf, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
+import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, firstPlaceOf, handleLeadsToStore, heldSince, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
 import { domainKey } from "@/lib/domains";
 import { dropTeam, memberStoresExact, readTeam } from "@/lib/team";
 import { hostCalendarKeys } from "@/lib/host-calendar";
@@ -147,6 +147,8 @@ export type Batched = {
    * store stays in the batch, set aside, until each is known (Claude 4 on #3660).
    */
   calendars?: string[];
+  /** Since when an account's first store, deleted, was kept under its key (ms; lib/store.ts heldSince): its files are those written from then to `at`. */
+  since?: number;
   /** Its last mark was written (ms; finishStores): it stays in the batch only for `calendars`, and is not told again. */
   finished?: number;
   /**
@@ -790,7 +792,7 @@ export async function queueDeleted(store: Store, now = Date.now()): Promise<Batc
     deleted: true,
     queued: true,
     // Its owner's own calendar goes with the last store they serve, decided once this one is walked (decideCalendars).
-    ...(store.extra ? {} : { calendars: [store.email] }),
+    ...(store.extra ? {} : { calendars: [store.email], since: heldSince(store) }),
     ...(store.community?.id ? { community: store.community.id } : {}),
   };
   const written = repliesFor(await redisPipeline([["HSET", BATCH_KEY, ref, JSON.stringify(entry)]]), 1)?.[0];
@@ -860,7 +862,7 @@ async function admitDeleted(entries: Map<string, Batched>, raws: Map<string, str
       sure = false;
       continue;
     }
-    const first = ref === entry.email ? await firstPlaceOf(ref) : null;
+    const first = ref === entry.email ? await firstPlaceOf(ref, entry.since ?? Number.NaN, entry.at) : null;
     if (!standing || (first && standing.sid !== entry.sid)) {
       let settled: boolean;
       try {

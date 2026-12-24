@@ -374,6 +374,8 @@ export type Store = {
    */
   extra: boolean;
   createdAt: string;
+  /** When the store was last moved to another address (ms, moveAccount): the files it had stay in the old one's folder. */
+  movedAt?: number;
   /** First explicit draft publication observed after activation tracking began; absent for older stores. */
   firstOfferPublishedAt?: string;
   /** True only for stores registered after activation tracking was installed. */
@@ -1031,14 +1033,21 @@ export async function imageFolder(email: string): Promise<string> {
 }
 
 /**
- * Where the files of an account's first store are, and the key its record is kept under: all three are hashes made
- * from its owner's address, so what still has to delete the files of one its owner deleted (lib/store-forget-retry.ts)
- * keeps these and never the address. The account's next first store has the same three.
+ * Where an account's first store kept its files, and from when to when (ms). The folders are hashes made from its
+ * owner's address, so what still has to delete the files of one its owner deleted (lib/store-forget-retry.ts) keeps
+ * these and never the address. Other stores have the same folders: the next one the account opens, and one that was
+ * there before and moved to another address, which still sells the files it left there (moveAccount). Only the time
+ * tells their files apart.
  */
-export type FirstPlace = { files: string; images: string; record: string };
+export type FirstPlace = { files: string; images: string; from: number; to: number };
 
-export async function firstPlaceOf(email: string): Promise<FirstPlace> {
-  return { files: await storeFolder(email), images: await imageFolder(email), record: await ownerKey(email) };
+export async function firstPlaceOf(email: string, from: number, to: number): Promise<FirstPlace> {
+  return { files: await storeFolder(email), images: await imageFolder(email), from, to };
+}
+
+/** Since when (ms) a store is kept under its key: its opening, or its last move to another address. NaN when it does not read. */
+export function heldSince(store: Pick<Store, "createdAt" | "movedAt">): number {
+  return Math.max(Date.parse(store.createdAt), store.movedAt ?? 0);
 }
 
 /** A record's held links, and the entries it could not read, kept as they are (lib/takedown-hold.ts). */
@@ -1240,6 +1249,8 @@ function parseStore(raw: unknown): Store | null {
       // Stores written before this existed were never disconnected after it.
       paypalStoppedAt: Number.isSafeInteger(value.paypalStoppedAt) && (value.paypalStoppedAt as number) > 0 ? (value.paypalStoppedAt as number) : 0,
       paypalPast: parsePayPalSeller(value.paypalPast),
+      // Last, where a move writes it: what a broken move left is compared as text (settleDoubledStore).
+      ...(Number.isSafeInteger(value.movedAt) && (value.movedAt as number) > 0 ? { movedAt: value.movedAt as number } : {}),
     };
   } catch {
     return null;
@@ -3108,7 +3119,7 @@ const SETTLE_MOVE_COPY = '-- marktmorgen:move-copy-settle:v1\nif redis.call("GET
  * copyPrint noted with the move's record, and its whole stored record exactly
  * what its reader gives back, at its own address), however the store itself changed
  * since (its daily jobs and Stripe's answers write to it by its id); without
- * that print, only when the two records are the same but for the address.
+ * that print, only when the two records are the same but for the address and the time of the move.
  * A copy somebody edited is never deleted: null is answered and the record
  * stays for a person (scripts/move-repair.mjs). Answers the address that
  * keeps it, or null when that cannot be told.
@@ -3135,7 +3146,7 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
       if (!record) throw new UnknownReplyError("a doubled store's losing copy");
       const untouched = record[0] === recordJson(left) && (copy
         ? (await copyPrint(left)) === copy
-        : recordJson({ ...a, email: "" }) === recordJson({ ...b, email: "" }));
+        : recordJson({ ...a, email: "", movedAt: undefined }) === recordJson({ ...b, email: "", movedAt: undefined }));
       if (!untouched) return null;
       const read = repliesFor(await redisPipeline([["SMEMBERS", await accountKey(from)]]), 1);
       // Rule 30: the same exact read as accountStores; an unknown member stops the repair before any write.
@@ -3205,7 +3216,7 @@ export async function moveAccount(
     // made to one of them in the same instant is neither lost nor undone.
     const refs = (await accountStores(from)).filter((other) => other.extra).map(storeRef);
     return withStores(refs, async (others) => {
-      const next: Store = { ...store, email: to };
+      const next: Store = { ...store, email: to, movedAt: Date.now() };
       const moved = others.map(({ store: other, held: lock }) => ({ before: other, next: { ...other, email: to }, lock }));
       // The same checks as every other write (guardRecord), before anything is
       // written: each record keeps its catalog and every product in it.

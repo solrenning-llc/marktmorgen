@@ -109,9 +109,9 @@ type Entry = { tries: number; first: number; last: number; community?: string; p
 /** An account's first store's place as firstPlaceOf makes it, undefined when the row names none, null for anything else. */
 function placeOf(value: unknown): FirstPlace | undefined | null {
   if (value === undefined) return undefined;
-  const { files, images, record } = (value ?? {}) as Partial<Record<keyof FirstPlace, unknown>>;
-  if (typeof files !== "string" || typeof images !== "string" || typeof record !== "string") return null;
-  return /^[0-9a-f]{32}$/.test(files) && /^[0-9a-f]{24}$/.test(images) && /^nl:store:owner:[0-9a-f]{40}$/.test(record) ? { files, images, record } : null;
+  const { files, images, from, to } = (value ?? {}) as Partial<Record<keyof FirstPlace, unknown>>;
+  if (typeof files !== "string" || typeof images !== "string" || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)) return null;
+  return /^[0-9a-f]{32}$/.test(files) && /^[0-9a-f]{24}$/.test(images) ? { files, images, from: from as number, to: to as number } : null;
 }
 
 function parseEntry(raw: unknown): Entry | null {

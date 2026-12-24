@@ -788,7 +788,7 @@ const STORES_NOTICES: Record<string, { title: string; body: string }> = {
   },
   "deleted-last": {
     title: "Your store was deleted",
-    body: "Its addresses answer nothing for 30 days, and then anyone may take them. You are still logged in, and you can take a new address below.",
+    body: "Its addresses answer nothing for 30 days, and then anyone may take them. You are still logged in, and you can open a new store at any time.",
   },
   partly: {
     title: "The store was deleted, but a last step was not confirmed",

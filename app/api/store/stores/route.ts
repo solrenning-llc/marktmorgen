@@ -5,7 +5,7 @@ import { forgetStoreReadings } from "@/lib/store-readings";
 import { away, creatorFrom, storeCookie } from "@/lib/studio-route";
 import { limited } from "@/lib/request-guard";
 import { forgetStoreWorkflows } from "@/lib/flows";
-import { type Store, deleteStore, firstPlaceOf, imageFolder, storeFolder, storeRef } from "@/lib/store";
+import { type Store, type FirstPlace, deleteStore, firstPlaceOf, heldSince, imageFolder, storeFolder, storeRef } from "@/lib/store";
 import { deleteFile, listFiles } from "@/lib/file-store";
 import { isVaultConfigured } from "@/lib/vault";
 import { communityFolder } from "@/lib/community-image";
@@ -21,7 +21,7 @@ import { revokeAllKeys } from "@/lib/api-keys";
 import { endLapsed, findStoreSubscriptions, isBillingConfigured } from "@/lib/billing";
 import { forgetPath } from "@/lib/path";
 import { noteStoreFilesForgotten, queueStoreForget } from "@/lib/store-forget-retry";
-import { DELETED_STORE_DELETE_BATCH, DELETED_STORE_LIST_PAGES, firstStoreStands } from "@/lib/deleted-store-files";
+import { DELETED_STORE_DELETE_BATCH, DELETED_STORE_LIST_PAGES } from "@/lib/deleted-store-files";
 import { forgetStoreCalendar } from "@/lib/calendar-sync";
 import { forgetMemory } from "@/lib/assistant-memory-store";
 
@@ -37,10 +37,9 @@ import { forgetMemory } from "@/lib/assistant-memory-store";
  * DELETED_STORE_DELETE_BATCH files, and the note's one command, once for a store: the first pass of the line
  * deleted-store-files (tests/plan-cost-registry.ts).
  */
-async function forgetStoreFiles(store: Store): Promise<boolean> {
+async function forgetStoreFiles(store: Store, first: FirstPlace | null): Promise<boolean> {
   const ref = storeRef(store);
   const folder = await storeFolder(ref);
-  const first = store.extra ? null : await firstPlaceOf(ref);
   const prefixes = [
     `images/${await imageFolder(ref)}/`,
     `stores/${folder}/`,
@@ -51,9 +50,8 @@ async function forgetStoreFiles(store: Store): Promise<boolean> {
   for (const prefix of prefixes) {
     let paths: string[];
     try {
-      paths = await listFiles(prefix, DELETED_STORE_LIST_PAGES);
-      // An account's first store: its owner may have opened another in the same folders since (lib/deleted-store-files.ts).
-      if (first && paths.length && !prefix.startsWith("community/") && (await firstStoreStands(first))) continue;
+      // An account's first store: only what was written while it was there (lib/store.ts, FirstPlace).
+      paths = await listFiles(prefix, DELETED_STORE_LIST_PAGES, first && !prefix.startsWith("community/") ? first : undefined);
     } catch (error) {
       console.error(`a deleted store's files under ${prefix.split("/")[0]}/ could not be listed; they go in line to try again`, error);
       listedAll = false;
@@ -150,14 +148,14 @@ export async function POST(request: NextRequest) {
       // Its files: an empty store still keeps pictures (links, pages, emails, its community's posts) that app/api/image
       // hands to anybody with the address; its record is gone now, so only this and the line find them. A folder not
       // listed puts the store in the line, with its community, which lists every folder again (#4348).
-      const place = result.store.extra ? null : await firstPlaceOf(ref);
+      const place = result.store.extra ? null : await firstPlaceOf(ref, heldSince(result.store), Date.now());
       const putInLine = async () => {
         await queueStoreForget(result.store.statsId ?? null, result.store.sid, Date.now(), result.store.community?.id ?? null, place).catch((queued: unknown) =>
           console.error("putting a deleted store's webhooks, keys, assistant notes and files in line failed", queued),
         );
       };
       await Promise.all([
-        forgetStoreFiles(result.store)
+        forgetStoreFiles(result.store, place)
           .catch((error: unknown) => {
             console.error("forgetting a deleted store's files failed", error);
             return false;

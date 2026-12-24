@@ -3573,11 +3573,11 @@ export const PER_PAYMENT_LINES: CostLine[] = [
     feature: "A deleted store's files deleted (#4348, review by Claude 7 on f0320f0425): its folders listed and emptied at the delete and by the daily line, and its community's picture count forgotten",
     monthlyUsd: () => deletedStoreFilesCost(),
     sources: [
-      { file: "lib/deleted-store-files.ts", names: ["DELETED_STORE_LIST_PAGES", "DELETED_STORE_DELETE_BATCH", "listFiles(prefix, DELETED_STORE_LIST_PAGES)", "deletedStoreFolders", "removeDeletedStoreFiles", "if (shared && first && paths.length && (await firstStoreStands(first))) continue;", "await forgetPictures(communityFolder(communityId))"] },
+      { file: "lib/deleted-store-files.ts", names: ["DELETED_STORE_LIST_PAGES", "DELETED_STORE_DELETE_BATCH", "listFiles(prefix, DELETED_STORE_LIST_PAGES, during)", "deletedStoreFolders", "removeDeletedStoreFiles", "hands.list(prefix, first)", "await forgetPictures(communityFolder(communityId))"] },
       { file: "lib/file-store.ts", names: ["maxPages = Number.POSITIVE_INFINITY", "storage listing exceeded page limit"] },
       { file: "lib/community-files.ts", names: ["[\"DEL\", countKey(communityFolder)]"] },
       { file: "lib/store-forget-retry.ts", names: ["FORGET_TRIES", "FORGET_LATE_PASSES", "if (files) await removeDeletedStoreFiles(sid, community, undefined, until, place);", "[\"HEXISTS\", KEPT, field], [\"HEXISTS\", FILES, sid]", "givenUp === 1 || filesSeen === 1 ? { files: false as const } : {}", "if (filesToo) await noteStoreFilesForgotten(sid);", "[\"HSET\", FILES, sid, \"1\"]", "tries: 1, first: now", "queueUnseenFiles", "[\"HEXISTS\", FILES, sid], [\"HEXISTS\", KEPT, field], [\"HEXISTS\", QUEUE, field]"] },
-      { file: "app/api/store/stores/route.ts", names: ["forgetStoreFiles", "await listFiles(prefix, DELETED_STORE_LIST_PAGES)", "DELETED_STORE_DELETE_BATCH", "? noteStoreFilesForgotten(result.store.sid)"] },
+      { file: "app/api/store/stores/route.ts", names: ["forgetStoreFiles", "await listFiles(prefix, DELETED_STORE_LIST_PAGES, first", "DELETED_STORE_DELETE_BATCH", "? noteStoreFilesForgotten(result.store.sid)"] },
     ],
     basis: "Once for each deleted store, so against each of its payments, like the closure it takes instead (a store that never paid carries it in nonPayingWorst). Every pass at its most: each of its DELETED_STORE_FOLDERS folders (vault/, stores/, images/, community/) listed to DELETED_STORE_LIST_PAGES pages of a thousand paths (a folder with more fails the pass, counted and finally given up and reported, never listed further), one delete a DELETED_STORE_DELETE_BATCH paths listed, each list page and each delete call at BLOB_ADVANCED_OPERATION (Blob's paid price, doubled as a review ceiling; never a free quota; the vault's operations taken at the same price), its community's picture count forgotten (one DEL) and the line's write of a pass cut off by the deadline (one HSET), both at COMMAND. Passes: the delete's own first try (forgetStoreFiles) and one round of the line at most, FORGET_TRIES + FORGET_LATE_PASSES in all: a round is entered with one try spent (tries: 1), so it lists FORGET_TRIES - 1 times and FORGET_LATE_PASSES passes the deadline cut off; it ends only once its files are noted as seen to (nl:forget:files, HSET's count read exactly, else the try fails) or it is given up (nl:forget:kept), and the delete that listed every folder notes it too; a delete cut off part way (its request's time out) that neither noted its files nor put them in line has its one round started by the walk's admission instead (queueUnseenFiles, lib/closed-store-data.ts admitDeleted: a store noted, given up or still in line is left as it is; Codex X6's LOW on #4348), so every round started after either (the walk's admission, lib/closed-store-data.ts admitDeleted) forgets keys only (files: false), and either read in another shape puts nothing in line (Claude 6's MEDIUM on 8a05d01969: a round that finished noted nothing, and the walk's next round listed again). The two notes, the delete's and the round's, at COMMAND each; the reads are queueStoreForget's, within FORGET_TRY_COMMANDS. The keys' own forgetting stays FORGET_TRY_COMMANDS (NOT_A_COST); the job's time is its schedule's. Held by tests/deleted-store-files-cost.test.ts, on the real code with Blob paged and counted.",
   },
@@ -3814,13 +3814,12 @@ export const DELETED_STORE_FILES_NOTES = 2;
  * passes (the delete's own try and one round of the line at most), each listing every folder to
  * DELETED_STORE_LIST_PAGES pages and sending a delete a DELETED_STORE_DELETE_BATCH paths listed (each at
  * BLOB_ADVANCED_OPERATION), plus its DEL and the line's write (COMMAND each); and the two notes that its files were
- * seen to, the delete's and the round's (nl:forget:files, COMMAND each). An account's first store asks once a pass for
- * each folder but its community's whether another store was opened in it since (firstStoreStands, COMMAND each).
+ * seen to, the delete's and the round's (nl:forget:files, COMMAND each).
  */
 export function deletedStoreFilesCost(): number {
   const listPages = DELETED_STORE_FOLDERS * DELETED_STORE_LIST_PAGES;
   const deleteCalls = (DELETED_STORE_FOLDERS * DELETED_STORE_LIST_PAGES * 1000) / DELETED_STORE_DELETE_BATCH;
-  const pass = (listPages + deleteCalls) * BLOB_ADVANCED_OPERATION + (2 + DELETED_STORE_FOLDERS - 1) * COMMAND;
+  const pass = (listPages + deleteCalls) * BLOB_ADVANCED_OPERATION + 2 * COMMAND;
   return (FORGET_TRIES + FORGET_LATE_PASSES) * pass + DELETED_STORE_FILES_NOTES * COMMAND;
 }
 

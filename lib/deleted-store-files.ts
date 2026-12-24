@@ -36,8 +36,6 @@ import { deleteFile, listFiles } from "@/lib/file-store";
 import { communityFolder } from "@/lib/community-image";
 import { forgetPictures } from "@/lib/community-files";
 import { COMMUNITY_ID } from "@/lib/community-text";
-import { redisPipeline } from "@/lib/redis";
-import { countOf, repliesFor } from "@/lib/redis-reply";
 import { type FirstPlace, imageFolder, storeFolder } from "@/lib/store";
 import { isVaultConfigured } from "@/lib/vault";
 
@@ -55,8 +53,8 @@ export class OutOfTime extends Error {
 }
 
 export type FolderHands = {
-  /** Every path under a prefix. Throws when it cannot be read to its end. */
-  list: (prefix: string) => Promise<string[]>;
+  /** Every path under a prefix, or those written `during` some time. Throws when it cannot be read to its end. */
+  list: (prefix: string, during?: { from: number; to: number }) => Promise<string[]>;
   /** Deletes files. Throws when one could not be. */
   remove: (pathnames: string[]) => Promise<void>;
   /** Whether the file store that charges nothing for a download is set up here. Blob is always asked. */
@@ -64,7 +62,7 @@ export type FolderHands = {
 };
 
 const HANDS: FolderHands = {
-  list: (prefix) => listFiles(prefix, DELETED_STORE_LIST_PAGES),
+  list: (prefix, during) => listFiles(prefix, DELETED_STORE_LIST_PAGES, during),
   remove: deleteFile,
   vault: isVaultConfigured,
 };
@@ -76,7 +74,8 @@ function refOf(sid: string): string {
 
 /**
  * The folders a deleted store's files are in, each with the file store that keeps it. `first` says where an account's
- * first store kept them (lib/store.ts firstPlaceOf): `shared` marks the folders the account's next first store has too.
+ * first store kept them (lib/store.ts firstPlaceOf): `shared` marks the folders other stores have or had too: there
+ * only what was written while this one was there is its own.
  */
 export async function deletedStoreFolders(sid: string, communityId: string | null, first: FirstPlace | null = null): Promise<{ prefix: string; store: "vault" | "blob"; shared?: true }[]> {
   const ref = refOf(sid);
@@ -88,18 +87,6 @@ export async function deletedStoreFolders(sid: string, communityId: string | nul
     { prefix: `images/${first?.images ?? (await imageFolder(ref))}/`, store: "blob", ...shared },
     ...(communityId && COMMUNITY_ID.test(communityId) ? [{ prefix: `community/${communityFolder(communityId)}/`, store: "blob" as const }] : []),
   ];
-}
-
-/**
- * Whether a store is kept now under the key of an account's first store, read exactly: anything but Redis's own 0 or 1
- * throws. Asked after a folder is listed and before anything listed is deleted: with no store there, every file listed
- * is the deleted store's; with one there, the folder is that store's now, and its files are never touched. What the
- * deleted one left in it then goes with that store.
- */
-export async function firstStoreStands(first: FirstPlace): Promise<boolean> {
-  const there = countOf(repliesFor(await redisPipeline([["EXISTS", first.record]]), 1)?.[0]);
-  if (there !== 0 && there !== 1) throw new Error("whether an account opened a store again could not be read");
-  return there === 1;
 }
 
 /**
@@ -118,8 +105,7 @@ export async function removeDeletedStoreFiles(sid: string, communityId: string |
       break;
     }
     try {
-      const paths = await hands.list(prefix);
-      if (shared && first && paths.length && (await firstStoreStands(first))) continue;
+      const paths = await (shared && first ? hands.list(prefix, first) : hands.list(prefix));
       for (let at = 0; at < paths.length; at += DELETED_STORE_DELETE_BATCH) {
         if (Date.now() > until) {
           late = true;

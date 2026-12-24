@@ -15,9 +15,11 @@ import { finishClosed } from "@/lib/plan-closing";
 import { FORGET_TRIES, retryStoreForgets } from "@/lib/store-forget-retry";
 import { hostCalendarKeys } from "@/lib/host-calendar";
 import { hostId } from "@/lib/host-claims";
-import { type Store, addProduct, claimHandle, createStore, ensureListId, ensureStatsId, imageFolder, setPhotoId, storeFolder, storeForEmail, storeForId, storeRef } from "@/lib/store";
+import { type Store, addProduct, claimHandle, createStore, ensureListId, ensureStatsId, firstPlaceOf, heldSince, imageFolder, moveAccount, setCommunity, setPhotoId, storeFolder, storeForEmail, storeForId, storeRef } from "@/lib/store";
+import { communityFolder } from "@/lib/community-image";
+import { listFiles } from "@/lib/file-store";
 import { readPhoto, writePhoto } from "@/lib/store-photo";
-import { files, state } from "./store-delete-files-world";
+import { files, state, written } from "./store-delete-files-world";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -34,8 +36,11 @@ redis.pipeline = async (commands: (string | number)[][]) => {
   return garble ? replies.map((reply, i) => (garble?.(commands[i]) ? "OK" : reply)) : replies;
 };
 
-/** The question whether a store stands under the account's own key (lib/deleted-store-files.ts firstStoreStands). */
-const standing = (command: (string | number)[]) => command[0] === "EXISTS" && command.length === 2 && /^nl:store:owner:/.test(String(command[1]));
+/** A file written now, or at another time (ms). */
+const put = (path: string, at = Date.now()) => {
+  files.set(path, 1);
+  written.set(path, at);
+};
 
 /** The first store of an account, with a photo, a list with one person on it and its numbers' id. */
 async function opened(handle: string): Promise<Store> {
@@ -49,11 +54,11 @@ async function opened(handle: string): Promise<Store> {
   return store;
 }
 
-async function press(store: Store, confirm = store.handle): Promise<{ to: string; cookie: string }> {
+async function press(store: Store, confirm = store.handle, owner = OWNER): Promise<{ to: string; cookie: string }> {
   const form = new FormData();
   form.set("action", "delete");
   form.set("confirm", confirm);
-  const cookie = `${SESSION_COOKIE}=${await openSession(OWNER)}`;
+  const cookie = `${SESSION_COOKIE}=${await openSession(owner)}`;
   const response = await storesRoute(new NextRequest(`${SITE}/api/store/stores`, { method: "POST", headers: { origin: SITE, host: "marktmorgen.com", cookie, "x-nimbus-store": store.sid }, body: form }));
   return { to: new URL(response.headers.get("Location") ?? "/", SITE).searchParams.get("stores") ?? "", cookie };
 }
@@ -63,6 +68,13 @@ const kept = async (store: Store) => [Boolean(await readPhoto(store.photoId!)), 
 const walk = async (now = Date.now()) => eraseClosed(Date.now() + 20_000, finishClosed, now);
 /** The walk's gap taken as passed, so the next one may begin. */
 const gapPassed = () => one("HSET", WALK_KEY, "started", 0);
+
+/** The site's and the database's clock, moved on by the test. */
+const real = Date.now;
+let clock = 0;
+Date.now = () => real() + clock;
+/** The key an account's first store is kept under. */
+const ownerKeyOf = async () => redis.keys().find((key) => /^nl:store:owner:[0-9a-f]{40}$/.test(key))!;
 
 async function main(): Promise<void> {
   globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
@@ -75,8 +87,8 @@ async function main(): Promise<void> {
   await one("SET", calendar[0], "{}");
   const picture = `images/${await imageFolder(OWNER)}/link.webp`;
   const upload = `stores/${await storeFolder(OWNER)}/never-attached.zip`;
-  files.set(picture, 1);
-  files.set(upload, 1);
+  put(picture);
+  put(upload);
   is("an address typed wrong deletes nothing", [(await press(home, "makerhom")).to, (await storeForEmail(OWNER))?.sid], ["confirm", home.sid]);
   const pressed = await press(home);
   is("the studio says the account has no store left", pressed.to, "deleted-last");
@@ -138,52 +150,116 @@ async function main(): Promise<void> {
     redis.clear();
     files.clear();
     const late = await opened("makerhome");
-    files.set(picture, 1);
-    files.set(upload, 1);
+    put(picture);
+    put(upload);
     state.listFailing = true;
     console.error = () => {};
     is("the store is deleted, its files still there", [(await press(late)).to, files.size], ["deleted-last", 2]);
     is("a round that fails again keeps it in line", (await retryStoreForgets(Date.now() + 10_000)).done, 0);
     state.listFailing = false;
-    garble = standing;
+    written.set(picture, Number.NaN);
     const round = await retryStoreForgets(Date.now() + 10_000);
-    garble = undefined;
-    is("nor is any deleted while it cannot be told whether a store stands there", [round.done, files.size], [0, 2]);
+    is("a file whose date does not read stays, and the round is not done", [round.done, [...files.keys()]], [0, [picture]]);
+    put(picture, heldSince(late));
     console.error = quiet;
     const row = String((await one("HVALS", "nl:forget:q") as string[])[0]);
     is("it waits in the daily line, which never names its owner", [row.includes(await imageFolder(OWNER)), row.includes("@")], [true, false]);
     if (again) {
       await opened("makeragain");
-      files.set(`images/${await imageFolder(OWNER)}/new.webp`, 1);
+      put(`images/${await imageFolder(OWNER)}/new.webp`, Date.now() + 1);
     }
     is("the daily line sees it through", (await retryStoreForgets(Date.now() + 10_000)).done, 1);
-    is(again ? "with a store opened since, its folders are left alone" : "with none opened since, the files are gone", files.size, again ? 3 : 0);
+    is(again ? "with a store opened since, only its own file is left" : "with none opened since, the files are gone", files.size, again ? 1 : 0);
   }
 
-  part("a delete that could not tell whether a store was opened since, or that was cut off part way, loses no file");
+  part("a store that was there before, moved to another address, keeps every file it left behind");
+  for (const when of ["deleted at once", "through the daily line"] as const) {
+    redis.clear();
+    files.clear();
+    const NEW = "maker-new@example.test";
+    const live = await opened("makerlive");
+    const guide = `stores/${await storeFolder(OWNER)}/guide.pdf`;
+    // The live store's files, written before and up to its move; the next store at the old address is opened after it.
+    put(guide, heldSince(live));
+    put(picture, heldSince(live) + 1);
+    clock += 1_000;
+    const moved = await moveAccount(OWNER, NEW);
+    if (!moved.ok) throw new Error("not moved");
+    is("the record says when it moved, and the reader gives it back", [(await storeForEmail(NEW))?.movedAt, heldSince(moved.store) > heldSince(live) + 900], [moved.store.movedAt, true]);
+    clock += 1_000;
+    const next = await opened("makernext");
+    put(upload);
+    state.listFailing = when !== "deleted at once";
+    console.error = () => {};
+    is("the next store at the old address is deleted", (await press(next)).to, "deleted-last");
+    state.listFailing = false;
+    console.error = quiet;
+    clock += 1_000;
+    if (when !== "deleted at once") is("seen through later", (await retryStoreForgets(Date.now() + 10_000)).done, 1);
+    is("its own file is gone, the live store's are not", [...files.keys()].sort(), [picture, guide].sort());
+    // The live store, deleted at its new address: what others wrote there before it came is not its own.
+    const others = `images/${await imageFolder(NEW)}/before.webp`;
+    const own = `images/${await imageFolder(NEW)}/own.webp`;
+    put(others, moved.store.movedAt! - 1);
+    put(own);
+    // Its community's pictures are kept under the community's own id, so they go whatever the time.
+    const room = await setCommunity(NEW, true);
+    const id = room?.community?.id;
+    if (!id) throw new Error("no community");
+    const post = `community/${communityFolder(id)}/post.webp`;
+    put(post, moved.store.movedAt! - 1);
+    state.listFailing = when !== "deleted at once";
+    console.error = () => {};
+    is("the live store is deleted as well", (await press((await storeForEmail(NEW))!, undefined, NEW)).to, "deleted-last");
+    state.listFailing = false;
+    console.error = quiet;
+    if (when !== "deleted at once") await retryStoreForgets(Date.now() + 10_000);
+    is("at the address it moved to, only what was written since it came goes, and its community's pictures", [files.has(others), files.has(own), files.has(post)], [true, false, false]);
+  }
+
+  part("the other file store says when each file was written too");
+  Object.assign(process.env, { R2_ACCOUNT_ID: "a".repeat(32), R2_ACCESS_KEY_ID: "b".repeat(20), R2_SECRET_ACCESS_KEY: "c".repeat(40), R2_BUCKET: "vault-test" });
+  const usual = globalThis.fetch;
+  const day = "2026-12-24T10:00:00.000Z";
+  let dated = `<LastModified>${day}</LastModified>`;
+  globalThis.fetch = (async () => new Response(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>vault/f/a.zip</Key><Size>5</Size>${dated}</Contents></ListBucketResult>`)) as typeof fetch;
+  const between = (from: number, to: number) => listFiles("vault/f/", 1, { from: Date.parse(day) + from, to: Date.parse(day) + to }).catch(() => "threw");
+  is("a file is listed for the time it was written in", [await between(0, 0), await between(1, 9), await between(-9, -1)], [["vault/f/a.zip"], [], []]);
+  dated = "";
+  is("one with no date is not left out in silence", [await between(0, 0), await listFiles("vault/f/", 1)], ["threw", ["vault/f/a.zip"]]);
+  globalThis.fetch = usual;
+  for (const name of ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"]) delete process.env[name];
+
+  part("a store whose opening does not read deletes no file on a guess");
   redis.clear();
   files.clear();
-  const doubted = await opened("makerhome");
-  files.set(picture, 1);
+  const undated = await opened("makerhome");
+  put(picture);
+  await one("SET", await ownerKeyOf(), JSON.stringify({ ...JSON.parse(String(await one("GET", await ownerKeyOf()))), createdAt: "" }));
   console.error = () => {};
-  garble = standing;
-  is("nothing is deleted on a guess", [(await press(doubted)).to, files.size], ["deleted-last", 1]);
-  garble = undefined;
-  is("the daily line deletes it", [(await retryStoreForgets(Date.now() + 10_000)).done, files.size], [1, 0]);
+  is("it is deleted, its file stays, and the line gives it up and counts it", [(await press(undated)).to, files.size, (await retryStoreForgets(Date.now() + 10_000)).gaveUp], ["deleted-last", 1, 1]);
+
+  part("a delete that was cut off part way loses no file");
+  redis.clear();
+  files.clear();
   for (const keysToo of [false, true]) {
     redis.clear();
     files.clear();
     const cut = await opened("makerhome");
-    files.set(picture, 1);
-    files.set(upload, 1);
+    put(picture);
+    put(upload);
     state.cutOff = true;
     await Promise.race([press(cut), new Promise((settle) => setTimeout(settle, 300))]);
     state.cutOff = false;
     is("cut off: the record is gone, a file is left, and nothing is in line yet", [await storeForEmail(OWNER), files.size, await one("HLEN", "nl:forget:q")], [null, 1, 0]);
+    const queued = JSON.parse(String((await one("HVALS", BATCH_KEY) as string[])[0])) as { at: number };
+    clock += 1_000;
     garble = keysToo ? (command) => command[0] === "HGETALL" && command[1] === `nl:api:keys:${cut.sid}` : undefined;
     await walk();
     garble = undefined;
     is(keysToo ? "a walk that could not forget its keys puts it in line" : "the walk puts its files in line", await one("HLEN", "nl:forget:q"), 1);
+    const row = JSON.parse(String((await one("HVALS", "nl:forget:q") as string[])[0])) as { place: unknown };
+    is("with when it opened and when it was deleted", row.place, await firstPlaceOf(OWNER, Date.parse(cut.createdAt), queued.at));
     is("and the line deletes what was left", [(await retryStoreForgets(Date.now() + 10_000)).done, files.size], [1, 0]);
   }
   console.error = quiet;
@@ -191,7 +267,7 @@ async function main(): Promise<void> {
   part("an entry of the daily line whose place does not read is given up and counted, never said done");
   redis.clear();
   const odd = await opened("makerhome");
-  await one("HSET", "nl:forget:q", `${odd.statsId}|${odd.sid}`, JSON.stringify({ tries: 1, first: 1, last: 1, place: { files: "../x", images: "", record: "nl:x" } }));
+  await one("HSET", "nl:forget:q", `${odd.statsId}|${odd.sid}`, JSON.stringify({ tries: 1, first: 1, last: 1, place: { files: "../x", images: "", from: 1, to: 2 } }));
   console.error = () => {};
   const round = await retryStoreForgets(Date.now() + 10_000);
   console.error = quiet;

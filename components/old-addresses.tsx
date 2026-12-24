@@ -9,6 +9,7 @@ const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
   current: "That is the address your store uses now.",
   unknown: "That address does not belong to this store.",
+  domain: "We could not check your own domain just now, so nothing changed. Try again in a moment.",
   none: "This account has no store yet.",
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing changed.",

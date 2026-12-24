@@ -19,7 +19,7 @@ export async function POST(request: NextRequest) {
     if (!result.ok) {
       return Response.json(
         { ok: false, error: result.reason },
-        { status: result.reason === "current" ? 409 : 400 },
+        { status: result.reason === "domain" ? 503 : result.reason === "current" ? 409 : 400 },
       );
     }
     return Response.json({ ok: true, handle });

@@ -3247,7 +3247,7 @@ export async function moveAccount(
 
 export type ReleaseResult =
   | { ok: true; store: Store }
-  | { ok: false; reason: "none" | "current" | "unknown" };
+  | { ok: false; reason: "none" | "current" | "unknown" | "domain" };
 
 /**
  * Lets go of an address the store used before.
@@ -3262,6 +3262,10 @@ export type ReleaseResult =
  * Freeing the slot costs the name: it goes back on the shelf rather than
  * staying quietly in this account. That is what keeps the ceiling honest —
  * nobody can pile up names by releasing them.
+ *
+ * The store's own domain never stays behind: one still pointing at this address (a rename whose move was not known,
+ * renameHandle) goes to the store's present one first. Left there, it would open the store of whoever takes the name
+ * next. When that is not known to be done, nothing is let go: "domain".
  */
 export async function releaseHandle(
   email: string,
@@ -3273,6 +3277,9 @@ export async function releaseHandle(
     if (store.handle === handle) return { ok: false, reason: "current" };
     if (!store.previousHandles.includes(handle)) {
       return { ok: false, reason: "unknown" };
+    }
+    if (store.domain && !(await pointDomain(store.domain.name, [handle], store.handle))) {
+      return { ok: false, reason: "domain" };
     }
 
     await redisPipeline([

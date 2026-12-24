@@ -249,14 +249,17 @@ return redis.call("SADD", KEYS[1], ARGV[1])`;
 
 /**
  * Adds it (ADD_UNLESS_ERASED), or with no fence a plain SADD: "added", "there" when it was already, "erased" when the
- * student was just deleted and nothing was written. Any other reply is unknown and thrown (CX-123 rule 24).
+ * student was just deleted, and "unread" when whether they were does not read; nothing was written on either, so the
+ * caller gives back the room it took (and throws the second). Any other reply is unknown and thrown
+ * (CX-123 rule 24).
  */
-export async function addUnlessErased(key: string, member: string, fence: MembersFence | null): Promise<"added" | "there" | "erased"> {
+export async function addUnlessErased(key: string, member: string, fence: MembersFence | null): Promise<"added" | "there" | "erased" | "unread"> {
   const gate = fence && fencedBy(fence);
   const command: Command = gate ? ["EVAL", ADD_UNLESS_ERASED, 2, key, gate.key, member, gate.print, gate.seconds] : ["SADD", key, member];
   const reply = repliesFor(await redisPipeline([command]), 1)?.[0];
   if (reply === 1) return "added";
   if (reply === 0) return "there";
   if (gate && reply === -1) return "erased";
+  if (gate && reply === -2) return "unread";
   throw new UnknownReplyError("whether something of a student was kept");
 }

@@ -638,6 +638,12 @@ export async function sendTo(
   if (pause === undefined) return { done, rest: emails, stopped: "retry" };
   if (pause) return { done, rest: emails, stopped: "paused", pause };
   const tags = healthTags(store, true, tag?.campaign);
+  // What was taken for a batch that is known not to have gone, given back. A give-back that fails in the same short
+  // outage leaves the counts higher by this batch, and never turns a known no-send into an unknown one (issue #4112).
+  const handBack = async (n: number, day: MailDay) => {
+    await release(store, n, day).catch((error) => console.error("giving back a batch's emails failed", error));
+    await rampBack(watched, n).catch((error) => console.error("giving back a batch's portion failed", error));
+  };
   for (let i = 0; i < emails.length; ) {
     const room = await dailyRoom();
     if (room <= 0) return told({ done, rest: emails.slice(i), stopped: "day" });
@@ -661,8 +667,7 @@ export async function sendTo(
     try {
       tokens = await tokensFor(store.listId as string, chunk, store.handle, counting);
     } catch {
-      await release(store, chunk.length, day);
-      await rampBack(watched, chunk.length);
+      await handBack(chunk.length, day);
       return told({ done, rest: emails.slice(i), stopped: "retry" });
     }
     // The consented link keys are written before anything goes to the provider (lib/mail-clicks.ts): a write that
@@ -672,8 +677,7 @@ export async function sendTo(
     try {
       keys = counting?.size ? await rememberLinkKeys(store.listId as string, [...counting].map((email) => ({ email, token: tokens.get(email) ?? "" }))) : new Map<string, string>();
     } catch {
-      await release(store, chunk.length, day);
-      await rampBack(watched, chunk.length);
+      await handBack(chunk.length, day);
       return told({ done, rest: emails.slice(i), stopped: "retry" });
     }
     const messages: BatchMessage[] = chunk
@@ -688,8 +692,7 @@ export async function sendTo(
     if (outcome === "waiting") {
       // This invocation made no provider send. Existing allowance/portion
       // reservations may be returned; unknown acceptance never uses this path.
-      await release(store, chunk.length, day);
-      await rampBack(watched, chunk.length);
+      await handBack(chunk.length, day);
       return told({ done, rest: emails.slice(i), stopped: "sender" });
     }
     const refusedHere: { email: string; removed: boolean }[] = [];

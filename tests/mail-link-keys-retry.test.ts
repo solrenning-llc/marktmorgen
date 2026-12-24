@@ -28,8 +28,14 @@ import { done, is, part } from "./check";
 const clock = installVirtualClock({ maxMs: 1_500 });
 const actual = memory.pipeline.bind(memory);
 let failKeys = false;
+/** The same short outage goes on after the key's write: nothing that gives a count back answers either. */
+let goesOn = false, failBack = false;
 (memory as unknown as { pipeline: typeof memory.pipeline }).pipeline = (async (commands: (string | number)[][]) => {
-  if (failKeys && commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:mail-click-key-live"))) throw new Error("redis: connection reset");
+  if (failKeys && commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:mail-click-key-live"))) {
+    failBack = goesOn;
+    throw new Error("redis: connection reset");
+  }
+  if (failBack && commands.some((c) => (c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:give-back-floor")) || String(c[1]).startsWith("nl:mail:ramp:"))) throw new Error("redis: connection reset");
   return actual(commands);
 }) as typeof memory.pipeline;
 
@@ -92,6 +98,20 @@ async function main(): Promise<void> {
   is("nothing reached the provider", dispatch.calls, 0);
   is("the ramp's portion is given back: the ramp is as it was before the try", memory.run(["GET", ramp]), rampBefore);
   is("and the month's reservation too", await usedThisMonth(store.listId, windowId(store)), monthBefore);
+
+  part("The give-back fails in the same outage: still tried again later, never thrown");
+  await upsertContact(store.listId!, "third@example.com", { agreed: true, explicit: true, source: "free", sid: store.sid, clicks: true, title: "The Guide" }, ROOM);
+  memory.run(["DEL", ramp]);
+  await startRamp(healthId(store), RAMP_TRIGGER);
+  dispatch.calls = 0;
+  failKeys = true;
+  goesOn = true;
+  const outage = await sendTo(store, ["third@example.com"], "Synthetic", "Test only", "link-keys-outage", SEQUENCE).then((r) => ({ stopped: r.stopped, rest: r.rest }), (error: unknown) => ({ threw: String(error) }));
+  failKeys = false;
+  goesOn = failBack = false;
+  is("the reader is still to be sent, and nothing reached the provider", [outage, dispatch.calls], [{ stopped: "retry", rest: ["third@example.com"] }, 0]);
+  const recovered = await sendTo(store, ["third@example.com"], "Synthetic", "Test only", "link-keys-outage", SEQUENCE);
+  is("and is sent once Redis answers", [recovered.done, dispatch.calls], [["third@example.com"], 1]);
   clock.restore();
   done();
 }

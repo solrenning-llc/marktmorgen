@@ -21,7 +21,9 @@ let actualPrice = "price_IdemMonthly0001", actualConsent = "";
 /** What the fake Stripe does with the next charging update that it runs. */
 let mode: "applied" | "lost response" | "in flight" | "known rejection" | "declined" = "applied";
 // What voiding the declined switch's open invoice answers (#4739): only a confirmed "void" of that invoice is "declined".
-let voidReply: "void" | "lost" | "open" | "other" | "no id" | "not open" | "already void" = "void";
+let voidReply: "void" | "lost" | "landed" | "unread" | "open" | "other" | "no id" | "not open" | "already void" = "void";
+/** Whether Stripe holds the declined invoice as void: it refuses to void it a second time. */
+let invoiceVoid = false;
 /** Charging updates Stripe actually ran: each one is a charge. */
 let executions = 0;
 /** The Idempotency-Key header of every charging update sent, "" when none. */
@@ -81,10 +83,16 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return new Response(done.reply, { status: done.status });
   }
   if (method === "POST" && path.startsWith("/invoices/") && path.endsWith("/void")) {
-    if (voidReply === "lost") throw new TypeError("Synthetic connection lost after the void was sent");
+    if (invoiceVoid) return json({ error: { type: "invalid_request_error", message: "Synthetic: this invoice is not open, so it cannot be voided" } }, 400);
+    invoiceVoid = voidReply === "void" || voidReply === "landed" || voidReply === "unread";
+    if (voidReply === "lost" || voidReply === "landed" || voidReply === "unread") throw new TypeError("Synthetic connection lost after the void was sent");
     if (voidReply === "open") return json({ id: "in_IdemDeclined0001", status: "open" });
     if (voidReply === "other") return json({ id: "in_IdemSomethingElse1", status: "void" });
     return json({ id: "in_IdemDeclined0001", status: "void" });
+  }
+  if (method === "GET" && path === "/invoices/in_IdemDeclined0001") {
+    if (voidReply === "unread") throw new TypeError("Synthetic: the invoice could not be read either");
+    return json({ id: "in_IdemDeclined0001", status: invoiceVoid ? "void" : "open" });
   }
   throw new Error(`Missing synthetic response ${method} ${path}`);
 }) as typeof fetch;
@@ -157,6 +165,7 @@ async function main() {
       return flow === "tier" ? switchTier(store, token, subscription, b.product.id, at, consent) : switchYearly(store, token, subscription, at, consent);
     };
     const reset = async (next: typeof mode) => {
+      invoiceVoid = false;
       mode = next; executions = 0; keysSent.length = 0; kept.clear(); emails.length = 0;
       actualPrice = "price_IdemMonthly0001"; actualConsent = "";
       await lockRunsOut();
@@ -174,7 +183,7 @@ async function main() {
 
     // #4739: a declined switch is "declined" only once Stripe confirms that invoice void. A lost void answer, one
     // still open, one about another invoice, or a first answer naming no invoice, or one that is not open, is "unconfirmed", and the lock stays.
-    for (const reply of ["lost", "open", "other", "no id", "not open"] as const) {
+    for (const reply of ["lost", "unread", "open", "other", "no id", "not open"] as const) {
       await reset("declined");
       voidReply = reply;
       const result = await attempt(now, now);
@@ -185,6 +194,11 @@ async function main() {
     await reset("declined");
     voidReply = "already void";
     is(`${flow}: an invoice already void needs no other answer`, reasonOf(await attempt(now, now)), "declined");
+    for (const reply of ["void", "landed"] as const) {
+      await reset("declined");
+      voidReply = reply;
+      is(`${flow}: void ${reply}, then the same press twice more — declined each time, never locked`, [reasonOf(await attempt(now, now)), reasonOf(await attempt(now, now)), reasonOf(await attempt(now, now)), (await redis.pipeline([["EXISTS", `nl:tier:${subscription}:lock`]]))[0]], ["declined", "declined", "declined", 0]);
+    }
     voidReply = "void";
 
     // 1. The first update is still running at Stripe when its answer is given up; the lock runs out; the member sends

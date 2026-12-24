@@ -17,7 +17,7 @@
  * hour (owner, C3-80 (b)) so a creator changing the boxes does not ask Stripe
  * each time; every count shown from it says when it was read (`at`):
  *
- *   nl:stats:<statsId>:ledger   JSON { c: currency, p: partial, t: read at ms, v: 4, r: [[address, cents, last ms, channel, orders], …] }, an hour
+ *   nl:stats:<statsId>:ledger   JSON { c: currency, p: partial, t: read at ms, v: 7, r: [[address, cents, last ms, channel, orders], …] }, under the Stripe account and currency it is of (lib/read-under.ts), an hour
  *   nl:mail:segs:<listId>       hash: <id> → JSON Segment, the store's saved groups
  *
  * A group is a name over the choices the composer already has: who, one
@@ -27,7 +27,9 @@ import { importedBuyers, importedWhoKey } from "@/lib/imported-purchases";
 import { IMPORTED_CHANNEL } from "@/lib/channel-names";
 import { randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { keepUnlessErased, suppressedAmong } from "@/lib/suppression";
+import { deletionsAmong } from "@/lib/suppression";
+import { keepUnlessErasedWhileLive } from "@/lib/store-live-copy";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { keptUnder, underText } from "@/lib/read-under";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { normaliseEmail } from "@/lib/auth";
@@ -235,18 +237,33 @@ export async function buyerLedger(store: Store, count?: (units: number) => Promi
   const backs = [...refunds.rows, ...disputes.rows, ...(paypalBack?.rows ?? []).map((r) => ({ cents: r.cents, paymentIntent: paypalPaymentId(r.capture) }))];
   for (const back of backs) if (back.paymentIntent) takenBack.set(back.paymentIntent, (takenBack.get(back.paymentIntent) ?? 0) + back.cents);
   const kept = (paymentIntents: string[], cents: number) => Math.max(0, cents - paymentIntents.reduce((sum, intent) => sum + (takenBack.get(intent) ?? 0), 0));
+  // Buyers brought over from another platform (lib/imported-purchases.ts): history, never a sale. Read unread or fewer than
+  // the HLEN counted before: the reading is partial, and no hour-long copy is kept without them (sweep A6, CX-123 rule 24).
+  const importedRead = await importedBuyers(store.statsId).catch((error: unknown) => {
+    console.error("reading a store's imported buyers failed", error);
+    return null;
+  });
+  const importedEmails = [...(importedRead ?? new Map<string, number>()).keys()];
+  // Stripe and PayPal keep the purchase of somebody the store has deleted, so each reading finds them again: nothing they
+  // bought up to that second is read here (#4379). What they bought since is a purchase like any other. Who was
+  // deleted not read: nothing is answered, never somebody deleted among the buyers.
+  const boughtBy = (sale: (typeof sales)[number]): string => {
+    const details = sale.row.customer_details as { email?: unknown } | null | undefined;
+    const raw = sale.upsell ? sale.row.receipt_email : details?.email;
+    return typeof raw === "string" && raw.trim() ? normaliseEmail(raw) : "";
+  };
+  const deleted = await deletionsAmong(store.listId, [...new Set([...sales.map(boughtBy), ...renewals.rows.map((r) => normaliseEmail(r.email)), ...importedEmails])].filter(Boolean));
+  const beforeDeletion = (email: string, created: number) => deleted.has(email) && !(Math.floor(created / 1000) > deleted.get(email)!);
   const buyers = new Map<string, LedgerEntry & { firstAt: number }>();
   for (const sale of sales) {
     if ((sale.row.metadata as Record<string, string> | null | undefined)?.kind === "tip") continue;
-    const details = sale.row.customer_details as { email?: unknown } | null | undefined;
-    const raw = sale.upsell ? sale.row.receipt_email : details?.email;
-    if (typeof raw !== "string" || !raw.trim()) continue;
+    const email = boughtBy(sale);
+    if (!email || beforeDeletion(email, sale.created)) continue;
     // Given back in full: not a purchase (a free copy, which cost nothing, still is).
     // A checkout that started a subscription carries no payment of its own: its first invoice's is the one refunded.
     const sessionInvoice = sale.row.invoice && typeof sale.row.invoice === "object" ? (sale.row.invoice as { id?: unknown }).id : sale.row.invoice;
     const left = kept(sale.paymentIntent ? [sale.paymentIntent] : paymentsOfInvoice(sessionInvoice), sale.cents);
     if (sale.cents > 0 && left === 0) continue;
-    const email = normaliseEmail(raw);
     const row = buyers.get(email) ?? { cents: 0, last: 0, channel: "direct", orders: 0, firstAt: Infinity };
     if (sale.currency === store.currency) row.cents += left;
     if (!sale.upsell) row.orders += 1;
@@ -260,12 +277,14 @@ export async function buyerLedger(store: Store, count?: (units: number) => Promi
   }
   // A renewal is a payment: it moves the last purchase, adds what was kept in the store's currency, and counts as one more time they bought.
   for (const renewal of renewals.rows) {
+    const email = normaliseEmail(renewal.email);
+    // A membership still paid after the person's deletion is not them coming back: only a purchase made since is.
+    if (deleted.has(email) && (!buyers.has(email) || beforeDeletion(email, renewal.created))) continue;
     // Every part of a renewal paid in parts (#4410): the ones the invoice names, with the account's list of invoice
     // payments, each once. Looked up there, with its coverage, when the invoice's own are not known to be all.
     const listed = renewal.paymentsComplete ? (invoicePayments?.byInvoice.get(renewal.invoice) ?? []).filter(Boolean) : paymentsOfInvoice(renewal.invoice);
     const left = kept([...new Set([...renewal.paymentIntents, ...listed])], renewal.cents);
     if (left === 0) continue;
-    const email = normaliseEmail(renewal.email);
     // A buyer known only by a renewal came from the channel the subscription was sold through.
     const row = buyers.get(email) ?? { cents: 0, last: 0, channel: renewal.channel || "direct", orders: 0, firstAt: Infinity };
     if (renewal.currency === store.currency) row.cents += left;
@@ -276,30 +295,38 @@ export async function buyerLedger(store: Store, count?: (units: number) => Promi
   }
   // Partial when any list was cut short or unread, or when an invoice's payment was needed and not found.
   const partial = readPartial || missed;
-  // Buyers brought over from another platform (lib/imported-purchases.ts): history, never a sale.
-  // Nothing spent here and no purchase date here; they first came "imported". Read unread or fewer than the HLEN
-  // counted before: the reading is partial, and no hour-long copy is kept without them (sweep A6, CX-123 rule 24).
-  const importedRead = await importedBuyers(store.statsId).catch((error: unknown) => {
-    console.error("reading a store's imported buyers failed", error);
-    return null;
-  });
+  // Buyers brought over: nothing spent here and no purchase date here; they first came "imported".
   const importedMissed = !importedRead || importedRead.size < imported;
   const out: Ledger = { buyers: new Map([...buyers].map(([e, r]) => [e, { cents: r.cents, last: r.last, channel: r.channel, orders: r.orders }])), partial: partial || importedMissed, at };
-  for (const email of (importedRead ?? new Map<string, number>()).keys()) {
-    if (!out.buyers.has(email)) out.buyers.set(email, { cents: 0, last: 0, channel: IMPORTED_CHANNEL, orders: 0 });
+  for (const email of importedEmails) {
+    if (!deleted.has(email) && !out.buyers.has(email)) out.buyers.set(email, { cents: 0, last: 0, channel: IMPORTED_CHANNEL, orders: 0 });
   }
-  // Stripe and PayPal keep the purchase of somebody the store has deleted, so each reading finds them again: they are
-  // left out here (#4379), and where the copy is kept, in one step with the write, so somebody deleted while this was
-  // read is never put back in it (their deletion writes their print before it lets the copy go, forgetLedgerCopy).
-  // Who was deleted not read: nothing is answered, never somebody deleted among the buyers.
-  for (const email of await suppressedAmong(store.listId, [...out.buyers.keys()])) out.buyers.delete(email);
-  // A store with no list (from before lists) has nobody to look up, and one given its list by a deletion meanwhile would
-  // not be asked: no copy naming anybody is kept for it.
+  // The copy is kept in one step with a second look at who was deleted, so somebody deleted while this was read is never
+  // put back in it (their deletion writes their print before it lets the copy go, forgetLedgerCopy), and a store erased
+  // meanwhile gets no copy back. A store with no list (from before lists) has nobody to look up, and one given its list
+  // by a deletion meanwhile would not be asked: no copy naming anybody is kept for it.
   if (store.statsId && isRedisConfigured() && !importedMissed && (store.listId || !out.buyers.size)) {
+    const key = ledgerKey(store.statsId);
     const rows: Row[] = [...out.buyers].map(([e, r]) => [e, r.cents, r.last, r.channel, r.orders]);
     const text = underText(store, { p: partial, r: rows, t: at, v: LEDGER_SHAPE });
-    if (!store.listId || !rows.length) await redisPipeline([["SET", ledgerKey(store.statsId), text, "EX", LEDGER_SECONDS]]).catch(() => {});
-    else for (const email of await keepUnlessErased(ledgerKey(store.statsId), store.listId, text, LEDGER_SECONDS, rows.map(([e]) => e)).catch(() => [])) out.buyers.delete(email);
+    const names = rows.map(([e]) => e);
+    // Whoever bought again after their deletion has a print that the step would find: they are asked about after it.
+    const never = names.filter((email) => !deleted.has(email));
+    let said = false;
+    if (!store.listId || !never.length) said = (await setWhileStoreLive(store, key, text, LEDGER_SECONDS).catch(() => "unknown")) !== "unknown";
+    else {
+      const gone = await keepUnlessErasedWhileLive(store, key, store.listId, text, LEDGER_SECONDS, never).catch(() => null);
+      said = gone !== null;
+      for (const email of gone ?? []) out.buyers.delete(email);
+    }
+    // The step did not say, or somebody came back: looked at again, everybody or only them. Deleted since: they go, and the copy.
+    const ask = said ? names.filter((email) => deleted.has(email)) : names;
+    if (ask.length) {
+      const now = await deletionsAmong(store.listId, ask);
+      const again = ask.filter((email) => now.get(email) !== deleted.get(email));
+      for (const email of again) out.buyers.delete(email);
+      if (again.length) await redisPipeline([["DEL", key]]);
+    }
   }
   return out;
 }

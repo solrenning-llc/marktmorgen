@@ -19,10 +19,12 @@ import { suppressedKey, suppressionPrint } from "@/lib/suppression";
  * a new one under the same key; X5 on #4942), ARGV[5] the store's ref, which a store with an id's id key must still
  * hold (v3, the rule of store-claim-live:v1, lib/live-fence.ts: moveAccount repoints the id key, and an erasure begun
  * after a move marks the new ref's field, so EXISTS alone let a copy built under the old ref land), ARGV[6..] the
- * prints of who it names (at least one). The store gone, erasing, moved or no longer its owner's: the copy goes and
+ * prints of who it names (at least one), asked a thousand at a time (Lua passes a call no more than some eight
+ * thousand). The store gone, erasing, moved or no longer its owner's: the copy goes and
  * {0} is answered, never a place; an owner record that does not parse answers -1, nothing written. Otherwise as
- * KEEP_UNLESS_ERASED. Billed 2 more than it (GET, HGET). lib/redis-memory.ts runs it the same way. Used for the kept readings (lib/store-readings.ts,
- * READING_COPY_LIVE) and the memberships' cache (lib/membership-numbers.ts). The members' health copy
+ * KEEP_UNLESS_ERASED. Billed 2 more than it (GET, HGET), and 1 more for each
+ * thousand past the first. lib/redis-memory.ts runs it the same way. Used for the kept readings (lib/store-readings.ts,
+ * READING_COPY_LIVE), the memberships' cache (lib/membership-numbers.ts) and the buyers' copy (lib/segments.ts). The members' health copy
  * (lib/member-health.ts) still uses the plain KEEP_UNLESS_ERASED, on purpose (commercial review C5-20261119-1330).
  */
 export const KEEP_UNLESS_ERASED_LIVE = `-- marktmorgen:reading-copy-live:v3
@@ -45,10 +47,12 @@ if not live then
   redis.call("DEL", KEYS[3])
   return {0}
 end
-local found = redis.call("HMGET", KEYS[4], unpack(ARGV, 6))
 local gone = {}
-for i = 1, #found do
-  if found[i] then gone[#gone + 1] = i end
+for first = 6, #ARGV, 1000 do
+  local found = redis.call("HMGET", KEYS[4], unpack(ARGV, first, math.min(first + 999, #ARGV)))
+  for i = 1, #found do
+    if found[i] then gone[#gone + 1] = first + i - 6 end
+  end
 end
 if #gone > 0 then
   redis.call("DEL", KEYS[3])

@@ -20,6 +20,7 @@ import type { Store } from "@/lib/store";
 import { readDraftAudience } from "@/lib/mail-draft-audience";
 import { rfmGroup } from "@/lib/rfm-rules";
 import { sameNarrow } from "@/lib/segments-rules";
+import { markLive } from "./live-store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -82,7 +83,8 @@ globalThis.fetch = (async (input: string | URL | Request) => {
 
 function shop(): Store {
   return {
-    sid: "sidbake00001",
+    sid: "5".repeat(32),
+    email: "owner@example.com",
     handle: "bakery",
     previousHandles: [],
     releasedHandles: [],
@@ -101,6 +103,7 @@ async function main(): Promise<void> {
   redis.clear();
   process.env.STRIPE_SECRET_KEY = "sk_test_segments_only_a_stand_in";
   const store = shop();
+  await markLive(store);
 
   part("What a request may ask");
   is("an amount, a channel and an offered number of days", readNarrow({ minSpent: 10000.4, channel: " Instagram ", quietDays: 90 }), { minSpent: 10000, channel: "instagram", quietDays: 90 });

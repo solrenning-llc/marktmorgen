@@ -15,7 +15,7 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { LIKE_PRESS } from "@/lib/community";
-import { ORDER_WRITE, ORDER_WRITE_IF_NEW, ORDER_WRITE_IF_SAME, ORDER_WRITE_IF_STORE_LIVE, ORDER_WRITE_ONCE } from "@/lib/order-data";
+import { ORDER_WRITE, ORDER_WRITE_IF_NEW, ORDER_WRITE_IF_SAME, ORDER_WRITE_IF_STORE_LIVE, ORDER_WRITE_ONCE, ORDER_WRITE_UNLESS_ERASED } from "@/lib/order-data";
 import { MemoryRedis } from "@/lib/redis-memory";
 
 const WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of value";
@@ -144,6 +144,10 @@ const ORDER_RUNS: (Run & { made: string })[] = [
   { name: "ORDER_WRITE_ONCE, a command refused, so the mark goes", setup: [["SET", "l", "x"]], eval: order(ORDER_WRITE_ONCE, [["SET", "k", "v", "NX"], ["SADD", "l", "a"]]), made: "get exists type type set type strlen exists type sadd exists hget hget hset del", calls: 15, reply: [128, "OK", refused(WRONGTYPE)] },
   { name: "ORDER_WRITE_IF_STORE_LIVE, no store", setup: [], eval: order(ORDER_WRITE_IF_STORE_LIVE, [setnx], { keys: ["live", "erasing"], after: ["f"] }), made: "exists", calls: 1, reply: [-3] },
   { name: "ORDER_WRITE_IF_STORE_LIVE, written", setup: [["SET", "live", "ref"]], eval: order(ORDER_WRITE_IF_STORE_LIVE, [setnx], { keys: ["live", "erasing"], after: ["f"] }), made: "exists hexists, then the nine", calls: 11, reply: [208, 1] },
+  { name: "ORDER_WRITE_UNLESS_ERASED, nobody deleted", setup: [], eval: order(ORDER_WRITE_UNLESS_ERASED, [setnx], { keys: ["prints"], after: ["who", "900"] }), made: "hget, then the nine", calls: 10, reply: [208, 1] },
+  { name: "ORDER_WRITE_UNLESS_ERASED, deleted long ago", setup: [["HSET", "prints", "who", "1"]], eval: order(ORDER_WRITE_UNLESS_ERASED, [setnx], { keys: ["prints"], after: ["who", "900"] }), made: "hget time, then the nine", calls: 11, reply: [208, 1] },
+  { name: "ORDER_WRITE_UNLESS_ERASED, just deleted", setup: [["HSET", "prints", "who", "99999999999"]], eval: order(ORDER_WRITE_UNLESS_ERASED, [setnx], { keys: ["prints"], after: ["who", "900"] }), made: "hget time", calls: 2, reply: [-4] },
+  { name: "ORDER_WRITE_UNLESS_ERASED, a deletion that does not read", setup: [["HSET", "prints", "who", "soon"]], eval: order(ORDER_WRITE_UNLESS_ERASED, [setnx], { keys: ["prints"], after: ["who", "900"] }), made: "hget", calls: 1, reply: [-5] },
   { name: "LIKE_PRESS, the lock another press's", setup: [locked], eval: press("mine", "0", "1"), made: "get", calls: 1, reply: [0] },
   { name: "LIKE_PRESS, the like changed", setup: [locked, ["SADD", "likes", "who"]], eval: press("tok", "0", "1"), made: "get sismember", calls: 2, reply: [2] },
   { name: "LIKE_PRESS, liked with no point", setup: [locked], eval: press("tok", "0", "0"), made: "get sismember sadd sadd", calls: 4, reply: [1, 1, 1, 0] },

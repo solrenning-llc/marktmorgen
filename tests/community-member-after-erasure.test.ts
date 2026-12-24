@@ -7,10 +7,10 @@
 import { NextRequest } from "next/server";
 import { communityViewer } from "@/lib/community-access";
 import { freshConfig, memberKey, readConfig, saveConfig } from "@/lib/community";
-import { deletedDuring } from "@/lib/erasure-fence";
 import { mintPass, passCookieName } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, ownerKey, setCommunity, setSubscription, storeForEmail, storeRef, type Store } from "@/lib/store";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { dataKey } from "@/lib/store-data";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -52,7 +52,7 @@ async function main(): Promise<void> {
     return [seen.state, record(who) !== null];
   };
   /** Runs `then` once, right before or right after the member's record is written. */
-  const around = (when: "before" | "after", then: () => Promise<unknown>) => {
+  const around = (when: "before" | "after", then: () => Promise<unknown>, lost = false) => {
     let ran = false;
     redis.pipeline = (async (commands: Command[]) => {
       const here = !ran && commands.some((c) => c[0] === "EVAL" && c.includes("HSETNX") && c.includes(`nl:cm:${id}:m`));
@@ -61,6 +61,7 @@ async function main(): Promise<void> {
       if (when === "before") await then();
       const out = await real(commands);
       if (when === "after") await then();
+      if (lost) throw new Error("the database did not answer (synthetic)");
       return out;
     }) as typeof redis.pipeline;
     return () => {
@@ -79,7 +80,9 @@ async function main(): Promise<void> {
     const who = await buyer(`gone-${when}@example.com`);
     const before = room();
     const stop = around(when, async () => is("control: the deletion completes", (await erasePerson(club, who.email, { kind: "person" })).ok, true));
-    is(`the deletion lands ${when} the record: it could not be checked, and nothing is kept`, [await enter(who), stop()], [["unknown", false], true]);
+    // After the record is made, the deletion finds it and takes it, as it would a minute later.
+    is(`the deletion lands ${when} the record: nothing is kept`, [await enter(who), stop()], [[when === "before" ? "unknown" : "in", false], true]);
+    is("and they are nobody to it from then on", await enter(who), ["out", false]);
     is("the room it took is given back, but for one rounding step (lib/order-data.ts)", room() - before <= 16, true);
   }
 
@@ -90,26 +93,35 @@ async function main(): Promise<void> {
   const again = await buyer("back@example.com");
   is("in", await enter(again), ["in", true]);
 
-  part("Whether they were deleted does not read: nothing is kept, and the next visit lets them in");
-  const within = (c: Command) => String(c[1]).startsWith("-- marktmorgen:erased-within:v1");
-  for (const [name, answer] of [["lost", undefined], ["another shape", ["x"]], ["a mark that is not a time", [-1]]] as const) {
-    const who = await buyer(`${name.length}@example.com`);
-    redis.pipeline = (async (commands: Command[]) => {
-      if (!commands.some(within)) return real(commands);
-      if (!answer) throw new Error("the database did not answer (synthetic)");
-      return [...answer];
-    }) as typeof redis.pipeline;
-    is(name, await enter(who), ["unknown", false]);
-    redis.pipeline = real;
-    is("the next visit", await enter(who), ["in", true]);
+  part("The write lands and its answer is lost: the deletion that follows takes it, and one before it left nothing to take");
+  for (const when of ["before", "after"] as const) {
+    const who = await buyer(`lost-${when}@example.com`);
+    const stop = around(when, () => erasePerson(club, who.email, { kind: "person" }), true);
+    is(`the deletion lands ${when} the record`, [await enter(who).catch((error: Error) => error.message), stop(), record(who)], ["the database did not answer (synthetic)", true, null]);
   }
 
-  part("A store read before its first deletion made its list");
-  const dee = await buyer("dee@example.com");
-  await erasePerson(club, dee.email, { kind: "person" });
-  is("its record is asked for the list", await deletedDuring({ ...club, listId: null }, dee.email, Date.now()), true);
-  is("somebody else was not deleted", await deletedDuring({ ...club, listId: null }, "eve@example.com", Date.now()), false);
-  is("a request that ran for long is counted from its start", [redis.advance(16 * 60_000), await deletedDuring(club, dee.email, Date.now()), await deletedDuring(club, dee.email, Date.now() - 5 * 60_000)].slice(1), [false, true]);
+  part("When they were deleted does not read: nothing is kept, and it is not said as full");
+  const odd = await buyer("odd@example.com");
+  redis.run(["HSET", suppressedKey(club.listId!), suppressionPrint(club.listId!, odd.email), "soon"]);
+  is("nothing is written", [await enter(odd).catch((error: Error) => error.name), record(odd)], ["UnknownReplyError", null]);
+
+  part("Somebody whose purchases cannot all be read is told to come back, not to write to the creator");
+  const many = await buyer("many@example.com");
+  redis.run(["SET", `nl:cm:${id}:h:${many.k}`, JSON.stringify({ v: version, ids: [ticket.product.id], held: [ticket.product.id], lasting: true, why: "volume" })]);
+  const stopMany = around("before", () => erasePerson(club, many.email, { kind: "person" }));
+  const seen = await communityViewer(club, many.cookies as never);
+  is("not known just now", [seen.state, "lasting" in seen && seen.lasting, stopMany()], ["unknown", false, true]);
+
+  part("A store with no list of deleted people, and no way to make one now: not known, and nothing kept");
+  const fay = await buyer("fay@example.com");
+  const key = await ownerKey(storeRef(club));
+  const kept = redis.run(["GET", key]) as string;
+  const { listId: _gone, ...without } = JSON.parse(kept) as Record<string, unknown>;
+  redis.run(["SET", key, JSON.stringify(without)]);
+  redis.run(["SET", `nl:list:try:${club.statsId}:${new Date().toISOString().slice(0, 10)}`, "1"]);
+  is("not known", await enter(fay, { ...club, listId: null }), ["unknown", false]);
+  redis.run(["SET", key, kept]);
+  is("with its list, in", await enter(fay, { ...club, listId: null }), ["in", true]);
   done();
 }
 

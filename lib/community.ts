@@ -47,7 +47,8 @@
 import { randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
-import { type DataOwner, ORDER_WRITE, fieldReleaseBytes, orderScriptWith, orderWrite, releaseOrderData } from "@/lib/order-data";
+import { DELETION_RUN_SECONDS, type MembersFence, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { type DataOwner, ORDER_WRITE, fieldReleaseBytes, orderScriptWith, orderWrite, orderWriteUnlessErased, releaseOrderData } from "@/lib/order-data";
 import { HASH_DEL_IF } from "@/lib/redis-take";
 import { UnknownReply, exactReplies, replyCount } from "@/lib/redis-exact";
 import { normaliseEmail } from "@/lib/auth";
@@ -724,8 +725,14 @@ async function patchMember(
  * The record of someone who has just been let in, made the first time they
  * come and dated each time after, at most once an hour so reading costs no
  * write. Null when the community already holds as many people as it can.
+ *
+ * `fence`: whose deletion a first record is written against (lib/erasure-fence.ts), in one step with the write
+ * (lib/order-data.ts, ORDER_WRITE_UNLESS_ERASED): "deleted" when the store deleted them while they were being let in,
+ * and nothing was written.
  */
-export async function touchMember(id: string, email: string, existing: Member | null, owner: DataOwner): Promise<Member | null> {
+export async function touchMember(id: string, email: string, existing: Member | null, owner: DataOwner): Promise<Member | null>;
+export async function touchMember(id: string, email: string, existing: Member | null, owner: DataOwner, fence: MembersFence | null): Promise<Member | "deleted" | null>;
+export async function touchMember(id: string, email: string, existing: Member | null, owner: DataOwner, fence: MembersFence | null = null): Promise<Member | "deleted" | null> {
   const key = memberKey(email);
   const at = now();
   if (existing) {
@@ -741,7 +748,9 @@ export async function touchMember(id: string, email: string, existing: Member | 
   // HSETNX: two first visits at once make one record, not two. Counted in
   // the store's room at what it adds (lib/order-data.ts); what a member adds
   // to it later is taken from the room (MEMBERS_SLOT).
-  await orderWrite(owner, [["HSETNX", membersKey(id), key, JSON.stringify(member)]]);
+  const made = [["HSETNX", membersKey(id), key, JSON.stringify(member)]];
+  if (!fence) await orderWrite(owner, made);
+  else if (!(await orderWriteUnlessErased(owner, made, suppressedKey(fence.listId), suppressionPrint(fence.listId, fence.emails[0]), DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds))))) return "deleted";
   return (await readMember(id, key)) ?? member;
 }
 

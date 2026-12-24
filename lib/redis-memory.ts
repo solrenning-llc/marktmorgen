@@ -4320,6 +4320,22 @@ export class MemoryRedis {
           if (this.run(["HEXISTS", erasing, field]) === 1) return [-3];
           return this.orderWrite([String(count - 2), ...keys.slice(0, -2), ...argv.slice(0, -1)]);
         }
+        // lib/order-data.ts ORDER_WRITE_UNLESS_ERASED: the ordinary measured write, only while the person's print (the final
+        // key's field, the last but one argument) is not that recent on this stand-in's clock.
+        if (key.startsWith("-- marktmorgen:order-write-unless-erased:v1\n")) {
+          const count = Number(args[0]);
+          const keys = args.slice(1, 1 + count);
+          const argv = args.slice(1 + count);
+          if (!Number.isSafeInteger(count) || count < 3 || argv.length < 3) return [-1];
+          this.scriptCalls += 1;
+          const at = this.run(["HGET", keys[count - 1], argv[argv.length - 2]]);
+          if (at !== null && at !== undefined) {
+            if (!/^\d+$/.test(String(at))) return [-5];
+            this.scriptCalls += 1;
+            if (Number(at) >= Math.floor(this.now() / 1000) - Number(argv[argv.length - 1])) return [-4];
+          }
+          return this.orderWrite([String(count - 1), ...keys.slice(0, -1), ...argv.slice(0, -2)]);
+        }
         // lib/licence-keys.ts SALE_SWAP: a sale's place among the keys given changed only while it holds the expected mark.
         if (key.startsWith("-- marktmorgen:license-sale-swap:v1\n") && args[0] === "1" && args.length === 5) {
           const [, sales, reference, expected, next] = args;

@@ -7,12 +7,13 @@
  *
  * Synthetic people and store; the email provider is a stand-in; MemoryRedis.
  */
+import { createHash } from "node:crypto";
 import type { LessonComment } from "@/lib/lesson-comments-rules";
 import { CREATOR_AUTHOR } from "@/lib/lesson-comments-rules";
 import { tellStudentOfReview } from "@/lib/assignment-notify";
 import { emailKey, studentEmail, touchStudent } from "@/lib/learn";
 import { tellStudent } from "@/lib/lesson-comment-notify";
-import { type Listing, type Store, claimHandle, ensureStatsId, storeForEmail } from "@/lib/store";
+import { type Listing, type Store, claimHandle, ensureListId, ensureStatsId, storeForEmail } from "@/lib/store";
 import { STUDENT_ERASED_SECONDS, STUDENT_MAIL_CHECK_COMMANDS, studentMayBeEmailed } from "@/lib/student-mail";
 import { suppressCommand } from "@/lib/suppression";
 import { ERASURE_SECONDS } from "@/lib/waitlist";
@@ -57,6 +58,13 @@ async function shop(): Promise<Store> {
 }
 
 const printed = (store: Store) => redis.pipeline([suppressCommand(store.listId!, STUDENT)]);
+const ownerHash = createHash("sha256").update("nimbus-store:owner@example.com").digest("hex").slice(0, 40);
+/** The student's row, last opened that long ago. */
+const seenAgo = async (seconds: number) => {
+  const key = `nl:course:${COURSE}:students`;
+  const row = JSON.parse(String(redis.run(["HGET", key, WHO]))) as Record<string, unknown>;
+  redis.run(["HSET", key, WHO, JSON.stringify({ ...row, l: Math.floor(Date.now() / 1000) - seconds })]);
+};
 const rowGone = () => redis.pipeline([["HDEL", `nl:course:${COURSE}:students`, WHO]]);
 const printedAgo = (store: Store, seconds: number) => redis.pipeline([suppressCommand(store.listId!, STUDENT, Math.floor(Date.now() / 1000) - seconds)]);
 
@@ -91,6 +99,25 @@ async function main(): Promise<void> {
     store = { ...(await shop()), listId: null };
     is("finished, in a store with no list when the request began: not emailed", [await during(rowGone, () => send(store)), emails], [false, []]);
 
+    store = { ...(await shop()), listId: null };
+    is("begun, in a store with no list when the request began: not emailed", [await during(async () => {
+      await ensureListId("owner@example.com");
+      await printed((await storeForEmail("owner@example.com"))!);
+    }, () => send(store)), emails], [false, []]);
+    store = { ...(await shop()), listId: null };
+    is("the store itself deleted meanwhile: not emailed", [await during(() => redis.pipeline([["DEL", `nl:store:owner:${ownerHash}`]]), () => send(store)), emails], [false, []]);
+
+    store = { ...(await shop()), listId: null };
+    is("another store under the same record by then: not emailed", [await during(async () => {
+      const key = `nl:store:owner:${ownerHash}`;
+      redis.run(["SET", key, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", key]))), sid: "e".repeat(32) })]);
+    }, () => send(store)), emails], [false, []]);
+    store = await shop();
+    is("their row naming another address by then: not emailed", [await during(async () => {
+      const key = `nl:course:${COURSE}:students`;
+      redis.run(["HSET", key, WHO, String(redis.run(["HGET", key, WHO])).replace(STUDENT, "someone@example.com")]);
+    }, () => send(store)), emails], [false, []]);
+
     part(`${name}: everyone else is emailed`);
     store = await shop();
     is("a student", [await send(store), emails], [true, [STUDENT]]);
@@ -100,11 +127,17 @@ async function main(): Promise<void> {
     await printedAgo(store, STUDENT_ERASED_SECONDS + 60);
     is("one deleted before who takes the course again", [await send(store), emails], [true, [STUDENT]]);
     store = await shop();
+    await printedAgo(store, STUDENT_ERASED_SECONDS + 60);
+    await seenAgo(STUDENT_ERASED_SECONDS + 120);
+    is("one whose deletion stopped halfway, their row still there and not seen since: not emailed", [await send(store), emails], [false, []]);
+    await seenAgo(STUDENT_ERASED_SECONDS + 60);
+    is("nor one last seen in the second it began", [await send(store), emails], [false, []]);
+    store = await shop();
     await printedAgo(store, STUDENT_ERASED_SECONDS - 60);
     is("one deleted so recently that the deletion may still be running waits for the next email", [await send(store), emails], [false, []]);
 
     part(`${name}: an answer that does not read is never a yes`);
-    for (const odd of [[], [null], ["0"], [-1], [0, 0]]) {
+    for (const odd of [[], [null, null], ["0", null], [-1, null], [0], [0, null, null], [0, 1], [0, ""], [0, "QUEUED"]]) {
       store = await shop();
       const real = redis.pipeline;
       redis.pipeline = (async (commands: Commands) => (String(commands[0]?.[1]).startsWith("-- marktmorgen:erased-within:") ? odd : real.call(redis, commands))) as typeof redis.pipeline;
@@ -132,8 +165,19 @@ async function main(): Promise<void> {
     }
     return sent;
   };
-  await printedAgo(store, STUDENT_ERASED_SECONDS + 60);
-  is("the row, and the print's script with its two calls", await billed(() => studentMayBeEmailed(store, COURSE, WHO, STUDENT)), STUDENT_MAIL_CHECK_COMMANDS);
+  await ensureListId("owner@example.com");
+  await printedAgo((await storeForEmail("owner@example.com"))!, STUDENT_ERASED_SECONDS + 60);
+  is("the store read again, the row, the print's script with its two calls, and the print", await billed(() => studentMayBeEmailed({ ...store, listId: null }, COURSE, WHO, STUDENT)), STUDENT_MAIL_CHECK_COMMANDS);
+
+  part("An answer that sent no email leaves the hour's one email to the next");
+  {
+    const shopNow = await shop();
+    await printed(shopNow);
+    is("refused", [await MAILS["the answer to a comment"](shopNow), emails], [false, []]);
+    await redis.pipeline([["DEL", suppressCommand(shopNow.listId!, STUDENT, 1)[1]]]);
+    is("the next answer in the same hour is emailed", [await MAILS["the answer to a comment"](shopNow), emails], [true, [STUDENT]]);
+    is("and the one after it waits", [await MAILS["the answer to a comment"](shopNow), emails], [false, [STUDENT]]);
+  }
   done();
 }
 

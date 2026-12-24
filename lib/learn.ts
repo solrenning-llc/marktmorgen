@@ -1270,12 +1270,17 @@ export function courseSender(store: Store): string {
 
 /** A student's own address, as they gave it, by the key of it; null if they never opened the course. */
 export async function studentEmail(courseId: string, key: string): Promise<string | null> {
+  return (await studentSeen(courseId, key))?.email ?? null;
+}
+
+/** A student's address and when they last opened the course (seconds; 0 when their row does not say); null as studentEmail. */
+export async function studentSeen(courseId: string, key: string): Promise<{ email: string; at: number } | null> {
   if (!isRedisConfigured()) return null;
   const [raw] = await redisPipeline([["HGET", studentsKey(courseId), key]]);
   if (typeof raw !== "string") return null;
   try {
     const row = JSON.parse(raw) as StudentRow;
-    return typeof row.e === "string" && row.e ? row.e : null;
+    return typeof row.e === "string" && row.e ? { email: row.e, at: countOf(row.l) ?? 0 } : null;
   } catch {
     return null;
   }

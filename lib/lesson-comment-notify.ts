@@ -11,7 +11,7 @@
  *     writing to each other never fill an inbox.
  */
 import { alertCreator } from "@/lib/phone-alerts";
-import { claimMark } from "@/lib/claim-mark";
+import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { sendEmail } from "@/lib/email";
 import { courseSender, studentEmail } from "@/lib/learn";
 import { CREATOR_AUTHOR, type LessonComment } from "@/lib/lesson-comments-rules";
@@ -56,9 +56,15 @@ export async function tellStudent(input: {
   const to = await studentEmail(courseId, parent.by);
   if (!to) return false;
   // One email a gap: ours only on OK or our own value read back (CX-123 rule 24, L9); anything else sends nothing.
-  if ((await claimMark(`nl:lc:${courseId}:mail:${parent.by}:${parent.lesson}`, MAIL_GAP_SECONDS)) !== "ours") return false;
-  // Their deletion may have begun while the mark was taken, after their address was read (#5173).
-  if (!(await studentMayBeEmailed(store, courseId, parent.by, to))) return false;
+  const mark = `nl:lc:${courseId}:mail:${parent.by}:${parent.lesson}`;
+  const mine = claimValue();
+  if ((await claimMark(mark, MAIL_GAP_SECONDS, mine)) !== "ours") return false;
+  // Their deletion may have begun while the mark was taken, after their address was read (#5173). No email went, so the
+  // mark is let go: the next answer asks again.
+  if (!(await studentMayBeEmailed(store, courseId, parent.by, to))) {
+    await releaseMark(mark, mine);
+    return false;
+  }
   const link = `${origin}/@${store.handle}/course/${product.id}/${parent.lesson}#c-${reply.id}`;
   // To the student, in the store's language (lib/buyer-words/courses.ts).
   const w = coursesWords(store.language);

@@ -35,7 +35,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { withinLimit } from "@/lib/request-guard";
 import { LOCKED_LIST } from "@/lib/locked-words";
-import { forgetOldBackup } from "@/lib/two-step";
+import { forgetOldBackup, recoveryAddressOf } from "@/lib/two-step";
 
 /** How long logins through the recovery address alone are locked. */
 export const LOCK_DAYS = 7;
@@ -226,8 +226,9 @@ export async function removeRecoveryAddress(email: string): Promise<void> {
   const kept = await recoveryAddress(email);
   const old = await forgetOldBackup(email);
   const before = kept || old;
-  // Nobody is told it went unless Redis answered the delete (review of #2883).
-  if (!deletedOne(await redisPipeline([["DEL", addressKey(email)]]))) throw new UnknownReplyError("removing a recovery address");
+  // Nobody is told it went unless Redis answered the delete (review of #2883). When only the old record had one, it is
+  // off already and there is nothing to delete: a delete that failed here would leave that address untold for good.
+  if ((kept || !old) && !deletedOne(await redisPipeline([["DEL", addressKey(email)]]))) throw new UnknownReplyError("removing a recovery address");
   if (before) await toldOldAddress(before, email, "The account has no recovery address now.");
   await mail(normaliseEmail(email), "Your Marktmorgen account has no recovery address now", [
     "The recovery address of your Marktmorgen account was removed. If you can no longer open this inbox, a passkey is the way back in.",
@@ -354,8 +355,11 @@ export async function endRecoveryLock(email: string): Promise<boolean> {
  */
 export async function moveRecoveryAddress(from: string, to: string): Promise<void> {
   const address = await recoveryAddress(from);
-  // The new sign-in address may be the old recovery address: then there is none left.
-  if (address && address !== normaliseEmail(to) && !kept(await redisPipeline([["SET", addressKey(to), address]]))) {
+  const own = normaliseEmail(to);
+  // The new sign-in address may be the old recovery address: then there is none left, and none an old two-step record
+  // still keeps may come back into use, or be that same inbox: a link there turns two-step login off.
+  if ((address || (await recoveryAddressOf(to))) === own) await forgetOldBackup(to);
+  if (address && address !== own && !kept(await redisPipeline([["SET", addressKey(to), address]]))) {
     throw new UnknownReplyError("carrying a recovery address");
   }
   const dropped = repliesFor(await redisPipeline([["DEL", addressKey(from), untilKey(from)]]), 1)?.[0];

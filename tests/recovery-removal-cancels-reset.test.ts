@@ -21,9 +21,9 @@
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { openSession } from "@/lib/auth";
-import { RESET_DAYS, enterLocked, finishSetup, holdSignIn, lockedUntil, resetIfDue, sendRescue, spendRescue, startSetup, twoStepOn, twoStepStatus } from "@/lib/two-step";
+import { RESET_DAYS, enterLocked, finishSetup, holdSignIn, lockedUntil, moveTwoStep, recoveryAddressOf, resetIfDue, sendRescue, spendRescue, startSetup, twoStepOn, twoStepStatus } from "@/lib/two-step";
 import { UnknownReplyError } from "@/lib/redis-reply";
-import { recoveryAddress, sendLostEmailLink, spendLostEmailLink } from "@/lib/recovery-address";
+import { moveRecoveryAddress, recoveryAddress, sendLostEmailLink, spendLostEmailLink } from "@/lib/recovery-address";
 import { base32Decode, codeAt, STEP_SECONDS } from "@/lib/totp";
 import { POST as recoveryRoute } from "@/app/api/auth/recovery-address/route";
 import { store as redis } from "./redis-stub";
@@ -184,7 +184,45 @@ async function main(): Promise<void> {
   is("a new address is still kept, since it is the one read first", [await recovery(kai.owner, { action: "confirm", code: codeTo("kai-new@example.org") }), await recoveryAddress(KAI)], ["ok", "kai-new@example.org"]);
   armed = false;
   is("asked again, removing takes both", [await recovery(kai.owner, { action: "remove" }), (await twoStepStatus(KAI)).backup], ["ok", ""]);
+
+  const LEO = "leo-old@example.com";
+  const leo = await attacked(LEO, "leo-backup@example.org");
+  await old(LEO, "leo-backup@example.org");
+  // The write lands and its answer is lost.
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await pipeline(commands);
+    if (commands.some((c) => c[0] === "EVAL" && c.includes(recordKey(LEO)) && c.some((v) => typeof v === "string" && v.includes('"backup":""')))) throw new UnknownReplyError("the record");
+    return replies;
+  }) as typeof redis.pipeline;
+  is("taken off with the answer lost, it is said as done and the address is told", [await recovery(leo.owner, { action: "remove" }), (await twoStepStatus(LEO)).backup, told("leo-backup@example.org")], ["ok", "", 1]);
+
+  const MIA = "mia-old@example.com";
+  const mia = await attacked(MIA, "mia-backup@example.org");
+  await old(MIA, "mia-backup@example.org");
+  // With no address of its own key, there is nothing more to delete, so nothing after the record can fail.
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "DEL" && c.includes(addressKey(MIA)))) throw new UnknownReplyError("the delete");
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  is("the only one, on the record, goes and is told whatever a delete would answer", [await recovery(mia.owner, { action: "remove" }), (await twoStepStatus(MIA)).backup, told("mia-backup@example.org")], ["ok", "", 1]);
   redis.pipeline = pipeline;
+
+  part("Moving the sign-in address to the recovery address leaves none, on an old record either");
+  /** The account's two-step login and recovery address moved to `to`, as app/api/auth/move does. */
+  const moved = async (from: string, to: string) => {
+    await moveTwoStep(from, to);
+    await moveRecoveryAddress(from, to);
+    return [await twoStepOn(to), await recoveryAddressOf(to)];
+  };
+  await attacked("ned-old@example.com", "ned-now@example.org");
+  await old("ned-old@example.com", "ned-first@example.org", true);
+  is("the older one does not come back into use", await moved("ned-old@example.com", "ned-now@example.org"), [true, ""]);
+  await attacked("oda-old@example.com", "oda-backup@example.org");
+  await old("oda-old@example.com", "oda-backup@example.org");
+  is("the sign-in inbox is never its own recovery address", await moved("oda-old@example.com", "oda-backup@example.org"), [true, ""]);
+  await attacked("pia-old@example.com", "pia-backup@example.org");
+  await old("pia-old@example.com", "pia-backup@example.org");
+  is("moved to another inbox, the one on the record goes along", await moved("pia-old@example.com", "pia-new@example.com"), [true, "pia-backup@example.org"]);
 
   part("A link to the address still kept works as before");
   const GUS = "gus-kept@example.com";

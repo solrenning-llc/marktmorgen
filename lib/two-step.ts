@@ -326,7 +326,9 @@ export async function forgetOldBackup(email: string): Promise<string> {
   return withTwoStep(email, async (held) => {
     const record = await read(email);
     if (!record || !record.backup) return "";
-    if (!(await writeHeld(held, email, { ...record, backup: "" }))) throw new UnknownReplyError("forgetting an old recovery address");
+    // Not confirmed, the record is read again: an answer that was lost may be of a write that landed, and the caller
+    // then still has to tell the address that it went.
+    if (!(await writeHeld(held, email, { ...record, backup: "" })) && (await read(email))?.backup) throw new UnknownReplyError("forgetting an old recovery address");
     return record.backup;
   });
 }

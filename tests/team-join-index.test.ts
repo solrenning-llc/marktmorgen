@@ -5,11 +5,13 @@
  * and the owner could not invite them again (#4150, #4265). The two now go in one request, the index first, and the
  * link is spent last. The real routes and functions run on a Redis stand-in; every address is synthetic.
  */
+import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { POST as join } from "@/app/api/auth/join/route";
+import JoinPage from "@/app/signin/join/page";
 import { hasAccount } from "@/lib/account-exists";
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
-import { moveMemberships, inviteMember, memberStores, putMember, readTeam, revokeInvite } from "@/lib/team";
+import { moveMemberships, inviteMember, memberStores, putMember, readTeam, revokeInvite, spendInvite } from "@/lib/team";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
@@ -107,7 +109,7 @@ async function main(): Promise<void> {
   part("Trouble: everything is written, and the answer is lost");
   for (const [what, how] of [
     ["no answer at all", async (commands: Command[]) => { await real(commands); throw new Error("timeout"); }],
-    ["an index answer of another kind", async (commands: Command[]) => ["yes", ...(await real(commands)).slice(1)]],
+    ["an index answer of another kind", async (commands: Command[]) => [...(await real(commands)).slice(0, -1), "yes"]],
   ] as const) {
     ({ store, token } = await shop());
     const lost = once(isTeam, how);
@@ -146,7 +148,9 @@ async function main(): Promise<void> {
   const in_ = await tap(token);
   is("left behind: they are in", [in_.includes("invite-"), left.hit(), await standing(store)], [false, true, ON]);
   calm();
-  is("and it opens nothing more", [await tap(token), (await readTeam(store.sid)).members.length], ["?status=invite-expired", 1]);
+  is("and it opens nothing more, and says they are on the team", [await tap(token), (await readTeam(store.sid)).members.length], ["?status=invite-joined", 1]);
+  is("so does the page the link opens", await JoinPage({ searchParams: Promise.resolve({ token }) }).then(() => "a page", (error: { digest?: string }) => String(error.digest).split(";")[2]), "/signin?status=invite-joined");
+  is("two taps read before either is spent: the second says so too", await spendInvite(token).then((r) => !r.ok && r.reason), "joined");
   ({ store, token } = await shop());
   let reads = 0;
   redis.pipeline = (async (commands: Command[]) => (commands.some(isLink("GET")) && (reads += 1) === 2 ? [7] : real(commands))) as typeof redis.pipeline;
@@ -158,6 +162,42 @@ async function main(): Promise<void> {
   ({ store, token } = await shop());
   await revokeInvite(store, (await readTeam(store.sid)).invites[0].id);
   is("it opens nothing", [await tap(token), await standing(store)], ["?status=invite-expired", OFF]);
+
+  part("Their stores read at the very moment they join");
+  ({ store, token } = await shop());
+  // An entry whose team does not name them yet, as a join cut short leaves it.
+  await real([["SADD", `nl:team:of:${createHash("sha256").update(`nimbus-team-of:${HELPER}`).digest("hex").slice(0, 40)}`, store.sid]]);
+  const during = once((c) => c[0] === "GET" && /^nl:team:[0-9a-f]{32}$/.test(String(c[1])), async (commands) => { const read = await real(commands); await spendInvite(token); return read; });
+  is("between the read of the team and what that read takes out: it does not say so yet", [(await memberStores(HELPER)).length, during.hit()], [0, true]);
+  calm();
+  is("and the next one finds the store", await standing(store), ON);
+  ({ store, token } = await shop());
+  let between = false;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (between || !commands.some(isTeam)) return real(commands);
+    between = true;
+    const at = commands.findIndex(isTeam);
+    const early = await real(commands.slice(0, at));
+    await memberStores(HELPER);
+    return [...early, ...(await real(commands.slice(at)))];
+  }) as typeof redis.pipeline;
+  is("between the entry and the team's record: in, and found", [(await tap(token)).includes("invite-"), between, await standing(store)], [false, true, ON]);
+  calm();
+  ({ store } = await shop());
+  await putMember(store, HELPER, "editor");
+  await real([["SET", `nl:team:${store.sid}`, JSON.stringify({ members: [], invites: [] })]]);
+  const stuck = once((c) => c[0] === "EVAL" && String(c[1]).includes("team-index-off-team"), async () => { throw new Error("down"); });
+  is("what could not be taken out never stops the read", [await memberStores(HELPER), stuck.hit()], [[], true]);
+  calm();
+  is("an entry of a team they are not on goes", [await memberStores(HELPER), redis.keys().filter((key) => key.startsWith("nl:team:of:")).length], [[], 0]);
+
+  part("Of the index's two writes, the one after the team's record has to be confirmed");
+  for (const [which, at, told] of [["the first, confirmed by the second,", 0, "in"], ["the second", 2, "UnknownReplyError"]] as const) {
+    ({ store } = await shop());
+    once(isTeam, async (commands) => (await real(commands)).map((reply, i) => (i === at ? "yes" : reply)));
+    is(`${which} answered as another kind`, await putMember(store, HELPER, "editor").then(() => "in", (error: Error) => error.name), told);
+    calm();
+  }
 
   part("The two other ways onto a team");
   ({ store } = await shop());

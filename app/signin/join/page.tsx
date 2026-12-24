@@ -45,6 +45,7 @@ export default async function JoinPage({
     );
   }
   if (!invite) redirect("/signin?status=invite-expired");
+  if (invite === "joined") redirect("/signin?status=invite-joined");
   const role = ROLE_NAMES[invite.role];
 
   return (

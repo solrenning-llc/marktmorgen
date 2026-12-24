@@ -68,6 +68,7 @@ export async function POST(request: NextRequest) {
   try {
     const invite = await peekInvite(token);
     if (!invite) return away("/signin?status=invite-expired");
+    if (invite === "joined") return away("/signin?status=invite-joined");
     signedInAs = previous ? await emailForSession(previous) : null;
     if (signedInAs && normaliseEmail(signedInAs) !== invite.email) return away("/signin?status=invite-other");
     existing = !signedInAs && (await hasAccount(invite.email));

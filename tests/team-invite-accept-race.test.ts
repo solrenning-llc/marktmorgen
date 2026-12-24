@@ -44,7 +44,7 @@ test("the same invitation accepted twice at once: one member joins, the other cl
 
   const results = await Promise.all([spendInvite(token), spendInvite(token)]);
   assert.equal(results.filter((r) => r.ok).length, 1, "one click joins");
-  assert.deepEqual(results.filter((r) => !r.ok).map((r) => !r.ok && r.reason), ["expired"]);
+  assert.deepEqual(results.filter((r) => !r.ok).map((r) => !r.ok && r.reason), ["joined"]);
   const team = await readTeam(shop.sid);
   assert.equal(team.members.filter((m) => m.email === HELPER).length, 1, "one member, not two");
   assert.equal(team.invites.length, 0, "the invitation is spent");

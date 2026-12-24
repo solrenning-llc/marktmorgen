@@ -240,8 +240,9 @@ export async function readTeam(sid: string): Promise<Team> {
  * A record read in an unknown shape throws before anything is written.
  *
  * `joining` is the address this change puts on the team: its own index is given the store just before the record, in
- * the same request, so nobody is ever on a team they cannot find (#4150). An index entry whose record was not written
- * says nothing: memberStores drops a store whose team does not name the person.
+ * the same request, so a request cut short never leaves them on a team they cannot find (#4150), and again just after
+ * it: a read of their stores between the two takes out an entry whose team does not name them yet (memberStores). An
+ * index entry whose record was not written says nothing, and is taken out by that same read.
  */
 async function saveTeam(sid: string, team: Team, joining?: string): Promise<void> {
   let required = team.requireTwoStep;
@@ -254,9 +255,9 @@ async function saveTeam(sid: string, team: Team, joining?: string): Promise<void
   // not known to be kept, and throws, so no caller reports a team change, the owner's two-step rule above all, that
   // may not have been written.
   const index = joining === undefined ? [] : [["SADD", indexKey(joining), sid]];
-  const written = repliesFor(await redisPipeline([...index, ["SET", teamKey(sid), JSON.stringify(kept)]]), index.length + 1);
+  const written = repliesFor(await redisPipeline([...index, ["SET", teamKey(sid), JSON.stringify(kept)], ...index]), index.length * 2 + 1);
   if (!written || written[index.length] !== "OK") throw new UnknownReplyError("a team's record write");
-  if (index.length && countWithin(written[0], index[0]) === null) throw new UnknownReplyError("a teammate's store index write");
+  if (index.length && countWithin(written[index.length + 1], index[0]) === null) throw new UnknownReplyError("a teammate's store index write");
 }
 
 /**
@@ -395,26 +396,31 @@ export async function memberStores(email: string): Promise<{ store: Store; role:
   if (!ids) throw new UnknownReplyError("a teammate's stores");
   const list = ids.filter((id) => STORE_ID_PATTERN.test(id));
   const found: { store: Store; role: TeamRole }[] = [];
-  const stale: string[] = [];
+  const owned: string[] = [];
+  const offTeam: ReadOffTeam[] = [];
   for (const sid of list.slice(0, MEMBER_STORES_READ)) {
     // A store whose team answers in an unknown shape is left out of this answer and kept in the index: it is
     // neither "on it" nor "gone", and one other store's unreadable record never stops the person's own studio.
-    const team = await readTeam(sid).catch((error: unknown) => {
-      if (error instanceof UnknownReplyError) return null;
-      throw error;
-    });
-    if (!team) continue;
-    const member = team.members.find((m) => m.email === address);
+    const read = await teamRecord(sid)
+      .then((raw) => ({ raw, team: parseTeam(raw) }))
+      .catch((error: unknown) => {
+        if (error instanceof UnknownReplyError) return null;
+        throw error;
+      });
+    if (!read) continue;
+    const member = read.team.members.find((m) => m.email === address);
     if (!member) {
-      stale.push(sid);
+      offTeam.push({ sid, raw: typeof read.raw === "string" ? read.raw : null });
       continue;
     }
     const store = await storeForId(sid);
     if (!store) continue;
     if (normaliseEmail(store.email) !== address) found.push({ store, role: member.role });
-    else stale.push(sid);
+    else owned.push(sid);
   }
-  if (stale.length) await redisPipeline([["SREM", indexKey(address), ...stale]]).catch(() => {});
+  if (owned.length) await redisPipeline([["SREM", indexKey(address), ...owned]]).catch(() => {});
+  // Only while the team is still the one read without them: an invitation taken in between keeps its entry (#4150).
+  await dropOffTeam(address, offTeam).catch(() => {});
   return found.sort((a, b) => a.store.name.localeCompare(b.store.name));
 }
 
@@ -426,8 +432,8 @@ export async function memberStores(email: string): Promise<{ store: Store; role:
  * cjson turns a JSON object and an array alike into a table, so the v1 script took a team whose members or invites were
  * objects, which parseTeam refuses, for a team without them and dropped a live store's id. A join that lands before this
  * step changes the record and keeps its id; one that lands after it adds the id itself with its own SADD. A record that
- * changed in any way keeps the id: unknown is never "not on the team". The read past (memberStoresExact) calls it for
- * the ids it read off their team; one command, the same GET and SREM a store as v1, with each record read sent back
+ * changed in any way keeps the id: unknown is never "not on the team". Both reads of a person's stores (memberStores,
+ * and memberStoresExact past its most) call it for the ids they read off their team; one command, the same GET and SREM a store as v1, with each record read sent back
  * (at most the team's capped size; tests/plan-cost-registry.ts, STALE_ID_WIRE_BYTES).
  */
 export const TEAM_INDEX_OFF_TEAM = `-- marktmorgen:team-index-off-team:v2
@@ -852,11 +858,12 @@ export async function removeMember(store: Store, email: string, options: { repea
 
 /**
  * What an invitation is for, read without spending it, so the page the link opens can say which store and which
- * role before anything happens: null when it no longer works. The link's GET in any other shape is unknown and
+ * role before anything happens: null when it no longer works, and "joined" when its person is on the team already (the
+ * link was left behind by a join whose answer was lost). The link's GET in any other shape is unknown and
  * throws UnknownReplyError, and a read behind it that fails (the store, the team) throws too: never "no longer
  * works" for what could not be read (CX-123 rule 24).
  */
-export async function peekInvite(token: string): Promise<{ store: Store; email: string; role: TeamRole } | null> {
+export async function peekInvite(token: string): Promise<{ store: Store; email: string; role: TeamRole } | "joined" | null> {
   if (!TOKEN_PATTERN.test(token) || !isRedisConfigured()) return null;
   const read = repliesFor(await redisPipeline([["GET", inviteKey(token)]]), 1);
   if (!read) throw new UnknownReplyError("a team invitation");
@@ -883,14 +890,16 @@ export async function peekInvite(token: string): Promise<{ store: Store; email: 
   // A string is the record only when it reads as one (Codex X5 on #2969): text that is not JSON, empty text, JSON
   // that is not a record or invitations that are not a list would be parsed as an empty team, which says expired.
   if (typeof teamRaw === "string" && !readsAsTeamRecord(teamRaw)) throw new UnknownReplyError("a team record");
-  const live = parseTeam(teamRaw).invites.filter((i) => i.expiresAt > now());
-  if (!live.some((i) => i.id === claim.id)) return null;
+  const team = parseTeam(teamRaw);
+  if (!team.invites.some((i) => i.expiresAt > now() && i.id === claim.id)) return isOn(team, normaliseEmail(claim.email)) ? "joined" : null;
   return { store, email: normaliseEmail(claim.email), role };
 }
 
+const isOn = (team: Pick<Team, "members">, email: string) => team.members.some((m) => m.email === email);
+
 export type JoinResult =
   | { ok: true; store: Store; member: Member }
-  | { ok: false; reason: "expired" | "gone" | "full" | "owner" };
+  | { ok: false; reason: "expired" | "joined" | "gone" | "full" | "owner" };
 
 /**
  * Spends an invitation and puts its person on the team.
@@ -901,7 +910,7 @@ export type JoinResult =
  * An invitation the owner took back is dead there too, even if its link was
  * never used. The link itself is deleted only then, so a join that did not
  * finish can be tried again with the same link (#4150); one left behind
- * opens nothing, and ends by itself.
+ * opens nothing, says "joined" to its person, and ends by itself.
  */
 export async function spendInvite(token: string): Promise<JoinResult> {
   if (!TOKEN_PATTERN.test(token) || !isRedisConfigured()) return { ok: false, reason: "expired" };
@@ -926,10 +935,10 @@ export async function spendInvite(token: string): Promise<JoinResult> {
   if (email === normaliseEmail(store.email)) return { ok: false, reason: "owner" };
   const inviteId = claim.id;
 
-  const joined = await withTeam(store.sid, async (): Promise<{ ok: true; member: Member } | { ok: false; reason: "expired" | "full" }> => {
+  const joined = await withTeam(store.sid, async (): Promise<{ ok: true; member: Member } | { ok: false; reason: "expired" | "joined" | "full" }> => {
     const team = await readTeam(store.sid);
     const invite = team.invites.find((i) => i.id === inviteId && i.email === email);
-    if (!invite) return { ok: false, reason: "expired" };
+    if (!invite) return { ok: false, reason: isOn(team, email) ? "joined" : "expired" };
     const already = team.members.find((m) => m.email === email);
     if (!already && team.members.length >= MAX_TEAM) return { ok: false, reason: "full" };
 
@@ -939,7 +948,7 @@ export async function spendInvite(token: string): Promise<JoinResult> {
       // The write may have landed with its answer lost: a record that no longer has the invitation and names them is
       // the join made, once their index is known to have the store. Anything else, unknown too, did not finish.
       const kept = await readTeam(store.sid).catch(() => null);
-      if (!kept || kept.invites.some((i) => i.id === invite.id) || !kept.members.some((m) => m.email === email)) throw error;
+      if (!kept || kept.invites.some((i) => i.id === invite.id) || !isOn(kept, email)) throw error;
       const entry = ["SADD", indexKey(email), store.sid];
       const replies = repliesFor(await redisPipeline([entry]).catch(() => null), 1);
       if (!replies || countWithin(replies[0], entry) === null) throw error;

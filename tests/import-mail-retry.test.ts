@@ -15,6 +15,8 @@ import { IMPORT_STEP_ROWS, RETRY_OWN_READ_BYTES, RETRY_OWN_READ_COMMANDS, addRow
 import { IMPORT_WORST_BYTES_PER_ROW } from "@/lib/import-limits";
 import { importedFor } from "@/lib/imported-purchases";
 import { INVITE_OWN_READ_COMMANDS, inviteMembers, linkKey, readInvite, inviteField } from "@/lib/move-members";
+import { dataKey } from "@/lib/store-data";
+import { dataRoomFor } from "@/lib/store-data-rules";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -179,6 +181,26 @@ async function main(): Promise<void> {
     is("the report counts the buyer as added, not already", [after?.counts.added, after?.counts.already, after?.counts.mailed], [1, 0, 1]);
   }
 
+  part("Was RED (read before review): the same with no room left in the store for the rows a second time");
+  {
+    const before = emails.length;
+    const id = await purchases(store, OWNER, "full-room@example.com");
+    const failure = failOnce((c) => {
+      if (!queues(id)(c)) return false;
+      redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store)]);
+      return true;
+    });
+    let after;
+    try {
+      after = await run(id);
+    } finally {
+      restore();
+      redis.run(["HSET", dataKey(store)!, "#", 1000]);
+    }
+    is("control: the room was full when the step was done again", failure.fired(), true);
+    is("the buyer is emailed once, and counted as added", [after?.state, sentTo("full-room@example.com", before), after?.counts.added, after?.counts.already], ["done", 1, 1, 0]);
+  }
+
   part("Control: a buyer another import gave the product is still already, and not emailed again");
   {
     const before = emails.length;
@@ -216,6 +238,26 @@ async function main(): Promise<void> {
     is("the failure happened between the invitation and the queue", failure.fired(), true);
     is("the member is emailed their link exactly once", [after?.state, sentTo("member@example.com", before)], ["done", 1]);
     is("the report counts the member as added, not already", [after?.counts.added, after?.counts.already], [1, 0]);
+  }
+
+  part("Was RED (read before review), members: the same with no room left in the store for the rows a second time");
+  {
+    const before = emails.length;
+    const id = await members(store, OWNER, "full-member@example.com", renews);
+    const failure = failOnce((c) => {
+      if (!queues(id)(c)) return false;
+      redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store)]);
+      return true;
+    });
+    let after;
+    try {
+      after = await run(id);
+    } finally {
+      restore();
+      redis.run(["HSET", dataKey(store)!, "#", 1000]);
+    }
+    is("control: the room was full when the step was done again", failure.fired(), true);
+    is("the member is emailed once, and counted as added", [after?.state, sentTo("full-member@example.com", before), after?.counts.added, after?.counts.already], ["done", 1, 1, 0]);
   }
 
   // Since main's move-members work (lib/move-members.ts INVITE_UNLESS_ERASED, merge of main, 18 November 2026) an

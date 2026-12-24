@@ -187,6 +187,12 @@ export async function inviteMembers(
    * deleted one answers false, nothing written. Throws when that step's answer is not exact (CX-123 rule 24).
    */
   erased: { key: string; print: (email: string) => string } | null = null,
+  /**
+   * For an import: the rows an earlier try of this same step reached (issue #3957). One this job itself invited then,
+   * not kept since, is told apart before anything is asked for: its record, link and reminder were written in one
+   * step, so it takes no room again, which a full store would refuse, and answers as new.
+   */
+  tried: ReadonlySet<unknown> = new Set(),
 ): Promise<(string | null | false | "gone")[]> {
   const statsId = store.statsId;
   if (!rows.length || !statsId || !store.sid || !isRedisConfigured()) return rows.map(() => null);
@@ -204,23 +210,26 @@ export async function inviteMembers(
   });
   // Taken before anything is written: an import past the store's room stops
   // with DataRoomError and says so (lib/imports.ts).
-  const longest = Math.max(...made.map(({ row }) => linkSeconds(row.renews, now)));
+  const own = erased ? await ownInvites(statsId, job, made.filter((m) => tried.has(m.row))) : new Map<string, Invite>();
+  const asked = made.filter((m) => !own.has(m.field));
+  if (!asked.length) return made.map((m) => m.field);
+  const longest = Math.max(...asked.map(({ row }) => linkSeconds(row.renews, now)));
   await needData(store, [
-    { slot: INVITES_SLOT, bytes: made.reduce((sum, m) => sum + m.bytes, 0) },
-    { until: now + longest * 1000, bytes: made.reduce((sum, m) => sum + m.link, 0) },
+    { slot: INVITES_SLOT, bytes: asked.reduce((sum, m) => sum + m.bytes, 0) },
+    { until: now + longest * 1000, bytes: asked.reduce((sum, m) => sum + m.link, 0) },
   ], now);
   if (erased) {
     // The record, its link and its reminder written in the one step that checks the address and the membership.
-    const answers = await invitedUnlessErased(store.sid, statsId, made.map((m) => ({ ...m, when: reminderAt(m.row.renews, now), seconds: linkSeconds(m.row.renews, now) })), erased);
+    const answers = await invitedUnlessErased(store.sid, statsId, asked.map((m) => ({ ...m, when: reminderAt(m.row.renews, now), seconds: linkSeconds(m.row.renews, now) })), erased);
     // An address already invited to that membership, deleted from the store, or invited to a membership removed since
     // the catalog was read, was not written: its room goes back.
-    const unwritten = made.filter((_, i) => answers[i] !== 1).reduce((sum, m) => sum + m.bytes, 0);
+    const unwritten = asked.filter((_, i) => answers[i] !== 1).reduce((sum, m) => sum + m.bytes, 0);
     if (unwritten > 0) await giveData(store, [{ slot: INVITES_SLOT, bytes: unwritten }], now);
-    // One already invited by this same job and not kept was written by an earlier try of this step that failed before
-    // its email was seen to (issue #3957): here its link and reminder were written with it, in that same step, so only
-    // its answer changes: it answers as new, so the import queues its email and counts it as added.
-    const again = await ownInvites(statsId, job, made.filter((_, i) => answers[i] === 0));
-    return made.map(({ field }, i) => (answers[i] === 1 || again.has(field) ? field : answers[i] === -1 ? false : answers[i] === -2 ? "gone" : null));
+    const answered = new Map(asked.map((m, i) => [m, answers[i]]));
+    return made.map((m) => {
+      const answer = answered.get(m) ?? 1;
+      return answer === 1 ? m.field : answer === -1 ? false : answer === -2 ? "gone" : null;
+    });
   }
   const answers = await redisPipeline(made.map(({ field, value }) => ["HSETNX", invitesKey(statsId), field, value]));
   // An address already invited to that membership was not written: its room goes back.
@@ -253,7 +262,7 @@ export async function inviteMembers(
  * HMGET, read exactly (CX-123 rule 24). A reply in any other shape throws, so the step is left as it was and done
  * again, never taken as somebody else's. Nothing is read when none was found already written.
  */
-/** ownInvites's one HMGET, in a members step that found invitations already written (priced on every step). */
+/** ownInvites's one HMGET, in a members step done again (priced on every step). */
 export const INVITE_OWN_READ_COMMANDS = 1;
 
 async function ownInvites(statsId: string, job: string, found: { row: { email: string; productId: string }; field: string }[]): Promise<Map<string, Invite>> {

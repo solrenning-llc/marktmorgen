@@ -42,6 +42,16 @@ export const TAKE_SCRIPTS: Readonly<Record<string, TakeScript>> = {
     run(listed === "1" ? ["ZADD", dir, at, member] : ["ZREM", dir, member]);
     return 1;
   },
+  // lib/paypal-places.ts LET_GO: an unpaid PayPal order let go of, with its place, unless it is paid or PayPal may hold its payment.
+  "paypal-let-go:v1": (run, [places, opened, pending, paid, shut], [order, seconds]) => {
+    if (run(["ZSCORE", pending, order]) !== null || run(["EXISTS", paid]) === 1) return 0;
+    const at = run(["ZSCORE", places, order]);
+    if (at === null) return 0;
+    run(["DEL", opened]);
+    run(["ZREM", places, order]);
+    run(["SET", shut, "1", "EX", seconds]);
+    return at;
+  },
   "recent-feed-live:v2": (run, [live, erasing, feed], [field, json, seconds, ref]) => {
     if (run(["GET", live]) !== ref || Number(run(["HEXISTS", erasing, field])) === 1) return "gone";
     run(["SET", feed, json, "EX", seconds]);

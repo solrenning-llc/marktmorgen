@@ -295,6 +295,9 @@ def main():
     finally:
         redis.command("DEL", count, held, room, holding, pending)
         redis.close()
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_paypal_let_go_redis import main as paypal_let_go_main
+    paypal_let_go_main()
     tax_observations(root)
 
 

@@ -26,6 +26,7 @@ import { deriveKey } from "@/lib/secret-box";
 import { createHash } from "node:crypto";
 import { noteForErasure } from "@/lib/erasure-index";
 import { ownErasureField, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { settlePayPalOrder } from "@/lib/order-admission";
 import { countOrder } from "@/lib/orders";
 
 /**
@@ -461,7 +462,7 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
     console.error("a PayPal purchase's person was deleted from the store at their request after paying; nothing of them is handed over or written again", store.handle, paid.order);
     await takeBack(store, paid, product, bundled);
     await creditPayPalSale(store, paid, product.title, false).catch((error) => console.error("crediting a PayPal sale failed", error));
-    await countOrder(store, `paypal:${paid.order}`, paid.cents);
+    if ((await countOrder(store, `paypal:${paid.order}`, paid.cents)) !== "unknown") await settlePayPalOrder(store, paid.order);
     await handedOver(store.statsId, paid.order);
     return "handed";
   }

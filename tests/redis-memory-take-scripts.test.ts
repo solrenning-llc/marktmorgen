@@ -49,6 +49,12 @@ const CASES: Record<string, Case[]> = {
     { what: "as read, taken off the directory", setup: [["HSET", "k:m", "u1", "old"], ["ZADD", "k:dir", 1, "u1"]], keys: ["k:m", "k:dir"], argv: ["u1", "old", "new", "0", 1700000000] },
     { what: "changed meanwhile", setup: [["HSET", "k:m", "u1", "other"]], keys: ["k:m", "k:dir"], argv: ["u1", "old", "new", "1", 1700000000] },
   ],
+  "paypal-let-go:v1": [
+    { what: "an order nobody came back for", setup: [["ZADD", "k:places", 1700000000, "o1"], ["SET", "k:o1", "{}"]], keys: ["k:places", "k:o1", "k:pending", "k:paid1", "k:shut1"], argv: ["o1", 600] },
+    { what: "one PayPal may hold a payment for", setup: [["ZADD", "k:places", 1700000000, "o1"], ["SET", "k:o1", "{}"], ["ZADD", "k:pending", 1700000100, "o1"]], keys: ["k:places", "k:o1", "k:pending", "k:paid1", "k:shut1"], argv: ["o1", 600] },
+    { what: "one paid", setup: [["ZADD", "k:places", 1700000000, "o1"], ["SET", "k:o1", "{}"], ["SET", "k:paid1", "{}"]], keys: ["k:places", "k:o1", "k:pending", "k:paid1", "k:shut1"], argv: ["o1", 600] },
+    { what: "one that holds no place", setup: [["SET", "k:o1", "{}"]], keys: ["k:places", "k:o1", "k:pending", "k:paid1", "k:shut1"], argv: ["o1", 600] },
+  ],
   "recent-feed-live:v2": [
     { what: "a live store", setup: [["SET", "k:live", "ref1"]], keys: ["k:live", "k:erasing", "k:feed"], argv: ["f1", "[]", 300, "ref1"] },
     { what: "an id key holding another ref", setup: [["SET", "k:live", "ref2"]], keys: ["k:live", "k:erasing", "k:feed"], argv: ["f1", "[]", 300, "ref1"] },

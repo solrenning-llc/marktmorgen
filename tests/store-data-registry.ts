@@ -964,8 +964,13 @@ export const FAMILIES: Record<string, Family> = {
   "nl:ppsell:own:@lib/paypal-sales.ts": short("The paid orders behind one address's product", "order", 400, MARK, KIND("paypal")),
   "nl:ppsell:paid:@lib/paypal-sales.ts": short("A PayPal order paid", "order", 400, KB, KIND("paypal")),
   "nl:ppsell:pending:@lib/paypal-sales.ts": short("Orders whose payment PayPal holds, until it completes", "order", 30, MARK, KIND("paypal")),
+  "nl:ppsell:o:@lib/paypal-places.ts": { what: "A PayPal order opened, let go of", parts: [capped(0, "Deleted only: counted with lib/paypal-sales.ts.")] },
+  "nl:ppsell:paid:@lib/paypal-places.ts": { what: "A PayPal order paid, read", parts: [capped(0, "Read only: counted with lib/paypal-sales.ts.")] },
+  "nl:ppsell:pending:@lib/paypal-places.ts": { what: "Orders whose payment PayPal holds, read", parts: [capped(0, "Read only: counted with lib/paypal-sales.ts.")] },
+  "nl:ppsell:places:@lib/paypal-places.ts": short("Unpaid PayPal orders that hold a place, at most two days", "order", 2, MARK, KIND("paypal")),
   "nl:ppsell:refunded:@lib/paypal-sales.ts": short("Orders PayPal refunded", "order", 400, MARK, KIND("paypal")),
   "nl:ppsell:try:@lib/paypal-sales.ts": short("How many times a PayPal order's capture was asked for (at most CAPTURE_TRIES_PER_ORDER), until thirty days from its opening", "order", 30, MARK, KIND("paypal")),
+  "nl:ppsell:shut:@lib/paypal-places.ts": short("An unpaid PayPal order let go of in a full store, three days", "order", 3, MARK, KIND("paypal")),
   // A PayPal order hands over one product (lib/paypal-sales.ts, sellsWithPayPal): never a call, a recurring one or
   // license keys, but it can open a community or a private podcast, so the membership parts it can reach count with
   // it (PAYPAL_NEVER_REACHES leaves out only what a recurring product or license keys keep): the parts of no kind, those

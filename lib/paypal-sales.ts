@@ -46,7 +46,8 @@ import { CONSENT_META, type DigitalConsent, consentMetaValue, deliversDigitally,
 import { consentEmailLines } from "@/lib/digital-consent-email";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
-import { admitOrders } from "@/lib/order-admission";
+import { admitOrders, settleAdmitted, settlePayPalOrder } from "@/lib/order-admission";
+import { letGoOrder, notePlace, wasLetGo } from "@/lib/paypal-places";
 import { countOrder } from "@/lib/orders";
 import { randomBytes } from "node:crypto";
 import { orderWrite } from "@/lib/order-data";
@@ -734,6 +735,8 @@ export async function openOrder(store: Store, product: Listing, origin: string, 
   const cents = payPalPrice(store, product, at);
   const returnUrl = `${origin}/api/store/paypal/return?store=${encodeURIComponent(store.handle)}`;
   const cancelUrl = `${origin}/@${store.handle}/p/${product.id}`;
+  // The order PayPal opened, once this site asked to keep it: from then on its place may be written down with it.
+  let kept = "";
   try {
     const made = await call("POST", "/v2/checkout/orders", {
       body: orderBody(store, product, cents, { returnUrl, cancelUrl }),
@@ -742,7 +745,10 @@ export async function openOrder(store: Store, product: Listing, origin: string, 
     const order = typeof made.id === "string" ? made.id : "";
     const links = Array.isArray(made.links) ? (made.links as { rel?: unknown; href?: unknown }[]) : [];
     const approve = links.find((l) => l.rel === "payer-action" || l.rel === "approve");
-    if (!ORDER_ID.test(order) || typeof approve?.href !== "string" || !approve.href.startsWith("https://")) return { ok: false, reason: "error" };
+    if (!ORDER_ID.test(order) || typeof approve?.href !== "string" || !approve.href.startsWith("https://")) {
+      await settleAdmitted(store, admitted.hour);
+      return { ok: false, reason: "error" };
+    }
     // Which discount it was, as a Stripe checkout notes it (metadata[sale] or metadata[fair]). A fair price keeps
     // its percent only, never the country: the privacy policy (#fair-prices) says the country is not stored.
     const { sale: salePercent, fair: fairPercent } = payPalOff(store, product, at);
@@ -760,10 +766,22 @@ export async function openOrder(store: Store, product: Listing, origin: string, 
       ...(extras.via && /^[a-z0-9]{12}$/.test(extras.via.aff) ? { via: { aff: extras.via.aff, rate: Math.max(0, Math.min(100, Number(extras.via.rate) || 0)) } } : {}),
       ...(salePercent > 0 ? { off: Math.max(0, product.priceCents - cents), sale: salePercent } : fairPercent > 0 ? { off: Math.max(0, product.priceCents - cents) } : {}),
     };
-    await redisPipeline([["SET", orderKey(order), JSON.stringify(opened), "EX", PAYPAL_OPEN_ORDER_SECONDS]]);
+    kept = order;
+    await redisPipeline([
+      ["SET", orderKey(order), JSON.stringify(opened), "EX", PAYPAL_OPEN_ORDER_SECONDS],
+      ...(admitted.hour === null ? [] : notePlace(store.statsId, order, admitted.hour, opened.at)),
+    ]);
     return { ok: true, url: approve.href, order };
   } catch (error) {
     console.error("opening a PayPal order failed", error);
+    // The buyer was never sent to PayPal, so nobody can pay it: its place goes back. Asked to be kept, the order and its
+    // place are let go of first, so the place is not given back twice; not known to be gone, it stays held.
+    try {
+      if (kept) await letGoOrder(store.statsId, kept);
+      await settleAdmitted(store, admitted.hour);
+    } catch (again) {
+      console.error("a PayPal order that was not opened could not be let go of; its place stays held", again);
+    }
     return { ok: false, reason: "error" };
   }
 }
@@ -1192,6 +1210,10 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   }
   if (already) return { ok: true, paid: already, fresh: false };
   const { opened, tries } = await readOpenedAndTries(order);
+  // Let go of while the store was full, after half an hour unpaid (lib/paypal-places.ts): PayPal holds no payment for
+  // it, so nothing was charged, and the buyer is told so. Not known, it is an order without a record, as below.
+  const shut = () => wasLetGo(order).catch((error) => (console.error("a PayPal order's end could not be read", order, error), false));
+  if (opened === null && (await shut())) return { ok: false, reason: "declined" };
   if (!opened || opened === "unknown" || opened.s !== store.statsId || tries === "unknown") return { ok: false, reason: "unknown" };
   // Asked for as many times as an order may be (CAPTURE_TRIES_PER_ORDER; Claude 7's cost MEDIUM on #3411): PayPal is not
   // asked again and nothing is written. Only an order still in pending goes to the thanks page, where the sweep writes
@@ -1215,7 +1237,7 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   } catch (error) {
     return unread(error, "watch");
   }
-  if (watched === "gone") return { ok: false, reason: "unknown" };
+  if (watched === "gone") return { ok: false, reason: (await shut()) ? "declined" : "unknown" };
   // Two returns at once can both read a count under the bound; the count this step took decides (the INCR), so PayPal
   // is never asked more than CAPTURE_TRIES_PER_ORDER times an order, as above, and a refused one wrote nothing past its
   // count. A refused return proves no capture is under watch: the one that took the last try may not have written the
@@ -1377,7 +1399,8 @@ export async function deliverPayPal(input: {
   });
   // One of the month's orders, like a card checkout's (lib/orders.ts). Not counted until
   // 17 October 2026, so a store's PayPal sales were in no plan's figure.
-  await countOrder(store, `paypal:${paid.order}`, paid.cents);
+  // Counted, so the place its opening held goes back; a count not confirmed keeps it until its hour ends.
+  if ((await countOrder(store, `paypal:${paid.order}`, paid.cents)) !== "unknown") await settlePayPalOrder(store, paid.order);
   return receipted === true;
 }
 

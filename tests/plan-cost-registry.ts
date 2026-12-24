@@ -2506,6 +2506,11 @@ export const COST_LINES: CostLine[] = [
       // the GETDEL and the EVAL that checkout's own expiry would have cost, once. What is added is a SET NX, an HVALS, a GET
       // and an HGET a refused checkout, inside the public request that asked for it, and at most five MGET (ABANDONED_PAGES) a minute a store.
       { file: "lib/order-admission.ts", names: ["closeAbandoned", "ABANDONED_CLOSED_MOST", "ABANDONED_EVERY_SECONDS", "ABANDONED_PAGES"] },
+      // A PayPal order's place (#3970, lib/paypal-places.ts): a ZADD, a ZREMRANGEBYSCORE and an EXPIRE when it opens, and a ZSCORE, a
+      // ZREM and an EVAL once it is counted, inside that order's own work. A full store lets go of those left unpaid with three reads a
+      // minute a store and two EVALs each, once an order; an order without a record costs a return one GET more.
+      { file: "lib/paypal-places.ts", names: ["notePlace", "takePlace", "letGoAbandoned", "wasLetGo"] },
+      { file: "lib/order-admission.ts", names: ["closeAbandonedPayPal(store.statsId, folder, before, now)", "settlePayPalOrder"] },
       // A paid Stripe recovery copy gives its original's place back only by taking that record, one GETDEL once, so a
       // place given back at expiry is never given back twice (review of #4232, Claude 4 cloud X): inside that order's work.
       { file: "lib/order-admission.ts", names: ["settlePaidCheckout", "recovered_from"] },

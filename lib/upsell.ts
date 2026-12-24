@@ -145,6 +145,23 @@ function nextLook(at: number, now: number): number | null {
   for (const after of WATCH_AFTER_MS) if (at + after > now) return at + after;
   return null;
 }
+
+/** The same for an offer whose payment may still be clearing: past that watch, once a day inside PROCESSING_WATCH_MS. */
+const nextLookUnsettled = (at: number, now: number): number | null =>
+  nextLook(at, now) ?? (now - at <= PROCESSING_WATCH_MS ? now + PROCESSING_RECHECK_MS : null);
+
+/**
+ * When an offer whose look threw is looked at again, or null to let it go. It always moves behind the others: kept at
+ * its old place, fifty of them held the front of every run and the paid offers behind them waited days (#4624). One
+ * whose answer was read (`at`, when it began) keeps its own schedule. One whose answer is not a record is looked at
+ * once a day until the answer expires (RECORD_SECONDS), two commands a look, so either costs no more than
+ * OFFER_WATCH_LOOKS_MOST whole looks. When the database did not answer at all, nothing is known of it: the next run
+ * asks again.
+ */
+function nextLookThrown(at: number | null, error: unknown, now: number): number | null {
+  if (at !== null) return nextLookUnsettled(at, now);
+  return error instanceof UnreadableAnswer ? now + PROCESSING_RECHECK_MS : now;
+}
 const pendingMember = (handle: string, session: string, slot: string) => `${handle}|${session}|${slot}`;
 
 /**
@@ -220,6 +237,9 @@ function parseRecord(raw: unknown): UpsellRecord | null {
   }
 }
 
+/** An offer's answer that was read and is not a record: it reads the same at every look, until it expires. */
+class UnreadableAnswer extends UnknownReplyError {}
+
 /**
  * The answer to one offer of this order, or null when there is none yet (GET null). A reply in any other shape,
  * or a record that does not parse, is unknown and throws (CX-123 rule 24): an offer waiting on Stripe is never
@@ -231,7 +251,7 @@ export async function readUpsell(session: string, slot = ""): Promise<UpsellReco
   if (!replies) throw new UnknownReplyError("an offer's answer");
   if (replies[0] === null) return null;
   const record = parseRecord(replies[0]);
-  if (!record || typeof record !== "object" || typeof record.state !== "string") throw new UnknownReplyError("an offer's answer");
+  if (!record || typeof record !== "object" || typeof record.state !== "string") throw new UnreadableAnswer("an offer's answer");
   return record;
 }
 
@@ -945,41 +965,36 @@ export async function settlePendingOffers(
       continue;
     }
     counts.checked += 1;
+    // When this offer is looked at next; null lets it go. Written once, after the look, whatever the look found.
+    let next: number | null = null;
+    let at: number | null = null;
     try {
       const record = await readUpsell(session, slot);
       if (!record || record.state !== "pending") {
         await drop();
         continue;
       }
+      if (Number.isFinite(record.at)) at = record.at;
       const store = await storeFor(handle);
-      if (!store || !store.stripeAccountId) {
-        const next = nextLook(record.at, Date.now());
-        if (next === null) await drop();
-        else await redisPipeline([["ZADD", PENDING_KEY, next, pendingMember(handle, session, slot)]]);
-        continue;
-      }
-      const status = await settleOne(store, session, slot, record, OFFER_PAGES_IN_JOB);
-      const after = await readUpsell(session, slot);
+      const status = store?.stripeAccountId ? await settleOne(store, session, slot, record, OFFER_PAGES_IN_JOB) : null;
+      const after = store?.stripeAccountId ? await readUpsell(session, slot) : record;
       if (!after || after.state !== "pending") {
         counts.settled += 1;
-        await drop();
       } else {
         // Looked at again later, less often the longer it waits (WATCH_AFTER_MS); past its watch, a payment still
         // clearing at the bank is looked at once a day, so a late success is handed over in full. An answer that
         // could not be read is unknown, not "not processing" (rule 24): it is looked at again the same way, a day
         // later, still only inside PROCESSING_WATCH_MS, so its looks stay inside OFFER_WATCH_LOOKS_MOST.
-        const next = nextLook(after.at, Date.now());
-        if (next !== null) {
-          await redisPipeline([["ZADD", PENDING_KEY, next, pendingMember(handle, session, slot)]]);
-        } else if ((status === "processing" || status === UNREAD) && Date.now() - after.at <= PROCESSING_WATCH_MS) {
-          await redisPipeline([["ZADD", PENDING_KEY, Date.now() + PROCESSING_RECHECK_MS, pendingMember(handle, session, slot)]]);
-        } else {
-          await drop();
-        }
+        next = (status === "processing" || status === UNREAD ? nextLookUnsettled : nextLook)(after.at, Date.now());
       }
     } catch (error) {
       console.error("settling a waiting offer failed", error);
+      next = nextLookThrown(at, error, Date.now());
     }
+    // Only while it is still listed (XX): one the buyer's own page settled and took off meanwhile is never put back.
+    await (next === null ? drop() : redisPipeline([["ZADD", PENDING_KEY, "XX", next, member]])).catch((error) =>
+      console.error("writing a waiting offer's next look failed", error),
+    );
   }
   return counts;
 }

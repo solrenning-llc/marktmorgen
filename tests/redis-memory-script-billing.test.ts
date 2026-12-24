@@ -85,14 +85,17 @@ const RUNS: Run[] = [
   { name: "studio-demo session refuse, counted", setup: [["HSET", "k", "expiresAt", "9999999999"]], eval: sessionRefuse, calls: 2, reply: 1 },
   { name: "studio-demo take, a key of another kind", setup: [["SET", "k", "x"]], eval: take, calls: 1, reply: null, error: WRONGTYPE },
   { name: "studio-demo take, taken", setup: [["HSET", "k", "actions", "0", "bytes", "0", "expiresAt", "9999999999"]], eval: take, calls: 3, reply: [1, 1, 5] },
-  // Issue #5918, item 11: a count of "01" passes the studio-demo scripts' own digits check and is refused by Redis's
-  // HINCRBY; before, the stand-in wrote the counts straight into the hash and took it.
-  { name: "studio-demo take, actions of 01", setup: [["HSET", "k", "actions", "01", "bytes", "0", "expiresAt", "9999999999"]], eval: take, calls: 2, reply: null, error: "ERR hash value is not an integer" },
-  { name: "studio-demo take, bytes of 01", setup: [["HSET", "k", "actions", "0", "bytes", "01", "expiresAt", "9999999999"]], eval: take, calls: 3, reply: null, error: "ERR hash value is not an integer" },
-  { name: "studio-demo door, sessions of 01", setup: [["HSET", "day", "sessions", "01"]], eval: door, calls: 3, reply: null, error: "ERR hash value is not an integer" },
-  { name: "studio-demo door, refusals of 01 at the address's cap", setup: [["HSET", "addr", "af", "5", "refused", "01"]], eval: door, calls: 3, reply: null, error: "ERR hash value is not an integer" },
-  { name: "studio-demo refuse, refusals of 01", setup: [["HSET", "k", "refused", "01"]], eval: refuse, calls: 2, reply: null, error: "ERR hash value is not an integer" },
-  { name: "studio-demo session refuse, refusals of 01", setup: [["HSET", "k", "refused", "01", "expiresAt", "9999999999"]], eval: sessionRefuse, calls: 2, reply: null, error: "ERR hash value is not an integer" },
+  // #5931: a count of "01", which Redis's HINCRBY refuses, stops each script at its reads, and nothing is written. Before,
+  // the scripts took it, and the counts written before that HINCRBY stayed: the day's grew and the address's never did.
+  { name: "studio-demo take, actions of 01", setup: [["HSET", "k", "actions", "01", "bytes", "0", "expiresAt", "9999999999"]], eval: take, calls: 1, reply: [-1], stored: ["k", "actions", "01"] },
+  { name: "studio-demo take, bytes of 01", setup: [["HSET", "k", "actions", "0", "bytes", "01", "expiresAt", "9999999999"]], eval: take, calls: 1, reply: [-1], stored: ["k", "actions", "0"] },
+  { name: "studio-demo door, sessions of 01", setup: [["HSET", "day", "sessions", "01"]], eval: door, calls: 1, reply: [-1, 0, 0], stored: ["day", "sessions", "01"] },
+  { name: "studio-demo door, the address's sessions of 01", setup: [["HSET", "day", "sessions", "3"], ["HSET", "addr", "af", "01"]], eval: door, calls: 2, reply: [-1, 0, 0], stored: ["day", "sessions", "3"] },
+  { name: "studio-demo door, the address's refusals of 01 at its cap", setup: [["HSET", "addr", "af", "5", "refused", "3", "rf", "01"]], eval: door, calls: 2, reply: [-1, 0, 0], stored: ["addr", "refused", "3"] },
+  { name: "studio-demo refuse, refusals of 01", setup: [["HSET", "k", "refused", "01"]], eval: refuse, calls: 1, reply: -1, stored: ["k", "refused", "01"] },
+  { name: "studio-demo refuse, the address's refusals of 01", setup: [["HSET", "k", "refused", "3", "f", "01"]], eval: refuse, calls: 1, reply: -1, stored: ["k", "refused", "3"] },
+  { name: "studio-demo refuse, refusals of 0 and an address's of 10 below its cap", setup: [["HSET", "k", "refused", "0", "f", "10"]], eval: refuse.map((a, i) => (i === 6 ? "11" : a)), calls: 4, reply: 1, stored: ["k", "f", "11"] },
+  { name: "studio-demo session refuse, refusals of 01", setup: [["HSET", "k", "refused", "01", "expiresAt", "9999999999"]], eval: sessionRefuse, calls: 1, reply: -1, stored: ["k", "refused", "01"] },
   // Issue #5918, item 11 (A1 of the review of #5927): the writes get each argument as the Lua passes it, unparsed, so an
   // amount past 2^53 is counted whole and one the scripts read with tonumber but Redis does not ("010", "05", "+5", "5.0")
   // is refused by the HINCRBY that takes it.
@@ -170,6 +173,16 @@ for (const one of RUNS) {
   });
 }
 
+// The stand-in does not run the Lua, and the real Redis below runs only where there is one, so the check itself is read here.
+test("the four studio-demo scripts take only a count with no zero before it (#5931)", () => {
+  for (const [name, text] of Object.entries({ DOOR, REFUSE, SESSION_REFUSE, TAKE })) {
+    assert.match(text, /if (not v\[i\] or )?not string\.match\((\S+), '\^%d\+\$'\) or string\.match\(\2, '\^0%d'\) or string\.len\(\2\) > 15 then return (-1|\{-1\}) end/, name);
+  }
+});
+
+/** A reply of whole numbers as Redis sends it. */
+const resp = (reply: unknown): string => (Array.isArray(reply) ? `*${reply.length}\r\n${reply.map(resp).join("")}` : `:${reply}\r\n`);
+
 /** Where the reply that starts at `at` ends, or null while it is not all there (as tests/redis-memory-hincrby.test.ts reads). */
 function replyEnd(buffer: Buffer, at: number): number | null {
   const line = buffer.indexOf("\r\n", at);
@@ -243,6 +256,7 @@ test("Redis 7 makes the calls written here inside each script", { skip: !process
       const reply = await send(one.eval);
       if (one.error) assert.ok(reply.startsWith(`-${one.error}`), `${one.name}: ${reply}`);
       else assert.ok(!reply.startsWith("-"), `${one.name}: ${reply}`);
+      if (one.name.startsWith("studio-demo") && !one.error) assert.equal(reply, resp(one.reply), `${one.name}: the reply`);
       const stats = await send(["INFO", "commandstats"]);
       const calls = [...stats.matchAll(/cmdstat_(\w+):calls=(\d+)/g)].filter(([, name]) => !["eval", "config", "info"].includes(name)).reduce((sum, [, , n]) => sum + Number(n), 0);
       assert.equal(calls, one.calls, `${one.name}: calls inside the script`);

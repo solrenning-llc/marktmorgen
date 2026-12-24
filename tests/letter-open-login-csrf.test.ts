@@ -118,6 +118,14 @@ async function main(): Promise<void> {
     redis.pipeline = (async (commands: (string | number)[][]) => ((await real(commands)) as unknown[]).map((r, k) => (commands[k][1] === door.key ? 7 : r))) as typeof redis.pipeline;
     is("the link does not read: try again, never expired", (await door.get(ask(door.path, "GET"))).status, 503);
     redis.pipeline = real as typeof redis.pipeline;
+    // A text that is no record of a link says nothing of whether the link still works either.
+    for (const text of ["", "{", "null", "{}", '"x"', JSON.stringify({ e: SENDER, h: store.handle })]) {
+      fresh(door);
+      redis.run(["SET", door.key, text, "EX", 3600]);
+      const unread = await door.get(ask(door.path, "GET"));
+      const press = await door.post(ask(door.path, "POST", mine));
+      is(`kept as ${JSON.stringify(text)}: try again, never expired, no pass`, [unread.status, given(unread), press.status, given(press)], [503, false, 503, false]);
+    }
     // Nor the count of its opens, nor the store it names: neither is an expired link either.
     const opensOf = (c: (string | number)[]) => c[0] === "INCR" && String(c[1]).includes(door.key.split(":").pop() as string);
     for (const [what, hit] of [["the count of its opens", opensOf], ["the store it names", (c: (string | number)[]) => c[0] === "GET" && c[1] === `nl:store:handle:${store.handle}`]] as const) {

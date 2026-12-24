@@ -1054,13 +1054,15 @@ export async function readCommunityLink(token: string): Promise<LinkGrant | null
   return raw === null ? null : communityGrant(raw);
 }
 
-function communityGrant(raw: string): LinkGrant | null {
+function communityGrant(raw: string): LinkGrant {
+  let grant: LinkGrant | null = null;
   try {
-    const grant = JSON.parse(raw) as LinkGrant;
-    return typeof grant.e === "string" && typeof grant.h === "string" && typeof grant.k === "string" ? grant : null;
+    grant = JSON.parse(raw) as LinkGrant | null;
   } catch {
-    return null;
+    // Not a record: said below as every other text that is not one.
   }
+  if (typeof grant?.e === "string" && typeof grant.h === "string" && typeof grant.k === "string") return grant;
+  throw new UnknownReplyError("a community link");
 }
 
 /**

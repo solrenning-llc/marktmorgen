@@ -229,12 +229,14 @@ export async function readLetterGrant(token: string): Promise<LetterGrant | null
   const raw = replies?.[0];
   if (raw === null) return null;
   if (typeof raw !== "string") throw new UnknownReplyError("an emailed letter link's grant");
+  let grant: LetterGrant | null = null;
   try {
-    const grant = JSON.parse(raw) as LetterGrant;
-    return typeof grant.e === "string" && typeof grant.k === "string" && typeof grant.h === "string" && typeof grant.l === "string" && LETTER_ID.test(grant.l) ? grant : null;
+    grant = JSON.parse(raw) as LetterGrant | null;
   } catch {
-    return null;
+    // Not a record: said below as every other text that is not one.
   }
+  if (typeof grant?.e === "string" && typeof grant.k === "string" && typeof grant.h === "string" && typeof grant.l === "string" && LETTER_ID.test(grant.l)) return grant;
+  throw new UnknownReplyError("an emailed letter link's grant");
 }
 
 /** Spends one open of a link already read; false past MAX_LINK_OPENS; throws UnknownReplyError when the count could not be read. */

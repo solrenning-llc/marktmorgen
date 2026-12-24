@@ -5,6 +5,7 @@ import { isOperator } from "@/lib/search-console";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { resetVisits } from "@/lib/traffic-reset";
 import { lockedUntil } from "@/lib/two-step";
+import { lockRead } from "@/lib/two-step-unknown";
 
 /**
  * Lowers a store's visits in its current window (lib/traffic-reset.ts), for
@@ -20,7 +21,9 @@ export async function POST(request: NextRequest) {
   if (!isOperator(email)) return notFound;
   // As app/api/operator/search-console: a session let in without its second step changes nothing for the operator,
   // and a lock that does not read is never read as free.
-  if ((await lockedUntil(session).catch(() => 1)) > 0) return notFound;
+  const until = await lockRead(lockedUntil(session));
+  if (until instanceof Response) return until;
+  if (until > 0) return notFound;
   const body = (await limited(request, 1_000)
     .then((r) => r.json())
     .catch(() => null)) as { handle?: unknown; visits?: unknown } | null;

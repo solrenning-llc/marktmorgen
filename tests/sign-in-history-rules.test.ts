@@ -118,6 +118,9 @@ const ACCOUNT_LOCKS: Record<string, RegExp> = {
   "app/api/store/address/route.ts": /\byour sign-in address\b/,
   // The operator's own Search Console connection is a site setting; the note's "settings" covers it.
   "app/api/operator/search-console/route.ts": /\bsettings\b/,
+  // The operator's too: a store or a link taken down is deleted for good, and a store's count of visits is a setting (#4138).
+  "app/api/operator/traffic-reset/route.ts": /\bsettings\b/,
+  "app/api/takedown/route.ts": /\bdelete anything for good\b/,
 };
 /**
  * A route refuses a locked session when it compares the lock's date with 0: either directly,

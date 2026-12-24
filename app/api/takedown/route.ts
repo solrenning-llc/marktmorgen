@@ -4,7 +4,7 @@ import { originFrom } from "@/lib/request-origin";
 import { fromAnotherSite, limited } from "@/lib/request-guard";
 import { isOperator } from "@/lib/search-console";
 import { lockedUntil } from "@/lib/two-step";
-import { LOCK_UNREAD, lockOrUnread, lockUnreadJson } from "@/lib/two-step-unknown";
+import { lockRead } from "@/lib/two-step-unknown";
 import { type HeldOp, type TakedownAction, TakedownNoticeUnsent, actOnHeld, openReport, sendOwedNotice, takeDown } from "@/lib/takedown";
 
 /**
@@ -29,9 +29,9 @@ export async function POST(request: NextRequest) {
   if (!isOperator(email)) return Response.json({ ok: false, error: "gone" }, { status: 404 });
   // Taking a store or a link down deletes for good, so it waits as "delete" does in a studio (lib/two-step.ts
   // LOCKED_NEEDS): a session let in without its second step does nothing here (issue #4138, item 1).
-  const locked = await lockOrUnread(lockedUntil(session));
-  if (locked === LOCK_UNREAD) return lockUnreadJson();
-  if (locked > 0) return Response.json({ ok: false, error: "locked" }, { status: 403 });
+  const until = await lockRead(lockedUntil(session));
+  if (until instanceof Response) return until;
+  if (until > 0) return Response.json({ ok: false, error: "locked" }, { status: 403 });
   let body: Record<string, unknown>;
   try {
     const raw: unknown = await (await limited(request, 4_000)).json();

@@ -108,7 +108,7 @@ async function main(): Promise<void> {
   redis.pipeline = real;
   console.error = quiet;
   is("the store is not taken down, and it is asked to try again", [unread.status, (unread.body as { error?: string }).error, await suspended()], [503, "lock_unread", false]);
-  is("its visits are not lowered", kept, [404, "900"]);
+  is("its visits are not lowered", kept, [503, "900"]);
 
   part("Anybody else is answered as an unknown token, locked or not");
   const other = await openLockedSession("another-creator@example.com", Date.now() + 5 * 86_400_000);

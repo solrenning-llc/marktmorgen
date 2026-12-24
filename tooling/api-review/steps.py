@@ -11,7 +11,7 @@ It decides only the plain course of a PR, and gives every other case to a person
   is not asked for again (RA (f)).
 Where the last of them end in READY, a person still decides when a run that does not count, of any round, left a finding,
 whose situation has to be read, or when a review that counts, of any round, ran no test. In each round one of the two has
-to run them, save where the only test there is to run is a browser one that a CI job proves (RA (e)), which these facts do
+to run them, save where every test there is to run is a browser one that a CI job proves (RA (e)), which these facts do
 not say. In a PR that changes such a script of Redis both have to, in every round, each of the tests that read it: a
 run said to count that did not is for a person at once, whatever its verdict and whatever came after it.
 "done" says that no other run is owed, never that the PR is ready. Whoever queues it reads the reviews first (DC (j)), for
@@ -131,7 +131,7 @@ def next_step(pr, runs, answers):
             stuck = [f"{w}: {why}" for w, (tests, why) in zip(due, plans) if tests is None]
             if stuck: return "person", f"the {name} at {head} does not count, and is not asked for again: " + "; ".join(stuck)
             if not any(tests for tests, _ in plans) and not any(r and r["ran"] for r in done.values()):
-                return "person", f"no {name} at {head} can run the tests, and one has to (RA (f))"
+                return "person", f"no {name} at {head} can run the tests, and whether one has to is read (RA (e) and (f))"
             return "run", [{"who": w, "round": n, "head": head, "reviewed": reviewed, "tests": tests,
                             "more": any(not r["refused"] for r in made(w, n))} for w, (tests, _) in zip(due, plans)]
         if not any(r["ran"] for r in done.values()): return "person", f"no {name} at {head} ran a test, and whether one had to is read (RA (e) and (f))"

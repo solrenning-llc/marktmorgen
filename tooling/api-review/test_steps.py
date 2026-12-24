@@ -155,7 +155,7 @@ check("one without tests that none with them was refused before is for a person:
 check("when no reviewer can run the tests any more, none is paid for a run without them",
       [step(pr(), rs) for rs in ([refused(T), refused(G)], bare + [refused(G)], [run(T, ran=False), refused(G)])]
       + [step(pr(B), one + [refused(T, B, A), refused(G, B, A)], [answer(A, B)])],
-      [("person", f"no {k} at {h} can run the tests, and one has to (RA (f))") for k, h in [("complete review", A)] * 3 + [("first conference", B)]])
+      [("person", f"no {k} at {h} can run the tests, and whether one has to is read (RA (e) and (f))") for k, h in [("complete review", A)] * 3 + [("first conference", B)]])
 check("a conference that does not count is asked for again with the same head reviewed",
       step(pr(B), one + [run(T, B, A), lost(G, head=B, reviewed=A)], [answer(A, B)]), ("run", [ask(G, B, A, more=True)]))
 check("a complete review that does not count, at a head since left, is asked for at the new one, and what came of it still counts",

@@ -2648,19 +2648,28 @@ export class MemoryRedis {
         }
         // lib/calendar-sync.ts CALENDAR_CONFIG_SWAP: a store's calendar settings written only over the exact text they
         // were read as ("1"), or only while still absent and their store is live ("0"); 0 when changed since (issue #3984).
-        if (key.startsWith("-- marktmorgen:calendar-config-swap:v2\n") && ((args[0] === "1" && args.length === 5) || (args[0] === "3" && args.length === 10))) {
-          const [settings, live, erasing] = args.slice(1, 1 + Number(args[0]));
-          const [present, expected, value, field, statsId, ref] = args.slice(1 + Number(args[0]));
+        // With a new address, its key is written and the one before deleted in the same step, the store live in both.
+        if (key.startsWith("-- marktmorgen:calendar-config-swap:v2\n") && ((args[0] === "1" && args.length === 5) || (args[0] === "3" && args.length === 10) || (["4", "5"].includes(args[0]) && args.length === 8 + Number(args[0])))) {
+          const [settings, live, erasing, address, replaced] = args.slice(1, 1 + Number(args[0]));
+          const [present, expected, value, field, statsId, ref, named] = args.slice(1 + Number(args[0]));
           this.scriptCalls += 1;
           const now = this.run(["GET", settings]);
           if (present === "1" ? now !== expected : now !== null) return 0;
-          if (present !== "1") {
-            if (erasing === undefined) return -1;
+          if (present !== "1" && erasing === undefined) return -1;
+          if (erasing !== undefined) {
             this.scriptCalls += 2;
             if (this.storeLive(live, erasing, field, statsId, ref) !== 1) return -1;
           }
           this.scriptCalls += 1;
           this.run(["SET", settings, value]);
+          if (address !== undefined) {
+            this.scriptCalls += 1;
+            this.run(["SET", address, named]);
+          }
+          if (replaced !== undefined) {
+            this.scriptCalls += 1;
+            this.run(["DEL", replaced]);
+          }
           return 1;
         }
         // lib/discord-store.ts DROP_SERVER_IF_EMPTY: the server, its products' roles and its people's list deleted only

@@ -36,13 +36,14 @@ import {
   removeFeed,
   storeIdForToken,
 } from "@/lib/calendar-sync";
+import { markLive } from "./live-store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
 process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
 
 const STATS = "0123456789abcdef0456";
-const STORE = { statsId: STATS, handle: "race-studio", callsId: null, catalog: { items: [] } } as unknown as Store;
+const STORE = { sid: "5".repeat(32), email: "race@example.com", statsId: STATS, handle: "race-studio", callsId: null, catalog: { items: [] } } as unknown as Store;
 const cfgKey = `nl:cal:cfg:${STATS}`;
 const FEEDS = [
   { id: "aaaaaaaaaaaaaaaa", url: "https://calendar.example.test/a.ics", addedAt: "2026-11-01T00:00:00.000Z" },
@@ -51,6 +52,8 @@ const FEEDS = [
 const TOKEN = "c".repeat(48);
 
 async function seed(): Promise<void> {
+  // A new address is written only for a live store.
+  await markLive(STORE);
   await redis.pipeline([["SET", cfgKey, JSON.stringify({ handle: STORE.handle, feeds: FEEDS, token: TOKEN, tokenAt: "2026-11-01T00:00:00.000Z", callsId: null })]]);
 }
 async function kept(): Promise<{ feeds: { id: string; url: string }[]; token: string | null }> {
@@ -150,10 +153,12 @@ async function main(): Promise<void> {
   is("it tried three times, no more", swaps, 3);
   is("the calendar it could not remove is still listed, so the studio does not say it was", (await kept()).feeds.map((f) => f.id), before.feeds.map((f) => f.id));
   swaps = 0;
+  const addresses = () => redis.keys().filter((key) => key.startsWith("nl:cal:tok:")).sort();
+  const already = addresses();
   const rotated = await newFeedToken(STORE).catch((error: unknown) => (error instanceof CalendarChangeBusyError ? "busy" : error));
   is("a new address that never wins answers busy", rotated, "busy");
   is("again three tries", swaps, 3);
-  is("the address that was not stored was let go", set.length === 1 ? await real([["GET", set[0]]]) : set, [null]);
+  is("the address that was not stored was never written", [set, addresses()], [[], already]);
   is("the stored address is still the one before", (await kept()).token, TOKEN);
   swaps = 0;
   const addedBusy = await addFeed(STORE, "https://calendar.example.com/d.ics", Date.now(), {

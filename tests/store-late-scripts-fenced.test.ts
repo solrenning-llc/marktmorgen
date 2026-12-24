@@ -14,7 +14,7 @@
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { addFeed, calendarView, newFeedToken } from "@/lib/calendar-sync";
+import { addFeed, calendarView, forgetStoreCalendar, newFeedToken } from "@/lib/calendar-sync";
 import { createRequest, readRequest } from "@/lib/payment-request-store";
 import { assignReceiptNumber } from "@/lib/receipt-number";
 import { UnknownReplyError } from "@/lib/redis-reply";
@@ -114,6 +114,31 @@ async function main(): Promise<void> {
     store = await shop();
     is("refused", await erasedBefore(store, how, "calendar-config-swap", () => said(newFeedToken(store))), "refused");
     is("no settings and no address put back", under("nl:cal:"), []);
+
+    part(`A new address in place of the one before, its store erased meanwhile (${label})`);
+    store = await shop();
+    await newFeedToken(store);
+    const before = under("nl:cal:tok:");
+    is("refused", await erasedBefore(store, how, "calendar-config-swap", () => said(newFeedToken(store))), "refused");
+    is("no address but the one its settings name, which its erasure deletes", [before.length, under("nl:cal:tok:")], [1, before]);
+    await forgetStoreCalendar(store.statsId);
+    is("and nothing is left after it", under("nl:cal:"), []);
+  }
+
+  part("A new address whose write was never answered");
+  {
+    const store = await shop();
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: Commands) => {
+      const replies = await real.call(redis, commands);
+      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:calendar-config-swap:"))) throw new Error("synthetic: the answer was lost");
+      return replies;
+    }) as typeof redis.pipeline;
+    for (let i = 0; i < 2; i += 1) await said(newFeedToken(store));
+    redis.pipeline = real;
+    is("one address, the one the settings name", under("nl:cal:tok:").length, 1);
+    await forgetStoreCalendar(store.statsId);
+    is("so the store's erasure leaves none", under("nl:cal:"), []);
   }
 
   part("A live store keeps all three");

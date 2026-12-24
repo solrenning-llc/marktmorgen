@@ -54,9 +54,9 @@ class StoreLateScripts(unittest.TestCase):
     def setUp(self):
         self.redis = Redis()
         prefix = "marktmorgen:integration:late-scripts:" + uuid.uuid4().hex + ":"
-        names = ("live", "erasing", "config", "lock", "record", "open", "due")
+        names = ("live", "erasing", "config", "lock", "record", "open", "due", "address", "before")
         self.keys = [prefix + name for name in names]
-        self.live, self.erasing, self.config, self.lock, self.record, self.open, self.due = self.keys
+        self.live, self.erasing, self.config, self.lock, self.record, self.open, self.due, self.address, self.before = self.keys
         self.redis.command("SET", self.lock, "token")
 
     def tearDown(self):
@@ -118,6 +118,27 @@ class StoreLateScripts(unittest.TestCase):
         swap = lambda expected: self.redis.command("EVAL", self.calendar, 1, self.config, "1", expected, "next")
         self.assertEqual((swap("other"), self.redis.command("GET", self.config)), (0, "kept"))
         self.assertEqual((swap("kept"), self.redis.command("GET", self.config)), (1, "next"))
+
+    def test_a_new_address_and_its_settings_are_one_step_for_a_live_store_only(self):
+        def swap(mode, expected, *more):
+            keys = (self.config, self.live, self.erasing, self.address, *more)
+            return self.redis.command("EVAL", self.calendar, len(keys), *keys, mode, expected, "next", "field", "", "ref-1", "stats-1")
+
+        def held():
+            return tuple(self.redis.command("GET", key) for key in (self.config, self.address, self.before))
+
+        self.assertEqual((swap("0", ""), held()), (-1, (None, None, None)))
+        self.redis.command("SET", self.config, "kept")
+        self.redis.command("SET", self.before, "stats-1")
+        self.assertEqual((swap("1", "kept", self.before), held()), (-1, ("kept", None, "stats-1")))
+        self.redis.command("SET", self.live, "ref-1")
+        self.redis.command("HSET", self.erasing, "field", "1")
+        self.assertEqual((swap("1", "kept", self.before), held()), (-1, ("kept", None, "stats-1")))
+        self.redis.command("DEL", self.erasing)
+        self.assertEqual((swap("1", "other", self.before), held()), (0, ("kept", None, "stats-1")))
+        self.assertEqual((swap("1", "kept", self.before), held()), (1, ("next", "stats-1", None)))
+        self.redis.command("DEL", self.config, self.address)
+        self.assertEqual((swap("0", ""), held()), (1, ("next", "stats-1", None)))
 
     def test_first_settings_with_no_store_named_are_never_written(self):
         self.assertEqual(self.redis.command("EVAL", self.calendar, 1, self.config, "0", "", "first"), -1)

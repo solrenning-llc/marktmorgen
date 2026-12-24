@@ -537,9 +537,11 @@ export type AddFeedResult =
  * changed by someone else since, nothing written (issue #3984). Settings read absent are written only while the store
  * is live too (KEYS[2], KEYS[3] and ARGV[4] to ARGV[6], its fence in lib/live-fence.ts): one erased since they were
  * read has none, exactly as one that never had any, and gets no calendar's private address back (#5201). -1: gone or
- * being erased, or not known to be live, nothing written. Settings read as a text need no fence: an erased store's are
- * no longer that text. Billed as the script plus its GET and its SET: 3 commands written, 2 not, and the fence's HGET
- * and GET with the first settings.
+ * being erased, or not known to be live, nothing written. Settings read as a text need no fence for themselves: an
+ * erased store's are no longer that text. A new address does, in both modes: its key (KEYS[4], holding ARGV[7]) is
+ * written in the same step, and the one it replaces (KEYS[5]) deleted, so neither is left with no settings naming it.
+ * Billed as the script plus its GET and its SET: 3 commands written, 2 not; the fence's HGET and GET with the first
+ * settings or a new address; and a new address's SET, and DEL for the one before.
  */
 export const CALENDAR_CONFIG_SWAP = `-- marktmorgen:calendar-config-swap:v2
 ${STORE_LIVE_LUA}
@@ -548,10 +550,13 @@ if ARGV[1] == '1' then
   if now ~= ARGV[2] then return 0 end
 elseif now then
   return 0
-elseif not KEYS[3] or storeLive(KEYS[2], KEYS[3], ARGV[4], ARGV[5], ARGV[6]) ~= 1 then
+elseif not KEYS[3] then
   return -1
 end
+if KEYS[3] and storeLive(KEYS[2], KEYS[3], ARGV[4], ARGV[5], ARGV[6]) ~= 1 then return -1 end
 redis.call('SET', KEYS[1], ARGV[3])
+if KEYS[4] then redis.call('SET', KEYS[4], ARGV[7]) end
+if KEYS[5] then redis.call('DEL', KEYS[5]) end
 return 1`;
 
 /** How many times a change is read and made in all, when other changes keep writing the settings first, before "busy". */
@@ -565,10 +570,10 @@ export class CalendarChangeBusyError extends Error {
     this.name = "CalendarChangeBusyError";
   }
 }
-/** Thrown when a store's first settings were not written because it is erased, being erased or not known to be live (#5201). */
+/** Thrown when a store's first settings or new address were not written because it is erased, being erased or not known to be live (#5201). */
 class CalendarStoreGoneError extends UnknownReplyError {
   constructor() {
-    super("a live store for its first calendar settings");
+    super("a live store for its calendar settings");
   }
 }
 
@@ -577,14 +582,14 @@ class CalendarStoreGoneError extends UnknownReplyError {
  * exactly (rule 24, as readConfig: an unknown read throws), asks `change` what to write from what was read, and
  * writes it only over that exact text, or only while still absent (CALENDAR_CONFIG_SWAP). On a lost race the
  * settings are read and the change made again, CONFIG_TRIES times in all, then "busy" with nothing written.
- * `change` answers a null config to write nothing; its result comes back with "written" or "unchanged". Given a
- * store, what is written names its handle and calls, and the first settings of one erased or being erased throw, as
- * any unknown answer does; given only its id (the feed's stop), exactly what `change` gave.
+ * `change` answers a null config to write nothing, and `address` when the config names a new address; its result comes back with "written" or "unchanged". Given a
+ * store, what is written names its handle and calls, and the first settings or a new address of one erased or being
+ * erased throw, as any unknown answer does; given only its id (the feed's stop), exactly what `change` gave.
  * `tries` is CONFIG_TRIES unless a writer that runs again on its own next time takes one (ensureFeedToken, stopFeedToken).
  */
 async function changeConfig<T>(
   store: (Store & { statsId: string }) | { statsId: string },
-  change: (config: Config | null) => { config: Config | null; result: T } | Promise<{ config: Config | null; result: T }>,
+  change: (config: Config | null) => { config: Config | null; result: T; address?: true },
   tries = CONFIG_TRIES,
 ): Promise<{ state: "written" | "unchanged"; result: T } | { state: "busy" }> {
   for (let attempt = 0; attempt < tries; attempt += 1) {
@@ -601,14 +606,18 @@ async function changeConfig<T>(
       config = value && typeof value === "object" && !Array.isArray(value) && Array.isArray((value as { feeds?: unknown }).feeds) ? parseConfig(raw) : null;
       if (!config) throw new UnknownReplyError("a store's calendar settings");
     }
-    const next = await change(config);
+    const next = change(config);
     if (!next.config) return { state: "unchanged", result: next.result };
     const text = JSON.stringify("handle" in store ? { ...next.config, handle: store.handle, callsId: store.callsId ?? null } : next.config);
     const read = typeof raw === "string" ? ["1", raw] : ["0", ""];
     // The feed's stop names a store by its id alone and only ever changes settings already there.
-    const fence = "handle" in store && read[0] === "0" ? await storeLiveFence(store) : null;
-    const keys = fence && fence.statsId !== null ? [3, cfgKey(store.statsId), fence.live, fence.erasing] : [1, cfgKey(store.statsId)];
-    const named = fence && fence.statsId !== null ? [fence.field, fence.statsId, fence.ref] : [];
+    const fence = "handle" in store && (read[0] === "0" || next.address) ? await storeLiveFence(store) : null;
+    const fenced = fence !== null && fence.statsId !== null;
+    if (next.address && !fenced) throw new CalendarStoreGoneError();
+    const addresses = next.address && next.config.token ? [tokenKey(next.config.token), ...(config?.token ? [tokenKey(config.token)] : [])] : [];
+    const keyList = [cfgKey(store.statsId), ...(fenced ? [fence.live, fence.erasing] : []), ...addresses];
+    const keys = [keyList.length, ...keyList];
+    const named = fenced ? [fence.field, fence.statsId as string, fence.ref, ...(next.address ? [store.statsId] : [])] : [];
     const swapped = repliesFor(await redisPipeline([["EVAL", CALENDAR_CONFIG_SWAP, ...keys, ...read, text, ...named]]), 1);
     if (swapped?.[0] === 1) return { state: "written", result: next.result };
     if (swapped?.[0] === -1) throw new CalendarStoreGoneError();
@@ -682,35 +691,22 @@ export async function removeFeed(store: Store, id: string): Promise<CalendarView
 
 /**
  * Makes the store's subscription address, or a new one in place of the old,
- * which stops answering at once. Once the settings read exactly, the new
- * address's key is written (it answers only once the settings name it:
- * storeIdForToken), then the settings only over what was read (issue #3984),
- * and the replaced address's key deleted after; CalendarChangeBusyError when
- * other changes kept winning, or a throw when the store was erased meanwhile,
- * the new key deleted again.
+ * which stops answering at once. The settings are written only over what was
+ * read (issue #3984), and in the same step the new address's key is written
+ * and the replaced one's deleted (CALENDAR_CONFIG_SWAP);
+ * CalendarChangeBusyError when other changes kept winning, or a throw when
+ * the store was erased meanwhile, with nothing written.
  */
 export async function newFeedToken(store: Store, keepStopped = false): Promise<CalendarView> {
   const statsId = store.statsId;
   if (!statsId || !isRedisConfigured()) return calendarView(store);
   const token = randomBytes(24).toString("hex");
-  let keyed = false;
   // A new address the creator asked for clears the note that the one before was stopped; one made in its place does not.
-  const changed = await changeConfig({ ...store, statsId }, async (read) => {
-    if (!keyed) {
-      await redisPipeline([["SET", tokenKey(token), statsId]]);
-      keyed = true;
-    }
+  const changed = await changeConfig({ ...store, statsId }, (read) => {
     const { stoppedAt, ...rest } = read ?? { handle: store.handle, feeds: [], token: null, tokenAt: "" };
-    return { config: { ...rest, ...(keepStopped && stoppedAt ? { stoppedAt } : {}), token, tokenAt: new Date().toISOString() }, result: read?.token ?? null };
-  }).catch(async (error: unknown) => {
-    if (error instanceof CalendarStoreGoneError) await redisPipeline([["DEL", tokenKey(token)]]);
-    throw error;
+    return { config: { ...rest, ...(keepStopped && stoppedAt ? { stoppedAt } : {}), token, tokenAt: new Date().toISOString() }, result: null, address: true };
   });
-  if (changed.state === "busy") {
-    await redisPipeline([["DEL", tokenKey(token)]]);
-    throw new CalendarChangeBusyError();
-  }
-  if (changed.result) await redisPipeline([["DEL", tokenKey(changed.result)]]);
+  if (changed.state === "busy") throw new CalendarChangeBusyError();
   // The last copy stays, so the new address answers at once even when the day's makings are spent; only a
   // tombstone (the store's handle once led elsewhere) goes, since this store is plainly its handle's own.
   const [kept] = await redisPipeline([["GET", outKey(statsId)]]);

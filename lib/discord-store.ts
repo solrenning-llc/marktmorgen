@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { orderWrite, orderWriteIfSame } from "@/lib/order-data";
+import { orderWrite, orderWriteIfSame, orderWriteIfStoreLive } from "@/lib/order-data";
 import { emailKey, storeKey } from "@/lib/learn";
 import { normaliseEmail } from "@/lib/auth";
 import type { Store } from "@/lib/store";
@@ -342,6 +342,16 @@ export async function accountOf(room: string, email: string): Promise<string | n
 export async function keepMember(room: string, sid: string, userId: string, member: Member, now = Date.now()): Promise<void> {
   // A person given roles is kept for good: counted in the store's room at what it adds (lib/order-data.ts).
   await orderWrite({ sid }, memberWrites(room, sid, userId, member, now));
+}
+
+/**
+ * keepMember for a buyer who joins (lib/discord-access.ts joinServer), made only while the store is live, in one step
+ * with the write: the join waits on Discord, and a store deleted meanwhile has had its people deleted, so a row written
+ * after that would stay for good. Answers whether it was written; an unknown reply throws (rule 24).
+ */
+export async function keepJoinedMember(room: string, store: Store, userId: string, member: Member, now = Date.now()): Promise<boolean> {
+  const fence = await storeLiveFence(store);
+  return (await orderWriteIfStoreLive(store, memberWrites(room, store.sid, userId, member, now), fence.live, fence.erasing, fence.field)) !== null;
 }
 
 /**

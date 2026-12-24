@@ -32,7 +32,7 @@ import {
   dueMembers,
   forgetMember,
   keepCheckedMember,
-  keepMember,
+  keepJoinedMember,
   productRoles,
   productRolesOrThrow,
   readMember,
@@ -122,6 +122,20 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   }
 }
 
+/**
+ * Keeps an account of a join, whose store and server were read before Discord was waited on. A store deleted meanwhile
+ * is not written to. A Disconnect that was over before the write had nobody to forget: with the server gone, or another
+ * in its place, the account goes too, with the link from its address (#4669). Not read: it stays, and its next check
+ * looks at the server again. Answers "kept", or why the join did not end well.
+ */
+async function keepJoined(store: Store, room: string, serverId: string, userId: string, member: Member, at?: number): Promise<"kept" | "off" | "failed"> {
+  if (!(await keepJoinedMember(room, store, userId, member, at))) return "off";
+  const server = await readServerOrThrow(room).catch(() => undefined);
+  if (server === undefined || server?.id === serverId) return "kept";
+  await forgetMember(room, store.sid, userId, member.e);
+  return server ? "failed" : "off";
+}
+
 /** joinServer's changes, made with the buyer's account, and the one they joined with before, held (withMembers). */
 async function placeMember(input: {
   store: Store; email: string; accessToken: string; user: { id: string; name: string }; now?: number;
@@ -151,8 +165,8 @@ async function placeMember(input: {
         // Its record then lists only the roles Discord still gives it: one taken is not held any more, so the next
         // check (rolesDiff(member.r, wanted)) gives it back while the buyer still holds it, and the failed one stays
         // on the record to be taken later (#4087 review).
-        if (old) await keepMember(room, sid, before, { ...old, r: kept }, input.now);
-        return { ok: false, reason: "failed" };
+        const left = old ? await keepJoined(store, room, server.id, before, { ...old, r: kept }, input.now) : "failed";
+        return { ok: false, reason: left === "off" ? "off" : "failed" };
       }
       await forgetMember(room, sid, before, email);
     }
@@ -177,14 +191,8 @@ async function placeMember(input: {
   }
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
-  await keepMember(room, sid, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
-  // A Disconnect that was over before that write had nobody to forget: with the server gone, or another in its place,
-  // the person goes too, with the link from their address (#4669). Not read: they stay, and their next check looks again.
-  const now = await readServerOrThrow(room).catch(() => server);
-  if (now?.id !== server.id) {
-    await forgetMember(room, sid, user.id, email);
-    return { ok: false, reason: now ? "failed" : "off" };
-  }
+  const left = await keepJoined(store, room, server.id, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
+  if (left !== "kept") return { ok: false, reason: left };
   return { ok: true, serverId: server.id, added: placed === "added", roles: wanted.length };
 }
 

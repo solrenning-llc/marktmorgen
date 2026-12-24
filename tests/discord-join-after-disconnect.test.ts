@@ -9,14 +9,23 @@ import { checkMember, joinServer } from "@/lib/discord-access";
 import { forgetServer } from "@/lib/discord-store";
 import { emailKey, storeKey } from "@/lib/learn";
 import { makeWorld } from "./erasure-world";
+import { closeStoreRecord } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
 /** What happens while Discord lets the buyer in. */
 let meanwhile: (() => Promise<unknown>) | null = null;
+/** Discord does not take a role back. */
+let refuseTake = false;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input));
   if (!url.hostname.includes("discord")) return Response.json({ object: "list", data: [], has_more: false });
+  if (refuseTake && init?.method === "DELETE") {
+    const run = meanwhile;
+    meanwhile = null;
+    await run?.();
+    return new Response("{}", { status: 500 });
+  }
   if (init?.method === "PUT" && /\/members\/\d+$/.test(url.pathname)) {
     const run = meanwhile;
     meanwhile = null;
@@ -99,6 +108,31 @@ async function main(): Promise<void> {
   is("a check that cannot read the server either changes nothing", [failed, left()], ["failed", kept]);
   redis.pipeline = real;
   is("the next one forgets them, link and all", [await checkMember(store.sid, USER), left()], ["gone", clean]);
+
+  part("A buyer who comes back with another account, while the role of the first is not taken back");
+  const SECOND = "123456789012345679";
+  const again = () => joinServer({ store, email: EMAIL, accessToken: "synthetic-access", user: { id: SECOND, name: "buyer" } });
+  connect(SERVER);
+  await join();
+  refuseTake = true;
+  is("it asks to try again, and the first account stays", [await again(), left()], [{ ok: false, reason: "failed" }, kept]);
+  meanwhile = () => forgetServer(room, store.sid);
+  is("disconnected meanwhile: it says Discord is off, and nothing is left", [await again(), left()], [{ ok: false, reason: "off" }, clean]);
+  connect(SERVER);
+  await join();
+  meanwhile = async () => {
+    await forgetServer(room, store.sid);
+    connect(OTHER);
+  };
+  is("another server meanwhile: it asks to try again, and nothing is left", [await again(), left()], [{ ok: false, reason: "failed" }, clean]);
+  refuseTake = false;
+
+  part("The store is deleted while Discord lets them in: nothing is written for it");
+  connect(SERVER);
+  // Its people are gone already, and its server's row not yet: only the look at the store itself can tell.
+  meanwhile = () => closeStoreRecord(store);
+  is("it says Discord is off", await join(), { ok: false, reason: "off" });
+  is("nothing is left", left(), clean);
   done();
 }
 

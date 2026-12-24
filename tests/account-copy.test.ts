@@ -82,6 +82,17 @@ async function main(): Promise<void> {
   await pipe([["DEL", await sessionKeyOf(gone)]]);
   is("a session that ran out is not counted as open", (await accountCopy(WHO)).login.devicesLoggedInNow, 1);
 
+  const googleKey = `nl:meet:conn:hosts:google:h:${hostId(WHO)}`;
+  const [connected] = (await pipe([["GET", googleKey]])) as string[];
+  await pipe([["SET", googleKey, JSON.stringify({ ...JSON.parse(connected), broken: "Google refused the renewal" })]]);
+  is("a Google connection that stopped says why", (await accountCopy(WHO)).yourGoogleCalendarConnection?.stoppedWorking, "Google refused the renewal");
+  await pipe([["SET", googleKey, "{cut"]]);
+  is("one kept damaged gives no file, never one that says none", await accountCopy(WHO).then(() => "a file", () => "no file"), "no file");
+  await pipe([["SET", googleKey, connected]]);
+  redis.pipeline = async (commands: (string | number)[][]) => (commands.length === 1 && commands[0][1] === googleKey ? [] : pipe(commands));
+  is("nor does one that got no answer", await accountCopy(WHO).then(() => "a file", () => "no file"), "no file");
+  redis.pipeline = pipe;
+
   part("only the person logged in, with their second step, gets it");
   is("nobody logged in is sent to log in", [(await ask(null)).status, (await ask(null)).to], [303, "/signin"]);
   is("another site cannot ask for it", (await ask(session, { origin: "https://elsewhere.test" })).status, 403);

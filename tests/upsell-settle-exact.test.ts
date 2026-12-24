@@ -119,6 +119,43 @@ async function main(): Promise<void> {
   redis.pipeline = pipeline as typeof redis.pipeline;
   is("still watched", redis.run(["ZSCORE", "nl:upsell:pending", member]) !== null, true);
 
+  // The job's last look, past the first watch: what the other settle wrote meanwhile left it pending, and the offer
+  // left the watch for good, charged.
+  for (const status of ["succeeded", "requires_payment_method"]) {
+    part(`5. ${status} at the job's last look, the thanks page writing meanwhile: still watched, and settled next time`);
+    redis.run(["DEL", "nl:upsell:pending"]);
+    seed({ state: "pending", product: "prod000001", pi: PI, at: old });
+    redis.run(["ZADD", "nl:upsell:pending", old, member]);
+    answerStatus = status;
+    whileAsked = () => {
+      whileAsked = () => {};
+      redis.run(["SET", key, JSON.stringify({ state: "pending", product: "prod000001", pi: PI, at: old, waiting: "processing" }), "EX", 30 * 86_400]);
+    };
+    const job = () => settlePendingOffers(async (handle) => (handle === "settleexact" ? store : null), Date.now() + 60_000);
+    await job();
+    is("still pending and still watched", [(await readUpsell(SESSION, SLOT))?.state, redis.run(["ZSCORE", "nl:upsell:pending", member]) !== null], ["pending", true]);
+    redis.run(["ZADD", "nl:upsell:pending", old, member]);
+    await job();
+    is("the next look settles it", [(await readUpsell(SESSION, SLOT))?.state, redis.run(["ZSCORE", "nl:upsell:pending", member])], [status === "succeeded" ? "paid" : "failed", null]);
+  }
+
+  for (const answer of ["lost", "odd"] as const) {
+    part(`5. The write of "paid" landed and its answer was ${answer}: it is settled (what is handed over: tests/upsell-settle-late.test.ts)`);
+    redis.run(["DEL", "nl:upsell:pending"]);
+    seed({ state: "pending", product: "prod000001", pi: PI, at: Date.now() - 5 * 60_000 });
+    redis.run(["ZADD", "nl:upsell:pending", old, member]);
+    answerStatus = "succeeded";
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const reply = await pipeline(commands);
+      if (!String(commands[0]?.[1]).startsWith("-- marktmorgen:upsell-write-if-read:")) return reply;
+      if (answer === "lost") throw new Error("synthetic: the answer was lost");
+      return ["QUEUED"];
+    }) as typeof redis.pipeline;
+    await settleUpsells(store, SESSION);
+    redis.pipeline = pipeline as typeof redis.pipeline;
+    is("paid, and off the watch", [(await readUpsell(SESSION, SLOT))?.state, redis.run(["ZSCORE", "nl:upsell:pending", member])], ["paid", null]);
+  }
+
   part("6. An offer whose charge never reached Stripe: failed, unless the other settle wrote meanwhile");
   const lost = { state: "pending", product: "prod000001", customer: "cus_Buyer00001", at: Date.now() - 3 * DAY };
   seed(lost);

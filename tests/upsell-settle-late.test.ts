@@ -159,6 +159,26 @@ async function main(): Promise<void> {
   is("RED: the confirmation is sent (afterPaid ran)", emails.length > before, true);
   is("and off the job's list", await listed("cs_test_settlelate000001"), null);
 
+  part("The write of \"paid\" landed and its answer was lost: the buyer still gets the confirmation, once");
+  ahead = 0;
+  nextCharge = "processing";
+  sessions.cs_test_settlelate000009 = paidCheckout("cs_test_settlelate000009", front, browser.fingerprint);
+  await take("cs_test_settlelate000009", "kit001", "yes");
+  made[made.length - 1].status = "succeeded";
+  ahead = 5 * 60_000;
+  const answered = redis.pipeline.bind(redis);
+  redis.pipeline = async (list: (string | number)[][]) => {
+    const reply = await answered(list);
+    if (String(list[0]?.[1]).startsWith("-- marktmorgen:upsell-write-if-read:")) throw new Error("synthetic: the answer was lost");
+    return reply;
+  };
+  const sentBefore = emails.length;
+  await job();
+  redis.pipeline = answered;
+  const sentOnce = emails.length;
+  await job();
+  is("paid, off the list, confirmed, and not again", [(await readUpsell("cs_test_settlelate000009"))?.state, await listed("cs_test_settlelate000009"), sentOnce > sentBefore, emails.length === sentOnce], ["paid", null, true, true]);
+
   part("What one late look costs");
   ahead = 0;
   nextCharge = "processing";
@@ -168,8 +188,11 @@ async function main(): Promise<void> {
   const plain = redis.pipeline.bind(redis);
   let commands = 0;
   redis.pipeline = async (list: (string | number)[][]) => {
-    commands += list.length;
-    return plain(list);
+    // As billed: a script is itself and each call it makes.
+    const inside = redis.scriptCalls;
+    const reply = await plain(list);
+    commands += list.length + redis.scriptCalls - inside;
+    return reply;
   };
   await settlePendingOffers(storeForHandle, Date.now() + 60_000);
   redis.pipeline = plain;
@@ -200,8 +223,10 @@ async function main(): Promise<void> {
     const seen = lookedAt();
     let run = 0;
     redis.pipeline = async (list: (string | number)[][]) => {
-      run += list.length;
-      return plainTake(list);
+      const inside = redis.scriptCalls;
+      const reply = await plainTake(list);
+      run += list.length + redis.scriptCalls - inside;
+      return reply;
     };
     await job();
     redis.pipeline = plainTake;

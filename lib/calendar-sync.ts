@@ -46,7 +46,7 @@ import { placeIcsLines, placeLine } from "@/lib/call-place";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { claimMark, claimValue } from "@/lib/claim-mark";
+import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { UnknownReplyError, countOf, listSlots, repliesFor } from "@/lib/redis-reply";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { type Busy, isTimeZone, roomFor, seatsAt } from "@/lib/call-setup";
@@ -1039,7 +1039,8 @@ export type FeedAnswer = { state: "copy" | "made"; ics: string } | { state: "pac
  * time let go, since the copy was begun (lib/call-records.ts,
  * bookingsChangedKey), or the copy is CALENDAR_REFRESH_SECONDS old; at most
  * CALENDAR_BUILDS_PER_DAY times a store a UTC day, counted before it is made.
- * Past that, or when making it fails, the copy is answered as it is. One
+ * Past that, or when making it fails, the copy is answered as it is, unless
+ * that mark was there and did not read: then nothing is (#3958). One
  * feed is answered CALENDAR_POLLS_PER_HOUR times an hour, counted before its
  * copy is read; past them it is asked to come back ("paced"). A store
  * deleted or closed is "gone" at once, with the same read as its copy (its
@@ -1047,7 +1048,7 @@ export type FeedAnswer = { state: "copy" | "made"; ics: string } | { state: "pac
  * buyers, is never answered again. A file larger than CALENDAR_FILE_MAX_BYTES
  * is neither kept nor sent. All of it is one cost line of its own
  * (tests/plan-cost-registry.ts, calendar-feed). "none" when there is no copy
- * and none could be made.
+ * that may be answered and none could be made.
  */
 /**
  * Forgets a deleted store's feed at once (app/api/store/stores, its delete):
@@ -1218,6 +1219,10 @@ export async function bookedCalendarFeed(owner: { statsId: string; handle: strin
     await giveCounted(taken, 2 * 86_400);
     return { state: "none" };
   }
+  // The file was read after a mark that does not read, so nothing is left for that mark to say: taken away, only while
+  // it still holds what was read, never a booking's own written since. Left there, it would spend the day's makings and
+  // then leave the feed unanswered until the next booking (#3958).
+  if (changed === null && typeof changedRaw === "string" && owner.callsId) await releaseMark(bookingsChangedKey(owner.callsId), changedRaw);
 
   // A store whose feed is read has its refunds read by the five-minute job, meeting rooms or not, so a call refunded
   // or cancelled marks its bookings changed and the feed is made again at the app's next check (inbox C4-33, M3):

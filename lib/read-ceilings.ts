@@ -123,7 +123,8 @@ export function calendarBuildCommands(listings: number, calls: number): number {
   // + 1: the bookers looked up among the store's deleted people (withoutErasedBookers, one HMGET); the copy kept, 4:
   // KEEP_COPY looks them up again where it writes (review of #2111). + LIST_TRY_COMMANDS: a store with no list, the
   // day's try mark (lib/store-readings.ts, listForNaming; the try itself is priced once a day in store-readings).
-  return 4 + 8 + 4 + 3 + 2 + 4 + listingReads(listings) + CALENDAR_BUILD_PER_BOOKING * calls + moveReads(calls) + roomReads(calls) + 4 + 2 + 1 + LIST_TRY_COMMANDS;
+  // The last 3: a changed mark that did not read, taken away once the file is kept (EVAL with its GET and DEL, #3958).
+  return 4 + 8 + 4 + 3 + 2 + 4 + listingReads(listings) + CALENDAR_BUILD_PER_BOOKING * calls + moveReads(calls) + roomReads(calls) + 4 + 2 + 1 + LIST_TRY_COMMANDS + 3;
 }
 export const CALENDAR_BUILD_SHAPE: ReadShape = {
   seconds: 2,

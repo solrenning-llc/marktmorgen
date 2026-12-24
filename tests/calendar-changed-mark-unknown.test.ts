@@ -57,6 +57,21 @@ async function main(): Promise<void> {
   const remade = await bookedCalendarFeed(owner, make("after-booking"), t0 + 2 * step);
   is("with a making left, the feed is made again, never the old copy answered", remade.state === "made" && remade.ics === feed("after-booking"), true);
 
+  is("the mark that did not read is taken away once the new file is kept", await redis.pipeline([["EXISTS", bookingsChangedKey(CALLS)]]), [0]);
+  const madeOnce = made;
+  const next = await bookedCalendarFeed(owner, make("not-asked"), t0 + 2 * step + 30 * 60_000);
+  is("so the app's next check gets that file, with nothing made", [next.state === "copy" && next.ics === feed("after-booking"), made - madeOnce], [true, 0]);
+
+  part("a booking made while the file is being made keeps its own mark");
+  {
+    // A day before the rest, with makings of its own.
+    const earlier = t0 - 86_400_000;
+    await setMark("not-a-count");
+    const during = String(earlier + step + 5_000);
+    await bookedCalendarFeed(owner, async () => { await setMark(during); return make("booked-meanwhile")(); }, earlier + step);
+    is("it is still there", await redis.pipeline([["GET", bookingsChangedKey(CALLS)]]), [during]);
+  }
+
   part("an unreadable mark with no making left answers nothing, never a copy as if it were current");
   // Two of the day's makings are spent above; spend the rest from the constant, so the case does not lean on its value
   // (Claude 7 HHH's LEVE on #5417, AC (n)).

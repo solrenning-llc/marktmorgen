@@ -138,7 +138,7 @@ async function main(): Promise<void> {
     is("the note mark's write lost: that pass fails", threw && broken === null, true);
     is("the note mark's write lost: the purchase was noted, with no mark", [noted(), rowReads, redis.run(["GET", noteMark])], [1, 1, null]);
     const held = redis.run(["PTTL", confirmationKey(id)]) as number;
-    is("the note mark's write lost: the claim is kept, for at most its 15 minutes", [redis.run(["GET", confirmationKey(id)]), held > 0 && held <= 15 * 60 * 1000], ["sending", true]);
+    is("the note mark's write lost: the claim is kept, for at most its 15 minutes", [/^\d{13}\.\d{9}$/.test(String(redis.run(["GET", confirmationKey(id)]))), held > 0 && held <= 15 * 60 * 1000], [true, true]);
     is("the note mark's write lost: a pass in those minutes sends nothing", await confirmPurchase(store, id, checkout(id) as never), "already");
     is("the note mark's write lost: and does not note again", rowReads, 1);
     // The claim's 15 minutes over.

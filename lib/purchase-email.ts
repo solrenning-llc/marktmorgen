@@ -77,6 +77,7 @@ import { type NextOffer, nextOfferForEmail } from "@/lib/next-offer";
 import { nextOfferWords } from "@/lib/buyer-words/next-offer";
 import { pricePill } from "@/lib/product-pill";
 import { productSegment } from "@/lib/product-slug";
+import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { readConfig } from "@/lib/community";
 import { thanksWords } from "@/lib/buyer-words/thanks";
 
@@ -125,6 +126,32 @@ async function firstToGiveRoomBack(sessionId: string): Promise<boolean> {
     () => undefined,
   );
   return claimed === "OK";
+}
+
+/**
+ * A confirmation's place, taken with a value only this pass writes (lib/claim-mark.ts), so "is it ours?" has an answer
+ * even when Redis's reply to the taking was lost or odd: the key is read back (#5677). Before, any reply but null was
+ * taken as ours, and the pass wrote over, or deleted, a place another pass held. Null: ours, go on; otherwise what the
+ * pass answers. "failed" with nothing touched only when the reading back does not read either; the next pass tries.
+ */
+async function takeTurn(key: string, turn: string): Promise<"already" | "failed" | null> {
+  const claimed = await claimMark(key, SENDING_MARK_SECONDS, turn);
+  if (claimed === "unknown") console.error("whether a confirmation's place was taken is not known; the next pass tries again");
+  return claimed === "ours" ? null : claimed === "taken" ? "already" : "failed";
+}
+
+/** What a confirmation's key holds: "sent", a pass's turn, or "sending", as a pass's turn was written before it had a value of its own. */
+const TAKEN = /^(?:sent|sending|\d{13,16}\.\d{9})$/;
+/**
+ * Whether the first read of the key says it was sent, or is being. A reply that is neither that nor null is not known:
+ * never "already", which would send nothing (#5682); taking the turn, right before the email, reads the key exactly.
+ */
+const takenBefore = (mark: unknown): boolean => typeof mark === "string" && TAKEN.test(mark);
+
+/** Ends a turn: kept as sent, or let go for the next pass, never another pass's place (releaseMark). */
+async function endTurn(key: string, turn: string, sent: boolean): Promise<void> {
+  if (sent) await redisPipeline([["SET", key, "sent", "EX", SENT_MARK_SECONDS]]);
+  else await releaseMark(key, turn);
 }
 
 /** A checkout as Stripe lists or returns it, with only the fields read here. */
@@ -637,7 +664,7 @@ async function confirmOnce(
   if (!canConfirm(store) || !SESSION_ID_PATTERN.test(sessionId)) return "skip";
   const key = confirmationKey(sessionId);
   const [mark] = await redisPipeline([["GET", key]]);
-  if (mark) return "already";
+  if (takenBefore(mark)) return "already";
 
   let session = known;
   if (!session) {
@@ -692,8 +719,9 @@ async function confirmOnce(
   const buyer = typeof typed === "string" && typed ? typed : typeof session.customer_email === "string" ? session.customer_email : "";
   const courseIds = listings.flatMap((p) => (p.course ? [p.course.id] : []));
 
-  const [claimed] = await redisPipeline([["SET", key, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
-  if (claimed === null) return "already";
+  const turn = claimValue();
+  const notOurs = await takeTurn(key, turn);
+  if (notOurs) return notOurs;
   let sent = false;
   // True while the course note may have landed with its mark not known to be written.
   let noteUnmarked = false;
@@ -705,7 +733,7 @@ async function confirmOnce(
     // claim, so two passes at once never both note it, and kept as noted (noteMarkKey), so a pass after a refused email
     // reads one mark instead of noting again (Claude 1's MEDIUM on #5034): once an order, as ORDER_BOUGHT_AGAIN prices it.
     // Inside the try, so a Redis call that throws before the note is started (the read of its mark) has the finally
-    // below try to let the claim go, instead of leaving it "sending" (issue #5667).
+    // below try to let the claim go, instead of leaving it taken (issue #5667).
     if (buyer && courseIds.length && typeof session.created === "number") {
       const noteMark = noteMarkKey(sessionId);
       const [kept] = await redisPipeline([["GET", noteMark]]);
@@ -729,12 +757,12 @@ async function confirmOnce(
   } finally {
     // Sent: kept, so nobody sends it again. Not sent: let go, so the next
     // pass of the job, or the next open of the thanks page, tries again; a
-    // DEL that fails too leaves the claim to end by itself, in its 15 minutes.
+    // release that fails too leaves the claim to end by itself, in its 15 minutes.
     // A throw with the note started and its mark not known (the mark's write lost) keeps the claim those 15 minutes
     // too, as before #5667's change: the note may have landed with no mark, and a claim let go would have every pass
     // note again in that time, not the once an order that ORDER_BOUGHT_AGAIN prices (#5669 A1 of GPT-6.1 Terra; the
     // note and its mark as one step, which would end that wait: issue #5675).
-    if (sent || !noteUnmarked) await redisPipeline(sent ? [["SET", key, "sent", "EX", SENT_MARK_SECONDS]] : [["DEL", key]]);
+    if (sent || !noteUnmarked) await endTurn(key, turn, sent);
   }
   // A paid order confirmed while the store asks for reviews goes on the list
   // to be asked, once (lib/review-ask.ts). Nothing is asked of a trial that
@@ -757,13 +785,14 @@ async function confirmRequest(store: Store, session: SessionRecord, key: string)
   if (!isSettled(session) || !saleHandles(store).has(meta.store ?? "") || typeof meta.request !== "string") return "skip";
   const marked = await markPaid(store, meta.request, session as PaidSession);
   if (!marked) return "skip";
-  const [claimed] = await redisPipeline([["SET", key, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
-  if (claimed === null) return "already";
+  const turn = claimValue();
+  const notOurs = await takeTurn(key, turn);
+  if (notOurs) return notOurs;
   let sent = false;
   try {
     sent = await sendReceipt({ store, request: marked.request, base: storeBase(store), from: fromStore(store), idempotencyKey: `nimbus-confirm:${String(session.id)}` });
   } finally {
-    await redisPipeline(sent ? [["SET", key, "sent", "EX", SENT_MARK_SECONDS]] : [["DEL", key]]);
+    await endTurn(key, turn, sent);
   }
   return sent ? "sent" : "failed";
 }
@@ -820,13 +849,14 @@ async function confirmPreorderOnce(store: Store, session: SessionRecord, key: st
   if (!isSettled(session) || !saleHandles(store).has(meta.store ?? "")) return "skip";
   const product = await productFor(store, meta);
   if (!product) return "skip";
-  const [claimed] = await redisPipeline([["SET", key, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
-  if (claimed === null) return "already";
+  const turn = claimValue();
+  const notOurs = await takeTurn(key, turn);
+  if (notOurs) return notOurs;
   let outcome: Awaited<ReturnType<typeof confirmPreorder>> = "failed";
   try {
     outcome = await confirmPreorder(store, session as Parameters<typeof confirmPreorder>[1], product, preorderDeps(store));
   } finally {
-    await redisPipeline(outcome === "failed" ? [["DEL", key]] : [["SET", key, "sent", "EX", SENT_MARK_SECONDS]]);
+    await endTurn(key, turn, outcome !== "failed");
   }
   return outcome === "failed" ? "failed" : outcome === "skip" ? "skip" : "sent";
 }
@@ -910,7 +940,7 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   if (!canConfirm(store) || !INTENT_ID_PATTERN.test(offer.reference) || !offer.email) return "skip";
   const mark = confirmationKey(offer.reference);
   const [seen] = await redisPipeline([["GET", mark]]);
-  if (seen) return "already";
+  if (takenBefore(seen)) return "already";
   let key: SaleKey | null = null;
   if (activeKeys(offer.product)) {
     try {
@@ -934,8 +964,9 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   }
   const letter = offerConfirmationFor(store, offer, key, keys);
   if (!letter) return "skip";
-  const [claimed] = await redisPipeline([["SET", mark, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
-  if (claimed === null) return "already";
+  const turn = claimValue();
+  const notOurs = await takeTurn(mark, turn);
+  if (notOurs) return notOurs;
   let sent = false;
   try {
     sent = await sendEmail({ meter: { by: "order", store }, tags: stopTags(store),
@@ -947,7 +978,7 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
       idempotencyKey: `nimbus-confirm:${offer.reference}`,
     });
   } finally {
-    await redisPipeline(sent ? [["SET", mark, "sent", "EX", SENT_MARK_SECONDS]] : [["DEL", mark]]);
+    await endTurn(mark, turn, sent);
   }
   // Counted by the caller, which knows it was paid, whether or not this email went (lib/upsell.ts, afterPaid).
   return sent ? "sent" : "failed";

@@ -49,7 +49,7 @@ async function main(): Promise<void> {
     commands.push(...batch.map((c) => [...c]));
     const replies = await oldPipeline(batch);
     if (teamReply !== undefined) {
-      return replies.map((reply, i) => (batch[i][0] === "SMEMBERS" && String(batch[i][1]).startsWith("nl:weekly:to:") ? teamReply : reply));
+      return replies.map((reply, i) => (batch[i][0] === "SUNION" && String(batch[i][1]).startsWith("nl:weekly:copies:") ? teamReply : reply));
     }
     return replies;
   };

@@ -360,33 +360,44 @@ function confirmedWrite(replies: unknown, most: number[], what: string): void {
  * team, or whose role no longer sees the numbers, gets nothing; and each has
  * their own stop link, which stops only their copy.
  */
+const copiesKey = (sid: string) => `nl:weekly:copies:${sid}`;
+/** Where the list was before it was kept under the store's own id: the store's address, which a rename left behind. */
 const teamKey = (handle: string) => `nl:weekly:to:${handle}`;
 export const MAX_WEEKLY_TEAM = 5;
+type TeamStore = Pick<Store, "sid" | "handle" | "previousHandles">;
+/** Every key a store's list is or was at. */
+const teamKeys = (store: TeamStore) => [copiesKey(store.sid), ...new Set([store.handle, ...store.previousHandles].map(teamKey))];
 
-/** Read exactly (CX-123 rule 24): an empty set is nobody; any other shape throws, never "nobody". */
-export async function weeklyTeam(handle: string): Promise<string[]> {
-  if (!isRedisConfigured()) return [];
-  const replies = repliesFor(await redisPipeline([["SMEMBERS", teamKey(handle)]]), 1);
+/**
+ * Read exactly (CX-123 rule 24): an empty set is nobody; any other shape throws, never "nobody". The list is kept
+ * under the store's own id, so it goes along when the store changes its address; one still kept under its address from
+ * before is read with it, until the list is next changed.
+ */
+export async function weeklyTeam(store: TeamStore): Promise<string[]> {
+  if (!isRedisConfigured() || !store.sid) return [];
+  const replies = repliesFor(await redisPipeline([["SUNION", copiesKey(store.sid), teamKey(store.handle)]]), 1);
   const members = replies ? stringList(replies[0]) : null;
   if (!members) throw new UnknownReplyError("who gets the weekly email");
   return members.sort();
 }
 
-export async function setWeeklyTeam(handle: string, emails: string[]): Promise<void> {
+export async function setWeeklyTeam(store: TeamStore, emails: string[]): Promise<void> {
   if (!isRedisConfigured()) return;
+  if (!store.sid) throw new Error("a store with no id of its own has no team");
   const clean = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))].slice(0, MAX_WEEKLY_TEAM);
-  const replies = await redisPipeline([["DEL", teamKey(handle)], ...(clean.length ? [["SADD", teamKey(handle), ...clean]] : [])]);
-  confirmedWrite(replies, clean.length ? [1, clean.length] : [1], "who gets the weekly email");
+  const keys = teamKeys(store);
+  const replies = await redisPipeline([["DEL", ...keys], ...(clean.length ? [["SADD", copiesKey(store.sid), ...clean]] : [])]);
+  confirmedWrite(replies, clean.length ? [keys.length, clean.length] : [keys.length], "who gets the weekly email");
 }
 
 /**
- * Takes a team member off the copies at every address the store has or had: the list is kept by address and stays
- * where it was when the store changes address, so one left behind would send again if the store went back to it.
+ * Takes a team member off the copies, and off every list kept under an address the store has or had: one left behind
+ * would send again if the store went back to that address.
  */
-export async function leaveWeeklyTeam(store: Pick<Store, "handle" | "previousHandles">, email: string): Promise<void> {
+export async function leaveWeeklyTeam(store: TeamStore, email: string): Promise<void> {
   if (!isRedisConfigured()) return;
-  const handles = [...new Set([store.handle, ...store.previousHandles])];
-  confirmedWrite(await redisPipeline(handles.map((handle) => ["SREM", teamKey(handle), email.trim().toLowerCase()])), handles.map(() => 1), "a team member's weekly email stop");
+  const keys = teamKeys(store);
+  confirmedWrite(await redisPipeline(keys.map((key) => ["SREM", key, email.trim().toLowerCase()])), keys.map(() => 1), "a team member's weekly email stop");
 }
 
 /** A team member's own stop link token: the store, by its own id as in weeklyToken, and their address, signed. */

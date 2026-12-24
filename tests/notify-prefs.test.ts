@@ -163,7 +163,7 @@ async function main(): Promise<void> {
   part("The quiet-sales email follows its own choice, before anything is read");
   const quietNow = Date.UTC(2026, 9, 20, 12);
   sessions = Array.from({ length: 30 }, (_, i) => ({ id: `cs_nq${i}`, created: (quietNow - (20 + i) * DAY) / 1000, status: "complete", payment_status: "paid", metadata: { store: "notifyharbor" } }));
-  const stretch = `nl:quiet:sent:notifyharbor:${quietNow - 20 * DAY}`;
+  const stretch = `nl:quiet:sent:${store.sid}:${quietNow - 20 * DAY}`;
   await setAlertEmailsOff(OWNER, ["quiet-sales"]);
   store = (await storeForEmail(OWNER))!;
   emails.length = 0;

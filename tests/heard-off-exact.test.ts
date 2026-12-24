@@ -39,18 +39,21 @@ const MALFORMED: [string, unknown[]][] = [
   ["undefined", [undefined]],
   ["null", [null]],
   ["QUEUED", ["QUEUED"]],
-  ["the string 1", ["1"]],
-  ["the string 0", ["0"]],
-  ["two replies", [0, 0]],
-  ["a negative count", [-1]],
-  ["a count of two", [2]],
-  ["a fraction", [0.5]],
+  ["one count, not one for each name", [1]],
+  ["one answer for two names", [[1]]],
+  ["three answers for two names", [[0, 0, 0]]],
+  ["two replies", [[0, 0], [0, 0]]],
+  ["the strings 0 and 1", [["0", "1"]]],
+  ["on for one name, unreadable for the other", [[1, null]]],
+  ["a negative count", [[-1, 0]]],
+  ["a count of two", [[2, 0]]],
+  ["a fraction", [[0.5, 0]]],
   ["an object", [{}]],
 ];
 
 async function withReply<T>(reply: unknown[], run: () => Promise<T>): Promise<T> {
   const original = redis.pipeline;
-  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "SISMEMBER" ? reply : original(commands))) as typeof redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "SMISMEMBER" ? reply : original(commands))) as typeof redis.pipeline;
   try { return await run(); } finally { redis.pipeline = original; }
 }
 
@@ -61,9 +64,11 @@ async function logged<T>(run: () => Promise<T>): Promise<{ value: T; lines: stri
   try { return { value: await run(), lines }; } finally { console.error = original; }
 }
 
+const HARBOR = { sid: "a".repeat(32), handle: "harbor" };
+
 for (const [label, reply] of MALFORMED) {
   test(`heardOff: ${label} is off (not asked) and is logged`, async () => {
-    const { value, lines } = await logged(() => withReply(reply, () => heardOff("harbor")));
+    const { value, lines } = await logged(() => withReply(reply, () => heardOff(HARBOR)));
     assert.equal(value, true);
     assert.ok(lines.some((l) => l.includes("heard-off")), "the unknown reply is said in the log");
   });
@@ -72,7 +77,7 @@ for (const [label, reply] of MALFORMED) {
 // Not read is not "off" (Claude 6 on #3115): the answer is not counted now and the reply says so honestly.
 for (const [label, reply] of MALFORMED) {
   test(`recordHeard: ${label} counts nothing and is unavailable, not off`, async () => {
-    const store = { handle: "harbor", stripeAccountId: "acct_1TestHeardOff01", statsId: "synthetic-stats", currency: "usd" } as unknown as Parameters<typeof recordHeard>[0];
+    const store = { ...HARBOR, stripeAccountId: "acct_1TestHeardOff01", statsId: "synthetic-stats", currency: "usd" } as unknown as Parameters<typeof recordHeard>[0];
     const { value } = await logged(() => withReply(reply, () => recordHeard(store, "cs_test_heardoff00001", "friend")));
     assert.deepEqual(outbound, [], "Stripe is never asked when the mark cannot be read");
     assert.equal(value, "unavailable");
@@ -100,18 +105,18 @@ test("the route answers an unknown reply with 503 unavailable, never 200 off", a
 });
 
 test("the route control: a store confirmed off still answers 200 without counting", async () => {
-  assert.deepEqual(await postAnswer([1]), { status: 200, body: { ok: false } });
+  assert.deepEqual(await postAnswer([[1, 0]]), { status: 200, body: { ok: false } });
   assert.deepEqual(outbound, []);
 });
 
 test("healthy controls: on by default, off once switched off, on again, and nothing is logged", async () => {
   redis.clear();
   const { value, lines } = await logged(async () => {
-    const out = [await heardOff("harbor")];
-    await setHeardOff("harbor", true);
-    out.push(await heardOff("harbor"));
-    await setHeardOff("harbor", false);
-    out.push(await heardOff("harbor"));
+    const out = [await heardOff(HARBOR)];
+    await setHeardOff(HARBOR, true);
+    out.push(await heardOff(HARBOR));
+    await setHeardOff(HARBOR, false);
+    out.push(await heardOff(HARBOR));
     return out;
   });
   assert.deepEqual(value, [false, true, false]);
@@ -119,6 +124,6 @@ test("healthy controls: on by default, off once switched off, on again, and noth
 });
 
 test("confirmed replies 0 and 1 are read as before", async () => {
-  assert.equal(await withReply([0], () => heardOff("harbor")), false);
-  assert.equal(await withReply([1], () => heardOff("harbor")), true);
+  assert.equal(await withReply([[0, 0]], () => heardOff(HARBOR)), false);
+  assert.equal(await withReply([[1, 0]], () => heardOff(HARBOR)), true);
 });

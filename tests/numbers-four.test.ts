@@ -274,9 +274,9 @@ async function main(): Promise<void> {
   is("nor for one that does not exist", await recordHeard(store, "cs_test_heard0000009", "friend"), "invalid");
   const heardData = studioStats(store, (await readStats(store))!, null, "none", []);
   is("the studio shows the answer and the money of its sale", heardData.heard.d7, [{ answer: "friend", buyers: 1, cents: 4900, unknownBuyers: 1, unknownCents: 4900 }]);
-  await setHeardOff("harbor", true);
-  is("a creator who stops asking is not counted for", [await heardOff("harbor"), await recordHeard(store, "cs_test_heard0000001", "tiktok")], [true, "off"]);
-  await setHeardOff("harbor", false);
+  await setHeardOff(store, true);
+  is("a creator who stops asking is not counted for", [await heardOff(store), await recordHeard(store, "cs_test_heard0000001", "tiktok")], [true, "off"]);
+  await setHeardOff(store, false);
   // Each key read by its own kind: HGETALL on a string key is refused, as Redis refuses it (before, the stand-in put an
   // empty hash in its place, so a string never reached this check; review of #5907, A1).
   const readAny = (k: string) => {

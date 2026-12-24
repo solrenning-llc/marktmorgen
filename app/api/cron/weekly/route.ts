@@ -230,7 +230,7 @@ async function summaryInputs(store: Store, emailOff: boolean): Promise<{ data: S
   // this branch's earlier throw (which let the whole week go) by the coordinator on 15 Nov 2026 (option A).
   const spends = await spendsForReport(store.statsId, null);
   if (emailOff) return { data, spends, copies: [] };
-  const chosen = await weeklyTeam(store.handle);
+  const chosen = await weeklyTeam(store);
   if (!chosen.length || !store.sid) return { data, spends, copies: [] };
   const members = await readTeamMembers(store.sid);
   const copies = chosen.filter((email) => {

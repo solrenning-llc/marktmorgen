@@ -1,6 +1,6 @@
 /**
  * The quiet-sales email is never sent, and its sent mark never written, for a store whose erasure began while its sales
- * were being read (Codex L-20261120-1852): checkQuiet takes nl:quiet:sent:<handle>:<last> after up to three Stripe
+ * were being read (Codex L-20261120-1852): checkQuiet takes nl:quiet:sent:<store id>:<last> after up to three Stripe
  * pages on an old Store, so it takes it through claimWhileStoreLive (lib/store-live-cache.ts). Synthetic store, the
  * in-memory Redis and stubbed Stripe and email only.
  */
@@ -16,6 +16,7 @@ process.env.NIMBUS_DATA_KEY = "a-local-key-for-tests-only-0123456789abcdef";
 
 const now = Date.now();
 const day = 86_400_000;
+let sid = "";
 let handle = "";
 let emails = 0;
 /** Run once, inside the first Stripe read, while checkQuiet still holds the old Store. */
@@ -43,11 +44,13 @@ async function seed(owner: string, name: string): Promise<Store> {
   await setStripeAccount(owner, "acct_1SyntheticQuiet", true);
   // A paid plan, kept: the email is metered on the store's own allowance.
   await setSubscription(owner, { customerId: `cus_${name}`, subscriptionId: `sub_${name}`, active: true, period: paidPeriod() });
-  return (await storeForEmail(owner))!;
+  const store = (await storeForEmail(owner))!;
+  sid = store.sid;
+  return store;
 }
 
 // The last sale is the newest of the stubbed history, 20 days back: its sent mark is keyed by that time.
-const sentMarks = () => (Number(redis.run(["EXISTS", `nl:quiet:sent:${handle}:${now - 20 * day}`])) === 1 ? ["kept"] : []);
+const sentMarks = () => (Number(redis.run(["EXISTS", `nl:quiet:sent:${sid}:${now - 20 * day}`])) === 1 ? ["kept"] : []);
 
 async function main(): Promise<void> {
   part("A live store gets its one email");

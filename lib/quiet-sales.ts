@@ -91,7 +91,8 @@ export async function saleTimes(store: Store, now: number): Promise<number[] | n
 }
 
 const checkedKey = (day: string, handle: string) => `nl:quiet:seen:${day}:${handle}`;
-const sentKey = (handle: string, last: number) => `nl:quiet:sent:${handle}:${last}`;
+/** By the store's own id: an address changed in the middle of a quiet stretch does not send its email again. */
+const sentKey = (sid: string, last: number) => `nl:quiet:sent:${sid}:${last}`;
 
 export type QuietOutcome = "sent" | "fine" | "skipped" | "seen" | "failed";
 
@@ -116,7 +117,7 @@ export async function checkQuiet(store: Store, now = Date.now()): Promise<QuietO
   // The sales were read on the Store as it was when this run began: the stretch's mark is taken only while that store
   // is still its own and not erasing, in one step, so an erased store gets no mark back and its old address no email
   // (Codex L-20261120-1852). Gone or unknown sends nothing.
-  const claimed = await claimWhileStoreLive(store, sentKey(store.handle, verdict.last), 90 * 86400);
+  const claimed = await claimWhileStoreLive(store, sentKey(store.sid, verdict.last), 90 * 86400);
   if (claimed === "taken") return "fine";
   if (claimed !== "ours") return "skipped";
 

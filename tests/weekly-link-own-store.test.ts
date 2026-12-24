@@ -8,6 +8,7 @@
 import { NextRequest } from "next/server";
 import { GET, POST } from "@/app/api/store/weekly/route";
 import { eraseClosed, queueDeleted } from "@/lib/closed-store-data";
+import { setHeardOff } from "@/lib/heard";
 import { finishClosed } from "@/lib/plan-closing";
 import { setWeeklyOff, setWeeklyTeam, weeklyMemberStopUrl, weeklyMemberToken, weeklyOff, weeklyOffState, weeklyStopUrl, weeklyTeam, weeklyToken } from "@/lib/stats-report";
 import { type Store, claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, releaseHandle, renameHandle, storeForEmail, storeForHandle, storeRef } from "@/lib/store";
@@ -58,7 +59,7 @@ async function main(): Promise<void> {
     await Promise.all([`h=harbor&s=${"b".repeat(32)}&t=${own}`, `h=other&s=${first.sid}&t=${own}`, `h=harbor&t=${own}`, `h=harbor&s=${first.sid}`, `h=harbor&s=&t=`].map(async (query) => (await press(`https://marktmorgen.com/api/store/weekly?${query}`)).status)),
     [400, 400, 400, 400, 400],
   );
-  await setWeeklyTeam("harbor", [MEMBER, "ben@example.com"]);
+  await setWeeklyTeam(first, [MEMBER, "ben@example.com"]);
   const copy = await open(weeklyMemberStopUrl(first, MEMBER));
   is("a team member's link opens the page for their own copy", copy.page.includes("Your copy of the weekly email"), true);
   const theirs = weeklyMemberToken(first, MEMBER);
@@ -67,7 +68,7 @@ async function main(): Promise<void> {
     await Promise.all([`h=harbor&s=${"b".repeat(32)}&e=${MEMBER}&t=${theirs}`, `h=harbor&s=${first.sid}&e=ben@example.com&t=${theirs}`].map(async (query) => (await press(`https://marktmorgen.com/api/store/weekly?${query}`)).status)),
     [400, 400],
   );
-  is("the button stops their copy, and only theirs", [title((await press(buttonOf(copy.page))).page), await weeklyTeam("harbor")], ["Stopped", ["ben@example.com"]]);
+  is("the button stops their copy, and only theirs", [title((await press(buttonOf(copy.page))).page), await weeklyTeam(first)], ["Stopped", ["ben@example.com"]]);
   is("and none of them stopped anything", await redis.pipeline([["SCARD", OFF]]), [0]);
 
   part("The store changes its address: the stop goes along, and the old email's link still works");
@@ -79,21 +80,23 @@ async function main(): Promise<void> {
   is("(control) it has the new address and the same id", [first.handle, before.includes(first.sid)], ["harbor-kitchen", true]);
   is("still stopped", await weeklyOff(first), true);
   is("started and stopped again from the old link", [(await press(before, "on")).status, await weeklyOff(first), (await press(before)).status, await weeklyOff(first)], [200, false, 200, true]);
-  await setWeeklyTeam(first.handle, [MEMBER]);
-  is("a team member's old link stops the copy they get now", [title((await press(memberBefore)).page), await weeklyTeam(first.handle)], ["Stopped", []]);
-  await setWeeklyTeam("harbor", [MEMBER]);
+  await setWeeklyTeam(first, [MEMBER]);
+  is("a team member's old link stops the copy they get now", [title((await press(memberBefore)).page), await weeklyTeam(first)], ["Stopped", []]);
+  // As lists were kept before: under the address.
+  await redis.pipeline([["SADD", "nl:weekly:to:harbor", MEMBER], ["SADD", `nl:weekly:to:${first.handle}`, MEMBER]]);
+  is("(control) a list from before is read", await weeklyTeam(first), [MEMBER]);
   await press(memberBefore);
-  is("and the copy the old address would send if the store went back to it", await weeklyTeam("harbor"), []);
+  is("and the copy the old address would send if the store went back to it", [await weeklyTeam(first), await weeklyTeam({ ...first, handle: "harbor" })], [[], []]);
 
   part("Another store takes the old address: the old links are not its own");
   is("(control) the first store lets it go", (await releaseHandle(FIRST, "harbor")).ok, true);
   await release("harbor");
   const second = await storeAt(SECOND, "harbor");
-  await setWeeklyTeam("harbor", [MEMBER]);
+  await setWeeklyTeam(second, [MEMBER]);
   is("it starts with its emails on", await weeklyOff(second), false);
   await press(before);
   await press(memberBefore);
-  is("the first store's links stop neither its emails nor its team's copies", [await weeklyOff(second), await weeklyTeam("harbor")], [false, [MEMBER]]);
+  is("the first store's links stop neither its emails nor its team's copies", [await weeklyOff(second), await weeklyTeam(second)], [false, [MEMBER]]);
   await setWeeklyOff(second, true);
   await press(before, "on");
   is("nor start them again", await weeklyOff(second), true);
@@ -103,12 +106,15 @@ async function main(): Promise<void> {
   const two = (await storeForHandle("harbor-two"))!;
   await setWeeklyOff(two, true);
   await setWeeklyOff(first, false);
+  await setWeeklyTeam(two, [MEMBER]);
+  await setHeardOff(two, true);
   is("(control) both are stopped", await redis.pipeline([["SCARD", OFF]]), [2]);
   const link = weeklyStopUrl(two);
   const memberLink = weeklyMemberStopUrl(two, MEMBER);
   is("(control) it is deleted", (await deleteStore(storeRef(two), queueDeleted)).ok, true);
   await eraseClosed(Date.now() + 60_000, finishClosed, Date.now() + 2 * 3_600_000);
   is("the walk takes its stop out, and only its own", await redis.pipeline([["SMEMBERS", OFF]]), [[second.sid]]);
+  is("with who got its weekly email and what it asked buyers, and nobody else's", [await redis.pipeline([["EXISTS", `nl:weekly:copies:${two.sid}`], ["SCARD", "nl:heard:off"]]), await weeklyTeam(second)], [[0, 0], [MEMBER]]);
   is("its links say there is nothing to stop", [title((await press(link)).page), title((await press(link, "on")).page), title((await press(memberLink)).page)], ["Nothing to stop", "Nothing to stop", "Nothing to stop"]);
   is("and nothing is written", await redis.pipeline([["SMEMBERS", OFF]]), [[second.sid]]);
 
@@ -132,7 +138,7 @@ async function main(): Promise<void> {
   redis.pipeline = (async (commands: (string | number)[][]) => (String(commands[0]?.[1]).startsWith("nl:store:id:") ? [undefined] : real(commands))) as typeof redis.pipeline;
   is("not confirmed", [(await press(weeklyStopUrl(second), "on")).status, (await press(weeklyMemberStopUrl(second, MEMBER))).status], [503, 503]);
   redis.pipeline = real;
-  is("and nothing changed", [await weeklyOff(second), await weeklyTeam("harbor")], [true, [MEMBER]]);
+  is("and nothing changed", [await weeklyOff(second), await weeklyTeam(second)], [true, [MEMBER]]);
   const none = { sid: "", handle: "harbor" };
   is("no id: no link, and no email", [weeklyStopUrl(none), weeklyMemberToken(none, MEMBER), await weeklyOffState(none)], ["", "", true]);
   is("no id: a stop is refused, never kept under nothing", await setWeeklyOff(none, true).then(() => "kept", () => "refused"), "refused");

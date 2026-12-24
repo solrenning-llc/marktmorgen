@@ -61,6 +61,7 @@ async function main() {
   await claimHandle("owner@example.com", HANDLE, "Harbor", "");
   await ensureStoreId("owner@example.com");
   store = (await storeForEmail("owner@example.com"))!;
+  const team = store;
   let pressed = await press(ownerUrl(), { do: "off" });
   is("healthy stop: 200", pressed.status, 200);
   is("healthy stop: says Stopped", saysStopped(pressed.page), true);
@@ -96,14 +97,15 @@ async function main() {
 
   part("a team member's own stop: an unknown answer is never said as Stopped");
   redis.pipeline = real;
-  await setWeeklyTeam(HANDLE, [MEMBER]);
+  await setWeeklyTeam(team, [MEMBER]);
   pressed = await press(memberUrl());
   is("healthy member stop: 200 and Stopped", [pressed.status, saysStopped(pressed.page)], [200, true]);
-  is("healthy member stop: off the list", await weeklyTeam(HANDLE), []);
+  is("healthy member stop: off the list", await weeklyTeam(team), []);
   for (const [name, whole] of UNKNOWN) {
     redis.pipeline = real;
-    await setWeeklyTeam(HANDLE, [MEMBER]);
-    answer("SREM", whole);
+    await setWeeklyTeam(team, [MEMBER]);
+    // A member's stop is two commands: the list, and the one kept under the address from before.
+    answer("SREM", name === "two replies for one command" ? [1] : Array.isArray(whole) && whole.length === 1 ? [...whole, 0] : whole);
     pressed = await press(memberUrl());
     redis.pipeline = real;
     is(`${name}: member not said as Stopped`, saysStopped(pressed.page), false);
@@ -112,17 +114,23 @@ async function main() {
 
   part("who on the team gets it: an unknown answer to the change is never taken as kept");
   redis.pipeline = real;
-  await setWeeklyTeam(HANDLE, [MEMBER]);
-  is("healthy set: kept", await weeklyTeam(HANDLE), [MEMBER]);
-  await setWeeklyTeam(HANDLE, []);
-  is("healthy empty set (DEL alone): nobody", await weeklyTeam(HANDLE), []);
+  await setWeeklyTeam(team, [MEMBER]);
+  is("healthy set: kept", await weeklyTeam(team), [MEMBER]);
+  await setWeeklyTeam(team, []);
+  is("healthy empty set (DEL alone): nobody", await weeklyTeam(team), []);
+  await setWeeklyTeam(team, [MEMBER]);
+  for (const whole of [[], [null], [[MEMBER], []], [[MEMBER, null]], [MEMBER]]) {
+    answer("SUNION", whole);
+    is(`read as ${JSON.stringify(whole)}: not known, never a list`, await weeklyTeam(team).then(() => "a list", () => "not known"), "not known");
+    redis.pipeline = real;
+  }
   const TEAM_UNKNOWN: [string, unknown][] = [
     ["no reply at all", []],
     ["one reply for two commands", [1]],
     ["three replies for two commands", [1, 1, 1]],
     ["DEL answered null", [null, 1]],
     ["DEL answered a string", ["1", 1]],
-    ["DEL answered two for one key", [2, 1]],
+    ["DEL answered three for two keys", [3, 1]],
     ["SADD answered undefined", [1, undefined]],
     ["SADD answered an object", [1, {}]],
     ["SADD answered minus one", [1, -1]],
@@ -130,11 +138,11 @@ async function main() {
   ];
   for (const [name, whole] of TEAM_UNKNOWN) {
     redis.pipeline = real;
-    await setWeeklyTeam(HANDLE, [MEMBER]);
+    await setWeeklyTeam(team, [MEMBER]);
     answer("DEL", whole);
     let refused = false;
     try {
-      await setWeeklyTeam(HANDLE, ["ben@example.com"]);
+      await setWeeklyTeam(team, ["ben@example.com"]);
     } catch {
       refused = true;
     }

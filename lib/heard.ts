@@ -18,7 +18,7 @@
  * A creator who would rather not ask switches it off; it is on otherwise,
  * because it costs the buyer one tap they can skip.
  *
- *   nl:heard:off              set of store handles that do not ask
+ *   nl:heard:off              set of the ids of stores that do not ask (their addresses, before)
  *   nl:heard:done:<session>   an order whose answer was counted (30 days)
  *   day record h:<answer>     answers; hc:<answer> the money of their sales
  */
@@ -42,24 +42,33 @@ const ANSWER_WITHIN_SECONDS = 30 * 86400;
  * weeklyOff in lib/stats-report.ts): an unknown answer is never "not off", so
  * the buyer is not asked this time, and it is said in the log.
  */
-export async function heardOff(handle: string): Promise<boolean> {
+export async function heardOff(store: AskStore): Promise<boolean> {
   if (!isRedisConfigured()) return true;
-  const off = await readHeardOff(handle);
+  const off = await readHeardOff(store);
   if (off !== "unknown") return off;
   console.error("heard-off: whether the store asks where buyers heard about it is unknown; not asked this time");
   return true;
 }
 
-/** The mark read exactly: true or false only on a reply of 1 or 0, "unknown" on any other shape. */
-async function readHeardOff(handle: string): Promise<boolean | "unknown"> {
-  const replies = repliesFor(await redisPipeline([["SISMEMBER", OFF, handle]]), 1);
-  const member = replies ? countOf(replies[0]) : null;
-  return member === 0 ? false : member === 1 ? true : "unknown";
+type AskStore = Pick<Store, "sid" | "handle">;
+
+/**
+ * The mark read exactly: true or false only on answers of 1 or 0, "unknown" on any other shape. It is kept under the
+ * store's own id, so the choice goes along when the store changes its address; one kept under the address from before
+ * is read with it, until the creator next changes it.
+ */
+async function readHeardOff(store: AskStore): Promise<boolean | "unknown"> {
+  const names = [...new Set([store.sid || store.handle, store.handle])];
+  const reply = repliesFor(await redisPipeline([["SMISMEMBER", OFF, ...names]]), 1)?.[0];
+  const members = Array.isArray(reply) && reply.length === names.length ? reply.map(countOf) : null;
+  if (!members || members.some((member) => member !== 0 && member !== 1)) return "unknown";
+  return members.includes(1);
 }
 
-export async function setHeardOff(handle: string, off: boolean): Promise<void> {
+export async function setHeardOff(store: AskStore, off: boolean): Promise<void> {
   if (!isRedisConfigured()) return;
-  await redisPipeline([[off ? "SADD" : "SREM", OFF, handle]]);
+  const name = store.sid || store.handle;
+  await redisPipeline([off ? ["SADD", OFF, name] : ["SREM", OFF, ...new Set([name, store.handle])]]);
 }
 
 export type HeardResult = "counted" | "already" | "invalid" | "off" | "unavailable";
@@ -72,7 +81,7 @@ export async function recordHeard(store: Store, sessionId: unknown, answer: unkn
   if (!isHeardAnswer(answer) || typeof sessionId !== "string" || !SESSION.test(sessionId)) return "invalid";
   if (!store.stripeAccountId || !store.statsId || !isRedisConfigured()) return "unavailable";
   // A mark that cannot be read is not "off" (Claude 6 on #3115): nothing is counted now and the reply says so.
-  const off = await readHeardOff(store.handle);
+  const off = await readHeardOff(store);
   if (off === "unknown") {
     console.error("heard-off: whether the store asks where buyers heard about it is unknown; the answer is not counted now");
     return "unavailable";

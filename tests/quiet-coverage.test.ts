@@ -1,5 +1,5 @@
 import { checkQuiet, isQuiet, saleTimes } from "@/lib/quiet-sales";
-import { type Store, claimHandle, ensureStoreId, storeForEmail } from "@/lib/store";
+import { type Store, claimHandle, ensureStoreId, renameHandle, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is } from "./check";
 
@@ -58,6 +58,10 @@ async function main() {
   is("complete quiet reading sends notification", await checkQuiet(store, now), "sent");
   is("exactly one mocked email", emails, 1);
   is("daily deduplication retained", await checkQuiet(store, now), "seen");
+  await renameHandle("owner@example.com", "harbor-kitchen");
+  store = { ...store, handle: "harbor-kitchen", previousHandles: ["harbor"] };
+  calls = 0;
+  is("the same quiet stretch is not written about again under a new address", [await checkQuiet(store, now + day), emails], ["fine", 1]);
   done();
 }
 main().catch(error => { console.error(error); process.exit(1); });

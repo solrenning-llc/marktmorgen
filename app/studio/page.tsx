@@ -1121,7 +1121,7 @@ export default async function StudioPage({
         readNotes(current.statsId).catch(() => []),
         // Which part of the spend is unread is said, never that part as $0 (Claude 5 on #2924); it never throws.
         spendsForStudio(current.statsId),
-        heardOff(current.handle).catch(() => false),
+        heardOff(current).catch(() => false),
         readTrouble(current.statsId).catch(() => ({ week: 0, last: null })),
         // What the store recorded on its own: emails sent, products added, sales (lib/auto-marks.ts).
         readMarks(current, ...chartDays()).catch(() => []),
@@ -1796,7 +1796,7 @@ export default async function StudioPage({
                 {(async () => {
                   const meta = metaView(store.statsId, store.currency).then((view) => (view ? { ...view, readPaused: costsPaused(store) } : view)).catch(() => null);
                   const voice = store ? readVoice(store).catch(() => null) : undefined;
-                  const chosen = team && store ? weeklyTeam(store.handle).catch(() => []) : null;
+                  const chosen = team && store ? weeklyTeam(store).catch(() => []) : null;
                   const goal = readSalesGoal(store.statsId, store.currency).catch(() => ({ cents: 0 }));
                   const chat = may("settings") ? chatSetup(store.statsId).catch(() => null) : undefined;
                   return (

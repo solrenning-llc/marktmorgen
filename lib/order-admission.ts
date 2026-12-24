@@ -322,7 +322,9 @@ export async function admitOrders(given: Store, n = 1, now = Date.now(), items =
     };
     let answer = await admit();
     // Full: the places of checkouts nobody is paying any more are taken back, and this buyer is asked for once more.
-    if ((answer === 0 || answer === 2) && (await closeAbandoned(store, folder, now)) > 0) answer = await admit();
+    // Only where that can be enough: orders already paid, or a data room already used, leave no place to take back.
+    const needs = { count: countKey(folder, window.id), orders: limit - n, room, bytes: dataRoomFor(store, now / 1000) - n * orderDataBytes(items) };
+    if ((answer === 0 || answer === 2) && (await closeAbandoned(store, folder, needs, now)) > 0) answer = await admit();
     if (answer === 1) {
       const result: Admission={ok:true,hour};
       if(evidence) confirmationAdmissions.set(result,evidence);
@@ -494,23 +496,30 @@ const closingKey = (folder: string) => `nl:orders:closing:${folder}`;
  * Closes, at Stripe, checkouts of a store that were opened over ABANDONED_SECONDS ago and are still unpaid, and gives
  * their places back (#3970): somebody opening checkouts and leaving them could fill a small plan's figure in minutes,
  * and every buyer was turned away until they closed by themselves, a day later. Asked only by an admission that found
- * no place, so a store with room never closes a checkout, whatever its age.
+ * no place, so a store with room never closes a checkout, whatever its age; and only when the orders already paid
+ * (`needs.count`, at most `needs.orders`) and the data room already used (`needs.room`, at most `needs.bytes`) would
+ * leave one for this buyer, so no checkout is closed for nothing.
  *
- * The figure can never be passed by it. Stripe closes only a checkout that is still open, answers with it closed, and
+ * A place given back here is as free as one Stripe closed by itself. Stripe closes only a checkout that is still open, answers with it closed, and
  * nobody can pay it from then on; one being paid at that moment is refused, and keeps its place. Only a checkout
  * recorded as holding a place in this store is closed (holdCheckout), and its place is given back by the same step as
- * one Stripe closed by itself (releaseExpiredHolds), once.
+ * one Stripe closed by itself (releaseExpiredHolds), once. With the creator's reminder on (lib/recovery-setting.ts),
+ * a checkout closed here has a link that opens a copy of it, as one closed by itself has; a copy holds no place, here
+ * or there.
  *
- * Commands: one pipeline of a SET NX and an HVALS an admission with no place; then, at most once in
+ * Commands: one pipeline of a SET NX, an HVALS, a GET and an HGET an admission with no place; then, at most once in
  * ABANDONED_EVERY_SECONDS a store and only when something is held, one MGET, and releaseExpiredHolds for at most
- * ABANDONED_CLOSED_MOST. Answers how many places were given back. Never throws.
+ * ABANDONED_CLOSED_MOST, of the hundred opened last before that. Answers how many places were given back. Never throws.
  */
-async function closeAbandoned(store: Store, folder: string, now: number): Promise<number> {
+async function closeAbandoned(store: Store, folder: string, needs: { count: string; orders: number; room: string; bytes: number }, now: number): Promise<number> {
   try {
     const account = store.stripeAccountId;
     if (!account || !store.sid) return 0;
-    const [turn, held] = repliesFor(await redisPipeline([["SET", closingKey(folder), "1", "NX", "EX", ABANDONED_EVERY_SECONDS], ["HVALS", openKey(folder)]]), 2) ?? [];
+    const [turn, held, paid, used] = repliesFor(await redisPipeline([["SET", closingKey(folder), "1", "NX", "EX", ABANDONED_EVERY_SECONDS], ["HVALS", openKey(folder)], ["GET", needs.count], ["HGET", needs.room, "#"]]), 4) ?? [];
     if (turn !== "OK" || !Array.isArray(held) || !held.length) return 0;
+    // Counts as the admission itself reads them (ADMIT_ORDERS): none written is none, and one that does not read closes nothing.
+    const read = (value: unknown) => (value === null ? 0 : typeof value === "string" && /^\d{1,15}$/.test(value) ? Number(value) : NaN);
+    if (!(read(paid) <= needs.orders) || !(read(used) <= needs.bytes)) return 0;
     const before = Math.floor(now / 1000) - ABANDONED_SECONDS;
     const page = await onAccount("GET", account, `/checkout/sessions?status=open&limit=100&created[lte]=${before}`);
     const handles = saleHandles(store);

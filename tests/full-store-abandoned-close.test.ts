@@ -10,7 +10,8 @@
 import { ABANDONED_CLOSED_MOST, ABANDONED_EVERY_SECONDS, ABANDONED_SECONDS, ADMITTED_FIELD, admitOrders, holdCheckout, settleAdmitted } from "@/lib/order-admission";
 import { ORDERS_INCLUDED } from "@/lib/order-rules";
 import { dataKey } from "@/lib/store-data";
-import { dataRoomFor } from "@/lib/store-data-rules";
+import { dataRoomFor, orderDataBytes } from "@/lib/store-data-rules";
+import { allowanceWindow } from "@/lib/allowance-window";
 import { readListing } from "@/lib/catalog";
 import { packageCheckout } from "@/lib/call-packages";
 import type { CallSetup } from "@/lib/call-setup";
@@ -220,7 +221,7 @@ async function main(): Promise<void> {
   part("A reply from Redis that does not read frees nothing");
   {
     const real = redis.pipeline.bind(redis);
-    for (const [name, command, prefix, reply] of [["whose turn it is", "SET", "nl:orders:closing:", undefined], ["what is held", "HVALS", "nl:orders:open:", "1"], ["whose checkouts they are", "MGET", "nl:orders:held:", ["1"]]] as const) {
+    for (const [name, command, prefix, reply] of [["whose turn it is", "SET", "nl:orders:closing:", undefined], ["what is held", "HVALS", "nl:orders:open:", "1"], ["how many orders were paid", "GET", "nl:orders:n:", "some"], ["what the store keeps", "HGET", "nl:data:", "1e3"], ["whose checkouts they are", "MGET", "nl:orders:held:", ["1"]]] as const) {
       await freshStore();
       await fill();
       minutes(ABANDONED_SECONDS / 60 + 1);
@@ -242,6 +243,34 @@ async function main(): Promise<void> {
     is("control: full at first", await buyer(), "paused");
     minutes(ABANDONED_SECONDS / 60 + 1);
     is("the next buyer is admitted once the old ones are closed", [await buyer(), closed()], ["admitted", ABANDONED_CLOSED_MOST]);
+  }
+
+  part("Where closing them could not make a place, none is closed (read before review)");
+  {
+    const month = () => redis.keys().find((k) => k.startsWith("nl:orders:n:")) as string;
+    await freshStore();
+    await fill(5);
+    const countKey = `nl:orders:n:${(redis.keys().find((k) => k.startsWith("nl:orders:open:") && !k.endsWith(":b")) as string).slice("nl:orders:open:".length)}:${allowanceWindow(store, clock)!.id}`;
+    redis.run(["SET", countKey, LIMIT]);
+    is("control: it is the month's count", month(), countKey);
+    minutes(ABANDONED_SECONDS / 60 + 1);
+    is("the figure is all paid orders: paused, and Stripe is not asked", [await buyer(), asked], ["paused", []]);
+    redis.run(["SET", countKey, "many"]);
+    clock += ABANDONED_EVERY_SECONDS * 1000 + 1000;
+    is("a count that does not read: nothing closed", [(await buyer()) === "admitted", asked], [false, []]);
+    redis.run(["SET", countKey, LIMIT - 1]);
+    clock += ABANDONED_EVERY_SECONDS * 1000 + 1000;
+    is("one place left for a paid order: they are closed, and it is the buyer's", [await buyer(), closed()], ["admitted", 5]);
+
+    await freshStore();
+    await fill(5);
+    const room = dataRoomFor(store, clock / 1000);
+    redis.run(["HSET", dataKey(store)!, "#", room]);
+    minutes(ABANDONED_SECONDS / 60 + 1);
+    is("the data room is full of what the store keeps: paused, and Stripe is not asked", [await buyer(), asked], ["paused", []]);
+    redis.run(["HSET", dataKey(store)!, "#", room - orderDataBytes(1)]);
+    clock += ABANDONED_EVERY_SECONDS * 1000 + 1000;
+    is("with room for one order: they are closed", [await buyer(), closed()], ["admitted", 5]);
   }
 
   part("Was RED: a call package's checkout, too, gives its place back");

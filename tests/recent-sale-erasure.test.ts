@@ -23,7 +23,7 @@ async function made(): Promise<Store> {
   redis.clear();
   const result = await claimHandle("recent-race@example.com", "recentrace", "Synthetic", "");
   if (!result.ok) throw new Error("store not made");
-  return { ...result.store, statsId: result.store.statsId ?? "statsrecent01", recentSales: true } as Store;
+  return { ...result.store, statsId: result.store.statsId ?? "statsrecent01", recentSales: true, stripeAccountId: "acct_RecentFeed01" } as Store;
 }
 
 const kept = (store: Store) => Number(redis.run(["LLEN", `nl:recent:${store.statsId}`]));
@@ -63,7 +63,7 @@ async function main(): Promise<void> {
   const shown = await made();
   const liveFeed = { ...shown, stripeAccountId: "acct_RecentFeed01" } as Store;
   await recentSales(liveFeed);
-  is("a live store's empty feed is cached", feedOf(liveFeed), "[]");
+  is("a live store's empty feed is cached, with the account it was read on", feedOf(liveFeed), JSON.stringify({ a: "acct_RecentFeed01", s: [] }));
   const movedFeed = { ...(await made()), stripeAccountId: "acct_RecentFeed01" } as Store;
   const feedRef = "recent-feed-moved@example.com";
   await redis.pipeline([["SET", storeIdCommand(movedFeed.sid)[1], feedRef], ["HSET", ERASING_KEY, await erasingField(feedRef), String(Date.now())]]);

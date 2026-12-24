@@ -66,9 +66,10 @@ class Ends extends Map<string, number> {
 
 /**
  * A whole number as a reply: always a number, as callers receive it (the REST API's JSON, and a Lua script's double),
- * so a reply past 2^53 is rounded as there. Before, it was a bigint past 2^53, which JSON.stringify refused and a script
- * mirror's arithmetic threw on (review of #5993, N2). The exact end stays in `Ends`, compared there in 64 bits, and a
- * test reads it with `exactExpireTime`.
+ * so a reply past 2^53 is rounded as there. On main the reply was always a number; an earlier head of #5993 answered a
+ * bigint past 2^53, which JSON.stringify refused and a script mirror's arithmetic threw on (review of #5993, N2), and
+ * this keeps it a number. The exact end stays in `Ends`, compared there in 64 bits, and a test reads it with
+ * `exactExpireTime`.
  */
 const wholeReply = (value: bigint): number => Number(value);
 
@@ -214,10 +215,19 @@ export class MemoryRedis {
     return this.instant ?? this.now();
   }
 
-  /** Drops a key whose time is up, before anything reads it. */
+  /** The command's instant as a whole number of ms, to compare with an end in signed 64 bits. */
+  private clockMs(): bigint {
+    return BigInt(Math.floor(this.clock()));
+  }
+
+  /**
+   * Drops a key whose time is up, before anything reads it. The end is compared exactly, in signed 64 bits (review of
+   * #6006, item 2); the instant it is up is the one this stand-in has always used, the end itself (Redis keeps the key
+   * through that millisecond, issue #6022).
+   */
   private live(key: string): void {
-    const ends = this.until.get(key);
-    if (ends !== undefined && this.clock() >= ends) {
+    const ends = this.until.exact(key);
+    if (ends !== undefined && this.clockMs() >= ends) {
       this.data.delete(key);
       this.until.delete(key);
     }
@@ -337,7 +347,7 @@ export class MemoryRedis {
     if (flags.includes("XX") && current === undefined) return 0;
     if (flags.includes("GT") && (current === undefined || at <= current)) return 0;
     if (flags.includes("LT") && current !== undefined && at >= current) return 0;
-    if (Number(at) <= this.clock()) {
+    if (at <= this.clockMs()) {
       this.data.delete(key);
       this.until.delete(key);
       return 1;
@@ -4624,7 +4634,7 @@ export class MemoryRedis {
         this.data.set(key, args[0]);
         // An EXAT or PXAT already past: the key is written and gone at once, and the answer is still OK (review of #5993,
         // item 2). KEEPTTL leaves the key's end as it was (it was taken away before, issue #5998).
-        if (ends !== undefined && Number(ends) <= this.clock()) this.data.delete(key);
+        if (ends !== undefined && ends <= this.clockMs()) this.data.delete(key);
         else if (ends !== undefined) this.until.setExact(key, ends);
         else if (!keep) this.until.delete(key);
         return "OK";
@@ -4638,10 +4648,11 @@ export class MemoryRedis {
         if (!this.data.has(key)) return -2;
         const ends = this.until.exact(key);
         if (ends === undefined) return -1;
-        // In whole seconds, rounded up as before, worked out from the exact end; the reply is a number, rounded past 2^53
-        // as callers receive it (review of #5993, item 3 and N2).
-        const left = ends - BigInt(Math.floor(this.clock()));
-        return left <= BigInt(0) ? 0 : wholeReply((left + BigInt(999)) / BigInt(1000));
+        // In whole seconds rounded to the nearest, half up, as Redis 7.4 answers ((ttl + 500) / 1000, ttlGenericCommand;
+        // review of #6006, item 1: it was rounded up), worked out from the exact end; the reply is a number, rounded past
+        // 2^53 as callers receive it (review of #5993, item 3 and N2).
+        const left = ends - this.clockMs();
+        return left <= BigInt(0) ? 0 : wholeReply((left + BigInt(500)) / BigInt(1000));
       }
       case "PEXPIRE":
         return this.expireAt(key, name, args[0], args.slice(1), { seconds: false, relative: true });
@@ -4660,7 +4671,7 @@ export class MemoryRedis {
         if (!this.data.has(key)) return -2;
         const ends = this.until.exact(key);
         if (ends === undefined) return -1;
-        const left = ends - BigInt(Math.floor(this.clock()));
+        const left = ends - this.clockMs();
         return left <= BigInt(0) ? 0 : wholeReply(left);
       }
       case "INCRBY":

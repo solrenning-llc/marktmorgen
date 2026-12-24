@@ -136,6 +136,14 @@ CASES.push({ name: `PEXPIREAT k ${MAX} GT, after ${BELOW}`, set: true, before: [
 CASES.push({ name: `PEXPIREAT k ${MAX} LT, after ${BELOW}`, set: true, before: ["PEXPIREAT", "k", BELOW], command: ["PEXPIREAT", "k", MAX, "LT"], reply: ":0", endKey: "k", end: { at: BigInt(BELOW) } });
 CASES.push({ name: `SET k w XX PXAT ${BELOW}`, set: true, command: ["SET", "k", "w", "XX", "PXAT", BELOW], reply: "+OK", endKey: "k", end: { at: BigInt(BELOW) } });
 
+// Review of #6006, item 1: TTL is the time left in whole seconds rounded to the nearest, half up ((ttl + 500) / 1000), as
+// Redis 7.4 answers; it was rounded up. The times are far from a half second, so the real server's few milliseconds
+// between the command and TTL do not move the answer.
+CASES.push({ name: "PEXPIRE k 1200, then TTL 1", set: true, command: ["PEXPIRE", "k", "1200"], reply: ":1", endKey: "k", end: { in: 1200 }, read: [["TTL", "k"], ":1\r\n"] });
+CASES.push({ name: "PEXPIRE k 1800, then TTL 2", set: true, command: ["PEXPIRE", "k", "1800"], reply: ":1", endKey: "k", end: { in: 1800 }, read: [["TTL", "k"], ":2\r\n"] });
+CASES.push({ name: "PEXPIRE k 300, then TTL 0", set: true, command: ["PEXPIRE", "k", "300"], reply: ":1", endKey: "k", end: { in: 300 }, read: [["TTL", "k"], ":0\r\n"] });
+CASES.push({ name: "SET k w PX 86400400, then TTL 86400", set: true, command: ["SET", "k", "w", "PX", "86400400"], reply: "+OK", endKey: "k", end: { in: 86_400_400 }, read: [["TTL", "k"], ":86400\r\n"] });
+
 // N2 of Gemini: an option given twice is taken, as given once.
 CASES.push({ name: "EXPIRE k 86400 NX NX", set: true, command: ["EXPIRE", "k", "86400", "NX", "NX"], reply: ":1", endKey: "k", end: { in: DAY } });
 CASES.push({ name: "EXPIRE k 86400 XX XX", set: true, command: ["EXPIRE", "k", "86400", "XX", "XX"], reply: ":0", endKey: "k", end: "none" });
@@ -216,8 +224,10 @@ test("stand-in: SET k w GET EX 86400 is read in order and writes w, its end a da
   assert.equal(store.run(["PEXPIRETIME", "k"]), at + DAY);
 });
 
-// Review of #5993, N2: an end past 2^53 is answered as callers receive it, a number, by PTTL, TTL and PEXPIRETIME, so a
-// reply goes through JSON (the REST API's answer) and through a script mirror's arithmetic.
+// An end past 2^53 is answered as callers receive it, a number, by PTTL, TTL and PEXPIRETIME, so a reply goes through JSON
+// (the REST API's answer) and through a script mirror's arithmetic. On main these replies were already numbers: this test
+// keeps this PR from going back to the bigint an earlier head of #5993 answered (review of #5993, N2; review of #6006,
+// item 3). It is not a proof of a defect on main.
 test(`stand-in: PTTL, TTL and PEXPIRETIME of an end at ${MAX} are numbers, and go through JSON`, async () => {
   const { store } = stillStore();
   store.run(["SET", "k", "v"]);
@@ -227,6 +237,29 @@ test(`stand-in: PTTL, TTL and PEXPIRETIME of an end at ${MAX} are numbers, and g
   assert.doesNotThrow(() => JSON.stringify(replies));
   assert.equal(replies[2], Number(MAX));
   assert.equal(store.exactExpireTime("k"), BigInt(MAX));
+});
+
+// Review of #6006, item 1, on the still clock: exactly where the half second falls.
+test("stand-in: TTL rounds the time left to the nearest second, half up", () => {
+  for (const [ms, seconds] of [[1, 0], [499, 0], [500, 1], [1499, 1], [1500, 2], [86_400_499, 86_400]] as const) {
+    const { store } = stillStore();
+    store.run(["SET", "k", "v"]);
+    store.run(["PEXPIRE", "k", String(ms)]);
+    assert.equal(store.run(["TTL", "k"]), seconds, `PEXPIRE k ${ms}, then TTL`);
+  }
+});
+
+// Review of #6006, item 2: whether a key is still there is decided on its exact end, not on the end rounded to a number,
+// so on a clock at 2^53 a key that ends one millisecond later is still there.
+test("stand-in: a key that ends at 2^53 + 1 is there when the clock is at 2^53", () => {
+  const store = new MemoryRedis();
+  store.now = () => 9_007_199_254_740_992;
+  store.run(["SET", "k", "v"]);
+  assert.equal(store.run(["PEXPIREAT", "k", "9007199254740993"]), 1);
+  assert.equal(store.run(["GET", "k"]), "v");
+  assert.equal(store.run(["PTTL", "k"]), 1);
+  assert.equal(store.run(["SET", "s", "w", "PXAT", "9007199254740993"]), "OK");
+  assert.equal(store.run(["GET", "s"]), "w");
 });
 
 // The fence of lib/contacts.ts CONTACT_FENCED_WRITE_IF read with PTTL past 2^53: the mirror's `lifetime - left` is

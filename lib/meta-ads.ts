@@ -642,8 +642,16 @@ export async function finishMeta(input: {
   const fence = await storeLiveFence(owner);
   if (fence.statsId === null) throw new UnknownReplyError("keeping a Meta connection only while its store is live");
   const keys = [connKey(input.statsId), readKey(input.statsId), STORES_KEY, userKey(user), goneKey(user), fence.live, fence.erasing, GEN_KEY];
-  const replies = repliesFor(await redisPipeline([["EVAL", FINISH_UNLESS_GONE, keys.length, ...keys, JSON.stringify(connection), input.startedAt - GONE_MARGIN_MS, input.statsId, fence.field, fence.statsId, fence.ref]]), 1);
-  const kept = replies ? countOf(replies[0]) : null;
+  const wrote = JSON.stringify(connection);
+  const replies = repliesFor(await redisPipeline([["EVAL", FINISH_UNLESS_GONE, keys.length, ...keys, wrote, input.startedAt - GONE_MARGIN_MS, input.statsId, fence.field, fence.statsId, fence.ref]]).catch(() => null), 1);
+  let kept = replies ? countOf(replies[0]) : null;
+  // The answer lost: the step ran if the kept connection is this very one (its token's seal is never the same twice).
+  // Without this, a second try would find the new connection in the old one's place, and what is below, the old
+  // person's permission and the old account's lines, would never be done.
+  if (kept !== 0 && kept !== 1 && kept !== 2) {
+    const back = repliesFor(await redisPipeline([["GET", connKey(input.statsId)]]), 1);
+    if (back?.[0] === wrote) kept = 1;
+  }
   // The store's erasure began, or it is gone or moved, while Meta answered: nothing is kept. Its Meta permission is not
   // given back here: the same login may still serve another store (#4159 owns that), and nothing of it was kept.
   if (kept === 2) return { ok: false, error: "closed" };

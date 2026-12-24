@@ -14,7 +14,7 @@
  * A confirmed nil stays "none" / false, and the healthy paths still work.
  */
 import { strict as assert } from "node:assert";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { test } from "node:test";
 import { NextRequest } from "next/server";
 import { UnknownReplyError } from "@/lib/redis-reply";
@@ -33,6 +33,7 @@ delete process.env.META_GRAPH_VERSION;
 
 const today = new Date().toISOString().slice(0, 10);
 let insightCalls = 0;
+let givenBack = 0;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
@@ -42,7 +43,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const token = url.searchParams.get("access_token");
   if (token && url.searchParams.get("appsecret_proof") !== createHmac("sha256", SECRET).update(token).digest("hex")) return json({ error: { code: 190 } }, 400);
   if (path === "/oauth/access_token") return url.searchParams.get("grant_type") === "fb_exchange_token" ? json({ access_token: "EAAlong", expires_in: 5_184_000 }) : json({ access_token: "EAAshort" });
-  if (path === "/me/permissions" && method === "DELETE") return json({ success: true });
+  if (path === "/me/permissions" && method === "DELETE") {
+    givenBack += 1;
+    return json({ success: true });
+  }
   if (path === "/me/permissions") return json({ data: [{ permission: "ads_read", status: "granted" }] });
   if (path === "/me") return json({ id: "10150000000000044" });
   if (path === "/me/adaccounts")
@@ -275,6 +279,34 @@ test("finishMeta: a connection kept is due in the daily pass, whatever is lost a
   assert.equal(Number(await gen()), before + 1);
   assert.equal((await readMetaDue(Date.now() + 10_000, storeFor)).read, 1, "the next run reads it, not one of tomorrow's");
 });
+
+for (const [label, runs, answer] of [["lost", true, "throw"], ["unreadable", true, "odd"], ["lost with nothing written", false, "throw"]] as const) {
+  test(`finishMeta: another person's account, and the answer of the write that keeps it ${label}`, async () => {
+    const other = "10150000000000099";
+    const theirs = `nl:metaads:user:${createHash("sha256").update(`metaads-user:${other}`).digest("hex").slice(0, 40)}`;
+    const { statsId } = await fresh((record) => ({ ...record, user: other }));
+    await real([["SADD", theirs, statsId]]);
+    const store = (await storeForEmail(OWNER))!;
+    givenBack = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (!commands.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:meta-finish:"))) return real(commands);
+      if (runs) await real(commands);
+      if (answer === "odd") return ["QUEUED"];
+      throw new Error("synthetic: the answer was lost");
+    }) as typeof redis.pipeline;
+    const seen = await settle(() => finishMeta({ statsId, sid: store.sid, code: "good-code", redirect: "https://marktmorgen.com/api/integrations/meta/callback", by: OWNER, owner: { email: store.email, handle: store.handle }, currency: "usd", startedAt: Date.now() }));
+    const [old, listed] = await real([["GET", linesKey(statsId)], ["SISMEMBER", theirs, statsId]]);
+    if (runs) {
+      assert.equal(seen.value?.ok, true, "read back: it was kept");
+      assert.notEqual((await conn(statsId)).user, other);
+      assert.deepEqual([givenBack, old, listed], [1, null, 0], "the other person's permission goes back, with the old account's lines and place");
+    } else {
+      assert.ok(seen.error instanceof UnknownReplyError, "the creator is asked to try again");
+      assert.equal((await conn(statsId)).user, other, "and the old connection stands whole");
+      assert.deepEqual([givenBack, JSON.parse(String(old)), listed], [0, [OLD_LINE], 1]);
+    }
+  });
+}
 
 test("chooseAccount: choosing the account it already reads leaves the daily pass's generation as it is", async () => {
   const { statsId } = await fresh();

@@ -14,7 +14,8 @@ import { type CallListing, holdAndCheckout, moveBooking } from "@/lib/calls";
 import { readListing, readProduct } from "@/lib/catalog";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, type Product, setProductCall, setStripeAccount, setSubscription, type Store, storeForEmail } from "@/lib/store";
 import { suppressCommand } from "@/lib/suppression";
-import { replayKept } from "@/lib/webhook-outbox";
+import { OUTBOX_ADMIT, OUTBOX_ERASED_ROOM_SECONDS, OUTBOX_KEEP_COMMANDS, replayKept } from "@/lib/webhook-outbox";
+import { ERASURE_SECONDS } from "@/lib/waitlist";
 import { addEndpoint, QUEUE_KEY } from "@/lib/webhooks";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -86,8 +87,11 @@ async function main(): Promise<void> {
     failDeliveryWrites = failures;
     const moved = await moveBooking({ store, product: call, session: held.session, booked: { start, end: start + HOUR, email: BUYER, buyerTz: NY }, start: start + 3 * HOUR, origin: "https://marktmorgen.com" });
     console.error = log;
-    return { ok: moved.ok, to: new Date(start + 3 * HOUR).toISOString() };
+    return { ok: moved.ok, to: new Date(start + 3 * HOUR).toISOString(), session: held.session, start: start + 3 * HOUR };
   };
+  /** The same booking moved once more, an hour on. */
+  const again = async (from: { session: string; start: number }) =>
+    (await moveBooking({ store, product: call, session: from.session, booked: { start: from.start, end: from.start + HOUR, email: BUYER, buyerTz: NY }, start: from.start + HOUR, origin: "https://marktmorgen.com" })).ok;
 
   part("Control: queued at once, nothing kept");
   is("the move is done", (await move(3, 0)).ok, true);
@@ -104,6 +108,50 @@ async function main(): Promise<void> {
   is("with the new time", bodies().includes(second.to), true);
   is("and never twice", [(await replayKept(later(1), later(60))).tried, await queued()], [0, 1]);
   await original([["DEL", QUEUE_KEY]]);
+
+  part("Moved again before the retry: only the later time is told");
+  const first = await move(1, 1);
+  is("the first move is kept, the second queued at once", [first.ok, await again(first), await queued(), await kept()], [true, true, 1, 1]);
+  const passed = await replayKept(later(1), later(6));
+  is("the first is let go: the later time stays the last one told", [passed.dropped, passed.sent, await queued(), await kept()], [1, 0, 1, 0]);
+  await original([["DEL", QUEUE_KEY]]);
+
+  part("The booking's move not read: tried later, never told on a guess");
+  const unread = await move(2, 1);
+  const moveKey = `nl:call:moved:${unread.session}`;
+  const wasMoved = String(redis.run(["GET", moveKey]));
+  redis.run(["SET", moveKey, "not a move"]);
+  const quiet = console.error;
+  console.error = () => {};
+  const waits = await replayKept(later(1), later(6));
+  console.error = quiet;
+  is("waits", [waits.later, await queued(), await kept()], [1, 0, 1]);
+  redis.run(["SET", moveKey, wasMoved]);
+  is("and is told once it reads", [(await replayKept(later(1), later(120))).sent, await queued(), await kept()], [1, 1, 0]);
+  await original([["DEL", QUEUE_KEY]]);
+
+  part("A buyer deleted long before, who bought again: told");
+  const print = (secondsAgo: number) => original([suppressCommand(store.listId as string, BUYER, Math.floor(Date.now() / 1000) - secondsAgo)]);
+  await print(OUTBOX_ERASED_ROOM_SECONDS + 120);
+  await move(4, 1);
+  is("their move is told", [(await replayKept(later(1), later(6))).sent, await queued(), await kept()], [1, 1, 0]);
+  await original([["DEL", QUEUE_KEY]]);
+  is("a deletion counts for as long as one may run", OUTBOX_ERASED_ROOM_SECONDS, ERASURE_SECONDS);
+  is("moved", (await move(9, 1)).ok, true);
+  await print(OUTBOX_ERASED_ROOM_SECONDS - 120);
+  is("one that may still have been running lets it go", [(await replayKept(later(1), later(6))).dropped, await queued(), await kept()], [1, 0, 0]);
+  is("moved", (await move(10, 1)).ok, true);
+  redis.run(["HSET", ...(suppressCommand(store.listId as string, BUYER, 1).slice(1, 3) as [string, string]), "soon"]);
+  console.error = () => {};
+  is("a deletion with no time that reads waits", [(await replayKept(later(1), later(6))).later, await queued(), await kept()], [1, 0, 1]);
+  console.error = quiet;
+  await print(0);
+  await replayKept(later(1), later(120));
+  is("let go once it reads", [await queued(), await kept()], [0, 0]);
+  await original([["HDEL", ...(suppressCommand(store.listId as string, BUYER, 1).slice(1, 3) as [string, string])]]);
+
+  part("What keeping one costs");
+  is("the script and its four calls", OUTBOX_KEEP_COMMANDS, 1 + (OUTBOX_ADMIT.match(/redis\.call\(/g) ?? []).length);
 
   part("The buyer deleted from the store before the retry: let go, nothing told");
   await move(7, 1);

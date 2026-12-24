@@ -16,10 +16,12 @@
  * Each record names one person (the data's `email`, or its `buyer.email`; personIn): it expires within the week its delivery would have been kept
  * (lib/person-data.ts), and a replay first asks whether that person was deleted from the store, read exactly
  * (lib/suppression.ts); deleted, or the store gone, the event is let go and never sent. An answer that cannot be
- * read tries again later, never sends on a guess.
+ * read tries again later, never sends on a guess. A move the booking has since moved on from is let go too: the later
+ * move was told on its own, and an old time told after it would be the last one the creator's tools hear.
  */
+import { readMoves } from "@/lib/call-records";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { type Store } from "@/lib/store";
 import { storeForIdExactly } from "@/lib/store-exact";
 import { suppressedAmongCommand, wholeErasedReply } from "@/lib/suppression";
@@ -55,10 +57,17 @@ export const OUTBOX_PER_RUN = 50;
 export const OUTBOX_FIRST_WAIT_SECONDS = 300;
 /**
  * Commands one kept event costs the job, at the most, besides emitEvent's own: the record's GET, the deleted
- * person's HMGET, the store's two exact reads (lib/store-exact.ts), and its DEL and ZREM, or a SET and a ZADD to
- * wait again. And the job's own ZRANGEBYSCORE once a run.
+ * person's HMGET, the booking's move (MGET), the store's two exact reads (lib/store-exact.ts), and its DEL and ZREM, or
+ * a SET and a ZADD to wait again. And the job's own ZRANGEBYSCORE once a run.
  */
-export const OUTBOX_COMMANDS_PER_EVENT = 6;
+export const OUTBOX_COMMANDS_PER_EVENT = 7;
+/** What keeping one event costs, billed: the script and its four calls (OUTBOX_ADMIT). */
+export const OUTBOX_KEEP_COMMANDS = 5;
+/**
+ * A deletion this long before an event was kept still lets it go: one deletion may run for this long, and the event's
+ * own request may have begun before it (lib/waitlist.ts, ERASURE_SECONDS, held equal by tests/call-moved-told.test.ts).
+ */
+export const OUTBOX_ERASED_ROOM_SECONDS = 15 * 60;
 export const OUTBOX_JOB_COMMANDS = 1;
 
 const DUE = "nl:hookout:due";
@@ -130,6 +139,12 @@ export async function emitOrKeep(store: Store, type: WebhookEvent, seed: string,
   return "lost";
 }
 
+/** Whether a kept move is still where its booking stands: a booking with a later move, or with none kept, is not there. */
+async function stillTheLastMove(data: Record<string, unknown>): Promise<boolean> {
+  const session = String(data.checkout_session);
+  return (await readMoves([session])).get(session)?.n === data.moves;
+}
+
 /** Lets a kept event go: its record and its place in line. */
 async function forget(eventId: string): Promise<void> {
   await redisPipeline([["DEL", recordKey(eventId)], ["ZREM", DUE, eventId]]);
@@ -176,18 +191,25 @@ export async function replayKept(deadline: number, now = Date.now()): Promise<{ 
         out.dropped += 1;
         continue;
       }
-      // Never sent about a person deleted from the store since (lib/suppression.ts), read exactly: unknown waits.
+      // Never sent about a person deleted from the store since (lib/suppression.ts), read exactly: unknown waits. The
+      // print of an old deletion stays when they buy again, and is no reason to let go what they did after it.
       const email = personIn(kept.data);
       // A store with no list has no deletion marks (they are kept under its list, lib/suppression.ts), so there is
       // nobody deleted to check against; the day it gets a list, every event from then on is checked (Claude 3 on #4319).
       if (email && store.listId) {
         const [reply] = repliesFor(await redisPipeline([suppressedAmongCommand(store.listId, [email])]), 1) ?? [undefined];
         const [print] = wholeErasedReply(reply, 1);
-        if (print !== null) {
+        if (print !== null && !/^\d+$/.test(String(print))) throw new UnknownReplyError("when a store's person was deleted");
+        if (print !== null && Number(print) >= Math.floor(kept.at / 1000) - OUTBOX_ERASED_ROOM_SECONDS) {
           await forget(id);
           out.dropped += 1;
           continue;
         }
+      }
+      if (kept.type === "call.moved" && !(await stillTheLastMove(kept.data))) {
+        await forget(id);
+        out.dropped += 1;
+        continue;
       }
       await emitEvent(store, kept.type, kept.seed, kept.data, now);
       await forget(id);

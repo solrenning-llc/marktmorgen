@@ -115,6 +115,7 @@ async function main(): Promise<void> {
   is("and still deletes it when the room is full", published.includes("if (error instanceof DataRoomError && img) await dropCommunityImage(img.path);"), true);
   const held = route.slice(route.indexOf("waiting = await holdPost("), route.indexOf("if (!waiting.ok)"));
   is("a held post gives it back on PostNotWritten too", held.includes("else if (error instanceof PostNotWritten && img) await untakeCommunityUpload(img.path, key)"), true);
+  is("every giving back that is not confirmed is said in the log", [route.split("untakeCommunityUpload(").length - 1, route.split(", key).catch(notGivenBack)").length - 1], [4, 4]);
   is("and no comment says a picture is never given back (Claude 3 wtXk's NIT)", route.includes("Not given back if this fails"), false);
   done();
 }

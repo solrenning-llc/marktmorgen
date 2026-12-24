@@ -17,7 +17,7 @@ import { newAddressProblem, normaliseHandle } from "@/lib/store";
 import { ForgetInboxDrafts } from "@/components/forget-inbox-drafts";
 
 /** Somebody who came back to a store they have: by Log in, or sent here to log in again. */
-const RETURNING_STATUSES = new Set(["reauth", "reauth-key", "out", "out-everywhere", "out-everywhere-unknown", "login-unknown"]);
+const RETURNING_STATUSES = new Set(["reauth", "reauth-key", "out", "out-everywhere", "out-everywhere-unknown", "out-already", "login-unknown"]);
 function isReturning(params: { [key: string]: string | string[] | undefined }): boolean {
   return params.to === "login" || (typeof params.status === "string" && RETURNING_STATUSES.has(params.status));
 }
@@ -176,6 +176,11 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
     title: "You're logged out of all devices",
     body: "API keys are not affected. If a script or app uses one of your store's API keys, it keeps working until you log in and revoke the key in the API section of your studio.",
     tone: "success",
+  },
+  // Log out of all devices pressed in a browser whose session had already ended: no account, so nothing was closed.
+  "out-already": {
+    title: "You were already logged out on this device",
+    body: "Your other devices were not logged out. If one of them may still be logged in, log in here and choose “Log out of all devices”.",
   },
   // Log out of all devices when the other sessions could not be read (audit SG2, rule 27): never said as done.
   "out-everywhere-unknown": {

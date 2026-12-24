@@ -17,17 +17,20 @@ async function main(): Promise<void> {
       done: tree.includes("You're logged out of all devices"),
       keys: tree.includes("API keys are not affected.") && tree.includes("until you log in and revoke the key in the API section of your studio"),
       toast: tree.includes('"param":"status"'),
+      others: tree.includes("Your other devices were not logged out."),
     };
   };
 
   part("Logged out of all devices");
-  is("it is said, with what keeps working, in a box that stays", await shown("out-everywhere"), { box: true, done: true, keys: true, toast: false });
+  is("it is said, with what keeps working, in a box that stays", await shown("out-everywhere"), { box: true, done: true, keys: true, toast: false, others: false });
 
   part("Everything else as it was");
-  is("a plain log out is still a toast, and says nothing of keys", await shown("out"), { box: false, done: false, keys: false, toast: true });
+  is("a plain log out is still a toast, and says nothing of keys", await shown("out"), { box: false, done: false, keys: false, toast: true, others: false });
   const unknown = await shown("out-everywhere-unknown");
   is("not known to be done: never said as done", [unknown.done, unknown.box], [false, false]);
-  is("the page opened plainly says neither", await shown(""), { box: false, done: false, keys: false, toast: false });
+  const already = await shown("out-already");
+  is("pressed where nobody was logged in: never said as done, and that the others were not logged out", [already.done, already.box, already.others, already.toast], [false, false, true, false]);
+  is("the page opened plainly says neither", await shown(""), { box: false, done: false, keys: false, toast: false, others: false });
   done();
 }
 

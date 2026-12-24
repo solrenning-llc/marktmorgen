@@ -39,10 +39,12 @@ export async function POST(request: NextRequest) {
   }
   // Said as done only when it was: sessions that could not be read are said as such (audit SG2, rule 27).
   const ended = email === undefined ? null : email ? await endAllSessions(email) : 0;
+  // With no session here there is no account to log out: the others were not touched, and it is not said that they were.
+  const status = ended === null ? "out-everywhere-unknown" : email ? "out-everywhere" : "out-already";
 
   const response = new Response(null, {
     status: 303,
-    headers: { Location: `${originFrom(request)}/signin?status=${ended === null ? "out-everywhere-unknown" : "out-everywhere"}` },
+    headers: { Location: `${originFrom(request)}/signin?status=${status}` },
   });
   response.headers.append(
     "Set-Cookie",

@@ -87,7 +87,8 @@ async function main(): Promise<void> {
       again(checkout("pat@example.com", 5, 500, 0, { kind: "tip" })),
       again(checkout("pat@example.com", 5, 2000, 0)),
       again({ ...checkout("pat@example.com", 5, 2000, 0), currency: "eur" }),
-      again({ ...checkout("pat@example.com", 5, 900, 0), upsell: true }),
+      // A one-click extra's row is its payment (lib/upsell.ts): the address is where its receipt goes.
+      again({ ...checkout("", 5, 900, 0), upsell: true, row: { object: "payment_intent", receipt_email: "Pat@example.com", metadata: { upsell: "1" } } }),
     ],
     [0, 1, 1, 1],
   );

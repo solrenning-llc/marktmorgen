@@ -84,9 +84,10 @@ export function discountOff(row: Record<string, unknown>): number {
   return Number.isSafeInteger(noted) && noted > 0 ? noted : 0;
 }
 
+/** Who bought: a checkout's buyer, or, for an offer taken after paying, whose row is its payment, the address its receipt goes to. */
 const emailOf = (row: Record<string, unknown>) => {
   const details = (row.customer_details ?? {}) as { email?: unknown };
-  const email = typeof details.email === "string" ? details.email : typeof row.customer_email === "string" ? row.customer_email : "";
+  const email = [details.email, row.customer_email, row.receipt_email].find((one): one is string => typeof one === "string" && one !== "") ?? "";
   return email.trim().toLowerCase();
 };
 

@@ -125,7 +125,7 @@ export function DomainEditor({
         </p>
       ) : (
         <p className="mt-2 text-ink-soft">
-          {shown?.proofGone ? "The TXT record that proves this domain is yours is gone. Your store still opens here for a few days, then stops. " : ""}
+          {shown?.proofGone ? "We cannot find the TXT record that proves this domain is yours. Your store still opens here for a few days, then stops. " : ""}
           Add the record{shown && shown.records.length > 1 ? "s" : ""} below where you bought the domain, in its DNS settings. It
           usually takes a few minutes to show, and can take up to 48 hours. Then press Check again.
           {shown?.proofGone ? "" : " The domain is held for your store for three days while you do this."}

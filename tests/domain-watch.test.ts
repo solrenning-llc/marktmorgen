@@ -5,6 +5,8 @@
  * were given is over, the domain serves nothing. Found again, it is as before. A DNS that could not say changes nothing.
  * Synthetic only: the DNS, Vercel and the email service are stand-ins; nothing real is asked.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import dns from "node:dns/promises";
 import { NextRequest } from "next/server";
 import { DOMAIN_GRACE_DAYS, DOMAIN_GRACE_UNTOLD_DAYS, DOMAIN_STOP_TOLD_DAYS, watchDomain, watchDomains } from "@/lib/domain-watch";
@@ -42,10 +44,12 @@ let missing = "ENODATA";
 };
 
 const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "Content-Type": "application/json" } });
+let vercelDown = false;
 const mail = installSesMailFixture({
   fallback: (input) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     if (url.hostname !== "api.vercel.com") throw new Error(`no network in this test: ${url.hostname}`);
+    if (vercelDown) return new Response("{}", { status: 500 });
     return url.pathname.includes("/config") ? json({ misconfigured: false }) : json({ verified: true, apexName: "harbor.example" });
   },
 });
@@ -114,7 +118,7 @@ async function main(): Promise<void> {
   is("a request that names the domain gets this site's address in its links", linkOrigin(at(name), await read(owner)), SITE_URL);
   is("the store still opens there meanwhile", [held(name), await handleForDomain(name)], ["harbor", "harbor"]);
   const until = new Date(NOW + DOMAIN_GRACE_DAYS * DAY).toLocaleDateString("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" });
-  is("one email, to the creator, with the day and what to do", [mails.length, mails[0]?.to[0], mails[0]?.subject, mails[0]?.text.includes(`Add it back by ${until} (UTC)`), mails[0]?.text.includes("press “Check again”"), mails[0]?.text.includes("Log out of all devices")], [1, owner, `Add the TXT record back for ${name}`, true, true, false]);
+  is("one email, to the creator, with the day and what to do", [mails.length, mails[0]?.to[0], mails[0]?.subject, mails[0]?.text.includes(`Add it by ${until} (UTC)`), mails[0]?.text.includes("press “Check again”"), mails[0]?.text.includes("Log out of all devices")], [1, owner, `Add the TXT record for ${name}`, true, true, false]);
   const gone = await read(owner);
   const status = await domainStatus(name, gone);
   is("the studio shows the record to add", [status?.live, status?.proofGone, status?.records.some((r) => r.type === "TXT" && r.value === value)], [false, true, true]);
@@ -126,6 +130,9 @@ async function main(): Promise<void> {
 
   part("The record comes back in time");
   records.set(host, value);
+  vercelDown = true;
+  is("with Vercel silent it is not settled, so the next look asks again", [await look(NOW + 2 * DAY), proofs(await read(owner))[1] !== undefined], ["unread", true]);
+  vercelDown = false;
   is("back", await look(NOW + 2 * DAY), "back");
   is("as before", [proofs(await read(owner)), linkOrigin(at(name), await read(owner))], [[iso(NOW + 2 * DAY), undefined, undefined], `https://${name}`]);
 
@@ -305,9 +312,24 @@ async function main(): Promise<void> {
   is("nor on a DNS that could not say", [await press(), (await read(d.owner)).domain?.proofGoneAt], [[200, false, true], iso(NOW)]);
   missing = "ENOTFOUND";
   records.set(d.host, record);
+  vercelDown = true;
+  is("nor with Vercel silent", [(await press())[0], (await read(d.owner)).domain?.proofGoneAt], [502, iso(NOW)]);
+  vercelDown = false;
   is("with the record: live at once", await press(), [200, true, undefined]);
   const now = await read(d.owner);
   is("and links are made on it again", [Boolean(now.domain?.liveAt), now.domain?.proofGoneAt, now.domain?.proofToldAt, linkOrigin(at(d.name), now)], [true, undefined, undefined, `https://${d.name}`]);
+
+  is("the email about an answered comment makes its link by the same rule", readFileSync(join(process.cwd(), "app/api/store/course/comment/route.ts"), "utf8").includes("origin: linkOrigin(request, store),"), true);
+
+  part("Two walks at once: one of them");
+  is("the second leaves it to the first, and a walk after both runs", [(await Promise.all([watchDomains(Date.now() + 60_000), watchDomains(Date.now() + 60_000)])).filter((c) => c.busy).length, (await watchDomains(Date.now() + 60_000)).complete], [1, true]);
+  const asked = redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[1] === "nl:domain-watch:run")) throw new Error("synthetic: Redis did not answer");
+    return asked(commands);
+  }) as typeof redis.pipeline;
+  is("not known whether another runs: none starts, and it is a failure", await watchDomains(Date.now() + 60_000).then((c) => [c.failed, c.complete]), [1, false]);
+  redis.pipeline = asked;
 
   part("The daily job looks at the domains");
   process.env.CRON_SECRET = "synthetic-cron-secret-for-tests-only";

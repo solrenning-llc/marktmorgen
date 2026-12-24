@@ -85,13 +85,13 @@ export function accountChangeWords(change: AccountChange): { subject: string; li
       };
     case "domain-proof-gone":
       return {
-        subject: `Add the TXT record back for ${change.name}`,
-        line: `We can no longer find the TXT record that proves ${change.name} is yours. Add it back by ${change.until} (UTC), or your store stops opening at ${change.name}. Until then your store opens there as before, and links in emails use your marktmorgen.com address, so nobody else can receive them.`,
+        subject: `Add the TXT record for ${change.name}`,
+        line: `We cannot find the TXT record that proves ${change.name} is yours. Add it by ${change.until} (UTC), or your store stops opening at ${change.name}. Until then your store opens there as before, and links in emails use your marktmorgen.com address, so nobody else can receive them.`,
       };
     case "domain-unproved":
       return {
         subject: `Your store no longer opens at ${change.name}`,
-        line: `The TXT record that proves ${change.name} is yours did not come back, so your store no longer opens there. Your store is still at its marktmorgen.com address.`,
+        line: `The TXT record that proves ${change.name} is yours was not found in time, so your store no longer opens there. Your store is still at its marktmorgen.com address.`,
       };
     case "webhook-added":
       return {

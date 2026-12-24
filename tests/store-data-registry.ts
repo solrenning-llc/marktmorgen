@@ -683,6 +683,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:dc:srv:@lib/discord-store.ts": { what: "The creator's server", parts: [capped(2 * KB, "One a store.")] },
   "nl:dc:state:@lib/discord-store.ts": short("A trip to Discord and back, ten minutes", "integration", 1, 512),
   "nl:domain-watch:cursor@lib/domain-watch.ts": company("Where the daily look at the domains' proofs stopped", "One key, the company's job."),
+  "nl:domain-watch:run@lib/domain-watch.ts": company("The daily look at the domains' proofs that is running", "One key for five minutes at the most, the company's job."),
   "nl:domain:@lib/domains.ts": { what: "The store's own domain", parts: [capped(KB, "One a store.")] },
   "nl:dun:@lib/dunning-keys.ts": short("A failed renewal's reminder sent, by email", "own", 60, MARK, MAIL("failed payment")),
   "nl:dun:count:@lib/dunning-keys.ts": { what: "Reminders counted a month", parts: [capped(14 * KEY, "One a month.")] },

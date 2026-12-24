@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { DataRoomError } from "@/lib/store-data";
 import { lockedFor } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
-import { originFrom } from "@/lib/request-origin";
+import { linkOrigin, originFrom } from "@/lib/request-origin";
 import { fromAnotherSite } from "@/lib/studio-route";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { findLesson, isOpen, readCourse } from "@/lib/course";
@@ -123,7 +123,8 @@ export async function POST(request: NextRequest) {
       lessonTitle: found.lesson.title,
       parent: result.parent,
       reply: result.comment,
-      origin,
+      // An email's link is made on the store's own domain only while its proof is there, as every other email's is.
+      origin: linkOrigin(request, store),
     }).catch((error) => console.error("a comment answer email failed", error));
   }
   return back("posted", `c-${result.comment.id}`);

@@ -78,11 +78,9 @@ export async function POST(request: NextRequest) {
         await verifyDomain(store.domain.name);
         status = await domainStatus(store.domain.name, seen);
       }
+      // Without Vercel's answer nothing is settled: the daily check asks again while the dates are there.
+      if (!status) return fail("unavailable", 502);
       const settled = back ? { proofGoneAt: undefined, proofToldAt: undefined } : {};
-      if (!status) {
-        if (back) await noteDomain(ref, store.domain.name, settled);
-        return fail("unavailable", 502);
-      }
       if (back || status.live !== Boolean(store.domain.liveAt)) {
         await noteDomain(ref, store.domain.name, { ...settled, liveAt: status.live ? store.domain.liveAt || new Date().toISOString() : "" });
       }

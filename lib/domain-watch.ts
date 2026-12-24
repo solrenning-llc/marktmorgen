@@ -16,6 +16,7 @@
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { noticeCreator } from "@/lib/account-notice";
 import { canUseDomain, domainHolder, domainStatus } from "@/lib/domains";
+import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { hasProof, unprove } from "@/lib/domain-proof";
 import { type Store, noteDomain, storeRef, storesAfter } from "@/lib/store";
 
@@ -30,6 +31,9 @@ export const DOMAIN_STOP_TOLD_DAYS = 60;
 const TOGETHER = 10;
 const CURSOR_KEY = "nl:domain-watch:cursor";
 const CURSOR_SECONDS = 7 * 86_400;
+/** One walk at a time: two together would each write to the same creators. It lapses with the longest the job may run. */
+const RUN_KEY = "nl:domain-watch:run";
+const RUN_SECONDS = 300;
 
 export type DomainWatch = "none" | "found" | "unread" | "gone" | "waiting" | "stopped" | "back";
 
@@ -64,8 +68,11 @@ export async function watchDomain(store: Store, now = Date.now()): Promise<Domai
   if (there === null) return "unread";
   if (there) {
     if (!domain.proofGoneAt) return "found";
+    // Whether it opens the store again is Vercel's to say, and links go back on it with that: without an answer the dates
+    // stay, so the next day asks again. The dates gone, nothing would.
     const status = await domainStatus(name, { ...store, domain: null });
-    await noteDomain(storeRef(store), name, { proofGoneAt: undefined, proofToldAt: undefined, ...(status?.live ? { liveAt: new Date(now).toISOString() } : {}) });
+    if (!status) return "unread";
+    await noteDomain(storeRef(store), name, { proofGoneAt: undefined, proofToldAt: undefined, ...(status.live ? { liveAt: new Date(now).toISOString() } : {}) });
     return "back";
   }
   const toldAt = Date.parse(domain.proofToldAt ?? "") || 0;
@@ -84,15 +91,29 @@ export async function watchDomain(store: Store, now = Date.now()): Promise<Domai
   return domain.proofGoneAt ? "waiting" : "gone";
 }
 
-export type DomainWatchCounts = Record<Exclude<DomainWatch, "none">, number> & { failed: number; complete: boolean };
+export type DomainWatchCounts = Record<Exclude<DomainWatch, "none">, number> & { failed: number; complete: boolean; busy?: true };
 
 /** Where a run stopped: Redis's cursor of the page in hand, and the last store looked at in it, if any (its stats id). */
 const PLACE = /^(\d+)(?:\|([\w-]{1,80}))?$/;
 
-/** Every store's domain, until `deadline`; what is left is looked at first the next day. */
+const NONE_YET: DomainWatchCounts = { found: 0, unread: 0, gone: 0, waiting: 0, stopped: 0, back: 0, failed: 0, complete: false };
+
+/** Every store's domain, until `deadline`; what is left is looked at first the next day. One run at a time ("busy"). */
 export async function watchDomains(deadline: number): Promise<DomainWatchCounts> {
-  const counts: DomainWatchCounts = { found: 0, unread: 0, gone: 0, waiting: 0, stopped: 0, back: 0, failed: 0, complete: false };
-  if (!isRedisConfigured()) return counts;
+  if (!isRedisConfigured()) return { ...NONE_YET };
+  const run = claimValue();
+  const got = await claimMark(RUN_KEY, RUN_SECONDS, run);
+  if (got === "taken") return { ...NONE_YET, busy: true };
+  if (got !== "ours") return { ...NONE_YET, failed: 1 };
+  try {
+    return await walkDomains(deadline);
+  } finally {
+    await releaseMark(RUN_KEY, run);
+  }
+}
+
+async function walkDomains(deadline: number): Promise<DomainWatchCounts> {
+  const counts: DomainWatchCounts = { ...NONE_YET };
   const [saved] = await redisPipeline([["GET", CURSOR_KEY]]);
   const place = typeof saved === "string" ? PLACE.exec(saved) : null;
   let cursor = place?.[1] ?? "0";

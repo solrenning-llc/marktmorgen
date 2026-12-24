@@ -56,6 +56,8 @@ let invoiceReadCount = 0;
 let finalYearReply: ((row: Record<string, unknown>) => Record<string, unknown>) | null = null;
 let monthVoidFails = false;
 let yearVoidFails = false;
+/** What Stripe answers a void with, instead of the invoice voided; the invoice then stays as it was. */
+let voidAnswer: unknown;
 let yearPaidOnVoid = false; // the year gets paid by the member right as we void
 /**
  * Rule 30: undefined answers with the object's own id; a string answers with another object's id; null with no id;
@@ -192,6 +194,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (method === "POST" && path === `/invoices/${MONTH}/void`) {
     if (monthVoidFails) return err(500, "api_error");
+    if (voidAnswer !== undefined) return json(voidAnswer);
     if (st.month) st.month.status = "void";
     st.pendingUpdate = false;
     st.pendingMeta = {};
@@ -203,6 +206,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       return err(400, "invalid_request_error");
     }
     if (yearVoidFails) return err(500, "api_error");
+    if (voidAnswer !== undefined) return json(voidAnswer);
     if (st.year.status !== "open") return err(400, "invalid_request_error");
     st.year.status = "void";
     return json({ id: YEAR, status: "void" });
@@ -216,6 +220,7 @@ const posts = () => calls.filter((c) => c.method === "POST" && c.path !== "/pric
 const members = async (key: string) => ((await redisPipeline([["SMEMBERS", key]]))[0] as string[]) ?? [];
 const reason = (r: Awaited<ReturnType<typeof moveToMonthly>>) => (r.ok ? (r.paid ? "moved-paid" : "moved-unpaid") : r.reason);
 async function reset(): Promise<void> {
+  voidAnswer = undefined;
   st = fresh();
   calls.length = 0;
   updateMode = "paid";
@@ -533,6 +538,31 @@ async function main(): Promise<void> {
         ["moved-paid", "open", [`${ACCOUNT}|${YEAR}|${MONTH}`], []],
       );
     }
+  }
+
+  // V. A void decides only when Stripe says that very invoice is void (#6032).
+  part("V. a void answered with something else");
+  for (const [label, month, year] of [
+    ["another invoice, void", { id: "in_Somebody00001", status: "void" }, { id: "in_Somebody00001", status: "void" }],
+    ["the invoice, still open", { id: MONTH, status: "open" }, { id: YEAR, status: "open" }],
+    ["the invoice, with no status", { id: MONTH }, { id: YEAR }],
+    ["a null body", null, null],
+  ] as const) {
+    await reset();
+    updateMode = "declined";
+    voidAnswer = month;
+    is(
+      `V1. declined, the month's void answered with ${label}: the year is not turned back on, and it is left for the daily job`,
+      [reason(await move()), st.month?.status, st.year.auto_advance, await members(FALLBACK_CHECK_KEY)],
+      ["unknown", "open", false, [`${ACCOUNT}|${SUB}|${YEAR}`]],
+    );
+    await reset();
+    voidAnswer = year;
+    is(
+      `V2. moved and paid, the year's void answered with ${label}: read again, and left to void again for the daily job`,
+      [reason(await move()), st.year.status, await members(FALLBACK_VOID_KEY), await members(FALLBACK_BOTH_KEY)],
+      ["moved-paid", "open", [`${ACCOUNT}|${YEAR}|${MONTH}`], []],
+    );
   }
 
   // M. Rule 30 on the move's own reply (a POST): it decides only when it is this membership and carries the yearly

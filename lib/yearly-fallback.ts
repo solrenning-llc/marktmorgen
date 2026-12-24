@@ -206,6 +206,9 @@ const record = async (key: string, entry: string): Promise<boolean> => {
   }
 };
 
+/** Whether Stripe's answer says that very invoice is void (#6032): one about another invoice, or in another state, is no answer. */
+const isVoid = (reply: unknown, id: string): boolean => isOwnReply(reply, id) && (reply as { status?: unknown }).status === "void";
+
 /**
  * Moves one yearly membership whose renewal `failedInvoice` did not go through
  * to its product's monthly price. `customer` is the member's own Stripe
@@ -291,10 +294,14 @@ export async function moveToMonthly(store: Store, customer: string, subscription
       if (updated.pending_update) {
         // Declined only when the month's own invoice is read back open and is voided now: then nothing changed, and
         // the year is retried as before. Anything else (a payment still processing, a paid month, an id with no
-        // invoice read, a void that failed) may still apply the move: the year waits, with no retry, for the daily job.
+        // invoice read, a void that failed or was not said) may still apply the move: the year waits, with no retry, for the daily job.
         if (latestId && latest?.status === "open") {
           const voided = await onAccount("POST", account, `/invoices/${encodeURIComponent(latestId)}/void`, new URLSearchParams(), v).then(
-            () => true,
+            (reply) => {
+              if (isVoid(reply, latestId)) return true;
+              console.error("voiding a declined monthly move was answered with a reply that does not say so; the year waits for the daily job", subscription);
+              return false;
+            },
             (error) => {
               console.error("voiding a declined monthly move failed; the year waits for the daily job", error);
               return false;
@@ -324,7 +331,9 @@ export async function moveToMonthly(store: Store, customer: string, subscription
       }
       // Moved and the month paid: the year can never be paid as well.
       try {
-        await onAccount("POST", account, `/invoices/${encodeURIComponent(failedInvoice)}/void`, new URLSearchParams(), v);
+        const voided = await onAccount("POST", account, `/invoices/${encodeURIComponent(failedInvoice)}/void`, new URLSearchParams(), v);
+        // Any other answer is no answer: the invoice is read again, as when the request fails (#6032).
+        if (!isVoid(voided, failedInvoice)) throw new NotOwnReply(failedInvoice);
       } catch (error) {
         // A reply for another invoice, or with no id, is no answer: the year is left to void again (VOID), never taken
         // as voided or as paid twice on it.

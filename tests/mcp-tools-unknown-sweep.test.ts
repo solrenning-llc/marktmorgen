@@ -107,7 +107,7 @@ async function main(): Promise<void> {
 
   part("productsTool: products named by their id say so");
   if (!control) throw new Error("no numbers");
-  await keepPaths(store.statsId, { at: Date.now(), starts: { [product]: 3 }, next: {} });
+  await keepPaths(store, { at: Date.now(), starts: { [product]: 3 }, next: {} });
   const unnamed = { ...control.data, products: [] };
   const named = (await productsTool(far, unnamed, "d30")) as { bought_next: { bought_first_most: { product: string }[]; names_note?: string } | null };
   is("control: what buyers bought first is named by its title", [named.bought_next?.bought_first_most[0]?.product, named.bought_next?.names_note], ["Bread Guide", undefined]);

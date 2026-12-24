@@ -674,9 +674,11 @@ export const BLOB_ADVANCED_OPERATION = 10 / 1e6;
 /**
  * The daily sweep's commands for one community picture door never used (lib/community-files.ts,
  * sweepCommunityUploads): its share of the list read, the ZREM, the GET of its note, the script that gives its place back
- * (GIVE_PLACE: its mark, the DECR and the SET when the count went below zero) and the ZADD when it is listed again.
+ * (GIVE_PLACE: its mark, the DECR and the SET when the count went below zero) and the ZADD when it is listed again. A
+ * picture a post dropped pays the DEL of its note too, and its read back when the DEL's answer does not read; its place
+ * is given back or it is listed again, never both.
  */
-export const COMMUNITY_SWEEP_COMMANDS = 8;
+export const COMMUNITY_SWEEP_COMMANDS = 9;
 /**
  * The most one community picture door costs (app/api/store/community/upload, 9 November 2026): held as a call waited
  * on for ten seconds at 2 GB, forty commands (the member, the store, its pace, the buyer action, the place, the note,

@@ -716,11 +716,11 @@ async function grantStillUsed(user: string): Promise<GrantUse> {
   if (!user || !isRedisConfigured()) return "unknown";
   try {
     const listed = stringList(repliesFor(await redisPipeline([["SMEMBERS", userKey(user)]]), 1)?.[0]);
-    if (!listed) return "unknown";
+    if (!listed) return "unread";
     if (!listed.length) return "free";
     if (listed.length > META_FORGET_PASS) return "unknown";
     const read = repliesFor(repliesFor(await redisPipeline([["MGET", ...listed.map(connKey)]]), 1)?.[0], listed.length);
-    if (!read) return "unknown";
+    if (!read) return "unread";
     let unknown = false;
     for (const raw of read) {
       if (raw === null) continue;
@@ -730,17 +730,18 @@ async function grantStillUsed(user: string): Promise<GrantUse> {
     }
     return unknown ? "unknown" : "free";
   } catch {
-    return "unknown";
+    return "unread";
   }
 }
 
 /**
  * Whether a Meta login's grant is still used (grantStillUsed): "used" when a store's connection is read with it,
  * "unknown" when the index or a connection cannot be read (the grant is kept all the same), "free" when exact
- * replies show no store using it. Only "free" gives the permission back to Meta. "unknown" is never told to the
+ * replies show no store using it; "unread" is an "unknown" that the database did not answer in shape, so asking again
+ * later may tell. Only "free" gives the permission back to Meta. "unknown" is never told to the
  * creator as another store's use (Claude 3's LOW on #4159, copy honesty, VR item 2).
  */
-type GrantUse = "used" | "unknown" | "free";
+type GrantUse = "used" | "unknown" | "unread" | "free";
 
 /**
  * What disconnecting did: the account that was read, and whether Meta's permission was given back
@@ -775,7 +776,7 @@ export async function disconnectMeta(statsId: string): Promise<MetaDisconnected 
   const account = c.accounts.find((a) => a.id === c.account) ?? null;
   const use = await grantStillUsed(c.user);
   if (use === "used") return { account, metaAccess: "kept" };
-  if (use === "unknown") return { account, metaAccess: "unconfirmed" };
+  if (use !== "free") return { account, metaAccess: "unconfirmed" };
   const removed = await giveBack(statsId, c).catch((error) => {
     console.error("giving the Meta permission back failed", error);
     return false;
@@ -786,8 +787,8 @@ export async function disconnectMeta(statsId: string): Promise<MetaDisconnected 
 /**
  * A closing store's Meta permission given back before the walk deletes its connection (issue #4012,
  * lib/closed-store-data.ts giveAccessBack), as its Google and Zoom grants are (lib/meet-connect.ts, giveBackForClosing):
- * out of the login's index first, then only when no other store here uses the login. A connection or an index step
- * whose reply does not read throws, and the store is tried again later; what Meta answers never keeps its data.
+ * out of the login's index first, then only when no other store here uses the login. A connection, an index step
+ * or who else uses the login whose reply does not read throws, and the store is tried again later; what Meta answers never keeps its data.
  */
 export async function giveMetaBackForClosing(statsId: string, hold: ClosingHold): Promise<void> {
   const read = repliesFor(await redisPipeline([["GET", connKey(statsId)]]), 1);
@@ -800,7 +801,10 @@ export async function giveMetaBackForClosing(statsId: string, hold: ClosingHold)
     return;
   }
   await hold.apply([["SREM", userKey(c.user), statsId]]);
-  if ((await grantStillUsed(c.user)) !== "free") return;
+  const use = await grantStillUsed(c.user);
+  // Not known now, and nothing could end the permission once the walk deletes its token: the store waits for a later run.
+  if (use === "unread") throw new UnknownReplyError("who else uses a closing store's Meta login");
+  if (use !== "free") return;
   hold.room();
   const given = await giveBack(statsId, c).catch((error) => {
     console.error("giving a closing store's Meta permission back failed", error);

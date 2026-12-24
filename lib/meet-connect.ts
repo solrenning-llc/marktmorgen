@@ -235,9 +235,10 @@ export type DisconnectedView = ConnectionView & { providerAccessRemoved?: false 
 
 /**
  * Why a grant was kept at the provider on purpose, never asked back (issue #4011): "shared", another store or a team
- * host's own calendar is connected to the same account; "unchecked", whether one is could not be read.
+ * host's own calendar is connected to the same account; "unchecked", whether one is could not be read;
+ * "gone", nothing was connected any more (an earlier try may have stopped after forgetting it), so nobody was asked.
  */
-export type GrantKept = "shared" | "unchecked";
+export type GrantKept = "shared" | "unchecked" | "gone";
 
 /**
  * What a disconnect request found, for the routes: the view (null when none
@@ -634,27 +635,29 @@ const hostMember = (host: string) => `${HOST_MEMBER}${host}`;
  * account's whole grant to us, for every store and every team host's own calendar connected to it, not one token.
  *
  * "used" when a listed store or host has a working connection to that account; "free" when exact replies show none
- * does; "unknown" when the index, or a connection in it, does not read (rule 24), or the account is not known. Only
+ * does; "unknown" when a connection in the index is damaged, there are more than are read, or the account is not known;
+ * "unread" when the database did not answer in shape (rule 24), so asking again later may tell. Only
  * "free" gives a grant back: one kept costs nothing, and one ended breaks somebody else's meetings. A broken
- * connection is not a use: it only works again through a new consent. Whoever is leaving is taken out first, so of
- * two that leave at once the later one sees neither and gives the grant back.
+ * connection is not a use: it only works again through a new consent. Nor is `leaving`, the one being disconnected,
+ * which stays listed until its connection is deleted: a disconnect that stops halfway never leaves a working
+ * connection out of the index, where the next to leave would end its access.
  *
  * Read USE_READ at a time in one command, stopping at the first use, so an account many stores share is one read; at
  * most USE_READS of them, with nobody found by then, past which it is not known.
  */
 export const USE_READ = 20;
 export const USE_READS = 5;
-async function grantUse(provider: MeetProvider, accountId: string): Promise<"used" | "free" | "unknown"> {
+async function grantUse(provider: MeetProvider, accountId: string, leaving = ""): Promise<"used" | "free" | "unknown" | "unread"> {
   if (!accountId) return "unknown";
   try {
-    const listed = stringList(repliesFor(await redisPipeline([["SMEMBERS", userKey(provider, accountId)]]), 1)?.[0]);
-    if (!listed) return "unknown";
+    const listed = stringList(repliesFor(await redisPipeline([["SMEMBERS", userKey(provider, accountId)]]), 1)?.[0])?.filter((m) => m !== leaving);
+    if (!listed) return "unread";
     let unknown = listed.length > USE_READ * USE_READS;
     for (let at = 0; at < Math.min(listed.length, USE_READ * USE_READS); at += USE_READ) {
       const some = listed.slice(at, at + USE_READ);
       const keys = some.map((m) => (m.startsWith(HOST_MEMBER) ? connKey("", provider, m.slice(HOST_MEMBER.length)) : connKey(m, provider)));
       const read = repliesFor(repliesFor(await redisPipeline([["MGET", ...keys]]), 1)?.[0], keys.length);
-      if (!read) return "unknown";
+      if (!read) return "unread";
       for (const raw of read) {
         if (raw === null) continue;
         const c = parseConnection(raw, provider);
@@ -665,15 +668,15 @@ async function grantUse(provider: MeetProvider, accountId: string): Promise<"use
     return unknown ? "unknown" : "free";
   } catch (error) {
     console.error("whether a meeting account is still used could not be read", error);
-    return "unknown";
+    return "unread";
   }
 }
 
-const keptFor = (use: "used" | "unknown"): GrantKept => (use === "used" ? "shared" : "unchecked");
+const keptFor = (use: "used" | "unknown" | "unread"): GrantKept => (use === "used" ? "shared" : "unchecked");
 
 /** Gives a connection's grant back unless its account is still used here: whether the provider confirmed it, or why it was kept. */
-async function giveBackUnlessUsed(statsId: string, c: Connection, host = ""): Promise<boolean | GrantKept> {
-  const use = await grantUse(c.provider, c.account.id);
+async function giveBackUnlessUsed(statsId: string, c: Connection, host = "", leaving = ""): Promise<boolean | GrantKept> {
+  const use = await grantUse(c.provider, c.account.id, leaving);
   return use === "free" ? await giveBack(statsId, c, host) : keptFor(use);
 }
 
@@ -703,6 +706,15 @@ function salvage(raw: string, statsId: string, provider: MeetProvider, host: str
   const v = value as { refresh?: unknown; access?: unknown; account?: unknown };
   const account = v.account && typeof v.account === "object" ? (v.account as { id?: unknown }).id : undefined;
   return { token: grantToken(statsId, provider, { refresh: v.refresh, access: v.access }, host), accountId: typeof account === "string" ? account : "" };
+}
+
+/** What forgets a connection here: its own keys, and its place in its account's index last. */
+function forgotten(statsId: string, provider: MeetProvider, host: string, accountId: string, member: string): string[][] {
+  return [
+    ["DEL", connKey(statsId, provider, host)],
+    ...(host ? [] : [["DEL", testKey(statsId, provider)]]),
+    ...(accountId ? [["SREM", userKey(provider, accountId), member]] : []),
+  ];
 }
 
 /** Each reply of a pipeline that deletes, confirmed by its own count (DEL, SREM), or UnknownReplyError: never taken as done unseen. */
@@ -748,16 +760,14 @@ export async function disconnectFor(statsId: string, provider: MeetProvider, hos
   return withLock(refreshLockKey(statsId, provider, host), 20, 9_000, async (): Promise<DisconnectOutcome> => {
     const read = repliesFor(await redisPipeline([["GET", connKey(statsId, provider, host)]]), 1);
     if (!read || (read[0] !== null && typeof read[0] !== "string")) throw new UnknownReplyError("a meeting connection");
-    if (read[0] === null) return { view: null, providerAccessRemoved: false };
+    if (read[0] === null) return { view: null, providerAccessRemoved: false, grantKept: "gone" };
+    const member = host ? hostMember(host) : statsId;
     const c = parseConnection(read[0], provider);
     if (!c) {
       const left = salvage(read[0], statsId, provider, host);
-      const unlist = left.accountId ? [["SREM", userKey(provider, left.accountId), host ? hostMember(host) : statsId]] : [];
-      // Out of the account's index before asking who else uses it; the text stays until that is decided.
-      if (unlist.length) confirmCounts(await redisPipeline(unlist), 1, "a meeting connection leaving its account's index");
       // A text that no longer names its account cannot be looked up, and nothing here would know of its access once it
       // is deleted: that access goes back.
-      const use = left.token && left.accountId ? await grantUse(provider, left.accountId) : "free";
+      const use = left.token && left.accountId ? await grantUse(provider, left.accountId, member) : "free";
       if (use !== "free") {
         console.error("a damaged meeting connection was deleted and its access kept at the provider", provider, use);
       } else if (left.token) {
@@ -768,31 +778,27 @@ export async function disconnectFor(statsId: string, provider: MeetProvider, hos
       } else {
         console.error("a damaged meeting connection was deleted with no access in it that could be given back", provider, host ? "host" : "store");
       }
-      const gone = host
-        ? [["DEL", connKey(statsId, provider, host)]]
-        : [
-            ["DEL", connKey(statsId, provider)],
-            ["DEL", testKey(statsId, provider)],
-          ];
+      const gone = forgotten(statsId, provider, host, left.accountId, member);
       confirmCounts(await redisPipeline(gone), gone.length, "a meeting connection's deletion");
       if (use !== "free") return { view: null, providerAccessRemoved: false, grantKept: keptFor(use) };
       return { view: null, providerAccessRemoved: Boolean(left.token) };
     }
-    // Out of the account's index first, so that who else uses the account is read without this one in it, and of two
-    // leaving at once the later one gives the grant back.
-    confirmCounts(await redisPipeline([["SREM", userKey(provider, c.account.id), host ? hostMember(host) : statsId]]), 1, "a meeting connection leaving its account's index");
     // Forgotten here whatever the provider says: a revoke that fails must not
     // leave a connection the creator asked to end. One the provider did not
     // confirm is said in the answer, never taken as given back.
-    const answer = await giveBackUnlessUsed(statsId, c, host).catch((error) => {
-      console.error("giving a meeting connection back failed", error);
-      return false;
-    });
+    const giving = (leaving: string) =>
+      giveBackUnlessUsed(statsId, c, host, leaving).catch((error) => {
+        console.error("giving a meeting connection back failed", error);
+        return false;
+      });
+    let answer: boolean | GrantKept = await giving(member);
+    const gone = forgotten(statsId, provider, host, c.account.id, member);
+    confirmCounts(await redisPipeline(gone), gone.length, "a meeting connection's deletion");
+    // Of two leaving at once each finds the other: asked again once this one is gone, so the later gives the grant back.
+    if (answer === "shared") answer = await giving("");
     const removed = answer === true;
     if (answer === false) console.error("a meeting connection was disconnected here without the provider confirming its access was given back", provider, host ? "host" : "store");
     const view: DisconnectedView = removed ? viewOf(c) : { ...viewOf(c), providerAccessRemoved: false };
-    const gone = host ? [["DEL", connKey(statsId, provider, host)]] : [["DEL", connKey(statsId, provider)], ["DEL", testKey(statsId, provider)]];
-    confirmCounts(await redisPipeline(gone), gone.length, "a meeting connection's deletion");
     if (typeof answer === "string") return { view, providerAccessRemoved: false, grantKept: answer };
     return { view, providerAccessRemoved: removed };
   });
@@ -810,8 +816,8 @@ export type ClosingHold = { apply: (commands: string[][]) => Promise<unknown>; k
  * lib/closed-store-data.ts giveAccessBack): once the keys are gone, nothing here can end that access.
  * As a disconnect does: out of the account's index first, then given back only when nothing else here uses the account.
  *
- * Nothing but the index changes here; the walk deletes the connections. A connection or an index step whose reply does
- * not read throws, so the store is tried again later with its tokens still kept. A provider that refuses or does not
+ * Nothing but the index changes here; the walk deletes the connections. A connection, an index step or who else uses
+ * the account whose reply does not read throws, so the store is tried again later with its tokens still kept. A provider that refuses or does not
  * answer is only logged: it never keeps a closed store's data. Not under the renewal lock: with the store's
  * erasing mark written, or its record gone, no renewal is kept any more. The store's lock is made to last after each call to a provider, each of which
  * ends well within it.
@@ -825,7 +831,11 @@ export async function giveBackForClosing(statsId: string, hold: ClosingHold): Pr
     const left = c ? { token: grantToken(statsId, provider, c), accountId: c.account.id } : salvage(read[0], statsId, provider, "");
     if (left.accountId) await hold.apply([["SREM", userKey(provider, left.accountId), statsId]]);
     // Damaged text that no longer names its account cannot be looked up: its access goes back, as at a disconnect.
-    if (!left.token || (left.accountId && (await grantUse(provider, left.accountId)) !== "free")) continue;
+    if (!left.token) continue;
+    const use = left.accountId ? await grantUse(provider, left.accountId) : "free";
+    // Not known now, and nothing could end the access once the walk deletes its token: the store waits for a later run.
+    if (use === "unread") throw new UnknownReplyError("who else uses a closing store's meeting account");
+    if (use !== "free") continue;
     hold.room();
     let given = false;
     try {
@@ -834,7 +844,11 @@ export async function giveBackForClosing(statsId: string, hold: ClosingHold): Pr
       const refresh = c && provider === "zoom" && c.expires <= Date.now() + 60_000 ? unseal(c.refresh, context(statsId, provider, "refresh")) : null;
       if (refresh?.ok) {
         token = (await refreshTokens(provider, refresh.value)).access;
-        await hold.keep();
+        // The token kept here stopped working with that: with the lock gone, the new one is let go before stopping.
+        await hold.keep().catch(async (lost) => {
+          await revoke(provider, token).catch(() => false);
+          throw lost;
+        });
       }
       given = await revoke(provider, token);
     } catch (error) {
@@ -1102,7 +1116,12 @@ export async function accessFor(statsId: string, provider: MeetProvider, onBroke
         scope: tokens.scope || now.scope,
       };
       const kept = await setConnection(held, fence, connKey(statsId, provider, host), next);
-      if (kept === "gone") throw new NotConnected(`${ACCOUNT_NAMES[provider]} is not connected`);
+      if (kept === "gone") {
+        // The store went while the provider answered: the token its closing had read stopped working with this renewal,
+        // so the new one is given back here. A host's own connection serves their other stores and stays.
+        if (!host) await giveBackUnlessUsed(statsId, next, "", statsId).catch((error) => console.error("giving back a renewed connection of a store that is gone failed", error));
+        throw new NotConnected(`${ACCOUNT_NAMES[provider]} is not connected`);
+      }
       if (kept !== "kept") throw new ProviderError("server", 0, "the connection changed while it was renewed");
       if (host) await listHost(provider, now.account.id, host);
       return { token: tokens.access, account: now.account.id };

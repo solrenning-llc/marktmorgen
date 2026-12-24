@@ -246,10 +246,11 @@ export const MEET_ACCESS_UNCONFIRMED: Record<MeetProvider, { company: string; le
  * `grantKept`, issue #4011): the provider's own removal ends the access for
  * every store and team calendar on that account. `shared`: another one uses
  * it. `unchecked`: whether one does could not be read, so the way to remove
- * it is given with what that would do. Never whose the other one is: only
+ * it is given with what that would do. `gone`: nothing was connected any
+ * more, as when a first try stopped halfway, so nobody was asked. Never whose the other one is: only
  * that it is there is known.
  */
-export const MEET_ACCESS_KEPT: Record<MeetProvider, { shared: { lead: string; rest: string }; unchecked: { lead: string; rest: string } }> = {
+export const MEET_ACCESS_KEPT: Record<MeetProvider, Record<"shared" | "unchecked" | "gone", { lead: string; rest: string }>> = {
   google: {
     shared: {
       lead: "We disconnected your Google account here and left our access on at Google.",
@@ -258,6 +259,10 @@ export const MEET_ACCESS_KEPT: Record<MeetProvider, { shared: { lead: string; re
     unchecked: {
       lead: "We disconnected your Google account here and left our access on at Google.",
       rest: "We could not check whether another store or a team calendar on Marktmorgen uses the same Google account. Removing the access disconnects it from all of them.",
+    },
+    gone: {
+      lead: "Your Google account is not connected here.",
+      rest: "We cannot say whether our access is still on at Google. Removing it there disconnects the account from every store and team calendar on Marktmorgen.",
     },
   },
   zoom: {
@@ -268,6 +273,10 @@ export const MEET_ACCESS_KEPT: Record<MeetProvider, { shared: { lead: string; re
     unchecked: {
       lead: "We disconnected your Zoom account here and left our access on at Zoom.",
       rest: "We could not check whether another store on Marktmorgen uses the same Zoom account. Removing the access disconnects it from all of them.",
+    },
+    gone: {
+      lead: "Your Zoom account is not connected here.",
+      rest: "We cannot say whether our access is still on at Zoom. Removing it there disconnects the account from every store on Marktmorgen.",
     },
   },
 };

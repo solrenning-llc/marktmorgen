@@ -11,8 +11,9 @@
 import { createHash } from "node:crypto";
 import { BATCH_KEY, GIVE_BACK_ROOM_MS, WALK_GAP_MS, eraseClosed, markDue, queueDeleted } from "@/lib/closed-store-data";
 import { withCutoff } from "@/lib/fetch-timeout";
-import { claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, storeForEmail, storeRef } from "@/lib/store";
+import { ERASING_KEY, claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, erasingField, storeForEmail, storeRef } from "@/lib/store";
 import { hostId } from "@/lib/host-claims";
+import { NotConnected, accessFor } from "@/lib/meet-connect";
 import { seal } from "@/lib/secret-box";
 import { store as redis } from "./redis-stub";
 import { closeForErasure } from "./closed-for-erasure";
@@ -39,6 +40,8 @@ let asked: string[] = [];
 /** How long each provider takes to answer, on the test clock (the store lock's time runs with it). */
 let answerMs = 0;
 let refuse = false;
+/** Done while Zoom renews a token, before it answers. */
+let whileRenewing: () => unknown = () => {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const u = new URL(String(input));
   if (answerMs) redis.advance(answerMs);
@@ -50,6 +53,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (u.pathname.endsWith("/revoke") && u.hostname.includes("zoom")) return said(`zoom revoke ${u.searchParams.get("token")}`, { status: "success" });
   if (u.pathname.endsWith("/revoke")) return said(`google revoke ${body.get("token")}`, {});
   if (u.pathname.endsWith("/token") && u.hostname.includes("zoom")) {
+    await whileRenewing();
     return said(`zoom renew ${body.get("refresh_token")}`, { access_token: "zoom-new", refresh_token: "zoom-next", expires_in: 3600, scope: "" });
   }
   if (init?.method === "DELETE" && u.pathname.endsWith("/me/permissions")) return said(`meta ${u.searchParams.get("access_token")}`, { success: true });
@@ -206,9 +210,49 @@ async function main(): Promise<void> {
 
   part("An account index that does not read");
   {
+    for (const [what, index, before] of [["Google's", /^nl:meet:user:google:/, []], ["Meta's", /^nl:metaads:user:/, ALL.slice(0, 3)]] as const) {
+      const { statsId, at } = await closing();
+      await answering((commands) => (commands[0][0] === "SMEMBERS" && index.test(String(commands[0][1])) ? [{ unexpected: true }] : undefined), () => erase(at).catch(() => null));
+      const kept = [`nl:meet:conn:${statsId}:google`, `nl:metaads:conn:${statsId}`].map((key) => typeof redis.run(["GET", key]));
+      is(`${what}: nothing more is given back, and the store waits with its tokens`, [asked, await gone(), kept], [before, false, ["string", "string"]]);
+      asked = [];
+      await erase(at + WALK_GAP_MS + 1);
+      is("a later run that reads it gives them back and erases the store", [asked, await gone()], [ALL, true]);
+    }
+    const { statsId, at } = await closing();
+    redis.run(["SET", `nl:meet:conn:${OTHER}:google`, "{"]);
+    redis.run(["SADD", meetUser("google"), OTHER]);
+    redis.run(["SET", `nl:metaads:conn:${OTHER}`, "{"]);
+    redis.run(["SADD", metaUser, OTHER]);
+    await erase(at);
+    is("another store's damaged connection on the account never keeps this one from closing", [asked, await gone(), listed(statsId)], [ALL.slice(1, 3), true, [0, 0, 0]]);
+  }
+
+  part("The lock runs out while Zoom renews the token");
+  {
     const { at } = await closing();
-    await answering((commands) => (commands[0][0] === "SMEMBERS" && /^nl:(meet|metaads):user:/.test(String(commands[0][1])) ? [{ unexpected: true }] : undefined), () => erase(at));
-    is("nothing is given back on an unread answer, and the store still closes", [asked, await gone()], [[], true]);
+    whileRenewing = () => redis.advance(60_000);
+    await erase(at).catch(() => null);
+    whileRenewing = () => {};
+    is("the renewed token is given back, since the one kept stopped working, and the store waits", [asked, await gone()], [ALL.slice(0, 3), false]);
+  }
+
+  part("A renewal answered after the store began to go");
+  {
+    const { statsId } = await closing();
+    const store = (await storeForEmail(X))!;
+    whileRenewing = async () => redis.run(["HSET", ERASING_KEY, await erasingField(storeRef(store)), String(Date.now())]);
+    const said = await accessFor(statsId, "zoom", async () => {}, "", store).then(() => "let in", (error: unknown) => (error instanceof NotConnected ? "not connected" : String(error)));
+    whileRenewing = () => {};
+    is("the renewed token is given back, since the store's closing can no longer use the one it read", [said, asked], ["not connected", ["zoom renew zoom-refresh", "zoom revoke zoom-new"]]);
+    asked = [];
+    redis.run(["SET", `nl:meet:conn:${OTHER}:zoom`, meetConnection(OTHER, "zoom")]);
+    redis.run(["SADD", meetUser("zoom"), OTHER]);
+    redis.run(["HDEL", ERASING_KEY, await erasingField(storeRef(store))]);
+    whileRenewing = async () => redis.run(["HSET", ERASING_KEY, await erasingField(storeRef(store)), String(Date.now())]);
+    await accessFor(statsId, "zoom", async () => {}, "", store).catch(() => null);
+    whileRenewing = () => {};
+    is("not while another store uses the account", asked, ["zoom renew zoom-refresh"]);
   }
 
   part("A connection whose reply does not read");
